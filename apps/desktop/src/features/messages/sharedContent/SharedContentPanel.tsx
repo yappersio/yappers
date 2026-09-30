@@ -47,6 +47,8 @@ export interface SharedContentPanelProps<Row extends SharedRow<unknown, unknown>
   content: SharedContent<Row>;
   /** One row of a tab: a tile in Media, a row in the others. */
   renderRow(row: Row, layout: "tile" | "row"): ReactNode;
+  /** Rows the panel never shows (`SharedContentOptions.hidden`: the same predicate). */
+  hidden?(row: Row): boolean;
   onClose(): void;
 }
 
@@ -55,6 +57,7 @@ export function SharedContentPanel<Row extends SharedRow<unknown, unknown>>({
   title,
   content,
   renderRow,
+  hidden,
   onClose,
 }: SharedContentPanelProps<Row>) {
   const { messages } = useI18n();
@@ -98,7 +101,15 @@ export function SharedContentPanel<Row extends SharedRow<unknown, unknown>>({
         items={SHARED_CONTENT_KINDS.map((kind) => ({
           id: kind,
           label: labels[kind],
-          content: <SharedKindList kind={kind} scope={scope} content={content} renderRow={renderRow} />,
+          content: (
+            <SharedKindList
+              kind={kind}
+              scope={scope}
+              content={content}
+              renderRow={renderRow}
+              hidden={hidden}
+            />
+          ),
         }))}
       />
     </section>
@@ -143,18 +154,26 @@ function SharedKindList<Row extends SharedRow<unknown, unknown>>({
   scope,
   content,
   renderRow,
+  hidden,
 }: {
   kind: SharedContentKind;
   scope: SharedScope;
   content: SharedContent<Row>;
   renderRow(row: Row, layout: "tile" | "row"): ReactNode;
+  hidden?(row: Row): boolean;
 }) {
   const { messages } = useI18n();
   const text = messages.sharedContent;
   const state = useStore(content.store, (held) => held.kinds[kind]);
   const query = useStore(content.store, (held) => held.query);
-  const rows = useMemo(() => visibleSharedRows(state.rows, query), [state.rows, query]);
-  const view = sharedListView(state, rows.length);
+  // A hidden row (a blocked author's) is read and kept, and only left out of the draw: an
+  // unblock brings it back without reading again.
+  const unhidden = useMemo(
+    () => (hidden === undefined ? state.rows : state.rows.filter((row) => !hidden(row))),
+    [state.rows, hidden],
+  );
+  const rows = useMemo(() => visibleSharedRows(unhidden, query), [unhidden, query]);
+  const view = sharedListView(state, rows.length, unhidden.length);
   const footer = sharedListFooter(state, rows.length);
   const skeletons = useSkeletonDelay(view.kind === "loading");
   const layout = kind === "media" ? "tile" : "row";

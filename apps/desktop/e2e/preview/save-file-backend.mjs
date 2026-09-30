@@ -1,0 +1,117 @@
+// The commands that write a file the user picks (`saveFilesBridge.ts`, test round 1, T26 and J),
+// and the three read-only diagnostics Settings > About shows beside them (`diagnosticsBridge.ts`,
+// X1). No dialog opens and nothing is written: a save answers the path a user would have picked,
+// after the time a dialog takes.
+//
+// `save_logs` answers a path in Documents; `save_recovery_words` refuses what the backend would
+// (`recovery_words_invalid`: not 12 or 24 words) and never keeps the words. A test page can make
+// the next call cancel the dialog with
+// `__HUB_PREVIEW__.backend.invoke("preview_cancel_next_save")`, and a failure comes from the
+// harness's own `failNext(command)`.
+
+import { hexId } from "./ids.mjs";
+
+/** How long the preview's dialog stays open. */
+const DIALOG_MS = 700;
+
+const SOURCE_SHA = hexId("preview:build:source").slice(0, 40);
+const FRONTEND_SHA = hexId("preview:build:frontend");
+
+const ROUTES = {
+  deliveryRoutes: 3,
+  directOnlyPeers: 1,
+  unresolvedDeliveryPeers: 0,
+  manifestRefreshRoutes: 2,
+  unresolvedManifestDevices: 0,
+  accountSyncRoutes: 1,
+  unresolvedAccountSyncDevices: 0,
+};
+
+const NETWORK_DIAGNOSTIC = {
+  routes: ROUTES,
+  delivery: null,
+  networkState: "ready",
+  networkFailure: null,
+  networkOwner: "full",
+  lastRefreshFailure: null,
+  lifecycle: { capacity: 32, dropped: 0, firstAmbiguous: null, events: [] },
+  friendPacketRejections: [],
+};
+
+const SYNC_DIAGNOSTIC = {
+  trigger: "interval",
+  report: {
+    routesConsidered: 3,
+    succeeded: 3,
+    deferred: 0,
+    failed: 0,
+    documentsProcessed: 18,
+    accountCoreAppliedChanges: 2,
+    accountCoreSentBytes: 4096,
+    accountCoreReceivedBytes: 8192,
+    localStateFailures: 0,
+    routeUnavailableFailures: 0,
+    peerAuthorityFailures: 0,
+    catalogFailures: 0,
+    peerGovernanceFailures: 0,
+    deviceSyncFailures: 0,
+    manifestRefreshFailures: 0,
+    runtimeTaskFailures: 0,
+    attemptTimeoutFailures: 0,
+    lastCatalogFailure: null,
+    lastDeviceSyncFailure: null,
+  },
+  routes: ROUTES,
+  deviceSync: [],
+};
+
+const WORD_COUNTS = [12, 24];
+
+/** The wait of a dialog, on the harness's clock. */
+function dialog(context, value) {
+  return new Promise((resolve) => context.later(() => resolve(value), DIALOG_MS));
+}
+
+export function saveFileHandlers(context) {
+  let cancelNext = false;
+
+  function answer(fileName) {
+    if (cancelNext) {
+      cancelNext = false;
+      return dialog(context, null);
+    }
+    return dialog(context, { destination: `C:\\Users\\Deniz\\Documents\\${fileName}` });
+  }
+
+  return {
+    get_desktop_build_provenance() {
+      return {
+        sourceSha: SOURCE_SHA,
+        worktreeState: "clean",
+        profile: "release",
+        features: ["custom-protocol"],
+        frontendDistSha256: FRONTEND_SHA,
+      };
+    },
+    get_network_diagnostic() {
+      return structuredClone(NETWORK_DIAGNOSTIC);
+    },
+    get_account_sync_diagnostic() {
+      return structuredClone(SYNC_DIAGNOSTIC);
+    },
+    save_logs(args) {
+      if (typeof args.diagnostics !== "string") throw { code: "save_file_write_failed" };
+      return answer("hub-logs-20260930-101500.txt");
+    },
+    save_recovery_words(args) {
+      const count = String(args.words ?? "").trim().split(/\s+/u).filter(Boolean).length;
+      if (!WORD_COUNTS.includes(count)) throw { code: "recovery_words_invalid" };
+      return answer("hub-recovery-words.txt");
+    },
+    /** From the console: the next save's dialog is cancelled. */
+    preview_cancel_next_save() {
+      cancelNext = true;
+      return null;
+    },
+  };
+}

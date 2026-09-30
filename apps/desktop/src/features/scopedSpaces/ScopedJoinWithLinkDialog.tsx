@@ -9,6 +9,7 @@ import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
+import { keepShortCodeCaret } from "../shortCodes/keepShortCodeCaret";
 import { formatShortCodeInput, isInlineCodeError } from "../shortCodes/shortCode";
 
 import { redeemScopedLinkAction } from "./scopedMemberActions";
@@ -259,7 +260,11 @@ export function ScopedJoinDialogView({
               rowsMax={6}
               spellCheck={false}
               autoCapitalize="characters"
-              onChange={(event) => onLinkChange(event.target.value)}
+              onChange={(event) => {
+                onLinkChange(event.target.value);
+                // The reformatted code would put the caret at its end.
+                keepShortCodeCaret(event.target);
+              }}
             />
           </HubField>
           <HubField

@@ -60,6 +60,7 @@ import { RelayStatusToast } from "./RelayStatusToast";
 import {
   ContextColumnContext,
   DEFAULT_OPT_INS,
+  isCompactNav,
   readShellOptIns,
   RegionHostsContext,
   sameOptIns,
@@ -298,9 +299,6 @@ interface MeasuredMetrics extends ShellMetrics {
   dockContext: boolean;
 }
 
-/** System navigation shows its labels from this width (px), unless the experience always or never shows them. */
-const SYSNAV_LABELS_FROM = 1600;
-
 function metricsFor(
   width: number,
   height: number,
@@ -312,7 +310,7 @@ function metricsFor(
     ...optIns,
     width: size,
     short: isShort(height),
-    compactNav: optIns.labelsNever || (!optIns.labelsAlways && width < SYSNAV_LABELS_FROM),
+    compactNav: isCompactNav(width, optIns),
     drawer: size === "compact",
     dockContext,
   };
@@ -563,6 +561,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
       compactNav: measured.compactNav,
       drawer: measured.drawer,
       labelsAlways: measured.labelsAlways,
+      labelsFrom: measured.labelsFrom,
       labelsNever: measured.labelsNever,
       switcherOrientation: measured.switcherOrientation,
       statusDetail: measured.statusDetail,
@@ -575,6 +574,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
       measured.contextToggle,
       measured.drawer,
       measured.labelsAlways,
+      measured.labelsFrom,
       measured.labelsNever,
       measured.searchCopy,
       measured.short,

@@ -15,7 +15,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import { commandErrorCode } from "../../../bridge/backend";
 import {
   SHARED_CONTENT_KINDS,
-  sharedRowMatches,
+  sharedRowShown,
   type SharedContentKind,
   type SharedRow,
 } from "./sharedContentModel";
@@ -54,6 +54,13 @@ export interface SharedContentState<Row> {
 
 export interface SharedContentOptions<Row> {
   load(kind: SharedContentKind, cursor: string | null, limit: number): Promise<SharedPage<Row>>;
+  /**
+   * Rows the panel never shows (a Space channel's blocked authors'). Read anew at each page and
+   * each draw, so a block or an unblock while the panel is open applies at once; a page whose rows
+   * are all hidden counts as one that added nothing, so a long stretch of a blocked author's files
+   * never makes the list read on for a reader who is not there.
+   */
+  hidden?(row: Row): boolean;
   pageSize?: number;
   stallPages?: number;
 }
@@ -98,15 +105,23 @@ export type SharedListView =
   | { kind: "no-match"; more: boolean }
   | { kind: "rows" };
 
-/** `visible` is how many of the tab's rows the search shows. */
-export function sharedListView(state: SharedKindState<unknown>, visible: number): SharedListView {
+/**
+ * `visible` is how many of the tab's rows the search shows, and `unhidden` how many the panel does
+ * not hide: a blocked author's files leave a tab as empty as if they were never shared, not as one
+ * a search found nothing in.
+ */
+export function sharedListView(
+  state: SharedKindState<unknown>,
+  visible: number,
+  unhidden: number = state.rows.length,
+): SharedListView {
   if (state.status === "idle" || (state.status === "loading" && state.rows.length === 0)) {
     return { kind: "loading" };
   }
   if (state.status === "error" && state.failedFirst) return { kind: "failed" };
   if (visible > 0) return { kind: "rows" };
   const more = state.cursor !== null;
-  return state.rows.length === 0 ? { kind: "empty", more } : { kind: "no-match", more };
+  return unhidden === 0 ? { kind: "empty", more } : { kind: "no-match", more };
 }
 
 /** What sits under a tab's rows (pure): a read running, a failed one, the way on, or the end. */
@@ -159,7 +174,7 @@ export function createSharedContent<Row extends SharedRow<unknown, unknown>>(
           status: "ready",
           errorCode: null,
           failedFirst: false,
-          dry: added.some((row) => sharedRowMatches(row, query)) ? 0 : state.dry + 1,
+          dry: added.some((row) => sharedRowShown(row, query, options.hidden)) ? 0 : state.dry + 1,
         };
       });
     } catch (error) {

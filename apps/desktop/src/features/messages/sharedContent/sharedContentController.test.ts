@@ -321,3 +321,92 @@ describe("what a tab shows", () => {
     expect(sharedListFooter(kind({ status: "idle" }), 0)).toBe("none");
   });
 });
+
+describe("rows the panel hides (test round 1, T29j: a blocked author's files)", () => {
+  const hiddenPanel = (blocked: Set<string>, options: { stallPages?: number } = {}) => {
+    const loader = manualLoader();
+    const content: SharedContent<Row> = createSharedContent<Row>({
+      load: loader.load,
+      // The keys name their author: "b-..." is a blocked author's.
+      hidden: (entry) => blocked.has(entry.key.split("-")[0] ?? ""),
+      ...options,
+    });
+    const kind = (which: SharedContentKind = "files") => content.store.getState().kinds[which];
+    return { content, loader, kind };
+  };
+
+  it("keeps hidden rows in what it read, so an unblock needs no new read", async () => {
+    const blocked = new Set(["b"]);
+    const { content, loader, kind } = hiddenPanel(blocked);
+    content.select("files");
+    await answer(loader, 0, { rows: [row("a-1"), row("b-1"), row("a-2")], next: null });
+    expect(kind().rows.map((entry) => entry.key)).toEqual(["a-1", "b-1", "a-2"]);
+    blocked.clear();
+    expect(loader.reads).toHaveLength(1);
+    expect(kind().rows).toHaveLength(3);
+  });
+
+  it("counts a page of only hidden rows as one that added nothing, and stops asking by itself", async () => {
+    const { content, loader, kind } = hiddenPanel(new Set(["b"]), { stallPages: 2 });
+    content.select("files");
+    await answer(loader, 0, { rows: [row("b-1"), row("b-2")], next: "c1" });
+    expect(kind().dry).toBe(1);
+    content.loadMore("files");
+    await answer(loader, 1, { rows: [row("b-3")], next: "c2" });
+    expect(kind().dry).toBe(2);
+    expect(sharedKindStalled(kind(), 2)).toBe(true);
+    content.loadMore("files");
+    expect(loader.reads).toHaveLength(2);
+    content.loadMore("files", { force: true });
+    expect(loader.reads).toHaveLength(3);
+  });
+
+  it("does not count a page as dry when it adds one row the panel shows", async () => {
+    const { content, loader, kind } = hiddenPanel(new Set(["b"]));
+    content.select("files");
+    await answer(loader, 0, { rows: [row("b-1"), row("b-2")], next: "c1" });
+    expect(kind().dry).toBe(1);
+    content.loadMore("files");
+    await answer(loader, 1, { rows: [row("b-3"), row("a-1")], next: "c2" });
+    expect(kind().dry).toBe(0);
+  });
+
+  it("reads who is hidden at each page: a block while the panel is open counts from the next one", async () => {
+    const blocked = new Set<string>();
+    const { content, loader, kind } = hiddenPanel(blocked);
+    content.select("files");
+    await answer(loader, 0, { rows: [row("b-1")], next: "c1" });
+    expect(kind().dry).toBe(0);
+    blocked.add("b");
+    content.loadMore("files");
+    await answer(loader, 1, { rows: [row("b-2")], next: "c2" });
+    expect(kind().dry).toBe(1);
+  });
+
+  it("has no opinion of its own: with no predicate every row counts", async () => {
+    const { content, loader, kind } = panel();
+    content.select("files");
+    await answer(loader, 0, { rows: [row("b-1")], next: "c1" });
+    expect(kind().dry).toBe(0);
+  });
+
+  it("tells a tab whose files are all hidden from one a search found nothing in", () => {
+    const state = (rows: Row[]): SharedKindState<Row> => ({
+      rows,
+      cursor: null,
+      status: "ready",
+      errorCode: null,
+      failedFirst: false,
+      dry: 0,
+    });
+    // Three rows read, all a blocked author's: as empty as if nothing was shared.
+    expect(sharedListView(state([row("b-1"), row("b-2"), row("b-3")]), 0, 0)).toEqual({
+      kind: "empty",
+      more: false,
+    });
+    // Rows the panel shows that a search hides are a search's own "nothing matches".
+    expect(sharedListView(state([row("a-1")]), 0, 1)).toEqual({ kind: "no-match", more: false });
+    // Left out, the count of unhidden rows is all the rows.
+    expect(sharedListView(state([row("a-1")]), 0)).toEqual({ kind: "no-match", more: false });
+  });
+});

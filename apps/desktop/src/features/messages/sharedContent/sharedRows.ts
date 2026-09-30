@@ -68,6 +68,15 @@ export interface ScopedSharedFileOrigin extends ScopedSharedLinkOrigin {
 export type ScopedSharedRow = SharedRow<ScopedSharedFileOrigin, ScopedSharedLinkOrigin>;
 export type ScopedSharedFileRow = Extract<ScopedSharedRow, { kind: "file" }>;
 
+/**
+ * Which rows of a Space channel's panel stay out of it: a blocked author's files and links, as the
+ * timeline collapses their messages (decided as on Discord). `blocked` is the reader's blocked
+ * accounts, current after a Block or an Unblock (`scopedBlockedAuthors`).
+ */
+export function scopedRowHidden(blocked: ReadonlySet<string>): (row: ScopedSharedRow) => boolean {
+  return (row) => blocked.has(row.origin.authorAccountId);
+}
+
 export function scopedSharedRows(page: ScopedSharedContentPage): SharedPage<ScopedSharedRow> {
   return {
     rows: page.entries.map((entry): ScopedSharedRow => {

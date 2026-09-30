@@ -12,6 +12,7 @@ import { formatBytes } from "../../../i18n/format";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { toast } from "../../../shared/ui/overlay/toast";
 import { AttachmentViewer } from "../../../shared/ui/viewer/AttachmentViewer";
+import { useLinkOpener } from "../../messageBody/linkOpen";
 import {
   scopedAttachmentViewerSource,
   scopedFileKind,
@@ -21,7 +22,11 @@ import {
   saveScopedAttachment,
 } from "../../scopedSpaces/scopedAttachmentReceiveActions";
 import type { ScopedJumpOutcome } from "../../scopedSpaces/scopedSearchJump";
-import { scopedAuthor, type ScopedAuthorNaming } from "../../scopedSpaces/scopedTimelineAdapter";
+import {
+  scopedAuthor,
+  scopedBlockedAuthors,
+  type ScopedAuthorNaming,
+} from "../../scopedSpaces/scopedTimelineAdapter";
 
 import { SharedContentPanel } from "./SharedContentPanel";
 import { createSharedContent } from "./sharedContentController";
@@ -34,12 +39,12 @@ import {
   type SharedShowAction,
 } from "./SharedItems";
 import {
+  scopedRowHidden,
   scopedSharedRows,
   type ScopedSharedFileRow,
   type ScopedSharedRow,
 } from "./sharedRows";
 import { useShowInChat, type ShowResult } from "./useShowInChat";
-import { useSharedLinkOpener } from "./useSharedLinkOpener";
 
 /** What a fetch the panel started stands at. */
 type Local = { kind: "downloading" } | { kind: "available" } | { kind: "failed"; code: string };
@@ -80,11 +85,20 @@ export function ScopedSharedContent({
   const { localeTag, messages } = useI18n();
   const text = messages.sharedContent;
   const files = messages.dmFiles;
+  // A blocked author's files and links stay out of the panel, as the timeline collapses their
+  // messages. Who is blocked comes from the contacts, current after a Block or an Unblock; the
+  // rows stay read, so an unblock brings them back at once.
+  const blockedAuthors = useMemo(() => scopedBlockedAuthors(naming.contacts), [naming.contacts]);
+  const hidden = useMemo(() => scopedRowHidden(blockedAuthors), [blockedAuthors]);
+  const hiddenNow = useRef(hidden);
+  hiddenNow.current = hidden;
   const content = useMemo(
     () =>
       createSharedContent<ScopedSharedRow>({
         load: async (kind, cursor, limit) =>
           scopedSharedRows(await scopedSharedContent(spaceId, channelId, kind, cursor, limit)),
+        // Read at each page, so a block while the panel is open counts from the next one.
+        hidden: (row) => hiddenNow.current(row),
       }),
     [spaceId, channelId],
   );
@@ -99,11 +113,15 @@ export function ScopedSharedContent({
 
   const time = useMemo(() => new Intl.DateTimeFormat(localeTag, { dateStyle: "medium" }), [localeTag]);
   const showInChat = useShowInChat();
-  const openLink = useSharedLinkOpener();
+  const openLink = useLinkOpener(naming.localAccountId);
   const root = useRef<HTMLDivElement>(null);
   const [viewing, setViewing] = useState<{ row: ScopedSharedFileRow; open: boolean } | null>(null);
-  // Another channel brings no file of the last one's to the viewer.
+  // Another channel brings no file of the last one's to the viewer, and neither does an author
+  // blocked (here or on another device) since it opened.
   useEffect(() => setViewing(null), [content]);
+  useEffect(() => {
+    if (viewing !== null && hidden(viewing.row)) setViewing(null);
+  }, [hidden, viewing]);
   const viewerSource = useMemo(
     () =>
       viewing === null
@@ -162,6 +180,7 @@ export function ScopedSharedContent({
         scope="channel"
         title={text.titleChannel(channelName)}
         content={content}
+        hidden={hidden}
         onClose={onClose}
         renderRow={(row, layout) =>
           row.kind === "file" ? (

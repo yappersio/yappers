@@ -45,6 +45,18 @@ export function sharedRowMatches(row: SharedRow<unknown, unknown>, query: string
   return needle.length === 0 || foldSearchText(sharedRowText(row)).includes(needle);
 }
 
+/**
+ * Whether a panel shows a row: not one its owner hides (`hidden`: a Space channel hides a blocked
+ * author's, as the timeline collapses their messages), and one the search matches.
+ */
+export function sharedRowShown<Row extends SharedRow<unknown, unknown>>(
+  row: Row,
+  query: string,
+  hidden?: (row: Row) => boolean,
+): boolean {
+  return hidden?.(row) !== true && sharedRowMatches(row, query);
+}
+
 /** The rows a search shows, in their order. */
 export function visibleSharedRows<Row extends SharedRow<unknown, unknown>>(
   rows: readonly Row[],

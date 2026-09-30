@@ -1,7 +1,9 @@
 // Create's backup (design-system 10.13.3). The reveal shows the recovery
-// words as plain text in a numbered, unselectable grid -- never inputs,
-// nothing is typed here -- with a Hide toggle that swaps each word for a
-// fixed row of dots in the same box, and the warning callout. The check asks
+// words as plain text in a numbered grid -- never inputs, nothing is typed
+// here -- that can be selected (test round 1, J: the numbers stay out of a
+// selection), a Hide toggle that swaps each word for a fixed row of dots in
+// the same box, Copy and Save beside it (`RecoveryWordsActions`, their result
+// in the card's reserved feedback area), and the warning callout. The check asks
 // for three positions in secret fields (`type="password"` until each is
 // shown), under which one reserved line holds the help or, after a failed
 // Continue, the error: every field is described by that line, and the error
@@ -15,6 +17,12 @@ import { HubButton } from "../../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../../shared/ui/primitive/HubCallout";
 import { HubField } from "../../../shared/ui/primitive/HubField";
 import { HubSecretField } from "../../../shared/ui/primitive/HubSecretField";
+import { recoveryClipboard } from "../../recovery/recoveryClipboard";
+import {
+  RecoveryWordsButtons,
+  RecoveryWordsStatus,
+  useRecoveryWordsActions,
+} from "../../recovery/RecoveryWordsActions";
 import { OnboardingCard } from "../OnboardingCard";
 
 /** What a hidden word shows: the same dots whatever its length, so nothing leaks. */
@@ -55,11 +63,14 @@ export function BackupReveal({
   const { messages } = useI18n();
   const copy = messages.onboarding;
   const [hidden, setHidden] = useState(false);
+  const recovery = useRecoveryWordsActions(useMemo(() => phrase.join(" "), [phrase]));
   return (
     <OnboardingCard
       step="backup"
       path="create"
       title={copy.backupTitle}
+      feedback={<RecoveryWordsStatus actions={recovery} />}
+      feedbackLines={2}
       actions={
         <>
           <HubButton
@@ -69,6 +80,7 @@ export function BackupReveal({
           >
             {copy.hideWords}
           </HubButton>
+          <RecoveryWordsButtons actions={recovery} />
           <HubButton variant="primary" size="lg" onClick={onWrittenDown}>
             {copy.backedUp}
           </HubButton>
@@ -80,6 +92,8 @@ export function BackupReveal({
         data-part="word-grid"
         data-hidden={hidden ? "" : undefined}
         aria-label={copy.seedWords}
+        // Words copied by hand from a selection leave the clipboard after a minute too.
+        onCopy={() => recoveryClipboard.watch(window.getSelection()?.toString() ?? "")}
       >
         {phrase.map((word, index) => (
           <li key={index} data-scope="onboarding" data-part="word-cell">

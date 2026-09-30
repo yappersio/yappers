@@ -15,6 +15,7 @@ import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
 import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
+import { keepShortCodeCaret } from "../shortCodes/keepShortCodeCaret";
 import {
   formatShortCodeInput,
   isInlineCodeError,
@@ -237,6 +238,8 @@ export function AddFriendDialog({
             setCode(formatShortCodeInput(event.target.value, "friend"));
             setLocalError(null);
             setShownErrorCode(null);
+            // The reformatted text would put the caret at the end of the code.
+            keepShortCodeCaret(event.target);
           }}
           autoComplete="off"
           autoCapitalize="characters"

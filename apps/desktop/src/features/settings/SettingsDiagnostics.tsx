@@ -1,7 +1,9 @@
-import { Copy, RefreshCw } from "lucide-react";
+import { Copy, RefreshCw, Save } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import { useSingleFlight } from "../../shared/hooks/singleFlight";
+import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton, HubIconButton, type HubButtonState } from "../../shared/ui/primitive/HubButton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
@@ -17,6 +19,7 @@ import {
   unresolvedRoutes,
   type DiagnosticsSnapshot,
 } from "./diagnosticsModel";
+import { runSaveLogs, saveLogsNotice } from "./saveLogs";
 import { SettingsGroup, SettingsResult, SettingsRow } from "./SettingsPage";
 
 const NO_SPACES: readonly string[] = [];
@@ -27,7 +30,9 @@ const NO_SPACES: readonly string[] = [];
  * facts a bug report needs, and copies them as a plain-text report
  * (`diagnosticsReport`). Refresh reads again, and so does Copy diagnostics, so
  * the report is never older than the click. A part that cannot be read says so
- * and leaves the others alone.
+ * and leaves the others alone. Save logs (T26) writes the same report and the
+ * desktop's recent log to a file the user picks (`saveLogs.ts`): one save at a
+ * time, and a toast names the file or says why it failed.
  */
 export function SettingsDiagnostics() {
   const { messages } = useI18n();
@@ -63,13 +68,30 @@ export function SettingsDiagnostics() {
     };
   }, [read]);
 
+  // A second press while the dialog is open or the file is being written does nothing.
+  const [saveState, setSaveState] = useState<HubButtonState>("idle");
+  const saveLogs = useSingleFlight(
+    useCallback(async () => {
+      setSaveState("busy");
+      try {
+        const result = await runSaveLogs(async () => diagnosticsReport(await read()));
+        const notice = saveLogsNotice(result, messages.diagnostics);
+        if (notice !== null) toast.show(notice);
+      } finally {
+        setSaveState("idle");
+      }
+    }, [messages.diagnostics, read]),
+  );
+
   return (
     <DiagnosticsView
       snapshot={snapshot}
       reading={reading}
       copyState={copyAction.state}
+      saveState={saveState}
       onRefresh={() => void read()}
       onCopy={() => copyAction.copy(async () => diagnosticsReport(await read()))}
+      onSaveLogs={() => void saveLogs()}
     />
   );
 }
@@ -98,15 +120,20 @@ export function DiagnosticsView({
   snapshot,
   reading,
   copyState,
+  saveState,
   onRefresh,
   onCopy,
+  onSaveLogs,
 }: {
   /** `null` until the first reading arrives. */
   snapshot: DiagnosticsSnapshot | null;
   reading: boolean;
   copyState: HubButtonState;
+  /** Save logs: busy while the dialog is open and the file is written. */
+  saveState: HubButtonState;
   onRefresh(): void;
   onCopy(): void;
+  onSaveLogs(): void;
 }) {
   const { messages } = useI18n();
   const text = messages.diagnostics;
@@ -134,6 +161,20 @@ export function DiagnosticsView({
               disabled={reading}
               onClick={onRefresh}
             />
+          </div>
+        </SettingsRow>
+        <SettingsRow label={text.logsLabel} description={text.logsHint}>
+          <div data-scope="settings-page" data-part="actions">
+            <HubButton
+              type="button"
+              variant="secondary"
+              size="sm"
+              icon={<Save aria-hidden="true" size={14} />}
+              state={saveState}
+              onClick={onSaveLogs}
+            >
+              {text.saveLogs}
+            </HubButton>
           </div>
         </SettingsRow>
       </SettingsGroup>

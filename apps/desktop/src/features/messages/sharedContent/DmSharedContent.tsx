@@ -12,6 +12,7 @@ import { formatBytes } from "../../../i18n/format";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { AttachmentViewer } from "../../../shared/ui/viewer/AttachmentViewer";
 import { toast } from "../../../shared/ui/overlay/toast";
+import { useLinkOpener } from "../../messageBody/linkOpen";
 import { scopedFileKind } from "../../scopedSpaces/ScopedMessageAttachmentView";
 import { dmFetchRetryable } from "../dmAttachmentModel";
 import { dmTransfers, effectiveDmAttachment, useDmTransfer, type DmFileTarget } from "../dmAttachmentStore";
@@ -30,7 +31,6 @@ import {
 } from "./SharedItems";
 import { dmSharedRows, dmSharedSignal, type DmSharedFileRow, type DmSharedRow } from "./sharedRows";
 import { useShowInChat, type ShowInChat } from "./useShowInChat";
-import { useSharedLinkOpener } from "./useSharedLinkOpener";
 
 /** The panel of the conversation with `peerAccountId`. */
 export function DmSharedContent({
@@ -77,7 +77,7 @@ export function DmSharedContent({
 
   const time = useMemo(() => new Intl.DateTimeFormat(localeTag, { dateStyle: "medium" }), [localeTag]);
   const showInChat = useShowInChat();
-  const openLink = useSharedLinkOpener();
+  const openLink = useLinkOpener(accountId);
   const root = useRef<HTMLDivElement>(null);
   const [viewing, setViewing] = useState<{ row: DmSharedFileRow; open: boolean } | null>(null);
   // Another conversation, or an emptied one, brings no file of the last one's to the viewer.

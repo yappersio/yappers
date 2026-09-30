@@ -8,6 +8,7 @@ import type {
 } from "../../bridge/diagnosticsBridge";
 import type { RelaySettings } from "../../bridge/relaySettingsBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
+import { byRole } from "../../test/markup";
 import type { HubButtonState } from "../../shared/ui/primitive/HubButton";
 import { pathFacts, type DiagnosticsSnapshot } from "./diagnosticsModel";
 import { DiagnosticsView } from "./SettingsDiagnostics";
@@ -112,11 +113,13 @@ function render({
   snapshot = SNAPSHOT,
   reading = false,
   copyState = "idle",
+  saveState = "idle",
   locale = "en",
 }: {
   snapshot?: DiagnosticsSnapshot | null;
   reading?: boolean;
   copyState?: HubButtonState;
+  saveState?: HubButtonState;
   locale?: "en" | "tr";
 } = {}) {
   return renderToStaticMarkup(
@@ -125,8 +128,10 @@ function render({
         snapshot={snapshot}
         reading={reading}
         copyState={copyState}
+        saveState={saveState}
         onRefresh={() => {}}
         onCopy={() => {}}
+        onSaveLogs={() => {}}
       />
     </I18nProvider>,
   );
@@ -257,8 +262,27 @@ describe("DiagnosticsView", () => {
     expect(render()).not.toMatch(/aria-label="Refresh diagnostics"[^>]*aria-disabled/u);
   });
 
+  it("offers Save logs beside the report, from the first render, and says what stays out of the file", () => {
+    for (const html of [render({ snapshot: null }), render()]) {
+      expect(byRole(html, "button", "Save logs")).not.toBeNull();
+      expect(html).toContain("The recent logs, with this report at the top, in a file you choose.");
+      expect(html).toContain("message text and recovery words are never logged");
+    }
+  });
+
+  it("shows Save logs busy while the dialog is open, and only then", () => {
+    expect(byRole(render({ saveState: "busy" }), "button", "Save logs")?.attrs["data-state"]).toBe("busy");
+    expect(byRole(render(), "button", "Save logs")?.attrs["data-state"]).toBe("idle");
+    // A busy save leaves Copy diagnostics alone.
+    expect(byRole(render({ saveState: "busy" }), "button", "Copy diagnostics")?.attrs["data-state"]).toBe(
+      "idle",
+    );
+  });
+
   it("is in Turkish too", () => {
     const html = render({ locale: "tr" });
+    expect(byRole(html, "button", "G\u{fc}nl\u{fc}kleri kaydet")).not.toBeNull();
+    expect(html).toContain("Son g\u{fc}nl\u{fc}kler, en \u{fc}stte bu raporla birlikte");
     expect(html).toContain("Tan\u0131lama");
     expect(html).toContain("Tan\u0131lamay\u0131 kopyala");
     expect(html).toContain('aria-label="Tan\u0131lamay\u0131 yenile"');

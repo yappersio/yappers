@@ -38,8 +38,8 @@ tauri = { version = "=2.11.5", features = ["tray-icon"] }
 thiserror.workspace = true
 # `net` resolves a link image's host itself; `io-util` serves its tests.
 tokio = { workspace = true, features = ["net", "io-util"] }
-# MC3 latency trace: both already pinned in the workspace and locked for
-# hub-app; the subscriber is installed only when `HUB_TRACE_LATENCY` is set.
+# The log ring behind "Save logs" (T26, `log_capture.rs`) and the MC3 latency
+# trace: both already pinned in the workspace and locked for hub-app.
 tracing.workspace = true
 tracing-subscriber.workspace = true
 zeroize.workspace = true

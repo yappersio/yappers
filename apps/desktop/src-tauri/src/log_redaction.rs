@@ -1,0 +1,461 @@
+//! Takes the secrets out of the text "Save logs" writes (test round 1, T26).
+//!
+//! The log lines and the diagnostics are made of fields that carry no secret, and the types that
+//! do hold one print `[REDACTED]`. This pass is the second line: it cuts whatever is *shaped* like
+//! a secret out of the finished text, so a line added tomorrow cannot leak one. Five passes, each
+//! over the text the one before left:
+//!
+//! 1. links: the user info of any URL, and the whole body of an `iroh-hub://` deep link (an
+//!    invite or a join link is a secret in itself);
+//! 2. word lists: twelve or more lowercase words of three to eight letters in a row -- the shape
+//!    of recovery words. This runs before the named secrets, whose value ends at a blank and
+//!    would leave the eleven words after the first one to be found here;
+//! 3. named secrets: the value after a name that says it is one (`password`, `seed`, `token`,
+//!    `authorization`, anything ending in `key`, ...) and an `=` or a `:`, quoted or not;
+//! 4. byte arrays: a list of 16 or more numbers 0 to 255, which is how `Debug` prints a key or an
+//!    id -- cut to its first four bytes, the short form an id has everywhere else in Hub;
+//! 5. long tokens: a run of 32 or more letters, digits, `_` and `-`. A hex run keeps its first
+//!    eight digits (the ids of a log line stay comparable between two devices), any other run
+//!    with both letters and digits goes whole.
+//!
+//! Message text and recovery words are never written to a log in the first place; that is the
+//! rule, and this pass only catches a slip of it. The result of a pass is stable: redacting
+//! redacted text changes nothing.
+
+const REDACTED: &str = "[redacted]";
+const REDACTED_WORDS: &str = "[redacted words]";
+/// The characters of a hex run that stay.
+const HEX_KEPT: usize = 8;
+/// A run this long, of letters and digits, is taken for a key or a token.
+const MIN_TOKEN_LEN: usize = 32;
+/// A list this long, of small numbers, is taken for a key or an id.
+const MIN_BYTE_ARRAY: usize = 16;
+/// The numbers of a byte array that stay.
+const BYTES_KEPT: usize = 4;
+/// A run this long, of short lowercase words, is taken for recovery words.
+const MIN_RECOVERY_WORDS: usize = 12;
+/// What a name must contain to be taken for the name of a secret (lowercase).
+const SECRET_NAME_PARTS: [&str; 15] = [
+    "password",
+    "passwd",
+    "passphrase",
+    "secret",
+    "seed",
+    "mnemonic",
+    "token",
+    "credential",
+    "authorization",
+    "cookie",
+    "bearer",
+    "private",
+    "phrase",
+    "words",
+    "pairingcode",
+];
+/// The codes of a friend, an invite, a join or a Space, which anyone holding can use.
+const SECRET_CODE_NAMES: [&str; 5] = [
+    "invitecode",
+    "friendcode",
+    "joincode",
+    "shortcode",
+    "spacecode",
+];
+
+/// `text` with everything shaped like a secret cut out (see the module doc).
+pub(crate) fn redact_secrets(text: &str) -> String {
+    let text = redact_links(text);
+    let text = redact_word_runs(&text);
+    let text = redact_named_secrets(&text);
+    let text = redact_byte_arrays(&text);
+    redact_long_tokens(&text)
+}
+
+/// A text copied with some of its ranges replaced. Ranges come in order and never overlap, and
+/// always begin and end next to an ASCII byte, so they are on character boundaries.
+struct Rewrite<'a> {
+    text: &'a str,
+    out: String,
+    copied: usize,
+}
+
+impl<'a> Rewrite<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            out: String::with_capacity(text.len()),
+            copied: 0,
+        }
+    }
+
+    fn replace(&mut self, start: usize, end: usize, with: &str) {
+        if let Some(kept) = self.text.get(self.copied..start) {
+            self.out.push_str(kept);
+            self.out.push_str(with);
+            self.copied = end;
+        }
+    }
+
+    fn finish(mut self) -> String {
+        if let Some(rest) = self.text.get(self.copied..) {
+            self.out.push_str(rest);
+        }
+        self.out
+    }
+}
+
+/// How many bytes from `from` on satisfy `keep`.
+fn run_len(bytes: &[u8], from: usize, keep: fn(u8) -> bool) -> usize {
+    bytes.get(from..).map_or(0, |rest| {
+        rest.iter().take_while(|&&byte| keep(byte)).count()
+    })
+}
+
+fn is_ident_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn is_token_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'
+}
+
+fn is_blank(byte: u8) -> bool {
+    byte == b' ' || byte == b'\t'
+}
+
+// -- Links --
+
+fn is_scheme_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'.' | b'-')
+}
+
+/// Where a link ends: at the first space, quote, bracket or comma after `from`.
+fn link_end(bytes: &[u8], from: usize) -> usize {
+    let stop = |byte: u8| {
+        byte.is_ascii_whitespace()
+            || matches!(
+                byte,
+                b'"' | b'\'' | b'<' | b'>' | b')' | b']' | b'}' | b',' | b'\\'
+            )
+    };
+    bytes.get(from..).map_or(from, |rest| {
+        from + rest
+            .iter()
+            .position(|&byte| stop(byte))
+            .unwrap_or(rest.len())
+    })
+}
+
+/// The `@` that ends the user info of the link whose body spans `body..end`, if it has any.
+fn userinfo_end(bytes: &[u8], body: usize, end: usize) -> Option<usize> {
+    let authority = bytes.get(body..end)?;
+    let authority_len = authority
+        .iter()
+        .position(|&byte| matches!(byte, b'/' | b'?' | b'#'))
+        .unwrap_or(authority.len());
+    let at = authority
+        .get(..authority_len)?
+        .iter()
+        .rposition(|&byte| byte == b'@')?;
+    (at > 0).then_some(body + at)
+}
+
+fn redact_links(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut rewrite = Rewrite::new(text);
+    let mut from = 0;
+    while let Some(found) = bytes
+        .get(from..)
+        .and_then(|rest| rest.windows(3).position(|window| window == b"://"))
+    {
+        let colon = from + found;
+        let body = colon + 3;
+        // A link this pass redacted already: its marker is not a body to redact again.
+        if text
+            .get(body..)
+            .is_some_and(|rest| rest.starts_with(REDACTED))
+        {
+            from = body + REDACTED.len();
+            continue;
+        }
+        let end = link_end(bytes, body);
+        let scheme_start = bytes
+            .get(..colon)
+            .and_then(|head| head.iter().rposition(|&byte| !is_scheme_byte(byte)))
+            .map_or(0, |at| at + 1);
+        let scheme = text.get(scheme_start..colon).unwrap_or("");
+        if end > body {
+            if scheme.to_ascii_lowercase().ends_with("iroh-hub") {
+                rewrite.replace(body, end, REDACTED);
+            } else if let Some(at) = userinfo_end(bytes, body, end) {
+                rewrite.replace(body, at, REDACTED);
+            }
+        }
+        from = end.max(body);
+    }
+    rewrite.finish()
+}
+
+// -- Named secrets --
+
+/// Whether `name` (an identifier) says its value is a secret.
+fn is_secret_name(name: &str) -> bool {
+    if name.len() < 3 || name.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    let plain = lower.replace('_', "");
+    lower.ends_with("key")
+        || SECRET_NAME_PARTS.iter().any(|part| plain.contains(part))
+        || SECRET_CODE_NAMES.iter().any(|part| plain.contains(part))
+}
+
+/// Where the value of a secret begins, if `name_end` (the end of its name) is followed by an `=`
+/// or a `:`: after a closing quote (JSON prints the name in quotes), the separator and blanks.
+fn value_start(bytes: &[u8], name_end: usize) -> Option<usize> {
+    let mut at = name_end;
+    if bytes.get(at) == Some(&b'"') {
+        at += 1;
+    }
+    at += run_len(bytes, at, is_blank);
+    match bytes.get(at) {
+        Some(b'=') => at += 1,
+        // `::` is a path, not a separator.
+        Some(b':') if bytes.get(at + 1) != Some(&b':') => at += 1,
+        _ => return None,
+    }
+    Some(at + run_len(bytes, at, is_blank))
+}
+
+/// Where a quoted piece opened at `open` ends: after its closing quote, or at the end of the line.
+fn quoted_end(bytes: &[u8], open: usize) -> usize {
+    let quote = bytes.get(open).copied().unwrap_or(b'"');
+    let mut at = open + 1;
+    while let Some(&byte) = bytes.get(at) {
+        match byte {
+            b'\n' | b'\r' => return at,
+            b'\\' => {
+                at += 1;
+                if matches!(bytes.get(at), Some(b'\n' | b'\r') | None) {
+                    return at;
+                }
+                at += 1;
+            }
+            _ if byte == quote => return at + 1,
+            _ => at += 1,
+        }
+    }
+    bytes.len()
+}
+
+/// Where a value that begins at `start` ends: at the first blank, comma, semicolon or `&` outside
+/// brackets and quotes, at a bracket that closes something the value did not open, or at the end
+/// of the line. `Some("x")` and `Token(a b)` are one value each.
+fn value_end(bytes: &[u8], start: usize) -> usize {
+    let mut depth = 0_usize;
+    let mut at = start;
+    while let Some(&byte) = bytes.get(at) {
+        match byte {
+            b'\n' | b'\r' => break,
+            b'"' | b'\'' => {
+                at = quoted_end(bytes, at);
+                continue;
+            }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+            }
+            b' ' | b'\t' | b',' | b';' | b'&' | b'<' | b'>' if depth == 0 => break,
+            _ => {}
+        }
+        at += 1;
+    }
+    at
+}
+
+fn redact_named_secrets(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut rewrite = Rewrite::new(text);
+    let mut at = 0;
+    while at < bytes.len() {
+        if !is_ident_byte(bytes[at]) {
+            at += 1;
+            continue;
+        }
+        let name_end = at + run_len(bytes, at, is_ident_byte);
+        let secret = text.get(at..name_end).is_some_and(is_secret_name);
+        let start = if secret {
+            value_start(bytes, name_end)
+        } else {
+            None
+        };
+        at = match start {
+            Some(start) => {
+                let mut end = value_end(bytes, start);
+                // "Authorization: Bearer abc": the scheme is not the secret, what follows it is.
+                let scheme = text.get(start..end).unwrap_or("");
+                if scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("basic") {
+                    let next = end + run_len(bytes, end, is_blank);
+                    end = value_end(bytes, next);
+                }
+                if end > start {
+                    rewrite.replace(start, end, REDACTED);
+                }
+                end.max(name_end)
+            }
+            None => name_end,
+        };
+    }
+    rewrite.finish()
+}
+
+// -- Byte arrays --
+
+/// A list of small numbers, `[171, 205, ...]`, as `Debug` prints a byte array.
+struct ByteArray {
+    /// One past its closing bracket.
+    end: usize,
+    count: usize,
+    head: [u8; BYTES_KEPT],
+}
+
+/// The byte array opened at `open` (a `[`), if it is one of [`MIN_BYTE_ARRAY`] numbers or more.
+fn parse_byte_array(bytes: &[u8], open: usize) -> Option<ByteArray> {
+    let mut at = open + 1;
+    let mut count = 0_usize;
+    let mut head = [0_u8; BYTES_KEPT];
+    loop {
+        at += run_len(bytes, at, |byte| byte.is_ascii_whitespace());
+        if bytes.get(at) == Some(&b']') && count > 0 {
+            return (count >= MIN_BYTE_ARRAY).then_some(ByteArray {
+                end: at + 1,
+                count,
+                head,
+            });
+        }
+        let digits = run_len(bytes, at, |byte| byte.is_ascii_digit());
+        if digits == 0 {
+            return None;
+        }
+        let value = std::str::from_utf8(bytes.get(at..at + digits)?)
+            .ok()?
+            .parse::<u8>()
+            .ok()?;
+        if let Some(slot) = head.get_mut(count) {
+            *slot = value;
+        }
+        count += 1;
+        at += digits;
+        at += run_len(bytes, at, |byte| byte.is_ascii_whitespace());
+        match bytes.get(at) {
+            Some(b',') => at += 1,
+            Some(b']') => {}
+            _ => return None,
+        }
+    }
+}
+
+fn redact_byte_arrays(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut rewrite = Rewrite::new(text);
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] != b'[' {
+            at += 1;
+            continue;
+        }
+        match parse_byte_array(bytes, at) {
+            Some(array) => {
+                let head = array.head.map(|byte| byte.to_string()).join(", ");
+                let summary = format!("[{head}, ...redacted ({} bytes)]", array.count);
+                rewrite.replace(at, array.end, &summary);
+                at = array.end;
+            }
+            None => at += 1,
+        }
+    }
+    rewrite.finish()
+}
+
+// -- Long tokens --
+
+fn redact_long_tokens(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut rewrite = Rewrite::new(text);
+    let mut at = 0;
+    while at < bytes.len() {
+        if !is_token_byte(bytes[at]) {
+            at += 1;
+            continue;
+        }
+        let end = at + run_len(bytes, at, is_token_byte);
+        let run = bytes.get(at..end).unwrap_or(&[]);
+        if run.len() >= MIN_TOKEN_LEN {
+            if run.iter().all(u8::is_ascii_hexdigit) {
+                let kept = text.get(at..at + HEX_KEPT).unwrap_or("");
+                rewrite.replace(at, end, &format!("{kept}...{REDACTED}"));
+            } else if run.iter().any(u8::is_ascii_digit) && run.iter().any(u8::is_ascii_alphabetic)
+            {
+                rewrite.replace(at, end, REDACTED);
+            }
+        }
+        at = end;
+    }
+    rewrite.finish()
+}
+
+// -- Word lists --
+
+/// The words, single-spaced and all lowercase, from `start` on: where they end and how many.
+fn word_run(bytes: &[u8], start: usize) -> (usize, usize) {
+    let mut at = start;
+    let mut end = start;
+    let mut words = 0;
+    loop {
+        let len = run_len(bytes, at, |byte| byte.is_ascii_lowercase());
+        let after = at + len;
+        let whole = bytes
+            .get(after)
+            .is_none_or(|&byte| !is_token_byte(byte) && byte != b'\'');
+        if !(3..=8).contains(&len) || !whole {
+            break;
+        }
+        words += 1;
+        end = after;
+        let more = bytes.get(after) == Some(&b' ')
+            && bytes.get(after + 1).is_some_and(u8::is_ascii_lowercase);
+        if !more {
+            break;
+        }
+        at = after + 1;
+    }
+    (end, words)
+}
+
+fn redact_word_runs(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut rewrite = Rewrite::new(text);
+    let mut at = 0;
+    while at < bytes.len() {
+        let starts_word =
+            bytes[at].is_ascii_lowercase() && (at == 0 || !is_token_byte(bytes[at - 1]));
+        if !starts_word {
+            at += 1;
+            continue;
+        }
+        let (end, words) = word_run(bytes, at);
+        if words >= MIN_RECOVERY_WORDS {
+            rewrite.replace(at, end, REDACTED_WORDS);
+            at = end;
+        } else {
+            at += run_len(bytes, at, |byte| byte.is_ascii_lowercase()).max(1);
+        }
+    }
+    rewrite.finish()
+}
+
+#[cfg(test)]
+#[path = "log_redaction_tests.rs"]
+mod tests;

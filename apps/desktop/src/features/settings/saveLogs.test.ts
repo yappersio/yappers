@@ -1,0 +1,112 @@
+import { describe, expect, it, vi } from "vitest";
+
+import type { SavedFile } from "../../bridge/saveFilesBridge";
+import { enCatalog } from "../../i18n/catalogs/en";
+import { trCatalog } from "../../i18n/catalogs/tr";
+import { runSaveLogs, saveLogsNotice } from "./saveLogs";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+}));
+
+const REPORT = "Hub diagnostics\nRead at 2026-09-30T12:34:56.000Z\n";
+type Save = (report: string) => Promise<SavedFile | null>;
+const CODES = [
+  "save_file_busy",
+  "save_file_write_failed",
+  "save_file_unavailable",
+  "save_logs_diagnostics_too_large",
+];
+
+describe("runSaveLogs (test round 1, T26)", () => {
+  it("makes the report once and hands exactly it to the save dialog", async () => {
+    const makeReport = vi.fn(async () => REPORT);
+    const save = vi.fn<Save>(async () => ({ destination: "C:\\logs\\hub-logs.txt" }));
+    await expect(runSaveLogs(makeReport, save)).resolves.toEqual({
+      kind: "saved",
+      destination: "C:\\logs\\hub-logs.txt",
+    });
+    expect(makeReport).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith(REPORT);
+  });
+
+  it("makes a fresh report for every run, so the file is never older than the click", async () => {
+    let reading = 0;
+    const makeReport = async () => `reading ${++reading}`;
+    const save = vi.fn<Save>(async () => null);
+    await runSaveLogs(makeReport, save);
+    await runSaveLogs(makeReport, save);
+    expect(save.mock.calls.map(([report]) => report)).toEqual(["reading 1", "reading 2"]);
+  });
+
+  it("says nothing was saved when the user cancelled the dialog", async () => {
+    await expect(runSaveLogs(async () => REPORT, async () => null)).resolves.toEqual({
+      kind: "cancelled",
+    });
+  });
+
+  it("turns a refusal into its code, and never throws", async () => {
+    const refuse = (code: string) => async () => {
+      throw { code };
+    };
+    for (const code of CODES) {
+      await expect(runSaveLogs(async () => REPORT, refuse(code))).resolves.toEqual({
+        kind: "failed",
+        code,
+      });
+    }
+    // Something that is not a refusal is an unreachable backend.
+    await expect(
+      runSaveLogs(async () => REPORT, async () => {
+        throw new Error("boom");
+      }),
+    ).resolves.toEqual({ kind: "failed", code: "backend_unavailable" });
+  });
+
+  it("fails on its own when the report cannot be made, without opening the dialog", async () => {
+    const save = vi.fn<Save>(async () => null);
+    const result = await runSaveLogs(async () => {
+      throw new Error("no report");
+    }, save);
+    expect(result).toEqual({ kind: "failed", code: "backend_unavailable" });
+    expect(save).not.toHaveBeenCalled();
+  });
+});
+
+describe("saveLogsNotice", () => {
+  const catalogs = [
+    ["English", enCatalog.diagnostics],
+    ["Turkish", trCatalog.diagnostics],
+  ] as const;
+
+  it.each(catalogs)("names the file in %s when it was saved", (_, text) => {
+    const notice = saveLogsNotice({ kind: "saved", destination: "D:\\Reports\\hub-logs.txt" }, text);
+    expect(notice).toMatchObject({ tone: "positive" });
+    expect(notice?.title).toContain("D:\\Reports\\hub-logs.txt");
+  });
+
+  it.each(catalogs)("says nothing in %s after a cancel", (_, text) => {
+    expect(saveLogsNotice({ kind: "cancelled" }, text)).toBeNull();
+  });
+
+  it.each(catalogs)("says why it failed in plain words in %s", (_, text) => {
+    const titles = new Set<string>();
+    for (const code of [...CODES, "something_unheard_of", "backend_unavailable"]) {
+      const notice = saveLogsNotice({ kind: "failed", code }, text);
+      expect(notice).toMatchObject({ tone: "danger" });
+      expect(notice?.title).not.toContain(code);
+      titles.add(notice?.title ?? "");
+    }
+    // Four codes have words of their own; every other failure shares one line.
+    expect(titles.size).toBe(CODES.length + 1);
+  });
+
+  it("tells a full disk or a locked folder to pick another place", () => {
+    const write = saveLogsNotice({ kind: "failed", code: "save_file_write_failed" }, enCatalog.diagnostics);
+    expect(write?.title).toBe(
+      "Couldn't write the file. Pick a place you can save to, such as your Documents folder.",
+    );
+    const busy = saveLogsNotice({ kind: "failed", code: "save_file_busy" }, enCatalog.diagnostics);
+    expect(busy?.title).toBe("A save window is already open. Finish it, then try again.");
+  });
+});

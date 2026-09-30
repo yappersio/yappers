@@ -4,7 +4,13 @@ import { enCatalog } from "../../i18n/catalogs/en";
 import { trCatalog } from "../../i18n/catalogs/tr";
 import { friendFieldError } from "../people/PeopleDialogs";
 
-import { formatShortCodeInput, isInlineCodeError, parseInviteInput } from "./shortCode";
+import {
+  formatShortCodeInput,
+  isInlineCodeError,
+  parseInviteInput,
+  shortCodeCaret,
+  type ShortCodeKind,
+} from "./shortCode";
 
 describe("formatShortCodeInput: a code as it is typed", () => {
   it("uppercases and groups a friend code 5 + 5, and a Space code 4 + 4", () => {
@@ -138,5 +144,99 @@ describe("a code's failures, in words", () => {
       "That's a Space code. Use it in Join with a code or link.",
     );
     expect(friendFieldError("code_expired", text, codes)).toBe(text.error("code_expired"));
+  });
+});
+
+describe("shortCodeCaret: the caret stays where the person edits (test round 1, B1)", () => {
+  /** One keystroke: the text after it, what the field shows of it, and where the caret goes. */
+  function edit(kind: ShortCodeKind, shown: string, at: number, insert: string, remove = 0) {
+    const typed = shown.slice(0, at) + insert + shown.slice(at + remove);
+    const next = formatShortCodeInput(typed, kind);
+    return { typed, next, caret: shortCodeCaret(typed, at + insert.length, next) };
+  }
+
+  /** How many characters of the code (not a dash or a space) stand before `caret`. */
+  const codeBefore = (text: string, caret: number) => text.slice(0, caret).replace(/[-\s]/gu, "").length;
+
+  it("keeps the caret beside a character typed in the middle of a friend code", () => {
+    // ABCDE-FGH, an X typed after C: the groups move, the caret stays after the X.
+    const { next, caret } = edit("friend", "ABCDE-FGH", 3, "X");
+    expect(next).toBe("ABCXD-EFGH");
+    expect(caret).toBe(4);
+  });
+
+  it("keeps the caret where a character was deleted from the middle", () => {
+    // ABCDE-FGHJK, the C deleted: the dash moves, the caret stays between B and D.
+    const { next, caret } = edit("friend", "ABCDE-FGHJK", 2, "", 1);
+    expect(next).toBe("ABDEF-GHJK");
+    expect(caret).toBe(2);
+  });
+
+  it("keeps the caret in a Space code too", () => {
+    const { next, caret } = edit("space", "ABCD-EFG", 1, "X");
+    expect(next).toBe("AXBC-DEFG");
+    expect(caret).toBe(2);
+  });
+
+  it("keeps the caret after a character typed at the end of the first group of a full code", () => {
+    // ABCDE|-FGHJK, an X typed there: the code grows past 10 characters, the dash goes, and the
+    // caret stays after the X.
+    const { next, caret } = edit("friend", "ABCDE-FGHJK", 5, "X");
+    expect(next).toBe("ABCDEXFGHJK");
+    expect(caret).toBe(6);
+  });
+
+  it("leaves the caret where it was when the formatting changed nothing", () => {
+    expect(shortCodeCaret("ABCDE-FGH", 9, "ABCDE-FGH")).toBe(9);
+    expect(shortCodeCaret("ABCDE-FGH", 3, "ABCDE-FGH")).toBe(3);
+    // A long invite is left as typed, and so is its caret.
+    expect(shortCodeCaret("hubinvite1:abc", 4, "hubinvite1:abc")).toBe(4);
+  });
+
+  it("follows a lowercase letter typed in the middle that the field makes uppercase", () => {
+    const { next, caret } = edit("friend", "ABCDE-FGH", 7, "z");
+    expect(next).toBe("ABCDE-FZGH");
+    expect(caret).toBe(8);
+  });
+
+  it("puts the caret after the dash a person just typed, not before it", () => {
+    // "ABCDE" then a dash: the field keeps the dash as typed, so the caret is where it was.
+    const dash = edit("friend", "ABCDE", 5, "-");
+    expect(dash.next).toBe("ABCDE-");
+    expect(dash.caret).toBe(6);
+    // A space typed inside a group is only a separator: it shows as nothing, and the caret stays.
+    const spaced = edit("friend", "ABCD", 2, " ");
+    expect(spaced.next).toBe("ABCD");
+    expect(spaced.caret).toBe(2);
+    // A dash typed where the field draws one of its own is passed over.
+    expect(shortCodeCaret("ABC-DEFGHJ", 4, "ABC-DEFGHJ")).toBe(4);
+    expect(shortCodeCaret("ABCDE-FGHJ-", 11, "ABCDE-FGHJ")).toBe(10);
+  });
+
+  it("takes a caret after a paste to the end of what was pasted", () => {
+    const typed = "abcde fghjk";
+    const next = formatShortCodeInput(typed, "friend");
+    expect(next).toBe("ABCDE-FGHJK");
+    expect(shortCodeCaret(typed, typed.length, next)).toBe(next.length);
+  });
+
+  it("keeps the number of code characters before the caret at every edit of a code", () => {
+    for (const kind of ["friend", "space"] as const) {
+      const code = kind === "friend" ? "ABCDE-FGHJK" : "ABCD-EFGH";
+      for (let at = 0; at <= code.length; at += 1) {
+        const inserted = edit(kind, code, at, "K");
+        expect(codeBefore(inserted.next, inserted.caret), `${kind} insert at ${at}`).toBe(
+          codeBefore(inserted.typed, at + 1),
+        );
+        expect(inserted.caret).toBeLessThanOrEqual(inserted.next.length);
+        if (at < code.length) {
+          const removed = edit(kind, code, at, "", 1);
+          expect(codeBefore(removed.next, removed.caret), `${kind} delete at ${at}`).toBe(
+            codeBefore(removed.typed, at),
+          );
+          expect(removed.caret).toBeLessThanOrEqual(removed.next.length);
+        }
+      }
+    }
   });
 });

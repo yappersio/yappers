@@ -16,6 +16,25 @@ export const diagnosticsMessages = {
   copy: "Copy diagnostics",
   copied: "Diagnostics copied",
   copyFailed: "Couldn't copy the diagnostics.",
+  logsLabel: "Logs",
+  logsHint:
+    "The recent logs, with this report at the top, in a file you choose. Keys, tokens, passwords and links are cut out; message text and recovery words are never logged.",
+  saveLogs: "Save logs",
+  logsSaved: (destination: string) => `Logs saved to ${destination}`,
+  saveLogsFailed: (code: string): string => {
+    switch (code) {
+      case "save_file_busy":
+        return "A save window is already open. Finish it, then try again.";
+      case "save_file_write_failed":
+        return "Couldn't write the file. Pick a place you can save to, such as your Documents folder.";
+      case "save_file_unavailable":
+        return "Saving a file isn't available here.";
+      case "save_logs_diagnostics_too_large":
+        return "The report is too large to save.";
+      default:
+        return "Couldn't save the logs. Try again.";
+    }
+  },
   unavailableLabel: "Couldn't be read",
   buildTitle: "This build",
   version: "Version",

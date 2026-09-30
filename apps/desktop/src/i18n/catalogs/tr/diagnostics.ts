@@ -14,6 +14,25 @@ export const diagnosticsMessages: MessageCatalog["diagnostics"] = {
   copy: "Tanılamayı kopyala",
   copied: "Tanılama kopyalandı",
   copyFailed: "Tanılama kopyalanamadı.",
+  logsLabel: "Günlükler",
+  logsHint:
+    "Son günlükler, en üstte bu raporla birlikte, seçtiğin bir dosyada. Anahtarlar, belirteçler, parolalar ve bağlantılar çıkarılır; mesaj metni ve kurtarma kelimeleri hiçbir zaman günlüğe yazılmaz.",
+  saveLogs: "Günlükleri kaydet",
+  logsSaved: (destination: string) => `Günlükler ${destination} konumuna kaydedildi`,
+  saveLogsFailed: (code: string): string => {
+    switch (code) {
+      case "save_file_busy":
+        return "Bir kaydetme penceresi zaten açık. Önce onu bitir, sonra yeniden dene.";
+      case "save_file_write_failed":
+        return "Dosya yazılamadı. Kaydedebileceğin bir yer seç, örneğin Belgeler klasörü.";
+      case "save_file_unavailable":
+        return "Burada dosya kaydetme kullanılamıyor.";
+      case "save_logs_diagnostics_too_large":
+        return "Rapor kaydedilemeyecek kadar büyük.";
+      default:
+        return "Günlükler kaydedilemedi. Yeniden dene.";
+    }
+  },
   unavailableLabel: "Okunamadı",
   buildTitle: "Bu derleme",
   version: "Sürüm",

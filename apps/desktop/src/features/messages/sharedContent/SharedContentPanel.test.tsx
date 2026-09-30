@@ -64,13 +64,19 @@ function scripted(
   };
 }
 
-function render(content: SharedContent<Row>, scope: "dm" | "channel" = "dm", locale: "en" | "tr" = "en") {
+function render(
+  content: SharedContent<Row>,
+  scope: "dm" | "channel" = "dm",
+  locale: "en" | "tr" = "en",
+  hidden?: (entry: Row) => boolean,
+) {
   return renderToStaticMarkup(
     <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
       <SharedContentPanel
         scope={scope}
         title="Shared with Kenji"
         content={content}
+        hidden={hidden}
         renderRow={(entry, layout) => (
           <span data-testid="row" data-layout={layout}>
             {entry.key}
@@ -181,6 +187,54 @@ describe("SharedContentPanel (test round 1, T23)", () => {
     const html = render(scripted("media", { status: "loading" }));
     expect(html).not.toContain("No photos or videos yet");
     expect(html).toContain('aria-busy="true"');
+  });
+
+  it("leaves out the rows it is told to hide, and draws the others (T29j: a blocked author's files)", () => {
+    const blocked = (entry: Row) => entry.key.startsWith("b-");
+    const html = render(
+      scripted("files", { status: "ready", rows: [row("a-1"), row("b-1"), row("a-2"), row("b-2")] }),
+      "channel",
+      "en",
+      blocked,
+    );
+    expect(html).toContain(">a-1<");
+    expect(html).toContain(">a-2<");
+    expect(html).not.toContain("b-1");
+    expect(html).not.toContain("b-2");
+    // The same rows with nobody blocked all show.
+    const all = render(scripted("files", { status: "ready", rows: [row("a-1"), row("b-1")] }), "channel");
+    expect(all).toContain(">b-1<");
+  });
+
+  it("says a tab is empty when every file in it is hidden, not that a search found nothing", () => {
+    const html = render(
+      scripted("files", { status: "ready", rows: [row("b-1"), row("b-2")] }),
+      "channel",
+      "en",
+      () => true,
+    );
+    expect(html).toContain("No files yet");
+    expect(html).toContain("Files shared in this channel appear here.");
+    expect(html).not.toContain("Nothing matches");
+    expect(html).not.toContain('data-testid="row"');
+  });
+
+  it("still says nothing matches a search when the rows it hides are only the search's", () => {
+    const html = render(
+      scripted("files", { status: "ready", rows: [row("a-1", "plan.pdf"), row("b-1", "zzz.pdf")] }, "zzz"),
+      "channel",
+      "en",
+      (entry) => entry.key.startsWith("b-"),
+    );
+    expect(html).toContain("Nothing matches \u{201c}zzz\u{201d} in what has loaded.");
+    expect(html).not.toContain("b-1");
+  });
+
+  it("offers Keep looking when a hidden author's pages exhaust the list's patience", () => {
+    const stalled = { status: "ready" as const, cursor: "c9", dry: STALL_PAGES, rows: [row("b-1")] };
+    const html = render(scripted("files", stalled), "channel", "en", () => true);
+    expect(html).toContain("No files yet");
+    expect(byRole(html, "button", "Keep looking")).not.toBeNull();
   });
 
   it("speaks Turkish", () => {

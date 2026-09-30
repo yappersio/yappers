@@ -9,7 +9,13 @@
 
 import { describe, expect, it } from "vitest";
 
-import { DEFAULT_OPT_INS, readShellOptIns, sameOptIns } from "./RegionSlots";
+import {
+  DEFAULT_OPT_INS,
+  SYSNAV_LABELS_FROM,
+  isCompactNav,
+  readShellOptIns,
+  sameOptIns,
+} from "./RegionSlots";
 
 function read(values: Readonly<Record<string, string>>): (property: string) => string {
   return (property) => values[property] ?? "";
@@ -50,5 +56,53 @@ describe("sameOptIns", () => {
     expect(sameOptIns(responsive, never)).toBe(false);
     expect(sameOptIns(always, never)).toBe(false);
     expect(sameOptIns(never, readShellOptIns(read({ "--hub-sysnav-labels": "icons" })))).toBe(true);
+  });
+});
+
+describe("--hub-sysnav-labels-from (the Horizon dock, test round 1)", () => {
+  it("reads the width from which the labels show", () => {
+    expect(readShellOptIns(read({ "--hub-sysnav-labels-from": "1440" })).labelsFrom).toBe(1440);
+    expect(readShellOptIns(read({ "--hub-sysnav-labels-from": " 1280 " })).labelsFrom).toBe(1280);
+  });
+
+  it("is the shell's own width when the experience names none, or names nonsense", () => {
+    expect(DEFAULT_OPT_INS.labelsFrom).toBeNull();
+    for (const value of ["", "wide", "0", "-1440", "NaN"]) {
+      expect(readShellOptIns(read({ "--hub-sysnav-labels-from": value })).labelsFrom, value).toBeNull();
+    }
+  });
+
+  it("tells a look that names a width from one that does not", () => {
+    const horizon = readShellOptIns(read({ "--hub-sysnav-labels-from": "1440" }));
+    expect(sameOptIns(DEFAULT_OPT_INS, horizon)).toBe(false);
+    expect(sameOptIns(horizon, readShellOptIns(read({ "--hub-sysnav-labels-from": "1440" })))).toBe(true);
+    expect(sameOptIns(horizon, readShellOptIns(read({ "--hub-sysnav-labels-from": "1280" })))).toBe(false);
+  });
+});
+
+describe("isCompactNav: icons with tooltips, or labels", () => {
+  it("is icons below 1600 px and labels from it, by default", () => {
+    expect(SYSNAV_LABELS_FROM).toBe(1600);
+    expect(isCompactNav(1599, DEFAULT_OPT_INS)).toBe(true);
+    expect(isCompactNav(1600, DEFAULT_OPT_INS)).toBe(false);
+    expect(isCompactNav(1024, DEFAULT_OPT_INS)).toBe(true);
+    expect(isCompactNav(2560, DEFAULT_OPT_INS)).toBe(false);
+  });
+
+  it("follows the width an experience names: Horizon's dock has its labels from 1440 px", () => {
+    const horizon = readShellOptIns(read({ "--hub-sysnav-labels-from": "1440" }));
+    expect(isCompactNav(1439, horizon)).toBe(true);
+    expect(isCompactNav(1440, horizon)).toBe(false);
+    expect(isCompactNav(1599, horizon)).toBe(false);
+    expect(isCompactNav(720, horizon)).toBe(true);
+  });
+
+  it("leaves always and never as they are, whatever width an experience names", () => {
+    const always = readShellOptIns(read({ "--hub-sysnav-labels": "always", "--hub-sysnav-labels-from": "1440" }));
+    const never = readShellOptIns(read({ "--hub-sysnav-labels": "icons", "--hub-sysnav-labels-from": "1440" }));
+    for (const width of [720, 1440, 1920]) {
+      expect(isCompactNav(width, always), `always at ${width}`).toBe(false);
+      expect(isCompactNav(width, never), `never at ${width}`).toBe(true);
+    }
   });
 });

@@ -4,7 +4,13 @@ import type { ConversationMessageSnapshot, DmAttachmentSnapshot } from "../../..
 import type { DmSharedContentPage, ScopedSharedContentPage } from "../../../bridge/dmAttachmentsBridge";
 import type { ScopedMessage } from "../../../bridge/scopedMessageDto";
 
-import { dmSharedRows, dmSharedSignal, scopedSharedRows, scopedSharedSignal } from "./sharedRows";
+import {
+  dmSharedRows,
+  dmSharedSignal,
+  scopedRowHidden,
+  scopedSharedRows,
+  scopedSharedSignal,
+} from "./sharedRows";
 
 const attachment = (name: string, contentId = "c".repeat(64)): DmAttachmentSnapshot => ({
   contentId,
@@ -207,5 +213,54 @@ describe("scopedSharedSignal", () => {
   it("skips a message that is not readable text", () => {
     const deleted: ScopedMessage = { ...channelMessage("o5", "https://a.example"), content: { kind: "deleted" } };
     expect(scopedSharedSignal([deleted])).toBeNull();
+  });
+});
+
+describe("scopedRowHidden (test round 1, T29j)", () => {
+  const BLOCKED = "b".repeat(64);
+  const FRIEND = "f".repeat(64);
+  const page = (authorAccountId: string): ScopedSharedContentPage => ({
+    entries: [
+      {
+        createOperationId: "1".repeat(64),
+        authorAccountId,
+        createdAtMs: 5,
+        item: { kind: "link", url: "https://a.example/x" },
+      },
+      {
+        createOperationId: "2".repeat(64),
+        authorAccountId,
+        createdAtMs: 4,
+        item: {
+          kind: "attachment",
+          attachment: {
+            originOperationId: "3".repeat(64),
+            fileName: "plan.pdf",
+            mediaType: "application/pdf",
+            ciphertextBytes: 30,
+            plaintextBytes: 10,
+            state: "available",
+          },
+        },
+      },
+    ],
+    nextCursor: null,
+  });
+
+  it("hides a blocked author's files and links, and only theirs", () => {
+    const hidden = scopedRowHidden(new Set([BLOCKED]));
+    const blockedRows = scopedSharedRows(page(BLOCKED)).rows;
+    expect(blockedRows.map((row) => row.kind)).toEqual(["link", "file"]);
+    expect(blockedRows.every((row) => hidden(row))).toBe(true);
+    expect(scopedSharedRows(page(FRIEND)).rows.some((row) => hidden(row))).toBe(false);
+  });
+
+  it("hides nothing while nobody is blocked, and lets go when an author is unblocked", () => {
+    const rows = scopedSharedRows(page(BLOCKED)).rows;
+    expect(rows.some((row) => scopedRowHidden(new Set())(row))).toBe(false);
+    const blocked = new Set([BLOCKED]);
+    expect(rows.every((row) => scopedRowHidden(blocked)(row))).toBe(true);
+    blocked.delete(BLOCKED);
+    expect(rows.some((row) => scopedRowHidden(blocked)(row))).toBe(false);
   });
 });

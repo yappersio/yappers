@@ -1,0 +1,367 @@
+//! Commands that write a file the user picks (test round 1): Settings > About's "Save logs" (T26)
+//! and the recovery words' "Save" (J). Each opens the native save dialog itself, as
+//! `scoped_export_attachment` opens the folder picker, and writes what it was given, so the
+//! webview never touches the file system. `Ok(None)` means the user cancelled the dialog.
+//!
+//! One save dialog at a time: a second call while one is open is refused (`save_file_busy`), so a
+//! double click or a stale window never stacks two.
+
+use std::{
+    fmt::Write as _,
+    fs::OpenOptions,
+    io::Write as _,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use hub_crypto::AccountMnemonic;
+use serde::Serialize;
+use tauri::AppHandle;
+use zeroize::Zeroizing;
+
+use crate::{
+    log_capture::{self, LOG_CAPTURE_MAX_BYTES},
+    log_redaction::redact_secrets,
+};
+
+/// The longest diagnostics report `save_logs` takes: the report is about 10 KiB, and it is the
+/// webview's, so it is bounded.
+const MAX_DIAGNOSTICS_BYTES: usize = 64 * 1024;
+/// The longest header (the localized warning) and the longest phrase `save_recovery_words` takes.
+const MAX_HEADER_BYTES: usize = 2 * 1024;
+const MAX_WORDS_BYTES: usize = 1024;
+/// The header of a recovery words file whose caller sent none.
+const DEFAULT_HEADER: &str = "Hub recovery words. Keep this file safe and never share it: \
+                              anyone who has these words can take over your account.";
+const RECOVERY_FILE_NAME: &str = "hub-recovery-words.txt";
+
+/// Why a file was not saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum SaveFileError {
+    #[error("the save dialog is not available")]
+    Unavailable,
+    #[error("another save dialog is open")]
+    Busy,
+    #[error("the diagnostics report is too large")]
+    DiagnosticsTooLarge,
+    #[error("the recovery words are not a valid phrase")]
+    InvalidRecoveryWords,
+    #[error("the file could not be written")]
+    WriteFailed,
+}
+
+impl SaveFileError {
+    /// The desktop's stable error code.
+    pub(crate) const fn code(self) -> &'static str {
+        match self {
+            Self::Unavailable => "save_file_unavailable",
+            Self::Busy => "save_file_busy",
+            Self::DiagnosticsTooLarge => "save_logs_diagnostics_too_large",
+            Self::InvalidRecoveryWords => "recovery_words_invalid",
+            Self::WriteFailed => "save_file_write_failed",
+        }
+    }
+}
+
+/// A refusal, in the `{ code }` shape every command's error takes.
+#[derive(Debug, Serialize)]
+pub struct SaveFileCommandError {
+    code: &'static str,
+}
+
+impl From<SaveFileError> for SaveFileCommandError {
+    fn from(error: SaveFileError) -> Self {
+        Self { code: error.code() }
+    }
+}
+
+/// The file that was written.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedFile {
+    /// Where it is: the path the user picked.
+    destination: String,
+}
+
+impl SavedFile {
+    fn at(path: &Path) -> Self {
+        Self {
+            destination: path.to_string_lossy().into_owned(),
+        }
+    }
+}
+
+// -- One dialog at a time --
+
+static DIALOG_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Held from the dialog's opening to the file's last byte.
+struct DialogGuard;
+
+impl DialogGuard {
+    fn take() -> Result<Self, SaveFileError> {
+        DIALOG_OPEN
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| Self)
+            .map_err(|_| SaveFileError::Busy)
+    }
+}
+
+impl Drop for DialogGuard {
+    fn drop(&mut self) {
+        DIALOG_OPEN.store(false, Ordering::Release);
+    }
+}
+
+// -- Time --
+
+/// A UTC calendar time.
+#[derive(Debug, PartialEq, Eq)]
+struct Utc {
+    year: i64,
+    month: i64,
+    day: i64,
+    hour: u64,
+    minute: u64,
+    second: u64,
+}
+
+impl Utc {
+    /// The time of a Unix time in seconds.
+    fn of(seconds: u64) -> Self {
+        let days = i64::try_from(seconds / 86_400).unwrap_or(0);
+        let of_day = seconds % 86_400;
+        // Days since 1970-01-01 to a civil date: Howard Hinnant's algorithm, with the year
+        // starting in March so the leap day is the last day of the year.
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let day_of_era = z.rem_euclid(146_097);
+        let year_of_era =
+            (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+        let shifted_month = (5 * day_of_year + 2) / 153;
+        let month = if shifted_month < 10 {
+            shifted_month + 3
+        } else {
+            shifted_month - 9
+        };
+        Self {
+            year: year_of_era + era * 400 + i64::from(month <= 2),
+            month,
+            day: day_of_year - (153 * shifted_month + 2) / 5 + 1,
+            hour: of_day / 3_600,
+            minute: of_day % 3_600 / 60,
+            second: of_day % 60,
+        }
+    }
+
+    /// `2026-09-30T10:30:15Z`.
+    fn iso(&self) -> String {
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+            self.year, self.month, self.day, self.hour, self.minute, self.second
+        )
+    }
+
+    /// `20260930-103015`, for a file name.
+    fn file_stamp(&self) -> String {
+        format!(
+            "{:04}{:02}{:02}-{:02}{:02}{:02}",
+            self.year, self.month, self.day, self.hour, self.minute, self.second
+        )
+    }
+}
+
+fn unix_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+// -- What is written --
+
+fn logs_file_name(seconds: u64) -> String {
+    format!("hub-logs-{}.txt", Utc::of(seconds).file_stamp())
+}
+
+/// The report `save_logs` was given is the webview's, so it is bounded before it is used.
+fn check_diagnostics(diagnostics: &str) -> Result<(), SaveFileError> {
+    if diagnostics.len() > MAX_DIAGNOSTICS_BYTES {
+        return Err(SaveFileError::DiagnosticsTooLarge);
+    }
+    Ok(())
+}
+
+/// The logs file: the diagnostics report first, then the recent log, all of it through
+/// [`redact_secrets`] (the report is made of fields that carry no secret and the log of lines that
+/// carry none either; the pass catches a slip of either).
+fn compose_logs_file(diagnostics: &str, logs: &str, saved_at: u64) -> String {
+    let mut file = String::with_capacity(diagnostics.len() + logs.len() + 512);
+    file.push_str(diagnostics.trim_end());
+    file.push_str("\n\nLog\n");
+    // Writing to a String cannot fail.
+    let _ = writeln!(file, "  saved at {}", Utc::of(saved_at).iso());
+    let _ = writeln!(
+        file,
+        "  kept: warnings from every part of Hub and notes from Hub's own code, newest last, at \
+         most {} MiB",
+        LOG_CAPTURE_MAX_BYTES / (1024 * 1024)
+    );
+    file.push_str(
+        "  cut out: keys, tokens, passwords and links are removed from this file; message text and \
+         recovery words are never logged\n",
+    );
+    if logs.is_empty() {
+        file.push_str("\n  (nothing was logged)\n");
+    } else {
+        file.push('\n');
+        file.push_str(logs);
+    }
+    redact_secrets(&file)
+}
+
+/// The recovery words file: `header` (the localized warning) and the words, numbered. The phrase
+/// must be a valid one (12 or 24 words of the recovery list): a file that is meant to save an
+/// account never holds anything else.
+fn recovery_words_file(header: &str, words: &str) -> Result<Zeroizing<String>, SaveFileError> {
+    if header.len() > MAX_HEADER_BYTES || words.len() > MAX_WORDS_BYTES {
+        return Err(SaveFileError::InvalidRecoveryWords);
+    }
+    let phrase = Zeroizing::new(words.split_whitespace().collect::<Vec<_>>().join(" "));
+    AccountMnemonic::import(&phrase).map_err(|_| SaveFileError::InvalidRecoveryWords)?;
+    let header = if header.trim().is_empty() {
+        DEFAULT_HEADER
+    } else {
+        header.trim_end()
+    };
+    let mut file = Zeroizing::new(String::with_capacity(header.len() + 2 * phrase.len() + 64));
+    file.push_str(header);
+    file.push_str("\n\n");
+    for (index, word) in phrase.split(' ').enumerate() {
+        // Writing to a String cannot fail.
+        let _ = writeln!(file, "{:>2}. {word}", index + 1);
+    }
+    Ok(file)
+}
+
+/// Writes `text` to `path`, replacing what is there (the dialog asked the user about that), and
+/// nothing else: a file that could not be written whole is removed, not left half done. On Unix
+/// a new file is private to its owner.
+fn write_private_file(path: &Path, text: &str) -> Result<(), SaveFileError> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).map_err(|_| SaveFileError::WriteFailed)?;
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all());
+    if written.is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(SaveFileError::WriteFailed);
+    }
+    Ok(())
+}
+
+// -- The dialog --
+
+/// Opens the native save dialog on `file_name`; the path the user picked, or `None` when they
+/// cancelled.
+async fn pick_destination(
+    app: AppHandle,
+    file_name: String,
+) -> Result<Option<PathBuf>, SaveFileError> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let picked = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_file_name(file_name)
+            .add_filter("Text", &["txt"])
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|_| SaveFileError::Unavailable)?;
+    match picked {
+        None => Ok(None),
+        Some(path) => path
+            .into_path()
+            .map(Some)
+            .map_err(|_| SaveFileError::Unavailable),
+    }
+}
+
+// -- The commands --
+
+/// Saves the diagnostics report (`diagnostics`, plain text made in the webview from typed fields)
+/// and the recent log, secrets cut out, to a file the user picks.
+#[tauri::command]
+pub async fn save_logs(
+    diagnostics: String,
+    app: AppHandle,
+) -> Result<Option<SavedFile>, SaveFileCommandError> {
+    save_logs_to_picked_file(diagnostics, app)
+        .await
+        .map_err(Into::into)
+}
+
+async fn save_logs_to_picked_file(
+    diagnostics: String,
+    app: AppHandle,
+) -> Result<Option<SavedFile>, SaveFileError> {
+    check_diagnostics(&diagnostics)?;
+    let _dialog = DialogGuard::take()?;
+    let Some(path) = pick_destination(app, logs_file_name(unix_seconds())).await? else {
+        return Ok(None);
+    };
+    // The log is read after the pick, so the file holds what happened while the dialog was open.
+    tokio::task::spawn_blocking(move || {
+        let text = compose_logs_file(&diagnostics, &log_capture::recent_logs(), unix_seconds());
+        write_private_file(&path, &text)?;
+        Ok::<_, SaveFileError>(Some(SavedFile::at(&path)))
+    })
+    .await
+    .map_err(|_| SaveFileError::WriteFailed)?
+}
+
+/// Saves the recovery `words` under `header` (the localized warning) to a file the user picks. The
+/// phrase is checked before the dialog opens, and never leaves this process except in that file.
+#[tauri::command]
+pub async fn save_recovery_words(
+    words: String,
+    header: String,
+    app: AppHandle,
+) -> Result<Option<SavedFile>, SaveFileCommandError> {
+    save_words_to_picked_file(Zeroizing::new(words), header, app)
+        .await
+        .map_err(Into::into)
+}
+
+async fn save_words_to_picked_file(
+    words: Zeroizing<String>,
+    header: String,
+    app: AppHandle,
+) -> Result<Option<SavedFile>, SaveFileError> {
+    let text = recovery_words_file(&header, &words)?;
+    drop(words);
+    let _dialog = DialogGuard::take()?;
+    let Some(path) = pick_destination(app, RECOVERY_FILE_NAME.to_owned()).await? else {
+        return Ok(None);
+    };
+    tokio::task::spawn_blocking(move || {
+        write_private_file(&path, &text)?;
+        Ok::<_, SaveFileError>(Some(SavedFile::at(&path)))
+    })
+    .await
+    .map_err(|_| SaveFileError::WriteFailed)?
+}
+
+#[cfg(test)]
+#[path = "save_file_commands_tests.rs"]
+mod tests;

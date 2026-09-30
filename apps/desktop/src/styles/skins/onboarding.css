@@ -457,7 +457,8 @@
   white-space: normal;
 }
 
-/* Backup reveal: plain text, numbered, never selectable; a hidden word keeps its cell. */
+/* Backup reveal: plain text, numbered, selectable (the numbers are not part of a selection); a
+   hidden word keeps its cell. */
 [data-scope="onboarding"][data-part="word-grid"] {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -465,7 +466,7 @@
   margin: 0;
   padding: 0;
   list-style: none;
-  user-select: none;
+  user-select: text;
 }
 
 [data-scope="onboarding"][data-part="word-cell"] {
@@ -483,6 +484,7 @@
   color: var(--hub-text-tertiary);
   font-variant-numeric: tabular-nums;
   text-align: end;
+  user-select: none;
 }
 
 [data-scope="onboarding"][data-part="word"] {
@@ -495,6 +497,25 @@
 [data-scope="onboarding"][data-part="word-grid"][data-hidden] [data-part="word"] {
   color: var(--hub-text-tertiary);
   letter-spacing: 0.1em;
+}
+
+/* What Copy and Save came to (test round 1, J), in the card's reserved feedback area: the buttons
+   themselves sit in the card's action row and are the look's own. */
+[data-scope="recovery-words"][data-part="status"] {
+  display: grid;
+  overflow-wrap: anywhere;
+}
+
+[data-scope="recovery-words"][data-part="status"] > p {
+  margin: 0;
+}
+
+[data-scope="recovery-words"][data-part="status"][data-tone="success"] > p {
+  color: var(--hub-positive-ink);
+}
+
+[data-scope="recovery-words"][data-part="status"][data-tone="error"] > p {
+  color: var(--hub-danger-ink);
 }
 
 /* The backup check: three positions in a row, then one line for their help or error. */

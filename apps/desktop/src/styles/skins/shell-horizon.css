@@ -277,15 +277,22 @@
       1.001, 1.017, 1.025, 1.029, 1.029, 1.027, 1.024, 1.02, 1.016, 1.012, 1.009, 1.006, 1.004, 1.002, 1.001, 1, 1);
 
   [data-scope="shell"][data-part="root"] {
-    --hub-sysnav-labels: always;
+    /* The dock shows its labels from 1440 px, in a column of its own; below that it is icons with
+       tooltips (test round 1). */
+    --hub-sysnav-labels-from: 1440;
+    --_dock-w: var(--hub-layout-ornament-w);
     --hub-search-copy: jump;
     --hub-context-toggle: overlay;
     background: var(--hub-bg-window);
   }
 
+  [data-scope="shell"][data-part="root"][data-sysnav="labels"] {
+    --_dock-w: var(--hub-layout-ornament-w-expanded);
+  }
+
   [data-scope="shell"][data-part="layout"][data-layout="horizon"] {
     --_nav-w: var(--hub-layout-nav-w);
-    --_lead: calc(var(--hub-layout-gutter) + 2px + var(--hub-layout-ornament-w) + 10px);
+    --_lead: calc(var(--hub-layout-gutter) + 2px + var(--_dock-w) + 10px);
     --_trail: calc(var(--hub-layout-gutter) + 2px);
     grid-template-columns: var(--_lead) var(--_nav-w) var(--hub-layout-gap) minmax(0, 1fr) 0 0 var(--_trail);
     grid-template-rows: var(--hub-layout-switcher-extent) minmax(0, 1fr) var(--hub-layout-gutter);
@@ -1085,43 +1092,19 @@
   }
 
   /* ---------------------------------------------------------------------------------------- */
-  /* The ornament (.tabbar): the system navigation as a vertical glass bar at the left edge,   */
-  /* its glass the world's pane under it; it widens to 170 with its labels on hover or focus.  */
+  /* The ornament (.tabbar): the system navigation as a vertical glass bar at the left edge, its */
+  /* glass the world's pane under it (frost, tint and rim across the whole bar). From 1440 px    */
+  /* the labels show and the bar is 170 wide, taking its own column of the layout, so the pane   */
+  /* frosts everything the bar holds; below that it is 52 wide, icons with tooltips.             */
 
   [data-scope="sysnav"][data-part="root"] {
     position: absolute;
     left: calc(var(--hub-layout-gutter) + 2px);
     top: calc(50cqh - 114px);
     z-index: 3;
-    width: var(--hub-layout-ornament-w);
+    width: var(--_dock-w);
     padding: 6px;
     border-radius: 26px;
-  }
-
-  /* The widened plate: tint and rim only (its frost is the pane's, 52 px wide). */
-  [data-scope="sysnav"][data-part="root"]::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    top: 0;
-    z-index: -1;
-    width: var(--hub-layout-ornament-w-expanded);
-    height: 100%;
-    border-radius: 26px;
-    background: var(--horizon-sheen), var(--horizon-glass-ornament);
-    box-shadow: var(--hub-shadow-float), inset 0 1px 0 var(--hub-line-strong);
-    opacity: 0;
-    transform: scaleX(calc(52 / 170));
-    transform-origin: 0 50%;
-    transition:
-      opacity 180ms linear,
-      transform 420ms var(--horizon-spring-dock);
-    pointer-events: none;
-  }
-
-  [data-scope="sysnav"][data-part="root"]:is(:hover, :focus-within)::before {
-    opacity: 1;
-    transform: scaleX(1);
   }
 
   [data-scope="sysnav"][data-part="list"] {
@@ -1136,17 +1119,12 @@
 
   [data-scope="sysnav"][data-part="item"] {
     gap: 12px;
-    width: 40px;
+    width: calc(var(--_dock-w) - 12px);
     height: 40px;
     padding: 0 11px;
     border-radius: 20px;
     color: var(--hub-text-secondary);
     white-space: nowrap;
-  }
-
-  [data-scope="sysnav"][data-part="root"]:is(:hover, :focus-within)
-    [data-scope="sysnav"][data-part="item"] {
-    width: calc(var(--hub-layout-ornament-w-expanded) - 12px);
   }
 
   [data-scope="sysnav"][data-part="item"]:hover {
@@ -1173,20 +1151,11 @@
     height: 19px;
   }
 
-  [data-scope="shell"] [data-scope="sysnav"][data-part="label"] {
+  /* .tl: the labels, shown from 1440 px (the shell hides them below, `data-sysnav="icons"`) */
+  [data-scope="shell"][data-sysnav="labels"] [data-scope="sysnav"][data-part="label"] {
     display: block;
     flex: none;
     font: 500 13px/1.35 var(--hub-font-ui);
-    opacity: 0;
-    transition: opacity 180ms linear;
-    pointer-events: none;
-  }
-
-  [data-scope="sysnav"][data-part="root"]:is(:hover, :focus-within)
-    [data-scope="sysnav"][data-part="label"] {
-    opacity: 1;
-    transition-delay: 80ms;
-    pointer-events: auto;
   }
 
   /* .tcount: an ember count on the icon's corner */
@@ -1198,6 +1167,7 @@
   [data-scope="shell"] [data-scope="sysnav"][data-part="badge"]
     [data-scope="badge"][data-part="root"] {
     min-inline-size: 16px;
+    inline-size: auto;
     block-size: 16px;
     padding: 0 4px;
     border-radius: 8px;
@@ -1205,6 +1175,12 @@
     font: 700 10px/16px var(--hub-font-ui);
     background: var(--hub-badge-bg);
     box-shadow: 0 0 0 2px var(--horizon-tab-badge-ring);
+  }
+
+  /* The count keeps its number without the labels too, as the concept's collapsed bar does. */
+  [data-scope="shell"][data-sysnav="icons"] [data-scope="sysnav"][data-part="badge"]
+    [data-scope="badge"][data-part="label"] {
+    display: inline;
   }
 
   /* .tsep: the rule before Settings */
@@ -2203,10 +2179,6 @@
     visibility: hidden;
   }
 
-  [data-portal-copy="ornament"]::before {
-    display: none;
-  }
-
   [data-scope="horizon-portal"]:is([data-part="peer-halo"], [data-part="peer-ring"]) {
     border-radius: 50%;
     pointer-events: none;
@@ -2420,24 +2392,22 @@
     background: var(--hub-surface-aside-solid);
   }
 
+  [data-scope="horizon-world"][data-part="pane"][data-pane="ornament"],
   :is(
       [data-scope="search-pill"][data-part="root"],
       [data-scope="status-pill"][data-part="root"],
       [data-scope="switcher"][data-part="item"][data-pill]
-    ),
-  [data-scope="sysnav"][data-part="root"]::before {
+    ) {
     background: var(--hub-surface-chrome-solid);
   }
 }
 
-/* Reduced motion: beacons and the ornament move at once; functional state still shows. */
+/* Reduced motion: beacons move at once; functional state still shows. */
 :root[data-hub-motion="reduced"].hub-exp-horizon {
   [data-scope="switcher"][data-part="entry"][data-arc],
   [data-scope="switcher"][data-part="entry"][data-arc] > *,
   [data-scope="switcher"][data-part="entry"][data-arc] [data-scope="switcher"][data-part="item"],
-  [data-scope="horizon-beacon"][data-part="lens"],
-  [data-scope="sysnav"][data-part="root"]::before,
-  [data-scope="sysnav"][data-part="label"] {
+  [data-scope="horizon-beacon"][data-part="lens"] {
     transition-duration: 1ms;
   }
 }
@@ -2468,8 +2438,7 @@
     }
 
     [data-scope="horizon-beacon"]:is([data-part="halo"], [data-part="orbit"]),
-    [data-scope="horizon-beacon"][data-part="label"]::before,
-    [data-scope="sysnav"][data-part="root"]::before {
+    [data-scope="horizon-beacon"][data-part="label"]::before {
       display: none;
     }
   }

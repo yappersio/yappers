@@ -2,17 +2,15 @@
 //! desktop writes a timestamped line to stderr for each hop of a message's
 //! path -- its own commands and invalidation loop here, and hub-app's
 //! `hub_latency` events -- so one multi-client run shows where the time
-//! goes. With the variable unset no subscriber is installed: a
-//! `hub_latency` event then costs one level check, and a [`CommandTrace`]
-//! one cached flag read, with nothing timed, formatted or allocated.
+//! goes. The subscriber is `log_capture`'s, which keeps the `hub_latency`
+//! events (and writes to stderr) only while the variable is set: otherwise
+//! such an event costs one level check, and a [`CommandTrace`] one cached
+//! flag read, with nothing timed, formatted or allocated.
 
 use std::{fmt, sync::OnceLock, time::Instant};
 
 /// Turns the trace on: any value but an empty one or `0`.
 const TRACE_VARIABLE: &str = "HUB_TRACE_LATENCY";
-/// What is written unless `RUST_LOG` says otherwise: every warning, and the
-/// trace.
-const DEFAULT_DIRECTIVES: &str = "warn,hub_latency=info";
 
 static ENABLED: OnceLock<bool> = OnceLock::new();
 
@@ -21,21 +19,6 @@ pub(crate) fn enabled() -> bool {
     *ENABLED.get_or_init(|| {
         std::env::var_os(TRACE_VARIABLE).is_some_and(|value| !value.is_empty() && value != "0")
     })
-}
-
-/// Installs the stderr subscriber when this process traces; otherwise, or
-/// when a subscriber is installed already, does nothing.
-pub(crate) fn install() {
-    if !enabled() {
-        return;
-    }
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(DEFAULT_DIRECTIVES));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        .with_ansi(false)
-        .try_init();
 }
 
 /// Microseconds from `from` to `to`, saturating.

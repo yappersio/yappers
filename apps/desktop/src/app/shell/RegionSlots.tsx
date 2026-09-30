@@ -46,9 +46,16 @@ export interface ShellOptIns {
   /**
    * System navigation shows its labels at every width
    * (`--hub-sysnav-labels: always`, as Relay's numbered tabs do); else from
-   * 1600 px only, unless `labelsNever`.
+   * `labelsFrom` (1600 px by default), unless `labelsNever`.
    */
   labelsAlways: boolean;
+  /**
+   * The width, in px, from which system navigation shows its labels where the
+   * experience names one (`--hub-sysnav-labels-from: 1440`, Horizon's dock,
+   * whose labels take a column of their own); `null` for the shell's default.
+   * Below it the navigation is icons with label tooltips.
+   */
+  labelsFrom: number | null;
   /**
    * System navigation never shows its labels, at any width
    * (`--hub-sysnav-labels: icons`, as Sky's, Night's, Lens's and Pixel's
@@ -93,6 +100,7 @@ export interface ShellOptIns {
 
 export const DEFAULT_OPT_INS: ShellOptIns = {
   labelsAlways: false,
+  labelsFrom: null,
   labelsNever: false,
   switcherOrientation: "horizontal",
   statusDetail: false,
@@ -101,13 +109,29 @@ export const DEFAULT_OPT_INS: ShellOptIns = {
   trailingDestinations: [],
 };
 
+/**
+ * System navigation shows its labels from this width (px), unless the experience always or never
+ * shows them, or names a width of its own (`--hub-sysnav-labels-from`).
+ */
+export const SYSNAV_LABELS_FROM = 1600;
+
+/** Whether system navigation is icons with label tooltips at `width` px (pure). */
+export function isCompactNav(width: number, optIns: ShellOptIns): boolean {
+  return (
+    optIns.labelsNever ||
+    (!optIns.labelsAlways && width < (optIns.labelsFrom ?? SYSNAV_LABELS_FROM))
+  );
+}
+
 /** The opt-ins from the shell root's computed style (`read` returns a property's trimmed value). */
 export function readShellOptIns(read: (property: string) => string): ShellOptIns {
   const search = read("--hub-search-copy");
   const trailing = read("--hub-sysnav-trailing").split(/\s+/);
   const labels = read("--hub-sysnav-labels");
+  const from = Number.parseInt(read("--hub-sysnav-labels-from"), 10);
   return {
     labelsAlways: labels === "always",
+    labelsFrom: Number.isFinite(from) && from > 0 ? from : null,
     labelsNever: labels === "icons",
     switcherOrientation: read("--hub-switcher-orientation") === "vertical" ? "vertical" : "horizontal",
     statusDetail: read("--hub-status-detail") === "full",
@@ -121,6 +145,7 @@ export function readShellOptIns(read: (property: string) => string): ShellOptIns
 export function sameOptIns(a: ShellOptIns, b: ShellOptIns): boolean {
   return (
     a.labelsAlways === b.labelsAlways &&
+    a.labelsFrom === b.labelsFrom &&
     a.labelsNever === b.labelsNever &&
     a.switcherOrientation === b.switcherOrientation &&
     a.statusDetail === b.statusDetail &&
@@ -139,7 +164,10 @@ export function sameOptIns(a: ShellOptIns, b: ShellOptIns): boolean {
 export interface ShellMetrics extends ShellOptIns {
   width: WidthClass;
   short: boolean;
-  /** System navigation shows icons with label tooltips: below 1600 px, or always under `labelsNever`, unless `labelsAlways`. */
+  /**
+   * System navigation shows icons with label tooltips: below 1600 px (below `labelsFrom` where the
+   * experience names one), or always under `labelsNever`, unless `labelsAlways`.
+   */
   compactNav: boolean;
   /** Below 900 px: the nav column is a drawer. */
   drawer: boolean;

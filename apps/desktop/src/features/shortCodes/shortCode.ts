@@ -26,6 +26,7 @@ const SEPARATOR_CLASS = "\\s\\-\\u2010-\\u2015\\u2212";
 const CODE_TEXT = new RegExp(`^[0-9A-Za-z${SEPARATOR_CLASS}]*$`, "u");
 const SEPARATORS = new RegExp(`[${SEPARATOR_CLASS}]`, "gu");
 const ENDS_IN_SEPARATOR = new RegExp(`[${SEPARATOR_CLASS}]$`, "u");
+const SEPARATOR = new RegExp(`[${SEPARATOR_CLASS}]`, "u");
 
 /** The code's characters as the backend reads them. */
 function codeCharacters(text: string): string {
@@ -56,6 +57,29 @@ export function formatShortCodeInput(text: string, kind: ShortCodeKind): string 
     return ENDS_IN_SEPARATOR.test(text) ? `${characters}-` : characters;
   }
   return `${characters.slice(0, group)}-${characters.slice(group)}`;
+}
+
+/**
+ * Where the caret belongs once a code field reformatted what was just typed (pure). `typed` is
+ * what the field held right after the keystroke, `caret` where the caret stood in it, and
+ * `shown` what `formatShortCodeInput` made of it. The caret keeps its place among the code's
+ * characters: after as many of them as stood before it, so a character typed or deleted in the
+ * middle leaves the caret beside it, not at the end. A separator typed right before the caret takes
+ * it past the dash that shows in its place. Text the formatting left as it was keeps its caret.
+ */
+export function shortCodeCaret(typed: string, caret: number, shown: string): number {
+  if (shown === typed) return caret;
+  const before = typed.slice(0, caret);
+  let remaining = codeCharacters(before).length;
+  let at = 0;
+  while (remaining > 0 && at < shown.length) {
+    if (!SEPARATOR.test(shown.charAt(at))) remaining -= 1;
+    at += 1;
+  }
+  if (ENDS_IN_SEPARATOR.test(before)) {
+    while (at < shown.length && SEPARATOR.test(shown.charAt(at))) at += 1;
+  }
+  return at;
 }
 
 /** What a submitted invite field holds (pure). */
