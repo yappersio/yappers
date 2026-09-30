@@ -1,0 +1,194 @@
+/*
+ * Profile photos and Space icons (test round 1, T9): the crop dialog and the controls that open
+ * it. Imported into hub.features by styles/imports/photos.css; the per-experience dialects are in
+ * styles/skins/photos.css. Every rule reads look tokens only; the guide takes the look's avatar
+ * shape (`--hub-radius-avatar`: round, or square in Pixel City and Relay). Only transform and
+ * opacity move (the picture is drawn on a canvas, so dragging moves no element).
+ */
+
+/* ------------------------------------------------------------------------------------------ */
+/* The crop dialog: a square stage, the zoom slider, one help line.                             */
+
+[data-scope="photo-crop"][data-part="root"] {
+  display: grid;
+  justify-items: center;
+  gap: var(--hub-space-3);
+  min-inline-size: 0;
+}
+
+[data-scope="photo-crop"][data-part="notice"] {
+  justify-self: stretch;
+}
+
+[data-scope="photo-crop"][data-part="cropper"] {
+  display: grid;
+  gap: var(--hub-space-3);
+  inline-size: 280px;
+  max-inline-size: 100%;
+}
+
+/* The stage keeps its box while the picture opens, fails or shows, so the dialog never resizes. */
+[data-scope="photo-crop"]:is([data-part="stage"], [data-part="placeholder"]) {
+  position: relative;
+  inline-size: 280px;
+  max-inline-size: 100%;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border: var(--hub-line-width) solid var(--hub-line-subtle);
+  border-radius: var(--hub-radius-md, 8px);
+  background: var(--hub-surface-sunken);
+}
+
+[data-scope="photo-crop"][data-part="stage"] {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+[data-scope="photo-crop"][data-part="stage"][data-dragging] {
+  cursor: grabbing;
+}
+
+[data-scope="photo-crop"][data-part="canvas"] {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+}
+
+/* The shape the avatar will show, over a shaded rest of the square. */
+[data-scope="photo-crop"][data-part="guide"] {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: var(--hub-radius-avatar);
+  box-shadow:
+    0 0 0 100vmax var(--hub-photo-crop-shade, rgb(0 0 0 / 0.5)),
+    inset 0 0 0 var(--hub-line-width) var(--hub-photo-crop-guide, rgb(255 255 255 / 0.85));
+}
+
+[data-scope="photo-crop"][data-part="placeholder"] {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-4);
+  color: var(--hub-text-secondary);
+  text-align: center;
+}
+
+[data-scope="photo-crop"][data-part="placeholder"][data-tone="danger"] {
+  color: var(--hub-danger-ink);
+}
+
+[data-scope="photo-crop"][data-part="placeholder"] > p {
+  margin: 0;
+}
+
+[data-scope="photo-crop"][data-part="reserve"] {
+  display: grid;
+  gap: var(--hub-space-3);
+  inline-size: 280px;
+  max-inline-size: 100%;
+  visibility: hidden;
+}
+
+[data-scope="photo-crop"][data-part="help"] {
+  margin: 0;
+  max-inline-size: 280px;
+  color: var(--hub-text-tertiary);
+  text-align: center;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* The profile photo control: the photo, then its buttons and one status line beside it.        */
+
+[data-scope="profile-photo"][data-part="root"] {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-4);
+  min-inline-size: 0;
+  margin-block-end: var(--hub-space-3);
+}
+
+[data-scope="profile-photo"][data-part="body"] {
+  display: grid;
+  flex: 1;
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+}
+
+/* Kept for a profile not saved yet (onboarding): only the buttons, at the end of the step's own
+   preview card, so the step keeps its room for the fields. */
+[data-scope="onboarding"][data-part="profile-head"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+}
+
+[data-scope="onboarding"][data-part="profile-head"] > [data-part="profile-preview"] {
+  flex: 1 1 14rem;
+}
+
+[data-scope="profile-photo"][data-part="root"][data-layout="inline"] {
+  flex: none;
+  margin-block-end: 0;
+}
+
+[data-scope="profile-photo"][data-part="label"] {
+  color: var(--hub-text-primary);
+  font: var(--hub-type-body);
+  font-weight: 600;
+}
+
+[data-scope="profile-photo"][data-part="actions"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hub-space-2);
+}
+
+[data-scope="profile-photo"][data-part="message"] {
+  min-block-size: 1lh;
+  margin: 0;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+}
+
+[data-scope="profile-photo"][data-part="message"][data-tone="danger"] {
+  color: var(--hub-danger-ink);
+}
+
+/* A photo in a Space tile or header fills the tile that already clips it. */
+[data-scope="space-image"][data-part="image"] {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+/* A Space's uploaded icon in front of its name in the Space header. */
+[data-scope="space-header"][data-part="icon"] {
+  flex: none;
+  inline-size: 26px;
+  block-size: 26px;
+  object-fit: cover;
+  border-radius: var(--hub-radius-avatar);
+  margin-inline-end: var(--hub-space-2);
+}
+
+/* Forced colours drop shadows: the guide becomes an outline in the system's own colour. */
+@media (forced-colors: active) {
+  [data-scope="photo-crop"][data-part="guide"] {
+    box-shadow: none;
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  [data-scope="photo-crop"]:is([data-part="stage"], [data-part="placeholder"]) {
+    border-color: CanvasText;
+  }
+}

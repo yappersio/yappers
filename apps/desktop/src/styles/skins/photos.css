@@ -1,0 +1,30 @@
+/*
+ * The per-experience dialects of the photo crop dialog (test round 1, T9). The structure and the
+ * tokens are in styles/features/photos.css; this file only sets the touches a look owns.
+ */
+
+/* Pixel City and Relay draw square boxes, with the line width of their own grid. */
+:is(.hub-exp-pixel, .hub-exp-relay) [data-scope="photo-crop"]:is([data-part="stage"], [data-part="placeholder"]) {
+  border-radius: 0;
+}
+
+/* A Space's icon on Pixel City's landmark sign: a small square beside the name. */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="icon"] {
+  flex: none;
+  inline-size: 12px;
+  block-size: 12px;
+  object-fit: cover;
+  outline: var(--hub-px) solid var(--pixel-sign-ink);
+}
+
+/* Night draws a Space's code in a ringed disc; the icon fills the disc inside its ring. */
+.hub-exp-night [data-scope="space-header"][data-part="code"] {
+  position: relative;
+  overflow: hidden;
+}
+
+.hub-exp-night [data-scope="space-header"][data-part="code"] > [data-scope="space-image"][data-part="image"] {
+  inset: 3px;
+  inline-size: calc(100% - 6px);
+  block-size: calc(100% - 6px);
+}

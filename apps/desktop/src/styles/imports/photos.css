@@ -1,0 +1,6 @@
+/*
+ * Photos import manifest (design-system 2.5): the profile photo and Space icon crop dialog and its
+ * controls (test round 1, wave 3, T9). The package has no pre-existing stylesheets.
+ */
+@import url("../features/photos.css") layer(hub.features);
+@import url("../skins/photos.css") layer(hub.skins);

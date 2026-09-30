@@ -1,0 +1,123 @@
+// People's profile photos, for every place a person shows (test round 1, T9). Two parts:
+//
+//   - the marks: what this device knows of each account's photo without reading it -- whether it
+//     has one, and at which profile revision. They come from what the app already holds: the
+//     account snapshot (the local account and its contacts) and the Space member lists
+//     (`ScopedSpaceMember.hasAvatar`/`profileRevision`), so a list of hundreds of members costs no
+//     read per row. The newest revision seen wins, as `HubApp::profile_avatar` picks its source.
+//   - the loader: one shared, cached read of `profile_avatar` per account, keyed by the mark's
+//     revision (`shared/ui/photo/imageLoader.ts`).
+//
+// `HubAvatar` asks `usePersonPhoto` with its seed (the account id), so every avatar of a person --
+// message rows, member lists, voice tiles, People, the identity strip -- shows the same photo
+// with initials as the fallback, and none of them reads it twice.
+
+import { useSyncExternalStore } from "react";
+import { createStore } from "zustand/vanilla";
+
+import { readProfileAvatar, type AppSnapshot } from "../../bridge/backend";
+import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
+import { createImageLoader, type ImageLoader } from "../../shared/ui/photo/imageLoader";
+import { useImageUrl } from "../../shared/ui/photo/useImage";
+import { canonicalStore, type LoadState } from "../canonical/canonicalStore";
+
+/** What is known of one account's photo: whether it has one at `revision`. */
+export interface PhotoMark {
+  hasAvatar: boolean;
+  revision: number;
+}
+
+interface PhotoMarksState {
+  marks: Readonly<Record<string, PhotoMark>>;
+}
+
+export const photoMarks = createStore<PhotoMarksState>(() => ({ marks: {} }));
+
+/**
+ * Merges `entries` into the marks, keeping the newest revision of each account; the marks object
+ * is replaced only when a mark changed, so views of unchanged accounts do not render again.
+ */
+export function publishPhotoMarks(entries: Iterable<readonly [string, PhotoMark]>): void {
+  const current = photoMarks.getState().marks;
+  let next: Record<string, PhotoMark> | null = null;
+  for (const [accountId, mark] of entries) {
+    const known = (next ?? current)[accountId];
+    if (known !== undefined && known.revision >= mark.revision) continue;
+    next ??= { ...current };
+    next[accountId] = mark;
+  }
+  if (next !== null) photoMarks.setState({ marks: next });
+}
+
+/** The marks the account snapshot holds: the local account's, and every accepted contact's. */
+export function marksOfSnapshot(snapshot: AppSnapshot): [string, PhotoMark][] {
+  const account = snapshot.account;
+  if (account.state !== "ready") return [];
+  const marks: [string, PhotoMark][] = [];
+  // Read defensively: this runs on every snapshot the store accepts, and a photo mark must never be
+  // what breaks a snapshot (a test's partial one, say).
+  const own = account.profile;
+  if (own != null) marks.push([account.accountId, { hasAvatar: own.hasAvatar, revision: own.revision }]);
+  for (const contact of account.contacts ?? []) {
+    const peer = contact.profile;
+    // A pending request states presence only, with no revision: its photo is not held.
+    if (peer == null || peer.revision == null) continue;
+    marks.push([contact.accountId, { hasAvatar: peer.hasAvatar, revision: peer.revision }]);
+  }
+  return marks;
+}
+
+/** The marks a Space's member list holds: a member whose card this device holds. */
+export function marksOfMembers(members: readonly ScopedSpaceMember[]): [string, PhotoMark][] {
+  const marks: [string, PhotoMark][] = [];
+  for (const member of members) {
+    if (member.profileRevision === null) continue;
+    marks.push([member.accountId, { hasAvatar: member.hasAvatar, revision: member.profileRevision }]);
+  }
+  return marks;
+}
+
+export const personPhotoLoader: ImageLoader<string> = createImageLoader<string>({
+  async load(accountId) {
+    const photo = await readProfileAvatar(accountId);
+    return photo === null ? null : { bytes: photo.bytes, mediaType: photo.mediaType };
+  },
+  createObjectUrl: (blob) => URL.createObjectURL(blob),
+  revokeObjectUrl: (url) => URL.revokeObjectURL(url),
+});
+
+/** Forgets every mark and photo: the account changed, and another account's people are not these. */
+export function resetPersonPhotos(): void {
+  photoMarks.setState({ marks: {} });
+  personPhotoLoader.clear();
+}
+
+let fedAccountId: string | null = null;
+
+/** Feeds the marks from a canonical load state; resets them first when the account is another. */
+export function feedPhotoMarks(state: LoadState): void {
+  if (state.kind !== "ready" || state.snapshot.account.state !== "ready") return;
+  if (fedAccountId !== state.snapshot.account.accountId) {
+    if (fedAccountId !== null) resetPersonPhotos();
+    fedAccountId = state.snapshot.account.accountId;
+  }
+  publishPhotoMarks(marksOfSnapshot(state.snapshot));
+}
+
+canonicalStore.subscribe((state) => feedPhotoMarks(state.loadState));
+feedPhotoMarks(canonicalStore.getState().loadState);
+
+/**
+ * The `blob:` URL of `accountId`'s profile photo, or null while there is none to show: the
+ * account has no photo, it is not held here, or it is still loading (a newer revision loads behind
+ * the older photo). Shared by every view of the account.
+ */
+export function usePersonPhoto(accountId: string | undefined): string | null {
+  const id = accountId !== undefined && accountId.length === 64 ? accountId : null;
+  // Read from the store's current state on the server render too (zustand's own hook reads its
+  // initial state there), so a markup test sees the marks the app holds.
+  const readMark = () => (id === null ? undefined : photoMarks.getState().marks[id]);
+  const mark = useSyncExternalStore(photoMarks.subscribe, readMark, readMark);
+  const version = mark !== undefined && mark.hasAvatar ? String(mark.revision) : null;
+  return useImageUrl(personPhotoLoader, id, version, id ?? "");
+}
