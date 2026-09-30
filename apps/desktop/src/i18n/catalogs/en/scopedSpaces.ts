@@ -233,6 +233,9 @@ export const scopedSpacesMessages = {
     return more > 0 ? `${named} +${more} more` : named;
   },
   permissionNotHeldHint: "You don't hold this permission, so you can't grant it.",
+  roleAllPermissions: "All permissions",
+  roleAllPermissionsDetail: "Selects every permission. Only the Space owner can appoint Admins.",
+  roleAllPermissionsNotHeld: "You need every permission to use this shortcut.",
   permissionGroupLabel: (group: "general" | "voice" | "moderation" | "management"): string => {
     switch (group) {
       case "general":
@@ -520,6 +523,14 @@ export const scopedSpacesMessages = {
         return "The Space rejected this action.";
       case "scoped_network_unavailable":
         return "The network is unavailable right now.";
+      case "scoped_attachment_content_unavailable":
+        return "File downloads are unavailable on this device right now. Reopen Hub and try again.";
+      case "scoped_attachment_no_connected_peer":
+        return "No Space member is connected right now. Try again when a member with this file is online.";
+      case "scoped_attachment_peers_refused":
+        return "Connected members could not share this file. Ask a member with a downloaded copy to check their sharing settings.";
+      case "scoped_attachment_transfers_failed":
+        return "The file transfer failed after a member accepted it. Check the connection and try again.";
       case "scoped_storage_unavailable":
         return "Local storage is unavailable on this device right now.";
       case "scoped_audio_unavailable":

@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { scopedExportAttachment, scopedFetchAttachment } from "../../bridge/scopedAttachmentsBridge";
+import { scopedSpacesMessages as english } from "../../i18n/catalogs/en/scopedSpaces";
+import { scopedSpacesMessages as turkish } from "../../i18n/catalogs/tr/scopedSpaces";
 
 import { downloadScopedAttachment, saveScopedAttachment } from "./scopedAttachmentReceiveActions";
 
@@ -42,6 +44,28 @@ describe("downloadScopedAttachment", () => {
     vi.mocked(scopedFetchAttachment).mockRejectedValue({ code: "scoped_network_unavailable" });
     const result = await downloadScopedAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID);
     expect(result).toEqual({ ok: false, errorCode: "scoped_network_unavailable" });
+  });
+
+  it("preserves each attachment failure and gives distinct recovery messages in both languages", async () => {
+    const codes = [
+      "scoped_attachment_content_unavailable",
+      "scoped_attachment_no_connected_peer",
+      "scoped_attachment_peers_refused",
+      "scoped_attachment_transfers_failed",
+    ];
+    for (const code of codes) {
+      vi.mocked(scopedFetchAttachment).mockRejectedValueOnce({ code });
+      const result = await downloadScopedAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID);
+      expect(result).toEqual({ ok: false, errorCode: code });
+    }
+    for (const catalog of [english, turkish]) {
+      const messages = codes.map((code) => catalog.errorMessage(code));
+      expect(new Set(messages).size).toBe(codes.length);
+      for (const message of messages) {
+        expect(message).not.toBe(catalog.errorMessage("scoped_network_unavailable"));
+        expect(message).not.toBe(catalog.errorMessage(null));
+      }
+    }
   });
 });
 

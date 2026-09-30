@@ -40,6 +40,10 @@ export type ScopedErrorCode =
   | "scoped_audio_unavailable"
   | "scoped_attachment_not_downloaded"
   | "scoped_attachment_preview_too_large"
+  | "scoped_attachment_content_unavailable"
+  | "scoped_attachment_no_connected_peer"
+  | "scoped_attachment_peers_refused"
+  | "scoped_attachment_transfers_failed"
   | "scoped_word_filter_blocked"
   | "scoped_internal";
 

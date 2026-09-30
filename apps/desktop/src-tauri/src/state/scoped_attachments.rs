@@ -217,10 +217,10 @@ fn scoped_attachment_fetch_error_kind(error: &ScopedAttachmentFetchError) -> Sco
     use ScopedAttachmentFetchError as E;
     match error {
         E::Projection(inner) => scoped_projection_error_kind(inner),
-        E::ContentUnavailable
-        | E::NoConnectedPeer
-        | E::EveryPeerRefused(_)
-        | E::EveryTransferFailed(_) => ScopedErrorKind::NetworkUnavailable,
+        E::ContentUnavailable => ScopedErrorKind::AttachmentContentUnavailable,
+        E::NoConnectedPeer => ScopedErrorKind::AttachmentNoConnectedPeer,
+        E::EveryPeerRefused(_) => ScopedErrorKind::AttachmentPeersRefused,
+        E::EveryTransferFailed(_) => ScopedErrorKind::AttachmentTransfersFailed,
         E::MessageNotFound | E::AttachmentNotReferenced => ScopedErrorKind::NotFound,
         E::MessageDeleted
         | E::ReferenceUnresolved
@@ -961,6 +961,46 @@ impl DesktopState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attachment_fetch_failures_have_distinct_actionable_codes() {
+        use hub_app::{ScopedAttachmentPermitRequestError, ScopedAttachmentTransferError};
+
+        let cases = [
+            (
+                ScopedAttachmentFetchError::ContentUnavailable,
+                "scoped_attachment_content_unavailable",
+            ),
+            (
+                ScopedAttachmentFetchError::NoConnectedPeer,
+                "scoped_attachment_no_connected_peer",
+            ),
+            (
+                ScopedAttachmentFetchError::EveryPeerRefused(
+                    ScopedAttachmentPermitRequestError::NoLiveSession,
+                ),
+                "scoped_attachment_peers_refused",
+            ),
+            (
+                ScopedAttachmentFetchError::EveryTransferFailed(
+                    ScopedAttachmentTransferError::Connect,
+                ),
+                "scoped_attachment_transfers_failed",
+            ),
+        ];
+        let mut codes = std::collections::HashSet::new();
+        for (error, expected) in cases {
+            let kind = scoped_attachment_fetch_error_kind(&error);
+            assert_eq!(kind.code(), expected);
+            assert!(codes.insert(kind.code()));
+        }
+        assert!(matches!(
+            map_scoped_attachment_fetch_network_error(
+                DesktopScopedAttachmentFetchNetworkError::Unconfigured
+            ),
+            DesktopStateError::Scoped(ScopedErrorKind::NetworkUnavailable)
+        ));
+    }
 
     use std::time::Duration;
 

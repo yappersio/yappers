@@ -59,6 +59,10 @@ pub(crate) enum ScopedErrorKind {
     /// A preview was asked of an attachment longer than the preview cap (plan
     /// slice T4): the viewer offers a save instead.
     AttachmentPreviewTooLarge,
+    AttachmentContentUnavailable,
+    AttachmentNoConnectedPeer,
+    AttachmentPeersRefused,
+    AttachmentTransfersFailed,
     /// A reply named a message this device holds in another channel, or
     /// holds as no message at all (test round 1, T20).
     ReplyTargetOutsideChannel,
@@ -81,6 +85,10 @@ impl ScopedErrorKind {
             Self::AudioUnavailable => "scoped_audio_unavailable",
             Self::AttachmentNotDownloaded => "scoped_attachment_not_downloaded",
             Self::AttachmentPreviewTooLarge => "scoped_attachment_preview_too_large",
+            Self::AttachmentContentUnavailable => "scoped_attachment_content_unavailable",
+            Self::AttachmentNoConnectedPeer => "scoped_attachment_no_connected_peer",
+            Self::AttachmentPeersRefused => "scoped_attachment_peers_refused",
+            Self::AttachmentTransfersFailed => "scoped_attachment_transfers_failed",
             Self::ReplyTargetOutsideChannel => "scoped_reply_target_outside_channel",
             Self::WordFilterBlocked => "scoped_word_filter_blocked",
             Self::Internal => "scoped_internal",

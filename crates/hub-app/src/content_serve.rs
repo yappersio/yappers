@@ -317,6 +317,8 @@ async fn run(
                                 });
                             }
                             Err(reason) => {
+                                tracing::warn!(hash = ?hash, endpoint = ?endpoint_id_prefix, ?reason,
+                                    "content provider refused a blob GET");
                                 record_provider_activity(
                                     &app,
                                     account_id,
@@ -765,7 +767,10 @@ async fn admit_scoped_attachment_get(
     intent: hub_core::space_blob_get::SpaceBlobGetIntentV1,
     class: ServeClass,
 ) -> Result<ServeAdmission, AbortReason> {
-    let endpoint_id = endpoint_id.ok_or(AbortReason::Permission)?;
+    let endpoint_id = endpoint_id.ok_or_else(|| {
+        tracing::warn!("scoped attachment GET has no authenticated endpoint");
+        AbortReason::Permission
+    })?;
     if class == ServeClass::Policy {
         require_policy_admission(
             app,
@@ -785,12 +790,26 @@ async fn admit_scoped_attachment_get(
         .scoped_room_runtime
         .attachment_permits()
         .consume(endpoint_id, digest, &intent, locked_now_ms)
-        .map_err(|_| AbortReason::Permission)?;
+        .map_err(|error| {
+            tracing::warn!(
+                ?endpoint_id,
+                ?digest,
+                ?error,
+                "scoped attachment GET permit was not consumed"
+            );
+            AbortReason::Permission
+        })?;
     if !app
         .scoped_rooms()
         .revalidate_scoped_attachment_permit(&permit)
-        .map_err(|_| AbortReason::Permission)?
+        .map_err(|error| {
+            tracing::warn!(room = ?permit.room_id, origin = ?permit.origin_operation_id, ?error,
+                "scoped attachment GET permit revalidation failed");
+            AbortReason::Permission
+        })?
     {
+        tracing::warn!(room = ?permit.room_id, origin = ?permit.origin_operation_id,
+            "scoped attachment GET permit no longer holds");
         return Err(AbortReason::Permission);
     }
     app.store()
@@ -804,7 +823,11 @@ async fn admit_scoped_attachment_get(
             now_ms: locked_now_ms,
             ttl_ms: MAX_PHYSICAL_BLOB_LEASE_TTL_MS,
         })
-        .map_err(|_| AbortReason::RateLimited)?;
+        .map_err(|error| {
+            tracing::warn!(room = ?permit.room_id, origin = ?permit.origin_operation_id, ?error,
+                "scoped attachment GET physical lease was refused");
+            AbortReason::RateLimited
+        })?;
     let pin = ScopedAttachmentPin {
         content_id: permit.content_id,
         hash: permit.ciphertext_blob_hash,
@@ -814,7 +837,9 @@ async fn admit_scoped_attachment_get(
         .await
     {
         Ok(blob) => blob,
-        Err(_) => {
+        Err(error) => {
+            tracing::warn!(room = ?permit.room_id, origin = ?permit.origin_operation_id, ?error,
+                "scoped attachment GET ciphertext lease was refused");
             let _ = app
                 .store()
                 .physical_blobs()

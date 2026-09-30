@@ -211,6 +211,9 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
     return more > 0 ? `${named} ve ${more} izin daha` : named;
   },
   permissionNotHeldHint: "Bu izne sahip değilsin, bu yüzden veremezsin.",
+  roleAllPermissions: "Tüm izinler",
+  roleAllPermissionsDetail: "Tüm izinleri seçer. Admin atamasını yalnız Space sahibi yapabilir.",
+  roleAllPermissionsNotHeld: "Bu kısayolu kullanmak için tüm izinlere sahip olmalısın.",
   permissionGroupLabel: (group: "general" | "voice" | "moderation" | "management"): string => {
     switch (group) {
       case "general":
@@ -497,6 +500,14 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Space bu işlemi reddetti.";
       case "scoped_network_unavailable":
         return "Ağ şu anda kullanılamıyor.";
+      case "scoped_attachment_content_unavailable":
+        return "Bu cihazda dosyalar şu anda indirilemiyor. Hub'ı yeniden açıp tekrar dene.";
+      case "scoped_attachment_no_connected_peer":
+        return "Şu anda bağlı Space üyesi yok. Dosyayı elinde tutan bir üye çevrimiçi olduğunda tekrar dene.";
+      case "scoped_attachment_peers_refused":
+        return "Bağlı üyeler bu dosyayı paylaşamadı. İndirilmiş kopyası olan bir üyeden paylaşım ayarlarını kontrol etmesini iste.";
+      case "scoped_attachment_transfers_failed":
+        return "Bir üye aktarımı kabul etti ancak dosya aktarılamadı. Bağlantıyı kontrol edip tekrar dene.";
       case "scoped_storage_unavailable":
         return "Yerel depolama şu anda bu cihazda kullanılamıyor.";
       case "scoped_audio_unavailable":

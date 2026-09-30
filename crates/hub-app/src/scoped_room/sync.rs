@@ -2276,7 +2276,7 @@ async fn serve_attachment_permit_request(
     device: &Arc<DeviceKeyBundle>,
 ) -> Result<(), ScopedSyncError> {
     let now_ms = system_now_ms()?;
-    let result = app.scoped_rooms().grant_scoped_attachment_permit(
+    let result = match app.scoped_rooms().grant_scoped_attachment_permit(
         room_id,
         peer_account_id,
         peer_endpoint_id,
@@ -2284,7 +2284,24 @@ async fn serve_attachment_permit_request(
         chunk_ranges,
         device,
         now_ms,
-    )?;
+    ) {
+        Ok(result) => result,
+        Err(error) => {
+            tracing::warn!(?room_id, peer = ?peer_account_id, origin = ?origin_operation_id, ?error,
+                "scoped attachment permit request failed");
+            return Err(error.into());
+        }
+    };
+    match &result {
+        RoomScopedAttachmentPermitResult::Refused(reason) => {
+            tracing::warn!(?room_id, peer = ?peer_account_id, origin = ?origin_operation_id, ?reason,
+                "scoped attachment permit refused");
+        }
+        RoomScopedAttachmentPermitResult::Granted(_) => {
+            tracing::info!(?room_id, peer = ?peer_account_id, origin = ?origin_operation_id,
+                "scoped attachment permit granted");
+        }
+    }
     let frame = RoomScopedFrame {
         version: WireVersion::new(),
         kind: RoomScopedFrameKind::AttachmentPermitResponse {
@@ -2293,8 +2310,8 @@ async fn serve_attachment_permit_request(
             result,
         },
     };
-    // A refused answer leaves the requester to its own timeout, after which
-    // it asks again (`SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT`).
+    // Send a typed refusal as promptly as a grant; the requester can try
+    // another holder without waiting for its permit-request timeout.
     let _queued = queue.enqueue_required(frame)?;
     Ok(())
 }

@@ -393,13 +393,15 @@ impl ScopedRoomUseCases {
             ciphertext_blob_hash,
             ciphertext_bytes,
         };
-        self.app.scoped_room_runtime.attachment_permits().reserve(
+        let digest = self.app.scoped_room_runtime.attachment_permits().reserve(
             peer_endpoint_id,
             intent,
             authority,
             now_ms,
             SCOPED_ATTACHMENT_PERMIT_TTL_MS,
         )?;
+        tracing::info!(?room_id, peer = ?peer_account_id, endpoint = ?peer_endpoint_id, ?digest,
+            origin = ?origin_operation_id, "scoped attachment permit reserved");
 
         Ok(RoomScopedAttachmentPermitResult::Granted(
             RoomScopedAttachmentPermitGrant {
@@ -444,7 +446,11 @@ impl ScopedRoomUseCases {
                     && ciphertext_blob_hash == authority.ciphertext_blob_hash
                     && ciphertext_bytes == authority.ciphertext_bytes
             }
-            ScopedAttachmentPermitOutcome::Refused(_) => false,
+            ScopedAttachmentPermitOutcome::Refused(reason) => {
+                tracing::warn!(room = ?authority.room_id, origin = ?authority.origin_operation_id,
+                    ?reason, "scoped attachment permit authority was refused on revalidation");
+                false
+            }
         })
     }
 }
