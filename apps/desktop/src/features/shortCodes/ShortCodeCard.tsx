@@ -2,6 +2,7 @@ import { Copy } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import { writeClipboardText } from "../../shared/browser/writeClipboardText";
 import { HubButton, type HubButtonState } from "../../shared/ui/primitive/HubButton";
 import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
@@ -34,12 +35,11 @@ export function useCopyAction(doneLabel: string): {
         timer.current = setTimeout(() => setState("idle"), DONE_HOLD_MS);
       };
       const write = async () => {
-        const value = typeof text === "string" ? text : await text();
-        if (value === null) {
+        const copied = await writeClipboardText(text);
+        if (!copied) {
           setState("idle");
           return;
         }
-        await navigator.clipboard.writeText(value);
         settle("done");
       };
       if (typeof text !== "string") setState("busy");
