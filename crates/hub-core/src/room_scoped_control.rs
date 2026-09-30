@@ -2531,10 +2531,16 @@ pub fn validate_message_unpin_context(
 
 macro_rules! canonical {
     ($body:ty, $name:literal, $limit:ident) => {
+        canonical!($body, $name, $limit, appended 0);
+    };
+    // `appended`: the fields added at the body's end since its first release (see
+    // `CanonicalBody::APPENDED_FIELDS`); a body signed before them reads them as empty.
+    ($body:ty, $name:literal, $limit:ident, appended $appended:literal) => {
         impl private::Sealed for $body {}
         impl CanonicalBody for $body {
             const BODY_NAME: &'static str = $name;
             const MAX_BODY_BYTES: usize = $limit;
+            const APPENDED_FIELDS: usize = $appended;
             fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
                 <$body>::validate_shape(self)
                     .map_err(|_| CanonicalShapeError::new("invalid scoped control body"))
@@ -2616,6 +2622,8 @@ impl private::Sealed for RoomChannelCreatedAction {}
 impl CanonicalBody for RoomChannelCreatedAction {
     const BODY_NAME: &'static str = "room-channel-created-action-v1";
     const MAX_BODY_BYTES: usize = ROOM_CHANNEL_CREATED_ACTION_BYTES;
+    // `icon` was appended in test round 1 (T19).
+    const APPENDED_FIELDS: usize = 1;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
             .map_err(|_| CanonicalShapeError::new("invalid channel created action"))
@@ -2684,15 +2692,18 @@ impl CanonicalBody for RoomSpaceJoinPolicySetAction {
             .map_err(|_| CanonicalShapeError::new("invalid space join policy set action"))
     }
 }
+// `color`, `badge` and `hoist` were appended in test round 1 (T10).
 canonical!(
     RoomRoleDefinedAction,
     "room-role-defined-action-v1",
-    ROOM_ROLE_DEFINED_ACTION_BYTES
+    ROOM_ROLE_DEFINED_ACTION_BYTES,
+    appended 3
 );
 canonical!(
     RoomRoleUpdatedAction,
     "room-role-updated-action-v1",
-    ROOM_ROLE_UPDATED_ACTION_BYTES
+    ROOM_ROLE_UPDATED_ACTION_BYTES,
+    appended 3
 );
 canonical!(
     RoomRoleDeletedAction,
@@ -2729,10 +2740,12 @@ canonical!(
     "room-space-history-policy-set-action-v1",
     ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES
 );
+// `icon` was appended in test round 1 (T19).
 canonical!(
     RoomChannelUpdatedAction,
     "room-channel-updated-action-v1",
-    ROOM_CHANNEL_UPDATED_ACTION_BYTES
+    ROOM_CHANNEL_UPDATED_ACTION_BYTES,
+    appended 1
 );
 canonical!(
     RoomChannelArchivedAction,

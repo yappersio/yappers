@@ -28,6 +28,12 @@ pub(crate) mod private {
 pub trait CanonicalBody: private::Sealed + Serialize + DeserializeOwned {
     const BODY_NAME: &'static str;
     const MAX_BODY_BYTES: usize;
+    /// How many fields were appended to this body after its first release. Each sits at the body's
+    /// end, and its empty value encodes as one zero byte (`None`, `false`, `0`, an empty list), so
+    /// a body an older build encoded without them still decodes, with them empty: an update never
+    /// makes what an older build signed unreadable (owner, 2026-09-30). Core fields are never
+    /// appended; they stay required.
+    const APPENDED_FIELDS: usize = 0;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         Ok(())
@@ -72,6 +78,28 @@ fn encode_canonical_body_with_limit<T: CanonicalBody>(
 }
 
 pub fn decode_canonical_body<T: CanonicalBody>(bytes: &[u8]) -> Result<T, CanonicalWireError> {
+    let error = match decode_exact_canonical_body::<T>(bytes) {
+        Ok(value) => return Ok(value),
+        Err(error) => error,
+    };
+    // A body from before fields were appended ends early: each missing field reads as empty.
+    if matches!(
+        error,
+        CanonicalWireError::Decode(postcard::Error::DeserializeUnexpectedEnd)
+    ) {
+        let mut padded = bytes.to_vec();
+        for _ in 0..T::APPENDED_FIELDS {
+            padded.push(0);
+            match decode_exact_canonical_body::<T>(&padded) {
+                Err(CanonicalWireError::Decode(postcard::Error::DeserializeUnexpectedEnd)) => {}
+                result => return result,
+            }
+        }
+    }
+    Err(error)
+}
+
+fn decode_exact_canonical_body<T: CanonicalBody>(bytes: &[u8]) -> Result<T, CanonicalWireError> {
     validate_canonical_body_len::<T>(bytes.len())?;
 
     let (value, remainder) =
