@@ -37,6 +37,8 @@ type NetworkState = AppSnapshot["backend"]["network"]["state"];
 type PillTone = "positive" | "pending" | "danger" | "warning";
 
 const REFRESH_FAILED_KEY = "shell:refresh-failed";
+/** How long a failed status refresh must last before the shell says so. */
+const REFRESH_FAILED_GRACE_MS = 5_000;
 
 /** A node id as a status line prints it: its first eight characters in two groups ("7F3A\u00b79C21"). */
 export function nodeLabel(deviceId: string): string {
@@ -134,8 +136,13 @@ export function StatusPill({
       return;
     }
     if (reported.current) return;
-    reported.current = true;
-    toast.show({ tone: "warning", title: text.refreshFailed, dedupeKey: REFRESH_FAILED_KEY, owner: "shell" });
+    // A refresh that fails once while the network settles (right after a device is approved,
+    // say) usually succeeds on the next: say so only when the failure outlasts a moment.
+    const timer = setTimeout(() => {
+      reported.current = true;
+      toast.show({ tone: "warning", title: text.refreshFailed, dedupeKey: REFRESH_FAILED_KEY, owner: "shell" });
+    }, REFRESH_FAILED_GRACE_MS);
+    return () => clearTimeout(timer);
   }, [failed, text.refreshFailed]);
 
   const coarse = coarseNetworkState(network);
