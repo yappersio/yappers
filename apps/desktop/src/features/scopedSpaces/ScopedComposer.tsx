@@ -64,6 +64,53 @@ const COUNTER_FROM = 3_600;
 const DRAFTS = 100;
 const drafts = new Map<string, string>();
 
+/** Activity pauses effects without removing state. Each visible lifetime owns its async work. */
+export function createScopedComposerLifetime() {
+  let active = false;
+  let revision = 0;
+  return {
+    resume() { active = true; },
+    pause() { active = false; revision += 1; },
+    capture() { return revision; },
+    current(captured: number) { return active && captured === revision; },
+  };
+}
+
+/** A native picker can settle after the composer left, including a hide and re-show. */
+export async function pickScopedComposerAttachments(
+  spaceId: string,
+  channelId: string,
+  isCurrent: () => boolean,
+) {
+  const result = await pickScopedAttachments(spaceId, channelId);
+  if (isCurrent()) return result;
+  if (result.selection !== null) {
+    await discardScopedAttachmentSelection(spaceId, channelId, result.selection);
+  }
+  return null;
+}
+
+/** Clear the held tray before releasing it, so Activity cannot offer the same selection again. */
+export function releaseScopedComposerSelection(
+  spaceId: string,
+  channelId: string,
+  held: { current: SpaceAttachmentSelection | null },
+) {
+  const selection = held.current;
+  held.current = null;
+  if (selection !== null) void discardScopedAttachmentSelection(spaceId, channelId, selection);
+}
+
+/** Own the result before scheduling a render, so immediate cleanup can release it. */
+export function setScopedComposerSelection(
+  held: { current: SpaceAttachmentSelection | null },
+  selection: SpaceAttachmentSelection | null,
+  publish: (selection: SpaceAttachmentSelection | null) => void,
+) {
+  held.current = selection;
+  publish(selection);
+}
+
 function draftKey(spaceId: string, channelId: string): string {
   return `${spaceId}:${channelId}`;
 }
@@ -176,7 +223,7 @@ export function ScopedComposer({
   const [value, setValue] = useState(() => scopedDraft(spaceId, channelId));
   const [sendState, setSendState] = useState<ComposerSendState>("idle");
   const [feedback, setFeedback] = useState<ComposerFeedback | null>(null);
-  const [selection, setSelection] = useState<SpaceAttachmentSelection | null>(null);
+  const [selection, publishSelection] = useState<SpaceAttachmentSelection | null>(null);
   const [picking, setPicking] = useState(false);
   const [adding, setAdding] = useState(false);
   const [removingIndex, setRemovingIndex] = useState<number | null>(null);
@@ -189,11 +236,14 @@ export function ScopedComposer({
 
   // What the async work below reads at the moment it lands, not as it was when it began.
   const selectionRef = useRef<SpaceAttachmentSelection | null>(null);
-  selectionRef.current = selection;
+  const setSelection = useCallback((next: SpaceAttachmentSelection | null) => {
+    setScopedComposerSelection(selectionRef, next, publishSelection);
+  }, []);
   const busyRef = useRef(false);
   busyRef.current = busy;
   const working = useRef(false);
   const mounted = useRef(true);
+  const lifetime = useRef(createScopedComposerLifetime()).current;
   const latest = useRef({ editing, onEditEnd });
   latest.current = { editing, onEditEnd };
 
@@ -205,12 +255,20 @@ export function ScopedComposer({
   // The tray's selection is the backend's: when the composer goes (a channel switch), so does it.
   useEffect(() => {
     mounted.current = true;
+    lifetime.resume();
+    // Hidden Activity state survives cleanup; its backend selection does not.
+    selectionRef.current = null;
+    setSelection(null);
+    setPicking(false);
+    setAdding(false);
+    setRemovingIndex(null);
+    setDiscarding(false);
     return () => {
       mounted.current = false;
-      const held = selectionRef.current;
-      if (held !== null) void discardScopedAttachmentSelection(spaceId, channelId, held);
+      lifetime.pause();
+      releaseScopedComposerSelection(spaceId, channelId, selectionRef);
     };
-  }, [channelId, spaceId]);
+  }, [channelId, lifetime, setSelection, spaceId]);
 
   // The draft outlives the composer (a channel switch, a Space round trip);
   // during an edit the draft is the stashed text.
@@ -327,10 +385,11 @@ export function ScopedComposer({
       working.current = true;
       setAdding(true);
       setFeedback(null);
+      const revision = lifetime.capture();
       try {
         const next = await stage(selectionRef.current);
         // The composer left while the backend worked: the selection is nobody's.
-        if (!mounted.current) {
+        if (!lifetime.current(revision)) {
           void discardScopedAttachmentSelection(spaceId, channelId, next);
           return "added";
         }
@@ -338,17 +397,17 @@ export function ScopedComposer({
         return "added";
       } catch (error) {
         const code = commandErrorCode(error);
-        if (mounted.current) {
+        if (lifetime.current(revision)) {
           if (isScopedAttachmentSelectionAbsent(code)) setSelection(null);
           setFeedback({ tone: "danger", text: text.errorMessage(code) });
         }
         return "failed";
       } finally {
         working.current = false;
-        if (mounted.current) setAdding(false);
+        if (lifetime.current(revision)) setAdding(false);
       }
     },
-    [channelId, spaceId, text],
+    [channelId, lifetime, setSelection, spaceId, text],
   );
   const adder = useMemo<FileAdder>(
     () => ({
@@ -408,10 +467,16 @@ export function ScopedComposer({
   }
 
   async function pickAttachments() {
-    if (busy || readOnly) return;
+    if (busy || working.current || readOnly) return;
+    working.current = true;
+    const revision = lifetime.capture();
     setPicking(true);
     setFeedback(null);
-    const result = await pickScopedAttachments(spaceId, channelId);
+    const result = await pickScopedComposerAttachments(
+      spaceId, channelId, () => lifetime.current(revision),
+    );
+    working.current = false;
+    if (result === null) return;
     setPicking(false);
     if (result.errorCode !== null) {
       setFeedback({ tone: "danger", text: text.errorMessage(result.errorCode) });
@@ -424,7 +489,12 @@ export function ScopedComposer({
     if (busy || selection === null) return;
     setRemovingIndex(index);
     setFeedback(null);
+    const revision = lifetime.capture();
     const result = await removeScopedAttachmentFile(spaceId, channelId, selection, index);
+    if (!lifetime.current(revision)) {
+      if (result.selection !== null) void discardScopedAttachmentSelection(spaceId, channelId, result.selection);
+      return;
+    }
     setRemovingIndex(null);
     setSelection(result.selection);
     if (result.errorCode !== null) setFeedback({ tone: "danger", text: text.errorMessage(result.errorCode) });
@@ -434,7 +504,9 @@ export function ScopedComposer({
     if (busy || selection === null) return;
     setDiscarding(true);
     setFeedback(null);
+    const revision = lifetime.capture();
     const result = await discardScopedAttachmentSelection(spaceId, channelId, selection);
+    if (!lifetime.current(revision)) return;
     setDiscarding(false);
     setSelection(result.selection);
     if (result.errorCode !== null) setFeedback({ tone: "danger", text: text.errorMessage(result.errorCode) });

@@ -6,7 +6,20 @@ import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, hasPart, parseMarkup, textContent, type MarkupNode } from "../../test/markup";
 import type { ComposerReply } from "../composer/replyModel";
 
-import { ScopedComposer } from "./ScopedComposer";
+import {
+  createScopedComposerLifetime,
+  pickScopedComposerAttachments,
+  releaseScopedComposerSelection,
+  setScopedComposerSelection,
+  ScopedComposer,
+} from "./ScopedComposer";
+import { discardScopedAttachmentSelection, pickScopedAttachments } from "./scopedAttachmentActions";
+
+vi.mock("./scopedAttachmentActions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./scopedAttachmentActions")>()),
+  pickScopedAttachments: vi.fn(),
+  discardScopedAttachmentSelection: vi.fn(),
+}));
 
 // A static render reads a store's initial state only, so the reply a row began is scripted.
 const waiting = vi.hoisted(() => ({ reply: null as ComposerReply | null }));
@@ -17,11 +30,86 @@ vi.mock("../composer/replyStore", async (importOriginal) => ({
 
 beforeEach(() => {
   waiting.reply = null;
+  vi.mocked(pickScopedAttachments).mockReset();
+  vi.mocked(discardScopedAttachmentSelection).mockReset();
+  vi.mocked(discardScopedAttachmentSelection).mockResolvedValue({ selection: null, errorCode: null });
 });
 
 const ACCOUNT_ID = "f".repeat(64);
 const SPACE_ID = "a".repeat(64);
 const CHANNEL_ID = "b".repeat(64);
+
+describe("ScopedComposer attachment lifetime", () => {
+  const picked = {
+    selectionToken: "picked", generation: 0, expiresAtMs: "9999999999999",
+    files: [{ fileName: "photo.png", sizeBytes: "10" }],
+  };
+
+  it.each(["unmount", "hide", "hide and re-show"])(
+    "discards a native selection that returns after %s", async (change) => {
+      const lifetime = createScopedComposerLifetime();
+      lifetime.resume();
+      const revision = lifetime.capture();
+      let finish!: (result: { selection: typeof picked; errorCode: null }) => void;
+      vi.mocked(pickScopedAttachments).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+      const result = pickScopedComposerAttachments(SPACE_ID, CHANNEL_ID, () => lifetime.current(revision));
+      lifetime.pause();
+      if (change === "hide and re-show") lifetime.resume();
+      finish({ selection: picked, errorCode: null });
+      expect(await result).toBeNull();
+      expect(discardScopedAttachmentSelection).toHaveBeenCalledWith(SPACE_ID, CHANNEL_ID, picked);
+    },
+  );
+
+  it("accepts a picker result belonging to the visible composer", async () => {
+    const lifetime = createScopedComposerLifetime();
+    lifetime.resume();
+    const revision = lifetime.capture();
+    vi.mocked(pickScopedAttachments).mockResolvedValueOnce({ selection: picked, errorCode: null });
+    expect(await pickScopedComposerAttachments(SPACE_ID, CHANNEL_ID, () => lifetime.current(revision)))
+      .toEqual({ selection: picked, errorCode: null });
+    expect(discardScopedAttachmentSelection).not.toHaveBeenCalled();
+  });
+
+  it("does not discard a cancelled picker after leaving", async () => {
+    vi.mocked(pickScopedAttachments).mockResolvedValueOnce({ selection: null, errorCode: null });
+    expect(await pickScopedComposerAttachments(SPACE_ID, CHANNEL_ID, () => false)).toBeNull();
+    expect(discardScopedAttachmentSelection).not.toHaveBeenCalled();
+  });
+
+  it("invalidates old work across Activity cleanup and resumes a fresh lifetime", () => {
+    const lifetime = createScopedComposerLifetime();
+    lifetime.resume();
+    const old = lifetime.capture();
+    expect(lifetime.current(old)).toBe(true);
+    lifetime.pause();
+    expect(lifetime.current(old)).toBe(false);
+    lifetime.resume();
+    expect(lifetime.current(old)).toBe(false);
+    expect(lifetime.current(lifetime.capture())).toBe(true);
+  });
+
+  it("clears a hidden composer's held tray before discarding and never discards it twice", () => {
+    const held = { current: picked as typeof picked | null };
+    releaseScopedComposerSelection(SPACE_ID, CHANNEL_ID, held);
+    expect(held.current).toBeNull();
+    expect(discardScopedAttachmentSelection).toHaveBeenCalledWith(SPACE_ID, CHANNEL_ID, picked);
+    releaseScopedComposerSelection(SPACE_ID, CHANNEL_ID, held);
+    expect(discardScopedAttachmentSelection).toHaveBeenCalledTimes(1);
+  });
+
+  it("owns a settled selection before rendering so immediate cleanup discards it", () => {
+    const held = { current: null as typeof picked | null };
+    const publish = vi.fn(() => {
+      expect(held.current).toBe(picked);
+      releaseScopedComposerSelection(SPACE_ID, CHANNEL_ID, held);
+    });
+    setScopedComposerSelection(held, picked, publish);
+    expect(publish).toHaveBeenCalledWith(picked);
+    expect(held.current).toBeNull();
+    expect(discardScopedAttachmentSelection).toHaveBeenCalledWith(SPACE_ID, CHANNEL_ID, picked);
+  });
+});
 
 function render({ readOnly = false, editing = null }: { readOnly?: boolean; editing?: ScopedMessage | null } = {}) {
   return renderToStaticMarkup(
