@@ -143,10 +143,10 @@ beforeEach(() => {
 });
 
 describe("applyScopedInvalidation: per-scope refetch, cached entries only", () => {
-  it("spaceList refetches the space list only when it is cached", () => {
+  it("spaceList refetches the space list even when its entry is missing", () => {
     const store = createScopedSpaceQueryStore();
     applyScopedInvalidation(store, [{ kind: "spaceList" }]);
-    expect(fetchScopedSpaceList).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceList).toHaveBeenCalledWith(store);
 
     store.getState().replace(SCOPED_SPACE_LIST_KEY, readyList);
     applyScopedInvalidation(store, [{ kind: "spaceList" }]);
@@ -362,9 +362,9 @@ describe("applyScopedInvalidation: full refresh", () => {
     expect(streamers.refreshCached).not.toHaveBeenCalled();
   });
 
-  it("does nothing when nothing is cached", () => {
+  it("refetches the missing Space list on a full invalidation", () => {
     const store = createScopedSpaceQueryStore();
     applyScopedInvalidation(store, [{ kind: "spaceList" }], true);
-    expect(fetchScopedSpaceList).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceList).toHaveBeenCalledWith(store);
   });
 });

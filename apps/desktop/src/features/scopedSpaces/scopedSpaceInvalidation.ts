@@ -1,14 +1,10 @@
 // Maps an `app-state-changed` event's own invalidation scopes onto a
 // refetch of whichever cached scoped entries that scope's own data could
 // have changed (ADR 0055 plan slice S7b2a). A pure dispatcher, not a
-// listener: nothing here calls `listenForInvalidations`
-// (`src/bridge/stateEvents.ts`) itself, since no component or route exists
-// yet to own that subscription's mount/unmount lifecycle (AGENTS.md: "Clean
-// up listeners ... and Tauri unlisteners"). A future UI slice calls this
-// from its own effect, passing the event's `scopes` and `full` straight
-// through.
+// listener: the shell's invalidation owner manages the subscription and
+// passes the event's `scopes` and `full` straight through.
 //
-// Only entries this store already has cached are refetched: an entry
+// The Space list is fetched even if absent. Other cached entries are refetched: an entry
 // nothing has fetched yet has nothing stale to refresh, and will read
 // current data the first time something does fetch it -- the same
 // "retained, visible, or mounted" principle
@@ -43,6 +39,10 @@ import {
 import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
 function refetchCachedEntry(store: ScopedSpaceQueryStore, key: string): void {
+  if (key === SCOPED_SPACE_LIST_KEY) {
+    void fetchScopedSpaceList(store);
+    return;
+  }
   const entry = store.getState().entries[key];
   if (entry === undefined) return;
   switch (entry.kind) {
@@ -112,7 +112,8 @@ export function applyScopedInvalidation(
   full = false,
 ): void {
   if (full) {
-    for (const key of Object.keys(store.getState().entries)) {
+    const keys = new Set([SCOPED_SPACE_LIST_KEY, ...Object.keys(store.getState().entries)]);
+    for (const key of keys) {
       refetchCachedEntry(store, key);
     }
     streamers.refreshAllCached();

@@ -4,20 +4,16 @@
 // S36a) the local account's moderation standing in each Space, (ADR 0055
 // plan slice S36b) each Space's roles, (ADR 0055 plan slice S36c) each
 // channel's access list, and (plan slice V9) each voice channel's
-// participants. Data layer only -- no component or
-// route reads this store yet; `scopedSpaceQueries.ts`,
-// `scopedChannelMessagesQuery.ts`, `scopedVoiceParticipantsQuery.ts` and
-// `scopedSpaceInvalidation.ts` are the only writers, driving it through the
-// typed bridge in `src/bridge`.
+// participants. Routes and the shell read this account-scoped cache; query
+// actions and invalidation refresh it through the typed bridge in `src/bridge`.
 //
-// Mirrors `features/spaces/spaceQueryStore.ts`'s own shape -- one flat
-// `entries` map keyed by an opaque string, an `order` list for a simple
-// bound on total entries -- generalised to the nine scoped entry kinds
-// below instead of that file's nine legacy ones, and without that file's
-// own lease/visibility eviction (no component owns a "this query is
-// currently on screen" lease yet; a future UI slice can add one once it
-// exists, the same way `SpaceQueryAdapter.ts` does today).
+// One flat `entries` map is keyed by query kind and target, with an `order`
+// list for a bound on total entries across the nine entry kinds below.
+// The Space list is pinned, and visible readers lease their keys so
+// idle prefetch cannot evict the data they are showing. Hidden Activity
+// readers release their leases when React pauses their effects.
 
+import { useLayoutEffect } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { createStore, type StoreApi } from "zustand/vanilla";
@@ -35,6 +31,7 @@ import type {
   ScopedSpaceSummary,
   ScopedSyncingSpace,
 } from "../../bridge/scopedSpacesBridge";
+import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 
 export type ScopedQueryStatus =
   | "idle"
@@ -132,19 +129,22 @@ export interface ScopedSpaceQueryState {
   accountId: string | null;
   entries: Record<string, ScopedQueryEntry>;
   order: string[];
-  /** Resets every cached entry when the active account changes, matching `spaceQueryStore.ts`'s own `activateAccount`: this cache is account-scoped canonical data, never shown across an account switch. */
+  /** Resets every cached entry when the active account changes; data is never shown across accounts. */
   activateAccount(accountId: string): void;
   replace(key: string, entry: ScopedQueryEntry): void;
   remove(key: string): void;
+  /** Protects a visible reader's key until cleanup; several readers may share it. */
+  retain(accountId: string, key: string): () => void;
   reset(): void;
 }
 
 export type ScopedSpaceQueryStore = StoreApi<ScopedSpaceQueryState>;
 
-/** A generous bound on distinct cached entries (Spaces, channel lists, channel message pages, member lists, join-request lists, moderation standings, role lists, channel access lists, voice participant lists combined) -- matches `spaceQueryStore.ts`'s own `MAX_SPACE_QUERY_ENTRIES`. Exceeding it evicts the least-recently-replaced entry first; nothing currently prevents an evicted entry's next read from simply fetching again. */
+/** The cache target. The pinned list and visible leases can exceed it until readers leave. */
 export const MAX_SCOPED_QUERY_ENTRIES = 64;
 
 export function createScopedSpaceQueryStore(): ScopedSpaceQueryStore {
+  const leases = new Map<string, Map<string, number>>();
   return createStore<ScopedSpaceQueryState>()((set) => ({
     accountId: null,
     entries: {},
@@ -160,12 +160,33 @@ export function createScopedSpaceQueryStore(): ScopedSpaceQueryStore {
         if (order.length <= MAX_SCOPED_QUERY_ENTRIES) {
           return { entries, order };
         }
-        const evicted = order.slice(0, order.length - MAX_SCOPED_QUERY_ENTRIES);
-        const boundedOrder = order.slice(order.length - MAX_SCOPED_QUERY_ENTRIES);
-        const boundedEntries = { ...entries };
-        for (const evictedKey of evicted) delete boundedEntries[evictedKey];
-        return { entries: boundedEntries, order: boundedOrder };
+        const visible = state.accountId === null ? undefined : leases.get(state.accountId);
+        let excess = order.length - MAX_SCOPED_QUERY_ENTRIES;
+        const boundedOrder = order.filter((candidate) => {
+          if (excess === 0 || candidate === SCOPED_SPACE_LIST_KEY || visible?.has(candidate)) return true;
+          delete entries[candidate];
+          excess -= 1;
+          return false;
+        });
+        return { entries, order: boundedOrder };
       }),
+    retain: (accountId, key) => {
+      let accountLeases = leases.get(accountId);
+      if (accountLeases === undefined) {
+        accountLeases = new Map();
+        leases.set(accountId, accountLeases);
+      }
+      accountLeases.set(key, (accountLeases.get(key) ?? 0) + 1);
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        const count = accountLeases.get(key) ?? 0;
+        if (count > 1) accountLeases.set(key, count - 1);
+        else accountLeases.delete(key);
+        if (accountLeases.size === 0) leases.delete(accountId);
+      };
+    },
     remove: (key) =>
       set((state) => {
         if (!(key in state.entries)) return state;
@@ -183,6 +204,7 @@ export function useScopedSpaceQuery(
   accountId: string,
   key: string,
 ): ScopedQueryEntry | null {
+  useLayoutEffect(() => scopedSpaceQueryStore.getState().retain(accountId, key), [accountId, key]);
   return useStore(scopedSpaceQueryStore, (state) =>
     state.accountId === accountId ? (state.entries[key] ?? null) : null,
   );
@@ -193,6 +215,13 @@ export function useScopedSpaceQueries(
   accountId: string,
   keys: readonly string[],
 ): (ScopedQueryEntry | null)[] {
+  const signature = JSON.stringify(keys);
+  useLayoutEffect(() => {
+    const releases = (JSON.parse(signature) as string[]).map((key) =>
+      scopedSpaceQueryStore.getState().retain(accountId, key),
+    );
+    return () => releases.forEach((release) => release());
+  }, [accountId, signature]);
   return useStore(
     scopedSpaceQueryStore,
     useShallow((state) =>

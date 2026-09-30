@@ -24,10 +24,13 @@ export function useScopedSpaceListOwner(accountId: string): {
 } {
   useEffect(() => {
     scopedSpaceQueryStore.getState().activateAccount(accountId);
-    void fetchScopedSpaceList(scopedSpaceQueryStore);
   }, [accountId]);
 
   const entry = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
+  const missing = entry === null;
+  useEffect(() => {
+    if (missing) void fetchScopedSpaceList(scopedSpaceQueryStore);
+  }, [accountId, missing]);
   const spaces = entry?.kind === "spaceList" ? entry.spaces : NO_SPACES;
 
   return useMemo(

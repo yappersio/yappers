@@ -136,4 +136,59 @@ describe("createScopedSpaceQueryStore", () => {
     expect(Object.keys(store.getState().entries)).toHaveLength(MAX_SCOPED_QUERY_ENTRIES);
     expect(store.getState().entries["key-0"]).toBeDefined();
   });
+
+  it("keeps the Space list while prefetch writes more than the cache bound", () => {
+    const store = createScopedSpaceQueryStore();
+    store.getState().replace("spaceList", readyList());
+    for (let index = 0; index < MAX_SCOPED_QUERY_ENTRIES + 20; index += 1) {
+      store.getState().replace(`channels:${index}`, readyList());
+    }
+    expect(store.getState().entries.spaceList).toBeDefined();
+    expect(store.getState().order).toHaveLength(MAX_SCOPED_QUERY_ENTRIES);
+  });
+
+  it("keeps a visible query until its last reader releases it", () => {
+    const store = createScopedSpaceQueryStore();
+    store.getState().activateAccount("account-a");
+    const first = store.getState().retain("account-a", "visible");
+    const second = store.getState().retain("account-a", "visible");
+    store.getState().replace("visible", readyList());
+    first();
+    first();
+    for (let index = 0; index < MAX_SCOPED_QUERY_ENTRIES + 1; index += 1) {
+      store.getState().replace(`prefetch-${index}`, readyList());
+    }
+    expect(store.getState().entries.visible).toBeDefined();
+    second();
+    store.getState().replace("next", readyList());
+    expect(store.getState().entries.visible).toBeUndefined();
+  });
+
+  it("does not apply an old account's visible leases to the new account", () => {
+    const store = createScopedSpaceQueryStore();
+    store.getState().activateAccount("account-a");
+    const release = store.getState().retain("account-a", "visible");
+    store.getState().activateAccount("account-b");
+    store.getState().replace("visible", readyList());
+    for (let index = 0; index < MAX_SCOPED_QUERY_ENTRIES; index += 1) {
+      store.getState().replace(`prefetch-${index}`, readyList());
+    }
+    expect(store.getState().entries.visible).toBeUndefined();
+    release();
+  });
+
+  it("allows visible keys to exceed the cache target rather than evicting an on-screen query", () => {
+    const store = createScopedSpaceQueryStore();
+    store.getState().activateAccount("account-a");
+    const releases: (() => void)[] = [];
+    for (let index = 0; index < MAX_SCOPED_QUERY_ENTRIES + 1; index += 1) {
+      const key = `visible-${index}`;
+      releases.push(store.getState().retain("account-a", key));
+      store.getState().replace(key, readyList());
+    }
+    expect(store.getState().order).toHaveLength(MAX_SCOPED_QUERY_ENTRIES + 1);
+    releases.forEach((release) => release());
+    store.getState().replace("next", readyList());
+    expect(store.getState().order).toHaveLength(MAX_SCOPED_QUERY_ENTRIES);
+  });
 });
