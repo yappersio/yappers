@@ -460,6 +460,17 @@ describe("identity strip", () => {
 });
 
 describe("system navigation", () => {
+  it("gives People a contact-card glyph distinct from the channel Members glyph", () => {
+    for (const locale of ["en", "tr"] as const) {
+      const html = render(<SystemNav accountId="account-a" />, locale, "/people");
+      const people = byRole(html, "link", locale === "en" ? "People" : "Ki\u015filer");
+      expect(people).not.toBeNull();
+      const markup = JSON.stringify(people, (key, value: unknown) => key === "parent" ? undefined : value);
+      expect(markup).toContain("lucide-contact-round");
+      expect(markup).not.toContain("lucide-users-round");
+    }
+  });
+
   it("marks the current destination and ends with the Settings gear", () => {
     const html = render(<SystemNav accountId="account-a" />, "en", "/people");
     expect(byRole(html, "navigation", "Hub")).not.toBeNull();

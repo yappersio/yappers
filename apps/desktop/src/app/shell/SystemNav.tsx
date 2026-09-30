@@ -20,7 +20,7 @@
 // (`--hub-sysnav-trailing`, Night's Devices) gets it rendered there, in a
 // second list after the status, so the focus order is the visual order.
 
-import { Activity, Boxes, House, Laptop, MessageCircle, Settings, UsersRound, type LucideIcon } from "lucide-react";
+import { Activity, Boxes, ContactRound, House, Laptop, MessageCircle, Settings, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link, useLocation } from "react-router";
 import { useStore } from "zustand";
@@ -42,7 +42,7 @@ type Destination = SystemDestination;
 const DESTINATIONS: readonly { id: Destination; icon: LucideIcon }[] = [
   { id: "home", icon: House },
   { id: "messages", icon: MessageCircle },
-  { id: "people", icon: UsersRound },
+  { id: "people", icon: ContactRound },
   { id: "spaces", icon: Boxes },
   { id: "activity", icon: Activity },
   { id: "devices", icon: Laptop },
