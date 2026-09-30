@@ -375,6 +375,12 @@ fixed_wire_bytes!(
     VoiceLinkExporterBinding,
     32
 );
+fixed_wire_bytes!(
+    /// T13: the BLAKE3 digest of one encoded video frame's payload, which the
+    /// sharer's per-frame signature covers.
+    VideoPayloadDigest,
+    32
+);
 
 #[must_use]
 pub fn derive_encryption_key_id(public_key: &X25519PublicKey) -> EncryptionKeyId {
@@ -825,9 +831,24 @@ closed_u16_registry!(
     }
 );
 closed_u16_registry!(
-    /// Negotiated live-audio codec profile.
-    AudioCodecProfile { OPUS_VOIP_MONO_48K_20MS = 1 }
+    /// The codec of one media frame: a live-audio session's negotiated
+    /// profile, and (T13, `docs/design/screen-share.md`) the video codecs a
+    /// screen share carries, which the same media frame AAD names.
+    AudioCodecProfile {
+        OPUS_VOIP_MONO_48K_20MS = 1,
+        H264_ANNEXB = 2,
+        VP8 = 3,
+    }
 );
+
+impl AudioCodecProfile {
+    /// Whether this is a video codec of a screen share rather than an audio
+    /// profile.
+    #[must_use]
+    pub const fn is_video(self) -> bool {
+        matches!(self.0, 2 | 3)
+    }
+}
 closed_u16_registry!(
     /// Durable rejection reason for a live-audio offer.
     AudioRejectReason {

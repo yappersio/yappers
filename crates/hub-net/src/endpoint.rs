@@ -270,6 +270,9 @@ pub enum EndpointHintError {
     InvalidDeviceRoute,
 }
 
+/// Every connection starts refusing unidirectional streams; a voice link or a
+/// live-audio connection raises its own limit to `STREAM_MAX_UNI_STREAMS`
+/// for a screen share's video frames (T13), and no other protocol does.
 fn hub_transport_config() -> QuicTransportConfig {
     QuicTransportConfig::builder()
         .max_concurrent_bidi_streams(VarInt::from_u32(TRANSPORT_MAX_BIDI_STREAMS))

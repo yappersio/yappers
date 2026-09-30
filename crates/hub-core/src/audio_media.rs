@@ -21,6 +21,7 @@ use crate::{
         MEDIA_KEY_GRANT_UNSIGNED_BYTES,
     },
     message::MessageType,
+    video_media::StreamControl,
     wire::{
         AudioCodecProfile, ContentKeyCiphertext, Ed25519Signature, HpkeEncapsulation, WireVersion,
     },
@@ -236,8 +237,9 @@ impl EncryptedMediaDatagram {
         if self.key_epoch == 0 {
             return Err(EncryptedMediaDatagramError::ZeroKeyEpoch);
         }
-        AudioCodecProfile::from_code(self.codec.code())
-            .map_err(|_| EncryptedMediaDatagramError::InvalidCodec)?;
+        if AudioCodecProfile::from_code(self.codec.code()).is_err() || self.codec.is_video() {
+            return Err(EncryptedMediaDatagramError::InvalidCodec);
+        }
         if self.ciphertext.is_empty()
             || self.ciphertext.len() > ENCRYPTED_MEDIA_FRAME_CIPHERTEXT_BYTES
         {
@@ -292,7 +294,9 @@ pub fn decode_encrypted_media_datagram(
         return Err(EncryptedMediaDatagramError::Version(version));
     }
     let codec = AudioCodecProfile::from_code(read_u16(data, 6))
-        .map_err(|_| EncryptedMediaDatagramError::InvalidCodec)?;
+        .ok()
+        .filter(|codec| !codec.is_video())
+        .ok_or(EncryptedMediaDatagramError::InvalidCodec)?;
 
     let mut session_id = [0_u8; AudioSessionId::BYTE_LEN];
     session_id.copy_from_slice(&data[8..24]);
@@ -368,14 +372,15 @@ pub enum EncryptedMediaDatagramError {
 }
 
 /// One message on the live-audio reliable control stream carried alongside
-/// media-frame key grants: either a receiver report or a key grant. Both
-/// already share `MessageType::LiveAudio` with the other live-audio control
-/// bodies; wrapping them lets one control-stream reader tell them apart
-/// without guessing a type from unlabelled bytes.
+/// media-frame key grants: a receiver report, a key grant or (T13) a screen
+/// share's control. All share `MessageType::LiveAudio` with the other
+/// live-audio control bodies; wrapping them lets one control-stream reader
+/// tell them apart without guessing a type from unlabelled bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MediaControlMessage {
     ReceiverReport(AudioReceiverReport),
     MediaKeyGrant(SignedMediaKeyGrant),
+    Stream(StreamControl),
 }
 
 impl private::Sealed for MediaControlMessage {}
@@ -392,6 +397,9 @@ impl CanonicalBody for MediaControlMessage {
             Self::MediaKeyGrant(grant) => grant
                 .validate_shape()
                 .map_err(|_| CanonicalShapeError::new("invalid media-control-message-v1 grant")),
+            Self::Stream(control) => control
+                .validate_shape()
+                .map_err(|_| CanonicalShapeError::new("invalid media-control-message-v1 stream")),
         }
     }
 }

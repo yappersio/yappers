@@ -1,0 +1,749 @@
+//! Screen sharing (T13, `docs/design/screen-share.md`): a device goes live
+//! in the call it is in -- a Space voice channel or a DM call -- and the
+//! other participants watch, over the links the call already holds.
+//!
+//! ## The seam
+//!
+//! The encoder (the webview's, or a native one) hands encoded frames to
+//! [`ScreenShareUseCases::push_frame`], which answers at once: a frame the
+//! share cannot take now is dropped, and the encoder's next frame should be
+//! a keyframe. The share tells the encoder what to aim for as
+//! [`SharerEvent::Targets`] and asks it for a keyframe as
+//! [`SharerEvent::KeyframeWanted`], at most once a second however many
+//! viewers wait for one. A viewer gets its frames in order, whole, checked
+//! and opened, as [`ViewerEvent::Frame`]; keys and plaintext never leave this
+//! crate otherwise.
+//!
+//! ## One share, many viewers
+//!
+//! The sharer signs every frame once ([`hub_core::video_media`]) and seals
+//! it once per link it sends on, each link with its own video key: a random
+//! key per link and direction, granted on the link's control stream as a
+//! watch is accepted, rotated every 60 seconds and dropped when the viewer
+//! stops. Each frame goes out on a stream of its own; a link's queue holds
+//! half a second of the stream's bitrate or two keyframes, whichever is
+//! more, and a frame that does not fit skips that link to the next keyframe
+//! ([`sender`]). A viewer puts frames back in order and skips to a keyframe
+//! after a gap of 300 ms, asking the sharer for one ([`receiver`]).
+//!
+//! In a Space voice channel the sharer feeds as many viewers directly as its
+//! upload carries, and viewers relay the stream to the rest: the relay tree
+//! ([`tree`]). The sharer places each viewer, repairs the tree as viewers
+//! leave, stall or are blocked, and lowers the bitrate a step before it
+//! refuses a watch as full. A relaying viewer checks each frame's signature,
+//! then seals it again for each child: it can drop frames, never change
+//! them. A DM call has one viewer and no tree.
+//!
+//! ## Who may take part
+//!
+//! Only the call's own links carry a share, so a viewer is always a current
+//! participant: leave, kick, revoke, a lost standing or channel access close
+//! its link, and its stream ends with it. Going live needs Speak standing in
+//! a Space; a standing that falls to Listen ends the share. A sharer never
+//! sends to an account it blocked (the refusal says `UNAVAILABLE`), a viewer
+//! stops watching a sharer it blocks, and no viewer is placed under a parent
+//! either side of which blocked the other. Locking the app stops the share
+//! and every watch ([`ScreenShareUseCases::lock_stop`]).
+
+mod carrier;
+mod frame;
+mod hub;
+mod keys;
+mod rate;
+mod receiver;
+mod sender;
+mod sharer;
+mod tree;
+mod viewer;
+
+#[cfg(test)]
+mod tests;
+
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+pub use hub_core::video_media::{StreamInfo, StreamPeer, VideoDecoders};
+use hub_core::{
+    ids::{AccountId, AudioSessionId, RoomChannelId, RoomId},
+    limits::{VIDEO_FRAME_PAYLOAD_MAX_BYTES, VIDEO_MAX_DIMENSION, VIDEO_MAX_FPS},
+    voice_state::VoiceJoinId,
+    wire::AudioCodecProfile,
+};
+use hub_crypto::DeviceKeyBundle;
+use tokio::sync::{mpsc, oneshot, watch};
+
+pub(crate) use carrier::{
+    CarrierPeer, DirectCarrier, StreamCarrier, StreamInbox, VoiceLinkCarrier,
+};
+use hub::{HubCommand, HubHandle, HubInput};
+pub use rate::{ShareFrameRate, ShareQuality, ShareResolution};
+
+use crate::HubApp;
+
+/// How many sharer events wait for the application before new ones are
+/// dropped.
+const SHARER_EVENT_CAPACITY: usize = 256;
+/// How many viewer events wait for the application. A frame is only queued
+/// while a few places stay free for the events that are not frames.
+const VIEWER_EVENT_CAPACITY: usize = 32;
+
+/// What the encoder produces now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamSettings {
+    /// `H264_ANNEXB` or `VP8`.
+    pub codec: AudioCodecProfile,
+    pub width: u16,
+    pub height: u16,
+    pub fps: u8,
+    /// The stream carries sound (a later slice sends it).
+    pub audio: bool,
+}
+
+impl StreamSettings {
+    fn validate(self) -> Result<(), ScreenShareError> {
+        let valid = self.codec.is_video()
+            && (1..=VIDEO_MAX_DIMENSION).contains(&self.width)
+            && (1..=VIDEO_MAX_DIMENSION).contains(&self.height)
+            && (1..=VIDEO_MAX_FPS).contains(&self.fps);
+        if valid {
+            Ok(())
+        } else {
+            Err(ScreenShareError::InvalidSettings)
+        }
+    }
+}
+
+/// What going live asks for: the Go Live modal's quality, and what the
+/// encoder produces at the start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShareSettings {
+    pub quality: ShareQuality,
+    pub stream: StreamSettings,
+}
+
+/// One encoded frame, as the encoder hands it over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EncodedVideoFrame {
+    pub keyframe: bool,
+    pub capture_timestamp_us: u64,
+    pub codec: AudioCodecProfile,
+    pub payload: Vec<u8>,
+}
+
+/// What became of one pushed frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushOutcome {
+    /// The share took it.
+    Accepted,
+    /// The share could not take it now; the encoder's next frame should be
+    /// a keyframe.
+    Dropped,
+}
+
+/// What the encoder aims for (see the module doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EncoderTargets {
+    pub bitrate_bps: u32,
+    pub fps: u8,
+    /// The size preset to encode at, the quality's own or one below it.
+    pub resolution: ShareResolution,
+}
+
+/// Something the sharer shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharerNotice {
+    /// "Your connection is slow: quality lowered".
+    SlowUpload,
+    /// "Relayed viewers are limited: quality lowered".
+    RelayBudget,
+}
+
+/// Why a share ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShareEnd {
+    /// This device stopped it.
+    Stopped,
+    /// Its standing in the channel fell to Listen: "You can't stream in
+    /// this channel".
+    ListenStanding,
+    /// This device left the call, or moved to another.
+    CallLeft,
+    /// The app was locked.
+    AppLocked,
+}
+
+/// What a share tells its sharer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SharerEvent {
+    Targets(EncoderTargets),
+    /// Encode the next frame as a keyframe.
+    KeyframeWanted,
+    Notice(SharerNotice),
+    /// Everyone who watches now, relayed viewers included.
+    Viewers(Vec<StreamPeer>),
+    Ended(ShareEnd),
+}
+
+/// One frame a viewer decodes, in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewerFrame {
+    pub sequence: u64,
+    pub keyframe: bool,
+    pub capture_timestamp_us: u64,
+    pub codec: AudioCodecProfile,
+    pub payload: Vec<u8>,
+}
+
+/// Something a viewer shows while it watches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewerNotice {
+    /// "Reconnecting to the stream": its parent in the tree left or stalled.
+    Reconnecting,
+    /// "Poor connection: catching up": frames up to a keyframe were skipped.
+    CatchingUp,
+}
+
+/// Why a watch ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatchEnd {
+    /// "The stream ended".
+    StreamEnded,
+    /// "This stream is full".
+    Full,
+    /// The sharer is not live (any more).
+    NotLive,
+    /// "This device can't play this stream".
+    UnsupportedCodec,
+    Unavailable,
+    /// The link to the sharer is gone.
+    LinkLost,
+    /// This device blocked the sharer.
+    Blocked,
+    /// This device stopped watching.
+    Stopped,
+    /// This device left the call.
+    CallLeft,
+    /// The app was locked.
+    AppLocked,
+}
+
+/// What a watch tells its viewer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ViewerEvent {
+    /// The stream it gets: at the start and at every change.
+    Info(StreamInfo),
+    Frame(ViewerFrame),
+    Notice(ViewerNotice),
+    Ended(WatchEnd),
+}
+
+/// A share this device went live with.
+#[derive(Debug)]
+pub struct ShareSession {
+    pub generation: u64,
+    pub events: mpsc::Receiver<SharerEvent>,
+}
+
+/// A stream this device watches.
+#[derive(Debug)]
+pub struct WatchSession {
+    pub sharer: StreamPeer,
+    pub events: mpsc::Receiver<ViewerEvent>,
+}
+
+/// This device's share, as its sharer sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveShare {
+    pub generation: u64,
+    pub settings: ShareSettings,
+    /// Everyone placed in the relay tree, in (account id, device id) order.
+    pub viewers: Vec<LiveViewer>,
+}
+
+/// One viewer of this device's share and where the relay tree placed it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiveViewer {
+    pub peer: StreamPeer,
+    /// The relaying viewer that feeds it, `None` for this device itself.
+    pub parent: Option<StreamPeer>,
+    /// Hops from this device.
+    pub depth: u8,
+}
+
+/// A peer of the call that announced it is live.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnnouncedStream {
+    pub sharer: StreamPeer,
+    pub info: StreamInfo,
+}
+
+/// Screen sharing in this device's call now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScreenShareState {
+    pub live: Option<LiveShare>,
+    pub watching: Option<StreamPeer>,
+    /// The call's peers that are live, as they announced it over their
+    /// links, in (account id, device id) order.
+    pub streams: Vec<AnnouncedStream>,
+}
+
+/// How this device takes part in relay trees, and what its upload carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RelaySettings {
+    /// Settings > Voice > "Help relay streams", on by default.
+    pub help_relay: bool,
+    /// Privacy mode sends everything through relays: this device feeds no
+    /// children.
+    pub privacy_mode: bool,
+    /// What this device's upload is taken to carry, in bits a second.
+    pub upload_estimate_bps: u64,
+}
+
+impl Default for RelaySettings {
+    fn default() -> Self {
+        Self {
+            help_relay: true,
+            privacy_mode: false,
+            upload_estimate_bps: rate::DEFAULT_UPLOAD_ESTIMATE_BPS,
+        }
+    }
+}
+
+/// What [`ScreenShareUseCases::lock_stop`] stopped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LockStopped {
+    pub share: bool,
+    pub watch: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ScreenShareError {
+    #[error("this device is in no call")]
+    NotInCall,
+    #[error("this device may not stream in this channel")]
+    NoSpeakStanding,
+    #[error("this device is live already")]
+    AlreadyLive,
+    #[error("this device is not live")]
+    NotLive,
+    #[error("this device watches this stream already")]
+    AlreadyWatching,
+    #[error("this device watches no stream")]
+    NotWatching,
+    #[error("this device holds no link to that device")]
+    SharerUnreachable,
+    #[error("this device blocked that account")]
+    Blocked,
+    #[error("a device does not watch its own stream")]
+    OwnStream,
+    #[error("the settings are outside their bounds")]
+    InvalidSettings,
+    #[error("the frame is empty, too large or of another codec")]
+    InvalidFrame,
+}
+
+/// The call a hub serves: a Space voice participation or a DM call.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ShareScopeKey {
+    Space {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        join_id: VoiceJoinId,
+    },
+    Call {
+        call_id: AudioSessionId,
+    },
+}
+
+impl PartialEq for ShareScopeKey {
+    /// One participation, or one call: every part of the key alike.
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Space {
+                    room_id,
+                    channel_id,
+                    join_id,
+                },
+                Self::Space {
+                    room_id: other_room,
+                    channel_id: other_channel,
+                    join_id: other_join,
+                },
+            ) => (room_id, channel_id, join_id) == (other_room, other_channel, other_join),
+            (Self::Call { call_id }, Self::Call { call_id: other }) => call_id == other,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for ShareScopeKey {}
+
+/// Everything a hub needs to know about its call.
+#[derive(Clone)]
+pub(crate) struct ShareScope {
+    pub(crate) key: ShareScopeKey,
+    /// This device and the key it signs its frames with.
+    pub(crate) local: StreamPeer,
+    pub(crate) device: Arc<DeviceKeyBundle>,
+    /// What every frame's origin names: the channel, or a DM call's
+    /// stand-ins derived from its session.
+    pub(crate) room_id: RoomId,
+    pub(crate) channel_id: RoomChannelId,
+    /// Whether viewers relay to each other; a DM call has one viewer.
+    pub(crate) relay_tree: bool,
+    /// Whether this device may go live until told otherwise: a Space's
+    /// standing is read and told to the hub as its links manager starts.
+    pub(crate) may_share: bool,
+    /// Told whenever this device goes live or stops: a Space shows it in
+    /// its presence.
+    pub(crate) on_live: Arc<dyn Fn(bool) + Send + Sync>,
+}
+
+impl ShareScope {
+    /// A DM call's scope: `call_id`'s, signed with `device` as `local`.
+    pub(crate) fn call(
+        call_id: AudioSessionId,
+        local: StreamPeer,
+        device: Arc<DeviceKeyBundle>,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    ) -> Self {
+        Self {
+            key: ShareScopeKey::Call { call_id },
+            local,
+            device,
+            room_id,
+            channel_id,
+            relay_tree: false,
+            may_share: true,
+            on_live: Arc::new(|_| {}),
+        }
+    }
+}
+
+/// This app's screen sharing (see the module doc): the hub of the call it
+/// is in, if any, and its relay settings. Held by [`HubApp`].
+pub(crate) struct ScreenShareRuntime {
+    current: Mutex<Option<HubHandle>>,
+    relay: Mutex<RelaySettings>,
+    state: watch::Sender<ScreenShareState>,
+    /// The number of the hub that publishes `state`, 0 for none.
+    publishing: Arc<AtomicU64>,
+    next_link: Mutex<u64>,
+}
+
+impl Default for ScreenShareRuntime {
+    fn default() -> Self {
+        Self {
+            current: Mutex::new(None),
+            relay: Mutex::new(RelaySettings::default()),
+            state: watch::Sender::new(ScreenShareState::default()),
+            publishing: Arc::new(AtomicU64::new(0)),
+            next_link: Mutex::new(0),
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl ScreenShareRuntime {
+    /// Serves `scope` from now on, ending whatever the call before it
+    /// shared or watched. Must run inside a Tokio runtime.
+    pub(crate) fn enter(&self, scope: ShareScope) {
+        let relay = *lock(&self.relay);
+        let mut current = lock(&self.current);
+        if current.as_ref().is_some_and(|hub| hub.key == scope.key) {
+            return;
+        }
+        if let Some(previous) = current.take() {
+            previous.end(ShareEnd::CallLeft, WatchEnd::CallLeft);
+        }
+        *current = Some(HubHandle::spawn(
+            scope,
+            relay,
+            self.state.clone(),
+            Arc::clone(&self.publishing),
+        ));
+    }
+
+    /// Stops serving `key`, ending its share and watch; nothing once another
+    /// call replaced it.
+    pub(crate) fn leave(&self, key: ShareScopeKey) {
+        let mut current = lock(&self.current);
+        if current.as_ref().is_some_and(|hub| hub.key == key)
+            && let Some(hub) = current.take()
+        {
+            hub.end(ShareEnd::CallLeft, WatchEnd::CallLeft);
+            self.publishing.store(0, Ordering::Release);
+            self.state.send_replace(ScreenShareState::default());
+        }
+    }
+
+    /// Hands `carrier`, a link of `key`'s call to a peer this device's
+    /// account blocked or not, to its hub. Returns the link's number and
+    /// where its reader delivers the stream controls the peer sends; `None`
+    /// once `key` is not the call served.
+    pub(crate) fn attach_link(
+        &self,
+        key: ShareScopeKey,
+        carrier: Arc<dyn StreamCarrier>,
+        blocked: bool,
+    ) -> Option<(u64, StreamInbox)> {
+        let serial = {
+            let mut next = lock(&self.next_link);
+            *next = next.wrapping_add(1);
+            *next
+        };
+        let current = lock(&self.current);
+        let hub = current.as_ref().filter(|hub| hub.key == key)?;
+        let inbox = hub.inbox(serial);
+        hub.input(HubInput::LinkUp {
+            serial,
+            carrier,
+            blocked,
+        });
+        Some((serial, inbox))
+    }
+
+    /// The link numbered `serial` is gone.
+    pub(crate) fn detach_link(&self, key: ShareScopeKey, serial: u64) {
+        self.input(key, HubInput::LinkDown { serial });
+    }
+
+    /// The accounts this device's account blocked, among the call's peers.
+    pub(crate) fn set_blocked(&self, key: ShareScopeKey, blocked: BTreeSet<AccountId>) {
+        self.input(key, HubInput::Blocked(blocked));
+    }
+
+    /// Whether this device may go live in `key`'s call: Speak standing.
+    pub(crate) fn set_may_share(&self, key: ShareScopeKey, may_share: bool) {
+        self.input(key, HubInput::MayShare(may_share));
+    }
+
+    fn input(&self, key: ShareScopeKey, input: HubInput) {
+        let current = lock(&self.current);
+        if let Some(hub) = current.as_ref().filter(|hub| hub.key == key) {
+            hub.input(input);
+        }
+    }
+
+    fn command<T>(
+        &self,
+        command: impl FnOnce(oneshot::Sender<Result<T, ScreenShareError>>) -> HubCommand,
+    ) -> Result<oneshot::Receiver<Result<T, ScreenShareError>>, ScreenShareError> {
+        let current = lock(&self.current);
+        let hub = current.as_ref().ok_or(ScreenShareError::NotInCall)?;
+        let (reply, response) = oneshot::channel();
+        hub.input(HubInput::Command(command(reply)));
+        Ok(response)
+    }
+
+    async fn ask<T>(
+        &self,
+        command: impl FnOnce(oneshot::Sender<Result<T, ScreenShareError>>) -> HubCommand,
+    ) -> Result<T, ScreenShareError> {
+        let response = self.command(command)?;
+        response.await.map_err(|_| ScreenShareError::NotInCall)?
+    }
+
+    async fn start(&self, settings: ShareSettings) -> Result<ShareSession, ScreenShareError> {
+        settings.stream.validate()?;
+        let (events, receiver) = mpsc::channel(SHARER_EVENT_CAPACITY);
+        let generation = self
+            .ask(|reply| HubCommand::Start {
+                settings,
+                events,
+                reply,
+            })
+            .await?;
+        Ok(ShareSession {
+            generation,
+            events: receiver,
+        })
+    }
+
+    fn push_frame(&self, frame: EncodedVideoFrame) -> Result<PushOutcome, ScreenShareError> {
+        if frame.payload.is_empty()
+            || frame.payload.len() > VIDEO_FRAME_PAYLOAD_MAX_BYTES
+            || !frame.codec.is_video()
+        {
+            return Err(ScreenShareError::InvalidFrame);
+        }
+        let current = lock(&self.current);
+        let hub = current.as_ref().ok_or(ScreenShareError::NotInCall)?;
+        Ok(hub.push(frame))
+    }
+
+    async fn update_share(&self, settings: ShareSettings) -> Result<(), ScreenShareError> {
+        settings.stream.validate()?;
+        self.ask(|reply| HubCommand::UpdateStream { settings, reply })
+            .await
+    }
+
+    async fn stop(&self, end: ShareEnd) -> Result<(), ScreenShareError> {
+        self.ask(|reply| HubCommand::Stop { end, reply }).await
+    }
+
+    async fn watch(
+        &self,
+        sharer: StreamPeer,
+        decoders: VideoDecoders,
+    ) -> Result<WatchSession, ScreenShareError> {
+        let (events, receiver) = mpsc::channel(VIEWER_EVENT_CAPACITY);
+        self.ask(|reply| HubCommand::Watch {
+            sharer,
+            decoders,
+            events,
+            reply,
+        })
+        .await?;
+        Ok(WatchSession {
+            sharer,
+            events: receiver,
+        })
+    }
+
+    async fn set_watch_video(&self, video: bool) -> Result<(), ScreenShareError> {
+        self.ask(|reply| HubCommand::WatchVideo { video, reply })
+            .await
+    }
+
+    async fn request_keyframe(&self) -> Result<(), ScreenShareError> {
+        self.ask(|reply| HubCommand::RequestKeyframe { reply })
+            .await
+    }
+
+    fn report_decoder_queue(&self, frames: u16) {
+        let current = lock(&self.current);
+        if let Some(hub) = current.as_ref() {
+            hub.input(HubInput::DecoderQueue(frames));
+        }
+    }
+
+    async fn unwatch(&self, end: WatchEnd) -> Result<(), ScreenShareError> {
+        self.ask(|reply| HubCommand::Unwatch { end, reply }).await
+    }
+
+    fn set_relay_settings(&self, settings: RelaySettings) {
+        *lock(&self.relay) = settings;
+        let current = lock(&self.current);
+        if let Some(hub) = current.as_ref() {
+            hub.input(HubInput::Relay(settings));
+        }
+    }
+
+    async fn lock_stop(&self) -> LockStopped {
+        LockStopped {
+            share: self.stop(ShareEnd::AppLocked).await.is_ok(),
+            watch: self.unwatch(WatchEnd::AppLocked).await.is_ok(),
+        }
+    }
+}
+
+/// Screen sharing's use cases (see the module doc).
+pub struct ScreenShareUseCases {
+    app: Arc<HubApp>,
+}
+
+impl ScreenShareUseCases {
+    pub(crate) const fn new(app: Arc<HubApp>) -> Self {
+        Self { app }
+    }
+
+    fn runtime(&self) -> &ScreenShareRuntime {
+        &self.app.screen_share_runtime
+    }
+
+    /// Goes live in the call this device is in. Refused while it is in
+    /// none, while it is live already, or without Speak standing in a
+    /// Space.
+    pub async fn start(&self, settings: ShareSettings) -> Result<ShareSession, ScreenShareError> {
+        self.runtime().start(settings).await
+    }
+
+    /// Hands one encoded frame to the share, at once (see the module doc).
+    pub fn push_frame(&self, frame: EncodedVideoFrame) -> Result<PushOutcome, ScreenShareError> {
+        self.runtime().push_frame(frame)
+    }
+
+    /// The sharer changed its quality, or what the encoder produces changed:
+    /// a new source, size or frame rate. The targets follow a new quality,
+    /// and every viewer gets the new stream info.
+    pub async fn update_share(&self, settings: ShareSettings) -> Result<(), ScreenShareError> {
+        self.runtime().update_share(settings).await
+    }
+
+    /// Stops the share. Refused while this device is not live.
+    pub async fn stop(&self) -> Result<(), ScreenShareError> {
+        self.runtime().stop(ShareEnd::Stopped).await
+    }
+
+    /// Watches `sharer`'s stream, stopping any other this device watches.
+    /// Refused without a link to it, for this device's own stream, or for
+    /// an account this device blocked.
+    pub async fn watch(
+        &self,
+        sharer: StreamPeer,
+        decoders: VideoDecoders,
+    ) -> Result<WatchSession, ScreenShareError> {
+        self.runtime().watch(sharer, decoders).await
+    }
+
+    /// Pauses (`false`) or resumes the video of the stream this device
+    /// watches: its stage is hidden or shown again. Resuming starts at a
+    /// keyframe.
+    pub async fn set_watch_video(&self, video: bool) -> Result<(), ScreenShareError> {
+        self.runtime().set_watch_video(video).await
+    }
+
+    /// The decoder needs a keyframe.
+    pub async fn request_keyframe(&self) -> Result<(), ScreenShareError> {
+        self.runtime().request_keyframe().await
+    }
+
+    /// How many frames wait in the decoder now, for the viewer's reports.
+    pub fn report_decoder_queue(&self, frames: u16) {
+        self.runtime().report_decoder_queue(frames);
+    }
+
+    /// Stops watching.
+    pub async fn unwatch(&self) -> Result<(), ScreenShareError> {
+        self.runtime().unwatch(WatchEnd::Stopped).await
+    }
+
+    /// Takes `settings` from now on, in this call and the next.
+    pub fn set_relay_settings(&self, settings: RelaySettings) {
+        self.runtime().set_relay_settings(settings);
+    }
+
+    #[must_use]
+    pub fn relay_settings(&self) -> RelaySettings {
+        *lock(&self.runtime().relay)
+    }
+
+    /// The app locks (T30): stops the share and the watch. Returns what it
+    /// stopped, for the notice shown after unlock.
+    pub async fn lock_stop(&self) -> LockStopped {
+        self.runtime().lock_stop().await
+    }
+
+    /// Screen sharing in this device's call now.
+    #[must_use]
+    pub fn state(&self) -> ScreenShareState {
+        self.runtime().state.borrow().clone()
+    }
+
+    /// Follows [`Self::state`]: the value moves only when it changes.
+    #[must_use]
+    pub fn subscribe(&self) -> watch::Receiver<ScreenShareState> {
+        self.runtime().state.subscribe()
+    }
+}

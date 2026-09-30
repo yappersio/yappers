@@ -956,9 +956,10 @@ pub const VOICE_LINK_PROOF_BYTES: usize = 1 + VOICE_LINK_PROOF_UNSIGNED_BYTES + 
 /// Exact canonical `VoiceLinkReady`: V1 byte + 32-byte transcript digest = 33.
 pub const VOICE_LINK_READY_BYTES: usize = 1 + 32;
 /// Exact maximum canonical `VoiceLinkFrame`: V1 byte + tag byte + the largest
-/// kind's body, one maximal signed media key grant = 434. A receiver report
-/// takes at most 45 bytes, a heartbeat 10 and a close 9.
-pub const VOICE_LINK_FRAME_BYTES: usize = 1 + 1 + MEDIA_KEY_GRANT_SIGNED_BYTES;
+/// kind's body, a stream control carrying one maximal signed media key grant
+/// ([`STREAM_CONTROL_BYTES`]) = 435. A bare media key grant takes 432 bytes, a
+/// receiver report at most 45, a heartbeat 10 and a close 9.
+pub const VOICE_LINK_FRAME_BYTES: usize = 1 + 1 + STREAM_CONTROL_BYTES;
 const _: () = assert!(
     VOICE_LINK_HELLO_BYTES <= AUDIO_SESSION_BODY_BYTES
         && VOICE_LINK_PROOF_BYTES <= AUDIO_SESSION_BODY_BYTES
@@ -976,6 +977,41 @@ pub const VOICE_LINK_HEARTBEAT_INTERVAL_MS: u64 = 5_000;
 /// How long a voice link waits for any control frame before it counts the
 /// peer gone: three missed heartbeats.
 pub const VOICE_LINK_HEARTBEAT_TIMEOUT_MS: u64 = 3 * VOICE_LINK_HEARTBEAT_INTERVAL_MS;
+
+/// T13 (`docs/design/screen-share.md`): exact maximum canonical
+/// `StreamControl`: tag byte + the largest kind's body, one maximal signed
+/// media key grant = 433.
+pub const STREAM_CONTROL_BYTES: usize = 1 + MEDIA_KEY_GRANT_SIGNED_BYTES;
+/// T13: the most ciphertext one video frame carries on its stream, 2 MiB. A
+/// bigger frame is dropped and forces a keyframe.
+pub const VIDEO_FRAME_MAX_BYTES: usize = 2 * 1024 * 1024;
+/// T13: the fixed header before a video frame's ciphertext on its stream:
+/// four magic bytes, two-byte version and codec, the flags byte, eight-byte
+/// share generation, four-byte key epoch, eight-byte sequence and capture
+/// time, and the four-byte ciphertext length = 41.
+pub const VIDEO_FRAME_HEADER_BYTES: usize = 4 + 2 + 2 + 1 + 8 + 4 + 8 + 8 + 4;
+/// T13: the most bytes of one canonical `VideoFrameOrigin`: V1 byte + 32-byte
+/// room, channel and sharer device ids + three ten-byte integers + the flags
+/// byte + a three-byte codec + the 32-byte payload digest = 163.
+pub const VIDEO_FRAME_ORIGIN_BYTES: usize = 1 + 3 * 32 + 3 * 10 + 1 + 3 + 32;
+/// T13: what a sealed video frame adds to its payload: the origin's two-byte
+/// length, the origin, the sharer's 64-byte signature and the AEAD tag = 245.
+pub const VIDEO_FRAME_ENVELOPE_BYTES: usize =
+    2 + VIDEO_FRAME_ORIGIN_BYTES + 64 + PAYLOAD_AEAD_TAG_BYTES;
+/// T13: the most bytes of one encoded video frame's payload.
+pub const VIDEO_FRAME_PAYLOAD_MAX_BYTES: usize = VIDEO_FRAME_MAX_BYTES - VIDEO_FRAME_ENVELOPE_BYTES;
+/// T13: the most unidirectional streams one voice link or live-audio
+/// connection lets its peer hold open at once, one per video frame in flight.
+/// Every other protocol allows none.
+pub const STREAM_MAX_UNI_STREAMS: u32 = 32;
+/// T13: the most children one node of a screen share's relay tree feeds.
+pub const STREAM_MAX_CHILDREN: u8 = 8;
+/// T13: the most hops from a sharer to a viewer of its relay tree.
+pub const STREAM_MAX_DEPTH: u8 = 4;
+/// T13: the largest width or height a screen share announces.
+pub const VIDEO_MAX_DIMENSION: u16 = 4_096;
+/// T13: the highest frame rate a screen share announces.
+pub const VIDEO_MAX_FPS: u8 = 60;
 
 pub const ROOM_LIVE_PROVIDER_HINT_TTL_MS: u64 = 5 * 60_000;
 /// Transcript bound of `MessageType::RoomSync`, which the channel key-grant

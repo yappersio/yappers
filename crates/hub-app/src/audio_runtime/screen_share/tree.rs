@@ -1,0 +1,630 @@
+//! The relay tree (`docs/design/screen-share.md`, "Fan-out and the relay
+//! tree"): which node feeds each viewer of a share, as its sharer keeps it.
+//!
+//! The sharer is the root; every viewer is a node with at most
+//! [`STREAM_MAX_CHILDREN`] children, no deeper than [`STREAM_MAX_DEPTH`] hops.
+//! Each node's capacity is what it last reported, at the bitrate it
+//! reported it for; a lower bitrate gives every node more places in
+//! proportion. A viewer is placed at the node with a free place at the
+//! smallest depth, the sharer first; ties go to the most free places, then
+//! to the lowest round-trip time -- the sharer's to the candidate, the one
+//! it measures -- then to the lowest (account id, device id). A viewer is
+//! never placed under a node it may not be (a block either way, a refusal,
+//! a stall), inside its own subtree, or so deep that its subtree passes the
+//! depth limit: a viewer re-placed keeps its subtree. A child reached over a
+//! relay counts against the parent's relay budget; the sharer takes a
+//! viewer's path to itself for its path to anyone, the one path it sees.
+
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
+
+use hub_core::{
+    limits::{STREAM_MAX_CHILDREN, STREAM_MAX_DEPTH},
+    video_media::StreamPeer,
+};
+
+/// How many children a node feeds: in all, and over a relay.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Capacity {
+    pub(super) children: u8,
+    pub(super) relayed: u8,
+}
+
+/// Where a viewer was placed: under a relaying viewer, or the sharer
+/// (`None`), at `depth` hops from the sharer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Placement {
+    pub(super) parent: Option<StreamPeer>,
+    pub(super) depth: u8,
+}
+
+struct Node {
+    /// `None` under the sharer, or while detached.
+    parent: Option<StreamPeer>,
+    /// Hops from the sharer.
+    depth: u8,
+    /// Placed, and its parent too, up to the sharer.
+    attached: bool,
+    children: BTreeSet<StreamPeer>,
+    capacity: Capacity,
+    /// The bitrate its capacity was reported at.
+    reported_at_bps: u32,
+    /// Its path to the sharer runs through a relay.
+    relayed: bool,
+    /// The sharer's round-trip time to it.
+    rtt: Option<Duration>,
+    /// The nodes it may not be placed under.
+    excluded: BTreeSet<StreamPeer>,
+    /// Its stage is hidden: it takes no new children.
+    paused: bool,
+}
+
+/// One share's relay tree (see the module doc).
+pub(super) struct RelayTree {
+    root: Capacity,
+    root_children: BTreeSet<StreamPeer>,
+    nodes: BTreeMap<StreamPeer, Node>,
+    bitrate_bps: u32,
+}
+
+impl RelayTree {
+    pub(super) fn new(root: Capacity, bitrate_bps: u32) -> Self {
+        Self {
+            root,
+            root_children: BTreeSet::new(),
+            nodes: BTreeMap::new(),
+            bitrate_bps: bitrate_bps.max(1),
+        }
+    }
+
+    pub(super) fn set_root(&mut self, root: Capacity) {
+        self.root = root;
+    }
+
+    pub(super) fn set_bitrate(&mut self, bitrate_bps: u32) {
+        self.bitrate_bps = bitrate_bps.max(1);
+    }
+
+    pub(super) fn contains(&self, viewer: StreamPeer) -> bool {
+        self.nodes.contains_key(&viewer)
+    }
+
+    /// Every viewer in the tree, placed or waiting for a place.
+    pub(super) fn viewers(&self) -> Vec<StreamPeer> {
+        self.nodes.keys().copied().collect()
+    }
+
+    /// Every placed viewer and its place.
+    pub(super) fn placed(&self) -> Vec<(StreamPeer, Placement)> {
+        self.nodes
+            .keys()
+            .filter_map(|viewer| Some((*viewer, self.placement(*viewer)?)))
+            .collect()
+    }
+
+    /// The sharer's own children.
+    pub(super) fn root_children(&self) -> Vec<StreamPeer> {
+        self.root_children.iter().copied().collect()
+    }
+
+    /// `viewer`'s place, if it has one.
+    pub(super) fn placement(&self, viewer: StreamPeer) -> Option<Placement> {
+        let node = self.nodes.get(&viewer)?;
+        node.attached.then_some(Placement {
+            parent: node.parent,
+            depth: node.depth,
+        })
+    }
+
+    /// The children `parent` feeds, the sharer's for `None`.
+    pub(super) fn children_of(&self, parent: Option<StreamPeer>) -> Vec<StreamPeer> {
+        match parent {
+            None => self.root_children(),
+            Some(parent) => self
+                .nodes
+                .get(&parent)
+                .map(|node| node.children.iter().copied().collect())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Adds `viewer`, waiting for a place, reached over a relay or not.
+    pub(super) fn add(&mut self, viewer: StreamPeer, relayed: bool, rtt: Option<Duration>) {
+        self.nodes.entry(viewer).or_insert_with(|| Node {
+            parent: None,
+            depth: 0,
+            attached: false,
+            children: BTreeSet::new(),
+            capacity: Capacity::default(),
+            reported_at_bps: 1,
+            relayed,
+            rtt,
+            excluded: BTreeSet::new(),
+            paused: false,
+        });
+    }
+
+    /// `viewer`'s stage is hidden, or shown again.
+    pub(super) fn set_paused(&mut self, viewer: StreamPeer, paused: bool) {
+        if let Some(node) = self.nodes.get_mut(&viewer) {
+            node.paused = paused;
+        }
+    }
+
+    /// `viewer`'s path to the sharer now.
+    pub(super) fn set_path(&mut self, viewer: StreamPeer, relayed: bool, rtt: Option<Duration>) {
+        if let Some(node) = self.nodes.get_mut(&viewer) {
+            node.relayed = relayed;
+            node.rtt = rtt;
+        }
+    }
+
+    /// What `viewer` reported it feeds, at `bitrate_bps`.
+    pub(super) fn set_capacity(
+        &mut self,
+        viewer: StreamPeer,
+        capacity: Capacity,
+        bitrate_bps: u32,
+    ) {
+        if let Some(node) = self.nodes.get_mut(&viewer) {
+            node.capacity = capacity;
+            node.reported_at_bps = bitrate_bps.max(1);
+        }
+    }
+
+    /// `viewer` may never be placed under `parent`.
+    pub(super) fn exclude(&mut self, viewer: StreamPeer, parent: StreamPeer) {
+        if let Some(node) = self.nodes.get_mut(&viewer) {
+            node.excluded.insert(parent);
+        }
+    }
+
+    /// Takes `viewer` off its place, keeping its subtree, and returns the
+    /// node that fed it, `None` for the sharer; nothing when it had none.
+    pub(super) fn detach(&mut self, viewer: StreamPeer) -> Option<Option<StreamPeer>> {
+        let node = self.nodes.get_mut(&viewer)?;
+        if !node.attached {
+            return None;
+        }
+        node.attached = false;
+        let parent = node.parent.take();
+        match parent {
+            None => {
+                self.root_children.remove(&viewer);
+            }
+            Some(parent) => {
+                if let Some(parent) = self.nodes.get_mut(&parent) {
+                    parent.children.remove(&viewer);
+                }
+            }
+        }
+        Some(parent)
+    }
+
+    /// Removes `viewer` from the tree; returns its children, each waiting
+    /// for a place of its own with its subtree.
+    pub(super) fn remove(&mut self, viewer: StreamPeer) -> Vec<StreamPeer> {
+        self.detach(viewer);
+        let Some(node) = self.nodes.remove(&viewer) else {
+            return Vec::new();
+        };
+        for child in &node.children {
+            if let Some(child) = self.nodes.get_mut(child) {
+                child.parent = None;
+                child.attached = false;
+            }
+        }
+        node.children.into_iter().collect()
+    }
+
+    /// Places `viewer`, which waits for a place, with its subtree (see the
+    /// module doc); `None` when no node has a place for it.
+    pub(super) fn place(&mut self, viewer: StreamPeer) -> Option<Placement> {
+        let node = self.nodes.get(&viewer)?;
+        if node.attached {
+            return None;
+        }
+        let height = self.height(viewer);
+        let relayed = node.relayed;
+        let subtree = self.subtree(viewer);
+        let root = (self.fits(None, relayed) && 1 + height <= STREAM_MAX_DEPTH).then_some((
+            0,
+            Reverse(self.free(None)),
+            Duration::ZERO,
+            None,
+        ));
+        let best = self
+            .nodes
+            .iter()
+            .filter(|(candidate, candidate_node)| {
+                !subtree.contains(*candidate)
+                    && !node.excluded.contains(*candidate)
+                    && !candidate_node.paused
+                    && self.reachable(**candidate)
+                    && candidate_node.depth + 1 + height <= STREAM_MAX_DEPTH
+                    && self.fits(Some(**candidate), relayed)
+            })
+            .map(|(candidate, candidate_node)| {
+                (
+                    candidate_node.depth,
+                    Reverse(self.free(Some(*candidate))),
+                    candidate_node.rtt.unwrap_or(Duration::MAX),
+                    Some(*candidate),
+                )
+            })
+            .chain(root)
+            .min()?;
+        let parent = best.3;
+        let depth = best.0 + 1;
+        self.attach(viewer, parent, depth);
+        Some(Placement { parent, depth })
+    }
+
+    /// Places `viewer`, which waits for a place, under the sharer whatever
+    /// its capacity: a child past the relay budget that nothing else can
+    /// take keeps its feed.
+    pub(super) fn place_under_sharer(&mut self, viewer: StreamPeer) {
+        if self.nodes.get(&viewer).is_some_and(|node| !node.attached) {
+            self.attach(viewer, None, 1);
+        }
+    }
+
+    fn attach(&mut self, viewer: StreamPeer, parent: Option<StreamPeer>, depth: u8) {
+        match parent {
+            None => {
+                self.root_children.insert(viewer);
+            }
+            Some(parent) => {
+                if let Some(parent) = self.nodes.get_mut(&parent) {
+                    parent.children.insert(viewer);
+                }
+            }
+        }
+        if let Some(node) = self.nodes.get_mut(&viewer) {
+            node.parent = parent;
+            node.attached = true;
+        }
+        self.set_depths(viewer, depth);
+    }
+
+    fn set_depths(&mut self, viewer: StreamPeer, depth: u8) {
+        let children = match self.nodes.get_mut(&viewer) {
+            Some(node) => {
+                node.depth = depth;
+                node.children.iter().copied().collect::<Vec<_>>()
+            }
+            None => return,
+        };
+        for child in children {
+            self.set_depths(child, depth + 1);
+        }
+    }
+
+    /// Whether `viewer` and every node above it is placed.
+    fn reachable(&self, viewer: StreamPeer) -> bool {
+        let mut current = viewer;
+        for _ in 0..=STREAM_MAX_DEPTH {
+            let Some(node) = self.nodes.get(&current) else {
+                return false;
+            };
+            if !node.attached {
+                return false;
+            }
+            match node.parent {
+                None => return true,
+                Some(parent) => current = parent,
+            }
+        }
+        false
+    }
+
+    /// `viewer` and everything below it.
+    fn subtree(&self, viewer: StreamPeer) -> BTreeSet<StreamPeer> {
+        let mut subtree = BTreeSet::new();
+        let mut next = vec![viewer];
+        while let Some(current) = next.pop() {
+            if subtree.insert(current)
+                && let Some(node) = self.nodes.get(&current)
+            {
+                next.extend(node.children.iter().copied());
+            }
+        }
+        subtree
+    }
+
+    /// How many hops the deepest node below `viewer` is from it.
+    fn height(&self, viewer: StreamPeer) -> u8 {
+        let Some(node) = self.nodes.get(&viewer) else {
+            return 0;
+        };
+        node.children
+            .iter()
+            .map(|child| 1 + self.height(*child))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// `parent`'s capacity at the current bitrate, the sharer's for `None`.
+    pub(super) fn capacity(&self, parent: Option<StreamPeer>) -> Capacity {
+        self.capacity_at(parent, self.bitrate_bps, self.root)
+    }
+
+    /// `parent`'s capacity at `bitrate_bps`, `root` for the sharer.
+    fn capacity_at(
+        &self,
+        parent: Option<StreamPeer>,
+        bitrate_bps: u32,
+        root: Capacity,
+    ) -> Capacity {
+        let Some(parent) = parent else {
+            return root;
+        };
+        let Some(node) = self.nodes.get(&parent) else {
+            return Capacity::default();
+        };
+        let scale = |count: u8| {
+            let scaled =
+                u64::from(count) * u64::from(node.reported_at_bps) / u64::from(bitrate_bps.max(1));
+            u8::try_from(scaled.min(u64::from(STREAM_MAX_CHILDREN))).unwrap_or(STREAM_MAX_CHILDREN)
+        };
+        let children = scale(node.capacity.children);
+        Capacity {
+            children,
+            relayed: scale(node.capacity.relayed).min(children),
+        }
+    }
+
+    fn free(&self, parent: Option<StreamPeer>) -> u8 {
+        let fed = u8::try_from(self.children_of(parent).len()).unwrap_or(u8::MAX);
+        self.capacity(parent).children.saturating_sub(fed)
+    }
+
+    fn relayed_children(&self, parent: Option<StreamPeer>) -> u8 {
+        let relayed = self
+            .children_of(parent)
+            .iter()
+            .filter(|child| self.nodes.get(child).is_some_and(|node| node.relayed))
+            .count();
+        u8::try_from(relayed).unwrap_or(u8::MAX)
+    }
+
+    /// Whether `parent` has a place for a child reached over a relay or not.
+    fn fits(&self, parent: Option<StreamPeer>, relayed: bool) -> bool {
+        self.free(parent) > 0
+            && (!relayed || self.relayed_children(parent) < self.capacity(parent).relayed)
+    }
+
+    /// Whether every node, the sharer's `root` included, still has room for
+    /// the children it feeds at `bitrate_bps`.
+    pub(super) fn fits_at(&self, bitrate_bps: u32, root: Capacity) -> bool {
+        let fits = |parent: Option<StreamPeer>| {
+            let capacity = self.capacity_at(parent, bitrate_bps, root);
+            usize::from(capacity.children) >= self.children_of(parent).len()
+                && capacity.relayed >= self.relayed_children(parent)
+        };
+        fits(None) && self.nodes.keys().all(|node| fits(Some(*node)))
+    }
+
+    /// The children `parent` feeds over a relay beyond its relay budget,
+    /// the last ones first, re-checked each second.
+    pub(super) fn over_relay_budget(&self, parent: Option<StreamPeer>) -> Vec<StreamPeer> {
+        let budget = usize::from(self.capacity(parent).relayed);
+        let relayed: Vec<StreamPeer> = self
+            .children_of(parent)
+            .into_iter()
+            .filter(|child| self.nodes.get(child).is_some_and(|node| node.relayed))
+            .collect();
+        relayed.into_iter().skip(budget).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use hub_core::{
+        ids::{AccountId, DeviceId},
+        video_media::StreamPeer,
+    };
+
+    use super::{Capacity, Placement, RelayTree};
+
+    const BITRATE: u32 = 2_500_000;
+    const EIGHT: Capacity = Capacity {
+        children: 8,
+        relayed: 2,
+    };
+
+    fn peer(index: u16) -> StreamPeer {
+        let [low, high] = index.to_le_bytes();
+        let mut bytes = [0x5a; 32];
+        bytes[0] = low;
+        bytes[1] = high;
+        StreamPeer {
+            account_id: AccountId::from_bytes(bytes),
+            device_id: DeviceId::from_bytes(bytes),
+        }
+    }
+
+    fn capacity(children: u8) -> Capacity {
+        Capacity {
+            children,
+            relayed: children,
+        }
+    }
+
+    /// Adds `viewer` over a direct path and places it.
+    fn join(tree: &mut RelayTree, viewer: StreamPeer) -> Option<Placement> {
+        tree.add(viewer, false, None);
+        tree.place(viewer)
+    }
+
+    fn under(parent: Option<StreamPeer>, depth: u8) -> Option<Placement> {
+        Some(Placement { parent, depth })
+    }
+
+    #[test]
+    fn fifty_viewers_with_capacity_eight_land_within_depth_three() {
+        let mut tree = RelayTree::new(EIGHT, BITRATE);
+        for index in 0..50 {
+            let viewer = peer(index);
+            let placement = join(&mut tree, viewer).expect("every viewer finds a place");
+            assert!(
+                placement.depth <= 3,
+                "viewer {index} at depth {}",
+                placement.depth
+            );
+            tree.set_capacity(viewer, EIGHT, BITRATE);
+        }
+        assert_eq!(tree.root_children().len(), 8);
+        assert_eq!(tree.placed().len(), 50);
+        let deepest = tree
+            .placed()
+            .iter()
+            .map(|(_, placement)| placement.depth)
+            .max();
+        assert_eq!(deepest, Some(2));
+    }
+
+    #[test]
+    fn a_viewer_goes_to_the_shallowest_node_then_the_one_with_most_places() {
+        let mut tree = RelayTree::new(capacity(2), BITRATE);
+        let (a, b) = (peer(1), peer(2));
+        assert_eq!(join(&mut tree, a), under(None, 1));
+        assert_eq!(join(&mut tree, b), under(None, 1));
+        tree.set_capacity(a, capacity(1), BITRATE);
+        tree.set_capacity(b, capacity(3), BITRATE);
+        // Both at depth 1: the one with more free places first.
+        assert_eq!(join(&mut tree, peer(3)), under(Some(b), 2));
+        assert_eq!(join(&mut tree, peer(4)), under(Some(b), 2));
+        // Now each has one: the lower round-trip time wins.
+        tree.set_path(a, false, Some(Duration::from_millis(10)));
+        tree.set_path(b, false, Some(Duration::from_millis(30)));
+        assert_eq!(join(&mut tree, peer(5)), under(Some(a), 2));
+        // Depth 1 is full: a depth 2 node takes the next.
+        tree.set_capacity(peer(3), capacity(1), BITRATE);
+        assert_eq!(join(&mut tree, peer(6)), under(Some(b), 2));
+        assert_eq!(join(&mut tree, peer(7)), under(Some(peer(3)), 3));
+        assert_eq!(join(&mut tree, peer(8)), None);
+    }
+
+    #[test]
+    fn exclusions_and_a_viewers_own_subtree_are_never_its_parent() {
+        let mut tree = RelayTree::new(capacity(1), BITRATE);
+        let (a, b, c) = (peer(1), peer(2), peer(3));
+        assert_eq!(join(&mut tree, a), under(None, 1));
+        tree.set_capacity(a, capacity(2), BITRATE);
+        assert_eq!(join(&mut tree, b), under(Some(a), 2));
+        tree.set_capacity(b, capacity(2), BITRATE);
+        // C may not be under A: it goes under B.
+        tree.add(c, false, None);
+        tree.exclude(c, a);
+        assert_eq!(tree.place(c), under(Some(b), 3));
+
+        // B moves: never under C, its own child, and not under A.
+        assert_eq!(tree.detach(b), Some(Some(a)));
+        tree.exclude(b, a);
+        assert_eq!(tree.place(b), None);
+        // The sharer gains a place: B goes there with C below it.
+        tree.set_root(capacity(2));
+        assert_eq!(tree.place(b), under(None, 1));
+        assert_eq!(tree.placement(c), under(Some(b), 2));
+    }
+
+    #[test]
+    fn a_subtree_keeps_its_shape_when_it_moves_and_never_passes_the_depth_limit() {
+        let mut tree = RelayTree::new(capacity(1), BITRATE);
+        let chain: Vec<StreamPeer> = (1..=4).map(peer).collect();
+        for (depth, viewer) in (1_u8..).zip(&chain) {
+            let placement = join(&mut tree, *viewer).expect("a place in the chain");
+            assert_eq!(placement.depth, depth);
+            tree.set_capacity(*viewer, capacity(1), BITRATE);
+        }
+        // A node at the depth limit feeds nobody.
+        assert_eq!(join(&mut tree, peer(5)), None);
+
+        // The chain's head leaves: its child moves up with its subtree.
+        assert_eq!(tree.remove(chain[0]), vec![chain[1]]);
+        assert_eq!(tree.place(chain[1]), under(None, 1));
+        assert_eq!(tree.placement(chain[2]), under(Some(chain[1]), 2));
+        assert_eq!(tree.placement(chain[3]), under(Some(chain[2]), 3));
+        assert_eq!(tree.placement(peer(5)), None);
+        assert_eq!(tree.place(peer(5)), under(Some(chain[3]), 4));
+
+        // A subtree three deep cannot go under a node at depth 2.
+        let mut deep = RelayTree::new(capacity(1), BITRATE);
+        let (a, b) = (peer(10), peer(11));
+        join(&mut deep, a);
+        deep.set_capacity(a, capacity(1), BITRATE);
+        join(&mut deep, b);
+        deep.set_capacity(b, capacity(8), BITRATE);
+        for viewer in &chain {
+            deep.add(*viewer, false, None);
+            deep.exclude(*viewer, b);
+        }
+        // A detached chain of four: its head waits with three below it.
+        deep.set_root(capacity(2));
+        assert_eq!(deep.place(chain[0]), under(None, 1));
+        for pair in chain.windows(2) {
+            deep.set_capacity(pair[0], capacity(1), BITRATE);
+            assert!(deep.place(pair[1]).is_some());
+        }
+        deep.detach(chain[0]);
+        deep.set_root(capacity(1));
+        assert_eq!(
+            deep.place(chain[0]),
+            None,
+            "no place holds a subtree of four"
+        );
+    }
+
+    #[test]
+    fn relayed_children_count_against_the_relay_budget() {
+        let mut tree = RelayTree::new(EIGHT, BITRATE);
+        for index in 1..=2 {
+            tree.add(peer(index), true, None);
+            assert_eq!(tree.place(peer(index)), under(None, 1));
+        }
+        // The sharer's relay budget is spent; a direct viewer still fits.
+        tree.add(peer(3), true, None);
+        assert_eq!(tree.place(peer(3)), None);
+        assert_eq!(join(&mut tree, peer(4)), under(None, 1));
+        // A viewer that can feed relayed children takes it.
+        tree.set_capacity(peer(4), capacity(2), BITRATE);
+        assert_eq!(tree.place(peer(3)), under(Some(peer(4)), 2));
+
+        // A direct child whose path turns relayed is past the budget.
+        tree.set_path(peer(4), true, None);
+        assert_eq!(tree.over_relay_budget(None), vec![peer(4)]);
+        tree.set_path(peer(4), false, None);
+        assert!(tree.over_relay_budget(None).is_empty());
+    }
+
+    #[test]
+    fn a_lower_bitrate_gives_every_node_more_places() {
+        let mut tree = RelayTree::new(capacity(1), BITRATE);
+        let a = peer(1);
+        join(&mut tree, a);
+        tree.set_capacity(a, capacity(2), BITRATE);
+        assert_eq!(tree.capacity(Some(a)).children, 2);
+        tree.set_bitrate(BITRATE / 2);
+        assert_eq!(tree.capacity(Some(a)).children, 4);
+        tree.set_bitrate(BITRATE / 10);
+        assert_eq!(tree.capacity(Some(a)).children, 8, "never past eight");
+    }
+
+    #[test]
+    fn a_hidden_viewer_takes_no_new_children() {
+        let mut tree = RelayTree::new(capacity(1), BITRATE);
+        let a = peer(1);
+        join(&mut tree, a);
+        tree.set_capacity(a, EIGHT, BITRATE);
+        tree.set_paused(a, true);
+        assert_eq!(join(&mut tree, peer(2)), None);
+        tree.set_paused(a, false);
+        assert_eq!(tree.place(peer(2)), under(Some(a), 2));
+    }
+}

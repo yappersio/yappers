@@ -171,6 +171,13 @@ pub use activity::{
 pub use app_password::{AppPasswordEntry, AppPasswordError, AppPasswordStatus};
 pub use audio_control_authoring::{AudioControlAuthoring, AudioControlAuthoringError};
 pub use audio_runtime::{
+    AnnouncedStream, EncodedVideoFrame, EncoderTargets, LiveShare, LiveViewer, LockStopped,
+    PushOutcome, RelaySettings, ScreenShareError, ScreenShareState, ScreenShareUseCases, ShareEnd,
+    ShareFrameRate, ShareQuality, ShareResolution, ShareSession, ShareSettings, SharerEvent,
+    SharerNotice, StreamInfo, StreamPeer, StreamSettings, VideoDecoders, ViewerEvent, ViewerFrame,
+    ViewerNotice, WatchEnd, WatchSession,
+};
+pub use audio_runtime::{
     AudioAuthorityError, AudioCaptureFrame, AudioCaptureFrameError, AudioMediaCipherError,
     AudioPlayoutFrame, AudioRuntimeError, AudioSessionInitiatorAuthService,
     AudioSessionResponderAuthService, HubAudioAuthority, HubAudioHandshakeAttempt,
@@ -569,6 +576,9 @@ pub struct HubApp {
     scoped_voice_links: scoped_room::ScopedVoiceLinks,
     /// DM voice calls and the one-call slot (`docs/design/dm-calls.md`).
     dm_calls: dm_call::DmCallRuntime,
+    /// T13: screen sharing in the call this device is in
+    /// (`docs/design/screen-share.md`).
+    screen_share_runtime: audio_runtime::ScreenShareRuntime,
     /// Plan slice M07g2: notified whenever an authored operation is queued
     /// for Space mailbox upload, waking the account's fan-out runtime.
     space_mailbox_fanout_wake: tokio::sync::Notify,
@@ -710,6 +720,7 @@ impl HubApp {
             voice_devices: audio_runtime::VoiceDeviceClaims::default(),
             scoped_voice_links: scoped_room::ScopedVoiceLinks::default(),
             dm_calls: dm_call::DmCallRuntime::default(),
+            screen_share_runtime: audio_runtime::ScreenShareRuntime::default(),
             space_mailbox_fanout_wake: tokio::sync::Notify::new(),
             account_view_refreshes: Mutex::new(BTreeMap::new()),
             short_codes: short_codes::ShortCodeState::default(),
@@ -879,6 +890,13 @@ impl HubApp {
     #[must_use]
     pub fn dm_calls(self: &Arc<Self>) -> DmCallUseCases {
         DmCallUseCases::new(Arc::clone(self))
+    }
+
+    /// T13: screen sharing in the call this device is in, a Space voice
+    /// channel or a DM call (`docs/design/screen-share.md`).
+    #[must_use]
+    pub fn screen_share(self: &Arc<Self>) -> ScreenShareUseCases {
+        ScreenShareUseCases::new(Arc::clone(self))
     }
 
     pub fn open_document_sync_session(

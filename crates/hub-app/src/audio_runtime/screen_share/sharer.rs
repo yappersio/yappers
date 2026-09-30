@@ -1,0 +1,732 @@
+//! The sharer's side of a hub (`docs/design/screen-share.md`): going live,
+//! signing and fanning out each frame, admitting and placing viewers,
+//! repairing the tree, and adapting to what the sharer's own children keep
+//! up with.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
+
+use hub_core::{
+    ids::AccountId,
+    video_media::{
+        ChildAction, ReparentReason, StreamCapacity, StreamChild, StreamControl, StreamInfo,
+        StreamParent, StreamPeer, StreamProgress, StreamRefusal, StreamReparent, StreamReport,
+        StreamWatch, VideoDecoders,
+    },
+};
+use hub_crypto::{EntropySource, OsEntropy};
+use hub_net::HubTransportPath;
+use tokio::{sync::mpsc, time::Instant};
+
+use super::{
+    EncodedVideoFrame, RelaySettings, ScreenShareError, ShareEnd, ShareSettings, SharerEvent,
+    SharerNotice,
+    frame::ShareFrame,
+    hub::ShareHub,
+    rate::{KeyframeLimiter, RateChange, RateControl, children_for, relayed_children_for},
+    sender::Pushed,
+    tree::{Capacity, Placement, RelayTree},
+};
+
+/// A queue never holds less than this, whatever the bitrate.
+const MIN_QUEUE_BYTES: usize = 256 * 1024;
+
+/// This device's live share.
+pub(super) struct Sharer {
+    pub(super) generation: u64,
+    pub(super) settings: ShareSettings,
+    events: mpsc::Sender<SharerEvent>,
+    next_sequence: u64,
+    pub(super) rate: RateControl,
+    pub(super) keyframes: KeyframeLimiter,
+    pub(super) tree: RelayTree,
+    last_keyframe_bytes: usize,
+    /// The last sequence a progress control named.
+    progress_sent: Option<u64>,
+    viewers_shown: Vec<StreamPeer>,
+    /// Each viewer's decoders.
+    decoders: BTreeMap<StreamPeer, VideoDecoders>,
+    /// The viewers whose stage is hidden.
+    paused: BTreeSet<StreamPeer>,
+    /// The sharer's children that reported skipped frames since the last
+    /// check.
+    lagging: BTreeSet<StreamPeer>,
+}
+
+impl Sharer {
+    pub(super) fn info(&self) -> StreamInfo {
+        let stream = self.settings.stream;
+        StreamInfo {
+            generation: self.generation,
+            codec: stream.codec,
+            width: stream.width,
+            height: stream.height,
+            fps: stream.fps,
+            audio: stream.audio,
+        }
+    }
+
+    fn emit(&self, event: SharerEvent) {
+        if self.events.try_send(event).is_err() {
+            tracing::debug!("screen share: a sharer event was dropped");
+        }
+    }
+
+    /// A link's queue bound: half a second of the bitrate, or two keyframes.
+    fn bound(&self) -> usize {
+        let half_second = usize::try_from(self.rate.bitrate_bps() / 16).unwrap_or(usize::MAX);
+        half_second
+            .max(self.last_keyframe_bytes.saturating_mul(2))
+            .max(MIN_QUEUE_BYTES)
+    }
+}
+
+/// The sharer's own capacity at `bitrate_bps`: what its upload feeds, at
+/// least one child.
+fn root_capacity(relay: &RelaySettings, bitrate_bps: u32) -> Capacity {
+    let bitrate = u64::from(bitrate_bps);
+    let children = children_for(relay.upload_estimate_bps, bitrate).max(1);
+    Capacity {
+        children,
+        relayed: relayed_children_for(bitrate).min(children),
+    }
+}
+
+/// A random share generation, never zero.
+fn fresh_generation() -> u64 {
+    let mut bytes = [0_u8; 8];
+    if OsEntropy.fill(&mut bytes).is_err() {
+        return 1;
+    }
+    u64::from_le_bytes(bytes).max(1)
+}
+
+impl ShareHub {
+    pub(super) fn start_share(
+        &mut self,
+        settings: ShareSettings,
+        events: mpsc::Sender<SharerEvent>,
+    ) -> Result<u64, ScreenShareError> {
+        if self.sharer.is_some() {
+            return Err(ScreenShareError::AlreadyLive);
+        }
+        if !self.may_share {
+            return Err(ScreenShareError::NoSpeakStanding);
+        }
+        let generation = fresh_generation();
+        let rate = RateControl::new(settings.quality);
+        let bitrate = rate.bitrate_bps();
+        let sharer = Sharer {
+            generation,
+            settings,
+            events,
+            next_sequence: 0,
+            tree: RelayTree::new(root_capacity(&self.relay, bitrate), bitrate),
+            rate,
+            keyframes: KeyframeLimiter::default(),
+            last_keyframe_bytes: 0,
+            progress_sent: None,
+            viewers_shown: Vec::new(),
+            decoders: BTreeMap::new(),
+            paused: BTreeSet::new(),
+            lagging: BTreeSet::new(),
+        };
+        sharer.emit(SharerEvent::Targets(sharer.rate.targets()));
+        let info = sharer.info();
+        self.sharer = Some(sharer);
+        for link in self.links.values() {
+            link.send(StreamControl::Info(info));
+        }
+        (self.scope.on_live)(true);
+        Ok(generation)
+    }
+
+    /// The sharer changed its quality or source: new targets, and the new
+    /// stream info to every peer. A viewer that cannot decode a new codec is
+    /// refused.
+    pub(super) fn update_share(&mut self, settings: ShareSettings) -> Result<(), ScreenShareError> {
+        let sharer = self.sharer.as_mut().ok_or(ScreenShareError::NotLive)?;
+        let quality_changed = sharer.settings.quality != settings.quality;
+        sharer.settings = settings;
+        if quality_changed {
+            sharer.rate.set_quality(settings.quality);
+        }
+        let codec = settings.stream.codec;
+        let unsupported: Vec<StreamPeer> = sharer
+            .decoders
+            .iter()
+            .filter(|(_, decoders)| !decoders.decodes(codec))
+            .map(|(viewer, _)| *viewer)
+            .collect();
+        let info = sharer.info();
+        if quality_changed {
+            self.apply_bitrate();
+        }
+        for link in self.links.values() {
+            link.send(StreamControl::Info(info));
+        }
+        for viewer in unsupported {
+            self.send_to(
+                viewer,
+                StreamControl::Refused(StreamRefusal::UNSUPPORTED_CODEC),
+            );
+            self.remove_viewer(viewer);
+        }
+        Ok(())
+    }
+
+    /// Ends the share with `end`: every peer hears it ended.
+    pub(super) fn stop_share(&mut self, end: ShareEnd) -> Result<(), ScreenShareError> {
+        let sharer = self.sharer.take().ok_or(ScreenShareError::NotLive)?;
+        for link in self.links.values_mut() {
+            link.send(StreamControl::Ended {
+                generation: sharer.generation,
+            });
+            link.share_sender = None;
+        }
+        sharer.emit(SharerEvent::Ended(end));
+        (self.scope.on_live)(false);
+        Ok(())
+    }
+
+    /// Signs one encoded frame and hands it to each of the sharer's own
+    /// children; a child that cannot take it skips to a keyframe.
+    pub(super) fn push_local(&mut self, frame: EncodedVideoFrame) {
+        let scope = (self.scope.room_id, self.scope.channel_id);
+        let Some(sharer) = self.sharer.as_mut() else {
+            return;
+        };
+        if frame.codec != sharer.settings.stream.codec {
+            return;
+        }
+        let sequence = sharer.next_sequence;
+        let signed = match ShareFrame::sign(
+            &self.scope.device,
+            scope,
+            sharer.generation,
+            sequence,
+            frame,
+        ) {
+            Ok(signed) => signed,
+            Err(error) => {
+                tracing::debug!(?error, "screen share: a frame did not sign");
+                return;
+            }
+        };
+        sharer.next_sequence = sequence.saturating_add(1);
+        let frame = Arc::new(signed);
+        if frame.is_keyframe() {
+            sharer.keyframes.keyframe_sent();
+            sharer.last_keyframe_bytes = frame.len();
+        }
+        let bound = sharer.bound();
+        let generation = sharer.generation;
+        let children = sharer.tree.root_children();
+        let mut lagging = false;
+        for child in children {
+            let Some(link) = self.link_of(child) else {
+                continue;
+            };
+            if let Some(sender) = &link.share_sender
+                && sender.push(&frame, bound) == Pushed::StartedSkipping
+            {
+                link.send(StreamControl::CatchingUp { generation });
+                lagging = true;
+            }
+        }
+        if lagging {
+            self.request_keyframe();
+        }
+    }
+
+    /// Asks the encoder for a keyframe, at once or once the one-a-second
+    /// limit allows.
+    pub(super) fn request_keyframe(&mut self) {
+        let Some(sharer) = self.sharer.as_mut() else {
+            return;
+        };
+        if sharer.keyframes.request(Instant::now()) {
+            sharer.emit(SharerEvent::KeyframeWanted);
+        }
+    }
+
+    /// A waiting keyframe request fell due.
+    pub(super) fn fire_keyframe(&mut self) {
+        let Some(sharer) = self.sharer.as_mut() else {
+            return;
+        };
+        if sharer.keyframes.fire(Instant::now()) {
+            sharer.emit(SharerEvent::KeyframeWanted);
+        }
+    }
+
+    /// `peer`'s path to this device now: relayed or not, and its round-trip
+    /// time.
+    fn path_of(&self, peer: StreamPeer) -> (bool, Option<Duration>) {
+        self.link_of(peer).map_or((false, None), |link| {
+            let stats = link.carrier.stats();
+            (stats.path == HubTransportPath::Relay, stats.rtt)
+        })
+    }
+
+    /// The bitrate changed: the tree's places and the encoder's targets
+    /// follow.
+    fn apply_bitrate(&mut self) {
+        let relay = self.relay;
+        let Some(sharer) = self.sharer.as_mut() else {
+            return;
+        };
+        let bitrate = sharer.rate.bitrate_bps();
+        sharer.tree.set_bitrate(bitrate);
+        sharer.tree.set_root(root_capacity(&relay, bitrate));
+        sharer.emit(SharerEvent::Targets(sharer.rate.targets()));
+    }
+
+    /// A watch from `from`.
+    pub(super) fn sharer_watch(&mut self, from: StreamPeer, watch: StreamWatch) {
+        let Some(sharer) = self.sharer.as_ref() else {
+            self.send_to(from, StreamControl::Refused(StreamRefusal::NOT_LIVE));
+            return;
+        };
+        if self.is_blocked(from) {
+            self.send_to(from, StreamControl::Refused(StreamRefusal::UNAVAILABLE));
+            return;
+        }
+        if !watch.decoders.decodes(sharer.settings.stream.codec) {
+            self.send_to(
+                from,
+                StreamControl::Refused(StreamRefusal::UNSUPPORTED_CODEC),
+            );
+            return;
+        }
+        if sharer.tree.contains(from) {
+            self.sharer_pause(from, !watch.video);
+            return;
+        }
+        let info = sharer.info();
+        let (relayed, rtt) = self.path_of(from);
+        let Some(sharer) = self.sharer.as_mut() else {
+            return;
+        };
+        sharer.tree.add(from, relayed, rtt);
+        sharer.decoders.insert(from, watch.decoders);
+        if !watch.video {
+            sharer.paused.insert(from);
+            sharer.tree.set_paused(from, true);
+        }
+        match self.place_viewer(from) {
+            Some(placement) => {
+                self.send_to(from, StreamControl::Info(info));
+                self.assign(from, placement);
+                self.viewers_changed();
+            }
+            None => {
+                if let Some(sharer) = self.sharer.as_mut() {
+                    sharer.tree.remove(from);
+                    sharer.decoders.remove(&from);
+                    sharer.paused.remove(&from);
+                }
+                self.send_to(from, StreamControl::Refused(StreamRefusal::FULL));
+            }
+        }
+    }
+
+    /// Places `viewer`, which waits for a place, lowering the bitrate a
+    /// step at a time while no node has one; `None` at the lowest bitrate.
+    fn place_viewer(&mut self, viewer: StreamPeer) -> Option<Placement> {
+        loop {
+            let sharer = self.sharer.as_mut()?;
+            if let Some(placement) = sharer.tree.place(viewer) {
+                return Some(placement);
+            }
+            if !sharer.rate.step_down_for_room(Instant::now()) {
+                return None;
+            }
+            self.apply_bitrate();
+        }
+    }
+
+    /// Tells `viewer` and its new parent where it was placed, and asks for
+    /// the keyframe it starts at.
+    fn assign(&mut self, viewer: StreamPeer, placement: Placement) {
+        let Some(sharer) = self.sharer.as_ref() else {
+            return;
+        };
+        let generation = sharer.generation;
+        let paused = sharer.paused.contains(&viewer);
+        match placement.parent {
+            None => {
+                self.start_sender(viewer, false, paused);
+            }
+            Some(parent) => {
+                if let Some(link) = self.link_of_mut(viewer) {
+                    link.share_sender = None;
+                }
+                self.send_to(
+                    parent,
+                    StreamControl::Child(StreamChild {
+                        generation,
+                        child: viewer,
+                        action: ChildAction::ADD,
+                    }),
+                );
+                if paused {
+                    self.send_to(
+                        parent,
+                        StreamControl::Child(StreamChild {
+                            generation,
+                            child: viewer,
+                            action: ChildAction::PAUSE,
+                        }),
+                    );
+                }
+            }
+        }
+        self.send_to(
+            viewer,
+            StreamControl::Parent(StreamParent {
+                generation,
+                parent: placement.parent,
+                depth: placement.depth,
+            }),
+        );
+        self.request_keyframe();
+    }
+
+    /// `viewer`'s stage is hidden (`paused`) or shown again. A node that
+    /// feeds children keeps getting frames for them; a hidden one takes no
+    /// new children.
+    fn sharer_pause(&mut self, viewer: StreamPeer, paused: bool) {
+        let Some(sharer) = self.sharer.as_mut() else {
+            return;
+        };
+        let changed = if paused {
+            sharer.paused.insert(viewer)
+        } else {
+            sharer.paused.remove(&viewer)
+        };
+        if !changed {
+            return;
+        }
+        sharer.tree.set_paused(viewer, paused);
+        let feeds = !sharer.tree.children_of(Some(viewer)).is_empty();
+        let generation = sharer.generation;
+        let Some(placement) = sharer.tree.placement(viewer) else {
+            return;
+        };
+        if paused && feeds {
+            return;
+        }
+        match placement.parent {
+            None => {
+                if let Some(sender) = self
+                    .link_of(viewer)
+                    .and_then(|link| link.share_sender.as_ref())
+                {
+                    sender.set_paused(paused);
+                }
+            }
+            Some(parent) => self.send_to(
+                parent,
+                StreamControl::Child(StreamChild {
+                    generation,
+                    child: viewer,
+                    action: if paused {
+                        ChildAction::PAUSE
+                    } else {
+                        ChildAction::RESUME
+                    },
+                }),
+            ),
+        }
+        if !paused {
+            self.request_keyframe();
+        }
+    }
+
+    /// Takes `viewer` out of the share: its feed stops, and its children,
+    /// each with its subtree, are placed again.
+    pub(super) fn remove_viewer(&mut self, viewer: StreamPeer) {
+        let Some(sharer) = self.sharer.as_mut() else {
+            return;
+        };
+        if !sharer.tree.contains(viewer) {
+            return;
+        }
+        let generation = sharer.generation;
+        let parent = sharer
+            .tree
+            .placement(viewer)
+            .and_then(|placement| placement.parent);
+        let orphans = sharer.tree.remove(viewer);
+        sharer.decoders.remove(&viewer);
+        sharer.paused.remove(&viewer);
+        sharer.lagging.remove(&viewer);
+        if let Some(link) = self.link_of_mut(viewer) {
+            link.share_sender = None;
+        }
+        if let Some(parent) = parent {
+            self.send_to(
+                parent,
+                StreamControl::Child(StreamChild {
+                    generation,
+                    child: viewer,
+                    action: ChildAction::REMOVE,
+                }),
+            );
+        }
+        self.place_again(orphans);
+        self.viewers_changed();
+    }
+
+    /// Places each of `waiting` again, with its subtree; one no node has a
+    /// place for is refused as full, and its own children wait in turn.
+    fn place_again(&mut self, mut waiting: Vec<StreamPeer>) {
+        while let Some(viewer) = waiting.pop() {
+            match self.place_viewer(viewer) {
+                Some(placement) => self.assign(viewer, placement),
+                None => {
+                    let Some(sharer) = self.sharer.as_mut() else {
+                        return;
+                    };
+                    waiting.extend(sharer.tree.remove(viewer));
+                    sharer.decoders.remove(&viewer);
+                    sharer.paused.remove(&viewer);
+                    if let Some(link) = self.link_of_mut(viewer) {
+                        link.share_sender = None;
+                    }
+                    self.send_to(viewer, StreamControl::Refused(StreamRefusal::FULL));
+                }
+            }
+        }
+    }
+
+    /// `viewer` stopped watching; its children are placed again first.
+    pub(super) fn sharer_stop(&mut self, viewer: StreamPeer) {
+        self.remove_viewer(viewer);
+    }
+
+    /// `peer`'s link is gone: it leaves the share.
+    pub(super) fn sharer_peer_gone(&mut self, peer: StreamPeer) {
+        self.remove_viewer(peer);
+    }
+
+    /// Accounts this device's account blocked from now on leave the share,
+    /// told only that it is unavailable.
+    pub(super) fn sharer_blocked(&mut self, newly: &BTreeSet<AccountId>) {
+        let Some(sharer) = self.sharer.as_ref() else {
+            return;
+        };
+        let blocked: Vec<StreamPeer> = sharer
+            .tree
+            .viewers()
+            .into_iter()
+            .filter(|viewer| newly.contains(&viewer.account_id))
+            .collect();
+        for viewer in blocked {
+            self.send_to(viewer, StreamControl::Refused(StreamRefusal::UNAVAILABLE));
+            self.remove_viewer(viewer);
+        }
+    }
+
+    pub(super) fn sharer_keyframe_request(&mut self, generation: u64) {
+        if self
+            .sharer
+            .as_ref()
+            .is_some_and(|sharer| sharer.generation == generation)
+        {
+            self.request_keyframe();
+        }
+    }
+
+    pub(super) fn sharer_report(&mut self, from: StreamPeer, report: StreamReport) {
+        let Some(sharer) = self.sharer.as_mut() else {
+            return;
+        };
+        if sharer.generation == report.generation && report.skipped_frames > 0 {
+            sharer.lagging.insert(from);
+        }
+    }
+
+    pub(super) fn sharer_capacity(&mut self, from: StreamPeer, capacity: StreamCapacity) {
+        let Some(sharer) = self.sharer.as_mut() else {
+            return;
+        };
+        if sharer.generation != capacity.generation {
+            return;
+        }
+        let bitrate = sharer.rate.bitrate_bps();
+        sharer.tree.set_capacity(
+            from,
+            Capacity {
+                children: capacity.children,
+                relayed: capacity.relayed_children,
+            },
+            bitrate,
+        );
+    }
+
+    /// `from` asks for another parent than the relaying viewer it names,
+    /// which never feeds it again. A request the sharer's own repair already
+    /// answered -- `from` is under another node by now -- changes nothing.
+    pub(super) fn sharer_reparent(&mut self, from: StreamPeer, reparent: StreamReparent) {
+        let Some(sharer) = self.sharer.as_mut() else {
+            return;
+        };
+        let current = sharer
+            .tree
+            .placement(from)
+            .is_some_and(|placement| placement.parent == Some(reparent.parent));
+        if sharer.generation != reparent.generation || !current {
+            return;
+        }
+        let generation = sharer.generation;
+        sharer.tree.detach(from);
+        sharer.tree.exclude(from, reparent.parent);
+        if reparent.reason != ReparentReason::PARENT_GONE {
+            self.send_to(
+                reparent.parent,
+                StreamControl::Child(StreamChild {
+                    generation,
+                    child: from,
+                    action: ChildAction::REMOVE,
+                }),
+            );
+        }
+        self.place_again(vec![from]);
+        self.viewers_changed();
+    }
+
+    /// A relaying viewer refuses, or dropped, `child.child`: it is placed
+    /// elsewhere.
+    pub(super) fn sharer_child_refused(&mut self, from: StreamPeer, child: StreamChild) {
+        if child.action != ChildAction::REMOVE {
+            return;
+        }
+        let Some(sharer) = self.sharer.as_mut() else {
+            return;
+        };
+        let viewer = child.child;
+        let under_from = sharer
+            .tree
+            .placement(viewer)
+            .is_some_and(|placement| placement.parent == Some(from));
+        if !under_from {
+            return;
+        }
+        sharer.tree.detach(viewer);
+        sharer.tree.exclude(viewer, from);
+        self.place_again(vec![viewer]);
+        self.viewers_changed();
+    }
+
+    /// Tells the sharer who watches, when that changed.
+    fn viewers_changed(&mut self) {
+        let Some(sharer) = self.sharer.as_mut() else {
+            return;
+        };
+        let viewers = sharer.tree.viewers();
+        if viewers != sharer.viewers_shown {
+            sharer.viewers_shown = viewers.clone();
+            sharer.emit(SharerEvent::Viewers(viewers));
+        }
+    }
+
+    /// The sharer's one-second check (see `rate`'s module doc): paths and
+    /// the relay budget, what the sharer's children kept up with, and the
+    /// stream's progress to every viewer.
+    pub(super) fn sharer_tick(&mut self) {
+        let now = Instant::now();
+        let Some(sharer) = self.sharer.as_ref() else {
+            return;
+        };
+        let viewers = sharer.tree.viewers();
+        let paths: Vec<(StreamPeer, (bool, Option<Duration>))> = viewers
+            .iter()
+            .map(|viewer| (*viewer, self.path_of(*viewer)))
+            .collect();
+        let Some(sharer) = self.sharer.as_mut() else {
+            return;
+        };
+        for (viewer, (relayed, rtt)) in paths {
+            sharer.tree.set_path(viewer, relayed, rtt);
+        }
+
+        // The relay budget: children the sharer feeds over a relay past it
+        // are placed elsewhere, at a lower bitrate if need be.
+        let over = sharer.tree.over_relay_budget(None);
+        let bitrate_before = sharer.rate.bitrate_bps();
+        for viewer in over {
+            let Some(sharer) = self.sharer.as_mut() else {
+                return;
+            };
+            sharer.tree.detach(viewer);
+            match self.place_viewer(viewer) {
+                Some(placement) => self.assign(viewer, placement),
+                None => {
+                    if let Some(sharer) = self.sharer.as_mut() {
+                        sharer.tree.place_under_sharer(viewer);
+                    }
+                }
+            }
+        }
+        let Some(sharer) = self.sharer.as_mut() else {
+            return;
+        };
+        if sharer.rate.bitrate_bps() < bitrate_before {
+            sharer.emit(SharerEvent::Notice(SharerNotice::RelayBudget));
+        }
+
+        // What the sharer's own children kept up with.
+        let children = sharer.tree.root_children();
+        let lagging = std::mem::take(&mut sharer.lagging);
+        let congested = children
+            .iter()
+            .filter(|child| {
+                let queue = self
+                    .link_of(**child)
+                    .and_then(|link| link.share_sender.as_ref())
+                    .is_some_and(|sender| sender.take_congested());
+                queue || lagging.contains(*child)
+            })
+            .count();
+        let majority = !children.is_empty() && congested * 2 >= children.len();
+        let relay = self.relay;
+        let Some(sharer) = self.sharer.as_mut() else {
+            return;
+        };
+        let may_climb = sharer
+            .rate
+            .bitrate_after_climb()
+            .is_none_or(|next| sharer.tree.fits_at(next, root_capacity(&relay, next)));
+        match sharer.rate.tick(majority, may_climb, now) {
+            Some(RateChange::Down) => {
+                sharer.emit(SharerEvent::Notice(SharerNotice::SlowUpload));
+                self.apply_bitrate();
+            }
+            Some(RateChange::Up) => self.apply_bitrate(),
+            None => {}
+        }
+
+        // The stream's progress, so a viewer tells a stalled parent from a
+        // still screen.
+        let Some(sharer) = self.sharer.as_mut() else {
+            return;
+        };
+        let newest = sharer.next_sequence.checked_sub(1);
+        if newest.is_some() && newest != sharer.progress_sent {
+            sharer.progress_sent = newest;
+            let progress = StreamControl::Progress(StreamProgress {
+                generation: sharer.generation,
+                sequence: newest.unwrap_or(0),
+            });
+            for viewer in sharer.tree.viewers() {
+                self.send_to(viewer, progress.clone());
+            }
+        }
+        self.viewers_changed();
+    }
+}

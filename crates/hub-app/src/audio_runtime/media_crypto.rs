@@ -452,7 +452,10 @@ impl AudioMediaCipher {
     }
 }
 
-fn derive_media_scope(context: AudioSessionContext) -> (RoomId, RoomChannelId) {
+/// The room and channel a DIRECT call's media is bound to: its own, or
+/// stand-ins derived from its session (see the module doc). A screen share
+/// in the call (T13) names the same.
+pub(super) fn derive_media_scope(context: AudioSessionContext) -> (RoomId, RoomChannelId) {
     let channel_id = RoomChannelId::from_bytes(blake3::derive_key(
         MEDIA_SCOPE_CHANNEL_DOMAIN,
         context.session_id.as_bytes(),

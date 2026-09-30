@@ -102,6 +102,7 @@ pub mod stream_resume;
 pub mod stream_session;
 pub mod typing_signal;
 mod validation;
+pub mod video_media;
 pub mod view;
 pub mod voice_link;
 pub mod voice_state;

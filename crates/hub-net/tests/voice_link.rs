@@ -6,6 +6,7 @@ use std::{
 use hub_core::{
     audio_media::EncryptedMediaDatagram,
     ids::{AccountId, ManifestId, RoomChannelId, RoomId},
+    video_media::{EncryptedVideoFrame, VideoFrameFlags, VideoFrameHeader},
     voice_link::{VoiceLinkCloseReason, VoiceLinkHello, VoiceLinkRole, VoiceLinkTranscript},
     voice_state::VoiceJoinId,
     wire::AudioCodecProfile,
@@ -16,7 +17,8 @@ use hub_net::{
     HubRouterBuilder, HubTransportPath,
     voice_link::{
         IrohVoiceLinkAcceptHandler, IrohVoiceLinkDialer, VoiceLinkAuthority, VoiceLinkCapacity,
-        VoiceLinkParticipant, accept_voice_link, dial_voice_link,
+        VoiceLinkParticipant, accept_voice_link, dial_voice_link, read_video_frame,
+        write_video_frame,
     },
 };
 use iroh::SecretKey;
@@ -143,6 +145,34 @@ async fn voice_link_opens_over_a_local_iroh_router_and_carries_direct_media() {
 
     alice_link.send_heartbeat().await.unwrap();
     assert!(bob_link.recv_control().await.is_ok());
+
+    // T13: a video frame crosses on a stream of its own, which a voice link
+    // allows its peer although the endpoint allows none by default.
+    let header = VideoFrameHeader {
+        codec: AudioCodecProfile::H264_ANNEXB,
+        flags: VideoFrameFlags::KEYFRAME,
+        generation: 7,
+        key_epoch: 1,
+        sequence: 0,
+        capture_timestamp_us: 1,
+        ciphertext_len: 0,
+    };
+    let video = EncryptedVideoFrame::new(header, vec![0x6b; 200_000]).unwrap();
+    let mut stream = alice_link.open_video_stream().await.unwrap();
+    let (sent, received) = timeout(Duration::from_secs(10), async {
+        tokio::join!(write_video_frame(&mut stream, &video), async {
+            let mut incoming = bob_link.accept_video_stream().await.unwrap();
+            read_video_frame(&mut incoming).await
+        })
+    })
+    .await
+    .unwrap();
+    sent.unwrap();
+    assert_eq!(received.unwrap(), video);
+    let stats = alice_link.stats();
+    assert_eq!(stats.path, HubTransportPath::Direct);
+    assert!(stats.rtt.is_some() && stats.congestion_window_bytes.is_some());
+    assert!(stats.sent_bytes >= 200_000);
 
     drop((alice_link, bob_link));
     assert_eq!(alice_capacity.held(), 0);

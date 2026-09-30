@@ -1,0 +1,695 @@
+//! The viewer's side of a hub (`docs/design/screen-share.md`): watching a
+//! stream, checking and ordering its frames, relaying them to the children
+//! the sharer gives it before decoding, reporting what it sees and can feed,
+//! and asking for another parent when its own leaves, stalls, forges frames
+//! or is one it will not take.
+
+use std::{
+    collections::{BTreeSet, VecDeque},
+    sync::Arc,
+    time::Duration,
+};
+
+use hub_core::{
+    ids::AccountId,
+    video_media::{
+        ChildAction, ReparentReason, StreamCapacity, StreamChild, StreamControl, StreamInfo,
+        StreamParent, StreamPeer, StreamProgress, StreamRefusal, StreamReparent, StreamReport,
+        StreamWatch, VideoDecoders,
+    },
+};
+use tokio::{sync::mpsc, time::Instant};
+
+use super::{
+    ScreenShareError, ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd,
+    hub::ShareHub,
+    rate::{children_for, relayed_children_for},
+    receiver::{InboundFrame, ReorderBuffer, Reordered},
+    sender::Pushed,
+    tree::Capacity,
+};
+
+/// A frame goes to the application only while this many places of its
+/// event queue stay free for the events that are not frames.
+const EVENT_HEADROOM: usize = 4;
+/// How long a parent may send nothing while the stream runs before the
+/// viewer asks for another.
+const STALL: Duration = Duration::from_secs(2);
+/// How long a watch waits for its answer before it is sent again.
+const WATCH_RETRY: Duration = Duration::from_secs(5);
+/// How often a watch is sent before it is given up.
+const WATCH_ATTEMPTS: u8 = 3;
+/// Frames from one link whose signature fails before the viewer asks for
+/// another parent.
+const FORGED_LIMIT: u8 = 3;
+/// The seconds of received bytes the stream's bitrate is measured over.
+const BITRATE_WINDOW: usize = 5;
+/// A relayed child's queue never holds less than this.
+const MIN_QUEUE_BYTES: usize = 256 * 1024;
+
+/// The stream this device watches.
+pub(super) struct Viewer {
+    pub(super) sharer: StreamPeer,
+    decoders: VideoDecoders,
+    video: bool,
+    events: mpsc::Sender<ViewerEvent>,
+    info: Option<StreamInfo>,
+    /// Where frames come from once placed: `Some(None)` the sharer,
+    /// `Some(Some(_))` a relaying viewer.
+    parent: Option<Option<StreamPeer>>,
+    pub(super) reorder: ReorderBuffer,
+    /// The children this device relays the stream to.
+    children: BTreeSet<StreamPeer>,
+    last_frame: Option<Instant>,
+    highest_received: Option<u64>,
+    /// The sharer's newest frame, as its progress says.
+    progress: Option<u64>,
+    reparent_asked: Option<Instant>,
+    watch_sent: Instant,
+    watch_attempts: u8,
+    received_frames: u16,
+    skipped_frames: u16,
+    late_frames: u16,
+    received_bytes: u32,
+    /// Bytes received in each of the last seconds, the newest last.
+    seconds: VecDeque<u64>,
+    capacity_sent: Option<Capacity>,
+    last_keyframe_bytes: usize,
+    /// The application stopped taking frames: the viewer skips to a
+    /// keyframe, and asks for it only once the application has room again,
+    /// so an application that is stuck costs the sharer no keyframes.
+    app_behind: bool,
+}
+
+impl Viewer {
+    fn new(sharer: StreamPeer, decoders: VideoDecoders, events: mpsc::Sender<ViewerEvent>) -> Self {
+        Self {
+            sharer,
+            decoders,
+            video: true,
+            events,
+            info: None,
+            parent: None,
+            reorder: ReorderBuffer::new(),
+            children: BTreeSet::new(),
+            last_frame: None,
+            highest_received: None,
+            progress: None,
+            reparent_asked: None,
+            watch_sent: Instant::now(),
+            watch_attempts: 1,
+            received_frames: 0,
+            skipped_frames: 0,
+            late_frames: 0,
+            received_bytes: 0,
+            seconds: VecDeque::new(),
+            capacity_sent: None,
+            last_keyframe_bytes: 0,
+            app_behind: false,
+        }
+    }
+
+    fn emit(&self, event: ViewerEvent) {
+        if self.events.try_send(event).is_err() {
+            tracing::debug!("screen share: a viewer event was dropped");
+        }
+    }
+
+    fn generation(&self) -> Option<u64> {
+        self.info.map(|info| info.generation)
+    }
+
+    fn watch(&self) -> StreamControl {
+        StreamControl::Watch(StreamWatch {
+            video: self.video,
+            decoders: self.decoders,
+        })
+    }
+
+    /// The stream's bitrate as received: the busiest of the last whole
+    /// seconds; `None` before one whole second passed.
+    fn measured_bps(&self) -> Option<u64> {
+        self.seconds
+            .iter()
+            .rev()
+            .skip(1)
+            .max()
+            .map(|bytes| bytes.saturating_mul(8))
+    }
+
+    /// A relayed child's queue bound: half a second of the stream, or two
+    /// keyframes.
+    fn bound(&self) -> usize {
+        let half_second = usize::try_from(self.measured_bps().unwrap_or(0) / 16).unwrap_or(0);
+        half_second
+            .max(self.last_keyframe_bytes.saturating_mul(2))
+            .max(MIN_QUEUE_BYTES)
+    }
+
+    fn count_skipped(&mut self, step: &Reordered) {
+        self.skipped_frames = self.skipped_frames.saturating_add(step.skipped);
+        self.late_frames = self.late_frames.saturating_add(step.late);
+    }
+}
+
+impl ShareHub {
+    pub(super) fn start_watch(
+        &mut self,
+        sharer: StreamPeer,
+        decoders: VideoDecoders,
+        events: mpsc::Sender<ViewerEvent>,
+    ) -> Result<(), ScreenShareError> {
+        if sharer == self.scope.local {
+            return Err(ScreenShareError::OwnStream);
+        }
+        if self.is_blocked(sharer) {
+            return Err(ScreenShareError::Blocked);
+        }
+        if self.link_of(sharer).is_none() {
+            return Err(ScreenShareError::SharerUnreachable);
+        }
+        if let Some(viewer) = &self.viewer {
+            if viewer.sharer == sharer {
+                return Err(ScreenShareError::AlreadyWatching);
+            }
+            let _ = self.stop_watch(WatchEnd::Stopped);
+        }
+        let viewer = Viewer::new(sharer, decoders, events);
+        self.send_to(sharer, viewer.watch());
+        self.viewer = Some(viewer);
+        Ok(())
+    }
+
+    /// Ends the watch with `end`: the sharer hears it, and the children this
+    /// device relayed to are placed elsewhere by it.
+    pub(super) fn stop_watch(&mut self, end: WatchEnd) -> Result<(), ScreenShareError> {
+        let viewer = self.viewer.take().ok_or(ScreenShareError::NotWatching)?;
+        self.send_to(viewer.sharer, StreamControl::Stop);
+        for child in &viewer.children {
+            if let Some(link) = self.link_of_mut(*child) {
+                link.relay_sender = None;
+            }
+        }
+        viewer.emit(ViewerEvent::Ended(end));
+        Ok(())
+    }
+
+    pub(super) fn set_watch_video(&mut self, video: bool) -> Result<(), ScreenShareError> {
+        let viewer = self.viewer.as_mut().ok_or(ScreenShareError::NotWatching)?;
+        if viewer.video == video {
+            return Ok(());
+        }
+        viewer.video = video;
+        if video {
+            // Decoding resumes at the keyframe the sharer sends.
+            let mut step = Reordered::default();
+            viewer.reorder.skip_to_keyframe(&mut step);
+        }
+        let (sharer, watch) = (viewer.sharer, viewer.watch());
+        self.send_to(sharer, watch);
+        Ok(())
+    }
+
+    pub(super) fn viewer_wants_keyframe(&mut self) -> Result<(), ScreenShareError> {
+        let viewer = self.viewer.as_ref().ok_or(ScreenShareError::NotWatching)?;
+        if let Some(generation) = viewer.generation() {
+            self.send_to(viewer.sharer, StreamControl::KeyframeRequest { generation });
+        }
+        Ok(())
+    }
+
+    /// Asks the sharer for another parent than `parent`, saying why.
+    fn ask_reparent(&mut self, parent: StreamPeer, reason: ReparentReason) {
+        let Some(viewer) = self.viewer.as_mut() else {
+            return;
+        };
+        let Some(generation) = viewer.generation() else {
+            return;
+        };
+        viewer.reparent_asked = Some(Instant::now());
+        viewer.last_frame = Some(Instant::now());
+        viewer.emit(ViewerEvent::Notice(ViewerNotice::Reconnecting));
+        let sharer = viewer.sharer;
+        self.send_to(
+            sharer,
+            StreamControl::Reparent(StreamReparent {
+                generation,
+                parent,
+                reason,
+            }),
+        );
+    }
+
+    /// One frame a link read: checked against the watched share and its
+    /// sharer's signature, relayed to this device's children, then put in
+    /// order for the decoder.
+    pub(super) fn handle_inbound(&mut self, inbound: InboundFrame) {
+        let InboundFrame { serial, frame } = inbound;
+        let Some(viewer) = self.viewer.as_ref() else {
+            return;
+        };
+        let Some(generation) = viewer.generation() else {
+            return;
+        };
+        let origin = &frame.origin;
+        if origin.generation != generation
+            || origin.room_id != self.scope.room_id
+            || origin.channel_id != self.scope.channel_id
+            || origin.sharer_device_id != viewer.sharer.device_id
+        {
+            return;
+        }
+        let Some(sharer_key) = self
+            .link_of(viewer.sharer)
+            .map(|link| link.peer.signing_public_key)
+        else {
+            return;
+        };
+        let parent = viewer.parent;
+        if !frame.verify(sharer_key) {
+            let Some(link) = self.links.get_mut(&serial) else {
+                return;
+            };
+            link.forged = link.forged.saturating_add(1);
+            let from = link.peer.peer;
+            if link.forged >= FORGED_LIMIT && parent == Some(Some(from)) {
+                link.forged = 0;
+                self.ask_reparent(from, ReparentReason::FORGED);
+            }
+            return;
+        }
+
+        // Relayed before it is decoded.
+        let bound = viewer.bound();
+        let sharer = viewer.sharer;
+        let children: Vec<StreamPeer> = viewer.children.iter().copied().collect();
+        let mut lagging = false;
+        for child in children {
+            let Some(link) = self.link_of(child) else {
+                continue;
+            };
+            if let Some(sender) = &link.relay_sender
+                && sender.push(&frame, bound) == Pushed::StartedSkipping
+            {
+                link.send(StreamControl::CatchingUp { generation });
+                lagging = true;
+            }
+        }
+        if lagging {
+            self.send_to(sharer, StreamControl::KeyframeRequest { generation });
+        }
+
+        let Some(viewer) = self.viewer.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        viewer.last_frame = Some(now);
+        viewer.highest_received = viewer.highest_received.max(Some(frame.sequence()));
+        viewer.received_frames = viewer.received_frames.saturating_add(1);
+        let bytes = u32::try_from(frame.len()).unwrap_or(u32::MAX);
+        viewer.received_bytes = viewer.received_bytes.saturating_add(bytes);
+        if let Some(second) = viewer.seconds.back_mut() {
+            *second = second.saturating_add(u64::from(bytes));
+        } else {
+            viewer.seconds.push_back(u64::from(bytes));
+        }
+        if frame.is_keyframe() {
+            viewer.last_keyframe_bytes = frame.len();
+        }
+        if !viewer.video {
+            return;
+        }
+        let mut step = viewer.reorder.push(Arc::clone(&frame), now);
+        if viewer.app_behind && viewer.events.capacity() > EVENT_HEADROOM {
+            // Room again: the keyframe to resume at, unless this is one.
+            viewer.app_behind = false;
+            step.wants_keyframe |= step.ready.is_empty();
+        }
+        self.deliver(step);
+    }
+
+    /// Hands the frames `step` made ready to the application, in order; one
+    /// the application cannot take now skips to the next keyframe, asked for
+    /// once the application has room again.
+    fn deliver(&mut self, step: Reordered) {
+        let Some(viewer) = self.viewer.as_mut() else {
+            return;
+        };
+        viewer.count_skipped(&step);
+        let wants_keyframe = step.wants_keyframe;
+        for frame in step.ready {
+            if viewer.events.capacity() <= EVENT_HEADROOM {
+                let mut skipped = Reordered::default();
+                viewer.reorder.skip_to_keyframe(&mut skipped);
+                viewer.count_skipped(&skipped);
+                viewer.app_behind = true;
+                break;
+            }
+            let origin = frame.origin;
+            viewer.emit(ViewerEvent::Frame(ViewerFrame {
+                sequence: origin.sequence,
+                keyframe: origin.flags.is_keyframe(),
+                capture_timestamp_us: origin.capture_timestamp_us,
+                codec: origin.codec,
+                payload: frame.payload().to_vec(),
+            }));
+        }
+        if wants_keyframe
+            && !viewer.app_behind
+            && let Some(generation) = viewer.generation()
+        {
+            viewer.emit(ViewerEvent::Notice(ViewerNotice::CatchingUp));
+            let sharer = viewer.sharer;
+            self.send_to(sharer, StreamControl::KeyframeRequest { generation });
+        }
+    }
+
+    /// The reorder gap was not filled in time.
+    pub(super) fn expire_gap(&mut self) {
+        let Some(viewer) = self.viewer.as_mut() else {
+            return;
+        };
+        let step = viewer.reorder.expire_gap();
+        self.deliver(step);
+    }
+
+    /// `peer`'s link is gone: the watch ends with it when it is the sharer,
+    /// and repairs when it is the parent.
+    pub(super) fn viewer_peer_gone(&mut self, peer: StreamPeer) {
+        let Some(viewer) = self.viewer.as_mut() else {
+            return;
+        };
+        viewer.children.remove(&peer);
+        if viewer.sharer == peer {
+            if let Some(viewer) = self.viewer.take() {
+                viewer.emit(ViewerEvent::Ended(WatchEnd::LinkLost));
+            }
+            return;
+        }
+        if viewer.parent == Some(Some(peer)) {
+            viewer.parent = None;
+            self.ask_reparent(peer, ReparentReason::PARENT_GONE);
+        }
+    }
+
+    /// Accounts this device's account blocked from now on: a blocked sharer
+    /// is watched no more, a blocked parent is refused, and a blocked child
+    /// is handed back to the sharer.
+    pub(super) fn viewer_blocked(&mut self, newly: &BTreeSet<AccountId>) {
+        let Some(viewer) = self.viewer.as_ref() else {
+            return;
+        };
+        if newly.contains(&viewer.sharer.account_id) {
+            let _ = self.stop_watch(WatchEnd::Blocked);
+            return;
+        }
+        let blocked_parent = match viewer.parent {
+            Some(Some(parent)) if newly.contains(&parent.account_id) => Some(parent),
+            _ => None,
+        };
+        let children: Vec<StreamPeer> = viewer
+            .children
+            .iter()
+            .filter(|child| newly.contains(&child.account_id))
+            .copied()
+            .collect();
+        for child in children {
+            self.refuse_child(child);
+        }
+        if let Some(parent) = blocked_parent {
+            self.ask_reparent(parent, ReparentReason::REFUSED);
+        }
+    }
+
+    /// Stops relaying to `child` and tells the sharer to place it elsewhere.
+    fn refuse_child(&mut self, child: StreamPeer) {
+        let Some(viewer) = self.viewer.as_mut() else {
+            return;
+        };
+        viewer.children.remove(&child);
+        let (sharer, generation) = (viewer.sharer, viewer.generation());
+        if let Some(link) = self.link_of_mut(child) {
+            link.relay_sender = None;
+        }
+        if let Some(generation) = generation {
+            self.send_to(
+                sharer,
+                StreamControl::Child(StreamChild {
+                    generation,
+                    child,
+                    action: ChildAction::REMOVE,
+                }),
+            );
+        }
+    }
+
+    /// `from` announced its stream, or a change of it.
+    pub(super) fn viewer_info(&mut self, from: StreamPeer, info: StreamInfo) {
+        let Some(viewer) = self.viewer.as_mut() else {
+            return;
+        };
+        if viewer.sharer != from {
+            return;
+        }
+        if viewer
+            .generation()
+            .is_some_and(|generation| generation != info.generation)
+        {
+            // A new share of the same device: this watch saw the last one end.
+            if let Some(viewer) = self.viewer.take() {
+                viewer.emit(ViewerEvent::Ended(WatchEnd::StreamEnded));
+            }
+            return;
+        }
+        if !viewer.decoders.decodes(info.codec) {
+            let _ = self.stop_watch(WatchEnd::UnsupportedCodec);
+            return;
+        }
+        viewer.info = Some(info);
+        viewer.emit(ViewerEvent::Info(info));
+    }
+
+    pub(super) fn viewer_ended(&mut self, from: StreamPeer, generation: u64) {
+        let ended = self.viewer.as_ref().is_some_and(|viewer| {
+            viewer.sharer == from
+                && viewer
+                    .generation()
+                    .is_none_or(|watched| watched == generation)
+        });
+        if ended && let Some(viewer) = self.viewer.take() {
+            for child in &viewer.children {
+                if let Some(link) = self.link_of_mut(*child) {
+                    link.relay_sender = None;
+                }
+            }
+            viewer.emit(ViewerEvent::Ended(WatchEnd::StreamEnded));
+        }
+    }
+
+    pub(super) fn viewer_refused(&mut self, from: StreamPeer, reason: StreamRefusal) {
+        if self
+            .viewer
+            .as_ref()
+            .is_none_or(|viewer| viewer.sharer != from)
+        {
+            return;
+        }
+        let end = match reason {
+            StreamRefusal::FULL => WatchEnd::Full,
+            StreamRefusal::NOT_LIVE => WatchEnd::NotLive,
+            StreamRefusal::UNSUPPORTED_CODEC => WatchEnd::UnsupportedCodec,
+            _ => WatchEnd::Unavailable,
+        };
+        if let Some(viewer) = self.viewer.take() {
+            for child in &viewer.children {
+                if let Some(link) = self.link_of_mut(*child) {
+                    link.relay_sender = None;
+                }
+            }
+            viewer.emit(ViewerEvent::Ended(end));
+        }
+    }
+
+    /// The sharer placed this device: under itself, or under a relaying
+    /// viewer this device refuses when a block stands between them or it
+    /// holds no link to it.
+    pub(super) fn viewer_parent(&mut self, from: StreamPeer, parent: StreamParent) {
+        let Some(viewer) = self.viewer.as_ref() else {
+            return;
+        };
+        if viewer.sharer != from || viewer.generation() != Some(parent.generation) {
+            return;
+        }
+        if let Some(relay) = parent.parent
+            && (self.is_blocked(relay) || self.link_of(relay).is_none())
+        {
+            self.ask_reparent(relay, ReparentReason::REFUSED);
+            return;
+        }
+        let Some(viewer) = self.viewer.as_mut() else {
+            return;
+        };
+        viewer.parent = Some(parent.parent);
+        viewer.reparent_asked = None;
+        viewer.last_frame = Some(Instant::now());
+    }
+
+    /// The sharer hands this device a child to relay to, takes one back, or
+    /// pauses or resumes one.
+    pub(super) fn viewer_child(&mut self, from: StreamPeer, child: StreamChild) {
+        let Some(viewer) = self.viewer.as_ref() else {
+            return;
+        };
+        if viewer.sharer != from || viewer.generation() != Some(child.generation) {
+            return;
+        }
+        let peer = child.child;
+        match child.action {
+            ChildAction::ADD => {
+                if self.is_blocked(peer) || !self.start_sender(peer, true, false) {
+                    self.refuse_child(peer);
+                    return;
+                }
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.children.insert(peer);
+                }
+            }
+            ChildAction::REMOVE => {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.children.remove(&peer);
+                }
+                if let Some(link) = self.link_of_mut(peer) {
+                    link.relay_sender = None;
+                }
+            }
+            action => {
+                let paused = action == ChildAction::PAUSE;
+                if let Some(sender) = self
+                    .link_of(peer)
+                    .and_then(|link| link.relay_sender.as_ref())
+                {
+                    sender.set_paused(paused);
+                }
+                if !paused {
+                    self.send_to(
+                        from,
+                        StreamControl::KeyframeRequest {
+                            generation: child.generation,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    pub(super) fn viewer_catching_up(&mut self, generation: u64) {
+        if let Some(viewer) = self.viewer.as_ref()
+            && viewer.generation() == Some(generation)
+        {
+            viewer.emit(ViewerEvent::Notice(ViewerNotice::CatchingUp));
+        }
+    }
+
+    pub(super) fn viewer_progress(&mut self, from: StreamPeer, progress: StreamProgress) {
+        if let Some(viewer) = self.viewer.as_mut()
+            && viewer.sharer == from
+            && viewer.generation() == Some(progress.generation)
+        {
+            viewer.progress = viewer.progress.max(Some(progress.sequence));
+        }
+    }
+
+    /// The viewer's one-second check: an unanswered watch is sent again, a
+    /// report and a changed capacity go to the sharer, and a stalled parent
+    /// is replaced.
+    pub(super) fn viewer_tick(&mut self) {
+        let now = Instant::now();
+        let relay = self.relay;
+        let relay_tree = self.scope.relay_tree;
+        let decoder_queue = self.decoder_queue;
+        let Some(viewer) = self.viewer.as_mut() else {
+            return;
+        };
+        let sharer = viewer.sharer;
+        let Some(generation) = viewer.generation() else {
+            if now.duration_since(viewer.watch_sent) < WATCH_RETRY {
+                return;
+            }
+            if viewer.watch_attempts >= WATCH_ATTEMPTS {
+                let _ = self.stop_watch(WatchEnd::Unavailable);
+                return;
+            }
+            viewer.watch_attempts += 1;
+            viewer.watch_sent = now;
+            let watch = viewer.watch();
+            self.send_to(sharer, watch);
+            return;
+        };
+
+        viewer.seconds.push_back(0);
+        while viewer.seconds.len() > BITRATE_WINDOW + 1 {
+            viewer.seconds.pop_front();
+        }
+        let report = StreamReport {
+            generation,
+            interval_ms: 1_000,
+            received_frames: viewer.received_frames,
+            skipped_frames: viewer.skipped_frames,
+            late_frames: viewer.late_frames.min(viewer.received_frames),
+            decoder_queue,
+            received_bytes: viewer.received_bytes,
+        };
+        viewer.received_frames = 0;
+        viewer.skipped_frames = 0;
+        viewer.late_frames = 0;
+        viewer.received_bytes = 0;
+
+        // What this device can feed: nothing until the stream is measured,
+        // with relaying turned off, or in privacy mode.
+        let capacity = match viewer.measured_bps() {
+            Some(bitrate) if relay.help_relay && !relay.privacy_mode && relay_tree => {
+                let children = children_for(relay.upload_estimate_bps, bitrate.max(1));
+                Capacity {
+                    children,
+                    relayed: relayed_children_for(bitrate.max(1)).min(children),
+                }
+            }
+            _ => Capacity::default(),
+        };
+        let capacity_changed = viewer.capacity_sent != Some(capacity);
+        viewer.capacity_sent = Some(capacity);
+
+        // A relaying parent that sent nothing for a while the stream ran.
+        let behind = viewer
+            .progress
+            .is_some_and(|progress| viewer.highest_received.is_none_or(|got| got < progress));
+        let silent = viewer
+            .last_frame
+            .is_none_or(|last| now.duration_since(last) >= STALL);
+        let asked_lately = viewer
+            .reparent_asked
+            .is_some_and(|asked| now.duration_since(asked) < STALL);
+        let fed = viewer.video || !viewer.children.is_empty();
+        let stalled = match viewer.parent {
+            Some(Some(parent)) if behind && silent && fed => Some(parent),
+            _ => None,
+        };
+
+        self.send_to(sharer, StreamControl::Report(report));
+        if capacity_changed {
+            self.send_to(
+                sharer,
+                StreamControl::Capacity(StreamCapacity {
+                    generation,
+                    children: capacity.children,
+                    relayed_children: capacity.relayed,
+                }),
+            );
+        }
+        if let Some(parent) = stalled
+            && !asked_lately
+        {
+            self.ask_reparent(parent, ReparentReason::STALLED);
+        }
+    }
+}

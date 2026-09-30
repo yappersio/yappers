@@ -1,5 +1,6 @@
 //! Opening one voice link with decision 19's handshake, and the open link:
-//! its typed control stream, its media datagrams and its path.
+//! its typed control stream, its media datagrams, (T13) its video frame
+//! streams, and its path and statistics.
 
 use std::{
     fmt,
@@ -20,11 +21,12 @@ use hub_core::{
     ids::{AccountId, AudioSessionId, ManifestId, RoomChannelId, RoomId},
     limits::{VOICE_LINK_HEARTBEAT_INTERVAL_MS, VOICE_LINK_HEARTBEAT_TIMEOUT_MS},
     message::MessageType,
+    video_media::StreamControl,
     voice_link::{
         SignedVoiceLinkProof, VoiceLinkCloseReason, VoiceLinkFrame, VoiceLinkFrameKind,
         VoiceLinkHello, VoiceLinkReady, VoiceLinkReceiverReport, VoiceLinkRole,
         VoiceLinkShapeError, VoiceLinkTranscript, derive_voice_link_media_session_id,
-        derive_voice_link_transcript_digest,
+        derive_voice_link_transcript_digest, derive_voice_link_video_session_id,
     },
     voice_state::VoiceJoinId,
     wire::{VoiceLinkNonce, VoiceLinkTranscriptDigest, WireVersion},
@@ -42,7 +44,8 @@ use tokio::{
 
 use super::{
     VoiceLinkCapacity, VoiceLinkPermit,
-    transport::{VoiceLinkDatagramError, VoiceLinkDialer, VoiceLinkTransport},
+    transport::{VoiceLinkDatagramError, VoiceLinkDialer, VoiceLinkStats, VoiceLinkTransport},
+    video::VideoSendStream,
 };
 use crate::{
     AuthenticatedTransportPeer, GenericFrameIoError, HubTransportPath, IrohEndpointAddr,
@@ -511,6 +514,9 @@ pub enum VoiceLinkControl {
     MediaKeyGrant(SignedMediaKeyGrant),
     ReceiverReport(VoiceLinkReceiverReport),
     Heartbeat,
+    /// T13: one screen-share control. A video key grant in it was checked to
+    /// key exactly the peer's direction of this link's video session.
+    Stream(StreamControl),
 }
 
 struct ControlReader {
@@ -520,13 +526,15 @@ struct ControlReader {
 }
 
 /// One open voice link. Its control stream carries typed frames in both
-/// directions; its datagrams carry the link's encrypted media frames, sent
-/// only while the connection's path is direct. Dropping the link closes it.
+/// directions; its datagrams carry the link's encrypted media frames over
+/// whatever path the connection has; (T13) its unidirectional streams carry
+/// a screen share's video frames, one each. Dropping the link closes it.
 pub struct VoiceLink {
     transport: Arc<dyn VoiceLinkTransport>,
     role: VoiceLinkRole,
     transcript: VoiceLinkTranscript,
     media_session_id: AudioSessionId,
+    video_session_id: AudioSessionId,
     send: TokioMutex<ScopedSendStream>,
     control: TokioMutex<ControlReader>,
     next_heartbeat: AtomicU64,
@@ -558,6 +566,7 @@ impl VoiceLink {
             role,
             transcript,
             media_session_id: derive_voice_link_media_session_id(&digest),
+            video_session_id: derive_voice_link_video_session_id(&digest),
             send: TokioMutex::new(send),
             control: TokioMutex::new(ControlReader {
                 recv,
@@ -596,9 +605,35 @@ impl VoiceLink {
         self.media_session_id
     }
 
+    /// T13: the session id of both directions' video key grants and of
+    /// every video frame on this link.
+    #[must_use]
+    pub const fn video_session_id(&self) -> AudioSessionId {
+        self.video_session_id
+    }
+
     #[must_use]
     pub fn peer(&self) -> AuthenticatedTransportPeer {
         self.transport.remote()
+    }
+
+    /// T13: the connection's path and QUIC statistics, read now.
+    #[must_use]
+    pub fn stats(&self) -> VoiceLinkStats {
+        self.transport.stats()
+    }
+
+    /// T13: opens the stream one video frame goes out on
+    /// (`super::write_video_frame`). Waits while the peer holds as many of
+    /// this side's streams open as it allows.
+    pub async fn open_video_stream(&self) -> Result<VideoSendStream, VoiceLinkError> {
+        Ok(self.transport.open_uni().await?)
+    }
+
+    /// T13: the next stream the peer sent one video frame on
+    /// (`super::read_video_frame`).
+    pub async fn accept_video_stream(&self) -> Result<ScopedRecvStream, VoiceLinkError> {
+        Ok(self.transport.accept_uni().await?)
     }
 
     /// The connection's current path.
@@ -652,6 +687,16 @@ impl VoiceLink {
             .check_media_key_grant(self.media_session_id, self.role, &grant)?;
         self.send_frame(VoiceLinkFrameKind::MediaKeyGrant(grant))
             .await
+    }
+
+    /// T13: sends one screen-share control. A video key grant must key
+    /// exactly this side's direction of the link's video session.
+    pub async fn send_stream_control(&self, control: StreamControl) -> Result<(), VoiceLinkError> {
+        if let StreamControl::KeyGrant(grant) = &control {
+            self.transcript
+                .check_media_key_grant(self.video_session_id, self.role, grant)?;
+        }
+        self.send_frame(VoiceLinkFrameKind::Stream(control)).await
     }
 
     /// Sends this side's report on the media it received.
@@ -746,6 +791,20 @@ impl VoiceLink {
                 reason,
                 retry_after_ms,
             }),
+            VoiceLinkFrameKind::Stream(control) => {
+                if let StreamControl::KeyGrant(grant) = &control {
+                    self.transcript
+                        .check_media_key_grant(self.video_session_id, self.role.peer(), grant)
+                        .map_err(|_| {
+                            refused(
+                                VoiceLinkCloseReason::PROTOCOL,
+                                "the peer's video key grant does not key its direction of this \
+                                 link",
+                            )
+                        })?;
+                }
+                Ok(VoiceLinkControl::Stream(control))
+            }
         }
     }
 

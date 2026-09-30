@@ -1,12 +1,13 @@
 //! The voice link transport seam: a [`ScopedLink`] that also carries
-//! unreliable datagrams and reports its connection's current path, over real
-//! Iroh here and over [`super::MemoryVoiceNetwork`] in tests.
+//! unreliable datagrams and (T13) unidirectional video frame streams, and
+//! reports its connection's current path and statistics, over real Iroh here
+//! and over [`super::MemoryVoiceNetwork`] in tests.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
-use hub_core::voice_link::VOICE_LINK_ALPN;
+use hub_core::{limits::STREAM_MAX_UNI_STREAMS, voice_link::VOICE_LINK_ALPN};
 use iroh::{
-    endpoint::{Connection, PathList, SendDatagramError},
+    endpoint::{Connection, PathList, SendDatagramError, VarInt},
     protocol::{AcceptError, ProtocolHandler},
 };
 use n0_future::StreamExt;
@@ -15,6 +16,7 @@ use tokio::{
     task::JoinHandle,
 };
 
+use super::video::{CONTROL_STREAM_PRIORITY, VIDEO_STREAM_PRIORITY, VideoSendStream};
 use crate::{
     AuthenticatedTransportPeer, HubTransportPath, IrohEndpoint, IrohEndpointAddr,
     scoped_link::{
@@ -24,8 +26,9 @@ use crate::{
 };
 
 /// One established voice link connection: a [`ScopedLink`] for the reliable
-/// control stream, plus datagrams for media and the connection's current
-/// path, which decides whether media may be sent at all.
+/// control stream, plus datagrams for media, unidirectional streams for a
+/// screen share's video frames, and the connection's current path and
+/// statistics.
 pub trait VoiceLinkTransport: ScopedLink {
     /// Queues one unreliable datagram without waiting.
     fn send_datagram(&self, datagram: Vec<u8>) -> Result<(), VoiceLinkDatagramError>;
@@ -39,6 +42,29 @@ pub trait VoiceLinkTransport: ScopedLink {
 
     /// The connection's current path, updated as it changes.
     fn path(&self) -> watch::Receiver<HubTransportPath>;
+
+    /// T13: opens a unidirectional stream for one video frame, below the
+    /// control stream's priority. Waits while the peer already holds
+    /// [`STREAM_MAX_UNI_STREAMS`] of this side's streams open.
+    fn open_uni(&self) -> ScopedLinkFuture<'_, Result<VideoSendStream, ScopedLinkError>>;
+
+    /// T13: the next unidirectional stream the peer opened.
+    fn accept_uni(&self) -> ScopedLinkFuture<'_, Result<ScopedRecvStream, ScopedLinkError>>;
+
+    /// T13: the connection's path and its QUIC statistics, read now.
+    fn stats(&self) -> VoiceLinkStats;
+}
+
+/// T13: what a voice link's connection reports of its selected path, read
+/// when asked: which path it is, its round-trip time and congestion window
+/// while one is selected, and the packets it lost and bytes it sent there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VoiceLinkStats {
+    pub path: HubTransportPath,
+    pub rtt: Option<Duration>,
+    pub congestion_window_bytes: Option<u64>,
+    pub lost_packets: u64,
+    pub sent_bytes: u64,
 }
 
 /// Why a datagram could not be queued.
@@ -85,6 +111,7 @@ impl VoiceLinkDialer for IrohVoiceLinkDialer {
                 .connect(remote, VOICE_LINK_ALPN)
                 .await
                 .map_err(ScopedLinkError::Connect)?;
+            allow_video_streams(&connection);
             Ok(Arc::new(IrohVoiceLink::new(connection)) as Arc<dyn VoiceLinkTransport>)
         })
     }
@@ -111,6 +138,7 @@ impl IrohVoiceLinkAcceptHandler {
 
 impl ProtocolHandler for IrohVoiceLinkAcceptHandler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        allow_video_streams(&connection);
         let link: Arc<dyn VoiceLinkTransport> = Arc::new(IrohVoiceLink::new(connection.clone()));
         if self.sender.send(link).is_err() {
             // Nobody accepts voice links; let the connection close.
@@ -161,6 +189,12 @@ impl Drop for IrohVoiceLink {
     }
 }
 
+/// T13: lets the peer hold up to [`STREAM_MAX_UNI_STREAMS`] video frame
+/// streams open on `connection`; the endpoint allows none by default.
+fn allow_video_streams(connection: &Connection) {
+    connection.set_max_concurrent_uni_streams(VarInt::from_u32(STREAM_MAX_UNI_STREAMS));
+}
+
 /// Direct when the selected path is an IP path, relayed when it runs through
 /// a relay, unknown while no path is selected.
 fn selected_path(paths: &PathList<'_>) -> HubTransportPath {
@@ -180,16 +214,38 @@ impl ScopedLink for IrohVoiceLink {
         self.link.export_secret(label, context)
     }
 
+    /// The link's one bidirectional stream is its control stream, written
+    /// ahead of every video frame stream.
     fn open_bi(
         &self,
     ) -> ScopedLinkFuture<'_, Result<(ScopedSendStream, ScopedRecvStream), ScopedLinkError>> {
-        self.link.open_bi()
+        let connection = self.link.connection.clone();
+        Box::pin(async move {
+            let (send, recv) = connection
+                .open_bi()
+                .await
+                .map_err(ScopedLinkError::Connection)?;
+            let _ = send.set_priority(CONTROL_STREAM_PRIORITY);
+            let send: ScopedSendStream = Box::pin(send);
+            let recv: ScopedRecvStream = Box::pin(recv);
+            Ok((send, recv))
+        })
     }
 
     fn accept_bi(
         &self,
     ) -> ScopedLinkFuture<'_, Result<(ScopedSendStream, ScopedRecvStream), ScopedLinkError>> {
-        self.link.accept_bi()
+        let connection = self.link.connection.clone();
+        Box::pin(async move {
+            let (send, recv) = connection
+                .accept_bi()
+                .await
+                .map_err(ScopedLinkError::Connection)?;
+            let _ = send.set_priority(CONTROL_STREAM_PRIORITY);
+            let send: ScopedSendStream = Box::pin(send);
+            let recv: ScopedRecvStream = Box::pin(recv);
+            Ok((send, recv))
+        })
     }
 
     fn close(&self, code: u32, reason: &[u8]) {
@@ -230,5 +286,53 @@ impl VoiceLinkTransport for IrohVoiceLink {
 
     fn path(&self) -> watch::Receiver<HubTransportPath> {
         self.path.clone()
+    }
+
+    fn open_uni(&self) -> ScopedLinkFuture<'_, Result<VideoSendStream, ScopedLinkError>> {
+        let connection = self.link.connection.clone();
+        Box::pin(async move {
+            let send = connection
+                .open_uni()
+                .await
+                .map_err(ScopedLinkError::Connection)?;
+            let _ = send.set_priority(VIDEO_STREAM_PRIORITY);
+            Ok(Box::new(send) as VideoSendStream)
+        })
+    }
+
+    fn accept_uni(&self) -> ScopedLinkFuture<'_, Result<ScopedRecvStream, ScopedLinkError>> {
+        let connection = self.link.connection.clone();
+        Box::pin(async move {
+            let recv = connection
+                .accept_uni()
+                .await
+                .map_err(ScopedLinkError::Connection)?;
+            let recv: ScopedRecvStream = Box::pin(recv);
+            Ok(recv)
+        })
+    }
+
+    fn stats(&self) -> VoiceLinkStats {
+        let paths = self.link.connection.paths();
+        let path = selected_path(&paths);
+        match paths.iter().find(|path| path.is_selected()) {
+            Some(selected) => {
+                let stats = selected.stats();
+                VoiceLinkStats {
+                    path,
+                    rtt: Some(stats.rtt),
+                    congestion_window_bytes: Some(stats.cwnd),
+                    lost_packets: stats.lost_packets,
+                    sent_bytes: stats.udp_tx.bytes,
+                }
+            }
+            None => VoiceLinkStats {
+                path,
+                rtt: None,
+                congestion_window_bytes: None,
+                lost_packets: 0,
+                sent_bytes: 0,
+            },
+        }
     }
 }

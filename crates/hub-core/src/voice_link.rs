@@ -19,10 +19,14 @@
 //! After `Ready` the stream carries [`VoiceLinkFrame`]s: each side's media key
 //! grant (decision 48: a random key per link and direction, rotated every
 //! [`VOICE_LINK_KEY_ROTATION_MS`] and sealed to the peer device), receiver
-//! reports, a heartbeat every [`VOICE_LINK_HEARTBEAT_INTERVAL_MS`] and a close
-//! with its reason. Media travels as unreliable datagrams carrying the
-//! existing encrypted media frames ([`crate::audio_media::EncryptedMediaDatagram`]),
-//! named by the link's [`derive_voice_link_media_session_id`].
+//! reports, a heartbeat every [`VOICE_LINK_HEARTBEAT_INTERVAL_MS`], a close
+//! with its reason, and (T13) the screen share's own controls
+//! ([`crate::video_media::StreamControl`]). Media travels as unreliable
+//! datagrams carrying the existing encrypted media frames
+//! ([`crate::audio_media::EncryptedMediaDatagram`]), named by the link's
+//! [`derive_voice_link_media_session_id`]; a screen share's video travels on
+//! unidirectional streams, one per frame, named by the link's
+//! [`derive_voice_link_video_session_id`].
 //!
 //! Shape and bounds only. A decoded carrier proves nothing about a signature,
 //! a participant's standing, a hello's freshness or a grant's key.
@@ -54,6 +58,7 @@ use crate::{
         VOICE_LINK_TRANSCRIPT_BYTES,
     },
     message::MessageType,
+    video_media::StreamControl,
     voice_state::VoiceJoinId,
     wire::{
         Ed25519PublicKey, Ed25519Signature, VoiceLinkExporterBinding, VoiceLinkNonce,
@@ -69,6 +74,8 @@ pub use crate::ALPN_VOICE_LINK as VOICE_LINK_ALPN;
 pub const VOICE_LINK_TRANSCRIPT_DIGEST_CONTEXT: &str = "hub.voice-link-transcript-digest.v1";
 /// BLAKE3 derive-key context of [`derive_voice_link_media_session_id`].
 pub const VOICE_LINK_MEDIA_SESSION_CONTEXT: &str = "hub.voice-link-media-session-id.v1";
+/// BLAKE3 derive-key context of [`derive_voice_link_video_session_id`].
+pub const VOICE_LINK_VIDEO_SESSION_CONTEXT: &str = "hub.voice-link-video-session-id.v1";
 
 /// Handshake role; each side binds its own signature domain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -334,7 +341,20 @@ pub fn derive_voice_link_transcript_digest(
 /// so both ends derive it and no two links share it.
 #[must_use]
 pub fn derive_voice_link_media_session_id(digest: &VoiceLinkTranscriptDigest) -> AudioSessionId {
-    let derived = blake3::derive_key(VOICE_LINK_MEDIA_SESSION_CONTEXT, digest.as_bytes());
+    derive_session_id(VOICE_LINK_MEDIA_SESSION_CONTEXT, digest)
+}
+
+/// T13: the session id that names one link's screen share video: the session
+/// id of both directions' video key grants and of every video frame on the
+/// link, derived as [`derive_voice_link_media_session_id`] is under
+/// [`VOICE_LINK_VIDEO_SESSION_CONTEXT`], so an audio grant never keys video.
+#[must_use]
+pub fn derive_voice_link_video_session_id(digest: &VoiceLinkTranscriptDigest) -> AudioSessionId {
+    derive_session_id(VOICE_LINK_VIDEO_SESSION_CONTEXT, digest)
+}
+
+fn derive_session_id(context: &str, digest: &VoiceLinkTranscriptDigest) -> AudioSessionId {
+    let derived = blake3::derive_key(context, digest.as_bytes());
     let mut session_id = [0_u8; AudioSessionId::BYTE_LEN];
     session_id.copy_from_slice(&derived[..AudioSessionId::BYTE_LEN]);
     AudioSessionId::from_bytes(session_id)
@@ -465,6 +485,8 @@ pub enum VoiceLinkFrameKind {
         reason: VoiceLinkCloseReason,
         retry_after_ms: Option<u32>,
     },
+    /// Tag 5 (T13): one screen-share control frame.
+    Stream(StreamControl),
 }
 
 impl VoiceLinkFrameKind {
@@ -488,6 +510,9 @@ impl VoiceLinkFrameKind {
                 (false, None) => Ok(()),
                 _ => Err(VoiceLinkShapeError::InvalidCloseRetryAfter),
             },
+            Self::Stream(control) => control
+                .validate_shape()
+                .map_err(|_| VoiceLinkShapeError::InvalidStreamControl),
         }
     }
 }
@@ -518,6 +543,11 @@ impl Serialize for VoiceLinkFrameKind {
                 tuple.serialize_element(&4_u16)?;
                 tuple.serialize_element(reason)?;
                 tuple.serialize_element(retry_after_ms)?;
+            }
+            Self::Stream(control) => {
+                tuple.serialize_element(&5_u16)?;
+                tuple.serialize_element(control)?;
+                tuple.serialize_element(&())?;
             }
         }
         tuple.end()
@@ -582,6 +612,15 @@ impl<'de> Deserialize<'de> for VoiceLinkFrameKind {
                             reason,
                             retry_after_ms,
                         }
+                    }
+                    5 => {
+                        let control = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        VoiceLinkFrameKind::Stream(control)
                     }
                     _ => return Err(de::Error::custom("unknown voice link frame tag")),
                 };
@@ -724,4 +763,6 @@ pub enum VoiceLinkShapeError {
     ZeroHeartbeatSequence,
     #[error("voice link close retry-after is invalid for its reason")]
     InvalidCloseRetryAfter,
+    #[error("voice link stream control is malformed")]
+    InvalidStreamControl,
 }

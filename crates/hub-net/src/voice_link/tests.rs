@@ -9,8 +9,12 @@ use hub_core::{
         AccountId, EncryptionKeyId, IrohEndpointId as CoreEndpointId, ManifestId, RoomChannelId,
         RoomId,
     },
-    limits::{MEDIA_KEY_GRANT_LIFETIME_MS, VOICE_LINK_FRAME_BYTES},
+    limits::{MEDIA_KEY_GRANT_LIFETIME_MS, STREAM_MAX_UNI_STREAMS, VOICE_LINK_FRAME_BYTES},
     message::MessageType,
+    video_media::{
+        EncryptedVideoFrame, StreamControl, StreamWatch, VideoDecoders, VideoFrameError,
+        VideoFrameFlags, VideoFrameHeader,
+    },
     voice_link::{
         SignedVoiceLinkProof, VoiceLinkCloseReason, VoiceLinkFrame, VoiceLinkFrameKind,
         VoiceLinkHello, VoiceLinkReady, VoiceLinkReceiverReport, VoiceLinkRole,
@@ -26,7 +30,7 @@ use hub_crypto::{
     DeviceKeyBundle, EntropyError, EntropySource, VOICE_LINK_EXPORTER_LABEL,
     VoiceLinkExporterSecret, sign_voice_link_proof, voice_link_exporter_context,
 };
-use tokio::time::Instant;
+use tokio::{io::AsyncWriteExt, time::Instant};
 
 use super::*;
 use crate::{
@@ -652,4 +656,279 @@ async fn heartbeats_keep_a_link_and_silence_times_it_out() {
             ..
         }) | Err(VoiceLinkError::HeartbeatTimeout)
     ));
+}
+
+/// T13: a video frame header of share 7; its length is set by the frame.
+fn video_header(sequence: u64) -> VideoFrameHeader {
+    VideoFrameHeader {
+        codec: AudioCodecProfile::H264_ANNEXB,
+        flags: VideoFrameFlags::NONE,
+        generation: 7,
+        key_epoch: 1,
+        sequence,
+        capture_timestamp_us: 1,
+        ciphertext_len: 0,
+    }
+}
+
+fn video_frame(sequence: u64, len: usize) -> EncryptedVideoFrame {
+    EncryptedVideoFrame::new(video_header(sequence), vec![0x6b; len]).unwrap()
+}
+
+/// A grant keying `link`'s own direction of its video session.
+fn video_grant(link: &VoiceLink) -> SignedMediaKeyGrant {
+    let mut grant = grant(link);
+    grant.unsigned.aad.session_id = link.video_session_id();
+    grant
+}
+
+/// Sends `frame` from `from` and reads it at `to`.
+async fn cross(
+    from: &VoiceLink,
+    to: &VoiceLink,
+    frame: &EncryptedVideoFrame,
+) -> Result<EncryptedVideoFrame, VideoFrameIoError> {
+    let mut stream = from.open_video_stream().await.unwrap();
+    let (sent, received) = tokio::join!(write_video_frame(&mut stream, frame), async {
+        let mut incoming = to.accept_video_stream().await.unwrap();
+        read_video_frame(&mut incoming).await
+    });
+    sent.unwrap();
+    received
+}
+
+#[tokio::test(start_paused = true)]
+async fn video_frames_cross_a_link_one_stream_each() {
+    let fixture = Fixture::new();
+    let (alice, bob) = fixture.open_link().await;
+    assert_ne!(alice.video_session_id(), alice.media_session_id());
+    assert_eq!(alice.video_session_id(), bob.video_session_id());
+
+    for (sequence, len) in [(0, 1), (1, 300_000), (2, 5_000)] {
+        let frame = video_frame(sequence, len);
+        assert_eq!(cross(&alice, &bob, &frame).await.unwrap(), frame);
+    }
+    let back = video_frame(9, 64);
+    assert_eq!(cross(&bob, &alice, &back).await.unwrap(), back);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reset_cut_or_oversize_video_stream_fails_its_read() {
+    let fixture = Fixture::new();
+    let (alice, bob) = fixture.open_link().await;
+    let frame = video_frame(0, 10_000);
+    let header = frame.header.encode().unwrap();
+
+    // Reset after the header: the reader learns the frame is gone.
+    let mut stream = alice.open_video_stream().await.unwrap();
+    stream.write_all(&header).await.unwrap();
+    stream.reset();
+    let mut incoming = bob.accept_video_stream().await.unwrap();
+    assert!(read_video_frame(&mut incoming).await.is_err());
+
+    // A header declaring more than the cap is refused before its bytes.
+    let mut oversize = header;
+    oversize[37..41].copy_from_slice(&u32::MAX.to_le_bytes());
+    let mut stream = alice.open_video_stream().await.unwrap();
+    stream.write_all(&oversize).await.unwrap();
+    stream.shutdown().await.unwrap();
+    let mut incoming = bob.accept_video_stream().await.unwrap();
+    assert!(matches!(
+        read_video_frame(&mut incoming).await,
+        Err(VideoFrameIoError::Frame(VideoFrameError::CiphertextSize(_)))
+    ));
+
+    // Cut short, or with bytes past its frame, it is refused too.
+    let mut stream = alice.open_video_stream().await.unwrap();
+    stream.write_all(&header).await.unwrap();
+    stream.write_all(&[0x6b; 100]).await.unwrap();
+    stream.shutdown().await.unwrap();
+    let mut incoming = bob.accept_video_stream().await.unwrap();
+    assert!(matches!(
+        read_video_frame(&mut incoming).await,
+        Err(VideoFrameIoError::Truncated)
+    ));
+    let mut stream = alice.open_video_stream().await.unwrap();
+    stream.write_all(&header).await.unwrap();
+    stream.write_all(&frame.ciphertext).await.unwrap();
+    stream.write_all(&[1]).await.unwrap();
+    stream.shutdown().await.unwrap();
+    let mut incoming = bob.accept_video_stream().await.unwrap();
+    assert!(matches!(
+        read_video_frame(&mut incoming).await,
+        Err(VideoFrameIoError::Trailing)
+    ));
+
+    // A stream whose frame never completes is given up.
+    let mut stream = alice.open_video_stream().await.unwrap();
+    stream.write_all(&header).await.unwrap();
+    let mut incoming = bob.accept_video_stream().await.unwrap();
+    assert!(matches!(
+        read_video_frame(&mut incoming).await,
+        Err(VideoFrameIoError::Timeout)
+    ));
+    drop(stream);
+
+    // A frame whose header names another length is not written.
+    let mut mismatched = video_frame(1, 10);
+    mismatched.ciphertext.push(0);
+    let mut stream = alice.open_video_stream().await.unwrap();
+    assert!(write_video_frame(&mut stream, &mismatched).await.is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_peer_holds_at_most_its_stream_limit_of_video_streams_open() {
+    let fixture = Fixture::new();
+    let (alice, bob) = fixture.open_link().await;
+    let limit = usize::try_from(STREAM_MAX_UNI_STREAMS).unwrap();
+    let mut open = Vec::with_capacity(limit);
+    for _ in 0..limit {
+        open.push(alice.open_video_stream().await.unwrap());
+    }
+    // One more waits until the reader lets one go.
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), alice.open_video_stream())
+            .await
+            .is_err()
+    );
+    drop(bob.accept_video_stream().await.unwrap());
+    tokio::time::timeout(Duration::from_secs(1), alice.open_video_stream())
+        .await
+        .expect("a place freed")
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn stream_controls_and_video_key_grants_cross_the_control_stream() {
+    let fixture = Fixture::new();
+    let (alice, bob) = fixture.open_link().await;
+
+    let watch = StreamControl::Watch(StreamWatch {
+        video: true,
+        decoders: VideoDecoders::H264_ANNEXB,
+    });
+    alice.send_stream_control(watch.clone()).await.unwrap();
+    alice
+        .send_stream_control(StreamControl::KeyGrant(video_grant(&alice)))
+        .await
+        .unwrap();
+    assert_eq!(
+        bob.recv_control().await.unwrap(),
+        VoiceLinkControl::Stream(watch)
+    );
+    assert_eq!(
+        bob.recv_control().await.unwrap(),
+        VoiceLinkControl::Stream(StreamControl::KeyGrant(video_grant(&alice)))
+    );
+
+    // An audio grant, or the peer's direction, never keys this side's video.
+    for wrong in [grant(&alice), video_grant(&bob)] {
+        assert!(matches!(
+            alice
+                .send_stream_control(StreamControl::KeyGrant(wrong))
+                .await,
+            Err(VoiceLinkError::Shape(_))
+        ));
+    }
+    drop((alice, bob));
+
+    // A peer sending a video grant for the other direction is closed.
+    let (mut initiator, bob) = tokio::join!(
+        RawInitiator::start(&fixture, VOICE_LINK_EXPORTER_LABEL),
+        fixture.accept()
+    );
+    initiator.finish().await;
+    let bob = bob.unwrap();
+    initiator
+        .write_frame(VoiceLinkFrameKind::Stream(StreamControl::KeyGrant(
+            video_grant(&bob),
+        )))
+        .await;
+    assert!(matches!(
+        bob.recv_control().await,
+        Err(VoiceLinkError::Refused {
+            reason: VoiceLinkCloseReason::PROTOCOL,
+            ..
+        })
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn link_stats_read_the_path_rtt_and_video_sent() {
+    let fixture = Fixture::new();
+    fixture.network.set_rtt(
+        fixture.alice_endpoint,
+        fixture.bob_endpoint,
+        Duration::from_millis(40),
+    );
+    let (alice, bob) = fixture.open_link().await;
+    let before = alice.stats();
+    assert_eq!(before.path, HubTransportPath::Direct);
+    assert_eq!(before.rtt, Some(Duration::from_millis(40)));
+    assert_eq!(before.sent_bytes, 0);
+
+    cross(&alice, &bob, &video_frame(0, 10_000)).await.unwrap();
+    assert!(alice.stats().sent_bytes >= 10_000);
+    fixture.set_path(HubTransportPath::Relay);
+    assert_eq!(bob.stats().path, HubTransportPath::Relay);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_throttled_upload_paces_video_and_never_voice() {
+    let fixture = Fixture::new();
+    // 100 KB a second up from Alice.
+    fixture
+        .network
+        .throttle_uploads(fixture.alice_endpoint, 100_000);
+    let (alice, bob) = fixture.open_link().await;
+
+    let started = Instant::now();
+    let frame = video_frame(0, 300_000);
+    let sending = async {
+        let mut stream = alice.open_video_stream().await.unwrap();
+        write_video_frame(&mut stream, &frame).await.unwrap();
+    };
+    let receiving = async {
+        let mut incoming = bob.accept_video_stream().await.unwrap();
+        read_video_frame(&mut incoming).await.unwrap()
+    };
+    let voice = async {
+        // Voice sent while the frame is on its way arrives at once.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let sent_at = Instant::now();
+        alice.send_media(&media(&alice, 1)).unwrap();
+        bob.recv_media().await.unwrap();
+        sent_at.elapsed()
+    };
+    let ((), received, voice_delay) = tokio::join!(sending, receiving, voice);
+    assert_eq!(received, frame);
+    assert!(
+        started.elapsed() >= Duration::from_secs(2),
+        "300 KB left a 100 KB/s upload in {:?}",
+        started.elapsed()
+    );
+    assert!(voice_delay < Duration::from_millis(10));
+}
+
+#[tokio::test(start_paused = true)]
+async fn lost_video_streams_fail_their_reads_and_the_rest_arrive() {
+    let fixture = Fixture::new();
+    fixture
+        .network
+        .lose_video_streams(fixture.alice_endpoint, fixture.bob_endpoint, 2);
+    let (alice, bob) = fixture.open_link().await;
+    let mut arrived = 0;
+    for sequence in 0..6 {
+        let mut stream = alice.open_video_stream().await.unwrap();
+        let frame = video_frame(sequence, 100);
+        let (_, received) = tokio::join!(write_video_frame(&mut stream, &frame), async {
+            let mut incoming = bob.accept_video_stream().await.unwrap();
+            read_video_frame(&mut incoming).await
+        });
+        if received.is_ok() {
+            arrived += 1;
+        }
+    }
+    assert_eq!(arrived, 3, "every second stream is lost");
+    assert_eq!(alice.stats().lost_packets, 3);
 }

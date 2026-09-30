@@ -14,6 +14,7 @@ mod media_io;
 mod media_settings;
 mod responder;
 mod ring_admission;
+mod screen_share;
 mod space_link;
 mod transport;
 mod voice_activity;
@@ -35,6 +36,14 @@ pub use responder::{
     HubLiveAudioResponder, IncomingAudioSession, IncomingAudioSessions, incoming_audio_responder,
 };
 pub(crate) use ring_admission::{RingTargetsError, dm_call_ring_targets, prepare_ring};
+pub use screen_share::{
+    AnnouncedStream, EncodedVideoFrame, EncoderTargets, LiveShare, LiveViewer, LockStopped,
+    PushOutcome, RelaySettings, ScreenShareError, ScreenShareState, ScreenShareUseCases, ShareEnd,
+    ShareFrameRate, ShareQuality, ShareResolution, ShareSession, ShareSettings, SharerEvent,
+    SharerNotice, StreamInfo, StreamPeer, StreamSettings, VideoDecoders, ViewerEvent, ViewerFrame,
+    ViewerNotice, WatchEnd, WatchSession,
+};
+pub(crate) use screen_share::{ScreenShareRuntime, ShareScope, ShareScopeKey, VoiceLinkCarrier};
 pub(crate) use space_link::{SpaceLinkEnded, SpaceLinkSetup};
 pub use transport::{
     LiveAudioSessionEnd, LiveAudioSessionReport, LiveAudioTransportError, run_live_audio_session,

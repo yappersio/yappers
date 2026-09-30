@@ -81,6 +81,14 @@
 //! voice session, and a mute or deafen asked for here is the session's mute
 //! or deafen at once, even while the state that shows it is held back.
 //!
+//! ## Streaming
+//!
+//! T13 (`docs/design/screen-share.md`): while this device shares its screen
+//! in its voice channel, its states carry `STREAMING`, so every reader of the
+//! channel shows the badge ([`ScopedRoomUseCases::voice_streamers`]). A mute
+//! or deafen change keeps it; joining another channel, or leaving, drops it,
+//! as the share ends there.
+//!
 //! ## Clock
 //!
 //! States carry wall-clock milliseconds, read here on the Tokio clock
@@ -585,7 +593,8 @@ impl ScopedVoicePresence {
                 return Ok(effects);
             }
             let leaving = previous.next(VoiceStateFlags::LEAVING, now_ms)?;
-            flags = previous.flags();
+            // The share stays in the channel it was in.
+            flags = previous.flags().without(VoiceStateFlags::STREAMING);
             created_at_ms = created_at_ms.max(leaving.unsigned.created_at_ms.saturating_add(1));
             left = Some((previous.room_id, previous.topic, leaving));
         }
@@ -879,6 +888,52 @@ impl ScopedVoicePresence {
             .values()
             .filter(|held| held.topic == *topic && held.is_live(own_join, now_ms))
             .map(|held| held.state)
+            .collect()
+    }
+
+    /// The flags this device's own participation asks for now, if it takes
+    /// part anywhere.
+    fn local_flags(&self) -> Option<VoiceStateFlags> {
+        self.state().local.as_ref().map(LocalJoin::flags)
+    }
+
+    /// T13: `channel_id`'s live participants in `room_id` that share their
+    /// screen, by (account id, device id), in account order, this device's
+    /// own by the flags it asks for now.
+    pub(super) fn streamers(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    ) -> Vec<(AccountId, DeviceId)> {
+        let Some(now_ms) = presence_now_ms() else {
+            return Vec::new();
+        };
+        let presence = self.state();
+        let Some(room) = presence.rooms.get(&room_id) else {
+            return Vec::new();
+        };
+        let own = presence
+            .local
+            .as_ref()
+            .filter(|join| join.room_id == room_id);
+        let own_join = own.map(|join| join.state.unsigned.join_id);
+        room.held
+            .values()
+            .filter(|held| {
+                held.state.unsigned.channel_id == channel_id && held.is_live(own_join, now_ms)
+            })
+            .filter(|held| {
+                let unsigned = held.state.unsigned;
+                own.filter(|join| join.state.unsigned.join_id == unsigned.join_id)
+                    .map_or(unsigned.flags, LocalJoin::flags)
+                    .contains(VoiceStateFlags::STREAMING)
+            })
+            .map(|held| {
+                (
+                    held.state.unsigned.account_id,
+                    held.state.unsigned.device_id,
+                )
+            })
             .collect()
     }
 
@@ -1276,10 +1331,15 @@ impl ScopedRoomUseCases {
     /// is in (plan slice V4): a new state of its participation, authored at
     /// once, or -- within a second of its last one -- once that second has
     /// passed, the latest flags asked for winning. With media attached the
-    /// voice session mutes and deafens at once (plan slice V5b). Refused
-    /// with [`ScopedRoomError::NotInVoiceChannel`] when it is in none.
+    /// voice session mutes and deafens at once (plan slice V5b). A screen
+    /// share's `STREAMING` stays as it is. Refused with
+    /// [`ScopedRoomError::NotInVoiceChannel`] when it is in none.
     pub fn set_voice_flags(&self, muted: bool, deafened: bool) -> Result<(), ScopedRoomError> {
-        let mut flags = VoiceStateFlags::NONE;
+        let presence = self.app.scoped_room_runtime.voice_presence();
+        let mut flags = presence
+            .local_flags()
+            .unwrap_or(VoiceStateFlags::NONE)
+            .without(VoiceStateFlags::SELF_MUTED | VoiceStateFlags::SELF_DEAFENED);
         if muted {
             flags = flags | VoiceStateFlags::SELF_MUTED;
         }
@@ -1287,13 +1347,50 @@ impl ScopedRoomUseCases {
             flags = flags | VoiceStateFlags::SELF_DEAFENED;
         }
         let now_ms = presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?;
+        presence.set_flags(flags, now_ms)?.apply(&self.app);
+        voice_links::set_media_flags(&self.app, muted, deafened);
+        Ok(())
+    }
+
+    /// T13: who shares their screen in `channel_id` of `room_id` now, by
+    /// (account id, device id), this device included: the LIVE badge every
+    /// reader of the channel shows, in the channel or not.
+    #[must_use]
+    pub fn voice_streamers(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    ) -> Vec<(AccountId, DeviceId)> {
         self.app
             .scoped_room_runtime
             .voice_presence()
-            .set_flags(flags, now_ms)?
-            .apply(&self.app);
-        voice_links::set_media_flags(&self.app, muted, deafened);
-        Ok(())
+            .streamers(room_id, channel_id)
+    }
+}
+
+/// T13: this device's participation shows it shares its screen, or no
+/// longer; nothing when it takes part nowhere.
+pub(super) fn set_streaming(app: &HubApp, streaming: bool) {
+    let presence = app.scoped_room_runtime.voice_presence();
+    let Some(current) = presence.local_flags() else {
+        return;
+    };
+    let flags = if streaming {
+        current | VoiceStateFlags::STREAMING
+    } else {
+        current.without(VoiceStateFlags::STREAMING)
+    };
+    let Some(now_ms) = presence_now_ms() else {
+        return;
+    };
+    match presence.set_flags(flags, now_ms) {
+        Ok(effects) => effects.apply(app),
+        Err(error) => {
+            tracing::debug!(
+                ?error,
+                "scoped voice presence: the streaming flag did not change"
+            );
+        }
     }
 }
 

@@ -30,7 +30,7 @@ use hub_core::{
         VoiceLinkTranscript,
     },
     voice_state::VoiceJoinId,
-    wire::WireVersion,
+    wire::{AudioCodecProfile, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::{
@@ -47,8 +47,11 @@ use hub_store::LocalIdentity;
 use tokio::{sync::mpsc, time::Instant};
 
 use crate::{
-    AudioCaptureFrame, HubApp, InitialVaultProtector, LiveAudioMediaHandle, ScopedVoiceLinkRetry,
-    ScopedVoiceLinkState, live_audio_media_channel,
+    AudioCaptureFrame, EncodedVideoFrame, HubApp, InitialVaultProtector, LiveAudioMediaHandle,
+    PushOutcome, ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScreenShareError, ShareEnd,
+    ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, SharerEvent, StreamPeer,
+    StreamSettings, VideoDecoders, ViewerEvent, ViewerFrame, WatchEnd, WatchSession,
+    live_audio_media_channel,
 };
 
 use super::{
@@ -1321,6 +1324,470 @@ async fn a_blocked_member_stays_linked_and_is_muted_locally() {
         "the owner never played the member again after the unblock"
     );
     assert!(fully_linked(&everyone), "the link did not stay");
+
+    let _ = member_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// T13: `account` as the screen share names it.
+fn stream_peer(account: &TestAccount) -> StreamPeer {
+    StreamPeer {
+        account_id: account.account_id(),
+        device_id: account.device.device_id(),
+    }
+}
+
+fn share_settings() -> ShareSettings {
+    ShareSettings {
+        quality: ShareQuality {
+            resolution: ShareResolution::P720,
+            frame_rate: ShareFrameRate::Fps30,
+        },
+        stream: StreamSettings {
+            codec: AudioCodecProfile::H264_ANNEXB,
+            width: 1_280,
+            height: 720,
+            fps: 30,
+            audio: false,
+        },
+    }
+}
+
+/// T13: a synthetic encoder behind `app`'s share: `bytes`-byte frames at
+/// 30 fps, a keyframe first and whenever the share asks for one. Returns
+/// how the share ended, once it did.
+fn encode(
+    app: &Arc<HubApp>,
+    mut events: mpsc::Receiver<SharerEvent>,
+    bytes: usize,
+) -> tokio::task::JoinHandle<Option<ShareEnd>> {
+    let app = Arc::clone(app);
+    tokio::spawn(async move {
+        let mut ticks = tokio::time::interval(Duration::from_millis(33));
+        let mut keyframe = true;
+        let mut captured = 0_u64;
+        loop {
+            tokio::select! {
+                event = events.recv() => match event {
+                    Some(SharerEvent::KeyframeWanted) => keyframe = true,
+                    Some(SharerEvent::Ended(end)) => return Some(end),
+                    Some(_) => {}
+                    None => return None,
+                },
+                _ = ticks.tick() => {
+                    captured += 1;
+                    let frame = EncodedVideoFrame {
+                        keyframe,
+                        capture_timestamp_us: captured,
+                        codec: AudioCodecProfile::H264_ANNEXB,
+                        payload: vec![0x5a; bytes],
+                    };
+                    match app.screen_share().push_frame(frame) {
+                        Ok(PushOutcome::Accepted) => keyframe = false,
+                        Ok(PushOutcome::Dropped) => keyframe = true,
+                        Err(_) => {}
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// The next frame `watch` decodes, within [`LIVE_BOUND`].
+async fn next_video_frame(watch: &mut WatchSession) -> ViewerFrame {
+    loop {
+        let event = tokio::time::timeout(LIVE_BOUND, watch.events.recv())
+            .await
+            .expect("a video event in time")
+            .expect("the watch runs");
+        match event {
+            ViewerEvent::Frame(frame) => return frame,
+            ViewerEvent::Ended(end) => panic!("the watch ended: {end:?}"),
+            ViewerEvent::Info(_) | ViewerEvent::Notice(_) => {}
+        }
+    }
+}
+
+/// How `watch` ends, within [`LIVE_BOUND`].
+async fn watch_end(watch: &mut WatchSession) -> WatchEnd {
+    loop {
+        let event = tokio::time::timeout(LIVE_BOUND, watch.events.recv())
+            .await
+            .expect("a video event in time")
+            .expect("the watch runs");
+        if let ViewerEvent::Ended(end) = event {
+            return end;
+        }
+    }
+}
+
+/// Who `account` sees streaming in `channel_id`.
+fn streamers(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Vec<(AccountId, DeviceId)> {
+    account
+        .app
+        .scoped_rooms()
+        .voice_streamers(room_id, channel_id)
+}
+
+/// T13: a participant goes live in its voice channel; another watches over
+/// the voice link between them and gets the stream in order from a
+/// keyframe; every reader of the channel sees the LIVE badge until the share
+/// stops, and the watch ends with it.
+#[tokio::test(start_paused = true)]
+async fn a_space_share_reaches_a_viewer_over_its_voice_link_and_shows_live() {
+    let owner = TestAccount::create("t13-share-owner").await;
+    let member = TestAccount::create("t13-share-member").await;
+    let (room_id, _) = space_with_members(&owner, &[&member], 1_000);
+    let voice = open_voice_channel(&owner, room_id, "lounge", 1_500);
+
+    let network = MemoryNetwork::new();
+    let (member_session, owner_session) =
+        session_with_owner(&network, &member, &owner, room_id, (120, 121)).await;
+    let sessions = [&member_session, &owner_session];
+    wait_known(&[&member], &sessions, room_id, voice).await;
+
+    let voice_network = MemoryVoiceNetwork::new();
+    let everyone = [&owner, &member];
+    for account in everyone {
+        attach_transport(&voice_network, account);
+    }
+    let _media = everyone.map(|account| join_with_media(account, room_id, voice));
+    assert!(
+        eventually(LINK_BOUND, &sessions, || fully_linked(&everyone)).await,
+        "the two devices never linked"
+    );
+    settle().await;
+
+    let share = owner
+        .app
+        .screen_share()
+        .start(share_settings())
+        .await
+        .expect("the owner goes live");
+    let encoder = encode(&owner.app, share.events, 4_000);
+    let live = || streamers(&member, room_id, voice) == [owner.key()];
+    assert!(
+        eventually(LIVE_BOUND, &sessions, live).await,
+        "the member never saw the LIVE badge"
+    );
+    assert_eq!(streamers(&owner, room_id, voice), [owner.key()]);
+
+    let mut watch = member
+        .app
+        .screen_share()
+        .watch(stream_peer(&owner), VideoDecoders::H264_ANNEXB)
+        .await
+        .expect("the member watches");
+    let first = next_video_frame(&mut watch).await;
+    assert!(first.keyframe);
+    let mut last = first.sequence;
+    for _ in 0..20 {
+        let frame = next_video_frame(&mut watch).await;
+        assert_eq!(frame.sequence, last + 1);
+        last = frame.sequence;
+    }
+    let state = owner.app.screen_share().state();
+    let viewers: Vec<StreamPeer> = state
+        .live
+        .expect("the owner is live")
+        .viewers
+        .iter()
+        .map(|viewer| viewer.peer)
+        .collect();
+    assert_eq!(viewers, [stream_peer(&member)]);
+
+    owner
+        .app
+        .screen_share()
+        .stop()
+        .await
+        .expect("the owner stops");
+    assert_eq!(watch_end(&mut watch).await, WatchEnd::StreamEnded);
+    assert_eq!(
+        encoder.await.expect("the encoder ran"),
+        Some(ShareEnd::Stopped)
+    );
+    let gone = || streamers(&member, room_id, voice).is_empty();
+    assert!(
+        eventually(LIVE_BOUND, &sessions, gone).await,
+        "the LIVE badge stayed"
+    );
+
+    let _ = member_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// T13: a kicked viewer's voice link closes, and its watch ends with it; the
+/// sharer no longer counts it.
+#[tokio::test(start_paused = true)]
+async fn a_kick_ends_the_kicked_viewers_watch() {
+    let owner = TestAccount::create("t13-kick-owner").await;
+    let member = TestAccount::create("t13-kick-member").await;
+    let (room_id, _) = space_with_members(&owner, &[&member], 1_000);
+    let voice = open_voice_channel(&owner, room_id, "lounge", 1_500);
+
+    let network = MemoryNetwork::new();
+    let (member_session, owner_session) =
+        session_with_owner(&network, &member, &owner, room_id, (122, 123)).await;
+    let sessions = [&owner_session];
+    wait_known(
+        &[&member],
+        &[&member_session, &owner_session],
+        room_id,
+        voice,
+    )
+    .await;
+    let voice_network = MemoryVoiceNetwork::new();
+    let everyone = [&owner, &member];
+    for account in everyone {
+        attach_transport(&voice_network, account);
+    }
+    let _media = everyone.map(|account| join_with_media(account, room_id, voice));
+    assert!(
+        eventually(LINK_BOUND, &sessions, || fully_linked(&everyone)).await,
+        "the two devices never linked"
+    );
+    settle().await;
+    let share = owner
+        .app
+        .screen_share()
+        .start(share_settings())
+        .await
+        .expect("the owner goes live");
+    let _encoder = encode(&owner.app, share.events, 2_000);
+    let mut watch = member
+        .app
+        .screen_share()
+        .watch(stream_peer(&owner), VideoDecoders::H264_ANNEXB)
+        .await
+        .expect("the member watches");
+    next_video_frame(&mut watch).await;
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(&owner.device, room_id, member.account_id(), 5_000)
+        .expect("the owner kicks the member");
+    let end = watch_end(&mut watch).await;
+    assert!(
+        matches!(end, WatchEnd::LinkLost | WatchEnd::CallLeft),
+        "{end:?}"
+    );
+    let unwatched = || {
+        owner
+            .app
+            .screen_share()
+            .state()
+            .live
+            .is_some_and(|live| live.viewers.is_empty())
+    };
+    assert!(
+        eventually(LIVE_BOUND, &sessions, unwatched).await,
+        "the kicked member still counts as a viewer"
+    );
+
+    let _ = member_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// T13: going live needs Speak standing; a standing that falls to Listen
+/// ends the share at once, and the badge goes with it. A viewer the sharer
+/// blocked is refused as unavailable.
+#[tokio::test(start_paused = true)]
+async fn a_listen_standing_ends_the_share_and_a_blocked_viewer_is_refused() {
+    let owner = TestAccount::create("t13-listen-owner").await;
+    let member = TestAccount::create("t13-listen-member").await;
+    let (room_id, memberships) = space_with_members(&owner, &[&member], 1_000);
+    let voice = owner
+        .app
+        .scoped_rooms()
+        .create_voice_channel(
+            &owner.device,
+            room_id,
+            "stage",
+            &[(
+                RoomChannelAccessGrantee::Everyone,
+                RoomChannelAccessMode::READ_ONLY,
+            )],
+            1_500,
+        )
+        .expect("create the voice channel");
+    let speak = owner
+        .app
+        .scoped_rooms()
+        .grant_channel_access(
+            &owner.device,
+            room_id,
+            voice,
+            RoomChannelAccessGrantee::Member {
+                account_id: member.account_id(),
+                membership_operation_id: memberships[0],
+            },
+            RoomChannelAccessMode::READ_WRITE,
+            1_600,
+        )
+        .expect("the member may speak");
+
+    let network = MemoryNetwork::new();
+    let (member_session, owner_session) =
+        session_with_owner(&network, &member, &owner, room_id, (124, 125)).await;
+    let sessions = [&member_session, &owner_session];
+    wait_known(&[&member], &sessions, room_id, voice).await;
+    let standing = || {
+        member
+            .app
+            .scoped_rooms()
+            .channels(room_id)
+            .ok()
+            .and_then(|channels| {
+                channels
+                    .into_iter()
+                    .find(|summary| summary.channel_id == voice)
+                    .and_then(|summary| summary.voice_standing)
+            })
+    };
+    assert!(
+        eventually(LIVE_BOUND, &sessions, || standing()
+            == Some(ScopedVoiceStanding::Speak))
+        .await,
+        "the member never held Speak standing"
+    );
+
+    let voice_network = MemoryVoiceNetwork::new();
+    let everyone = [&owner, &member];
+    for account in everyone {
+        attach_transport(&voice_network, account);
+    }
+    let _media = everyone.map(|account| join_with_media(account, room_id, voice));
+    assert!(
+        eventually(LINK_BOUND, &sessions, || fully_linked(&everyone)).await,
+        "the two devices never linked"
+    );
+    settle().await;
+
+    // The owner blocks the member: its watch of the owner is refused.
+    blocks::set_blocked_for_test(&owner.app, &[member.account_id()]);
+    settle().await;
+    let owner_share = owner
+        .app
+        .screen_share()
+        .start(share_settings())
+        .await
+        .expect("the owner goes live");
+    let _owner_encoder = encode(&owner.app, owner_share.events, 2_000);
+    let mut refused = member
+        .app
+        .screen_share()
+        .watch(stream_peer(&owner), VideoDecoders::H264_ANNEXB)
+        .await
+        .expect("the watch starts");
+    assert_eq!(watch_end(&mut refused).await, WatchEnd::Unavailable);
+
+    // The member goes live, then loses Speak standing.
+    let share = member
+        .app
+        .screen_share()
+        .start(share_settings())
+        .await
+        .expect("the member goes live");
+    let encoder = encode(&member.app, share.events, 2_000);
+    let live = || streamers(&owner, room_id, voice).contains(&member.key());
+    assert!(
+        eventually(LIVE_BOUND, &sessions, live).await,
+        "the owner never saw the member live"
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .revoke_channel_access(&owner.device, room_id, voice, speak, 5_000)
+        .expect("the owner takes the member's Speak standing");
+    assert_eq!(
+        tokio::time::timeout(LIVE_BOUND, encoder)
+            .await
+            .expect("the share ends in time")
+            .expect("the encoder ran"),
+        Some(ShareEnd::ListenStanding)
+    );
+    let gone = || !streamers(&owner, room_id, voice).contains(&member.key());
+    assert!(
+        eventually(LIVE_BOUND, &sessions, gone).await,
+        "the member's LIVE badge stayed"
+    );
+    assert_eq!(
+        member
+            .app
+            .screen_share()
+            .start(share_settings())
+            .await
+            .err(),
+        Some(ScreenShareError::NoSpeakStanding)
+    );
+
+    let _ = member_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// T13: voice stays clear under video. The sharer's upload is throttled far
+/// below what its stream needs and every third frame's stream is lost, yet
+/// what it says still reaches the viewer at once, and video keeps coming,
+/// caught up at keyframes.
+#[tokio::test(start_paused = true)]
+async fn voice_stays_clear_under_video_with_loss_and_a_throttle() {
+    let owner = TestAccount::create("t13-clear-owner").await;
+    let member = TestAccount::create("t13-clear-member").await;
+    let (room_id, _) = space_with_members(&owner, &[&member], 1_000);
+    let voice = open_voice_channel(&owner, room_id, "lounge", 1_500);
+
+    let network = MemoryNetwork::new();
+    let (member_session, owner_session) =
+        session_with_owner(&network, &member, &owner, room_id, (126, 127)).await;
+    let sessions = [&member_session, &owner_session];
+    wait_known(&[&member], &sessions, room_id, voice).await;
+
+    let voice_network = MemoryVoiceNetwork::new();
+    voice_network.throttle_uploads(owner.endpoint(), 60_000);
+    voice_network.lose_video_streams(owner.endpoint(), member.endpoint(), 3);
+    let everyone = [&owner, &member];
+    for account in everyone {
+        attach_transport(&voice_network, account);
+    }
+    let [owner_media, member_media] =
+        everyone.map(|account| join_with_media(account, room_id, voice));
+    assert!(
+        eventually(LINK_BOUND, &sessions, || fully_linked(&everyone)).await,
+        "the two devices never linked"
+    );
+    settle().await;
+
+    let share = owner
+        .app
+        .screen_share()
+        .start(share_settings())
+        .await
+        .expect("the owner goes live");
+    // 10 KB a frame at 30 fps: five times what the upload carries.
+    let _encoder = encode(&owner.app, share.events, 10_000);
+    let mut watch = member
+        .app
+        .screen_share()
+        .watch(stream_peer(&owner), VideoDecoders::H264_ANNEXB)
+        .await
+        .expect("the member watches");
+    next_video_frame(&mut watch).await;
+
+    quiet(&[&owner_media, &member_media]).await;
+    speak(&owner_media).await;
+    assert!(
+        hears(&member_media).await,
+        "the member stopped hearing the owner under video"
+    );
+    // Video still arrives, at keyframes after what could not be carried.
+    let later = next_video_frame(&mut watch).await;
+    assert!(later.sequence > 0);
 
     let _ = member_session.stop().await;
     let _ = owner_session.stop().await;

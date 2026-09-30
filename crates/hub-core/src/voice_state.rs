@@ -8,7 +8,10 @@
 //! a mailbox or the store. A device draws a fresh random [`VoiceJoinId`] each
 //! time it joins a voice channel and numbers the states of that participation
 //! from 1, strictly increasing; it repeats its current state as a heartbeat,
-//! and a state with [`VoiceStateFlags::LEAVING`] ends the participation.
+//! and a state with [`VoiceStateFlags::LEAVING`] ends the participation. A
+//! state with [`VoiceStateFlags::STREAMING`] shows every reader of the
+//! channel that the participant shares its screen (T13); a state without it,
+//! or a leaving one, ends that badge. Nothing about a stream is stored.
 //!
 //! A receiver keeps or forwards a state only after checking its device
 //! signature (`hub_crypto::verify_voice_state_signature`) against the
@@ -64,7 +67,10 @@ impl VoiceStateFlags {
     pub const SELF_DEAFENED: Self = Self(1 << 1);
     /// The participant leaves the channel; this state ends its join.
     pub const LEAVING: Self = Self(1 << 2);
-    const KNOWN_BITS: u8 = Self::SELF_MUTED.0 | Self::SELF_DEAFENED.0 | Self::LEAVING.0;
+    /// The participant shares its screen (T13): it is live.
+    pub const STREAMING: Self = Self(1 << 3);
+    const KNOWN_BITS: u8 =
+        Self::SELF_MUTED.0 | Self::SELF_DEAFENED.0 | Self::LEAVING.0 | Self::STREAMING.0;
 
     #[must_use]
     pub const fn bits(self) -> u8 {
@@ -82,6 +88,12 @@ impl VoiceStateFlags {
     #[must_use]
     pub const fn contains(self, flags: Self) -> bool {
         self.0 & flags.0 == flags.0
+    }
+
+    /// These flags with every flag of `flags` cleared.
+    #[must_use]
+    pub const fn without(self, flags: Self) -> Self {
+        Self(self.0 & !flags.0)
     }
 }
 
@@ -271,7 +283,7 @@ pub enum VoiceStateShapeError {
     ZeroSequence,
     #[error("voice state flags carry an unknown bit")]
     UnknownFlags,
-    #[error("a leaving voice state carries no mute or deafen flag")]
+    #[error("a leaving voice state carries no mute, deafen or streaming flag")]
     LeavingWithMediaFlags,
     #[error("voice state creation time must be nonzero")]
     ZeroCreatedAt,

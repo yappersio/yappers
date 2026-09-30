@@ -2,7 +2,9 @@ use std::{
     collections::HashMap,
     future::Future,
     net::IpAddr,
+    pin::Pin,
     sync::{Arc, Mutex},
+    task::{Context, Poll},
     time::Duration,
 };
 
@@ -11,10 +13,11 @@ use hub_core::{
     frame::FRAME_HEADER_LEN,
     hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
     ids::IrohEndpointId as CoreEndpointId,
-    limits::ARTIFACT_AUTHORITY_SESSION_BYTES,
+    limits::{ARTIFACT_AUTHORITY_SESSION_BYTES, STREAM_MAX_UNI_STREAMS},
     manifest_authority::{MAX_MANIFEST_AUTHORITY_PAGES, ManifestAuthorityCarrier},
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, Watcher};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
 use tokio::time::{Instant, timeout};
 
@@ -534,10 +537,14 @@ impl ProtocolLimits {
         limits
     }
 
+    /// One control stream per call, and (T13) up to
+    /// [`STREAM_MAX_UNI_STREAMS`] video frame streams each way while a
+    /// screen share runs.
     const fn live_audio() -> Self {
-        let mut limits = Self::new_long_lived(16, 2, 16, 10, 7_200, 10, 10);
+        let max_uni_streams = STREAM_MAX_UNI_STREAMS as usize;
+        let mut limits = Self::new_long_lived(16, 2, 16 + 2 * max_uni_streams, 10, 7_200, 10, 10);
         limits.max_bi_streams = 1;
-        limits.max_uni_streams = 0;
+        limits.max_uni_streams = max_uni_streams;
         limits
     }
 }
@@ -1615,6 +1622,26 @@ impl HubSendStream {
     }
 }
 
+/// T13: a live-audio connection's video frame streams are written like any
+/// stream (`crate::voice_link::write_video_frame`).
+impl AsyncWrite for HubSendStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        AsyncWrite::poll_write(Pin::new(&mut self.send), cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        AsyncWrite::poll_flush(Pin::new(&mut self.send), cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        AsyncWrite::poll_shutdown(Pin::new(&mut self.send), cx)
+    }
+}
+
 #[derive(Debug)]
 pub struct HubRecvStream {
     recv: RecvStream,
@@ -1624,6 +1651,18 @@ pub struct HubRecvStream {
 impl HubRecvStream {
     pub fn recv_mut(&mut self) -> &mut RecvStream {
         &mut self.recv
+    }
+}
+
+/// T13: a live-audio connection's video frame streams are read like any
+/// stream (`crate::voice_link::read_video_frame`).
+impl AsyncRead for HubRecvStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        AsyncRead::poll_read(Pin::new(&mut self.recv), cx, buf)
     }
 }
 

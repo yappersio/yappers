@@ -12,6 +12,7 @@ use hub_core::{
         VOICE_LINK_READY_BYTES, VOICE_LINK_TRANSCRIPT_BYTES,
     },
     message::MessageType,
+    video_media::{StreamControl, StreamRefusal, StreamWatch, VideoDecoders},
     voice_link::*,
     voice_state::VoiceJoinId,
     wire::{
@@ -297,7 +298,7 @@ fn voice_link_bodies_meet_their_exact_bounds() {
     assert_eq!(VOICE_LINK_PROOF_UNSIGNED_BYTES, 66);
     assert_eq!(VOICE_LINK_PROOF_BYTES, 131);
     assert_eq!(VOICE_LINK_READY_BYTES, 33);
-    assert_eq!(VOICE_LINK_FRAME_BYTES, 434);
+    assert_eq!(VOICE_LINK_FRAME_BYTES, 435);
 
     let issued = 1 << 63;
     let maximal = |hello: VoiceLinkHello| VoiceLinkHello {
@@ -330,9 +331,20 @@ fn voice_link_bodies_meet_their_exact_bounds() {
     aad.issued_at_ms = issued;
     aad.expires_at_ms = issued + MEDIA_KEY_GRANT_LIFETIME_MS;
     assert_eq!(
-        encode_canonical_body(&frame(VoiceLinkFrameKind::MediaKeyGrant(maximal_grant)))
-            .unwrap()
-            .len(),
+        encode_canonical_body(&frame(VoiceLinkFrameKind::MediaKeyGrant(
+            maximal_grant.clone()
+        )))
+        .unwrap()
+        .len(),
+        VOICE_LINK_FRAME_BYTES - 1
+    );
+    // A stream key grant is the largest frame: one tag byte more.
+    assert_eq!(
+        encode_canonical_body(&frame(VoiceLinkFrameKind::Stream(StreamControl::KeyGrant(
+            maximal_grant
+        ))))
+        .unwrap()
+        .len(),
         VOICE_LINK_FRAME_BYTES
     );
 
@@ -355,7 +367,7 @@ fn voice_link_bodies_meet_their_exact_bounds() {
 
 #[test]
 fn voice_link_frame_tags_close_reasons_and_roles_are_closed_sets() {
-    for tag in [0, 5, 0x7f] {
+    for tag in [0, 6, 0x7f] {
         let mut encoded = vector("heartbeat.frame");
         encoded[1] = tag;
         assert!(
@@ -744,5 +756,52 @@ fn voice_link_proof_and_ready_reject_zero_digests_bindings_and_signatures() {
     assert_eq!(
         zero_ready.validate_shape(),
         Err(VoiceLinkShapeError::ZeroTranscriptDigest)
+    );
+}
+
+/// T13: a screen-share control rides the link's control stream under tag 5,
+/// and the link's video session id is its own, apart from the audio one.
+#[test]
+fn stream_controls_ride_a_voice_link_under_their_own_tag() {
+    let controls = [
+        StreamControl::Watch(StreamWatch {
+            video: true,
+            decoders: VideoDecoders::H264_ANNEXB | VideoDecoders::VP8,
+        }),
+        StreamControl::Stop,
+        StreamControl::Refused(StreamRefusal::FULL),
+        StreamControl::KeyframeRequest { generation: 9 },
+        StreamControl::KeyGrant(grant()),
+    ];
+    for control in controls {
+        let value = frame(VoiceLinkFrameKind::Stream(control));
+        let encoded = encode_canonical_body(&value).unwrap();
+        assert_eq!(encoded[1], 5, "{value:?}");
+        assert_eq!(
+            decode_canonical_body::<VoiceLinkFrame>(&encoded).unwrap(),
+            value
+        );
+    }
+    // A malformed control inside is refused with the frame.
+    assert_eq!(
+        frame(VoiceLinkFrameKind::Stream(StreamControl::Ended {
+            generation: 0
+        }))
+        .validate_shape(),
+        Err(VoiceLinkShapeError::InvalidStreamControl)
+    );
+    let mut unknown =
+        encode_canonical_body(&frame(VoiceLinkFrameKind::Stream(StreamControl::Stop))).unwrap();
+    unknown[2] = 15;
+    assert!(decode_canonical_body::<VoiceLinkFrame>(&unknown).is_err());
+
+    let video = derive_voice_link_video_session_id(&digest());
+    assert_ne!(video, media_session_id());
+    assert_ne!(video, AudioSessionId::from_bytes([0; 16]));
+    // A grant keying the audio session does not key the video one.
+    let link = transcript();
+    assert_eq!(
+        link.check_media_key_grant(video, VoiceLinkRole::INITIATOR, &grant()),
+        Err(VoiceLinkShapeError::MediaKeyGrantMismatch)
     );
 }

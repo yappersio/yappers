@@ -11,6 +11,7 @@ use hub_core::{
     },
     audio_session::{AudioReceiverReport, AudioSessionParameters, AudioSessionShapeError},
     ids::{AccountId, AudioSessionId, DeviceId},
+    video_media::{StreamPeer, derive_call_video_session_id},
     wire::WireVersion,
 };
 use hub_crypto::OsEntropy;
@@ -23,12 +24,17 @@ use tokio::{sync::mpsc, task::JoinHandle, time::Instant};
 
 use super::{
     AudioAuthorityError, AudioMediaCipher, AudioMediaCipherError, HubAudioAuthority,
-    LiveAudioMediaIo, MediaPeer, runtime_time_ms, voice_engine::LinkReceiveMetrics,
+    LiveAudioMediaIo, MediaPeer, derive_media_scope, runtime_time_ms,
+    screen_share::{CarrierPeer, DirectCarrier, ShareScope, ShareScopeKey, StreamInbox},
+    voice_engine::LinkReceiveMetrics,
     voice_session::VoiceSession,
 };
+use crate::HubApp;
 
 const CONTROL_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
-const CONTROL_OUTGOING_CAPACITY: usize = 4;
+/// Room for the key grants and reports the call sends, and a screen share's
+/// controls beside them.
+const CONTROL_OUTGOING_CAPACITY: usize = 16;
 const NORMAL_CLOSE_CODE: u32 = 0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -90,9 +96,14 @@ pub async fn run_live_audio_session(
 }
 
 /// One DIRECT live-audio session as a link of a voice session: its
-/// per-link media key, reliable control stream and datagram path.
+/// per-link media key, reliable control stream and datagram path. The call
+/// is the screen share hub's call (T13) while the link runs: the link goes
+/// to the hub as its one peer's carrier, and its control reader hands the
+/// peer's stream controls over.
 pub(super) struct DirectLink {
     session: Arc<LiveAudioSession<HubAudioAuthority>>,
+    /// The screen share hub's call, and the link's number there.
+    share: Option<(Arc<HubApp>, ShareScopeKey, u64)>,
     parameters: AudioSessionParameters,
     peer_account_id: AccountId,
     binding: MediaBinding,
@@ -136,6 +147,8 @@ impl DirectLink {
         if device.device_id() != local_device {
             return Err(LiveAudioTransportError::VoiceLinkDevice);
         }
+        let app = Arc::clone(&authority.app);
+        let share_device = Arc::clone(&device);
         let local_account_id = authority.local_account_id();
         let peer_account_id = authority.peer_account_id();
         let peer_entry = authority.peer_device();
@@ -159,20 +172,53 @@ impl DirectLink {
         let control = session
             .take_control()
             .ok_or(LiveAudioTransportError::MissingControl)?;
+        let local = StreamPeer {
+            account_id: local_account_id,
+            device_id: share_device.device_id(),
+        };
         let session = Arc::new(session);
-        let (control_tx, tasks) = spawn_link_tasks(
+        let (control_tx, control_rx) = mpsc::channel(CONTROL_OUTGOING_CAPACITY);
+        let (room_id, channel_id) = derive_media_scope(parameters.context);
+        let call_id = parameters.context.session_id;
+        let scope = ShareScope::call(call_id, local, share_device, room_id, channel_id);
+        let key = scope.key;
+        app.screen_share_runtime.enter(scope);
+        let carrier = DirectCarrier::new(
+            Arc::clone(&session),
+            control_tx.clone(),
+            CarrierPeer {
+                peer: StreamPeer {
+                    account_id: peer.account_id,
+                    device_id: peer.device_id,
+                },
+                device_generation: peer.device_generation,
+                signing_public_key: peer.signing_public_key,
+                encryption_public_key: peer.encryption_public_key,
+            },
+            derive_call_video_session_id(call_id),
+        );
+        let shared = app
+            .screen_share_runtime
+            .attach_link(key, Arc::new(carrier), false);
+        let (share, stream_inbox) = match shared {
+            Some((serial, inbox)) => (Some((app, key, serial)), Some(inbox)),
+            None => (None, None),
+        };
+        let tasks = spawn_link_tasks(
             link,
             Arc::clone(&session),
             parameters.context.session_id,
-            control,
+            (control, control_rx),
             remaining,
             events,
+            stream_inbox,
         );
         control_tx
             .try_send(MediaControlMessage::MediaKeyGrant(local_grant))
             .map_err(|_| LiveAudioTransportError::ControlBackpressure)?;
         Ok(Self {
             session,
+            share,
             parameters,
             peer_account_id,
             binding: MediaBinding {
@@ -360,9 +406,14 @@ impl DirectLink {
         report
     }
 
-    /// Stops the link's readers and closes its connection.
+    /// Stops the link's readers and closes its connection; the call's
+    /// screen share ends with it.
     pub(super) fn close(self) {
         self.tasks.abort();
+        if let Some((app, key, serial)) = &self.share {
+            app.screen_share_runtime.detach_link(*key, *serial);
+            app.screen_share_runtime.leave(*key);
+        }
         self.session.connection().close(
             VarInt::from_u32(NORMAL_CLOSE_CODE),
             b"live audio session ended",
@@ -461,20 +512,29 @@ fn remaining_session_time(
     Ok(Duration::from_millis(remaining_ms))
 }
 
+/// The link's tasks: its control reader, which hands a screen share's
+/// controls to `stream_inbox`, its control writer and its datagram reader.
 fn spawn_link_tasks(
     link: VoiceLinkId,
     session: Arc<LiveAudioSession<HubAudioAuthority>>,
     session_id: AudioSessionId,
-    control: HubBiStream,
+    (control, control_rx): (HubBiStream, mpsc::Receiver<MediaControlMessage>),
     read_timeout: Duration,
     events: mpsc::Sender<LinkEvent>,
-) -> (mpsc::Sender<MediaControlMessage>, LinkTasks) {
+    stream_inbox: Option<StreamInbox>,
+) -> LinkTasks {
     let (mut send, mut receive) = control.into_parts();
-    let (control_tx, control_rx) = mpsc::channel(CONTROL_OUTGOING_CAPACITY);
     let reader_events = events.clone();
     let writer_events = events.clone();
     let reader = tokio::spawn(async move {
-        run_control_reader(link, &mut receive, read_timeout, reader_events).await;
+        run_control_reader(
+            link,
+            &mut receive,
+            read_timeout,
+            reader_events,
+            stream_inbox,
+        )
+        .await;
     });
     let writer = tokio::spawn(async move {
         run_control_writer(link, &mut send, control_rx, writer_events).await;
@@ -482,7 +542,7 @@ fn spawn_link_tasks(
     let datagrams = tokio::spawn(async move {
         run_datagram_reader(link, session, session_id, events).await;
     });
-    (control_tx, LinkTasks(vec![reader, writer, datagrams]))
+    LinkTasks(vec![reader, writer, datagrams])
 }
 
 async fn run_control_reader(
@@ -490,6 +550,7 @@ async fn run_control_reader(
     receive: &mut HubRecvStream,
     read_timeout: Duration,
     events: mpsc::Sender<LinkEvent>,
+    stream_inbox: Option<StreamInbox>,
 ) {
     loop {
         let kind = match read_wire_body::<MediaControlMessage>(receive.recv_mut(), read_timeout)
@@ -497,6 +558,12 @@ async fn run_control_reader(
         {
             Ok(MediaControlMessage::ReceiverReport(report)) => LinkEventKind::Report(report),
             Ok(MediaControlMessage::MediaKeyGrant(grant)) => LinkEventKind::MediaKeyGrant(grant),
+            Ok(MediaControlMessage::Stream(control)) => {
+                if let Some(inbox) = &stream_inbox {
+                    inbox.deliver(control);
+                }
+                continue;
+            }
             Err(error) => LinkEventKind::Failed(error.into()),
         };
         let failed = matches!(kind, LinkEventKind::Failed(_));

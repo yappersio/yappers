@@ -334,6 +334,21 @@ impl DeviceKeyBundle {
         crate::signing::sign_voice_state(&self.signing_key.0, unsigned)
     }
 
+    /// Signs one frame of this device's screen share (T13); the origin must
+    /// be well formed and name this device as its sharer.
+    pub fn sign_video_frame(
+        &self,
+        origin: &hub_core::video_media::VideoFrameOrigin,
+    ) -> Result<hub_core::wire::Ed25519Signature, CryptoError> {
+        origin
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if origin.sharer_device_id != self.device_id {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        crate::signing::sign_video_frame(&self.signing_key.0, origin)
+    }
+
     /// Signs a presence state as its author device (plan slice S44a); the
     /// state must be well formed and name this device and generation.
     pub fn sign_presence_state(

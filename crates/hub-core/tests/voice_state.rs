@@ -260,10 +260,11 @@ fn voice_state_flags_are_a_closed_set() {
     assert_eq!(VoiceStateFlags::SELF_MUTED.bits(), 1);
     assert_eq!(VoiceStateFlags::SELF_DEAFENED.bits(), 2);
     assert_eq!(VoiceStateFlags::LEAVING.bits(), 4);
-    for bits in 0..=7 {
+    assert_eq!(VoiceStateFlags::STREAMING.bits(), 8);
+    for bits in 0..=15 {
         assert_eq!(VoiceStateFlags::from_bits(bits).unwrap().bits(), bits);
     }
-    for bits in [8, 0x10, 0x80, 0xff] {
+    for bits in [0x10, 0x20, 0x80, 0xff] {
         assert_eq!(
             VoiceStateFlags::from_bits(bits),
             Err(VoiceStateShapeError::UnknownFlags)
@@ -273,16 +274,19 @@ fn voice_state_flags_are_a_closed_set() {
     assert!(both.contains(VoiceStateFlags::SELF_MUTED));
     assert!(both.contains(VoiceStateFlags::SELF_DEAFENED));
     assert!(!both.contains(VoiceStateFlags::LEAVING));
+    let live = both | VoiceStateFlags::STREAMING;
+    assert!(live.contains(VoiceStateFlags::STREAMING));
+    assert_eq!(live.without(VoiceStateFlags::STREAMING), both);
 
     // Every valid flags byte decodes; an unknown bit does not.
     let mut encoded = vector("state.unsigned");
     assert_eq!(encoded[FLAGS_AT], 3);
-    for byte in [0, 1, 2, 3] {
+    for byte in [0, 1, 2, 3, 8, 0x0b] {
         encoded[FLAGS_AT] = byte;
         let decoded = decode_canonical_body::<VoiceStateUnsigned>(&encoded).unwrap();
         assert_eq!(decoded.flags.bits(), byte);
     }
-    for byte in [8, 0x0b, 0x80] {
+    for byte in [0x10, 0x1b, 0x80] {
         encoded[FLAGS_AT] = byte;
         assert!(decode_canonical_body::<VoiceStateUnsigned>(&encoded).is_err());
     }
@@ -297,6 +301,7 @@ fn leaving_state_carries_no_mute_or_deafen_flag() {
         VoiceStateFlags::LEAVING | VoiceStateFlags::SELF_MUTED,
         VoiceStateFlags::LEAVING | VoiceStateFlags::SELF_DEAFENED,
         VoiceStateFlags::LEAVING | VoiceStateFlags::SELF_MUTED | VoiceStateFlags::SELF_DEAFENED,
+        VoiceStateFlags::LEAVING | VoiceStateFlags::STREAMING,
     ] {
         assert_eq!(
             with_flags(flags).validate_shape(),

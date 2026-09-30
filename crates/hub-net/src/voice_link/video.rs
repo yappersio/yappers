@@ -1,0 +1,135 @@
+//! T13 (`docs/design/screen-share.md`): a screen share's video frames, one
+//! per QUIC unidirectional stream. A frame's stream carries its `HVF1` header
+//! and its ciphertext and is finished after them; a sender that gives a frame
+//! up resets its stream instead, and the receiver's read of it fails. The
+//! control stream is written at a higher priority than any video stream, so
+//! heartbeats and key grants never wait behind a keyframe; the voice
+//! datagrams go ahead of both, which QUIC writes first in every packet.
+//!
+//! These helpers read and write one frame over any stream half: a voice
+//! link's ([`super::VoiceLink::open_video_stream`]) or a DM call's live-audio
+//! connection's.
+
+use std::time::Duration;
+
+use hub_core::{
+    limits::VIDEO_FRAME_HEADER_BYTES,
+    video_media::{EncryptedVideoFrame, VideoFrameError, VideoFrameHeader},
+};
+use iroh::endpoint::{SendStream, VarInt};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    time::timeout,
+};
+
+use crate::HubSendStream;
+
+/// The priority of a voice link's or live-audio connection's control stream.
+pub const CONTROL_STREAM_PRIORITY: i32 = 10;
+/// The priority of every video frame stream, below the control stream's.
+pub const VIDEO_STREAM_PRIORITY: i32 = 0;
+/// How long reading one frame's stream may take before it is given up.
+pub const VIDEO_FRAME_READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// The application code a given-up frame's stream is reset with.
+const VIDEO_STREAM_RESET_CODE: u32 = 1;
+/// The most a frame's buffer grows by before its bytes arrive: a frame's
+/// declared length is never allocated up front.
+const READ_CHUNK_BYTES: usize = 64 * 1024;
+
+/// The sending half of one video frame's stream.
+pub trait VideoSend: AsyncWrite + Send + Unpin {
+    /// Gives the frame up: the peer's read of the stream fails. Nothing
+    /// once the stream is finished or reset already.
+    fn reset(&mut self);
+}
+
+/// One video frame's stream, as a voice link or live-audio connection opens
+/// it.
+pub type VideoSendStream = Box<dyn VideoSend>;
+
+impl VideoSend for SendStream {
+    fn reset(&mut self) {
+        let _ = SendStream::reset(self, VarInt::from_u32(VIDEO_STREAM_RESET_CODE));
+    }
+}
+
+impl VideoSend for HubSendStream {
+    fn reset(&mut self) {
+        let _ = self
+            .send_mut()
+            .reset(VarInt::from_u32(VIDEO_STREAM_RESET_CODE));
+    }
+}
+
+/// Why one frame's stream could not be read or written.
+#[derive(Debug, thiserror::Error)]
+pub enum VideoFrameIoError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Frame(#[from] VideoFrameError),
+    #[error("reading a video frame took too long")]
+    Timeout,
+    #[error("the video frame's stream ended before its frame did")]
+    Truncated,
+    #[error("the video frame's stream carried bytes past its frame")]
+    Trailing,
+}
+
+/// Writes `frame` to `stream` and finishes it.
+pub async fn write_video_frame<W: AsyncWrite + Unpin + ?Sized>(
+    stream: &mut W,
+    frame: &EncryptedVideoFrame,
+) -> Result<(), VideoFrameIoError> {
+    let declared = usize::try_from(frame.header.ciphertext_len).unwrap_or(usize::MAX);
+    if declared != frame.ciphertext.len() {
+        return Err(VideoFrameError::CiphertextSize(frame.ciphertext.len()).into());
+    }
+    let header = frame.header.encode()?;
+    stream.write_all(&header).await?;
+    stream.write_all(&frame.ciphertext).await?;
+    stream.shutdown().await?;
+    Ok(())
+}
+
+/// Reads the one frame `stream` carries, within
+/// [`VIDEO_FRAME_READ_TIMEOUT`]: its header, then exactly the ciphertext it
+/// declares, at most `VIDEO_FRAME_MAX_BYTES`, then the stream's end. The
+/// buffer grows only as bytes arrive.
+pub async fn read_video_frame<R: AsyncRead + Unpin + ?Sized>(
+    stream: &mut R,
+) -> Result<EncryptedVideoFrame, VideoFrameIoError> {
+    timeout(VIDEO_FRAME_READ_TIMEOUT, read_frame(stream))
+        .await
+        .map_err(|_| VideoFrameIoError::Timeout)?
+}
+
+async fn read_frame<R: AsyncRead + Unpin + ?Sized>(
+    stream: &mut R,
+) -> Result<EncryptedVideoFrame, VideoFrameIoError> {
+    let mut header = [0_u8; VIDEO_FRAME_HEADER_BYTES];
+    stream.read_exact(&mut header).await.map_err(truncated)?;
+    let header = VideoFrameHeader::decode(&header)?;
+    let declared = usize::try_from(header.ciphertext_len).unwrap_or(usize::MAX);
+    let mut ciphertext = Vec::with_capacity(declared.min(READ_CHUNK_BYTES));
+    (&mut *stream)
+        .take(u64::from(header.ciphertext_len))
+        .read_to_end(&mut ciphertext)
+        .await?;
+    if ciphertext.len() != declared {
+        return Err(VideoFrameIoError::Truncated);
+    }
+    let mut after = [0_u8; 1];
+    if stream.read(&mut after).await? != 0 {
+        return Err(VideoFrameIoError::Trailing);
+    }
+    Ok(EncryptedVideoFrame { header, ciphertext })
+}
+
+fn truncated(error: std::io::Error) -> VideoFrameIoError {
+    if error.kind() == std::io::ErrorKind::UnexpectedEof {
+        VideoFrameIoError::Truncated
+    } else {
+        VideoFrameIoError::Io(error)
+    }
+}

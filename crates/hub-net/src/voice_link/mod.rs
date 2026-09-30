@@ -21,9 +21,21 @@
 //! ## Control and media
 //!
 //! An open [`VoiceLink`] carries typed control frames on the same stream --
-//! media key grants, receiver reports, heartbeats and a close with its
-//! reason -- and the existing encrypted media frames as datagrams. A peer
-//! that sends nothing for three heartbeat intervals is gone.
+//! media key grants, receiver reports, heartbeats, a close with its reason
+//! and (T13) a screen share's controls -- and the existing encrypted media
+//! frames as datagrams. A peer that sends nothing for three heartbeat
+//! intervals is gone.
+//!
+//! ## Video
+//!
+//! T13 (`docs/design/screen-share.md`): a screen share's video frames go one
+//! per unidirectional stream ([`VoiceLink::open_video_stream`],
+//! [`write_video_frame`], [`read_video_frame`]), each at most
+//! `VIDEO_FRAME_MAX_BYTES` of ciphertext, below the control stream's
+//! priority; a frame given up is reset ([`VideoSend::reset`]). A voice link
+//! lets its peer hold `STREAM_MAX_UNI_STREAMS` of them open at once.
+//! [`VoiceLink::stats`] reads the connection's path, round-trip time and
+//! congestion window.
 //!
 //! ## Transport rule
 //!
@@ -45,6 +57,7 @@
 mod link;
 mod memory;
 mod transport;
+mod video;
 
 use std::sync::{
     Arc,
@@ -61,7 +74,11 @@ pub use memory::{
 };
 pub use transport::{
     IrohVoiceLinkAcceptHandler, IrohVoiceLinkDialer, VoiceLinkDatagramError, VoiceLinkDialer,
-    VoiceLinkTransport,
+    VoiceLinkStats, VoiceLinkTransport,
+};
+pub use video::{
+    CONTROL_STREAM_PRIORITY, VIDEO_FRAME_READ_TIMEOUT, VIDEO_STREAM_PRIORITY, VideoFrameIoError,
+    VideoSend, VideoSendStream, read_video_frame, write_video_frame,
 };
 
 /// Most voice links one device holds: one to every other participant of a

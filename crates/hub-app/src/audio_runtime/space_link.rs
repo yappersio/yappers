@@ -19,6 +19,10 @@
 //! account the local account blocked (plan slice S40), is dropped before it
 //! is opened, so it never reaches the jitter buffer; both are read by
 //! whoever added the link, never taken from the peer.
+//!
+//! The link's control reader hands a screen share's controls (T13) to the
+//! link's stream inbox, the call's share hub; the share runs its own video
+//! streams on the link beside the voice session.
 
 use std::sync::{
     Arc,
@@ -43,6 +47,7 @@ use tokio::{sync::mpsc, time::Instant};
 use super::{
     AudioMediaCipher, AudioMediaCipherError, LiveAudioSessionEnd, LiveAudioSessionReport,
     LiveAudioTransportError, MediaPeer, MediaScope, runtime_time_ms,
+    screen_share::StreamInbox,
     transport::{LinkEvent, LinkEventKind, LinkTasks, duration_ms},
     voice_engine::LinkReceiveMetrics,
 };
@@ -62,6 +67,9 @@ pub(crate) struct SpaceLinkSetup {
     /// added the link.
     pub(crate) peer_heard: Arc<AtomicBool>,
     pub(crate) ended: mpsc::UnboundedSender<SpaceLinkEnded>,
+    /// Where the peer's screen share controls go, when the call's share hub
+    /// took the link.
+    pub(crate) stream_inbox: Option<StreamInbox>,
 }
 
 /// A Space voice link left its voice session: it was removed, the session
@@ -111,6 +119,7 @@ impl SpaceLink {
             peer_encryption_public_key,
             peer_heard,
             ended,
+            stream_inbox,
         } = setup;
         let local = *link.local_hello();
         let peer = *link.peer_hello();
@@ -145,8 +154,13 @@ impl SpaceLink {
             session_id: *session_id.as_bytes(),
             transport_epoch: transport_epoch(session_id),
         };
-        let (control_tx, tasks) =
-            spawn_space_link_tasks(id, Arc::clone(&link), binding.transport_epoch, events);
+        let (control_tx, tasks) = spawn_space_link_tasks(
+            id,
+            Arc::clone(&link),
+            binding.transport_epoch,
+            events,
+            stream_inbox,
+        );
         control_tx
             .try_send(SpaceControl::Grant(local_grant))
             .map_err(|_| LiveAudioTransportError::ControlBackpressure)?;
@@ -345,11 +359,13 @@ fn feedback(report: VoiceLinkReceiverReport, transport_epoch: u32) -> ReceiverRe
 /// The link's tasks: its control writer, control reader, media reader and
 /// heartbeats, each reporting to `events` under `id` and ending at the first
 /// failure, plus a path watcher that only logs each change and never ends.
+/// The reader hands screen share controls to `stream_inbox`.
 fn spawn_space_link_tasks(
     id: VoiceLinkId,
     link: Arc<VoiceLink>,
     transport_epoch: u32,
     events: mpsc::Sender<LinkEvent>,
+    stream_inbox: Option<StreamInbox>,
 ) -> (mpsc::Sender<SpaceControl>, LinkTasks) {
     let (control_tx, mut control_rx) = mpsc::channel(CONTROL_OUTGOING_CAPACITY);
     let writer = {
@@ -379,6 +395,12 @@ fn spawn_space_link_tasks(
                         LinkEventKind::Feedback(feedback(report, transport_epoch))
                     }
                     Ok(VoiceLinkControl::Heartbeat) => continue,
+                    Ok(VoiceLinkControl::Stream(control)) => {
+                        if let Some(inbox) = &stream_inbox {
+                            inbox.deliver(control);
+                        }
+                        continue;
+                    }
                     Err(error) => {
                         report_failure(&events, id, error).await;
                         return;

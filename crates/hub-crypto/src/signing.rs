@@ -30,6 +30,9 @@ pub use space_mailbox_request::{
 mod typing_signal;
 pub(crate) use typing_signal::sign_typing_signal;
 pub use typing_signal::verify_typing_signal_signature;
+mod video_frame;
+pub(crate) use video_frame::sign_video_frame;
+pub use video_frame::verify_video_frame_signature;
 mod voice_link;
 pub(crate) use voice_link::sign_voice_link_device_proof;
 pub use voice_link::verify_voice_link_device_proof_signature;

@@ -136,11 +136,11 @@ fn media_frame_rejects_aad_mismatch_for_each_field() {
             .is_err()
     );
 
-    // codec: `AudioCodecProfile` currently has exactly one valid code, so no second
-    // typed value exists to swap in here. Its inclusion in the authenticated AAD is
-    // covered at the canonical-decode boundary by
-    // `hub-core/tests/audio_media.rs::media_frame_aad_rejects_unknown_codec_code`,
-    // which shows a corrupted codec byte is rejected before it ever reaches the AEAD.
+    // codec: a frame sealed as Opus does not open as a screen share's video.
+    let mut opener = MediaFrameOpener::new(key(21), 1).unwrap();
+    let mut mutated_codec = aad;
+    mutated_codec.codec = AudioCodecProfile::H264_ANNEXB;
+    assert!(opener.open(&mutated_codec, sequence, &ciphertext).is_err());
 }
 
 #[test]

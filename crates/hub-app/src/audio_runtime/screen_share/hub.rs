@@ -1,0 +1,661 @@
+//! One call's share hub: a task that owns every link of the call this device
+//! is in, its share if it is live, and the stream it watches, and handles
+//! them one step at a time -- a command, a link joining or leaving, a stream
+//! control or frame from a peer, a frame from the encoder, and the timers:
+//! the one keyframe a second, the reorder gap, and while it shares or
+//! watches, the one-second check.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU32, AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use hub_core::{
+    ids::AccountId,
+    video_media::{StreamControl, StreamInfo, StreamPeer, VideoDecoders},
+};
+use tokio::{
+    sync::{mpsc, oneshot, watch},
+    task::JoinHandle,
+    time::{Instant, MissedTickBehavior, interval_at, sleep_until},
+};
+
+use super::{
+    AnnouncedStream, EncodedVideoFrame, LiveShare, LiveViewer, PushOutcome, RelaySettings,
+    ScreenShareError, ScreenShareState, ShareEnd, ShareScope, ShareScopeKey, ShareSettings,
+    SharerEvent, ViewerEvent, WatchEnd,
+    carrier::{CarrierPeer, StreamCarrier, StreamInbox},
+    keys::{LinkKeys, VideoOpeners, VideoSealer},
+    receiver::{InboundFrame, spawn_reader},
+    sender::LinkSender,
+    sharer::Sharer,
+    viewer::Viewer,
+};
+use crate::audio_runtime::runtime_time_ms;
+
+/// Stream controls from every link waiting for the hub, at most.
+const CONTROL_QUEUE: usize = 256;
+/// Received frames waiting for the hub, at most.
+const INBOUND_QUEUE: usize = 64;
+/// Encoded frames waiting for the hub, at most: a push beyond it is dropped.
+const PUSH_QUEUE: usize = 8;
+/// Stream controls waiting for one link's control writer, at most.
+const LINK_CONTROL_QUEUE: usize = 64;
+/// The one-second check.
+const TICK: Duration = Duration::from_secs(1);
+
+/// Numbers every hub, so only the newest publishes the runtime's state.
+static NEXT_HUB: AtomicU64 = AtomicU64::new(1);
+
+pub(super) enum HubCommand {
+    Start {
+        settings: ShareSettings,
+        events: mpsc::Sender<SharerEvent>,
+        reply: oneshot::Sender<Result<u64, ScreenShareError>>,
+    },
+    UpdateStream {
+        settings: ShareSettings,
+        reply: oneshot::Sender<Result<(), ScreenShareError>>,
+    },
+    Stop {
+        end: ShareEnd,
+        reply: oneshot::Sender<Result<(), ScreenShareError>>,
+    },
+    Watch {
+        sharer: StreamPeer,
+        decoders: VideoDecoders,
+        events: mpsc::Sender<ViewerEvent>,
+        reply: oneshot::Sender<Result<(), ScreenShareError>>,
+    },
+    WatchVideo {
+        video: bool,
+        reply: oneshot::Sender<Result<(), ScreenShareError>>,
+    },
+    RequestKeyframe {
+        reply: oneshot::Sender<Result<(), ScreenShareError>>,
+    },
+    Unwatch {
+        end: WatchEnd,
+        reply: oneshot::Sender<Result<(), ScreenShareError>>,
+    },
+}
+
+pub(super) enum HubInput {
+    Command(HubCommand),
+    LinkUp {
+        serial: u64,
+        carrier: Arc<dyn StreamCarrier>,
+        blocked: bool,
+    },
+    LinkDown {
+        serial: u64,
+    },
+    Blocked(BTreeSet<AccountId>),
+    MayShare(bool),
+    Relay(RelaySettings),
+    DecoderQueue(u16),
+    /// The call is over for this device.
+    End {
+        share: ShareEnd,
+        watch: WatchEnd,
+    },
+}
+
+/// The runtime's handle on one call's hub.
+pub(super) struct HubHandle {
+    pub(super) key: ShareScopeKey,
+    inputs: mpsc::UnboundedSender<HubInput>,
+    controls: mpsc::Sender<(u64, StreamControl)>,
+    pushes: mpsc::Sender<EncodedVideoFrame>,
+    _task: JoinHandle<()>,
+}
+
+impl HubHandle {
+    /// Starts `scope`'s hub, publishing to `state` while `current` names
+    /// it.
+    pub(super) fn spawn(
+        scope: ShareScope,
+        relay: RelaySettings,
+        state: watch::Sender<ScreenShareState>,
+        current: Arc<AtomicU64>,
+    ) -> Self {
+        let id = NEXT_HUB.fetch_add(1, Ordering::Relaxed);
+        current.store(id, Ordering::Release);
+        state.send_replace(ScreenShareState::default());
+        let (inputs, inputs_rx) = mpsc::unbounded_channel();
+        let (controls, controls_rx) = mpsc::channel(CONTROL_QUEUE);
+        let (inbound, inbound_rx) = mpsc::channel(INBOUND_QUEUE);
+        let (pushes, pushes_rx) = mpsc::channel(PUSH_QUEUE);
+        let key = scope.key;
+        let hub = ShareHub::new(scope, relay, inbound, Publisher { state, id, current });
+        let task = tokio::spawn(hub.run(inputs_rx, controls_rx, inbound_rx, pushes_rx));
+        Self {
+            key,
+            inputs,
+            controls,
+            pushes,
+            _task: task,
+        }
+    }
+
+    pub(super) fn input(&self, input: HubInput) {
+        let _ = self.inputs.send(input);
+    }
+
+    /// Where the link numbered `serial` delivers its peer's controls.
+    pub(super) fn inbox(&self, serial: u64) -> StreamInbox {
+        StreamInbox::new(serial, self.controls.clone())
+    }
+
+    /// Hands an encoded frame to the hub at once, or drops it.
+    pub(super) fn push(&self, frame: EncodedVideoFrame) -> PushOutcome {
+        match self.pushes.try_send(frame) {
+            Ok(()) => PushOutcome::Accepted,
+            Err(_) => PushOutcome::Dropped,
+        }
+    }
+
+    /// Ends the call's share with `share` and its watch with `watch`; the
+    /// hub stops.
+    pub(super) fn end(self, share: ShareEnd, watch: WatchEnd) {
+        self.input(HubInput::End { share, watch });
+    }
+}
+
+/// Publishes the runtime's state, while its hub is the newest.
+pub(super) struct Publisher {
+    state: watch::Sender<ScreenShareState>,
+    id: u64,
+    current: Arc<AtomicU64>,
+}
+
+impl Publisher {
+    fn publish(&self, value: ScreenShareState) {
+        if self.current.load(Ordering::Acquire) != self.id {
+            return;
+        }
+        self.state.send_if_modified(|held| {
+            if *held == value {
+                return false;
+            }
+            *held = value;
+            true
+        });
+    }
+}
+
+/// One link of the call (see the module doc): its carrier, its control
+/// writer and frame reader, its video keys each way, and, while this device
+/// sends it frames of its own share or of one it relays, that sender. A peer
+/// watches one stream at a time, so at most one of them runs. Dropping it
+/// stops its reader; its writer finishes what it queued, bounded by the
+/// link's own write timeout, since a control cut in half would break the
+/// link's shared control stream.
+pub(super) struct HubLink {
+    pub(super) carrier: Arc<dyn StreamCarrier>,
+    pub(super) peer: CarrierPeer,
+    controls: mpsc::Sender<StreamControl>,
+    pub(super) openers: Arc<Mutex<VideoOpeners>>,
+    pub(super) epochs: Arc<AtomicU32>,
+    pub(super) share_sender: Option<LinkSender>,
+    pub(super) relay_sender: Option<LinkSender>,
+    /// Frames from this link whose sharer signature failed.
+    pub(super) forged: u8,
+    reader: JoinHandle<()>,
+}
+
+impl HubLink {
+    /// Queues `control` for the link's control stream; dropped when the
+    /// link cannot take it.
+    pub(super) fn send(&self, control: StreamControl) {
+        if self.controls.try_send(control).is_err() {
+            tracing::debug!("screen share: a stream control to a peer was dropped");
+        }
+    }
+
+    pub(super) fn controls(&self) -> mpsc::Sender<StreamControl> {
+        self.controls.clone()
+    }
+}
+
+impl Drop for HubLink {
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
+}
+
+/// One call's hub (see the module doc).
+pub(super) struct ShareHub {
+    pub(super) scope: ShareScope,
+    pub(super) relay: RelaySettings,
+    pub(super) links: BTreeMap<u64, HubLink>,
+    /// The link of each peer now, by its number.
+    pub(super) peers: BTreeMap<StreamPeer, u64>,
+    pub(super) blocked: BTreeSet<AccountId>,
+    pub(super) may_share: bool,
+    pub(super) sharer: Option<Sharer>,
+    pub(super) viewer: Option<Viewer>,
+    /// The peers that announced they are live.
+    pub(super) announced: BTreeMap<StreamPeer, StreamInfo>,
+    pub(super) decoder_queue: u16,
+    pub(super) inbound: mpsc::Sender<InboundFrame>,
+    publisher: Publisher,
+}
+
+impl ShareHub {
+    fn new(
+        scope: ShareScope,
+        relay: RelaySettings,
+        inbound: mpsc::Sender<InboundFrame>,
+        publisher: Publisher,
+    ) -> Self {
+        Self {
+            may_share: scope.may_share,
+            scope,
+            relay,
+            links: BTreeMap::new(),
+            peers: BTreeMap::new(),
+            blocked: BTreeSet::new(),
+            sharer: None,
+            viewer: None,
+            announced: BTreeMap::new(),
+            decoder_queue: 0,
+            inbound,
+            publisher,
+        }
+    }
+
+    async fn run(
+        mut self,
+        mut inputs: mpsc::UnboundedReceiver<HubInput>,
+        mut controls: mpsc::Receiver<(u64, StreamControl)>,
+        mut inbound: mpsc::Receiver<InboundFrame>,
+        mut pushes: mpsc::Receiver<EncodedVideoFrame>,
+    ) {
+        let mut tick = interval_at(Instant::now() + TICK, TICK);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            let keyframe_due = self
+                .sharer
+                .as_ref()
+                .and_then(|sharer| sharer.keyframes.due());
+            let gap_due = self
+                .viewer
+                .as_ref()
+                .and_then(|viewer| viewer.reorder.gap_deadline());
+            let active = self.sharer.is_some() || self.viewer.is_some();
+            tokio::select! {
+                biased;
+                input = inputs.recv() => match input {
+                    None => {
+                        self.end(ShareEnd::CallLeft, WatchEnd::CallLeft);
+                        break;
+                    }
+                    Some(HubInput::End { share, watch }) => {
+                        self.end(share, watch);
+                        break;
+                    }
+                    Some(input) => self.handle_input(input),
+                },
+                Some((serial, control)) = controls.recv() => self.handle_control(serial, control),
+                Some(frame) = pushes.recv() => self.push_local(frame),
+                Some(frame) = inbound.recv() => self.handle_inbound(frame),
+                () = until(keyframe_due) => self.fire_keyframe(),
+                () = until(gap_due) => self.expire_gap(),
+                _ = tick.tick(), if active => self.tick(),
+            }
+            self.publish();
+        }
+    }
+
+    fn handle_input(&mut self, input: HubInput) {
+        match input {
+            HubInput::Command(command) => self.handle_command(command),
+            HubInput::LinkUp {
+                serial,
+                carrier,
+                blocked,
+            } => self.link_up(serial, carrier, blocked),
+            HubInput::LinkDown { serial } => self.link_down(serial),
+            HubInput::Blocked(blocked) => self.set_blocked(blocked),
+            HubInput::MayShare(may_share) => {
+                self.may_share = may_share;
+                if !may_share {
+                    let _ = self.stop_share(ShareEnd::ListenStanding);
+                }
+            }
+            HubInput::Relay(relay) => self.relay = relay,
+            HubInput::DecoderQueue(frames) => self.decoder_queue = frames,
+            HubInput::End { share, watch } => self.end(share, watch),
+        }
+    }
+
+    fn handle_command(&mut self, command: HubCommand) {
+        match command {
+            HubCommand::Start {
+                settings,
+                events,
+                reply,
+            } => {
+                let _ = reply.send(self.start_share(settings, events));
+            }
+            HubCommand::UpdateStream { settings, reply } => {
+                let _ = reply.send(self.update_share(settings));
+            }
+            HubCommand::Stop { end, reply } => {
+                let _ = reply.send(self.stop_share(end));
+            }
+            HubCommand::Watch {
+                sharer,
+                decoders,
+                events,
+                reply,
+            } => {
+                let _ = reply.send(self.start_watch(sharer, decoders, events));
+            }
+            HubCommand::WatchVideo { video, reply } => {
+                let _ = reply.send(self.set_watch_video(video));
+            }
+            HubCommand::RequestKeyframe { reply } => {
+                let _ = reply.send(self.viewer_wants_keyframe());
+            }
+            HubCommand::Unwatch { end, reply } => {
+                let _ = reply.send(self.stop_watch(end));
+            }
+        }
+    }
+
+    /// A link of the call joins: its writer and reader start, and a peer's
+    /// earlier link, if any, gives way to it.
+    fn link_up(&mut self, serial: u64, carrier: Arc<dyn StreamCarrier>, blocked: bool) {
+        let peer = carrier.peer();
+        if let Some(previous) = self.peers.get(&peer.peer).copied() {
+            self.link_down(previous);
+        }
+        if blocked {
+            self.blocked.insert(peer.peer.account_id);
+        }
+        let keys = LinkKeys {
+            local_device: Arc::clone(&self.scope.device),
+            local_account_id: self.scope.local.account_id,
+            peer,
+            session_id: carrier.video_session_id(),
+            room_id: self.scope.room_id,
+            channel_id: self.scope.channel_id,
+        };
+        let openers = Arc::new(Mutex::new(VideoOpeners::new(keys)));
+        let (controls, controls_rx) = mpsc::channel(LINK_CONTROL_QUEUE);
+        tokio::spawn(run_control_writer(Arc::clone(&carrier), controls_rx));
+        let reader = spawn_reader(
+            serial,
+            Arc::clone(&carrier),
+            Arc::clone(&openers),
+            self.inbound.clone(),
+        );
+        let link = HubLink {
+            carrier,
+            peer,
+            controls,
+            openers,
+            epochs: Arc::new(AtomicU32::new(1)),
+            share_sender: None,
+            relay_sender: None,
+            forged: 0,
+            reader,
+        };
+        // A new peer of the call learns this device is live.
+        if let Some(info) = self.sharer.as_ref().map(Sharer::info) {
+            link.send(StreamControl::Info(info));
+        }
+        self.links.insert(serial, link);
+        self.peers.insert(peer.peer, serial);
+    }
+
+    /// A link of the call is gone: whatever this device shared or watched
+    /// over it repairs around it.
+    fn link_down(&mut self, serial: u64) {
+        let Some(link) = self.links.remove(&serial) else {
+            return;
+        };
+        let peer = link.peer.peer;
+        if self.peers.get(&peer) == Some(&serial) {
+            self.peers.remove(&peer);
+        }
+        drop(link);
+        self.announced.remove(&peer);
+        self.sharer_peer_gone(peer);
+        self.viewer_peer_gone(peer);
+    }
+
+    fn set_blocked(&mut self, blocked: BTreeSet<AccountId>) {
+        let newly: BTreeSet<AccountId> = blocked.difference(&self.blocked).copied().collect();
+        self.blocked = blocked;
+        if newly.is_empty() {
+            return;
+        }
+        self.sharer_blocked(&newly);
+        self.viewer_blocked(&newly);
+    }
+
+    /// The link to `peer` now, if any.
+    pub(super) fn link_of(&self, peer: StreamPeer) -> Option<&HubLink> {
+        self.peers
+            .get(&peer)
+            .and_then(|serial| self.links.get(serial))
+    }
+
+    pub(super) fn link_of_mut(&mut self, peer: StreamPeer) -> Option<&mut HubLink> {
+        let serial = *self.peers.get(&peer)?;
+        self.links.get_mut(&serial)
+    }
+
+    /// Sends `control` to `peer`, when a link to it stands.
+    pub(super) fn send_to(&self, peer: StreamPeer, control: StreamControl) {
+        if let Some(link) = self.link_of(peer) {
+            link.send(control);
+        }
+    }
+
+    pub(super) fn is_blocked(&self, peer: StreamPeer) -> bool {
+        self.blocked.contains(&peer.account_id)
+    }
+
+    /// Starts sending frames to `peer` -- of this device's own share, or of
+    /// the one it relays -- with a fresh video key granted first; paused
+    /// from the start when `paused`. A sender already running only takes
+    /// `paused`. `false` without a link to `peer`.
+    pub(super) fn start_sender(&mut self, peer: StreamPeer, relay: bool, paused: bool) -> bool {
+        let Ok(now_ms) = runtime_time_ms() else {
+            return false;
+        };
+        let local_device = Arc::clone(&self.scope.device);
+        let local_account_id = self.scope.local.account_id;
+        let (room_id, channel_id) = (self.scope.room_id, self.scope.channel_id);
+        let Some(link) = self.link_of_mut(peer) else {
+            return false;
+        };
+        let running = if relay {
+            link.relay_sender.as_ref()
+        } else {
+            link.share_sender.as_ref()
+        };
+        if let Some(sender) = running {
+            if sender.is_paused() != paused {
+                sender.set_paused(paused);
+            }
+            return true;
+        }
+        let keys = LinkKeys {
+            local_device,
+            local_account_id,
+            peer: link.peer,
+            session_id: link.carrier.video_session_id(),
+            room_id,
+            channel_id,
+        };
+        let epoch = link.epochs.fetch_add(1, Ordering::Relaxed);
+        let (sealer, grant) = match VideoSealer::new(keys, epoch, now_ms) {
+            Ok(sealer) => sealer,
+            Err(error) => {
+                tracing::debug!(?error, "screen share: a link's video key did not start");
+                return false;
+            }
+        };
+        link.send(StreamControl::KeyGrant(grant));
+        let sender = LinkSender::spawn(
+            Arc::clone(&link.carrier),
+            sealer,
+            Arc::clone(&link.epochs),
+            link.controls(),
+        );
+        if paused {
+            sender.set_paused(true);
+        }
+        if relay {
+            link.relay_sender = Some(sender);
+        } else {
+            link.share_sender = Some(sender);
+        }
+        true
+    }
+
+    /// The one-second check, while this device shares or watches.
+    fn tick(&mut self) {
+        self.sharer_tick();
+        self.viewer_tick();
+    }
+
+    fn handle_control(&mut self, serial: u64, control: StreamControl) {
+        let Some(link) = self.links.get(&serial) else {
+            return;
+        };
+        let from = link.peer.peer;
+        match control {
+            StreamControl::KeyGrant(grant) => self.install_grant(serial, &grant),
+            StreamControl::Info(info) => {
+                self.announced.insert(from, info);
+                self.viewer_info(from, info);
+            }
+            StreamControl::Ended { generation } => {
+                self.announced.remove(&from);
+                self.viewer_ended(from, generation);
+            }
+            StreamControl::Watch(watch) => self.sharer_watch(from, watch),
+            StreamControl::Stop => self.sharer_stop(from),
+            StreamControl::KeyframeRequest { generation } => {
+                self.sharer_keyframe_request(generation);
+            }
+            StreamControl::Report(report) => self.sharer_report(from, report),
+            StreamControl::Capacity(capacity) => self.sharer_capacity(from, capacity),
+            StreamControl::Reparent(reparent) => self.sharer_reparent(from, reparent),
+            StreamControl::Child(child) => {
+                // From the sharer to a relaying viewer, or from a relaying
+                // viewer that refuses a child back to the sharer.
+                if self
+                    .sharer
+                    .as_ref()
+                    .is_some_and(|sharer| sharer.generation == child.generation)
+                {
+                    self.sharer_child_refused(from, child);
+                } else {
+                    self.viewer_child(from, child);
+                }
+            }
+            StreamControl::Refused(reason) => self.viewer_refused(from, reason),
+            StreamControl::Parent(parent) => self.viewer_parent(from, parent),
+            StreamControl::CatchingUp { generation } => self.viewer_catching_up(generation),
+            StreamControl::Progress(progress) => self.viewer_progress(from, progress),
+        }
+    }
+
+    /// Installs a peer's video key grant on its link, and hands over the
+    /// frames that waited for it.
+    fn install_grant(&mut self, serial: u64, grant: &hub_core::audio_media::SignedMediaKeyGrant) {
+        let Some(link) = self.links.get(&serial) else {
+            return;
+        };
+        let Ok(now_ms) = runtime_time_ms() else {
+            return;
+        };
+        let installed = link
+            .openers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .install(grant, now_ms, Instant::now());
+        match installed {
+            Ok(opened) => {
+                for (header, plaintext) in opened {
+                    super::receiver::deliver(serial, header, plaintext, &self.inbound);
+                }
+            }
+            Err(error) => {
+                tracing::debug!(?error, "screen share: a video key grant was refused");
+            }
+        }
+    }
+
+    /// The call is over for this device: its share and watch end.
+    fn end(&mut self, share: ShareEnd, watch: WatchEnd) {
+        let _ = self.stop_share(share);
+        let _ = self.stop_watch(watch);
+        self.links.clear();
+        self.peers.clear();
+        self.announced.clear();
+    }
+
+    fn publish(&self) {
+        let live = self.sharer.as_ref().map(|sharer| LiveShare {
+            generation: sharer.generation,
+            settings: sharer.settings,
+            viewers: sharer
+                .tree
+                .placed()
+                .into_iter()
+                .map(|(peer, placement)| LiveViewer {
+                    peer,
+                    parent: placement.parent,
+                    depth: placement.depth,
+                })
+                .collect(),
+        });
+        let streams = self
+            .announced
+            .iter()
+            .map(|(sharer, info)| AnnouncedStream {
+                sharer: *sharer,
+                info: *info,
+            })
+            .collect();
+        self.publisher.publish(ScreenShareState {
+            live,
+            watching: self.viewer.as_ref().map(|viewer| viewer.sharer),
+            streams,
+        });
+    }
+}
+
+/// Writes the stream controls queued for one link, in order, until the link
+/// fails or is dropped.
+async fn run_control_writer(
+    carrier: Arc<dyn StreamCarrier>,
+    mut controls: mpsc::Receiver<StreamControl>,
+) {
+    while let Some(control) = controls.recv().await {
+        if let Err(error) = carrier.send_control(control).await {
+            tracing::debug!(?error, "screen share: a link's control stream failed");
+            return;
+        }
+    }
+}
+
+/// Resolves at `deadline`, or never without one.
+pub(super) async fn until(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}

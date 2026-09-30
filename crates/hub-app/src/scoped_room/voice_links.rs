@@ -86,6 +86,18 @@
 //! counting -- never on a timer of its own -- and publishes it only when it
 //! changed. How each link stands is published the same way
 //! ([`ScopedRoomUseCases::subscribe_voice_links`]).
+//!
+//! ## Screen sharing
+//!
+//! T13 (`docs/design/screen-share.md`): the manager's participation is the
+//! call the app's screen share hub serves (`audio_runtime::screen_share`).
+//! Every link it installs goes to the hub too, with whether the local
+//! account blocked the peer, and leaves it as the link leaves the session;
+//! joining another channel serves the new participation and ends the share
+//! and watch of the old one, and so does the manager's end. Each step tells
+//! the hub whether this device may go live -- Speak standing -- and whom the
+//! local account blocks. The share shows in this device's presence as
+//! `STREAMING` (`voice_presence::set_streaming`).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -118,9 +130,12 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    HubApp, LiveAudioMediaIo, LiveAudioTransportError, StateInvalidation, VoiceLinkId,
+    HubApp, LiveAudioMediaIo, LiveAudioTransportError, StateInvalidation, StreamPeer, VoiceLinkId,
     VoiceSessionLinks, VoiceSessionReport,
-    audio_runtime::{LiveAudioMediaControls, SpaceLinkEnded, SpaceLinkSetup},
+    audio_runtime::{
+        LiveAudioMediaControls, ShareScope, ShareScopeKey, SpaceLinkEnded, SpaceLinkSetup,
+        VoiceLinkCarrier,
+    },
     start_voice_session,
 };
 
@@ -769,6 +784,8 @@ struct Linked {
     /// This device plays the peer's frames: its current voice standing is
     /// Speak and the local account has not blocked it.
     heard: Arc<AtomicBool>,
+    /// The link's number at the screen share hub, when it took the link.
+    share_serial: Option<u64>,
 }
 
 impl Peer {
@@ -896,6 +913,7 @@ impl LinkManager {
         let mut live = Some(app.scoped_room_runtime.subscribe_live(live_room));
         let mut invalidations = Some(app.subscribe_state_invalidations());
         let mut authority_changes = Some(app.scoped_room_runtime.authority_changes().subscribe());
+        app.screen_share_runtime.enter(self.share_scope());
         drop(app);
         let mut recheck = interval_at(Instant::now() + RECHECK_INTERVAL, RECHECK_INTERVAL);
         recheck.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -997,6 +1015,7 @@ impl LinkManager {
         // in flight closes its link as its outcome is dropped.
         self.stop.cancel();
         if let Some(app) = self.app.upgrade() {
+            app.screen_share_runtime.leave(self.share_key());
             let mut state = app.scoped_voice_links.state();
             if state.media.as_ref().map(|media| media.id) == Some(self.media) {
                 state.media = None;
@@ -1009,6 +1028,46 @@ impl LinkManager {
 
     fn local_key(&self) -> PeerKey {
         (self.local.account_id, self.local.device.device_id())
+    }
+
+    /// The call the screen share hub serves: this participation.
+    const fn share_key(&self) -> ShareScopeKey {
+        ShareScopeKey::Space {
+            room_id: self.local.room_id,
+            channel_id: self.local.channel_id,
+            join_id: self.local.join_id,
+        }
+    }
+
+    /// This participation as the screen share hub's call; going live shows
+    /// in its presence.
+    fn share_scope(&self) -> ShareScope {
+        let app = self.app.clone();
+        ShareScope {
+            key: self.share_key(),
+            local: StreamPeer {
+                account_id: self.local.account_id,
+                device_id: self.local.device.device_id(),
+            },
+            device: Arc::clone(&self.local.device),
+            room_id: self.local.room_id,
+            channel_id: self.local.channel_id,
+            relay_tree: true,
+            may_share: false,
+            on_live: Arc::new(move |live| {
+                if let Some(app) = app.upgrade() {
+                    voice_presence::set_streaming(&app, live);
+                }
+            }),
+        }
+    }
+
+    /// The link numbered `serial` at the screen share hub leaves it.
+    fn detach_share(&self, serial: Option<u64>) {
+        if let (Some(serial), Some(app)) = (serial, self.app.upgrade()) {
+            app.screen_share_runtime
+                .detach_link(self.share_key(), serial);
+        }
     }
 
     /// Follows the book and the Space state: stops once this device takes
@@ -1027,6 +1086,7 @@ impl LinkManager {
         let Some((local_speaks, desired)) = channel_peers(&app, &local) else {
             return Flow::Continue;
         };
+        let blocked = blocks::blocked_accounts(&app);
         drop(app);
 
         let relink = local.room_id != self.local.room_id
@@ -1042,6 +1102,14 @@ impl LinkManager {
         }
         self.local = local;
         self.controls.set_server_muted(!local_speaks);
+        if let Some(app) = self.app.upgrade() {
+            let screen_share = &app.screen_share_runtime;
+            if relink {
+                screen_share.enter(self.share_scope());
+            }
+            screen_share.set_may_share(self.share_key(), local_speaks);
+            screen_share.set_blocked(self.share_key(), (*blocked).clone());
+        }
         let gone: Vec<PeerKey> = self
             .peers
             .iter()
@@ -1075,6 +1143,7 @@ impl LinkManager {
             return;
         };
         if let PeerState::Linked(linked) = peer.state {
+            self.detach_share(linked.share_serial);
             let _ = self.links.remove(linked.engine_link).await;
         }
     }
@@ -1239,13 +1308,16 @@ impl LinkManager {
                 close_later(Arc::new(link), VoiceLinkCloseReason::DONE);
                 return Flow::Continue;
             }
-            Some(PeerState::Linked(existing)) => Some(existing.engine_link),
+            Some(PeerState::Linked(existing)) => {
+                Some((existing.engine_link, existing.share_serial))
+            }
             _ => None,
         };
-        if let Some(engine_link) = replaced {
+        if let Some((engine_link, share_serial)) = replaced {
             if let Some(peer) = self.peers.get_mut(&key) {
                 peer.state = PeerState::AwaitingPeer;
             }
+            self.detach_share(share_serial);
             let _ = self.links.remove(engine_link).await;
         }
         let Some(app) = self.app.upgrade() else {
@@ -1264,17 +1336,29 @@ impl LinkManager {
             return Flow::Continue;
         };
         let standing = voice_standing(&app, hello.room_id, hello.channel_id, hello.account_id);
-        let heard = standing == Some(ScopedVoiceStanding::Speak)
-            && !blocks::is_blocked(&app, hello.account_id);
-        drop(app);
-        let heard = Arc::new(AtomicBool::new(heard));
+        let blocked = blocks::is_blocked(&app, hello.account_id);
+        let heard = standing == Some(ScopedVoiceStanding::Speak) && !blocked;
         let link = Arc::new(link);
+        let carrier = Arc::new(VoiceLinkCarrier::new(
+            Arc::clone(&link),
+            entry.encryption_public_key,
+        ));
+        let shared = app
+            .screen_share_runtime
+            .attach_link(self.share_key(), carrier, blocked);
+        drop(app);
+        let (share_serial, stream_inbox) = match shared {
+            Some((serial, inbox)) => (Some(serial), Some(inbox)),
+            None => (None, None),
+        };
+        let heard = Arc::new(AtomicBool::new(heard));
         let setup = SpaceLinkSetup {
             link: Arc::clone(&link),
             local_device: Arc::clone(&self.local.device),
             peer_encryption_public_key: entry.encryption_public_key,
             peer_heard: Arc::clone(&heard),
             ended: self.ended.clone(),
+            stream_inbox,
         };
         match self.links.add_space_link(setup).await {
             Ok(engine_link) => {
@@ -1284,6 +1368,7 @@ impl LinkManager {
                         engine_link,
                         initiator,
                         heard,
+                        share_serial,
                     });
                     peer.backoff = RETRY_BACKOFF_FIRST;
                 }
@@ -1293,6 +1378,7 @@ impl LinkManager {
                     ?error,
                     "scoped voice links: a link did not join the session"
                 );
+                self.detach_share(share_serial);
                 close_later(link, VoiceLinkCloseReason::DONE);
                 self.retry(key, ScopedVoiceLinkRetry::Failed);
             }
@@ -1315,6 +1401,9 @@ impl LinkManager {
             // A link this manager removed itself.
             return;
         };
+        if let Some(PeerState::Linked(linked)) = self.peers.get(&key).map(|peer| &peer.state) {
+            self.detach_share(linked.share_serial);
+        }
         self.retry(key, ScopedVoiceLinkRetry::Failed);
     }
 

@@ -22,6 +22,7 @@ use hub_core::{
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
     },
+    video_media::{EncryptedVideoFrame, VideoFrameFlags, VideoFrameHeader},
     wire::{
         AudioAdmissionSecret, AudioSessionNonce, WireVersion, derive_audio_admission_capability_id,
     },
@@ -38,6 +39,7 @@ use hub_net::{
         LiveAudioProtocolHandler, LiveAudioResponderService, LiveAudioSession,
         PreparedAudioResponder,
     },
+    voice_link::{read_video_frame, write_video_frame},
 };
 use iroh::SecretKey;
 use tokio::{sync::oneshot, time::timeout};
@@ -150,6 +152,8 @@ struct TestResponder {
     behavior: ServerBehavior,
     commits: Arc<AtomicUsize>,
     datagram: Mutex<Option<oneshot::Sender<Vec<u8>>>>,
+    /// T13: where the one video frame the initiator sends goes, if any.
+    video: Mutex<Option<oneshot::Sender<EncryptedVideoFrame>>>,
 }
 
 impl fmt::Debug for TestResponder {
@@ -246,6 +250,18 @@ impl LiveAudioResponderService for TestResponder {
                 .map_err(|_| AudioHandshakeError::Rejected("datagram receive failed"))?;
             let _ = sender.send(payload.to_vec());
         }
+        let video = self.video.lock().expect("video lock").take();
+        if let Some(video) = video {
+            let mut stream = session
+                .connection()
+                .accept_uni()
+                .await
+                .map_err(|_| AudioHandshakeError::Rejected("video stream accept failed"))?;
+            let frame = read_video_frame(&mut stream)
+                .await
+                .map_err(|_| AudioHandshakeError::Rejected("video frame read failed"))?;
+            let _ = video.send(frame);
+        }
         Ok(())
     }
 }
@@ -321,12 +337,13 @@ impl AudioSessionInitiatorAuth for TestInitiator {
 async fn authenticated_live_audio_admits_datagram_after_ready() {
     let limits = ProtocolLimits::for_protocol(HubProtocol::LiveAudio);
     assert_eq!(limits.max_connections, 16);
-    assert_eq!(limits.max_streams, 16);
+    assert_eq!(limits.max_streams, 80);
     assert_eq!(limits.max_bi_streams, 1);
-    assert_eq!(limits.max_uni_streams, 0);
+    assert_eq!(limits.max_uni_streams, 32);
     let (server, client, fixture) = endpoints_and_fixture().await;
     let commits = Arc::new(AtomicUsize::new(0));
     let (sent, received) = oneshot::channel();
+    let (video_sent, video_received) = oneshot::channel();
     let router = HubRouterBuilder::new(server)
         .accept_handler(
             HubProtocol::LiveAudio,
@@ -337,6 +354,7 @@ async fn authenticated_live_audio_admits_datagram_after_ready() {
                     behavior: ServerBehavior::Valid,
                     commits: commits.clone(),
                     datagram: Mutex::new(Some(sent)),
+                    video: Mutex::new(Some(video_sent)),
                 },
             ),
         )
@@ -378,6 +396,28 @@ async fn authenticated_live_audio_admits_datagram_after_ready() {
     );
     assert_eq!(commits.load(Ordering::Acquire), 2);
 
+    // T13: a screen share's frame crosses on a stream of its own, which a
+    // live-audio connection allows although the endpoint allows none.
+    let header = VideoFrameHeader {
+        codec: AudioCodecProfile::VP8,
+        flags: VideoFrameFlags::KEYFRAME,
+        generation: 3,
+        key_epoch: 1,
+        sequence: 0,
+        capture_timestamp_us: 1,
+        ciphertext_len: 0,
+    };
+    let frame = EncryptedVideoFrame::new(header, vec![0x44; 150_000]).unwrap();
+    let mut stream = session.connection().open_uni().await.unwrap();
+    write_video_frame(&mut stream, &frame).await.unwrap();
+    assert_eq!(
+        timeout(Duration::from_secs(5), video_received)
+            .await
+            .unwrap()
+            .unwrap(),
+        frame
+    );
+
     drop(session);
     client.close().await;
     router.shutdown().await.unwrap();
@@ -412,6 +452,7 @@ async fn live_audio_rejects_authenticated_replay() {
                     behavior: ServerBehavior::Valid,
                     commits: commits.clone(),
                     datagram: Mutex::new(Some(sent)),
+                    video: Mutex::new(None),
                 },
             ),
         )
@@ -462,6 +503,7 @@ async fn assert_rejected(behavior: ServerBehavior, wrong_secret: bool) {
                     behavior,
                     commits: commits.clone(),
                     datagram: Mutex::new(None),
+                    video: Mutex::new(None),
                 },
             ),
         )

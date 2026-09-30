@@ -1,0 +1,497 @@
+//! T13 (`docs/design/screen-share.md`): the screen share's control frames,
+//! its signed frame origin and the `HVF1` header of one video frame stream.
+
+use hub_core::{
+    audio_media::{
+        EncryptedMediaDatagram, EncryptedMediaDatagramError, MediaControlMessage, MediaKeyGrantAad,
+        MediaKeyGrantUnsigned, SignedMediaKeyGrant, decode_encrypted_media_datagram,
+        encode_encrypted_media_datagram,
+    },
+    codec::{decode_canonical_body, encode_canonical_body},
+    domains::{SignatureDomain, signature_preimage},
+    ids::{AccountId, AudioSessionId, DeviceId, EncryptionKeyId, RoomChannelId, RoomId},
+    limits::{
+        MEDIA_KEY_GRANT_LIFETIME_MS, STREAM_CONTROL_BYTES, STREAM_MAX_UNI_STREAMS,
+        VIDEO_FRAME_ENVELOPE_BYTES, VIDEO_FRAME_HEADER_BYTES, VIDEO_FRAME_MAX_BYTES,
+        VIDEO_FRAME_ORIGIN_BYTES, VIDEO_FRAME_PAYLOAD_MAX_BYTES,
+    },
+    message::MessageType,
+    video_media::*,
+    wire::{
+        AudioCodecProfile, ContentKeyCiphertext, Ed25519Signature, HpkeEncapsulation,
+        VideoPayloadDigest, WireVersion,
+    },
+};
+
+const GENERATION: u64 = 0x0102_0304_0506_0708;
+
+fn peer(seed: u8) -> StreamPeer {
+    StreamPeer {
+        account_id: AccountId::from_bytes([seed; 32]),
+        device_id: DeviceId::from_bytes([seed.wrapping_add(1); 32]),
+    }
+}
+
+fn grant() -> SignedMediaKeyGrant {
+    SignedMediaKeyGrant {
+        version: WireVersion::new(),
+        unsigned: MediaKeyGrantUnsigned {
+            version: WireVersion::new(),
+            aad: MediaKeyGrantAad {
+                version: WireVersion::new(),
+                room_id: RoomId::from_bytes([0x01; 32]),
+                channel_id: RoomChannelId::from_bytes([0x02; 32]),
+                session_id: AudioSessionId::from_bytes([0x03; 16]),
+                sender_account_id: AccountId::from_bytes([0x04; 32]),
+                sender_device_id: DeviceId::from_bytes([0x05; 32]),
+                sender_device_generation: u32::MAX,
+                receiver_account_id: AccountId::from_bytes([0x06; 32]),
+                receiver_device_id: DeviceId::from_bytes([0x07; 32]),
+                receiver_device_generation: u32::MAX,
+                receiver_encryption_key_id: EncryptionKeyId::from_bytes([0x08; 32]),
+                key_epoch: u32::MAX,
+                grant_sequence: u64::MAX,
+                issued_at_ms: 1 << 63,
+                expires_at_ms: (1 << 63) + MEDIA_KEY_GRANT_LIFETIME_MS,
+            },
+            hpke_enc: HpkeEncapsulation::from_bytes([0x09; 32]),
+            wrapped_key: ContentKeyCiphertext::from_bytes([0x0a; 48]),
+        },
+        device_signature: Ed25519Signature::from_bytes([0x0b; 64]),
+    }
+}
+
+fn info() -> StreamInfo {
+    StreamInfo {
+        generation: GENERATION,
+        codec: AudioCodecProfile::H264_ANNEXB,
+        width: 1_920,
+        height: 1_080,
+        fps: 30,
+        audio: false,
+    }
+}
+
+fn report() -> StreamReport {
+    StreamReport {
+        generation: GENERATION,
+        interval_ms: 1_000,
+        received_frames: 30,
+        skipped_frames: 2,
+        late_frames: 1,
+        decoder_queue: 1,
+        received_bytes: 300_000,
+    }
+}
+
+/// One control of every kind.
+fn controls() -> Vec<StreamControl> {
+    vec![
+        StreamControl::Watch(StreamWatch {
+            video: false,
+            decoders: VideoDecoders::VP8,
+        }),
+        StreamControl::Stop,
+        StreamControl::Info(info()),
+        StreamControl::Refused(StreamRefusal::UNSUPPORTED_CODEC),
+        StreamControl::Ended {
+            generation: GENERATION,
+        },
+        StreamControl::KeyframeRequest {
+            generation: GENERATION,
+        },
+        StreamControl::Report(report()),
+        StreamControl::KeyGrant(grant()),
+        StreamControl::Capacity(StreamCapacity {
+            generation: GENERATION,
+            children: 8,
+            relayed_children: 2,
+        }),
+        StreamControl::Parent(StreamParent {
+            generation: GENERATION,
+            parent: Some(peer(0x21)),
+            depth: 3,
+        }),
+        StreamControl::Parent(StreamParent {
+            generation: GENERATION,
+            parent: None,
+            depth: 1,
+        }),
+        StreamControl::Child(StreamChild {
+            generation: GENERATION,
+            child: peer(0x31),
+            action: ChildAction::PAUSE,
+        }),
+        StreamControl::Reparent(StreamReparent {
+            generation: GENERATION,
+            parent: peer(0x41),
+            reason: ReparentReason::STALLED,
+        }),
+        StreamControl::CatchingUp {
+            generation: GENERATION,
+        },
+        StreamControl::Progress(StreamProgress {
+            generation: GENERATION,
+            sequence: 4_000,
+        }),
+    ]
+}
+
+fn origin(payload: &[u8]) -> VideoFrameOrigin {
+    VideoFrameOrigin {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes([0x41; 32]),
+        channel_id: RoomChannelId::from_bytes([0x42; 32]),
+        sharer_device_id: DeviceId::from_bytes([0x43; 32]),
+        generation: GENERATION,
+        sequence: 17,
+        capture_timestamp_us: 1_790_000_000_000_000,
+        flags: VideoFrameFlags::KEYFRAME,
+        codec: AudioCodecProfile::VP8,
+        payload_digest: video_payload_digest(payload),
+    }
+}
+
+fn header() -> VideoFrameHeader {
+    VideoFrameHeader {
+        codec: AudioCodecProfile::H264_ANNEXB,
+        flags: VideoFrameFlags::KEYFRAME,
+        generation: GENERATION,
+        key_epoch: 3,
+        sequence: 99,
+        capture_timestamp_us: 1_790_000_000_000_000,
+        ciphertext_len: 4_096,
+    }
+}
+
+#[test]
+fn every_stream_control_round_trips_and_keeps_its_bound() {
+    assert_eq!(STREAM_CONTROL_BYTES, 433);
+    for control in controls() {
+        let encoded = encode_canonical_body(&control).unwrap();
+        assert!(encoded.len() <= STREAM_CONTROL_BYTES, "{control:?}");
+        assert_eq!(
+            decode_canonical_body::<StreamControl>(&encoded).unwrap(),
+            control
+        );
+        // The DM call's control stream carries the same control.
+        let message = MediaControlMessage::Stream(control.clone());
+        assert_eq!(
+            decode_canonical_body::<MediaControlMessage>(&encode_canonical_body(&message).unwrap())
+                .unwrap(),
+            message
+        );
+    }
+    let key_grant = encode_canonical_body(&StreamControl::KeyGrant(grant())).unwrap();
+    assert_eq!(key_grant.len(), STREAM_CONTROL_BYTES);
+    assert_eq!(StreamControl::Info(info()).generation(), Some(GENERATION));
+    assert_eq!(StreamControl::Stop.generation(), None);
+}
+
+#[test]
+fn stream_control_tags_and_codes_are_closed_sets() {
+    for tag in [0, 15, 0x7f] {
+        let mut encoded = encode_canonical_body(&StreamControl::Stop).unwrap();
+        encoded[0] = tag;
+        assert!(
+            decode_canonical_body::<StreamControl>(&encoded).is_err(),
+            "tag {tag}"
+        );
+    }
+    // Refusal, child action and reparent codes are one byte after their tag.
+    for code in [0, 5, 0xff] {
+        let mut refused =
+            encode_canonical_body(&StreamControl::Refused(StreamRefusal::FULL)).unwrap();
+        refused[1] = code;
+        assert!(decode_canonical_body::<StreamControl>(&refused).is_err());
+        assert!(StreamRefusal::from_code(code).is_err());
+        assert!(ChildAction::from_code(code).is_err());
+        assert!(ReparentReason::from_code(code).is_err());
+    }
+    assert_eq!(
+        [1, 2, 3, 4],
+        [
+            StreamRefusal::FULL.code(),
+            StreamRefusal::NOT_LIVE.code(),
+            StreamRefusal::UNSUPPORTED_CODEC.code(),
+            StreamRefusal::UNAVAILABLE.code(),
+        ]
+    );
+    // Decoders: two known bits.
+    for bits in 0..=3 {
+        assert_eq!(VideoDecoders::from_bits(bits).unwrap().bits(), bits);
+    }
+    assert!(VideoDecoders::from_bits(4).is_err());
+    let both = VideoDecoders::H264_ANNEXB | VideoDecoders::VP8;
+    assert!(both.decodes(AudioCodecProfile::H264_ANNEXB));
+    assert!(both.decodes(AudioCodecProfile::VP8));
+    assert!(!both.decodes(AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS));
+    assert!(!VideoDecoders::VP8.decodes(AudioCodecProfile::H264_ANNEXB));
+    assert!(VideoFrameFlags::from_bits(2).is_err());
+}
+
+#[test]
+fn stream_controls_reject_what_is_out_of_bounds() {
+    let invalid = [
+        StreamControl::Ended { generation: 0 },
+        StreamControl::Info(StreamInfo {
+            codec: AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS,
+            ..info()
+        }),
+        StreamControl::Info(StreamInfo { width: 0, ..info() }),
+        StreamControl::Info(StreamInfo {
+            height: 5_000,
+            ..info()
+        }),
+        StreamControl::Info(StreamInfo { fps: 61, ..info() }),
+        StreamControl::Report(StreamReport {
+            late_frames: 31,
+            ..report()
+        }),
+        StreamControl::Capacity(StreamCapacity {
+            generation: GENERATION,
+            children: 9,
+            relayed_children: 0,
+        }),
+        StreamControl::Capacity(StreamCapacity {
+            generation: GENERATION,
+            children: 2,
+            relayed_children: 3,
+        }),
+        StreamControl::Parent(StreamParent {
+            generation: GENERATION,
+            parent: None,
+            depth: 2,
+        }),
+        StreamControl::Parent(StreamParent {
+            generation: GENERATION,
+            parent: Some(peer(0x21)),
+            depth: 5,
+        }),
+        StreamControl::Child(StreamChild {
+            generation: GENERATION,
+            child: StreamPeer {
+                account_id: AccountId::from_bytes([0; 32]),
+                device_id: DeviceId::from_bytes([1; 32]),
+            },
+            action: ChildAction::ADD,
+        }),
+    ];
+    for control in invalid {
+        assert!(control.validate_shape().is_err(), "{control:?}");
+        assert!(encode_canonical_body(&control).is_err(), "{control:?}");
+    }
+}
+
+#[test]
+fn a_signed_frame_round_trips_and_names_its_payload() {
+    assert_eq!(VIDEO_FRAME_ORIGIN_BYTES, 163);
+    assert_eq!(VIDEO_FRAME_ENVELOPE_BYTES, 245);
+    assert_eq!(
+        VIDEO_FRAME_PAYLOAD_MAX_BYTES + VIDEO_FRAME_ENVELOPE_BYTES,
+        VIDEO_FRAME_MAX_BYTES
+    );
+    let payload = vec![0x5a; 1_000];
+    let maximal = VideoFrameOrigin {
+        generation: u64::MAX,
+        sequence: u64::MAX,
+        capture_timestamp_us: u64::MAX,
+        ..origin(&payload)
+    };
+    assert!(encode_canonical_body(&maximal).unwrap().len() <= VIDEO_FRAME_ORIGIN_BYTES);
+    // The sharer signs the origin under its own domain.
+    assert_eq!(
+        SignatureDomain::VideoFrame.as_bytes(),
+        b"hub.video-frame-signature.v1"
+    );
+    assert_eq!(
+        SignatureDomain::VideoFrame.message_type(),
+        MessageType::LiveAudio
+    );
+    signature_preimage(
+        SignatureDomain::VideoFrame,
+        &encode_canonical_body(&maximal).unwrap(),
+    )
+    .unwrap();
+
+    let frame = SignedVideoFrame {
+        origin: origin(&payload),
+        signature: Ed25519Signature::from_bytes([0x61; 64]),
+        payload: payload.clone(),
+    };
+    let plaintext = frame.encode().unwrap();
+    assert_eq!(SignedVideoFrame::decode(&plaintext).unwrap(), frame);
+    let parts = SignedVideoFrame::parse(&plaintext).unwrap();
+    assert_eq!(parts.origin, frame.origin);
+    assert_eq!(&plaintext[parts.payload_offset..], payload.as_slice());
+
+    // A payload changed after signing no longer matches its digest.
+    let mut changed = plaintext.clone();
+    let last = changed.len() - 1;
+    changed[last] ^= 1;
+    assert!(matches!(
+        SignedVideoFrame::decode(&changed),
+        Err(VideoFrameError::PayloadDigest)
+    ));
+    // Cut short, or with a digest of another payload, it is refused.
+    assert!(SignedVideoFrame::decode(&plaintext[..40]).is_err());
+    let mismatched = SignedVideoFrame {
+        payload: vec![0x5b; 1_000],
+        ..frame.clone()
+    };
+    assert!(matches!(
+        mismatched.encode(),
+        Err(VideoFrameError::PayloadDigest)
+    ));
+    let empty = SignedVideoFrame {
+        origin: origin(&[]),
+        payload: Vec::new(),
+        ..frame
+    };
+    assert!(matches!(
+        empty.encode(),
+        Err(VideoFrameError::PayloadSize(0))
+    ));
+    assert_ne!(
+        video_payload_digest(&payload),
+        VideoPayloadDigest::from_bytes(*blake3::hash(&payload).as_bytes()),
+        "the digest is domain separated"
+    );
+
+    // An origin names a video codec and a share.
+    for invalid in [
+        VideoFrameOrigin {
+            codec: AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS,
+            ..origin(&payload)
+        },
+        VideoFrameOrigin {
+            generation: 0,
+            ..origin(&payload)
+        },
+        VideoFrameOrigin {
+            room_id: RoomId::from_bytes([0; 32]),
+            ..origin(&payload)
+        },
+    ] {
+        assert!(encode_canonical_body(&invalid).is_err());
+    }
+}
+
+#[test]
+fn a_video_frame_header_round_trips_and_keeps_its_bounds() {
+    assert_eq!(VIDEO_FRAME_HEADER_BYTES, 41);
+    assert_eq!(STREAM_MAX_UNI_STREAMS, 32);
+    let encoded = header().encode().unwrap();
+    assert_eq!(&encoded[..4], b"HVF1");
+    assert_eq!(VideoFrameHeader::decode(&encoded).unwrap(), header());
+
+    let mut magic = encoded;
+    magic[0] = b'X';
+    assert!(matches!(
+        VideoFrameHeader::decode(&magic),
+        Err(VideoFrameError::Magic)
+    ));
+    let mut version = encoded;
+    version[4] = 2;
+    assert!(matches!(
+        VideoFrameHeader::decode(&version),
+        Err(VideoFrameError::Version(2))
+    ));
+    let mut audio = encoded;
+    audio[6] = 1;
+    assert!(VideoFrameHeader::decode(&audio).is_err());
+    let mut flags = encoded;
+    flags[8] = 0x80;
+    assert!(VideoFrameHeader::decode(&flags).is_err());
+
+    let invalid = [
+        VideoFrameHeader {
+            generation: 0,
+            ..header()
+        },
+        VideoFrameHeader {
+            key_epoch: 0,
+            ..header()
+        },
+        VideoFrameHeader {
+            ciphertext_len: 0,
+            ..header()
+        },
+        VideoFrameHeader {
+            ciphertext_len: u32::try_from(VIDEO_FRAME_MAX_BYTES + 1).unwrap(),
+            ..header()
+        },
+    ];
+    for header in invalid {
+        assert!(header.encode().is_err(), "{header:?}");
+    }
+    let mut oversize = encoded;
+    oversize[37..41].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(matches!(
+        VideoFrameHeader::decode(&oversize),
+        Err(VideoFrameError::CiphertextSize(_))
+    ));
+
+    // A header names the ciphertext it carries.
+    let frame = EncryptedVideoFrame::new(header(), vec![0x33; 10]).unwrap();
+    assert_eq!(frame.header.ciphertext_len, 10);
+    assert!(EncryptedVideoFrame::new(header(), Vec::new()).is_err());
+
+    // The header repeats what the sharer signed.
+    let payload = [0x77; 8];
+    let signed = VideoFrameOrigin {
+        codec: AudioCodecProfile::H264_ANNEXB,
+        capture_timestamp_us: header().capture_timestamp_us,
+        ..origin(&payload)
+    };
+    assert!(header().matches(&signed));
+    assert!(
+        !VideoFrameHeader {
+            flags: VideoFrameFlags::NONE,
+            ..header()
+        }
+        .matches(&signed)
+    );
+}
+
+#[test]
+fn a_call_video_session_is_its_own() {
+    let call = AudioSessionId::from_bytes([0x71; 16]);
+    let video = derive_call_video_session_id(call);
+    assert_ne!(video, call);
+    assert_eq!(video, derive_call_video_session_id(call));
+    assert_ne!(
+        video,
+        derive_call_video_session_id(AudioSessionId::from_bytes([0x72; 16]))
+    );
+}
+
+#[test]
+fn an_audio_datagram_never_carries_a_video_codec() {
+    let session_id = AudioSessionId::from_bytes([0x81; 16]);
+    let datagram = EncryptedMediaDatagram {
+        session_id,
+        receiver_device_id: DeviceId::from_bytes([0x82; 32]),
+        key_epoch: 1,
+        sequence: 1,
+        codec: AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS,
+        ciphertext: vec![0x83; 40],
+    };
+    let mut encoded = encode_encrypted_media_datagram(&datagram).unwrap();
+    for codec in [AudioCodecProfile::H264_ANNEXB, AudioCodecProfile::VP8] {
+        let video = EncryptedMediaDatagram {
+            codec,
+            ..datagram.clone()
+        };
+        assert_eq!(
+            video.validate(),
+            Err(EncryptedMediaDatagramError::InvalidCodec)
+        );
+        // The codec's two bytes follow the magic and version.
+        encoded[6..8].copy_from_slice(&codec.code().to_le_bytes());
+        assert_eq!(
+            decode_encrypted_media_datagram(&encoded, session_id),
+            Err(EncryptedMediaDatagramError::InvalidCodec)
+        );
+    }
+}
