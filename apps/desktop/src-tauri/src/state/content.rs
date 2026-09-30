@@ -1,11 +1,11 @@
 use std::sync::atomic::Ordering;
 
 use hub_app::{
-    ContentResourceCondition, ContentResourceDecision, LocalDiagnosticDirection,
-    LocalDiagnosticOutcome, LocalDiagnosticProtocol, evaluate_content_resource_policy,
-    replace_content_resource_policy,
+    ContentResourceCondition, ContentResourceDecision, ContentResourceSignals,
+    LocalDiagnosticDirection, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
+    enforce_content_custody, evaluate_content_resource_policy, replace_content_resource_policy,
 };
-use hub_store::{ContentLeaseKind, ContentResourceConditionPolicy, ContentResourcePolicy};
+use hub_store::{ContentResourceConditionPolicy, ContentResourcePolicy};
 use serde::{Deserialize, Serialize};
 
 use super::{DesktopState, DesktopStateError};
@@ -49,8 +49,13 @@ pub struct ContentResourceSettingsResponse {
     retention_ms: u64,
     network_signal: ContentConditionSnapshot,
     battery_signal: ContentConditionSnapshot,
+    /// The copies of other people's files this device keeps, which the disk
+    /// and content limits govern (test round 1, T38).
     ciphertext_bytes: u64,
     content_count: u32,
+    /// The user's own uploads, always kept and served.
+    own_ciphertext_bytes: u64,
+    own_content_count: u32,
     decision: ContentDecisionSnapshot,
 }
 
@@ -78,8 +83,6 @@ enum ContentDecisionSnapshot {
     BandwidthLimit,
     NetworkConstrained,
     BatteryConstrained,
-    DiskLimit,
-    ContentCountLimit,
     ServeConcurrencyLimit,
 }
 
@@ -155,9 +158,26 @@ impl DesktopState {
         .map_err(|_| DesktopStateError::ContentResourcePolicy)?;
         let signals = *self.content_resource_signals.borrow();
         self.content_resource_signals.send_replace(signals);
+        // Test round 1, T38: lowered limits release copies at once, so the
+        // usage the page shows next already obeys them. Best effort: the
+        // content maintenance pass retries what this cannot release.
+        if let Ok(now_ms) = super::now_ms() {
+            let _ = enforce_content_custody(&self.app, now_ms).await;
+        }
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         self.build_content_resource_settings(revision)
             .map_err(|_| DesktopStateError::ContentResourcePolicyRefreshPending)
+    }
+
+    /// Records this device's metered-network and battery conditions (test
+    /// round 1, T38, `crate::content_signals`), which the content server
+    /// reads for every copy it serves. `true` when they changed.
+    pub(crate) fn set_content_resource_signals(&self, signals: ContentResourceSignals) -> bool {
+        self.content_resource_signals.send_if_modified(|current| {
+            let changed = *current != signals;
+            *current = signals;
+            changed
+        })
     }
 
     pub(super) fn recent_content_provider_activity(
@@ -184,15 +204,11 @@ impl DesktopState {
         &self,
         revision: u64,
     ) -> Result<ContentResourceSettingsResponse, DesktopStateError> {
+        // The decision is whether this device reshares now, under the
+        // settings and conditions; the transfers running at this moment are
+        // the content server's alone to count.
         let signals = *self.content_resource_signals.borrow();
-        let active_serves = self
-            .app
-            .store()
-            .content_pins()
-            .active_lease_count(ContentLeaseKind::Serve)
-            .map_err(|_| DesktopStateError::ContentResourcePolicy)?;
-        let active_serves = u16::try_from(active_serves).unwrap_or(u16::MAX);
-        let evaluation = evaluate_content_resource_policy(&self.app, signals, active_serves, 0, 0)
+        let evaluation = evaluate_content_resource_policy(&self.app, signals, 0)
             .map_err(|_| DesktopStateError::ContentResourcePolicy)?;
         let policy = evaluation.policy.policy;
         Ok(ContentResourceSettingsResponse {
@@ -211,6 +227,8 @@ impl DesktopState {
             battery_signal: signals.battery.into(),
             ciphertext_bytes: evaluation.usage.ciphertext_bytes,
             content_count: evaluation.usage.content_count,
+            own_ciphertext_bytes: evaluation.usage.own_ciphertext_bytes,
+            own_content_count: evaluation.usage.own_content_count,
             decision: evaluation.decision.into(),
         })
     }
@@ -274,8 +292,6 @@ impl From<ContentResourceDecision> for ContentDecisionSnapshot {
             ContentResourceDecision::BandwidthLimit => Self::BandwidthLimit,
             ContentResourceDecision::NetworkConstrained => Self::NetworkConstrained,
             ContentResourceDecision::BatteryConstrained => Self::BatteryConstrained,
-            ContentResourceDecision::DiskLimit => Self::DiskLimit,
-            ContentResourceDecision::ContentCountLimit => Self::ContentCountLimit,
             ContentResourceDecision::ServeConcurrencyLimit => Self::ServeConcurrencyLimit,
         }
     }

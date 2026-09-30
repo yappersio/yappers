@@ -309,7 +309,7 @@ impl ScopedRoomUseCases {
         let avatar = &current.avatar;
 
         let key = PhysicalBlobKey::from_bytes(*avatar.ciphertext_blob_hash.as_bytes());
-        if self.app.store().physical_blobs().get(key)?.is_none() {
+        if !self.app.store().physical_blobs().is_held(key)? {
             return Err(ScopedRoomError::SpaceAvatarNotDownloaded { room_id });
         }
 
@@ -370,7 +370,7 @@ impl ScopedRoomUseCases {
         };
         let content_id = derive_space_avatar_content_id(room_id, current.avatar.image.branding_id);
         let key = PhysicalBlobKey::from_bytes(*current.avatar.ciphertext_blob_hash.as_bytes());
-        let available = self.app.store().physical_blobs().get(key)?.is_some();
+        let available = self.app.store().physical_blobs().is_held(key)?;
         let author_account_id =
             authoring::find_scope_operation(store, space, current.operation_id)?
                 .map(|operation| operation.unsigned.id_body.author_account_id);

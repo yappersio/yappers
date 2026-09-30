@@ -59,6 +59,17 @@ async fn blob_provider_enforces_reseed_policy_and_releases_serve_leases() {
         now_ms,
     );
 
+    // Test round 1, T38: resharing is on by default, so it starts off here.
+    replace_content_resource_policy(
+        &app,
+        0,
+        ContentResourcePolicy {
+            enabled: false,
+            ..ContentResourcePolicy::default()
+        },
+    )
+    .unwrap();
+
     let (_signals_tx, signals_rx) = tokio::sync::watch::channel(SIGNALS);
     let runtime = ContentServePolicyRuntime::spawn(
         Arc::clone(&app),
@@ -117,7 +128,7 @@ async fn blob_provider_enforces_reseed_policy_and_releases_serve_leases() {
         enabled: true,
         ..ContentResourcePolicy::default()
     };
-    replace_content_resource_policy(&app, 0, policy).unwrap();
+    replace_content_resource_policy(&app, 1, policy).unwrap();
     let downloaded = tokio::time::timeout(
         TEST_TIMEOUT,
         client_store.download_ciphertext(

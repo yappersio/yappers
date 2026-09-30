@@ -27,7 +27,10 @@
 //! queued like any DM. That pin is what the content server
 //! (`crate::content_serve`) serves directly: a GET for the exact hash, from a
 //! device that learned it from the DM. The sender's device keeps serving its
-//! files for as long as it keeps them.
+//! files for as long as it keeps them, whatever the contribution settings
+//! say. A recipient's copy (`ReceivedCopy`) is never served; it counts toward
+//! the contribution settings' limits, which may release it (test round 1,
+//! T38: `crate::enforce_content_custody`), and a later fetch brings it back.
 //!
 //! # Offline peers
 //!
@@ -606,6 +609,9 @@ async fn open_local_attachment(
     if stored.ciphertext_size != attachment.ciphertext_bytes {
         return Err(DirectMessageAttachmentError::CiphertextSizeMismatch);
     }
+    // Test round 1, T38: opening a received file is a use, the recency the
+    // contribution settings release copies by.
+    crate::content_resource_policy::note_content_use(app, attachment.ciphertext_blob_hash);
     Ok(OpenedAttachment {
         attachment,
         ciphertext: SyncIoBridge::new(reader),

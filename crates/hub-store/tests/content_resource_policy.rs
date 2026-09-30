@@ -19,23 +19,30 @@ fn enabled_policy() -> ContentResourcePolicy {
     }
 }
 
+/// Test round 1, T38 (owner, 2026-09-29: "on, with sensible limits").
 #[test]
-fn default_is_revision_zero_and_conservative() {
+fn default_is_revision_zero_and_on_with_sensible_limits() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
 
     let record = store.content_resource_policy().get().unwrap();
 
     assert_eq!(record.revision, 0);
-    assert!(!record.policy.enabled);
+    assert!(record.policy.enabled);
+    assert!(!record.policy.paused);
+    assert_eq!(record.policy.max_disk_bytes, 2 * 1024 * 1024 * 1024);
+    assert_eq!(record.policy.max_serve_concurrency, 2);
+    assert_eq!(record.policy.max_upload_bytes_per_second, 1024 * 1024);
     assert_eq!(
         record.policy.network_condition,
-        ContentResourceConditionPolicy::RequireAllowed
+        ContentResourceConditionPolicy::AllowUnknown
     );
     assert_eq!(
         record.policy.battery_condition,
-        ContentResourceConditionPolicy::RequireAllowed
+        ContentResourceConditionPolicy::AllowUnknown
     );
+    assert_eq!(record.policy.retention_ms, 30 * 24 * 60 * 60 * 1_000);
+    record.policy.validate().unwrap();
 }
 
 #[test]

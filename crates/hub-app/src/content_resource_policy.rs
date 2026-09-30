@@ -1,9 +1,38 @@
+//! The contribution settings (test round 1, T38): whether and how this device
+//! serves the copies it keeps of other people's files, and how much of them
+//! it keeps.
+//!
+//! # What they govern
+//!
+//! - **Serving.** `crate::content_serve` serves a copy of another account's
+//!   Space attachment (`hub_store::PhysicalBlobOwnerKind::ScopedAttachmentCopy`)
+//!   only while [`resharing_decision`] allows it, at most
+//!   `max_serve_concurrency` at once and at `max_upload_bytes_per_second`.
+//!   The user's own uploads -- Space attachments and avatars the local account
+//!   authored, DM files it sent -- are always served while online, whatever
+//!   the settings say. A DM file this device received is never served: only
+//!   its sender serves it.
+//! - **Keeping.** [`enforce_content_custody`] releases copies -- of others'
+//!   Space attachments and avatars, and DM files this device received -- the
+//!   least recently used first, until they fit `max_disk_bytes` and
+//!   `max_content_count`, and releases every copy unused for `retention_ms`.
+//!   The user's own uploads are never released and do not count against the
+//!   limits.
+//!
+//! A value of 0 means never: no copy kept, no upload, no concurrent
+//! transfer. A retention of 0 releases no copy by age alone.
+
 use hub_store::{
     ContentResourceConditionPolicy, ContentResourcePolicy, ContentResourcePolicyRecord,
     ContentResourcePolicyStoreError,
 };
 
 use crate::HubApp;
+
+mod custody;
+
+pub(crate) use custody::note_content_use;
+pub use custody::{ContentCustodyReport, enforce_content_custody};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContentResourceCondition {
@@ -28,13 +57,20 @@ impl ContentResourceSignals {
     }
 }
 
+/// What this device holds, split by whose it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContentResourceUsage {
+    /// The copies of other people's files this device keeps: what the disk
+    /// and content limits govern.
     pub ciphertext_bytes: u64,
     pub content_count: u32,
+    /// The user's own uploads, always kept and served.
+    pub own_ciphertext_bytes: u64,
+    pub own_content_count: u32,
     pub active_serves: u16,
 }
 
+/// Whether this device serves copies of other people's files right now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContentResourceDecision {
     Allowed,
@@ -43,8 +79,6 @@ pub enum ContentResourceDecision {
     BandwidthLimit,
     NetworkConstrained,
     BatteryConstrained,
-    DiskLimit,
-    ContentCountLimit,
     ServeConcurrencyLimit,
 }
 
@@ -55,55 +89,16 @@ pub struct ContentResourceEvaluation {
     pub decision: ContentResourceDecision,
 }
 
+/// The settings, what this device holds, and whether it reshares now, with
+/// `active_serves` copies being served.
 pub fn evaluate_content_resource_policy(
     app: &HubApp,
     signals: ContentResourceSignals,
     active_serves: u16,
-    additional_ciphertext_bytes: u64,
-    additional_content_count: u32,
 ) -> Result<ContentResourceEvaluation, ContentResourcePolicyError> {
     let policy = app.store().content_resource_policy().get()?;
-    let mut ciphertext_bytes = 0_u64;
-    let mut content_count = 0_u32;
-    for record in app.store().content_pins().list()? {
-        ciphertext_bytes = ciphertext_bytes
-            .checked_add(record.ciphertext_bytes)
-            .ok_or(ContentResourcePolicyError::UsageOverflow)?;
-        content_count = content_count
-            .checked_add(1)
-            .ok_or(ContentResourcePolicyError::UsageOverflow)?;
-    }
-    ciphertext_bytes = ciphertext_bytes
-        .checked_add(additional_ciphertext_bytes)
-        .ok_or(ContentResourcePolicyError::UsageOverflow)?;
-    content_count = content_count
-        .checked_add(additional_content_count)
-        .ok_or(ContentResourcePolicyError::UsageOverflow)?;
-    let usage = ContentResourceUsage {
-        ciphertext_bytes,
-        content_count,
-        active_serves,
-    };
-    let settings = &policy.policy;
-    let decision = if !settings.enabled {
-        ContentResourceDecision::Disabled
-    } else if settings.paused {
-        ContentResourceDecision::Paused
-    } else if settings.max_upload_bytes_per_second == 0 {
-        ContentResourceDecision::BandwidthLimit
-    } else if !condition_permitted(settings.network_condition, signals.network) {
-        ContentResourceDecision::NetworkConstrained
-    } else if !condition_permitted(settings.battery_condition, signals.battery) {
-        ContentResourceDecision::BatteryConstrained
-    } else if active_serves >= settings.max_serve_concurrency {
-        ContentResourceDecision::ServeConcurrencyLimit
-    } else if ciphertext_bytes > settings.max_disk_bytes {
-        ContentResourceDecision::DiskLimit
-    } else if content_count > settings.max_content_count {
-        ContentResourceDecision::ContentCountLimit
-    } else {
-        ContentResourceDecision::Allowed
-    };
+    let usage = custody::usage(app, active_serves)?;
+    let decision = resharing_decision(&policy.policy, signals, active_serves);
     Ok(ContentResourceEvaluation {
         policy,
         usage,
@@ -127,36 +122,47 @@ pub fn authorize_content_reseeding(
     signals: ContentResourceSignals,
     active_serves: u16,
 ) -> Result<ContentResourceEvaluation, ContentResourcePolicyError> {
-    let evaluation = evaluate_content_resource_policy(app, signals, active_serves, 0, 0)?;
+    let evaluation = evaluate_content_resource_policy(app, signals, active_serves)?;
     if evaluation.decision != ContentResourceDecision::Allowed {
         return Err(ContentResourcePolicyError::Denied(evaluation.decision));
     }
     Ok(evaluation)
 }
 
+/// [`resharing_decision`] against the stored settings, without counting what
+/// this device holds: what the serving hot path reads.
 pub(crate) fn evaluate_content_resource_runtime(
     app: &HubApp,
     signals: ContentResourceSignals,
     active_serves: u16,
 ) -> Result<(ContentResourcePolicyRecord, ContentResourceDecision), ContentResourcePolicyError> {
     let policy = app.store().content_resource_policy().get()?;
-    let settings = &policy.policy;
-    let decision = if !settings.enabled {
+    let decision = resharing_decision(&policy.policy, signals, active_serves);
+    Ok((policy, decision))
+}
+
+/// Whether one more copy may be served with `active_serves` already being
+/// served, under `policy` and the device's current `signals`.
+pub(crate) fn resharing_decision(
+    policy: &ContentResourcePolicy,
+    signals: ContentResourceSignals,
+    active_serves: u16,
+) -> ContentResourceDecision {
+    if !policy.enabled {
         ContentResourceDecision::Disabled
-    } else if settings.paused {
+    } else if policy.paused {
         ContentResourceDecision::Paused
-    } else if settings.max_upload_bytes_per_second == 0 {
+    } else if policy.max_upload_bytes_per_second == 0 {
         ContentResourceDecision::BandwidthLimit
-    } else if !condition_permitted(settings.network_condition, signals.network) {
+    } else if !condition_permitted(policy.network_condition, signals.network) {
         ContentResourceDecision::NetworkConstrained
-    } else if !condition_permitted(settings.battery_condition, signals.battery) {
+    } else if !condition_permitted(policy.battery_condition, signals.battery) {
         ContentResourceDecision::BatteryConstrained
-    } else if active_serves >= settings.max_serve_concurrency {
+    } else if active_serves >= policy.max_serve_concurrency {
         ContentResourceDecision::ServeConcurrencyLimit
     } else {
         ContentResourceDecision::Allowed
-    };
-    Ok((policy, decision))
+    }
 }
 
 fn condition_permitted(
@@ -180,8 +186,12 @@ pub enum ContentResourcePolicyError {
     Denied(ContentResourceDecision),
     #[error("content resource usage arithmetic overflowed")]
     UsageOverflow,
+    #[error("managed content operations are closed")]
+    ContentClosed,
     #[error(transparent)]
     Policy(#[from] ContentResourcePolicyStoreError),
     #[error(transparent)]
     ContentPin(#[from] hub_store::ContentPinStoreError),
+    #[error(transparent)]
+    PhysicalBlob(#[from] hub_store::PhysicalBlobStoreError),
 }

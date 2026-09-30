@@ -717,9 +717,17 @@ async fn content_resource_settings_update_unknown_overrides_and_persist() {
 
     let initial = serde_json::to_value(state.content_resource_settings().await.unwrap()).unwrap();
     assert_eq!(initial["policyRevision"], 0);
-    assert_eq!(initial["enabled"], false);
+    assert_eq!(initial["enabled"], true);
+    assert_eq!(initial["maxDiskBytes"], 2_147_483_648_u64);
+    assert_eq!(initial["maxServeConcurrency"], 2);
+    assert_eq!(initial["maxUploadBytesPerSecond"], 1_048_576_u64);
+    assert_eq!(initial["networkCondition"], "allow_unknown");
+    assert_eq!(initial["batteryCondition"], "allow_unknown");
     assert_eq!(initial["networkSignal"], "unknown");
     assert_eq!(initial["batterySignal"], "unknown");
+    assert_eq!(initial["decision"], "allowed");
+    assert_eq!(initial["ciphertextBytes"], 0);
+    assert_eq!(initial["ownCiphertextBytes"], 0);
 
     let input = serde_json::from_value(serde_json::json!({
         "expectedRevision": 0,
@@ -750,24 +758,38 @@ async fn content_resource_settings_update_unknown_overrides_and_persist() {
     assert_eq!(reloaded["maxDiskBytes"], 1_073_741_824_u64);
     assert_eq!(reloaded["networkCondition"], "allow_unknown");
 
-    for marker in [61_u8, 62] {
+    // Test round 1, T38: 0 concurrent transfers means never.
+    let input = serde_json::from_value(serde_json::json!({
+        "expectedRevision": 1,
+        "enabled": true,
+        "paused": false,
+        "maxDiskBytes": 1_073_741_824_u64,
+        "maxContentCount": 1_000,
+        "maxServeConcurrency": 0,
+        "maxUploadBytesPerSecond": 1_048_576_u64,
+        "networkCondition": "allow_unknown",
+        "batteryCondition": "allow_unknown",
+        "retentionMs": 86_400_000_u64
+    }))
+    .unwrap();
+    let never = serde_json::to_value(
         state
-            .app
-            .store()
-            .content_pins()
-            .acquire_lease(
-                hub_core::ids::ContentId::from_bytes([marker; 32]),
-                hub_core::ids::CiphertextBlobHash::from_bytes([marker.wrapping_add(1); 32]),
-                1,
-                hub_store::ContentLeaseToken::from_bytes([marker; 16]),
-                hub_store::ContentLeaseKind::Serve,
-                now_ms().unwrap(),
-                10_000,
-            )
-            .unwrap();
-    }
-    let saturated = serde_json::to_value(state.content_resource_settings().await.unwrap()).unwrap();
-    assert_eq!(saturated["decision"], "serve_concurrency_limit");
+            .replace_content_resource_settings(input)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(never["decision"], "serve_concurrency_limit");
+
+    // A constrained signal the platform reports reaches the decision.
+    let changed = state.set_content_resource_signals(hub_app::ContentResourceSignals {
+        network: hub_app::ContentResourceCondition::Constrained,
+        battery: hub_app::ContentResourceCondition::Allowed,
+    });
+    assert!(changed);
+    let metered = serde_json::to_value(state.content_resource_settings().await.unwrap()).unwrap();
+    assert_eq!(metered["networkSignal"], "constrained");
+    assert_eq!(metered["decision"], "network_constrained");
 }
 
 #[cfg(windows)]

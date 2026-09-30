@@ -37,7 +37,8 @@
 //!    session serves, reused here rather than restated -- otherwise
 //!    [`RoomScopedAttachmentPermitRefusal::SCOPE_NOT_VISIBLE`].
 //! 3. This device custodies the blob: a
-//!    `hub_store::PhysicalBlobOwnerKind::ScopedAttachment` owner exists for
+//!    `hub_store::PhysicalBlobOwnerKind::ScopedAttachment` owner (or, for a
+//!    downloaded copy, `ScopedAttachmentCopy`, test round 1, T38) exists for
 //!    the origin's own content id -- otherwise
 //!    [`RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED`].
 //! 4. The attachment is still live:
@@ -187,6 +188,7 @@ impl ScopedRoomUseCases {
             matches!(
                 owner.kind,
                 PhysicalBlobOwnerKind::ScopedAttachment(content_id)
+                    | PhysicalBlobOwnerKind::ScopedAttachmentCopy(content_id)
                     if content_id == binding.content_id
             )
         });
@@ -293,6 +295,7 @@ impl ScopedRoomUseCases {
             matches!(
                 owner.kind,
                 PhysicalBlobOwnerKind::ScopedAttachment(owned_content_id)
+                    | PhysicalBlobOwnerKind::ScopedAttachmentCopy(owned_content_id)
                     if owned_content_id == content_id
             )
         });

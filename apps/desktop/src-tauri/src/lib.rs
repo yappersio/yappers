@@ -2,6 +2,7 @@ mod app_lock_commands;
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 pub mod audio;
 mod commands;
+mod content_signals;
 mod deadhand_commands;
 mod dm_attachment_commands;
 mod dm_call_commands;
@@ -109,6 +110,7 @@ pub fn run() {
             spawn_network_start(app.handle().clone());
             spawn_content_storage_start(app.handle().clone());
             spawn_content_gc(app.handle().clone());
+            content_signals::spawn(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

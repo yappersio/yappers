@@ -12,7 +12,8 @@ const VERSION: u16 = 2;
 // Store schema 60 dropped the legacy room-branding and Space-attachment
 // owners, lease scopes and claim tags, so every owner, lease and claim tag
 // now names exactly one content id: kind 1 is plain content, kind 2 a scoped
-// attachment (ADR 0055 plan slices S23b2 and S23c1).
+// attachment (ADR 0055 plan slices S23b2 and S23c1), kind 3 a downloaded copy
+// of another account's scoped attachment (test round 1, T38).
 const OWNER_VERSION: u16 = 4;
 const LEASE_VERSION: u16 = 4;
 const CLAIM_VERSION: u16 = 5;
@@ -128,6 +129,7 @@ fn owner_kind_code(kind: &PhysicalBlobOwnerKind) -> (u8, ContentId) {
     match kind {
         PhysicalBlobOwnerKind::Content(content_id) => (1, *content_id),
         PhysicalBlobOwnerKind::ScopedAttachment(content_id) => (2, *content_id),
+        PhysicalBlobOwnerKind::ScopedAttachmentCopy(content_id) => (3, *content_id),
     }
 }
 pub(super) fn owner_locator(owner: &PhysicalBlobOwner) -> Result<Vec<u8>, PhysicalBlobStoreError> {
@@ -143,7 +145,7 @@ pub(super) fn decode_owner_key(
     let key = decode_record_key(&bytes[..32])?;
     let locator = bytes[32..].to_vec();
     match (locator.first().copied(), locator.len()) {
-        (Some(1 | 2), 33) => Ok((key, locator)),
+        (Some(1..=3), 33) => Ok((key, locator)),
         _ => Err(PhysicalBlobStoreError::InvalidRecord),
     }
 }
@@ -236,6 +238,7 @@ pub(super) fn decode_owner(
     let kind = match value.kind {
         1 => PhysicalBlobOwnerKind::Content(value.content_id),
         2 => PhysicalBlobOwnerKind::ScopedAttachment(value.content_id),
+        3 => PhysicalBlobOwnerKind::ScopedAttachmentCopy(value.content_id),
         _ => return Err(PhysicalBlobStoreError::InvalidRecord),
     };
     Ok(PhysicalBlobOwner { kind })

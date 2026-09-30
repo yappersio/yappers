@@ -222,9 +222,10 @@ pub use content_reconcile::{
     ContentPinReconciliationError, ContentPinReconciliationReport, reconcile_content_pins,
 };
 pub use content_resource_policy::{
-    ContentResourceCondition, ContentResourceDecision, ContentResourceEvaluation,
-    ContentResourcePolicyError, ContentResourceSignals, ContentResourceUsage,
-    authorize_content_reseeding, evaluate_content_resource_policy, replace_content_resource_policy,
+    ContentCustodyReport, ContentResourceCondition, ContentResourceDecision,
+    ContentResourceEvaluation, ContentResourcePolicyError, ContentResourceSignals,
+    ContentResourceUsage, authorize_content_reseeding, enforce_content_custody,
+    evaluate_content_resource_policy, replace_content_resource_policy,
 };
 pub use content_serve::ContentServePolicyRuntime;
 pub use content_transfer::{ContentOfferOutboundError, send_content_offer};

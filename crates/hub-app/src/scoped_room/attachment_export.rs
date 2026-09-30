@@ -266,6 +266,12 @@ impl ScopedRoomUseCases {
         let (stored, reader) = blobs
             .open_verified_ciphertext(commitment.binding.ciphertext_blob_hash)
             .await?;
+        // Test round 1, T38: opening a copy is a use, the recency the
+        // contribution settings release copies by.
+        crate::content_resource_policy::note_content_use(
+            &self.app,
+            commitment.binding.ciphertext_blob_hash,
+        );
 
         Ok(OpenedAttachment {
             epoch_key,

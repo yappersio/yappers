@@ -13,9 +13,10 @@ use super::{
     model::{
         MAX_PHYSICAL_BLOB_BYTES_TOTAL, MAX_PHYSICAL_BLOB_LEASE_TTL_MS, MAX_PHYSICAL_BLOB_LEASES,
         MAX_PHYSICAL_BLOB_LEASES_PER_BLOB, MAX_PHYSICAL_BLOB_OWNERS, MAX_PHYSICAL_BLOB_RECORDS,
-        PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobApply, PhysicalBlobKey, PhysicalBlobLease,
-        PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner,
-        PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobServeClass, PhysicalBlobStoreError,
+        PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobApply, PhysicalBlobCustody, PhysicalBlobKey,
+        PhysicalBlobLease, PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken,
+        PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobServeClass,
+        PhysicalBlobStoreError,
     },
 };
 use crate::StoreError;
@@ -46,6 +47,66 @@ pub(crate) fn owners_in_read(
     let table = read.open_table(OWNERS).map_err(StoreError::from)?;
     list_owners(&table, key, limit)
 }
+
+/// Every record at least one owner holds, with its owners' kinds, in key
+/// order (test round 1, T38). One pass over the owner table.
+pub(crate) fn custody_in_read(
+    read: &redb::ReadTransaction,
+) -> Result<Vec<PhysicalBlobCustody>, PhysicalBlobStoreError> {
+    let owners = read.open_table(OWNERS).map_err(StoreError::from)?;
+    let records = read.open_table(RECORDS).map_err(StoreError::from)?;
+    let mut held = BTreeMap::<PhysicalBlobKey, Vec<PhysicalBlobOwnerKind>>::new();
+    for row in owners.iter().map_err(StoreError::from)? {
+        let (stored_key, value) = row.map_err(StoreError::from)?;
+        let (key, _) = decode_owner_key(stored_key.value())?;
+        let owner = decode_owner(key, value.value())?;
+        if owner_key(key, &owner)? != stored_key.value() {
+            return Err(PhysicalBlobStoreError::InvalidRecord);
+        }
+        held.entry(key).or_default().push(owner.kind);
+    }
+    held.into_iter()
+        .map(|(key, owners)| {
+            let record =
+                read_record(&records, key)?.ok_or(PhysicalBlobStoreError::InvalidRecord)?;
+            Ok(PhysicalBlobCustody { record, owners })
+        })
+        .collect()
+}
+
+/// Marks a held record used at `now_ms` (test round 1, T38): the recency its
+/// eviction orders by. A record no owner or lease holds any more, one under a
+/// collection claim, and a `now_ms` not past the last use are left as they
+/// are.
+pub(crate) fn touch_in_write(
+    write: &redb::WriteTransaction,
+    key: PhysicalBlobKey,
+    now_ms: u64,
+) -> Result<bool, PhysicalBlobStoreError> {
+    validate_time(now_ms)?;
+    let records = write.open_table(RECORDS).map_err(StoreError::from)?;
+    let Some(mut record) = read_record(&records, key)? else {
+        return Ok(false);
+    };
+    drop(records);
+    if record.eligible_after_ms.is_some() || now_ms <= record.last_used_at_ms {
+        return Ok(false);
+    }
+    if write
+        .open_table(GC_CLAIMS)
+        .map_err(StoreError::from)?
+        .get(claim_key(key).as_slice())
+        .map_err(StoreError::from)?
+        .is_some()
+    {
+        return Ok(false);
+    }
+    record.revision = next_revision(record.revision)?;
+    record.last_used_at_ms = now_ms;
+    write_record(write, &record)?;
+    Ok(true)
+}
+
 pub(crate) fn content_owner_bindings_in_read(
     read: &redb::ReadTransaction,
     limit: usize,
@@ -268,7 +329,8 @@ pub(super) fn owner_serve_class(owner: &PhysicalBlobOwner) -> Option<PhysicalBlo
         // room-scoped blob retained on behalf of a channel rather than a
         // single content-DM recipient, served to the other channel members
         // (decision 21, slice S23c).
-        PhysicalBlobOwnerKind::ScopedAttachment(_) => Some(PhysicalBlobServeClass::Space),
+        PhysicalBlobOwnerKind::ScopedAttachment(_)
+        | PhysicalBlobOwnerKind::ScopedAttachmentCopy(_) => Some(PhysicalBlobServeClass::Space),
     }
 }
 
@@ -795,6 +857,7 @@ pub(super) fn validate_owner(owner: &PhysicalBlobOwner) -> Result<(), PhysicalBl
     match &owner.kind {
         PhysicalBlobOwnerKind::Content(content_id)
         | PhysicalBlobOwnerKind::ScopedAttachment(content_id)
+        | PhysicalBlobOwnerKind::ScopedAttachmentCopy(content_id)
             if content_id.as_bytes() != &[0; 32] =>
         {
             Ok(())

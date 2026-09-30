@@ -10,39 +10,19 @@ use hub_store::{
 
 const CONTENT_ID: ContentId = ContentId::from_bytes([0xb1; 32]);
 const HASH: CiphertextBlobHash = CiphertextBlobHash::from_bytes([0xb2; 32]);
+const OWN_CONTENT_ID: ContentId = ContentId::from_bytes([0xb4; 32]);
+const OWN_HASH: CiphertextBlobHash = CiphertextBlobHash::from_bytes([0xb5; 32]);
 
-#[test]
-fn resource_policy_is_conservative_and_bounds_usage() {
-    let directory = tempfile::tempdir().unwrap();
-    let app = HubApp::open(Some(directory.path())).unwrap();
-    let default =
-        evaluate_content_resource_policy(&app, ContentResourceSignals::unknown(), 0, 0, 0).unwrap();
-    assert_eq!(default.decision, ContentResourceDecision::Disabled);
-
-    let mut policy = ContentResourcePolicy {
-        enabled: true,
-        network_condition: ContentResourceConditionPolicy::AllowUnknown,
-        battery_condition: ContentResourceConditionPolicy::AllowUnknown,
-        ..ContentResourcePolicy::default()
-    };
-    let stored = replace_content_resource_policy(&app, 0, policy).unwrap();
-    assert_eq!(stored.revision, 1);
-    assert_eq!(
-        evaluate_content_resource_policy(&app, ContentResourceSignals::unknown(), 0, 0, 0,)
-            .unwrap()
-            .decision,
-        ContentResourceDecision::Allowed
-    );
-
+fn pin(app: &HubApp, content_id: ContentId, hash: CiphertextBlobHash, reason: ContentPinReason) {
     app.store()
         .content_pins()
         .add_reference(
-            CONTENT_ID,
-            HASH,
+            content_id,
+            hash,
             4_096,
             ContentPinReference {
-                owner_id: ContentPinOwnerId::from_bytes([0xb3; 16]),
-                reason: ContentPinReason::Reseed,
+                owner_id: ContentPinOwnerId::from_bytes([content_id.as_bytes()[0]; 16]),
+                reason,
                 created_at_ms: 1,
                 expires_at_ms: None,
                 retain_until_ms: 1,
@@ -50,20 +30,66 @@ fn resource_policy_is_conservative_and_bounds_usage() {
             1,
         )
         .unwrap();
-    policy.max_disk_bytes = 4_095;
-    replace_content_resource_policy(&app, 1, policy).unwrap();
-    let disk =
-        evaluate_content_resource_policy(&app, ContentResourceSignals::unknown(), 0, 0, 0).unwrap();
-    assert_eq!(disk.usage.ciphertext_bytes, 4_096);
-    assert_eq!(disk.decision, ContentResourceDecision::DiskLimit);
+}
 
-    policy.paused = true;
-    replace_content_resource_policy(&app, 2, policy).unwrap();
+/// Test round 1, T38 (owner, 2026-09-29: "on, with sensible limits").
+#[test]
+fn resharing_is_on_by_default_and_usage_splits_copies_from_own_uploads() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let default =
+        evaluate_content_resource_policy(&app, ContentResourceSignals::unknown(), 0).unwrap();
+    assert_eq!(default.decision, ContentResourceDecision::Allowed);
+    assert_eq!(default.policy.revision, 0);
+
+    pin(&app, CONTENT_ID, HASH, ContentPinReason::Reseed);
+    pin(
+        &app,
+        OWN_CONTENT_ID,
+        OWN_HASH,
+        ContentPinReason::OutgoingTransfer,
+    );
+    let usage = evaluate_content_resource_policy(&app, ContentResourceSignals::unknown(), 1)
+        .unwrap()
+        .usage;
+    assert_eq!((usage.ciphertext_bytes, usage.content_count), (4_096, 1));
     assert_eq!(
-        evaluate_content_resource_policy(&app, ContentResourceSignals::unknown(), 0, 0, 0,)
+        (usage.own_ciphertext_bytes, usage.own_content_count),
+        (4_096, 1)
+    );
+    assert_eq!(usage.active_serves, 1);
+
+    let mut policy = ContentResourcePolicy {
+        enabled: false,
+        ..ContentResourcePolicy::default()
+    };
+    replace_content_resource_policy(&app, 0, policy).unwrap();
+    assert_eq!(
+        evaluate_content_resource_policy(&app, ContentResourceSignals::unknown(), 0)
+            .unwrap()
+            .decision,
+        ContentResourceDecision::Disabled
+    );
+
+    policy.enabled = true;
+    policy.paused = true;
+    replace_content_resource_policy(&app, 1, policy).unwrap();
+    assert_eq!(
+        evaluate_content_resource_policy(&app, ContentResourceSignals::unknown(), 0)
             .unwrap()
             .decision,
         ContentResourceDecision::Paused
+    );
+
+    policy.paused = false;
+    policy.max_upload_bytes_per_second = 0;
+    replace_content_resource_policy(&app, 2, policy).unwrap();
+    assert_eq!(
+        evaluate_content_resource_policy(&app, ContentResourceSignals::unknown(), 0)
+            .unwrap()
+            .decision,
+        ContentResourceDecision::BandwidthLimit,
+        "an upload rate of 0 means never"
     );
 }
 
@@ -72,14 +98,14 @@ fn resource_conditions_and_serve_limit_fail_closed() {
     let directory = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(directory.path())).unwrap();
     let policy = ContentResourcePolicy {
-        enabled: true,
-        max_serve_concurrency: 2,
+        network_condition: ContentResourceConditionPolicy::RequireAllowed,
+        battery_condition: ContentResourceConditionPolicy::RequireAllowed,
         ..ContentResourcePolicy::default()
     };
     replace_content_resource_policy(&app, 0, policy).unwrap();
 
     assert_eq!(
-        evaluate_content_resource_policy(&app, ContentResourceSignals::unknown(), 0, 0, 0,)
+        evaluate_content_resource_policy(&app, ContentResourceSignals::unknown(), 0)
             .unwrap()
             .decision,
         ContentResourceDecision::NetworkConstrained
@@ -91,8 +117,6 @@ fn resource_conditions_and_serve_limit_fail_closed() {
                 network: ContentResourceCondition::Allowed,
                 battery: ContentResourceCondition::Constrained,
             },
-            0,
-            0,
             0,
         )
         .unwrap()
@@ -107,8 +131,6 @@ fn resource_conditions_and_serve_limit_fail_closed() {
                 battery: ContentResourceCondition::Allowed,
             },
             2,
-            0,
-            0,
         )
         .unwrap()
         .decision,

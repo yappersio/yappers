@@ -34,7 +34,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     ContentResourceDecision, ContentResourceSignals, HubApp,
-    content_resource_policy::evaluate_content_resource_runtime, evaluate_content_resource_policy,
+    content_resource_policy::evaluate_content_resource_runtime,
 };
 
 const EVENT_CAPACITY: usize = 64;
@@ -479,30 +479,49 @@ async fn admit_get(
             // (`hub_store::physical_blobs::transaction::owner_serve_class`'s
             // own S23b2 doc explains why), and only a blob the owner ledger
             // shows a scoped attachment owns is ever served under it.
-            if !is_scoped_attachment_owned(app, hash).map_err(|_| AbortReason::Permission)? {
-                return Err(AbortReason::Permission);
-            }
-            admit_scoped_attachment_get(app, blobs, active_policy_serves, endpoint_id, intent).await
+            let class = scoped_attachment_serve_class(app, hash)
+                .map_err(|_| AbortReason::Permission)?
+                .ok_or(AbortReason::Permission)?;
+            admit_scoped_attachment_get(
+                app,
+                blobs,
+                signals,
+                active_policy_serves,
+                endpoint_id,
+                intent,
+                class,
+            )
+            .await
         }
         None => Err(AbortReason::Permission),
     }
 }
 
-/// Whether `hash`'s physical blob has a `hub_store::PhysicalBlobOwnerKind::ScopedAttachment`
-/// owner -- the one query [`admit_get`]'s `Space`-class branch needs before
-/// it serves the blob. This only ever needs "is at least one owner this
-/// kind", never uniqueness.
-fn is_scoped_attachment_owned(
+/// How `hash`'s physical blob is served as a scoped attachment, from the
+/// custody that keeps it -- the one query [`admit_get`]'s `Space`-class
+/// branch needs before it serves the blob. The local account's own upload
+/// (`hub_store::PhysicalBlobOwnerKind::ScopedAttachment`) is served
+/// directly; a copy of another account's
+/// (`hub_store::PhysicalBlobOwnerKind::ScopedAttachmentCopy`) only as the
+/// contribution settings allow (test round 1, T38). `None`: no scoped custody
+/// keeps it.
+fn scoped_attachment_serve_class(
     app: &HubApp,
     hash: CiphertextBlobHash,
-) -> Result<bool, hub_store::PhysicalBlobStoreError> {
+) -> Result<Option<ServeClass>, hub_store::PhysicalBlobStoreError> {
     let owners = app.store().physical_blobs().owners(
         PhysicalBlobKey::from_bytes(*hash.as_bytes()),
         MAX_PHYSICAL_BLOB_OWNERS,
     )?;
-    Ok(owners
-        .into_iter()
-        .any(|owner| matches!(owner.kind, PhysicalBlobOwnerKind::ScopedAttachment(_))))
+    let mut class = None;
+    for owner in owners {
+        match owner.kind {
+            PhysicalBlobOwnerKind::ScopedAttachment(_) => return Ok(Some(ServeClass::Direct)),
+            PhysicalBlobOwnerKind::ScopedAttachmentCopy(_) => class = Some(ServeClass::Policy),
+            PhysicalBlobOwnerKind::Content(_) => {}
+        }
+    }
+    Ok(class)
 }
 
 async fn admit_generic_get(
@@ -542,17 +561,11 @@ async fn admit_content_get(
     class: ServeClass,
 ) -> Result<ServeAdmission, AbortReason> {
     if class == ServeClass::Policy {
-        let evaluation = evaluate_content_resource_policy(
+        require_policy_admission(
             app,
             *signals.borrow(),
             active_policy_serves.load(Ordering::Acquire),
-            0,
-            0,
-        )
-        .map_err(|_| AbortReason::Permission)?;
-        if evaluation.decision != ContentResourceDecision::Allowed {
-            return Err(policy_abort(evaluation.decision));
-        }
+        )?;
     }
     let mut bytes = [0_u8; 16];
     OsEntropy
@@ -663,13 +676,15 @@ async fn admit_content_get(
 /// blob operation barrier, revalidating its permit both before and after the
 /// blob lease is taken.
 ///
-/// **Serve class (ADR 0055 owner decision 21, plan slice S23c2b).** A
-/// scoped attachment is served as `ServeClass::Direct`, not `Policy`:
-/// handing a channel's file to a member who holds a permit for it is part
-/// of the chat itself, not optional reseeding, so it never waits for the
-/// content resource policy's opt-in (`ContentResourcePolicy::enabled`, off
-/// by default). The permit already bounds who is served and how often
-/// (member-only, one use, a 15s window).
+/// **Serve class (test round 1, T38).** `class` is what
+/// [`scoped_attachment_serve_class`] found: the local account's own upload
+/// is served as `ServeClass::Direct` -- handing a channel the file its
+/// author posted is part of the chat itself, whatever the contribution
+/// settings say -- and a copy of another account's as `ServeClass::Policy`,
+/// admitted, throttled and counted by the contribution settings like a
+/// reseed. A copy the settings refuse is refused before its permit is spent.
+/// The permit bounds who is served and how often either way (member-only,
+/// one use, a 15s window).
 ///
 /// Permit book and revalidation: `HubApp::scoped_room_runtime`'s own
 /// [`hub_net::ScopedAttachmentPermitBook`], reserved by a scoped room
@@ -686,11 +701,20 @@ async fn admit_content_get(
 async fn admit_scoped_attachment_get(
     app: &Arc<HubApp>,
     blobs: &FilesystemBlobStore,
+    signals: &watch::Receiver<ContentResourceSignals>,
     active_policy_serves: Arc<AtomicU16>,
     endpoint_id: Option<IrohEndpointId>,
     intent: hub_core::space_blob_get::SpaceBlobGetIntentV1,
+    class: ServeClass,
 ) -> Result<ServeAdmission, AbortReason> {
     let endpoint_id = endpoint_id.ok_or(AbortReason::Permission)?;
+    if class == ServeClass::Policy {
+        require_policy_admission(
+            app,
+            *signals.borrow(),
+            active_policy_serves.load(Ordering::Acquire),
+        )?;
+    }
     let digest = intent.digest().map_err(|_| AbortReason::Permission)?;
     let mut bytes = [0_u8; 16];
     OsEntropy
@@ -761,10 +785,24 @@ async fn admit_scoped_attachment_get(
             .release_lease(token, final_now_ms);
         return Err(AbortReason::Permission);
     }
+    if class == ServeClass::Policy {
+        if let Err(reason) = require_policy_admission(
+            app,
+            *signals.borrow(),
+            active_policy_serves.load(Ordering::Acquire),
+        ) {
+            let _ = app
+                .store()
+                .physical_blobs()
+                .release_lease(token, final_now_ms);
+            return Err(reason);
+        }
+        active_policy_serves.fetch_add(1, Ordering::AcqRel);
+    }
     Ok(ServeAdmission {
         content_id: Some(permit.content_id),
         hash: permit.ciphertext_blob_hash,
-        class: ServeClass::Direct,
+        class,
         authorized_peer_account_id: Some(permit.requester_account_id),
         scoped: Some(Arc::new(ScopedTransferAuthority::new(permit))),
         durable: DurableServeLease::ScopedAttachment(token),
@@ -773,17 +811,19 @@ async fn admit_scoped_attachment_get(
     })
 }
 
+/// Whether the contribution settings admit one more `Policy`-class serve,
+/// with `active_policy_serves` already running.
 fn require_policy_admission(
     app: &HubApp,
     signals: ContentResourceSignals,
     active_policy_serves: u16,
 ) -> Result<(), AbortReason> {
-    let evaluation = evaluate_content_resource_policy(app, signals, active_policy_serves, 0, 0)
+    let (_, decision) = evaluate_content_resource_runtime(app, signals, active_policy_serves)
         .map_err(|_| AbortReason::Permission)?;
-    if evaluation.decision == ContentResourceDecision::Allowed {
+    if decision == ContentResourceDecision::Allowed {
         Ok(())
     } else {
-        Err(policy_abort(evaluation.decision))
+        Err(policy_abort(decision))
     }
 }
 
@@ -917,8 +957,6 @@ fn policy_abort(decision: ContentResourceDecision) -> AbortReason {
         | ContentResourceDecision::BandwidthLimit
         | ContentResourceDecision::NetworkConstrained
         | ContentResourceDecision::BatteryConstrained
-        | ContentResourceDecision::DiskLimit
-        | ContentResourceDecision::ContentCountLimit
         | ContentResourceDecision::ServeConcurrencyLimit => AbortReason::RateLimited,
     }
 }
@@ -1093,10 +1131,10 @@ mod tests {
         };
         let reference = attachments.first().unwrap().clone();
 
-        // The content resource policy is deliberately left at its default
-        // (disabled): a scoped attachment is served as `ServeClass::Direct`
-        // (owner decision 21), so every admission below must succeed or
-        // fail on its permit alone, never on the reseed opt-in.
+        // The attachment is the local account's own upload, served as
+        // `ServeClass::Direct` whatever the contribution settings say (test
+        // round 1, T38), so every admission below succeeds or fails on its
+        // permit alone unless a test turns it into a copy (`make_copy`).
         ScopedAttachmentFixture {
             _app_dir: app_dir,
             _blobs_dir: blobs_dir,
@@ -1431,6 +1469,238 @@ mod tests {
             "the lease heartbeat must find the permit no longer holds"
         );
 
+        admission.release(&fixture.app).await;
+    }
+
+    // -----------------------------------------------------------------
+    // Test round 1, T38: the contribution settings govern serving a copy
+    // of another account's attachment, never the local account's own.
+    // -----------------------------------------------------------------
+
+    /// Turns the fixture's own upload into a copy of another account's: the
+    /// custody a download of it installs.
+    fn make_copy(fixture: &ScopedAttachmentFixture) {
+        let key = PhysicalBlobKey::from_bytes(*fixture.reference.ciphertext_blob_hash.as_bytes());
+        let bytes = fixture.reference.ciphertext_bytes;
+        let content_id = fixture.reference.content_id;
+        let now_ms = system_now_ms().expect("real wall clock is available");
+        let blobs = fixture.app.store().physical_blobs();
+        let owner = |kind| hub_store::PhysicalBlobOwner { kind };
+        blobs
+            .add_owner(
+                key,
+                bytes,
+                owner(PhysicalBlobOwnerKind::ScopedAttachmentCopy(content_id)),
+                now_ms,
+            )
+            .unwrap();
+        blobs
+            .remove_owner(
+                key,
+                bytes,
+                &owner(PhysicalBlobOwnerKind::ScopedAttachment(content_id)),
+                now_ms,
+            )
+            .unwrap();
+    }
+
+    fn change_policy(
+        fixture: &ScopedAttachmentFixture,
+        change: impl FnOnce(&mut hub_store::ContentResourcePolicy),
+    ) {
+        let current = fixture.app.store().content_resource_policy().get().unwrap();
+        let mut policy = current.policy;
+        change(&mut policy);
+        crate::replace_content_resource_policy(&fixture.app, current.revision, policy).unwrap();
+    }
+
+    fn signals(
+        network: crate::ContentResourceCondition,
+        battery: crate::ContentResourceCondition,
+    ) -> watch::Receiver<ContentResourceSignals> {
+        let (_tx, rx) = watch::channel(ContentResourceSignals { network, battery });
+        rx
+    }
+
+    async fn admit(
+        fixture: &ScopedAttachmentFixture,
+        signals: &watch::Receiver<ContentResourceSignals>,
+        active: &Arc<AtomicU16>,
+        endpoint_id: IrohEndpointId,
+    ) -> Result<ServeAdmission, AbortReason> {
+        admit_get(
+            &fixture.app,
+            &fixture.blobs,
+            signals,
+            Arc::clone(active),
+            Some(endpoint_id),
+            &whole_blob_get_request(fixture.reference.ciphertext_blob_hash),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_copy_is_served_only_while_resharing_is_on_and_not_paused() {
+        let fixture = setup_scoped_attachment_fixture().await;
+        make_copy(&fixture);
+        let endpoint_id = IrohEndpointId::from_bytes([0xb1; 32]);
+        reserve_fixture_permit(&fixture, fixture.account_id, endpoint_id);
+        let signals = allowed_signals();
+        let active = Arc::new(AtomicU16::new(0));
+
+        change_policy(&fixture, |policy| policy.enabled = false);
+        let refused = admit(&fixture, &signals, &active, endpoint_id).await;
+        assert_eq!(refused.err(), Some(AbortReason::Permission));
+
+        change_policy(&fixture, |policy| {
+            policy.enabled = true;
+            policy.paused = true;
+        });
+        let refused = admit(&fixture, &signals, &active, endpoint_id).await;
+        assert_eq!(refused.err(), Some(AbortReason::RateLimited));
+
+        // A refusal leaves the permit unspent: the same GET goes through once
+        // resharing resumes, counted as one running copy serve.
+        change_policy(&fixture, |policy| policy.paused = false);
+        let admission = admit(&fixture, &signals, &active, endpoint_id)
+            .await
+            .expect("a copy is served while resharing is on");
+        assert_eq!(admission.class, ServeClass::Policy);
+        assert_eq!(active.load(Ordering::Acquire), 1);
+        admission.release(&fixture.app).await;
+        assert_eq!(active.load(Ordering::Acquire), 0);
+    }
+
+    #[tokio::test]
+    async fn own_uploads_are_served_whatever_the_settings_say() {
+        let fixture = setup_scoped_attachment_fixture().await;
+        let endpoint_id = IrohEndpointId::from_bytes([0xb2; 32]);
+        reserve_fixture_permit(&fixture, fixture.account_id, endpoint_id);
+        change_policy(&fixture, |policy| {
+            policy.enabled = false;
+            policy.paused = true;
+            policy.max_serve_concurrency = 0;
+            policy.max_upload_bytes_per_second = 0;
+        });
+        let signals = signals(
+            crate::ContentResourceCondition::Constrained,
+            crate::ContentResourceCondition::Constrained,
+        );
+        let active = Arc::new(AtomicU16::new(0));
+
+        let admission = admit(&fixture, &signals, &active, endpoint_id)
+            .await
+            .expect("the local account's own upload is always served");
+        assert_eq!(admission.class, ServeClass::Direct);
+        assert_eq!(active.load(Ordering::Acquire), 0);
+        let bandwidth_cursor = Arc::new(Mutex::new(Instant::now()));
+        assert_eq!(
+            throttle(
+                &fixture.app,
+                *signals.borrow(),
+                0,
+                Some(admission.active_request()),
+                16 * 1_024,
+                bandwidth_cursor,
+            )
+            .await,
+            Ok(())
+        );
+        admission.release(&fixture.app).await;
+    }
+
+    #[tokio::test]
+    async fn a_metered_network_or_battery_pauses_serving_a_copy() {
+        use crate::ContentResourceCondition::{Allowed, Constrained, Unknown};
+
+        let fixture = setup_scoped_attachment_fixture().await;
+        make_copy(&fixture);
+        let endpoint_id = IrohEndpointId::from_bytes([0xb3; 32]);
+        reserve_fixture_permit(&fixture, fixture.account_id, endpoint_id);
+        let active = Arc::new(AtomicU16::new(0));
+
+        for (network, battery) in [(Constrained, Allowed), (Allowed, Constrained)] {
+            let refused = admit(&fixture, &signals(network, battery), &active, endpoint_id).await;
+            assert_eq!(refused.err(), Some(AbortReason::RateLimited));
+        }
+        // The defaults pause only on a known constraint: a platform that
+        // reports nothing (Linux, for now) still reshares.
+        let admission = admit(&fixture, &signals(Unknown, Unknown), &active, endpoint_id)
+            .await
+            .expect("unknown conditions do not pause the defaults");
+        admission.release(&fixture.app).await;
+    }
+
+    #[tokio::test]
+    async fn the_transfer_limit_refuses_a_copy_beyond_it_and_zero_means_never() {
+        let fixture = setup_scoped_attachment_fixture().await;
+        make_copy(&fixture);
+        let endpoint_id = IrohEndpointId::from_bytes([0xb4; 32]);
+        reserve_fixture_permit(&fixture, fixture.account_id, endpoint_id);
+        let signals = allowed_signals();
+
+        let busy = Arc::new(AtomicU16::new(2));
+        let refused = admit(&fixture, &signals, &busy, endpoint_id).await;
+        assert_eq!(refused.err(), Some(AbortReason::RateLimited));
+
+        change_policy(&fixture, |policy| policy.max_serve_concurrency = 0);
+        let idle = Arc::new(AtomicU16::new(0));
+        let refused = admit(&fixture, &signals, &idle, endpoint_id).await;
+        assert_eq!(refused.err(), Some(AbortReason::RateLimited));
+
+        change_policy(&fixture, |policy| policy.max_serve_concurrency = 2);
+        let one = Arc::new(AtomicU16::new(1));
+        let admission = admit(&fixture, &signals, &one, endpoint_id)
+            .await
+            .expect("a second concurrent copy serve is within the default limit");
+        assert_eq!(one.load(Ordering::Acquire), 2);
+        admission.release(&fixture.app).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_copy_is_throttled_to_the_upload_rate_and_zero_stops_it() {
+        let fixture = setup_scoped_attachment_fixture().await;
+        make_copy(&fixture);
+        let endpoint_id = IrohEndpointId::from_bytes([0xb5; 32]);
+        reserve_fixture_permit(&fixture, fixture.account_id, endpoint_id);
+        let signals = allowed_signals();
+        let active = Arc::new(AtomicU16::new(0));
+        let admission = admit(&fixture, &signals, &active, endpoint_id)
+            .await
+            .expect("a copy is served under the defaults");
+
+        // 1 MiB at the default 1 MiB/s takes a second, however it is split.
+        let bandwidth_cursor = Arc::new(Mutex::new(Instant::now()));
+        let started = Instant::now();
+        for _ in 0..2 {
+            let sent = throttle(
+                &fixture.app,
+                *signals.borrow(),
+                1,
+                Some(admission.active_request()),
+                512 * 1_024,
+                Arc::clone(&bandwidth_cursor),
+            )
+            .await;
+            assert_eq!(sent, Ok(()));
+        }
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_secs(1) && elapsed < Duration::from_millis(1_100),
+            "1 MiB took {elapsed:?}"
+        );
+
+        change_policy(&fixture, |policy| policy.max_upload_bytes_per_second = 0);
+        let stopped = throttle(
+            &fixture.app,
+            *signals.borrow(),
+            1,
+            Some(admission.active_request()),
+            512 * 1_024,
+            bandwidth_cursor,
+        )
+        .await;
+        assert_eq!(stopped, Err(AbortReason::RateLimited));
         admission.release(&fixture.app).await;
     }
 }

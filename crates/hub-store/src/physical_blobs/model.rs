@@ -82,11 +82,26 @@ pub enum PhysicalBlobOwnerKind {
     /// its own physical hash, unlike this scoped attachment's own hash,
     /// which would be redundant with the key it is an owner of.
     ScopedAttachment(ContentId),
+    /// Test round 1, T38: custody for a copy of another account's scoped
+    /// attachment (or Space avatar) this device downloaded. Keyed and served
+    /// exactly like [`Self::ScopedAttachment`], which stays the custody of
+    /// what the local account itself uploaded; the contribution settings
+    /// govern serving a copy and may evict it, never an own upload.
+    ScopedAttachmentCopy(ContentId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhysicalBlobOwner {
     pub kind: PhysicalBlobOwnerKind,
+}
+
+/// One physical blob this device holds for at least one owner, with the
+/// kind of every owner holding it: what the contribution settings' usage
+/// figures and eviction read (test round 1, T38).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhysicalBlobCustody {
+    pub record: PhysicalBlobRecord,
+    pub owners: Vec<PhysicalBlobOwnerKind>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

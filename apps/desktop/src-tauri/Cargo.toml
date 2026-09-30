@@ -68,7 +68,16 @@ windows-core = "=0.61.2"
 # The system notification toast (system_notification.rs): the workspace's own
 # windows crate, at the version it already pins and tauri-winrt-notification
 # already builds with these features, so nothing new is fetched or compiled.
-windows = { workspace = true, features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
+# Test round 1, T38: the metered-network and battery conditions
+# (content_signals.rs) read the connection cost and the power status; both
+# features gate code of this same crate, so nothing new is fetched.
+windows = { workspace = true, features = [
+    "Data_Xml_Dom",
+    "Foundation",
+    "Networking_Connectivity",
+    "UI_Notifications",
+    "Win32_System_Power",
+] }
 
 [dev-dependencies]
 redb.workspace = true

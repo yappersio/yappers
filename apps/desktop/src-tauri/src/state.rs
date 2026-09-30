@@ -1330,6 +1330,11 @@ impl DesktopState {
             return Err(failure.error.into());
         }
         let report = reconcile_content_pins(&self.app, blobs, now_ms).await?;
+        // Test round 1, T38: copies of others' files past the contribution
+        // limits or retention are released first, so the collection below
+        // reclaims them once their grace ends. A copy not released now is
+        // tried again on the next pass.
+        let _ = hub_app::enforce_content_custody(&self.app, now_ms).await;
         for _ in 0..CONTENT_GC_BATCH_LIMIT {
             match collect_next_content_gc(&self.app, blobs, now_ms).await {
                 Ok(Some(_)) => {}

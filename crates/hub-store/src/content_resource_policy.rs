@@ -1,10 +1,13 @@
-//! Durable local resource policy for ciphertext re-seeding.
+//! Durable local contribution settings: what this device keeps and serves of
+//! other people's encrypted files (test round 1, T38). A value of 0 means
+//! never: no copies kept, no upload, no concurrent transfer; a retention of 0
+//! releases no copy by age alone.
 
 use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{
-    CONTENT_GC_GRACE_MS, MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL, MAX_CONTENT_LEASES_PER_CONTENT,
-    MAX_CONTENT_PIN_RECORDS, Store, StoreError, schema,
+    MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL, MAX_CONTENT_LEASES_PER_CONTENT, MAX_CONTENT_PIN_RECORDS,
+    Store, StoreError, schema,
 };
 
 const VALUE_VERSION: u16 = 1;
@@ -13,6 +16,9 @@ const BODY_BYTES: usize = 44;
 const CHECKSUM_BYTES: usize = 32;
 const RECORD_BYTES: usize = BODY_BYTES + CHECKSUM_BYTES;
 const CHECKSUM_CONTEXT: &str = "hub.content-resource-policy-store.v1";
+const DEFAULT_MAX_DISK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const DEFAULT_MAX_UPLOAD_BYTES_PER_SECOND: u64 = 1024 * 1024;
+const DEFAULT_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContentResourceConditionPolicy {
@@ -79,18 +85,22 @@ impl ContentResourcePolicy {
     }
 }
 
+/// The contribution settings a device starts with (owner, 2026-09-29: "on,
+/// with sensible limits"): resharing on, 2 GiB and every content record for
+/// copies of others' files, two concurrent uploads at 1 MiB/s, paused on a
+/// metered network or on battery, and copies unused for 30 days released.
 impl Default for ContentResourcePolicy {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             paused: false,
-            max_disk_bytes: MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL,
+            max_disk_bytes: DEFAULT_MAX_DISK_BYTES,
             max_content_count: MAX_CONTENT_PIN_RECORDS as u32,
-            max_serve_concurrency: 1,
-            max_upload_bytes_per_second: MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL,
-            network_condition: ContentResourceConditionPolicy::RequireAllowed,
-            battery_condition: ContentResourceConditionPolicy::RequireAllowed,
-            retention_ms: CONTENT_GC_GRACE_MS,
+            max_serve_concurrency: 2,
+            max_upload_bytes_per_second: DEFAULT_MAX_UPLOAD_BYTES_PER_SECOND,
+            network_condition: ContentResourceConditionPolicy::AllowUnknown,
+            battery_condition: ContentResourceConditionPolicy::AllowUnknown,
+            retention_ms: DEFAULT_RETENTION_MS,
         }
     }
 }

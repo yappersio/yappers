@@ -1392,3 +1392,73 @@ fn audit_rejects_eligibility_before_retention_floor() {
         Err(super::PhysicalBlobStoreError::InvalidRecord)
     ));
 }
+
+fn scoped_copy(byte: u8) -> PhysicalBlobOwner {
+    PhysicalBlobOwner {
+        kind: PhysicalBlobOwnerKind::ScopedAttachmentCopy(ContentId::from_bytes([byte; 32])),
+    }
+}
+
+/// Test round 1, T38: a downloaded copy is its own owner kind, keeps the Space
+/// serve class, survives its codec, and custody lists it beside own uploads.
+#[test]
+fn scoped_copies_are_listed_in_custody_beside_own_uploads() {
+    let (_directory, database) = setup();
+    let write = database.begin_write().unwrap();
+    let (record, _) =
+        transaction::add_owner_in_write(&write, key(1), 100, scoped_copy(2), 10).unwrap();
+    assert_eq!(
+        record.serve_class,
+        Some(super::PhysicalBlobServeClass::Space)
+    );
+    transaction::add_owner_in_write(&write, key(3), 300, scoped(4), 20).unwrap();
+    transaction::add_owner_in_write(&write, key(5), 500, scoped_copy(6), 30).unwrap();
+    transaction::remove_owner_in_write(&write, key(5), 500, &scoped_copy(6), 40, 40).unwrap();
+    write.commit().unwrap();
+    gc::audit(&database).unwrap();
+
+    let read = database.begin_read().unwrap();
+    assert_eq!(
+        transaction::owners_in_read(&read, key(1), 1).unwrap(),
+        vec![scoped_copy(2)]
+    );
+    let custody = transaction::custody_in_read(&read).unwrap();
+    let held = custody
+        .iter()
+        .map(|entry| {
+            (
+                entry.record.key,
+                entry.record.exact_bytes,
+                entry.owners.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        held,
+        vec![
+            (key(1), 100, vec![scoped_copy(2).kind]),
+            (key(3), 300, vec![scoped(4).kind]),
+        ],
+        "a released copy is no longer held"
+    );
+}
+
+/// Test round 1, T38: a use moves a held blob's recency forward, never back,
+/// and leaves one that only waits for collection alone.
+#[test]
+fn touch_moves_a_held_blob_forward_only() {
+    let (_directory, database) = setup();
+    let write = database.begin_write().unwrap();
+    transaction::add_owner_in_write(&write, key(1), 100, scoped_copy(2), 10).unwrap();
+    assert!(transaction::touch_in_write(&write, key(1), 50).unwrap());
+    assert!(!transaction::touch_in_write(&write, key(1), 40).unwrap());
+    assert!(!transaction::touch_in_write(&write, key(9), 60).unwrap());
+    transaction::remove_owner_in_write(&write, key(1), 100, &scoped_copy(2), 60, 60).unwrap();
+    assert!(!transaction::touch_in_write(&write, key(1), 70).unwrap());
+    write.commit().unwrap();
+
+    let read = database.begin_read().unwrap();
+    let record = transaction::get_in_read(&read, key(1)).unwrap().unwrap();
+    assert_eq!(record.last_used_at_ms, 60);
+    assert!(record.eligible_after_ms.is_some());
+}

@@ -631,6 +631,7 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
         &app,
         blobs,
         content_id,
+        fetched_custody(&app, content_id, reference.origin_account_id),
         expected.ciphertext_blob_hash,
         expected.ciphertext_bytes,
         &verified,
@@ -744,6 +745,7 @@ pub(crate) async fn fetch_scoped_space_avatar_ciphertext(
         &app,
         blobs,
         content_id,
+        fetched_custody(&app, content_id, reference.author_account_id),
         expected.ciphertext_blob_hash,
         expected.ciphertext_bytes,
         &verified,
@@ -961,14 +963,40 @@ async fn attempt_scoped_attachment_transfer(
     Ok(blobs.execute_space_blob_fetch(connection, prepared).await?)
 }
 
+/// The custody a fetched ciphertext is kept under (test round 1, T38): the
+/// local account's own upload, made on another of its devices, stays its own
+/// (`PhysicalBlobOwnerKind::ScopedAttachment`); anyone else's -- or one whose
+/// author this device cannot name -- is a copy the contribution settings
+/// govern and may release (`PhysicalBlobOwnerKind::ScopedAttachmentCopy`).
+fn fetched_custody(
+    app: &HubApp,
+    content_id: ContentId,
+    author_account_id: Option<AccountId>,
+) -> PhysicalBlobOwner {
+    let local_account_id = app
+        .store()
+        .local_identity()
+        .ok()
+        .flatten()
+        .map(|identity| identity.account_id());
+    let kind = if author_account_id.is_some() && author_account_id == local_account_id {
+        PhysicalBlobOwnerKind::ScopedAttachment(content_id)
+    } else {
+        PhysicalBlobOwnerKind::ScopedAttachmentCopy(content_id)
+    };
+    PhysicalBlobOwner { kind }
+}
+
 /// See this module's own "Custody: install, then own" doc. Shared by the
 /// attachment and Space-avatar fetch entry points (ADR 0055 plan slice
-/// S24b): custody is keyed by `content_id` alone, so installing it is
-/// identical machinery either way.
+/// S24b): custody is keyed by content id alone, so installing it is
+/// identical machinery either way; `owner` is what [`fetched_custody`]
+/// chose.
 async fn install_scoped_attachment_custody(
     app: &Arc<HubApp>,
     blobs: &FilesystemBlobStore,
     content_id: ContentId,
+    owner: PhysicalBlobOwner,
     ciphertext_blob_hash: CiphertextBlobHash,
     ciphertext_bytes: u64,
     verified: &VerifiedSpaceBlobDownload,
@@ -982,9 +1010,6 @@ async fn install_scoped_attachment_custody(
         .await?;
     let now_ms = system_now_ms()?;
     let key = PhysicalBlobKey::from_bytes(*ciphertext_blob_hash.as_bytes());
-    let owner = PhysicalBlobOwner {
-        kind: PhysicalBlobOwnerKind::ScopedAttachment(content_id),
-    };
     if let Err(error) = app
         .store()
         .physical_blobs()
@@ -1032,4 +1057,35 @@ fn system_now_ms() -> Result<u64, ScopedCiphertextFetchError> {
         .map_err(|_| ScopedCiphertextFetchError::ClockUnavailable)?
         .as_millis();
     u64::try_from(millis).map_err(|_| ScopedCiphertextFetchError::ClockUnavailable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Test round 1, T38: a fetched attachment the local account uploaded
+    /// from another of its devices stays its own; anyone else's, or one whose
+    /// author is unknown here, is a copy.
+    #[test]
+    fn a_fetch_keeps_the_local_accounts_own_upload_as_its_own() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let password = hub_crypto::VaultPassword::new("t38-fetched-custody");
+        let outcome = app
+            .create_account(crate::InitialVaultProtector::Password(&password))
+            .unwrap();
+        let own = outcome.account().identity().account_id();
+        let content_id = ContentId::from_bytes([7; 32]);
+
+        assert_eq!(
+            fetched_custody(&app, content_id, Some(own)).kind,
+            PhysicalBlobOwnerKind::ScopedAttachment(content_id)
+        );
+        for author in [Some(AccountId::from_bytes([8; 32])), None] {
+            assert_eq!(
+                fetched_custody(&app, content_id, author).kind,
+                PhysicalBlobOwnerKind::ScopedAttachmentCopy(content_id)
+            );
+        }
+    }
 }

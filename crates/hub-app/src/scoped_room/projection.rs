@@ -2071,13 +2071,15 @@ impl ScopedRoomUseCases {
     /// `attachment_authoring::ScopedRoomUseCases::stage_attachments`
     /// already writes into on successful import means this needs no
     /// separate "have I imported this" bookkeeping of its own: the ledger
-    /// row *is* the fact this asks about.
+    /// row *is* the fact this asks about. A copy the contribution settings
+    /// released (test round 1, T38) is no longer local, although its blob
+    /// waits on disk for collection: fetching it again re-owns it from there.
     fn scoped_attachment_blob_is_local(
         &self,
         ciphertext_blob_hash: CiphertextBlobHash,
     ) -> Result<bool, ScopedRoomError> {
         let key = hub_store::PhysicalBlobKey::from_bytes(*ciphertext_blob_hash.as_bytes());
-        Ok(self.app.store().physical_blobs().get(key)?.is_some())
+        Ok(self.app.store().physical_blobs().is_held(key)?)
     }
 
     /// ADR 0055 plan slice S23c1, owner decision 21: whether at least one

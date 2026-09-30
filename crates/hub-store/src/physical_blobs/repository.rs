@@ -2,10 +2,10 @@ use redb::ReadableDatabase;
 
 use super::{
     model::{
-        MAX_PHYSICAL_BLOB_GC_CANDIDATES, PhysicalBlobApply, PhysicalBlobGcClaim,
-        PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseKind,
-        PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobRecord,
-        PhysicalBlobStoreError, PhysicalBlobTag,
+        MAX_PHYSICAL_BLOB_GC_CANDIDATES, PhysicalBlobApply, PhysicalBlobCustody,
+        PhysicalBlobGcClaim, PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLease,
+        PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner,
+        PhysicalBlobRecord, PhysicalBlobStoreError, PhysicalBlobTag,
     },
     transaction,
 };
@@ -62,6 +62,37 @@ impl<'store> PhysicalBlobRepository<'store> {
             .begin_read()
             .map_err(StoreError::from)?;
         transaction::owners_in_read(&read, key, limit)
+    }
+    /// Every blob this device holds for at least one owner, with its owners'
+    /// kinds (test round 1, T38): what the contribution settings count and
+    /// evict.
+    pub fn custody(&self) -> Result<Vec<PhysicalBlobCustody>, PhysicalBlobStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        transaction::custody_in_read(&read)
+    }
+    /// Whether this device holds `key` for an owner or a live operation (test
+    /// round 1, T38). A record nothing holds any more only waits for
+    /// collection: its blob may still be on disk, but it is no longer kept.
+    pub fn is_held(&self, key: PhysicalBlobKey) -> Result<bool, PhysicalBlobStoreError> {
+        Ok(self
+            .get(key)?
+            .is_some_and(|record| record.eligible_after_ms.is_none()))
+    }
+    /// Marks a held blob used at `now_ms`, the recency eviction orders by (test
+    /// round 1, T38); `false` when it changed nothing.
+    pub fn touch(&self, key: PhysicalBlobKey, now_ms: u64) -> Result<bool, PhysicalBlobStoreError> {
+        let write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        let touched = transaction::touch_in_write(&write, key, now_ms)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(touched)
     }
     pub fn candidates(
         &self,
