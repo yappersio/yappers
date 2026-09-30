@@ -1,12 +1,6 @@
 //! WASAPI process loopback that leaves out this process's tree (see the
 //! parent module): activated asynchronously on the process-loopback virtual
 //! device, then read on an event, each packet at its QPC position.
-//!
-//! Switched off ([`PROCESS_LOOPBACK_ENABLED`]): on the owner's Windows 10
-//! 19045 machine a real activation and capture corrupted the process heap,
-//! and the cause is not proven yet. No product path reaches this code while
-//! it is off; `probing_and_a_capture_leave_the_process_sound` (ignored)
-//! drives it by hand.
 
 use std::{
     ptr,
@@ -50,12 +44,6 @@ use windows::{
 };
 
 use super::{SystemAudioError, SystemAudioSink, assembler::FrameAssembler};
-
-/// Whether any product path may use process loopback: off until a
-/// hands-on fix of the heap corruption seen on Windows 10 19045 (see the
-/// module doc). While off, the probe answers no without touching the
-/// system's audio, and no capture starts.
-pub(super) const PROCESS_LOOPBACK_ENABLED: bool = false;
 
 /// How long activating the capture may take before it counts as failed.
 const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -187,8 +175,11 @@ fn activate() -> Result<IAudioClient, SystemAudioError> {
         pBlobData: ptr::from_mut(&mut parameters).cast::<u8>(),
     };
     // The blob points at `parameters` on this stack, which outlive the call
-    // that copies them; the variant owns nothing, so it needs no clearing.
-    let variant = PROPVARIANT {
+    // that copies them. The variant owns nothing, so it must never be
+    // cleared: windows-rs's `PROPVARIANT` runs `PropVariantClear` when
+    // dropped, which would hand the stack's blob to `CoTaskMemFree` and
+    // corrupt the heap (it did, on Windows 10 19045). Hence `ManuallyDrop`.
+    let variant = std::mem::ManuallyDrop::new(PROPVARIANT {
         Anonymous: PROPVARIANT_0 {
             Anonymous: std::mem::ManuallyDrop::new(PROPVARIANT_0_0 {
                 vt: VT_BLOB,
@@ -198,8 +189,8 @@ fn activate() -> Result<IAudioClient, SystemAudioError> {
                 Anonymous: PROPVARIANT_0_0_0 { blob },
             }),
         },
-    };
-    let client = activate_on(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, Some(&variant))?;
+    });
+    let client = activate_on(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, Some(&*variant))?;
     initialize(&client)?;
     Ok(client)
 }
@@ -275,8 +266,7 @@ fn initialize(client: &IAudioClient) -> Result<(), SystemAudioError> {
 }
 
 /// Sets a capture up and lets it go again: whether this system has process
-/// loopback. Bounded by the activation's timeout. The product asks it only
-/// while [`PROCESS_LOOPBACK_ENABLED`].
+/// loopback. Bounded by the activation's timeout.
 pub(super) fn probe() -> bool {
     let checked = thread::Builder::new()
         .name("hub-system-audio-probe".to_owned())
@@ -491,10 +481,9 @@ mod tests {
 
     /// The system's own answer on whatever this machine has: the same when
     /// asked twice, and where it is yes, a capture that starts is stopped by
-    /// its sink and by its drop.
+    /// its sink and by its drop. It once corrupted the heap (a cleared
+    /// activation `PROPVARIANT`), so it runs the real thing.
     #[test]
-    #[ignore = "a real process-loopback activation and capture corrupted the heap on Windows 10 \
-                19045; run by hand while fixing it (PROCESS_LOOPBACK_ENABLED is off)"]
     fn probing_and_a_capture_leave_the_process_sound() {
         let supported = probe();
         assert_eq!(probe(), supported);

@@ -15,10 +15,6 @@
 //! The capture stops when its handle is stopped or dropped, when its sink
 //! refuses a frame, and on any error; the thread releases every COM object
 //! it holds and leaves its apartment on each of those paths.
-//!
-//! For now the Windows capture is switched off
-//! (`loopback::PROCESS_LOOPBACK_ENABLED`): the probe answers no and nothing
-//! starts, so sound is not offered anywhere until a hands-on fix.
 
 #[cfg(any(target_os = "windows", test))]
 mod assembler;
@@ -80,7 +76,7 @@ impl SystemAudioCapture {
     pub fn probe() -> bool {
         #[cfg(target_os = "windows")]
         {
-            loopback::PROCESS_LOOPBACK_ENABLED && loopback::probe()
+            loopback::probe()
         }
         #[cfg(not(target_os = "windows"))]
         {
@@ -93,9 +89,6 @@ impl SystemAudioCapture {
     pub fn start(sink: impl SystemAudioSink) -> Result<Self, SystemAudioError> {
         #[cfg(target_os = "windows")]
         {
-            if !loopback::PROCESS_LOOPBACK_ENABLED {
-                return Err(SystemAudioError::Unsupported);
-            }
             Ok(Self {
                 _running: loopback::Capture::start(Box::new(sink))?,
             })
