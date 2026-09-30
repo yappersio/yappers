@@ -6,8 +6,8 @@
 // at once, the card plays its pack's accent, and the whole app switches after
 // the debounce and the accent (design-system 10.12.3.1). The pointer or the
 // keyboard focus on a card warms that pack's kits and faces, so the click
-// finds them loaded. Leaving with an uncommitted preview rolls back
-// instantly, before the route change paints.
+// finds them loaded. Settings cards keep their picked look; other uncommitted
+// previews roll back instantly before a route change paints.
 //
 // The choice the picker is about to apply is committed through its handle:
 // P10's Continue and Enter on a card, and P9's Keep changes, call
@@ -48,7 +48,9 @@ import {
   type PickerVariant,
   type PickerView,
 } from "./experiencePickerModel";
-import { commitSwitch, rollbackInstantly, switchLook, switchStatusStore, warmExperience } from "./experienceSwitch";
+import {
+  commitPickedLook, commitSwitch, rollbackInstantly, switchLook, switchStatusStore, warmExperience,
+} from "./experienceSwitch";
 import { EXPERIENCE_IDS, LOOK_IDS, isTwoScheme, type ExperienceId, type LookId } from "./experiences";
 import { SwitchAccentHost, type CardAccentReport } from "./SwitchAccentHost";
 import { lookLabel } from "./useAppearance";
@@ -461,7 +463,7 @@ export function ExperiencePicker({ variant, labelledBy, ref }: ExperiencePickerP
   /** The play keys handed to the cards' accents, ahead of the render that shows them. */
   const playKeys = useRef<Record<ExperienceId, number>>({ ...NO_ACCENTS });
   const alive = useRef(false);
-  const launchRef = useRef<(next: PickerChoice, trigger: HTMLElement | null) => void>(() => undefined);
+  const launchRef = useRef<(next: PickerChoice, trigger: HTMLElement | null, picked?: boolean) => void>(() => undefined);
   const schedule = useRef<CardSchedule | null>(null);
   schedule.current ??= createCardSchedule({
     now: () => performance.now(),
@@ -469,7 +471,7 @@ export function ExperiencePicker({ variant, labelledBy, ref }: ExperiencePickerP
       const id = window.setTimeout(callback, ms);
       return () => window.clearTimeout(id);
     },
-    launch: (next, trigger) => launchRef.current(next, trigger),
+    launch: (next, trigger) => launchRef.current(next, trigger, true),
   });
   const cards = schedule.current;
 
@@ -510,11 +512,12 @@ export function ExperiencePicker({ variant, labelledBy, ref }: ExperiencePickerP
     };
   }, [variant]);
 
-  launchRef.current = (next, trigger) => {
+  launchRef.current = (next, trigger, picked = false) => {
     if (!alive.current) return;
     const token = ++tokens.current;
     requested.current = { token, choice: next };
-    void switchLook(
+    const switchChoice = picked && variant === "settings" ? commitPickedLook : switchLook;
+    void switchChoice(
       { selection: next.selection, schemePreference: next.schemePreference },
       { origin: trigger?.getBoundingClientRect(), trigger: trigger ?? undefined },
     ).then(() => {

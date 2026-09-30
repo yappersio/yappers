@@ -32,6 +32,8 @@ export interface AppearanceState {
   reset(): void;
   /** Commits the preview with this selection and scheme preference, and sets `pickedAt`. */
   pick(choice: PickerChoice): void;
+  /** Keeps an explicit look choice while leaving unrelated rendering previews reversible. */
+  commitChoice(choice: PickerChoice): void;
   /** The graphics safety check (design-system 2.11): commits without setting `pickedAt`. */
   autoTune(values: { material: "tinted"; ambient: "low" }): void;
 }
@@ -61,10 +63,10 @@ function clearTunedFlags(base: AppearanceDocument, patch: AppearancePatch): Appe
 export function createAppearanceStore(options: AppearanceStoreOptions): StoreApi<AppearanceState> {
   const initial = readAppearanceWithState(options.storage());
   return createStore<AppearanceState>()((set, get) => {
-    const commit = (document: AppearanceDocument) => {
+    const commit = (document: AppearanceDocument, preview: AppearanceDocument | null = null) => {
       const storage = options.storage();
       const saved = writeAppearance(document, storage);
-      set({ committed: document, preview: null, saveFailed: storage !== null && !saved });
+      set({ committed: document, preview, saveFailed: storage !== null && !saved });
     };
     return {
       committed: initial.document,
@@ -93,6 +95,18 @@ export function createAppearanceStore(options: AppearanceStoreOptions): StoreApi
           schemePreference: choice.schemePreference,
           pickedAt: options.now(),
         });
+      },
+      commitChoice(choice) {
+        const { committed, preview } = get();
+        const next = { ...committed, ...choice, pickedAt: options.now() };
+        const pending = preview === null ? null : { ...preview, ...choice, pickedAt: next.pickedAt };
+        const rendering = ["material", "motion", "portals", "ambient", "density"] as const;
+        const hasPreview = pending !== null && (
+          rendering.some((key) => pending[key] !== next[key]) ||
+          pending.autoTuned.material !== next.autoTuned.material ||
+          pending.autoTuned.ambient !== next.autoTuned.ambient
+        );
+        commit(next, hasPreview ? pending : null);
       },
       autoTune(values) {
         const { committed, preview } = get();

@@ -93,6 +93,30 @@ describe("appearanceStore", () => {
     expect(store.getState().committed).toEqual({ ...DEFAULT_APPEARANCE, pickedAt: 1_000 });
   });
 
+  it("commits only a picked look and leaves rendering previews reversible", () => {
+    const { store, memory } = setup();
+    store.getState().previewPatch({ material: "solid", ambient: "off", density: "compact" });
+    store.getState().commitChoice({ selection: { kind: "fixed", look: "relay-dark" }, schemePreference: "dark" });
+    expect(store.getState().committed).toMatchObject({
+      selection: { kind: "fixed", look: "relay-dark" }, material: "glass", ambient: "on", density: "comfortable",
+    });
+    expect(store.getState().preview).toMatchObject({
+      selection: { kind: "fixed", look: "relay-dark" }, material: "solid", ambient: "off", density: "compact",
+    });
+    store.getState().rollbackPreview();
+    expect(currentDocument(store.getState()).selection).toEqual({ kind: "fixed", look: "relay-dark" });
+    const reopened = createAppearanceStore({ storage: () => memory.storage, now: () => 2_000 });
+    expect(reopened.getState().committed).toEqual(store.getState().committed);
+  });
+
+  it("drops a preview containing only the old night selection after a picked look is committed", () => {
+    const { store } = setup();
+    store.getState().previewPatch({ selection: { kind: "auto", day: "pixel-light", night: "night-dark" } });
+    store.getState().commitChoice({ selection: { kind: "fixed", look: "lens-light" }, schemePreference: "light" });
+    expect(store.getState().preview).toBeNull();
+    expect(store.getState().committed.selection).toEqual({ kind: "fixed", look: "lens-light" });
+  });
+
   it("a failed write keeps the document in memory and reports it", () => {
     const { store, memory } = setup();
     memory.failWrites(true);

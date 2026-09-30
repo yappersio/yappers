@@ -1,11 +1,12 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { DEFAULT_APPEARANCE, type AppearanceDocument } from "../../state/appearance/appearanceSchema";
-import { appearanceStore, currentDocument } from "../../state/appearance/appearanceStore";
+import { APPEARANCE_STORAGE_KEY, DEFAULT_APPEARANCE, type AppearanceDocument } from "../../state/appearance/appearanceSchema";
+import { appearanceStore, createAppearanceStore, currentDocument } from "../../state/appearance/appearanceStore";
 import { appliedAppearanceStore, applyAppearanceToDocument, DEFAULT_ENV } from "./applyAppearance";
 import { createCardSchedule } from "./ExperiencePicker";
 import {
   cancelSwitches,
+  commitPickedLook,
   commitSwitch,
   reapplyAppearance,
   registerSwitchGate,
@@ -20,7 +21,7 @@ import {
   warmExperience,
   type SwitchGate,
 } from "./experienceSwitch";
-import { PREPARE_LIMIT_MS } from "./experiencePickerModel";
+import { applyPickerInput, PREPARE_LIMIT_MS } from "./experiencePickerModel";
 import { EXPERIENCE_IDS, type LookId } from "./experiences";
 import { FEATURES } from "./featureSupport";
 import { FONT_SAMPLE, loadPackKits, packFonts } from "./packRegistry";
@@ -161,6 +162,49 @@ afterEach(async () => {
 });
 
 describe("experience switch requests", () => {
+  it("T61: Pixel, night look on and off, another picked look survives Home rollback and restart", async () => {
+    const items = new Map<string, string>();
+    const storage: Storage = {
+      get length() { return items.size; },
+      key: (index) => [...items.keys()][index] ?? null,
+      getItem: (key) => items.get(key) ?? null,
+      setItem: (key, value) => { items.set(key, value); },
+      removeItem: (key) => { items.delete(key); },
+      clear: () => items.clear(),
+    };
+    Object.defineProperty(window, "localStorage", { value: storage, configurable: true });
+    fonts.open();
+    const choice = { selection: { kind: "fixed", look: "pixel-light" } as const, schemePreference: "light" as const };
+    await commitPickedLook(choice);
+    const on = applyPickerInput(choice, { kind: "dayNight", on: true }, "settings", false);
+    await switchLook(on);
+    const off = applyPickerInput(on, { kind: "dayNight", on: false }, "settings", true);
+    await switchLook(off);
+    const picked = applyPickerInput(off, { kind: "card", experience: "lens" }, "settings", false);
+    await commitPickedLook(picked);
+    rollbackInstantly();
+    await reapplyAppearance();
+    expect(lookOnScreen()).toBe("lens-light");
+    expect(appearanceStore.getState().preview).toBeNull();
+    expect(appearanceStore.getState().committed.selection).toEqual({ kind: "fixed", look: "lens-light" });
+    expect(items.has(APPEARANCE_STORAGE_KEY)).toBe(true);
+    const reopened = createAppearanceStore({ storage: () => storage, now: () => 1 });
+    expect(reopened.getState().committed.selection).toEqual({ kind: "fixed", look: "lens-light" });
+  });
+
+  it("a picked Settings look keeps unrelated rendering previews reversible through navigation", async () => {
+    appearanceStore.getState().previewPatch({ material: "solid", ambient: "off" });
+    fonts.open();
+    await commitPickedLook(fixed("relay-dark"));
+    expect(appearanceStore.getState().committed).toMatchObject({ material: "glass", ambient: "on" });
+    expect(appearanceStore.getState().preview).toMatchObject({ material: "solid", ambient: "off" });
+    rollbackInstantly();
+    await reapplyAppearance();
+    expect(currentDocument(appearanceStore.getState())).toMatchObject({
+      selection: { kind: "fixed", look: "relay-dark" }, material: "glass", ambient: "on",
+    });
+  });
+
   it("a preview switch applies its patch after Prepare and leaves a preview", async () => {
     const done = switchLook(fixed("relay-dark"));
     await tick();

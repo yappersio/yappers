@@ -34,7 +34,7 @@
 import { flushSync } from "react-dom";
 import { createStore } from "zustand/vanilla";
 
-import type { AppearanceDocument } from "../../state/appearance/appearanceSchema";
+import type { AppearanceDocument, PickerChoice } from "../../state/appearance/appearanceSchema";
 import {
   appearanceStore,
   currentDocument,
@@ -134,7 +134,7 @@ const ANIMATION_GRACE_MS = 600;
 /** An unfocused window has this long to show one animation frame before the switch applies at once. */
 export const FRAME_PROBE_MS = 300;
 
-type Mode = "preview" | "commit" | "none";
+type Mode = "preview" | "commit" | "choice" | "none";
 
 interface SwitchRequest extends SwitchQueueRequest {
   readonly patch: AppearancePatch;
@@ -280,7 +280,7 @@ function createRequest(patch: AppearancePatch, mode: Mode, options: SwitchOption
       return resolveEffective(documentFor(request), environment).look;
     },
     get commit() {
-      return request.mode === "commit";
+      return request.mode === "commit" || request.mode === "choice";
     },
   };
   return request;
@@ -309,6 +309,13 @@ function changedFields(patch: AppearancePatch): AppearancePatch {
 
 function writeStore(request: SwitchRequest): void {
   if (request.mode === "none") return;
+  if (request.mode === "choice") {
+    const { selection, schemePreference } = request.patch;
+    if (selection !== undefined && schemePreference !== undefined) {
+      appearanceStore.getState().commitChoice({ selection, schemePreference });
+    }
+    return;
+  }
   const store = appearanceStore.getState();
   // A preview of what is already stored is dropped (rule 3): no preview appears.
   const changed = changedFields(request.patch);
@@ -336,13 +343,13 @@ function cancelRequest(request: SwitchRequest): void {
 
 /** Completes a request; a commit that reached the screen is announced. */
 function finish(request: SwitchRequest): void {
-  if (request.mode === "commit" && request.applied && !request.cancelled) announce?.(appliedEffective().look);
+  if (request.commit && request.applied && !request.cancelled) announce?.(appliedEffective().look);
   request.resolve();
 }
 
 /** A queued request replaced by a newer one: a commit still reaches the store. */
 function drop(request: SwitchRequest): void {
-  if (request.mode === "commit" && !request.applied && !request.cancelled) writeStore(request);
+  if (request.commit && !request.applied && !request.cancelled) writeStore(request);
   else cancelRequest(request);
   request.resolve();
 }
@@ -434,6 +441,13 @@ export function switchLook(next: AppearanceDocument | AppearancePatch, options: 
   return request.finished;
 }
 
+/** Keeps a picked look without committing unrelated rendering previews in Settings. */
+export function commitPickedLook(choice: PickerChoice, options: SwitchOptions = {}): Promise<void> {
+  const request = createRequest(choice, "choice", options);
+  enqueue(request);
+  return request.finished;
+}
+
 /**
  * Commits a change the picker already stored with `pick()`: a queued or
  * running request for the same change becomes the committing one (so no
@@ -512,6 +526,10 @@ export function applyInstantly(next: AppearanceDocument, mode: Mode = "none"): v
   applyAppearanceToDocument(next, environment);
   if (mode === "none") return;
   const store = appearanceStore.getState();
+  if (mode === "choice") {
+    store.commitChoice({ selection: next.selection, schemePreference: next.schemePreference });
+    return;
+  }
   const { version: _version, ...patch } = next;
   store.previewPatch(patch);
   if (mode === "commit") store.commitPreview();

@@ -255,8 +255,8 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
       </SettingsGroup>
 
       {saveFailed && <SettingsResult tone="error">{text.appearanceSaveError}</SettingsResult>}
-      {/* A picked look is a preview until kept, and leaving the section undoes it (design-system
-          10.12.3.1 rule 5). The bar that keeps it comes last and rides the bottom of the view while a
+      {/* Rendering and night-schedule previews wait for Keep changes; picked look cards persist.
+          The bar that keeps previews comes last and rides the bottom of the view while a
           preview is on (THEME2: the actions at the page's end sat below the fold, so a look
           "didn't apply"). */}
       {previewActive && (
