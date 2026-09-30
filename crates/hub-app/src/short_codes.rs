@@ -23,7 +23,8 @@
 //! [`MAX_SPACE_CODES`] Space codes with their ticket and expiry. The
 //! republisher ([`spawn_short_code_republisher`]) publishes every kept code
 //! again every [`SHORT_CODE_REPUBLISH_EVERY`] and forgets a Space code once it
-//! expires. A code nobody republishes lapses at the relay. Rotating the
+//! expires. Failed passes retry after one second, backing off to one minute.
+//! A code nobody republishes lapses at the relay. Rotating the
 //! friend code keeps only the new one, and revoking a Space code, or
 //! cancelling the invite it stands for, stops its republishing.
 //!
@@ -57,6 +58,7 @@ use hub_crypto::{
     ShortCodeKind, ShortTicketKind, open_short_ticket, seal_short_ticket, short_ticket_chunk_count,
 };
 use hub_net::short_code_registry::{ShortCodeRegistry, ShortCodeRegistryError};
+use tokio::time::Instant;
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
@@ -71,6 +73,8 @@ use crate::{
 pub const MAX_SPACE_CODES: usize = 64;
 /// How often every kept code is published again.
 pub const SHORT_CODE_REPUBLISH_EVERY: Duration = Duration::from_secs(10 * 60);
+const SHORT_CODE_RETRY_INITIAL: Duration = Duration::from_secs(1);
+const SHORT_CODE_RETRY_MAX: Duration = Duration::from_secs(60);
 /// The file the kept codes live in, in the data directory.
 const BOOK_FILE: &str = "short-codes.v1";
 const BOOK_MAGIC: &[u8; 6] = b"hubsc1";
@@ -461,7 +465,19 @@ impl<'app> ShortCodes<'app> {
         registry: &dyn ShortCodeRegistry,
         now_ms: u64,
     ) -> Result<ShortCodeRepublishReport, ShortCodeUseError> {
+        self.republish_selected(registry, now_ms, None)
+            .await
+            .map(|(report, _)| report)
+    }
+
+    async fn republish_selected(
+        &self,
+        registry: &dyn ShortCodeRegistry,
+        now_ms: u64,
+        only_codes: Option<&[ShortCode]>,
+    ) -> Result<(ShortCodeRepublishReport, Vec<ShortCode>), ShortCodeUseError> {
         let mut report = ShortCodeRepublishReport::default();
+        let mut failed_codes = Vec::new();
         self.update(|book| {
             let before = book.space.len();
             book.space.retain(|kept| is_live(kept, now_ms));
@@ -471,18 +487,20 @@ impl<'app> ShortCodes<'app> {
             .book()?
             .iter()
             .flat_map(|book| book.friend.iter().chain(book.space.iter()))
+            .filter(|kept| only_codes.is_none_or(|codes| codes.contains(&kept.code)))
             .cloned()
             .collect();
         for code in &kept {
             match publish(registry, code).await {
                 Ok(()) => report.published += 1,
                 Err(error) => {
-                    tracing::debug!(?error, "short codes: a republish failed");
+                    tracing::warn!(kind = ?code.kind, ?error, "short codes: a republish failed");
                     report.failed += 1;
+                    failed_codes.push(code.code);
                 }
             }
         }
-        Ok(report)
+        Ok((report, failed_codes))
     }
 
     fn book(&self) -> Result<MutexGuard<'_, Option<ShortCodeBook>>, ShortCodeUseError> {
@@ -532,7 +550,7 @@ async fn publish(
             .publish(&kept.code.record_seed(index), chunk)
             .await?;
         if !published.failed_relays.is_empty() {
-            tracing::debug!(
+            tracing::warn!(
                 relays = ?published.failed_relays,
                 "short codes: a relay did not take a record"
             );
@@ -727,14 +745,71 @@ pub fn spawn_short_code_republisher(
     tokio::spawn(async move {
         let mut every_code = true;
         let mut device_open = true;
+        let mut next_periodic_pass = Instant::now();
+        let mut retry_at: Option<Instant> = None;
+        let mut retry_codes = Vec::new();
+        let mut retry_all = false;
+        let mut retry_delay = SHORT_CODE_RETRY_INITIAL;
         loop {
-            if let Some(now_ms) = republish_now_ms() {
-                let signer = Arc::clone(&device.borrow_and_update());
-                republish_pass(&app, registry.as_ref(), &signer, every_code, now_ms).await;
+            let periodic = every_code && Instant::now() >= next_periodic_pass;
+            if periodic {
+                next_periodic_pass = Instant::now() + SHORT_CODE_REPUBLISH_EVERY;
             }
+            let only_codes = if every_code && !periodic && !retry_all {
+                Some(retry_codes.as_slice())
+            } else {
+                None
+            };
+            let pass = if let Some(now_ms) = republish_now_ms() {
+                let signer = Arc::clone(&device.borrow_and_update());
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    pass = republish_pass(&app, registry.as_ref(), &signer, every_code, only_codes, now_ms) => pass,
+                }
+            } else {
+                tracing::warn!("short codes: the republisher clock is unavailable");
+                RepublishPass {
+                    retry_all: true,
+                    failed_codes: Vec::new(),
+                }
+            };
+            let failed = pass.retry_all || !pass.failed_codes.is_empty();
+            if every_code {
+                retry_all = pass.retry_all;
+                retry_codes = pass.failed_codes;
+            } else {
+                retry_all |= pass.retry_all;
+                for code in pass.failed_codes {
+                    if code.kind() == ShortCodeKind::Friend {
+                        retry_codes.retain(|pending| pending.kind() != ShortCodeKind::Friend);
+                    }
+                    if !retry_codes.contains(&code) {
+                        retry_codes.push(code);
+                    }
+                }
+            }
+            if failed {
+                let due = Instant::now() + retry_delay;
+                retry_at = Some(if every_code {
+                    due
+                } else {
+                    retry_at.map_or(due, |prior| prior.min(due))
+                });
+                // Device notifications cannot age another code's backoff.
+                // Advance it only after actually retrying the pending codes.
+                if every_code {
+                    retry_delay = (retry_delay * 2).min(SHORT_CODE_RETRY_MAX);
+                }
+            } else if every_code {
+                retry_at = None;
+                retry_delay = SHORT_CODE_RETRY_INITIAL;
+            }
+            let next_pass =
+                retry_at.map_or(next_periodic_pass, |retry| retry.min(next_periodic_pass));
             tokio::select! {
+                biased;
                 () = cancel.cancelled() => return,
-                () = tokio::time::sleep(SHORT_CODE_REPUBLISH_EVERY) => every_code = true,
+                () = tokio::time::sleep_until(next_pass) => every_code = true,
                 changed = device.changed(), if device_open => {
                     device_open = changed.is_ok();
                     every_code = false;
@@ -742,6 +817,11 @@ pub fn spawn_short_code_republisher(
             }
         }
     })
+}
+
+struct RepublishPass {
+    failed_codes: Vec<ShortCode>,
+    retry_all: bool,
 }
 
 /// One pass of [`spawn_short_code_republisher`]: the friend code follows the
@@ -752,29 +832,55 @@ async fn republish_pass(
     registry: &dyn ShortCodeRegistry,
     device: &DeviceKeyBundle,
     every_code: bool,
+    only_codes: Option<&[ShortCode]>,
     now_ms: u64,
-) {
+) -> RepublishPass {
     let codes = app.short_codes();
+    let mut pass = RepublishPass {
+        failed_codes: Vec::new(),
+        retry_all: false,
+    };
     let followed = match codes.follow_current_card(device, now_ms) {
         Ok(changed) => changed,
         Err(error) => {
-            tracing::debug!(
+            tracing::warn!(
                 ?error,
                 "short codes: the friend code did not follow the card"
             );
+            match codes.current_friend_code() {
+                Ok(Some(code)) => pass.failed_codes.push(code),
+                _ => pass.retry_all = true,
+            }
             false
         }
     };
     let republished = if every_code {
-        codes.republish(registry, now_ms).await.map(|_| ())
+        codes
+            .republish_selected(registry, now_ms, only_codes)
+            .await
+            .map(|(_, failed_codes)| {
+                for code in failed_codes {
+                    if !pass.failed_codes.contains(&code) {
+                        pass.failed_codes.push(code);
+                    }
+                }
+            })
     } else if followed {
         codes.republish_friend_code(registry).await
     } else {
         Ok(())
     };
     if let Err(error) = republished {
-        tracing::debug!(?error, "short codes: republishing failed");
+        tracing::warn!(?error, "short codes: republishing failed");
+        if every_code {
+            pass.retry_all = true;
+        } else if let Ok(Some(code)) = codes.current_friend_code() {
+            pass.failed_codes.push(code);
+        } else {
+            pass.retry_all = true;
+        }
     }
+    pass
 }
 
 fn republish_now_ms() -> Option<u64> {

@@ -5,7 +5,10 @@
 //! `friend_private_decision::block_tests`' own, per the convention of
 //! copying rather than sharing across sibling test modules.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
 
 use hub_core::{
     bounded::BoundedString,
@@ -26,7 +29,10 @@ use hub_crypto::{
 };
 use hub_net::{
     FriendControlBody, IrohEndpointAddr,
-    short_code_registry::{MemoryShortCodeRegistry, ShortCodeRegistry},
+    short_code_registry::{
+        MemoryShortCodeRegistry, ShortCodePublishReport, ShortCodeRegistry, ShortCodeRegistryError,
+        ShortCodeRegistryFuture,
+    },
 };
 use hub_store::InitialIdentity;
 use hub_viewbase::validate_complete_governance;
@@ -45,6 +51,350 @@ const BOB_WORDS: &str =
 
 const NOW_MS: u64 = 1_800_000_000_000;
 const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
+
+struct RetryRegistry {
+    inner: MemoryShortCodeRegistry,
+    failures_left: AtomicUsize,
+    stall: bool,
+    attempts: Mutex<Vec<tokio::time::Instant>>,
+    seeds: Mutex<Vec<[u8; 32]>>,
+    unreachable_seeds: Mutex<Vec<[u8; 32]>>,
+    partial_relays: AtomicBool,
+    changed: tokio::sync::Notify,
+}
+
+impl ShortCodeRegistry for RetryRegistry {
+    fn publish<'a>(
+        &'a self,
+        seed: &'a [u8; 32],
+        payload: &'a [u8],
+    ) -> ShortCodeRegistryFuture<'a, Result<ShortCodePublishReport, ShortCodeRegistryError>> {
+        Box::pin(async move {
+            self.attempts
+                .lock()
+                .unwrap()
+                .push(tokio::time::Instant::now());
+            self.seeds.lock().unwrap().push(*seed);
+            self.changed.notify_one();
+            if self.stall {
+                return std::future::pending().await;
+            }
+            if self.unreachable_seeds.lock().unwrap().contains(seed) {
+                return Err(ShortCodeRegistryError::Unreachable);
+            }
+            if self
+                .failures_left
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok()
+            {
+                return Err(ShortCodeRegistryError::Unreachable);
+            }
+            let mut report = self.inner.publish(seed, payload).await?;
+            if self.partial_relays.load(Ordering::Acquire) {
+                report
+                    .failed_relays
+                    .push("one unreachable relay".to_owned());
+            }
+            Ok(report)
+        })
+    }
+
+    fn resolve<'a>(
+        &'a self,
+        seed: &'a [u8; 32],
+    ) -> ShortCodeRegistryFuture<'a, Result<Option<Vec<u8>>, ShortCodeRegistryError>> {
+        self.inner.resolve(seed)
+    }
+}
+
+impl RetryRegistry {
+    async fn wait_for_attempts(&self, count: usize) {
+        while self.attempts.lock().unwrap().len() < count {
+            self.changed.notified().await;
+        }
+    }
+
+    async fn wait_for_seed(&self, seed: [u8; 32], count: usize) {
+        while self
+            .seeds
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|seen| **seen == seed)
+            .count()
+            < count
+        {
+            self.changed.notified().await;
+        }
+    }
+
+    fn seed_times(&self, seed: [u8; 32]) -> Vec<tokio::time::Instant> {
+        let seeds = self.seeds.lock().unwrap();
+        let attempts = self.attempts.lock().unwrap();
+        seeds
+            .iter()
+            .zip(attempts.iter())
+            .filter_map(|(seen, time)| (*seen == seed).then_some(*time))
+            .collect()
+    }
+}
+
+fn retry_registry(failures: usize, stall: bool) -> Arc<RetryRegistry> {
+    Arc::new(RetryRegistry {
+        inner: MemoryShortCodeRegistry::default(),
+        failures_left: AtomicUsize::new(failures),
+        stall,
+        attempts: Mutex::new(Vec::new()),
+        seeds: Mutex::new(Vec::new()),
+        unreachable_seeds: Mutex::new(Vec::new()),
+        partial_relays: AtomicBool::new(false),
+        changed: tokio::sync::Notify::new(),
+    })
+}
+
+async fn retry_fixture(
+    failures: usize,
+    stall: bool,
+) -> (
+    TempDir,
+    Arc<HubApp>,
+    Arc<DeviceKeyBundle>,
+    Arc<RetryRegistry>,
+    ShortCode,
+    String,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(dir.path())).unwrap());
+    let device = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(81)).unwrap());
+    let registry = retry_registry(failures, stall);
+    let link = join_link_text(0x33);
+    let now = super::republish_now_ms().unwrap();
+    let code = app
+        .short_codes()
+        .create_space_code(&registry.inner, &link, now + DAY_MS, now)
+        .await
+        .unwrap()
+        .code;
+    registry.inner.clear();
+    (dir, app, device, registry, code, link)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_initial_republish_retries_soon_despite_device_notifications() {
+    let (_dir, app, device, registry, code, link) = retry_fixture(1, false).await;
+    let (sender, receiver) = tokio::sync::watch::channel(Arc::clone(&device));
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let task = super::spawn_short_code_republisher(
+        Arc::clone(&app),
+        registry.clone(),
+        receiver,
+        cancel.child_token(),
+    );
+    registry.wait_for_attempts(1).await;
+    sender.send(device).unwrap();
+    tokio::task::yield_now().await;
+    tokio::time::advance(std::time::Duration::from_millis(999)).await;
+    assert_eq!(registry.attempts.lock().unwrap().len(), 1);
+    tokio::time::advance(std::time::Duration::from_millis(1)).await;
+    registry.wait_for_attempts(2).await;
+    assert_eq!(
+        app.short_codes()
+            .resolve(
+                registry.as_ref(),
+                &code.display(),
+                super::republish_now_ms().unwrap()
+            )
+            .await
+            .unwrap(),
+        ResolvedShortCode::SpaceJoin { link_text: link }
+    );
+    let attempts = registry.attempts.lock().unwrap();
+    assert_eq!(attempts[1] - attempts[0], super::SHORT_CODE_RETRY_INITIAL);
+    drop(attempts);
+    cancel.cancel();
+    task.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_republish_backoff_is_bounded_and_success_restores_periodic_refresh() {
+    let (_dir, app, device, registry, _code, _link) = retry_fixture(usize::MAX, false).await;
+    let (sender, receiver) = tokio::sync::watch::channel(device);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let task =
+        super::spawn_short_code_republisher(app, registry.clone(), receiver, cancel.child_token());
+    registry.wait_for_attempts(1).await;
+    drop(sender);
+    tokio::task::yield_now().await;
+    for (index, seconds) in [1, 2, 4, 8, 16, 32, 60, 60].into_iter().enumerate() {
+        tokio::time::advance(std::time::Duration::from_secs(seconds)).await;
+        registry.wait_for_attempts(index + 2).await;
+        let attempts = registry.attempts.lock().unwrap();
+        assert_eq!(
+            attempts[index + 1] - attempts[index],
+            std::time::Duration::from_secs(seconds)
+        );
+    }
+    registry.failures_left.store(0, Ordering::Release);
+    tokio::time::advance(super::SHORT_CODE_RETRY_MAX).await;
+    registry.wait_for_attempts(10).await;
+    let periodic_due = registry.attempts.lock().unwrap()[0] + super::SHORT_CODE_REPUBLISH_EVERY;
+    tokio::time::advance(
+        periodic_due - tokio::time::Instant::now() - std::time::Duration::from_secs(1),
+    )
+    .await;
+    assert_eq!(registry.attempts.lock().unwrap().len(), 10);
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    registry.wait_for_attempts(11).await;
+    cancel.cancel();
+    task.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_republish_retries_only_the_failed_code() {
+    let (_dir, app, device, registry, failed_code, _link) = retry_fixture(1, false).await;
+    let now = super::republish_now_ms().unwrap();
+    let healthy = app
+        .short_codes()
+        .create_space_code(&registry.inner, &join_link_text(0x34), now + DAY_MS, now)
+        .await
+        .unwrap()
+        .code;
+    registry.inner.clear();
+    let (_sender, receiver) = tokio::sync::watch::channel(device);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let task =
+        super::spawn_short_code_republisher(app, registry.clone(), receiver, cancel.child_token());
+    registry.wait_for_attempts(2).await;
+    tokio::time::advance(super::SHORT_CODE_RETRY_INITIAL).await;
+    registry.wait_for_attempts(3).await;
+    assert_eq!(
+        *registry.seeds.lock().unwrap(),
+        vec![
+            *failed_code.record_seed(0),
+            *healthy.record_seed(0),
+            *failed_code.record_seed(0)
+        ]
+    );
+    cancel.cancel();
+    task.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_friend_card_updates_do_not_age_or_starve_a_space_retry() {
+    let alice = local_account(ALICE_WORDS, "retry-friend-card", 83).await;
+    let registry = retry_registry(0, false);
+    let friend = alice
+        .app
+        .short_codes()
+        .friend_code(&registry.inner, &alice.invite())
+        .await
+        .unwrap();
+    let now = super::republish_now_ms().unwrap();
+    let space = alice
+        .app
+        .short_codes()
+        .create_space_code(&registry.inner, &join_link_text(0x35), now + DAY_MS, now)
+        .await
+        .unwrap()
+        .code;
+    let friend_seed = *friend.record_seed(0);
+    let space_seed = *space.record_seed(0);
+    registry.unreachable_seeds.lock().unwrap().push(space_seed);
+    let (sender, receiver) = tokio::sync::watch::channel(Arc::clone(&alice.device));
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let task = super::spawn_short_code_republisher(
+        Arc::clone(&alice.app),
+        registry.clone(),
+        receiver,
+        cancel.child_token(),
+    );
+    registry.wait_for_seed(space_seed, 1).await;
+    let started = registry.seed_times(space_seed)[0];
+    registry.unreachable_seeds.lock().unwrap().push(friend_seed);
+    for index in 0..6 {
+        let card = relay_refreshed_card(&alice, index + 2);
+        alice
+            .app
+            .install_local_hub_card(&card, 2_000 + u64::from(index))
+            .unwrap();
+        sender.send(Arc::clone(&alice.device)).unwrap();
+        registry
+            .wait_for_seed(friend_seed, index as usize + 2)
+            .await;
+        tokio::time::advance(std::time::Duration::from_millis(100)).await;
+    }
+    tokio::time::advance(std::time::Duration::from_millis(400)).await;
+    registry.wait_for_seed(space_seed, 2).await;
+    assert_eq!(
+        registry.seed_times(space_seed)[1] - started,
+        std::time::Duration::from_secs(1)
+    );
+    for index in 0..6 {
+        let card = relay_refreshed_card(&alice, index + 8);
+        alice
+            .app
+            .install_local_hub_card(&card, 3_000 + u64::from(index))
+            .unwrap();
+        sender.send(Arc::clone(&alice.device)).unwrap();
+        registry
+            .wait_for_seed(friend_seed, index as usize + 9)
+            .await;
+        tokio::time::advance(std::time::Duration::from_millis(100)).await;
+    }
+    tokio::time::advance(std::time::Duration::from_millis(1_400)).await;
+    registry.wait_for_seed(space_seed, 3).await;
+    let attempts = registry.seed_times(space_seed);
+    assert_eq!(attempts[2] - attempts[1], std::time::Duration::from_secs(2));
+    cancel.cancel();
+    task.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn partial_relay_acceptance_keeps_a_code_resolvable_without_early_retries() {
+    let (_dir, app, device, registry, code, link) = retry_fixture(0, false).await;
+    registry.partial_relays.store(true, Ordering::Release);
+    let (_sender, receiver) = tokio::sync::watch::channel(device);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let task = super::spawn_short_code_republisher(
+        Arc::clone(&app),
+        registry.clone(),
+        receiver,
+        cancel.child_token(),
+    );
+    registry.wait_for_attempts(1).await;
+    assert_eq!(
+        app.short_codes()
+            .resolve(
+                registry.as_ref(),
+                &code.display(),
+                super::republish_now_ms().unwrap()
+            )
+            .await
+            .unwrap(),
+        ResolvedShortCode::SpaceJoin { link_text: link }
+    );
+    tokio::time::advance(super::SHORT_CODE_RETRY_MAX).await;
+    assert_eq!(registry.attempts.lock().unwrap().len(), 1);
+    cancel.cancel();
+    task.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_the_republisher_interrupts_an_in_flight_publish() {
+    let (_dir, app, device, registry, _code, _link) = retry_fixture(0, true).await;
+    let (_sender, receiver) = tokio::sync::watch::channel(device);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let task =
+        super::spawn_short_code_republisher(app, registry.clone(), receiver, cancel.child_token());
+    registry.wait_for_attempts(1).await;
+    cancel.cancel();
+    tokio::time::timeout(std::time::Duration::from_secs(1), task)
+        .await
+        .unwrap()
+        .unwrap();
+}
 
 struct PatternEntropy(u8);
 
@@ -578,6 +928,21 @@ fn rotated_card(
             rotation_epoch,
             mailbox_service_endpoint_id,
             mailbox_service_relay_urls: RelayUrls::new(relay_urls).unwrap(),
+            ..local.card.unsigned.clone()
+        })
+        .unwrap()
+}
+
+/// Changes the current card without moving mailbox service during its grace.
+fn relay_refreshed_card(local: &LocalAccount, rotation_epoch: u32) -> HubCard {
+    local
+        .device
+        .sign_hub_card(HubCardUnsigned {
+            rotation_epoch,
+            mailbox_service_relay_urls: RelayUrls::new(vec![
+                BoundedString::new(format!("https://relay-{rotation_epoch}.example")).unwrap(),
+            ])
+            .unwrap(),
             ..local.card.unsigned.clone()
         })
         .unwrap()
