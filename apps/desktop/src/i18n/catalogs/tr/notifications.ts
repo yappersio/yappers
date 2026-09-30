@@ -19,6 +19,14 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
   volume: "Ses düzeyi",
   volumePercent: (percent: number): string => `%${percent}`,
   testSound: "Deneme sesi çal",
+  uiSoundsGroup: "Arayüz sesleri",
+  uiSounds: "Arayüz seslerini çal",
+  uiSoundsDescription:
+    "Çağrılara katılma, sesi kapat açma, öğe oluşturma ve silme, ve gezinme gibi eylemleriniz için sesler.",
+  uiVolume: "Ses düzeyi",
+  clickSounds: "Düğmelerde tıklama sesi çal",
+  clickSoundsDescription:
+    "Herhangi bir düğmeye tıkladığında ince bir tıklama sesi. Arayüz seslerinin açık olması gerekir.",
   doNotDisturbGroup: "Rahatsız Etme",
   doNotDisturb: "Rahatsız Etme",
   doNotDisturbDescription:
@@ -28,6 +36,7 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
   muteSpace: "Space'i sessize al",
   unmuteSpace: "Space'in sesini aç",
   muteChannel: "Kanalı sessize al",
+  conversationGone: "Bu konuşma artık kullanılamıyor.",
   toast: {
     newMessage: "Yeni mesaj",
     newMention: "Yeni bahsetme",

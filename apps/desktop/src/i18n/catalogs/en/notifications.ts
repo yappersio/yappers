@@ -21,6 +21,14 @@ export const notificationsMessages = {
   volume: "Volume",
   volumePercent: (percent: number): string => `${percent}%`,
   testSound: "Play a test sound",
+  uiSoundsGroup: "Interface sounds",
+  uiSounds: "Play interface sounds",
+  uiSoundsDescription:
+    "Sounds for your actions like joining calls, toggling mute, creating and deleting items, and navigating.",
+  uiVolume: "Volume",
+  clickSounds: "Play click sounds on buttons",
+  clickSoundsDescription:
+    "A subtle tap sound when you click any button. Requires interface sounds to be on.",
   doNotDisturbGroup: "Do Not Disturb",
   doNotDisturb: "Do Not Disturb",
   doNotDisturbDescription:
@@ -30,6 +38,7 @@ export const notificationsMessages = {
   muteSpace: "Mute Space",
   unmuteSpace: "Unmute Space",
   muteChannel: "Mute channel",
+  conversationGone: "That conversation is no longer available.",
   toast: {
     newMessage: "New message",
     newMention: "New mention",

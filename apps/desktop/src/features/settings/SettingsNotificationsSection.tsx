@@ -100,6 +100,36 @@ export function SettingsNotificationsView({
         </SettingsRow>
       </SettingsGroup>
 
+      <SettingsGroup title={text.uiSoundsGroup}>
+        <HubSwitch
+          checked={preferences.uiSounds}
+          label={text.uiSounds}
+          description={text.uiSoundsDescription}
+          onCheckedChange={(uiSounds) => onUpdate({ uiSounds })}
+        />
+        <HubSlider
+          label={text.uiVolume}
+          value={preferences.volume}
+          min={0}
+          max={100}
+          step={5}
+          format={text.volumePercent}
+          disabled={!preferences.uiSounds}
+          onValueCommit={(volume) => {
+            onUpdate({ volume });
+            // The level just set, heard in the look's UI sound.
+            onPlay(volume);
+          }}
+        />
+        <HubSwitch
+          checked={preferences.clickSounds}
+          disabled={!preferences.uiSounds}
+          label={text.clickSounds}
+          description={text.clickSoundsDescription}
+          onCheckedChange={(clickSounds) => onUpdate({ clickSounds })}
+        />
+      </SettingsGroup>
+
       <SettingsGroup>
         <HubSwitch
           checked={preferences.doNotDisturb}
