@@ -464,7 +464,7 @@ fn authored_relationship_and_outbox_enqueue_commit_together() {
             fixture.peer,
             &mut PatternEntropy(70),
             |allocation, entropy| {
-                encrypt_packet_with_nonce(
+                let envelope = encrypt_packet_with_nonce(
                     &fixture.device,
                     &fixture.initial_sender_manifest,
                     &fixture.peer_manifest,
@@ -483,7 +483,8 @@ fn authored_relationship_and_outbox_enqueue_commit_together() {
                     allocation.nonce,
                     b"atomic authored packet",
                     entropy,
-                )
+                )?;
+                Ok((envelope, b"atomic authored source".to_vec()))
             },
             fixture.account(),
             event.unsigned.event_id,
@@ -541,7 +542,7 @@ fn authored_relationship_failure_rolls_back_outbox_allocation() {
         fixture.peer,
         &mut PatternEntropy(80),
         |allocation, entropy| {
-            encrypt_packet_with_nonce(
+            let envelope = encrypt_packet_with_nonce(
                 &fixture.device,
                 &fixture.initial_sender_manifest,
                 &fixture.peer_manifest,
@@ -559,7 +560,8 @@ fn authored_relationship_failure_rolls_back_outbox_allocation() {
                 allocation.nonce,
                 b"must roll back",
                 entropy,
-            )
+            )?;
+            Ok((envelope, b"must roll back source".to_vec()))
         },
         fixture.account(),
         event.unsigned.event_id,

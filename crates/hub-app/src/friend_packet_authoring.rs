@@ -8,6 +8,10 @@ use hub_core::{
     },
     content_provider::{CONTENT_PROVIDER_CLAIM_CONTENT_TYPE, ContentProviderClaim},
     direct_message::{DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE},
+    friend::{
+        FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendDecisionPayload,
+        FriendRequestPayload,
+    },
     ids::{AccountId, DeliveryId},
     wire::{ContactState, ContentType, PacketKind, PayloadClass, WireVersion},
 };
@@ -328,6 +332,14 @@ impl<'app> FriendPacketAuthoring<'app> {
         Ok(delivery)
     }
 
+    /// Re-encrypts pending delivery `delivery_id` for the recipient's current
+    /// manifest when it names an older one, which the recipient cannot open:
+    /// a generic packet, which needs an accepted contact, or a friend request
+    /// or decision (test round 1, N3), which does not -- a request goes to a
+    /// peer that is not a contact yet, and a removal to one that no longer
+    /// is. A control packet keeps its sealed plaintext, so the refreshed
+    /// packet carries the original relationship event, proof and request id.
+    /// Returns nothing when the delivery already names the current manifest.
     pub async fn refresh_stale_recipient_manifest<E: EntropySource>(
         &self,
         device: Arc<DeviceKeyBundle>,
@@ -347,14 +359,20 @@ impl<'app> FriendPacketAuthoring<'app> {
             .get(delivery_id)?
             .ok_or(FriendPacketAuthoringError::DeliveryUnavailable)?;
         let envelope = &delivery.envelope;
-        if envelope.kind != PacketKind::GENERIC {
-            return Err(FriendPacketAuthoringError::UnsupportedDeliveryKind);
+        let control = match envelope.kind {
+            PacketKind::GENERIC => false,
+            PacketKind::FRIEND_REQUEST | PacketKind::FRIEND_DECISION => true,
+            _ => return Err(FriendPacketAuthoringError::UnsupportedDeliveryKind),
+        };
+        if control {
+            validate_friend_control_metadata(envelope)?;
+        } else {
+            crate::supported_friend_content::SupportedFriendPacketContent::validate(
+                envelope.content_type.as_str(),
+                envelope.schema_version,
+                envelope.payload_class,
+            )?;
         }
-        crate::supported_friend_content::SupportedFriendPacketContent::validate(
-            envelope.content_type.as_str(),
-            envelope.schema_version,
-            envelope.payload_class,
-        )?;
         let local = validate_local_manifest_authority(local_manifest_authority.into())?;
         let local_account = local.manifest.id_body.account_id;
         validate_local_device(self.app, &local.manifest, &device)?;
@@ -364,7 +382,9 @@ impl<'app> FriendPacketAuthoring<'app> {
         {
             return Err(FriendPacketAuthoringError::DeliverySenderMismatch);
         }
-        require_accepted_contact(self.app, local_account, envelope.to_account)?;
+        if !control {
+            require_accepted_contact(self.app, local_account, envelope.to_account)?;
+        }
         let peer_route = self
             .app
             .store()
@@ -384,7 +404,9 @@ impl<'app> FriendPacketAuthoring<'app> {
         let sealed = SealedOutboxPayload::decode(&source)?;
         let plaintext = open_outbox_payload(&device, local_account, delivery_id, &sealed)?;
         let old = envelope.clone();
-        if old.payload_class == PayloadClass::CONTENT_REF {
+        if control {
+            validate_friend_control_payload(&old, &plaintext)?;
+        } else if old.payload_class == PayloadClass::CONTENT_REF {
             if old.content_type.as_str() != CONTENT_OFFER_CONTENT_TYPE {
                 return Err(FriendPacketAuthoringError::UnsupportedContentReference);
             }
@@ -564,6 +586,53 @@ pub(crate) fn require_accepted_contact(
     }
 }
 
+/// The one metadata shape a friend request or decision is authored with
+/// ([`crate::FriendRequestAuthoring`]): its kind's content type, schema 1,
+/// inline.
+fn validate_friend_control_metadata(
+    envelope: &hub_core::packet::PacketEnvelope,
+) -> Result<(), FriendPacketAuthoringError> {
+    let content_type = if envelope.kind == PacketKind::FRIEND_REQUEST {
+        FRIEND_REQUEST_CONTENT_TYPE
+    } else {
+        FRIEND_DECISION_CONTENT_TYPE
+    };
+    if envelope.content_type.as_str() != content_type
+        || envelope.schema_version != 1
+        || envelope.payload_class != PayloadClass::INLINE
+    {
+        return Err(FriendPacketAuthoringError::InvalidControlPayload);
+    }
+    Ok(())
+}
+
+/// `plaintext`, a pending friend control packet's sealed payload, is the
+/// payload of its kind between its accounts, naming its own relationship
+/// event and request.
+fn validate_friend_control_payload(
+    envelope: &hub_core::packet::PacketEnvelope,
+    plaintext: &[u8],
+) -> Result<(), FriendPacketAuthoringError> {
+    let valid = if envelope.kind == PacketKind::FRIEND_REQUEST {
+        decode_canonical_body::<FriendRequestPayload>(plaintext).is_ok_and(|payload| {
+            payload
+                .validate_for_accounts(envelope.from_account, envelope.to_account)
+                .is_ok()
+        })
+    } else {
+        decode_canonical_body::<FriendDecisionPayload>(plaintext).is_ok_and(|payload| {
+            payload
+                .validate_for_accounts(envelope.from_account, envelope.to_account)
+                .is_ok()
+        })
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(FriendPacketAuthoringError::InvalidControlPayload)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum FriendPacketAuthoringError {
     #[error("friend packet content is unsupported")]
@@ -598,8 +667,10 @@ pub enum FriendPacketAuthoringError {
     CoordinationUnavailable,
     #[error("pending delivery is unavailable")]
     DeliveryUnavailable,
-    #[error("only generic friend packets support recipient-manifest refresh")]
+    #[error("only friend packets, requests and decisions support recipient-manifest refresh")]
     UnsupportedDeliveryKind,
+    #[error("pending friend control packet does not carry its own authored payload")]
+    InvalidControlPayload,
     #[error("content reference kind does not support recipient-manifest refresh")]
     UnsupportedContentReference,
     #[error("pending delivery does not belong to the supplied local device")]

@@ -29,7 +29,8 @@ use hub_core::{
     },
 };
 use hub_crypto::{
-    DeviceKeyBundle, EntropySource, PacketMetadata, encrypt_packet_with_nonce, verify_hub_card,
+    DeviceKeyBundle, EntropySource, PacketMetadata, encrypt_packet_with_nonce, seal_outbox_payload,
+    verify_hub_card,
 };
 use hub_store::{OutboxDelivery, OutboxStoreError, RelationshipDocumentDescriptor, SenderSelector};
 use hub_viewbase::{
@@ -158,7 +159,7 @@ impl<'app> FriendRequestAuthoring<'app> {
                 peer_account,
                 entropy,
                 |allocation, entropy| {
-                    encrypt_packet_with_nonce(
+                    let envelope = encrypt_packet_with_nonce(
                         device,
                         &local.manifest,
                         peer.manifest(),
@@ -177,7 +178,16 @@ impl<'app> FriendRequestAuthoring<'app> {
                         allocation.nonce,
                         &plaintext,
                         entropy,
-                    )
+                    )?;
+                    let source = seal_outbox_payload(
+                        device,
+                        local_account,
+                        allocation.delivery_id,
+                        &plaintext,
+                        entropy,
+                    )?
+                    .encode()?;
+                    Ok((envelope, source))
                 },
                 local_account,
                 event.unsigned.event_id,
@@ -454,7 +464,7 @@ impl<'app> FriendRequestAuthoring<'app> {
                 peer_account,
                 entropy,
                 |allocation, entropy| {
-                    encrypt_packet_with_nonce(
+                    let envelope = encrypt_packet_with_nonce(
                         device,
                         &local.manifest,
                         peer_manifest,
@@ -473,7 +483,16 @@ impl<'app> FriendRequestAuthoring<'app> {
                         allocation.nonce,
                         &plaintext,
                         entropy,
-                    )
+                    )?;
+                    let source = seal_outbox_payload(
+                        device,
+                        local_account,
+                        allocation.delivery_id,
+                        &plaintext,
+                        entropy,
+                    )?
+                    .encode()?;
+                    Ok((envelope, source))
                 },
                 local_account,
                 event.unsigned.event_id,

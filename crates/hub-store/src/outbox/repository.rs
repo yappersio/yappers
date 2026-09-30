@@ -234,6 +234,9 @@ impl<'store> OutboxRepository<'store> {
         )
     }
 
+    /// Enqueues a friend request or decision together with the relationship
+    /// event it carries. `build` returns the packet and its sealed payload
+    /// source, which a recipient-manifest refresh re-encrypts unchanged.
     #[allow(clippy::too_many_arguments)]
     pub fn enqueue_new_with_authored_relationship<E, F>(
         &self,
@@ -248,16 +251,14 @@ impl<'store> OutboxRepository<'store> {
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnMut(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
+        F: FnMut(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
     {
         self.enqueue_new_inner(
             sender,
             to_account,
             entropy,
             |allocation, entropy| {
-                build(allocation, entropy)
-                    .map(|envelope| (envelope, None))
-                    .map_err(Into::into)
+                build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
             },
             Some((local_account, target_event_id, verified_lane, records)),
             None,

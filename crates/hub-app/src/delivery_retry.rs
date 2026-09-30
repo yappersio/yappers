@@ -970,7 +970,12 @@ impl<'app> DeliveryRetry<'app> {
             drop(guard);
 
             let mut direct_destination = destination.clone();
-            if let Some(refresh) = refresh.filter(|_| delivery.envelope.kind == PacketKind::GENERIC)
+            // Test round 1, N3: a friend request or decision the recipient's
+            // current manifest no longer opens is re-encrypted as a generic
+            // packet is, so a recipient that added a device meanwhile still
+            // gets it.
+            if let Some(refresh) =
+                refresh.filter(|_| refreshes_stale_recipient_manifest(delivery.envelope.kind))
             {
                 let current_manifest_id = current_peer_manifest_id(self.app, peer_account)?;
                 if delivery.envelope.recipient_manifest_id != current_manifest_id {
@@ -1139,6 +1144,10 @@ impl<'app> DeliveryRetry<'app> {
                 hook(delivery_id);
             }
 
+            // Asking the responder for its manifest needs an accepted contact
+            // on both sides, which a friend request or decision in flight
+            // lacks, so control packets refresh only above, from a manifest
+            // this device learned otherwise.
             if !delivered
                 && let Some(refresh) = refresh.filter(|_| envelope.kind == PacketKind::GENERIC)
             {
@@ -2028,6 +2037,15 @@ impl<'app> DeliveryRetry<'app> {
     }
 }
 
+/// The packet kinds a queued delivery re-encrypts for the recipient's current
+/// manifest: friend packets, and friend requests and decisions.
+fn refreshes_stale_recipient_manifest(kind: PacketKind) -> bool {
+    matches!(
+        kind,
+        PacketKind::GENERIC | PacketKind::FRIEND_REQUEST | PacketKind::FRIEND_DECISION
+    )
+}
+
 fn direct_diagnostic_protocol(kind: PacketKind) -> Option<LocalDiagnosticProtocol> {
     match kind {
         PacketKind::FRIEND_REQUEST | PacketKind::FRIEND_DECISION => {
@@ -2568,6 +2586,7 @@ mod tests {
     use hub_store::{OutboxState, SenderSelector};
     use tokio::sync::{Semaphore, oneshot};
 
+    mod control_refresh_tests;
     mod relationship_fence_tests;
 
     use relationship_fence_tests::AcceptedDeliveryFixture;

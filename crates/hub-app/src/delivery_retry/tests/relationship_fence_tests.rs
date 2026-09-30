@@ -33,20 +33,20 @@ use hub_store::{OutboxMailboxCopyState, OutboxState, SenderSelector};
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use tokio::sync::{Semaphore, oneshot};
 
-const LOCAL_MNEMONIC: &str =
+pub(super) const LOCAL_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-const PEER_MNEMONIC: &str =
+pub(super) const PEER_MNEMONIC: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
 
-struct RelationshipAccountFixture {
-    root: RootSigningKey,
-    device: Arc<DeviceKeyBundle>,
-    proof: ManifestGovernanceProof,
-    endpoint_secret: IrohSecretKey,
+pub(super) struct RelationshipAccountFixture {
+    pub(super) root: RootSigningKey,
+    pub(super) device: Arc<DeviceKeyBundle>,
+    pub(super) proof: ManifestGovernanceProof,
+    pub(super) endpoint_secret: IrohSecretKey,
 }
 
 impl RelationshipAccountFixture {
-    fn new(mnemonic: &str, marker: u8) -> Self {
+    pub(super) fn new(mnemonic: &str, marker: u8) -> Self {
         let root = AccountMnemonic::import(mnemonic)
             .unwrap()
             .derive_root_signing_key()
@@ -79,12 +79,23 @@ impl RelationshipAccountFixture {
         }
     }
 
-    fn proof_bytes(&self) -> ManifestProofBytes {
+    pub(super) fn proof_bytes(&self) -> ManifestProofBytes {
         ManifestProofBytes::new(encode_canonical_body(&self.proof).unwrap()).unwrap()
     }
 
-    fn card(&self) -> hub_core::hub_card::HubCard {
-        let entry = self.proof.manifest.id_body.active_devices.as_slice()[0].clone();
+    /// This account's HubCard, signed by its device, proving its current
+    /// manifest inline.
+    pub(super) fn card(&self) -> hub_core::hub_card::HubCard {
+        let entry = self
+            .proof
+            .manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .find(|entry| entry.device_id == self.device.device_id())
+            .unwrap()
+            .clone();
         self.device
             .sign_hub_card(HubCardUnsigned {
                 version: WireVersion::new(),
@@ -110,7 +121,7 @@ impl RelationshipAccountFixture {
     }
 }
 
-fn finalized_authority(
+pub(super) fn finalized_authority(
     carrier: &hub_core::sender_authority::ArtifactAuthorityCarrier,
     plan: &hub_core::sender_authority::ArtifactAuthorityPagePlan,
 ) -> hub_core::sender_authority::FinalizedArtifactAuthorityEvidence {
@@ -397,11 +408,11 @@ impl AcceptedDeliveryFixture {
     }
 }
 
-fn retry_test_time() -> u64 {
+pub(super) fn retry_test_time() -> u64 {
     2_000
 }
 
-fn install_local_account(app: &HubApp, account: &RelationshipAccountFixture) {
+pub(super) fn install_local_account(app: &HubApp, account: &RelationshipAccountFixture) {
     let authorize = account.proof.governance_operations.as_slice()[0].clone();
     app.store().governance().append(&authorize, &[]).unwrap();
     let mut catalog = ManifestCatalog::new();
