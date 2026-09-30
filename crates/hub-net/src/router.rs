@@ -108,22 +108,23 @@ impl HubRouterBuilder {
         let admission = Arc::new(Mutex::new(HandshakeAdmission::new(Instant::now())));
         let local_endpoint_id = endpoint.id();
         Self {
+            // No stateless Retry: its token is bound to the address an Initial came from, and
+            // iroh 1.3's multipath moves a peer between the relay and a direct path while it
+            // connects -- a second connection right after the first found a direct path failed
+            // with "invalid Retry Token" (device pairing on one LAN, 2026-09-30). QUIC's own
+            // anti-amplification limit covers an unvalidated address, and the admission below
+            // bounds handshakes per source.
             inner: Router::builder(endpoint).incoming_filter(Arc::new(move |incoming| {
-                if incoming.remote_addr_validated() {
-                    if admission
-                        .lock()
-                        .map(|mut admission| {
-                            admission
-                                .allow_at(Instant::now(), HandshakeSource::from_incoming(incoming))
-                        })
-                        .unwrap_or(false)
-                    {
-                        IncomingFilterOutcome::Accept
-                    } else {
-                        IncomingFilterOutcome::Ignore
-                    }
+                if admission
+                    .lock()
+                    .map(|mut admission| {
+                        admission.allow_at(Instant::now(), HandshakeSource::from_incoming(incoming))
+                    })
+                    .unwrap_or(false)
+                {
+                    IncomingFilterOutcome::Accept
                 } else {
-                    IncomingFilterOutcome::Retry
+                    IncomingFilterOutcome::Ignore
                 }
             })),
             local_endpoint_id,
