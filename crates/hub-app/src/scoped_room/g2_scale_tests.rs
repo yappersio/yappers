@@ -2588,7 +2588,7 @@ fn measure_latencies(harness: &Harness, sent: &[SentMessage], slow: Option<usize
 
 /// What one member shows of the Space's authority, device-local fields
 /// (unread and pinned counts, its own access mode and voice standing, which
-/// member it is, display names still arriving) set aside.
+/// member it is, display names and profile photos still arriving) set aside.
 #[derive(Debug, PartialEq, Eq)]
 struct AuthorityView {
     channels: Vec<ScopedChannelSummary>,
@@ -2617,6 +2617,8 @@ fn authority_view(app: &Arc<HubApp>, room_id: RoomId) -> AuthorityView {
         .map(|member| ScopedSpaceMember {
             is_local: false,
             display_name: None,
+            has_avatar: false,
+            profile_revision: None,
             ..member
         })
         .collect();

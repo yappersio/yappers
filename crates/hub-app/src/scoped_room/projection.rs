@@ -311,6 +311,16 @@ pub struct ScopedSpaceMember {
     /// under the first hoisted one, and with the members of no hoisted role
     /// otherwise (test round 1, T10).
     pub role_ids: Vec<RoomOperationId>,
+    /// Whether the card this device holds of `account_id` (the local
+    /// account's own profile, for the local account) carries a profile
+    /// photo (test round 1, T9). A view reads the photo itself once, keyed
+    /// by [`Self::profile_revision`], through `HubApp::profile_avatar`.
+    pub has_avatar: bool,
+    /// The profile revision of that card; `None` while this device holds no
+    /// card of `account_id`. It moves whenever the member changes its
+    /// profile -- its photo included -- so it says when a photo read is
+    /// stale.
+    pub profile_revision: Option<u64>,
 }
 
 /// One of a Space's roles, summarised for a role list (ADR 0055 plan slice
@@ -1321,6 +1331,8 @@ impl ScopedRoomUseCases {
         let owner_account_id = state.owner_account_id();
         let names =
             member_profiles::member_display_names(&self.app, room_id, &state, local_account_id);
+        let photos =
+            member_profiles::member_photo_marks(&self.app, room_id, &state, local_account_id);
         let rank: BTreeMap<RoomOperationId, usize> = self
             .space_role_order(room_id, &state)?
             .iter()
@@ -1341,6 +1353,8 @@ impl ScopedRoomUseCases {
                     membership_operation_id,
                     is_admin: state.is_admin(account_id),
                     role_ids,
+                    has_avatar: photos.get(&account_id).is_some_and(|mark| mark.has_avatar),
+                    profile_revision: photos.get(&account_id).map(|mark| mark.profile_revision),
                 }
             })
             .collect())

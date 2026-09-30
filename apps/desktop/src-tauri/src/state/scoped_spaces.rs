@@ -308,7 +308,11 @@ struct ScopedCategorySummaryDto {
 /// first hoisted one (`scoped_roles.rs`). `display_name` is the name the member signed
 /// for this Space, or the local account's own profile name; `null` until
 /// this device holds one (plan slice S47b). A friend's contact name takes
-/// precedence where the UI has both.
+/// precedence where the UI has both. `has_avatar` and `profile_revision`
+/// (test round 1, T9) state the member's profile photo without reading it:
+/// whether the card this device holds of it carries one, and that card's
+/// profile revision (`null` while no card is held). The photo itself is one
+/// `profile_avatar` read, which a view keys by the revision.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScopedSpaceMemberDto {
@@ -319,6 +323,8 @@ struct ScopedSpaceMemberDto {
     membership_operation_id: String,
     is_admin: bool,
     role_ids: Vec<String>,
+    has_avatar: bool,
+    profile_revision: Option<u64>,
 }
 
 /// `delivery` is the double tick (ADR 0055 plan slices M07e1 and M07e2,
@@ -518,6 +524,8 @@ fn scoped_space_member_dto(member: ScopedSpaceMember) -> ScopedSpaceMemberDto {
             .iter()
             .map(|role_id| encode_id(role_id.as_bytes()))
             .collect(),
+        has_avatar: member.has_avatar,
+        profile_revision: member.profile_revision,
     }
 }
 
@@ -2723,7 +2731,9 @@ mod tests {
     }
 
     /// Plan slice S47b: a member row carries the member's display name, and
-    /// `null` for a member this device holds no name of.
+    /// `null` for a member this device holds no name of. Test round 1, T9: it
+    /// also states the member's profile photo (`hasAvatar`, and the card's
+    /// `profileRevision`, `null` while no card is held).
     #[test]
     fn scoped_space_member_dto_carries_the_display_name() {
         let member = |display_name: Option<&str>| ScopedSpaceMember {
@@ -2734,13 +2744,17 @@ mod tests {
             membership_operation_id: RoomOperationId::from_bytes([4; 32]),
             is_admin: false,
             role_ids: Vec::new(),
+            has_avatar: false,
+            profile_revision: None,
         };
 
         let named = serde_json::to_value(scoped_space_member_dto(member(Some("Ada")))).unwrap();
         assert_eq!(named["displayName"], "Ada");
         assert_eq!(named["accountId"], "03".repeat(32));
+        assert_eq!(named["hasAvatar"], false);
         let unnamed = serde_json::to_value(scoped_space_member_dto(member(None))).unwrap();
         assert!(unnamed["displayName"].is_null());
+        assert!(unnamed["profileRevision"].is_null());
         let mut keys: Vec<&String> = unnamed.as_object().unwrap().keys().collect();
         keys.sort_unstable();
         assert_eq!(
@@ -2748,13 +2762,24 @@ mod tests {
             [
                 "accountId",
                 "displayName",
+                "hasAvatar",
                 "isAdmin",
                 "isLocal",
                 "isOwner",
                 "membershipOperationId",
+                "profileRevision",
                 "roleIds",
             ]
         );
+
+        let with_photo = ScopedSpaceMember {
+            has_avatar: true,
+            profile_revision: Some(7),
+            ..member(Some("Ada"))
+        };
+        let with_photo = serde_json::to_value(scoped_space_member_dto(with_photo)).unwrap();
+        assert_eq!(with_photo["hasAvatar"], true);
+        assert_eq!(with_photo["profileRevision"], 7);
     }
 
     #[tokio::test]

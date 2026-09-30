@@ -77,7 +77,10 @@
 //! stored cards say of each account but the photo bytes
 //! ([`ScopedMemberProfiles::held`]), read once and dropped whenever this
 //! module, the table's only writer, changes the Space's cards; a photo is
-//! one point read of its card ([`ScopedRoomUseCases::member_avatar`]).
+//! one point read of its card ([`ScopedRoomUseCases::member_avatar`]). A
+//! member list states each member's photo by its [`PhotoMark`] -- whether
+//! the card has one, and the card's profile revision -- taken from that
+//! kept summary, so a list reads no photo.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -587,6 +590,57 @@ pub(super) fn member_display_names(
         names.insert(local_account_id, profile.display_name.as_str().to_owned());
     }
     names
+}
+
+/// What a member list says of a member's profile photo without reading it
+/// (test round 1, T9): the profile revision of the card this device holds of
+/// it, and whether that card carries a photo. A view keys its read of the
+/// photo (`ScopedRoomUseCases::member_avatar`) by the revision, so a list of
+/// hundreds of members costs no read per row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PhotoMark {
+    pub(super) profile_revision: u64,
+    pub(super) has_avatar: bool,
+}
+
+/// Test round 1, T9: the [`PhotoMark`] of every current member of `room_id`
+/// this device holds a card of -- the local account's from its own profile,
+/// every other member's from its stored card -- from the cards
+/// [`member_display_names`] reads, so it adds no store read.
+pub(super) fn member_photo_marks(
+    app: &HubApp,
+    room_id: RoomId,
+    state: &GovernanceState,
+    local_account_id: AccountId,
+) -> BTreeMap<AccountId, PhotoMark> {
+    let mut marks: BTreeMap<AccountId, PhotoMark> = held(app, room_id)
+        .iter()
+        .filter(|(account_id, _)| state.is_member(**account_id))
+        .map(|(account_id, card)| {
+            (
+                *account_id,
+                PhotoMark {
+                    profile_revision: card.profile_revision,
+                    has_avatar: card.has_avatar,
+                },
+            )
+        })
+        .collect();
+    if let Some(profile) = local_profile(app, local_account_id) {
+        // A photo that is no small avatar is left out of this device's card.
+        let has_avatar = profile
+            .small_avatar
+            .as_ref()
+            .is_some_and(|avatar| inspect_small_avatar(avatar.as_slice()).is_ok());
+        marks.insert(
+            local_account_id,
+            PhotoMark {
+                profile_revision: profile.revision,
+                has_avatar,
+            },
+        );
+    }
+    marks
 }
 
 /// Drops the stored cards of `room_id`'s accounts that are no members of

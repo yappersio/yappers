@@ -471,6 +471,24 @@ fn name_of(account: &TestAccount, room_id: RoomId, member: AccountId) -> Option<
         .display_name
 }
 
+/// What `account`'s member list states of `member`'s profile photo in
+/// `room_id` now -- `has_avatar` and the card's `profile_revision` (test
+/// round 1, T9); `None` while it lists no such member.
+fn photo_mark_of(
+    account: &TestAccount,
+    room_id: RoomId,
+    member: AccountId,
+) -> Option<(bool, Option<u64>)> {
+    account
+        .app
+        .scoped_rooms()
+        .space_members(room_id)
+        .ok()?
+        .into_iter()
+        .find(|listed| listed.account_id == member)
+        .map(|listed| (listed.has_avatar, listed.profile_revision))
+}
+
 /// A card of `account` in `room_id` under its current manifest, which its
 /// sessions present, signed by its device.
 fn signed_card(
@@ -939,7 +957,10 @@ fn photo(marker: u8) -> ProfileSmallAvatar {
 /// Test round 1, T9: a member that sets a profile photo announces its new
 /// card, and its peer holds the photo -- as `HubApp::profile_avatar` reads
 /// it for a Space member that is no friend -- beside its name; once the
-/// member removes the photo, the peer holds none.
+/// member removes the photo, the peer holds none. The peer's member list
+/// states each step without reading a photo: `has_avatar`, and the card's
+/// profile revision, which moves with every change; the member's own list
+/// states its own profile.
 #[tokio::test(start_paused = true)]
 async fn a_member_s_photo_reaches_its_peers_and_so_does_its_removal() {
     let owner = TestAccount::create("t9-photo-owner", "Owner").await;
@@ -964,6 +985,11 @@ async fn a_member_s_photo_reaches_its_peers_and_so_does_its_removal() {
     };
     assert_eq!(held_photo(), None);
     assert_eq!(owner.app.profile_avatar(joiner_id).expect("read"), None);
+    // The card that named the joiner carries no photo yet.
+    let (has_avatar, named_revision) =
+        photo_mark_of(&owner, room_id, joiner_id).expect("the owner lists the joiner");
+    assert!(!has_avatar);
+    let named_revision = named_revision.expect("the owner holds the joiner's card");
 
     joiner.set_profile("Joiner", ProfileAvatarUpdate::Set(photo(7)), 3_000);
     joiner
@@ -981,6 +1007,18 @@ async fn a_member_s_photo_reaches_its_peers_and_so_does_its_removal() {
     assert_eq!(
         name_of(&owner, room_id, joiner_id).as_deref(),
         Some("Joiner")
+    );
+    let photo_revision = joiner.profile_revision();
+    assert!(photo_revision > named_revision);
+    assert_eq!(
+        photo_mark_of(&owner, room_id, joiner_id),
+        Some((true, Some(photo_revision))),
+        "the owner's member list states the joiner's photo and its revision"
+    );
+    assert_eq!(
+        photo_mark_of(&joiner, room_id, joiner_id),
+        Some((true, Some(photo_revision))),
+        "the joiner's own row states its own profile"
     );
 
     joiner.set_profile("Joiner", ProfileAvatarUpdate::Remove, 4_000);
@@ -1000,6 +1038,13 @@ async fn a_member_s_photo_reaches_its_peers_and_so_does_its_removal() {
         "the owner still held the joiner's removed photo"
     );
     assert_eq!(owner.app.profile_avatar(joiner_id).expect("read"), None);
+    let removed_revision = joiner.profile_revision();
+    assert!(removed_revision > photo_revision);
+    assert_eq!(
+        photo_mark_of(&owner, room_id, joiner_id),
+        Some((false, Some(removed_revision))),
+        "the owner's member list states the removal at the newer revision"
+    );
 
     let _ = joiner_session.stop().await;
     let _ = owner_session.stop().await;
