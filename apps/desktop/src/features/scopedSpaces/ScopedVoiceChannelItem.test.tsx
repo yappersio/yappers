@@ -68,7 +68,7 @@ function render({
   busy = false,
   speaking = new Set<string>(),
   active = false,
-  settings = false,
+  unreadCount = 0,
   menuEntries = [],
   channel = lounge,
   locale = "en",
@@ -79,7 +79,7 @@ function render({
   busy?: boolean;
   speaking?: ReadonlySet<string>;
   active?: boolean;
-  settings?: boolean;
+  unreadCount?: number;
   menuEntries?: readonly HubMenuEntry[];
   channel?: ScopedChannelSummary;
   locale?: "en" | "tr";
@@ -97,7 +97,7 @@ function render({
         onJoin={() => {}}
         onOpenStage={() => {}}
         active={active}
-        onOpenSettings={settings ? () => {} : null}
+        unreadCount={unreadCount}
         menuEntries={menuEntries}
       />
     </I18nProvider>,
@@ -161,6 +161,25 @@ describe("ScopedVoiceChannelItem", () => {
     expect(countRole(html, "listitem")).toBe(4);
   });
 
+  // Test round 1, T12: right-click (or the Menu key) on a participant opens the person's menu.
+  it("makes every participant but this device a stop of the keyboard for the person's menu", () => {
+    const html = render({ participants: everyone, connected: true });
+    const rows = [...html.matchAll(/<li[^>]*data-scope="voice-participant"[^>]*>/g)].map(
+      (match) => match[0],
+    );
+    expect(rows).toHaveLength(4);
+    const local = rows.filter((row) => row.includes("data-local"));
+    expect(local).toHaveLength(1);
+    expect(local[0]).not.toContain("tabindex");
+    for (const row of rows.filter((entry) => !entry.includes("data-local"))) {
+      expect(row).toContain('tabindex="0"');
+    }
+  });
+
+  it("gives a participant no menu of its own while nobody is in the channel", () => {
+    expect(render({ participants: [] })).not.toContain("voice-participant");
+  });
+
   it("says who speaks, the flags, a relayed link's warning and a retrying link's pending state", () => {
     const html = render({
       participants: everyone,
@@ -176,16 +195,26 @@ describe("ScopedVoiceChannelItem", () => {
     expect(html).toContain("Reconnecting\u2026");
   });
 
-  it("offers Channel settings and the list's entries in the row's actions menu, never a floating gear", () => {
+  it("offers the list's entries in the row's actions menu, never a floating gear", () => {
     const plain = byRole(render(), "button", "Join voice channel lounge");
     expect(plain?.attrs["aria-haspopup"]).toBeUndefined();
-    const html = render({ settings: true });
-    expect(byRole(html, "button", "Join voice channel lounge")?.attrs["aria-haspopup"]).toBe("menu");
-    expect(byRole(html, "button", "Channel settings")).toBeNull();
-    const moves = render({ menuEntries: [{ id: "up", label: "Move up", onSelect: () => {} }] });
-    expect(byRole(moves, "button", "Join voice channel lounge")?.attrs["aria-haspopup"]).toBe(
-      "menu",
-    );
+    const managed = render({
+      menuEntries: [
+        { id: "edit", label: "Edit channel…", onSelect: () => {} },
+        { id: "settings", label: "Channel settings", onSelect: () => {} },
+      ],
+    });
+    expect(byRole(managed, "button", "Join voice channel lounge")?.attrs["aria-haspopup"]).toBe("menu");
+    expect(byRole(managed, "button", "Channel settings")).toBeNull();
+    expect(byRole(managed, "button", "Edit channel…")).toBeNull();
+  });
+
+  // Test round 1, T40: a voice channel that holds unread messages draws the same circle.
+  it("draws the unread circle at the row's end, and none for zero", () => {
+    expect(hasPart(render(), "unread-count", "root")).toBe(false);
+    const html = render({ unreadCount: 7 });
+    expect(hasPart(html, "unread-count", "root")).toBe(true);
+    expect(html).toContain("7 unread");
   });
 
   it("shows a lock on a private channel and localizes the row", () => {

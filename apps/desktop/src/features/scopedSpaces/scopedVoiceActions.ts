@@ -1,8 +1,10 @@
 // Voice command orchestration (plan slice V9): every voice control the UI
 // offers -- join (moving from another channel), leave, mute and deafen,
 // device selection and its retry after a media error, push-to-talk on or
-// off and its key -- plus the reads the voice owner runs on start and on
-// each `scoped-voice-changed` event.
+// off and its key, the AI noise suppression -- plus the reads the voice
+// owner runs on start and on each `scoped-voice-changed` event. The
+// sensitivity slider of the microphone test sends too often for one command
+// at a time and has its own sender (`scopedVoiceSensitivity.ts`).
 //
 // One command runs at a time (`pending`): a second one while it runs is
 // ignored, as the controls are disabled meanwhile. A command's answer is the
@@ -19,6 +21,7 @@ import {
   scopedVoiceLeave,
   scopedVoiceSelectDevices,
   scopedVoiceSetFlags,
+  scopedVoiceSetNoiseSuppression,
   scopedVoiceSetPushToTalk,
   scopedVoiceSetTransmit,
   scopedVoiceSpeakers,
@@ -26,6 +29,9 @@ import {
   type ScopedVoiceState,
 } from "../../bridge/scopedVoiceBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
+import { uiSound } from "../../app/sounds/uiSounds";
+import type { CallArbiter, VoiceSide } from "../calls/callArbiter";
+import { callArbiter } from "../calls/callArbiterRuntime";
 
 import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import {
@@ -40,11 +46,14 @@ import {
   type ScopedVoiceStore,
 } from "./scopedVoiceStore";
 
-/** Runs one state-returning command; `true` once its state landed. */
+/**
+ * Runs one state-returning command; `true` once its state landed. `call` answers `null` when
+ * nothing happened after all (a join the person declined the call arbiter's question about).
+ */
 async function runScopedVoiceCommand(
   store: ScopedVoiceStore,
   command: ScopedVoiceCommand,
-  call: () => Promise<ScopedVoiceState>,
+  call: () => Promise<ScopedVoiceState | null>,
   joiningChannelId: string | null = null,
 ): Promise<boolean> {
   const session = store.getState();
@@ -55,9 +64,9 @@ async function runScopedVoiceCommand(
   try {
     const voice = await call();
     if (store.getState().accountId !== accountId) return false;
-    store.getState().applyVoice(generation, voice);
+    if (voice !== null) store.getState().applyVoice(generation, voice);
     store.getState().finish(null);
-    return true;
+    return voice !== null;
   } catch (error) {
     if (store.getState().accountId !== accountId) return false;
     store.getState().finish(commandErrorCode(error));
@@ -65,22 +74,35 @@ async function runScopedVoiceCommand(
   }
 }
 
-/** Joins a voice channel, moving there from the one the device is in; nothing when it is already there. */
+/**
+ * Joins a voice channel, moving there from the one the device is in; nothing when it is already
+ * there. A DM call in the way is ended first, after the shared confirm names it (the call arbiter,
+ * `features/calls/callArbiter.ts`); the person declining leaves everything as it was.
+ */
 export async function joinScopedVoiceChannel(
   store: ScopedVoiceStore,
   queryStore: ScopedSpaceQueryStore,
   spaceId: string,
   channelId: string,
+  arbiter: CallArbiter = callArbiter,
 ): Promise<void> {
   const previous = store.getState().voice?.channel ?? null;
   if (previous?.spaceId === spaceId && previous.channelId === channelId) return;
   const joined = await runScopedVoiceCommand(
     store,
     "join",
-    () => scopedVoiceJoin(spaceId, channelId),
+    async () => {
+      const result = await arbiter.run(
+        { kind: "joinVoice", spaceId, channelId },
+        voiceSideOf(store, queryStore),
+        () => scopedVoiceJoin(spaceId, channelId),
+      );
+      return result.status === "done" ? result.value : null;
+    },
     channelId,
   );
   if (!joined) return;
+  uiSound("callJoin");
   refreshCachedScopedVoiceParticipants(queryStore, spaceId, channelId);
   if (previous !== null) {
     refreshCachedScopedVoiceParticipants(queryStore, previous.spaceId, previous.channelId);
@@ -94,8 +116,22 @@ export async function leaveScopedVoiceChannel(
   const previous = store.getState().voice?.channel ?? null;
   const left = await runScopedVoiceCommand(store, "leave", scopedVoiceLeave);
   if (left && previous !== null) {
+    uiSound("callLeave");
     refreshCachedScopedVoiceParticipants(queryStore, previous.spaceId, previous.channelId);
   }
+}
+
+/** The voice session as the call arbiter reaches it (`features/calls/callArbiter.ts`). */
+export function voiceSideOf(store: ScopedVoiceStore, queryStore: ScopedSpaceQueryStore): VoiceSide {
+  return {
+    read: () => store.getState().voice,
+    busy: () => store.getState().pending !== null,
+    subscribe: (listener) => store.subscribe(() => listener()),
+    async leave() {
+      await leaveScopedVoiceChannel(store, queryStore);
+      return store.getState().voice?.channel == null;
+    },
+  };
 }
 
 /** Toggles mute or deafen the way `scopedVoiceToggledFlags` describes; nothing outside a voice channel. */
@@ -112,7 +148,10 @@ export async function toggleScopedVoiceFlag(
   const changed = await runScopedVoiceCommand(store, "flags", () =>
     scopedVoiceSetFlags(next.muted, next.deafened),
   );
-  if (changed) refreshCachedScopedVoiceParticipants(queryStore, channel.spaceId, channel.channelId);
+  if (!changed) return;
+  const on = control === "mute" ? next.muted : next.deafened;
+  uiSound(on ? "toggleOn" : "toggleOff");
+  refreshCachedScopedVoiceParticipants(queryStore, channel.spaceId, channel.channelId);
 }
 
 export async function loadScopedVoiceDevices(store: ScopedVoiceStore): Promise<void> {
@@ -157,7 +196,20 @@ export async function setScopedVoicePushToTalk(
   store: ScopedVoiceStore,
   enabled: boolean,
 ): Promise<void> {
-  await runScopedVoiceCommand(store, "pushToTalk", () => scopedVoiceSetPushToTalk(enabled));
+  const changed = await runScopedVoiceCommand(store, "pushToTalk", () =>
+    scopedVoiceSetPushToTalk(enabled),
+  );
+  if (changed) uiSound(enabled ? "toggleOn" : "toggleOff");
+}
+
+/** Turns the AI noise suppression on or off: a running call follows at once, and it is kept. */
+export async function setScopedVoiceNoiseSuppression(
+  store: ScopedVoiceStore,
+  enabled: boolean,
+): Promise<void> {
+  await runScopedVoiceCommand(store, "noiseSuppression", () =>
+    scopedVoiceSetNoiseSuppression(enabled),
+  );
 }
 
 /** Keeps the push-to-talk key and global choice for this session and persists them for this machine. */

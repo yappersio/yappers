@@ -16,6 +16,7 @@ import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkel
 import { useSpaceArt } from "../../state/appearance/spaceArtStore";
 import { safeDiagnosticCode } from "../feedback/feedbackModel";
 
+import type { ScopedDepartureReason } from "./scopedSpaceDeparture";
 import { fetchScopedSpaceChannels, fetchScopedSpaceList } from "./scopedSpaceQueries";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
@@ -29,19 +30,20 @@ export type ScopedSpacesEdge =
   | { kind: "no-spaces"; onCreate(): void; onJoin(): void }
   | { kind: "pick-space"; spaces: readonly ScopedSpaceSummary[]; codes: ReadonlyMap<string, string> }
   | { kind: "invalid" }
-  /** `onDismiss`: "Back to Spaces" drops the notice for the Space list. */
-  | { kind: "departed"; name: string; onDismiss(): void };
+  /** `reason` words the notice; `onDismiss`: "Back to Spaces" drops the notice for the Space list. */
+  | { kind: "departed"; name: string; reason: ScopedDepartureReason; onDismiss(): void };
 
 /**
  * `/spaces` without a Space (design-system 10.8): the first load's card
  * skeletons, the list's error with Retry, No Spaces (Create Space and Join
  * with a link), Select a Space (its cards prepare their portals on pointer
  * intent and focus, and travel), an invalid link, and the departure notice
- * after this account left or was removed.
+ * after this account left, was removed, or the Space was deleted.
  */
 export function ScopedSpacesEmpty({ edge, accountId }: { edge: ScopedSpacesEdge; accountId: string }) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
+  const manage = messages.spaceManage;
   const navigate = useNavigate();
   const backToSpaces = (
     <HubButton
@@ -142,12 +144,13 @@ export function ScopedSpacesEmpty({ edge, accountId }: { edge: ScopedSpacesEdge;
           />
         </section>
       );
-    case "departed":
+    case "departed": {
+      const deleted = edge.reason !== "left";
       return (
-        <section data-scope="space-edge" data-part="root" data-kind="departed">
+        <section data-scope="space-edge" data-part="root" data-kind="departed" data-reason={edge.reason}>
           <HubCallout
             tone="info"
-            title={text.spaceDepartedTitle}
+            title={deleted ? manage.spaceDeletedTitle : text.spaceDepartedTitle}
             role="status"
             actions={
               <HubButton variant="secondary" icon={<ArrowLeft aria-hidden="true" size={16} />} onClick={edge.onDismiss}>
@@ -155,10 +158,15 @@ export function ScopedSpacesEmpty({ edge, accountId }: { edge: ScopedSpacesEdge;
               </HubButton>
             }
           >
-            {text.spaceDepartedNotice(edge.name)}
+            {edge.reason === "left"
+              ? text.spaceDepartedNotice(edge.name)
+              : edge.reason === "deleted"
+                ? manage.spaceDeletedNotice(edge.name)
+                : manage.spaceDeletedByOwnerNotice(edge.name)}
           </HubCallout>
         </section>
       );
+    }
   }
 }
 

@@ -8,8 +8,8 @@ import {
   attemptCreateSpace,
   CREATE_SPACE_START,
   createSpaceReducer,
-  readSpaceIcon,
   SCOPED_ADMISSIONS,
+  spaceIconChoice,
   spaceNameError,
   type CreateSpaceAction,
   type CreateSpaceProgress,
@@ -90,19 +90,15 @@ describe("the form's steps", () => {
   it("clears a field's error once that field changes", () => {
     const failed = stateAfter([{ kind: "nameError", message: "No." }]);
     expect(stateAfter([{ kind: "name", value: "H" }], failed).nameError).toBeNull();
-    const rejected = stateAfter([{ kind: "iconRejected", message: "Big." }]);
-    expect(rejected.iconError).toBe("Big.");
-    expect(stateAfter([{ kind: "icon", icon: ICON }], rejected).iconError).toBeNull();
-    expect(stateAfter([{ kind: "iconRemoved" }], rejected).iconError).toBeNull();
-  });
-
-  it("keeps the icon chosen before when a new pick is rejected", () => {
-    const state = stateAfter([
-      { kind: "icon", icon: ICON },
-      { kind: "iconRejected", message: "Big." },
-    ]);
-    expect(state.icon).toBe(ICON);
-    expect(state.iconError).toBe("Big.");
+    // The icon failed to save after the Space was made; choosing another, or none, clears it.
+    const owed: CreateSpaceProgress = { spaceId: SPACE_ID, admission: "invite_only", iconSet: false };
+    const failedIcon = stateAfter(
+      [{ kind: "created", progress: owed, admissionError: null, iconError: "Big." }],
+      filled({ icon: ICON }),
+    );
+    expect(failedIcon.iconError).toBe("Big.");
+    expect(stateAfter([{ kind: "icon", icon: ICON }], failedIcon).iconError).toBeNull();
+    expect(stateAfter([{ kind: "iconRemoved" }], failedIcon).iconError).toBeNull();
   });
 
   const progress: CreateSpaceProgress = { spaceId: SPACE_ID, admission: "invite_only", iconSet: false };
@@ -291,27 +287,21 @@ describe("attemptCreateSpace", () => {
   });
 });
 
-describe("readSpaceIcon", () => {
-  it("reads a PNG or JPEG of at most 512 KiB as the avatar editor does", async () => {
-    const file = new File([Uint8Array.of(1, 2, 3)], "icon.png", { type: "image/png" });
-    await expect(readSpaceIcon(file, enCatalog)).resolves.toEqual({
-      kind: "chosen",
-      icon: { file, avatarBase64: "AQID" },
-    });
+describe("spaceIconChoice", () => {
+  it("keeps the crop dialog's PNG or JPEG as a file to preview and the upload encoding", async () => {
+    const bytes = Uint8Array.of(1, 2, 3);
+    const png = spaceIconChoice({ bytes, mediaType: "image/png", side: 256 });
+    expect(png).toMatchObject({ avatarBase64: "AQID" });
+    expect(png?.file.name).toBe("icon.png");
+    expect(png?.file.type).toBe("image/png");
+    expect(new Uint8Array((await png?.file.arrayBuffer()) ?? new ArrayBuffer(0))).toEqual(bytes);
+    expect(spaceIconChoice({ bytes, mediaType: "image/jpeg", side: 256 })?.file.name).toBe("icon.jpg");
   });
 
-  it.each([
-    ["a GIF", new File([Uint8Array.of(1)], "a.gif", { type: "image/gif" }), "scoped_avatar_invalid_type"],
-    ["an empty file", new File([], "a.png", { type: "image/png" }), "scoped_avatar_empty"],
-    [
-      "an image over 512 KiB",
-      new File([new Uint8Array(512 * 1024 + 1)], "a.jpg", { type: "image/jpeg" }),
-      "scoped_avatar_too_large",
-    ],
-  ])("turns %s away with its own words", async (_label, file, code) => {
-    await expect(readSpaceIcon(file, enCatalog)).resolves.toEqual({
-      kind: "rejected",
-      message: TEXT.errorMessage(code),
-    });
+  it("refuses what the backend would: a WebP, and a picture over 512 KiB", () => {
+    expect(spaceIconChoice({ bytes: Uint8Array.of(1), mediaType: "image/webp", side: 64 })).toBeNull();
+    expect(
+      spaceIconChoice({ bytes: new Uint8Array(512 * 1024 + 1), mediaType: "image/jpeg", side: 512 }),
+    ).toBeNull();
   });
 });

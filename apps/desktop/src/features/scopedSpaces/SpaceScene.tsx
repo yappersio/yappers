@@ -15,7 +15,7 @@
 // them back when it shows again. Without the shell (tests, galleries) the
 // scene renders inline through the slots' own fallbacks.
 
-import { ImageIcon, Plus, Settings, UserPlus } from "lucide-react";
+import { FolderPlus, ImageIcon, Plus, Settings, UserPlus } from "lucide-react";
 import {
   createContext,
   memo,
@@ -56,27 +56,31 @@ import type { VoiceContextMode } from "../../shared/theme/themePack";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
 import { useSpaceArt } from "../../state/appearance/spaceArtStore";
+import { ScopedSharedContent } from "../messages/sharedContent/ScopedSharedContent";
+import { scopedSharedSignal } from "../messages/sharedContent/sharedRows";
 
 import { ScopedChannelHeader, ScopedChannelHeaderSkeleton } from "./ScopedChannelHeader";
 import type { ScopedChannelSearchFieldHandle } from "./ScopedChannelSearchField";
 import { ScopedChannelSearchPanel } from "./ScopedChannelSearchPanel";
 import { ScopedChannelSettingsPanel } from "./ScopedChannelSettingsPanel";
-import { ScopedChannelSidebar } from "./ScopedChannelSidebar";
+import { ScopedChannelSidebar, type ScopedChannelListActions } from "./ScopedChannelSidebar";
 import { ScopedChannelLoading, ScopedChannelView } from "./ScopedChannelView";
+import { ScopedCreateCategoryPrompt } from "./ScopedCreateCategoryPrompt";
 import { ScopedCreateChannelDialog } from "./ScopedCreateChannelDialog";
 import { ScopedInviteDialog } from "./ScopedInviteDialog";
 import { ScopedMemberPanel } from "./ScopedMemberPanel";
 import { ScopedPinnedPanel } from "./ScopedPinnedPanel";
+import { ScopedMemberLooksProvider } from "./ScopedRoleName";
 import { ScopedSpaceSettingsPanel } from "./ScopedSpaceSettingsPanel";
 import { canOpenSpaceSettings } from "./ScopedSpaceSettingsSections";
 import { ScopedSceneEmpty } from "./ScopedSpacesEmpty";
 import { ScopedVoiceSession, useVoiceContextMode } from "./ScopedVoiceSession";
 import { ScopedVoiceStage } from "./ScopedVoiceStage";
 import { SpaceBackdropDialog } from "./SpaceBackdropDialog";
-import { canManageScopedChannels } from "./scopedChannelAccessModel";
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
-import { jumpToScopedMessage, type ScopedJumpOutcome } from "./scopedSearchJump";
+import { jumpToScopedMessage, type ScopedJumpOutcome, type ScopedJumpTarget } from "./scopedSearchJump";
 import { clearScopedSearch, scopedSearchStore } from "./scopedSearchQuery";
+import { scopedSpaceCapabilities } from "./scopedSpaceCapabilities";
 import {
   fetchScopedChannelAccess,
   fetchScopedJoinRequests,
@@ -112,9 +116,10 @@ export type ScenePanel =
   | { kind: "settings" }
   | { kind: "channel"; channelId: string }
   | { kind: "search"; channelId: string; previous: ScenePanel }
-  | { kind: "pins"; channelId: string };
+  | { kind: "pins"; channelId: string }
+  | { kind: "shared"; channelId: string };
 
-export type ResolvedPanel = "none" | "members" | "settings" | "channel" | "search" | "pins" | "voice";
+export type ResolvedPanel = "none" | "members" | "settings" | "channel" | "search" | "pins" | "shared" | "voice";
 
 /**
  * What the context column shows for a panel state on a channel of a type
@@ -263,7 +268,7 @@ export interface SpaceSceneProps {
   onSnapshot(snapshot: AppSnapshot): void;
 }
 
-export const SpaceScene = memo(function SpaceScene({
+const SpaceSceneBody = memo(function SpaceSceneBody({
   accountId,
   spaceId,
   space,
@@ -311,10 +316,11 @@ export const SpaceScene = memo(function SpaceScene({
   const name = space?.name ?? "";
   const isOwner = space?.isOwner ?? false;
   const permissions = space?.permissions ?? NO_PERMISSIONS;
-  const canManageChannels = canManageScopedChannels(permissions);
+  const capabilities = scopedSpaceCapabilities(space);
+  const canManageChannels = capabilities.manageChannels;
   const canOpenSettings = canOpenSpaceSettings(isOwner, permissions);
-  const canInvite = isOwner || permissions.includes("invite");
-  const canManageSpace = isOwner || permissions.includes("manage_space");
+  const canInvite = capabilities.invite;
+  const canManageSpace = capabilities.manageSpace;
   const canDeleteOthers = permissions.includes("delete_others_messages");
   const canReact = permissions.includes("add_reactions");
 
@@ -337,8 +343,8 @@ export const SpaceScene = memo(function SpaceScene({
     if (panel.kind === "search" && panel.channelId !== shownId) {
       clearScopedSearch(scopedSearchStore, spaceId, panel.channelId);
       setPanel(panel.previous);
-    } else if (panel.kind === "pins" && panel.channelId !== shownId) {
-      // Pins belong to their channel.
+    } else if ((panel.kind === "pins" || panel.kind === "shared") && panel.channelId !== shownId) {
+      // Pins and shared content belong to their channel.
       setPanel({ kind: "auto" });
     } else if (
       panel.kind === "channel" &&
@@ -369,6 +375,21 @@ export const SpaceScene = memo(function SpaceScene({
     contextColumn.reveal();
   }, [contextColumn, pinsShown, shownId]);
 
+  // The channel's media, files and links (test round 1, T23), opened by the header's button or Ctrl+Shift+F.
+  const sharedShown = panel.kind === "shared" && panel.channelId === shownId && contextColumn.shown;
+  const toggleShared = useCallback(() => {
+    if (sharedShown || shownId === null) {
+      setPanel({ kind: "auto" });
+      return;
+    }
+    setPanel({ kind: "shared", channelId: shownId });
+    contextColumn.reveal();
+  }, [contextColumn, sharedShown, shownId]);
+  const sharedSignal = useMemo(
+    () => scopedSharedSignal(messagesEntry?.kind === "messages" ? messagesEntry.messages : []),
+    [messagesEntry],
+  );
+
   // -- search, jump and highlight ------------------------------------------------
   const searchRef = useRef<ScopedChannelSearchFieldHandle>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -380,7 +401,7 @@ export const SpaceScene = memo(function SpaceScene({
     setHighlight(null);
   }, []);
   const jump = useCallback(
-    async (messageId: string): Promise<ScopedJumpOutcome> => {
+    async (target: ScopedJumpTarget): Promise<ScopedJumpOutcome> => {
       if (shownId === null) return "stale";
       jumpGeneration.current += 1;
       const mine = jumpGeneration.current;
@@ -388,14 +409,26 @@ export const SpaceScene = memo(function SpaceScene({
         store: scopedSpaceQueryStore,
         spaceId,
         channelId: shownId,
-        messageId,
+        target,
         isCurrent: () => mine === jumpGeneration.current,
       });
-      if (outcome === "loaded" && mine === jumpGeneration.current) setHighlight({ channelId: shownId, messageId });
+      if (outcome === "loaded" && mine === jumpGeneration.current) {
+        // A shared-content entry names its message by the operation that created it.
+        const held = scopedSpaceQueryStore.getState().entries[scopedChannelMessagesKey(spaceId, shownId)];
+        const messageId =
+          "messageId" in target
+            ? target.messageId
+            : held?.kind === "messages"
+              ? held.messages.find((message) => message.createOperationId === target.createOperationId)?.messageId
+              : undefined;
+        if (messageId !== undefined) setHighlight({ channelId: shownId, messageId });
+      }
       return outcome;
     },
     [shownId, spaceId],
   );
+  const jumpToMessage = useCallback((messageId: string) => jump({ messageId }), [jump]);
+  const jumpToOperation = useCallback((createOperationId: string) => jump({ createOperationId }), [jump]);
   useEffect(
     () => () => {
       jumpGeneration.current += 1;
@@ -460,8 +493,8 @@ export const SpaceScene = memo(function SpaceScene({
     () => groupScopedChannels(channels, categories).flatMap((group) => group.channels),
     [categories, channels],
   );
-  const latest = useRef({ ordered, shownId, channel });
-  latest.current = { ordered, shownId, channel };
+  const latest = useRef({ ordered, shownId, channel, toggleShared });
+  latest.current = { ordered, shownId, channel, toggleShared };
   useEffect(() => {
     if (!active) return undefined;
     const step = (direction: 1 | -1, unreadOnly: boolean) => {
@@ -479,6 +512,17 @@ export const SpaceScene = memo(function SpaceScene({
         run: () => {
           if (latest.current.channel?.channelType !== "text") return false;
           searchRef.current?.focus();
+          return true;
+        },
+      }),
+      registerShortcut({
+        id: "sharedContent",
+        scope: "route",
+        keys: [{ key: "f", ctrl: true, shift: true }],
+        editable: true,
+        run: () => {
+          if (latest.current.channel?.channelType !== "text") return false;
+          latest.current.toggleShared();
           return true;
         },
       }),
@@ -518,6 +562,9 @@ export const SpaceScene = memo(function SpaceScene({
 
   // -- dialogs -------------------------------------------------------------------
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
+  // The category a category's "+" opened Create channel in.
+  const [createChannelCategory, setCreateChannelCategory] = useState<string | null>(null);
+  const [createCategoryOpen, setCreateCategoryOpen] = useState(false);
   const [backdropOpen, setBackdropOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
 
@@ -534,7 +581,17 @@ export const SpaceScene = memo(function SpaceScene({
       void navigate(buildSpaceChannelRoute(spaceId, target), { state: productLocationState(accountId) }),
     [accountId, navigate, spaceId],
   );
-  const createChannel = useCallback(() => setCreateChannelOpen(true), []);
+  const createChannelIn = useCallback((categoryId: string | null) => {
+    setCreateChannelCategory(categoryId);
+    setCreateChannelOpen(true);
+  }, []);
+  const createChannel = useCallback(() => createChannelIn(null), [createChannelIn]);
+  const createCategory = useCallback(() => setCreateCategoryOpen(true), []);
+  const channelListActions = useMemo<ScopedChannelListActions | null>(
+    () =>
+      canManageChannels ? { openSettings: openChannelSettings, createChannel: createChannelIn, createCategory } : null,
+    [canManageChannels, createCategory, createChannelIn, openChannelSettings],
+  );
   const openInvite = useCallback(() => setInviteOpen(true), []);
   const retryChannels = useCallback(() => {
     void fetchScopedSpaceChannels(scopedSpaceQueryStore, spaceId);
@@ -564,6 +621,12 @@ export const SpaceScene = memo(function SpaceScene({
       label: text.createChannel,
       icon: <Plus aria-hidden="true" />,
       onSelect: createChannel,
+    });
+    menuEntries.push({
+      id: "create-category",
+      label: text.createCategory,
+      icon: <FolderPlus aria-hidden="true" />,
+      onSelect: createCategory,
     });
   }
   menuEntries.push({
@@ -612,11 +675,10 @@ export const SpaceScene = memo(function SpaceScene({
     <ScopedChannelSidebar
       accountId={accountId}
       spaceId={spaceId}
-      isOwner={isOwner}
       entry={channelsEntry}
       activeChannelId={shownId}
       channelSettingsChannelId={settingsChannelId}
-      onOpenChannelSettings={canManageChannels ? openChannelSettings : null}
+      actions={channelListActions}
       onOpenStage={openStage}
     />
   );
@@ -637,6 +699,8 @@ export const SpaceScene = memo(function SpaceScene({
         onToggleMembers={toggleMembers}
         pinsOpen={pinsShown}
         onTogglePins={togglePins}
+        sharedOpen={sharedShown}
+        onToggleShared={toggleShared}
         searchOpen={searchOpen}
         onSearchOpenChange={(open) => {
           if (open) setSearchOpenFor(textChannel.channelId);
@@ -777,6 +841,7 @@ export const SpaceScene = memo(function SpaceScene({
               spaceId={spaceId}
               channelId={settingsChannelId}
               channelName={target?.name ?? ""}
+              channelIcon={target?.icon ?? null}
               accessEntry={accessEntry}
               membersEntry={membersEntry}
               rolesEntry={rolesEntry}
@@ -797,7 +862,7 @@ export const SpaceScene = memo(function SpaceScene({
               channelName={textChannel.name}
               naming={naming}
               onClose={closeSearch}
-              onJump={jump}
+              onJump={jumpToMessage}
               onReturnToField={() => searchRef.current?.focus()}
             />
           ),
@@ -817,7 +882,26 @@ export const SpaceScene = memo(function SpaceScene({
               pinnedCount={textChannel.pinnedCount}
               naming={naming}
               onClose={() => setPanel({ kind: "auto" })}
-              onJump={jump}
+              onJump={jumpToMessage}
+            />
+          ),
+        };
+      }
+      break;
+    case "shared":
+      if (textChannel !== null) {
+        context = {
+          title: messages.sharedContent.titleChannel(textChannel.name),
+          node: (
+            <ScopedSharedContent
+              key={textChannel.channelId}
+              spaceId={spaceId}
+              channelId={textChannel.channelId}
+              channelName={textChannel.name}
+              naming={naming}
+              signal={sharedSignal}
+              onShow={jumpToOperation}
+              onClose={() => setPanel({ kind: "auto" })}
             />
           ),
         };
@@ -831,12 +915,20 @@ export const SpaceScene = memo(function SpaceScene({
   const dialogs = (
     <>
       {canManageChannels && (
-        <ScopedCreateChannelDialog
-          accountId={accountId}
-          spaceId={spaceId}
-          open={createChannelOpen}
-          onClose={() => setCreateChannelOpen(false)}
-        />
+        <>
+          <ScopedCreateChannelDialog
+            accountId={accountId}
+            spaceId={spaceId}
+            open={createChannelOpen}
+            initialCategoryId={createChannelCategory}
+            onClose={() => setCreateChannelOpen(false)}
+          />
+          <ScopedCreateCategoryPrompt
+            spaceId={spaceId}
+            open={createCategoryOpen}
+            onClose={() => setCreateCategoryOpen(false)}
+          />
+        </>
       )}
       <SpaceBackdropDialog
         spaceId={spaceId}
@@ -852,7 +944,6 @@ export const SpaceScene = memo(function SpaceScene({
           onClose={() => setInviteOpen(false)}
           canManageJoinPolicy={canManageSpace}
           contacts={contacts}
-          onSnapshot={onSnapshot}
         />
       )}
     </>
@@ -916,4 +1007,18 @@ export const SpaceScene = memo(function SpaceScene({
     );
     first?.focus();
   }
+});
+
+/**
+ * A Space's scene, with the looks of the Space's members' names (their roles' colours and
+ * badges, test round 1, T10) in reach of everything it draws -- the voice rows of the channel
+ * list and the stage, the rows of a search and of the pinned list -- wherever those regions are
+ * hosted.
+ */
+export const SpaceScene = memo(function SpaceScene(props: SpaceSceneProps) {
+  return (
+    <ScopedMemberLooksProvider accountId={props.accountId} spaceId={props.spaceId}>
+      <SpaceSceneBody {...props} />
+    </ScopedMemberLooksProvider>
+  );
 });

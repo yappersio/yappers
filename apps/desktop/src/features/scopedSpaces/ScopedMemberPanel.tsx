@@ -16,17 +16,17 @@ import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
-import { HubPopover } from "../../shared/ui/primitive/HubPopover";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 
 import { ScopedBannedList } from "./ScopedBannedList";
-import { ScopedInvitePanel } from "./ScopedInvitePanel";
+import { ScopedInviteDialog } from "./ScopedInviteDialog";
 import type { MemberRowContext } from "./ScopedMemberRow";
 import { ScopedMemberSections } from "./ScopedMemberSections";
 import { useScopedModeration } from "./ScopedModerationDialog";
 import { useScopedOwnershipTransfer } from "./ScopedOwnershipTransfer";
+import { ScopedRoleBadge, useRoleColor } from "./ScopedRoleName";
 import { useMemberRelation, type MemberRelation } from "./memberRelation";
 import {
   createMemberViewCache,
@@ -36,13 +36,14 @@ import {
   memberSections,
   memberTally,
   MEMBER_DIALECTS,
+  type MemberHeadItem,
   type MembersDialect,
-  type MemberSectionId,
   type MemberTally,
   type MemberView,
 } from "./memberSections";
 import { PEER_MAP_SELF_NODE } from "./peerLinkMap";
 import type { ScopedLocalStanding } from "./scopedRoleModel";
+import { scopedSpaceCapabilities } from "./scopedSpaceCapabilities";
 import { fetchScopedSpaceMembers } from "./scopedSpaceQueries";
 import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
@@ -93,9 +94,10 @@ function pad2(count: number): string {
  * (`useScopedModeration`, `useScopedOwnershipTransfer`), also as the row's
  * context menu;
  * nothing before the reader's standing is known. An account that may unban
- * sees the banned list after the members; the owner invites from the
- * header (`ScopedInvitePanel` in a popover) where the concept draws that
- * action, else from Space settings' Invite entry of the Space menu.
+ * sees the banned list after the members; an account that may invite (the
+ * `invite` permission, test round 1, T29c) invites from the header
+ * (`InviteButton`, which opens `ScopedInviteDialog`) where the concept draws
+ * that action, else from Space settings' Invite entry of the Space menu.
  */
 export function ScopedMemberPanel({
   spaceId,
@@ -174,14 +176,17 @@ export function ScopedMemberPanel({
   const showPeersNote = usePeersPending(views);
   const collapsed = dialect.collapsible && !expanded && tally.online !== null;
   const items = useMemo(() => {
-    const sections = memberSections(filterMemberViews(views, finding ? query : ""), dialect.grouping, localeTag);
-    return collapsed
-      ? memberListItems(
-          sections.filter((section) => section.id === "online"),
-          false,
-        )
-      : memberListItems(sections);
-  }, [collapsed, dialect.grouping, finding, localeTag, query, views]);
+    const sections = memberSections(
+      filterMemberViews(views, finding ? query : ""),
+      dialect.grouping,
+      localeTag,
+      roles,
+    );
+    if (!collapsed) return memberListItems(sections);
+    // The card lists who is here under its own title; a hoisted role's group keeps its heading.
+    const here = sections.filter((section) => section.id === "online" || section.id === "role");
+    return memberListItems(here, here.some((section) => section.id === "role"));
+  }, [collapsed, dialect.grouping, finding, localeTag, query, roles, views]);
 
   // Presence changes re-render with a fresh clock for "last seen".
   const nowMs = useMemo(() => Date.now(), [presence]);
@@ -224,7 +229,9 @@ export function ScopedMemberPanel({
   const title =
     dialect.kind === "peers" ? admin.peersTitle : collapsed ? admin.hereNowTitle : admin.membersTitle;
   const action =
-    dialect.action === "invite" && !isOwner ? "close" : dialect.action;
+    dialect.action === "invite" && !scopedSpaceCapabilities({ isOwner, permissions }).invite
+      ? "close"
+      : dialect.action;
 
   return (
     <section
@@ -243,7 +250,12 @@ export function ScopedMemberPanel({
           {phase === "ready" && <MembersCount experience={experience} tally={tally} />}
         </div>
         {action === "invite" && (
-          <InvitePopover spaceId={spaceId} contacts={contacts} onSnapshot={onSnapshot} />
+          <InviteButton
+            spaceId={spaceId}
+            spaceName={spaceName}
+            canManageJoinPolicy={scopedSpaceCapabilities({ isOwner, permissions }).manageSpace}
+            contacts={contacts}
+          />
         )}
         {action === "find" && (
           <HubIconButton
@@ -354,7 +366,7 @@ export function ScopedMemberPanel({
           experience={experience}
           reducedMotion={effective.motion === "reduced"}
           label={title}
-          headLabel={(section, count) => <SectionHead experience={experience} section={section} count={count} />}
+          headLabel={(head) => <SectionHead experience={experience} head={head} />}
           context={context}
           after={
             <>
@@ -466,29 +478,45 @@ function MembersCount({ experience, tally }: { experience: ExperienceId; tally: 
   );
 }
 
-/** A group's heading in each concept's words: "Here now · 5", "Online — 7", "DIRECT 4", "ONLINE ── 07". */
-function SectionHead({
-  experience,
-  section,
-  count,
-}: {
-  experience: ExperienceId;
-  section: MemberSectionId;
-  count: number;
-}) {
+/**
+ * A group's heading in each concept's words ("Here now", "Online", "Direct", "Online" in Relay's
+ * numbered style); a hoisted role's group (test round 1, T10) is headed by the role's own name,
+ * with its badge.
+ */
+function SectionHead({ experience, head }: { experience: ExperienceId; head: MemberHeadItem }) {
   const { messages } = useI18n();
   const words = messages.spaceAdmin.sections;
+  const { section, role, count } = head;
+  const roleColor = useRoleColor(role?.color ?? null);
   const hereNow = experience === "lens" || experience === "pixel";
   const word =
-    section === "online" && hereNow
-      ? words.hereNow
-      : section === "offline" && experience === "lens"
-        ? words.away
-        : words[section];
+    role !== null
+      ? role.name
+      : section === "online" && hereNow
+        ? words.hereNow
+        : section === "offline" && experience === "lens"
+          ? words.away
+          : words[section];
   return (
     <>
-      <span data-scope="space-members" data-part="head-glyph" data-section={section} aria-hidden="true" />
-      <span data-scope="space-members" data-part="head-text">
+      <span
+        data-scope="space-members"
+        data-part="head-glyph"
+        data-section={section}
+        style={roleColor === undefined ? undefined : { background: roleColor }}
+        aria-hidden="true"
+      />
+      {role?.badge != null && (
+        <span data-scope="space-members" data-part="head-badge">
+          <ScopedRoleBadge badge={role.badge} roleName={role.name} color={roleColor} decorative />
+        </span>
+      )}
+      <span
+        data-scope="space-members"
+        data-part="head-text"
+        data-role={role === null ? undefined : ""}
+        lang={role === null ? undefined : userTextLang(role.name)}
+      >
         {word}
       </span>
       <span data-scope="space-members" data-part="head-rule" aria-hidden="true" />
@@ -763,43 +791,46 @@ function MeshArt({ direct, relayed }: { direct: number; relayed: number }) {
   );
 }
 
-/** The owner's invite from the header: `ScopedInvitePanel` in a popover. */
-function InvitePopover({
+/** The invite button in the header: it opens the invite dialog, the one the Space menu opens too. */
+function InviteButton({
   spaceId,
+  spaceName,
+  canManageJoinPolicy,
   contacts,
-  onSnapshot,
 }: {
   spaceId: string;
+  spaceName: string;
+  canManageJoinPolicy: boolean;
   contacts: readonly ContactSnapshot[];
-  onSnapshot(snapshot: AppSnapshot): void;
 }) {
   const { messages } = useI18n();
-  const label = messages.scopedSpaces.invitePeople;
+  const [open, setOpen] = useState(false);
   return (
-    <HubPopover
-      label={label}
-      title={messages.scopedSpaces.inviteHeading}
-      closeLabel={messages.scopedSpaces.close}
-      size="md"
-      trigger={{
-        render: (props) => (
-          <button
-            {...props}
-            className="hub-icon-button"
-            data-scope="icon-button"
-            data-part="root"
-            data-size="sm"
-            data-tone="neutral"
-            data-member-part="invite"
-            aria-label={label}
-          >
-            <span data-scope="icon-button" data-part="icon" aria-hidden="true">
-              <UserPlus size={18} />
-            </span>
-          </button>
-        ),
-      }}
-      renderContent={() => <ScopedInvitePanel spaceId={spaceId} contacts={contacts} onSnapshot={onSnapshot} />}
-    />
+    <>
+      <button
+        type="button"
+        className="hub-icon-button"
+        data-scope="icon-button"
+        data-part="root"
+        data-size="sm"
+        data-tone="neutral"
+        data-member-part="invite"
+        aria-label={messages.scopedSpaces.invitePeople}
+        aria-haspopup="dialog"
+        onClick={() => setOpen(true)}
+      >
+        <span data-scope="icon-button" data-part="icon" aria-hidden="true">
+          <UserPlus size={18} />
+        </span>
+      </button>
+      <ScopedInviteDialog
+        spaceId={spaceId}
+        spaceName={spaceName}
+        open={open}
+        onClose={() => setOpen(false)}
+        canManageJoinPolicy={canManageJoinPolicy}
+        contacts={contacts}
+      />
+    </>
   );
 }

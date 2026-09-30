@@ -212,6 +212,8 @@ describe("fetchScopedSpaceMembers", () => {
       membershipOperationId: "e".repeat(64),
       isAdmin: false,
       roleIds: ["f".repeat(64)],
+      hasAvatar: false,
+      profileRevision: null,
     };
     vi.mocked(scopedSpaceMembers).mockResolvedValue({ members: [member] });
     await fetchScopedSpaceMembers(store, SPACE_ID);

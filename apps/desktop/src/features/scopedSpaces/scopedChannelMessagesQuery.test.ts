@@ -8,12 +8,16 @@ import {
   markScopedChannelRead,
   mergeNewestPage,
 } from "./scopedChannelMessagesQuery";
-import { scopedChannelMessagesKey, scopedChannelsKey } from "./scopedSpaceQueryRuntime";
+import { fetchScopedSpaceChannels } from "./scopedSpaceQueries";
+import { coalesceLoad, scopedChannelMessagesKey, scopedChannelsKey } from "./scopedSpaceQueryRuntime";
 import { createScopedSpaceQueryStore, type ScopedSpaceChannelsEntry } from "./scopedSpaceQueryStore";
 
 vi.mock("../../bridge/scopedMessagesBridge", () => ({
   scopedChannelMessages: vi.fn(),
   scopedMarkChannelRead: vi.fn(),
+}));
+vi.mock("./scopedSpaceQueries", () => ({
+  fetchScopedSpaceChannels: vi.fn(),
 }));
 
 const SPACE_ID = "a".repeat(64);
@@ -40,6 +44,7 @@ function message(byte: string, createdAtMs: number) {
 beforeEach(() => {
   vi.mocked(scopedChannelMessages).mockReset();
   vi.mocked(scopedMarkChannelRead).mockReset();
+  vi.mocked(fetchScopedSpaceChannels).mockReset();
 });
 
 describe("loadScopedChannelMessages", () => {
@@ -301,6 +306,8 @@ describe("markScopedChannelRead", () => {
     await markScopedChannelRead(store, SPACE_ID, CHANNEL_ID, "c".repeat(64));
     const entry = store.getState().entries[channelsKey];
     expect(entry).toMatchObject({ channels: [{ ...channel, unreadCount: 0 }] });
+    // Nothing raced the marker, so the patch is the whole story: no second fetch.
+    expect(fetchScopedSpaceChannels).not.toHaveBeenCalled();
   });
 
   it("does nothing when no channels entry is cached", async () => {
@@ -308,9 +315,10 @@ describe("markScopedChannelRead", () => {
     vi.mocked(scopedMarkChannelRead).mockResolvedValue({ spaceId: SPACE_ID, channelId: CHANNEL_ID });
     await markScopedChannelRead(store, SPACE_ID, CHANNEL_ID, "c".repeat(64));
     expect(store.getState().entries[channelsKey]).toBeUndefined();
+    expect(fetchScopedSpaceChannels).not.toHaveBeenCalled();
   });
 
-  it("skips the patch when a newer channels fetch has replaced the entry meanwhile", async () => {
+  it("skips the patch when a newer channels fetch has replaced the entry meanwhile, then asks again", async () => {
     const store = createScopedSpaceQueryStore();
     store.getState().replace(channelsKey, channelsEntry(1));
     let resolveMark!: (value: { spaceId: string; channelId: string }) => void;
@@ -332,5 +340,54 @@ describe("markScopedChannelRead", () => {
       requestGeneration: 2,
       channels: [{ ...channel, unreadCount: 1 }],
     });
+    // That fetch may have counted before the marker landed: the list is asked for once more.
+    expect(fetchScopedSpaceChannels).toHaveBeenCalledTimes(1);
+    expect(fetchScopedSpaceChannels).toHaveBeenCalledWith(store, SPACE_ID);
+  });
+
+  it("patches, and asks again, when a channels fetch is still running at the end", async () => {
+    const store = createScopedSpaceQueryStore();
+    store.getState().replace(channelsKey, channelsEntry(1));
+    vi.mocked(scopedMarkChannelRead).mockResolvedValue({ spaceId: SPACE_ID, channelId: CHANNEL_ID });
+    // The running fetch keeps the entry's generation (its own marker), so the patch applies; but
+    // what it brings back may predate the marker and would put the count back.
+    let finish!: () => void;
+    const running = coalesceLoad(
+      store,
+      channelsKey,
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await markScopedChannelRead(store, SPACE_ID, CHANNEL_ID, "c".repeat(64));
+    expect(store.getState().entries[channelsKey]).toMatchObject({
+      channels: [{ ...channel, unreadCount: 0 }],
+    });
+    expect(fetchScopedSpaceChannels).toHaveBeenCalledTimes(1);
+    expect(fetchScopedSpaceChannels).toHaveBeenCalledWith(store, SPACE_ID);
+    finish();
+    await running;
+  });
+
+  it("leaves an entry that was dropped meanwhile dropped, and asks for nothing", async () => {
+    const store = createScopedSpaceQueryStore();
+    store.getState().replace(channelsKey, channelsEntry(1));
+    let resolveMark!: (value: { spaceId: string; channelId: string }) => void;
+    vi.mocked(scopedMarkChannelRead).mockReturnValue(
+      new Promise((resolve) => {
+        resolveMark = resolve;
+      }),
+    );
+    const markCall = markScopedChannelRead(store, SPACE_ID, CHANNEL_ID, "c".repeat(64));
+
+    // The Space went away (an account switch, a deleted Space) while the marker was written.
+    store.getState().remove(channelsKey);
+
+    resolveMark({ spaceId: SPACE_ID, channelId: CHANNEL_ID });
+    await markCall;
+
+    expect(store.getState().entries[channelsKey]).toBeUndefined();
+    expect(fetchScopedSpaceChannels).not.toHaveBeenCalled();
   });
 });

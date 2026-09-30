@@ -26,6 +26,8 @@ function voice(overrides: Partial<ScopedVoiceState> = {}): ScopedVoiceState {
     transmitHeld: false,
     inputDeviceId: null,
     outputDeviceId: null,
+    aiNoiseSuppression: true,
+    inputSensitivity: 0,
     ...overrides,
   };
 }

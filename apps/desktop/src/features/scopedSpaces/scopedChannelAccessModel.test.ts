@@ -5,7 +5,6 @@ import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 
 import {
-  canManageScopedChannels,
   orderedScopedChannelGrants,
   scopedChannelAccessChoice,
   scopedChannelGrantsPrivate,
@@ -25,6 +24,8 @@ function member(byte: string, overrides: Partial<ScopedSpaceMember> = {}): Scope
     membershipOperationId: byte.repeat(32) + "0".repeat(32),
     isAdmin: false,
     roleIds: [],
+    hasAvatar: false,
+    profileRevision: null,
     ...overrides,
   };
 }
@@ -77,13 +78,6 @@ function memberGrantee(subject: ScopedSpaceMember) {
     membershipOperationId: subject.membershipOperationId,
   };
 }
-
-describe("canManageScopedChannels", () => {
-  it("follows manage_channels alone", () => {
-    expect(canManageScopedChannels(["manage_channels", "send_message"])).toBe(true);
-    expect(canManageScopedChannels(["manage_roles", "manage_space", "send_message"])).toBe(false);
-  });
-});
 
 describe("scopedCreationGranteeOptions", () => {
   it("offers every role, then every member but the local account, the owner and the Admins", () => {

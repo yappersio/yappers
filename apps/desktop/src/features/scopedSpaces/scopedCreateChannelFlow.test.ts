@@ -10,8 +10,11 @@ import {
   attemptCreateChannel,
   channelNameError,
   CREATE_CHANNEL_START,
+  createChannelAccess,
   createChannelReducer,
   listedCategoryId,
+  scopedChannelTypeOf,
+  SCOPED_CHANNEL_KINDS,
   type CreateChannelAction,
   type CreateChannelState,
 } from "./scopedCreateChannelFlow";
@@ -97,26 +100,48 @@ describe("listedCategoryId", () => {
 });
 
 describe("the form's steps", () => {
-  it("starts every opening with a public text channel and no category", () => {
+  it("starts every opening with a public text channel, no icon and no category", () => {
     const edited = stateAfter([
       { kind: "name", value: "news" },
       { kind: "type", value: "voice" },
+      { kind: "icon", value: "bell" },
       { kind: "category", value: TRIPS },
       { kind: "private", value: true },
     ]);
     expect(edited).toMatchObject({
       name: "news",
-      channelType: "voice",
+      channelKind: "voice",
+      icon: "bell",
       categoryId: TRIPS,
       isPrivate: true,
     });
     expect(stateAfter([{ kind: "open" }], edited)).toEqual(CREATE_CHANNEL_START);
     expect(CREATE_CHANNEL_START).toMatchObject({
-      channelType: "text",
+      channelKind: "text",
+      icon: null,
       categoryId: null,
       isPrivate: false,
       chosen: [],
     });
+  });
+
+  it("opens in the category whose plus asked for it, and the next plain opening in none", () => {
+    const fromPlus = stateAfter([{ kind: "open", categoryId: TRIPS }]);
+    expect(fromPlus).toEqual({ ...CREATE_CHANNEL_START, categoryId: TRIPS });
+    expect(stateAfter([{ kind: "open", categoryId: null }], fromPlus)).toEqual(CREATE_CHANNEL_START);
+    expect(stateAfter([{ kind: "open" }], fromPlus)).toEqual(CREATE_CHANNEL_START);
+  });
+
+  it("offers a text, a voice and an announcement channel, in that order", () => {
+    expect(SCOPED_CHANNEL_KINDS).toEqual(["text", "voice", "announcement"]);
+    expect(SCOPED_CHANNEL_KINDS.map(scopedChannelTypeOf)).toEqual(["text", "voice", "text"]);
+  });
+
+  it("sets, changes and clears the icon", () => {
+    const chosen = stateAfter([{ kind: "icon", value: "flame" }]);
+    expect(chosen.icon).toBe("flame");
+    expect(stateAfter([{ kind: "icon", value: "dragon" }], chosen).icon).toBe("dragon");
+    expect(stateAfter([{ kind: "icon", value: null }], chosen).icon).toBeNull();
   });
 
   it("picks and drops the members and roles of a private channel, each once", () => {
@@ -143,6 +168,47 @@ describe("the form's steps", () => {
     });
   });
 
+  it("keeps who reads and writes a private channel when it becomes a voice channel and back", () => {
+    const picked = stateAfter([
+      { kind: "private", value: true },
+      { kind: "grantee", grantee: ROLE, checked: true },
+    ]);
+    const voice = stateAfter([{ kind: "type", value: "voice" }], picked);
+    expect(voice).toMatchObject({ channelKind: "voice", isPrivate: true, chosen: [ROLE] });
+    expect(stateAfter([{ kind: "type", value: "text" }], voice)).toMatchObject({
+      channelKind: "text",
+      isPrivate: true,
+      chosen: [ROLE],
+    });
+  });
+
+  it("starts the picked list over on choosing the announcement kind or leaving it, and never makes one private", () => {
+    const picked = stateAfter([
+      { kind: "private", value: true },
+      { kind: "grantee", grantee: ROLE, checked: true },
+    ]);
+    const announcement = stateAfter([{ kind: "type", value: "announcement" }], picked);
+    expect(announcement).toMatchObject({ channelKind: "announcement", isPrivate: false, chosen: [] });
+    // The private switch has no say over an announcement channel.
+    expect(stateAfter([{ kind: "private", value: true }], announcement)).toEqual(announcement);
+    const writers = stateAfter([{ kind: "grantee", grantee: MEMBER, checked: true }], announcement);
+    expect(writers.chosen).toEqual([MEMBER]);
+    expect(stateAfter([{ kind: "type", value: "text" }], writers)).toMatchObject({
+      channelKind: "text",
+      isPrivate: false,
+      chosen: [],
+    });
+    expect(stateAfter([{ kind: "type", value: "voice" }], writers).chosen).toEqual([]);
+  });
+
+  it("chooses the announcement kind again without losing the writers picked", () => {
+    const writers = stateAfter([
+      { kind: "type", value: "announcement" },
+      { kind: "grantee", grantee: ROLE, checked: true },
+    ]);
+    expect(stateAfter([{ kind: "type", value: "announcement" }], writers).chosen).toEqual([ROLE]);
+  });
+
   it("clears the name's error once the name changes", () => {
     const failed = stateAfter([{ kind: "nameError", message: "No." }]);
     expect(failed.nameError).toBe("No.");
@@ -155,7 +221,8 @@ describe("the form's steps", () => {
     const after = stateAfter(
       [
         { kind: "name", value: "other" },
-        { kind: "type", value: "voice" },
+        { kind: "type", value: "announcement" },
+        { kind: "icon", value: "flame" },
         { kind: "private", value: true },
         { kind: "grantee", grantee: ROLE, checked: true },
         { kind: "category", value: FOOD },
@@ -163,6 +230,23 @@ describe("the form's steps", () => {
       made,
     );
     expect(after).toEqual({ ...made, categoryId: FOOD });
+  });
+});
+
+describe("createChannelAccess", () => {
+  it("is open, private or announcement by the kind and the switch", () => {
+    expect(createChannelAccess(filled())).toEqual({ kind: "open" });
+    expect(createChannelAccess(filled({ isPrivate: true, chosen: [ROLE] }))).toEqual({
+      kind: "private",
+      grantees: [ROLE],
+    });
+    expect(
+      createChannelAccess(filled({ channelKind: "voice", isPrivate: true, chosen: [MEMBER] })),
+    ).toEqual({ kind: "private", grantees: [MEMBER] });
+    expect(createChannelAccess(filled({ channelKind: "announcement", chosen: [MEMBER] }))).toEqual({
+      kind: "announcement",
+      writers: [MEMBER],
+    });
   });
 });
 
@@ -181,14 +265,40 @@ describe("attemptCreateChannel", () => {
   it("makes an open text channel from the trimmed name, and moves nothing without a category", async () => {
     const attempt = await attemptCreateChannel(filled(), SPACE_ID, enCatalog);
 
-    expect(create).toHaveBeenCalledWith(scopedSpaceQueryStore, SPACE_ID, "photo-dump", { kind: "open" }, "text");
+    expect(create).toHaveBeenCalledWith(
+      scopedSpaceQueryStore,
+      SPACE_ID,
+      "photo-dump",
+      { kind: "open" },
+      "text",
+      null,
+    );
     expect(move).not.toHaveBeenCalled();
     expect(attempt).toEqual({ kind: "created", channelId: CHANNEL_ID, categoryError: null });
   });
 
-  it("makes a voice channel when the type says so", async () => {
-    await attemptCreateChannel(filled({ channelType: "voice" }), SPACE_ID, enCatalog);
-    expect(create).toHaveBeenCalledWith(scopedSpaceQueryStore, SPACE_ID, "photo-dump", { kind: "open" }, "voice");
+  it("makes a voice channel when the kind says so", async () => {
+    await attemptCreateChannel(filled({ channelKind: "voice" }), SPACE_ID, enCatalog);
+    expect(create).toHaveBeenCalledWith(
+      scopedSpaceQueryStore,
+      SPACE_ID,
+      "photo-dump",
+      { kind: "open" },
+      "voice",
+      null,
+    );
+  });
+
+  it("gives the channel the icon chosen", async () => {
+    await attemptCreateChannel(filled({ icon: "flame" }), SPACE_ID, enCatalog);
+    expect(create).toHaveBeenCalledWith(
+      scopedSpaceQueryStore,
+      SPACE_ID,
+      "photo-dump",
+      { kind: "open" },
+      "text",
+      "flame",
+    );
   });
 
   it("makes a private channel with the members and roles picked", async () => {
@@ -203,7 +313,45 @@ describe("attemptCreateChannel", () => {
       "photo-dump",
       { kind: "private", grantees: [ROLE, MEMBER] },
       "text",
+      null,
     );
+  });
+
+  it("makes an announcement channel a text channel that everyone reads and the writers picked write", async () => {
+    await attemptCreateChannel(
+      filled({ channelKind: "announcement", chosen: [ROLE, MEMBER], icon: "bell" }),
+      SPACE_ID,
+      enCatalog,
+    );
+    expect(create).toHaveBeenCalledWith(
+      scopedSpaceQueryStore,
+      SPACE_ID,
+      "photo-dump",
+      { kind: "announcement", writers: [ROLE, MEMBER] },
+      "text",
+      "bell",
+    );
+  });
+
+  it("makes an announcement channel with nobody picked, so only its creator, the owner and the Admins write", async () => {
+    await attemptCreateChannel(filled({ channelKind: "announcement" }), SPACE_ID, enCatalog);
+    expect(create).toHaveBeenCalledWith(
+      scopedSpaceQueryStore,
+      SPACE_ID,
+      "photo-dump",
+      { kind: "announcement", writers: [] },
+      "text",
+      null,
+    );
+  });
+
+  it("never sends a private choice for an announcement channel, whatever the state held", async () => {
+    await attemptCreateChannel(
+      filled({ channelKind: "announcement", isPrivate: true, chosen: [ROLE] }),
+      SPACE_ID,
+      enCatalog,
+    );
+    expect(create.mock.calls[0]?.[3]).toEqual({ kind: "announcement", writers: [ROLE] });
   });
 
   it("moves the new channel to the end of the chosen category", async () => {
@@ -265,7 +413,7 @@ describe("attemptCreateChannel", () => {
 
   it("repeats only the move once the channel exists", async () => {
     const attempt = await attemptCreateChannel(
-      filled({ categoryId: TRIPS, createdChannelId: CHANNEL_ID }),
+      filled({ categoryId: TRIPS, createdChannelId: CHANNEL_ID, icon: "flame" }),
       SPACE_ID,
       enCatalog,
     );

@@ -13,6 +13,7 @@
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import { scopedPinMessage, scopedSetReaction, scopedUnpinMessage } from "../../bridge/scopedMessagesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
+import { uiSound } from "../../app/sounds/uiSounds";
 
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
 import { toggleScopedReaction } from "./scopedReactionModel";
@@ -62,6 +63,7 @@ export async function setScopedReactionAction(
     toggle(!present);
     return { ok: false, errorCode: commandErrorCode(error) };
   }
+  uiSound(present ? "reactionAdd" : "reactionRemove");
   await loadScopedChannelMessages(store, spaceId, channelId);
   return { ok: true };
 }

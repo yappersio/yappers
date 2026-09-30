@@ -2,7 +2,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 
+import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
+import { SCOPED_PERMISSIONS } from "../../bridge/scopedValidation";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, hasPart } from "../../test/markup";
 
@@ -54,6 +56,11 @@ describe("resolveScenePanel", () => {
     expect(resolveScenePanel({ kind: "channel", channelId: "c" }, "text")).toBe("channel");
     expect(resolveScenePanel({ kind: "search", channelId: "c", previous: { kind: "auto" } }, "text")).toBe("search");
   });
+
+  it("shows a channel's shared content whenever it was asked for (test round 1, T23)", () => {
+    expect(resolveScenePanel({ kind: "shared", channelId: "c" }, "text")).toBe("shared");
+    expect(resolveScenePanel({ kind: "shared", channelId: "c" }, "voice", "none")).toBe("shared");
+  });
 });
 
 describe("landingChannel", () => {
@@ -100,7 +107,16 @@ describe("stepChannel (Alt+Up/Down)", () => {
 });
 
 describe("SpaceScene without the shell", () => {
-  function render(locale: "en" | "tr" = "en") {
+  // The owner and every Admin hold all permissions (the summary states them); a member, its defaults.
+  const MEMBER_PERMISSIONS: ScopedPermission[] = ["add_reactions", "join_voice", "send_message", "speak", "view_channel"];
+
+  function render(
+    locale: "en" | "tr" = "en",
+    standing: { isOwner: boolean; permissions: ScopedPermission[] } = {
+      isOwner: true,
+      permissions: [...SCOPED_PERMISSIONS],
+    },
+  ) {
     return renderToStaticMarkup(
       <MemoryRouter>
         <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
@@ -111,9 +127,9 @@ describe("SpaceScene without the shell", () => {
               spaceId: SPACE_ID,
               name: "Tokyo Crew",
               ownerAccountId: null,
-              isOwner: true,
+              isOwner: standing.isOwner,
               isMember: true,
-              permissions: [],
+              permissions: standing.permissions,
               isAdmin: false,
               channelCount: 0,
               avatar: null,
@@ -140,6 +156,22 @@ describe("SpaceScene without the shell", () => {
     expect(html).not.toContain("Loading channels");
     // Nothing is claimed before the channels answer.
     expect(html).not.toContain("Pick a channel");
+  });
+
+  // Test round 1, T29c: the header's invite follows the `invite` permission, not being the owner.
+  it("offers the invite to an Admin and to a member whose role grants it, and to no plain member", () => {
+    const admin = render("en", { isOwner: false, permissions: [...SCOPED_PERMISSIONS] });
+    expect(byRole(admin, "button", "Invite people")).not.toBeNull();
+    const inviter = render("en", { isOwner: false, permissions: [...MEMBER_PERMISSIONS, "invite"] });
+    expect(byRole(inviter, "button", "Invite people")).not.toBeNull();
+    const plain = render("en", { isOwner: false, permissions: MEMBER_PERMISSIONS });
+    expect(byRole(plain, "button", "Invite people")).toBeNull();
+    // Managing channels or the Space does not invite.
+    const managers = render("en", {
+      isOwner: false,
+      permissions: [...MEMBER_PERMISSIONS, "manage_channels", "manage_space"],
+    });
+    expect(byRole(managers, "button", "Invite people")).toBeNull();
   });
 
   it("shows the header's shape while the channel list loads", () => {

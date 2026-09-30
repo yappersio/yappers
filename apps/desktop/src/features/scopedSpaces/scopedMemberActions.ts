@@ -10,6 +10,7 @@
 
 import { scopedCancelInvite, scopedCreateInviteLink } from "../../bridge/scopedInvitesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
+import { uiSound } from "../../app/sounds/uiSounds";
 
 import { redeemScopedLinkText, type ScopedLinkRedemptionResult } from "./scopedLinkRedemption";
 import type { ScopedActionResult } from "./scopedSpaceActions";
@@ -26,6 +27,7 @@ export async function createScopedInviteAction(
 ): Promise<ScopedCreateInviteResult> {
   try {
     const response = await scopedCreateInviteLink(spaceId, targetAccountId);
+    uiSound("created");
     return { ok: true, linkText: response.linkText, inviteOperationId: response.inviteOperationId };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };

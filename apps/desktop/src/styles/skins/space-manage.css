@@ -1,0 +1,170 @@
+/*
+ * Managing a Space and its channels, per look (test round 1, T29b and T40): the
+ * unread circle in each experience's own dialect, and where each experience's
+ * category header keeps its plus. The circle is a channel's, or a folded
+ * category's, unseen count (owner, 2026-09-29: "in a small circle, in every
+ * look"). Every fill stands off the list's surface by at least 3:1 and carries
+ * its digits at 4.5:1 or better -- the badge tokens it replaces measured 1.1 to
+ * 1.4 in Sky, Night and Pixel -- so the count reads at a glance in each. The
+ * base is in styles/features/space-manage.css; imported into hub.skins by
+ * styles/imports/p3.css after the Spaces skins.
+ */
+
+/* ------------------------------------------------------------------------------------------ */
+/* Open Sky: the accent, solid, on rounded ink                                                  */
+
+.hub-exp-sky {
+  [data-scope="unread-count"][data-part="root"] {
+    --_fill: var(--hub-accent);
+    --_ink: var(--hub-text-on-accent);
+  }
+
+  /* Its header keeps the chevron at the start, so the plus has the end to itself. */
+  [data-scope="channel-list"][data-part="category"] {
+    --space-category-head-h: 26px;
+    --space-category-tool-end: 2px;
+  }
+
+  [data-scope="channel-list"][data-part="category"]:has([data-part="category-tool"])
+    > [data-scope="disclosure"] > [data-part="trigger"] {
+    padding-inline-end: 30px;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Night Transit: cyan signage with a soft glow; the fold chevron at the end shifts left       */
+
+.hub-exp-night {
+  [data-scope="unread-count"][data-part="root"] {
+    --_fill: var(--hub-accent);
+    --_ink: var(--hub-text-on-accent);
+    box-shadow: 0 0 9px color-mix(in srgb, var(--hub-accent) 55%, transparent);
+    font: 700 11px/1 var(--night-font-sign, var(--hub-font-label));
+  }
+
+  /* Its header is 36 px with the label at the foot: the plus sits with the label. */
+  [data-scope="channel-list"][data-part="category"] {
+    --space-category-tool-top: 9px;
+    --space-category-head-h: 27px;
+    --space-category-tool-end: 4px;
+  }
+
+  [data-scope="channel-list"][data-part="category"]:has([data-part="category-tool"])
+    > [data-scope="disclosure"] > [data-part="trigger"] {
+    padding-inline-end: 34px;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Lens: monochrome ink, the look's own badge pair                                              */
+
+.hub-exp-lens {
+  [data-scope="unread-count"][data-part="root"] {
+    --_fill: var(--hub-badge-bg);
+    --_ink: var(--hub-badge-fg);
+  }
+
+  /* Its header keeps the chevron at the end: the plus stands to its right. */
+  [data-scope="channel-list"][data-part="category"] {
+    --space-category-head-h: 30px;
+    --space-category-tool-end: 2px;
+  }
+
+  [data-scope="channel-list"][data-part="category"]:has([data-part="category-tool"])
+    > [data-scope="disclosure"] > [data-part="trigger"] {
+    padding-inline-end: 44px;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Horizon: the sun                                                                             */
+
+.hub-exp-horizon {
+  [data-scope="unread-count"][data-part="root"] {
+    --_fill: var(--hub-badge-bg);
+    --_ink: var(--hub-badge-fg);
+    box-shadow: var(--horizon-sun-glow, none);
+  }
+
+  [data-scope="channel-list"][data-part="category"] {
+    --space-category-head-h: 30px;
+    --space-category-tool-end: 2px;
+  }
+
+  [data-scope="channel-list"][data-part="category"]:has([data-part="category-tool"])
+    > [data-scope="disclosure"] > [data-part="trigger"] {
+    padding-inline-end: 30px;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Pixel: a disc drawn in two-pixel steps                                                       */
+
+.hub-exp-pixel {
+  [data-scope="unread-count"][data-part="root"] {
+    --_s: var(--hub-px);
+    --_size: calc(var(--_s) * 9);
+    --_fill: var(--hub-accent);
+    --_ink: var(--hub-text-on-accent);
+    border-radius: 0;
+    font: 600 12px/1 var(--hub-font-label);
+    font-stretch: 87.5%;
+    clip-path: polygon(
+      calc(var(--_s) * 2) 0,
+      calc(100% - var(--_s) * 2) 0,
+      calc(100% - var(--_s) * 2) var(--_s),
+      calc(100% - var(--_s)) var(--_s),
+      calc(100% - var(--_s)) calc(var(--_s) * 2),
+      100% calc(var(--_s) * 2),
+      100% calc(100% - var(--_s) * 2),
+      calc(100% - var(--_s)) calc(100% - var(--_s) * 2),
+      calc(100% - var(--_s)) calc(100% - var(--_s)),
+      calc(100% - var(--_s) * 2) calc(100% - var(--_s)),
+      calc(100% - var(--_s) * 2) 100%,
+      calc(var(--_s) * 2) 100%,
+      calc(var(--_s) * 2) calc(100% - var(--_s)),
+      var(--_s) calc(100% - var(--_s)),
+      var(--_s) calc(100% - var(--_s) * 2),
+      0 calc(100% - var(--_s) * 2),
+      0 calc(var(--_s) * 2),
+      var(--_s) calc(var(--_s) * 2),
+      var(--_s) var(--_s),
+      calc(var(--_s) * 2) var(--_s)
+    );
+  }
+
+  [data-scope="channel-list"][data-part="category"] {
+    --space-category-head-h: 28px;
+    --space-category-tool-end: 2px;
+  }
+
+  [data-scope="channel-list"][data-part="category"]:has([data-part="category-tool"])
+    > [data-scope="disclosure"] > [data-part="trigger"] {
+    padding-inline-end: 30px;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Relay: lime, in the mono face                                                                */
+
+.hub-exp-relay {
+  [data-scope="unread-count"][data-part="root"] {
+    --_fill: var(--hub-accent);
+    --_ink: var(--hub-text-on-accent);
+    /* The look sets every radius to nothing; the count is a circle all the same. */
+    border-radius: 999px;
+    font: 700 10px/1 var(--hub-font-mono);
+  }
+
+  /* Its header is 32 px with the label at the foot, a hairline to the end, then the chevron. */
+  [data-scope="channel-list"][data-part="category"] {
+    --space-category-tool-top: 12px;
+    --space-category-head-h: 20px;
+    --space-category-tool-end: 2px;
+  }
+
+  [data-scope="channel-list"][data-part="category"]:has([data-part="category-tool"])
+    > [data-scope="disclosure"] > [data-part="trigger"] {
+    padding-inline-end: 34px;
+  }
+}

@@ -1,0 +1,45 @@
+// What the local account may do in one Space (test round 1, T29c), decided
+// from the permissions the backend states for it and from nothing else: the
+// owner and every Admin hold all of them, anyone else the Space's defaults
+// united with their roles'. The UI used to key several of these on being the
+// owner, which kept an Admin, or a member holding only `manage_channels`,
+// away from things the backend lets them do. Pure, so every surface asks the
+// same question and the rule is testable without rendering.
+
+import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
+
+export interface ScopedSpaceCapabilities {
+  /** Categories, channel moves and drag and drop, creating, editing and deleting channels (`manage_channels`). */
+  manageChannels: boolean;
+  /** The Space's name and icon, who may join and the history setting (`manage_space`). */
+  manageSpace: boolean;
+  /** Inviting people, and the join requests (`invite`). */
+  invite: boolean;
+  /** Roles (`manage_roles`). */
+  manageRoles: boolean;
+  /** Only the owner deletes a Space; the backend refuses everyone else. */
+  deleteSpace: boolean;
+}
+
+const NONE: ScopedSpaceCapabilities = {
+  manageChannels: false,
+  manageSpace: false,
+  invite: false,
+  manageRoles: false,
+  deleteSpace: false,
+};
+
+/** The capabilities `space` (a Space summary) gives the local account; none while the Space is unknown. */
+export function scopedSpaceCapabilities(
+  space: { isOwner: boolean; permissions: readonly ScopedPermission[] } | null,
+): ScopedSpaceCapabilities {
+  if (space === null) return NONE;
+  const held = (permission: ScopedPermission) => space.permissions.includes(permission);
+  return {
+    manageChannels: held("manage_channels"),
+    manageSpace: held("manage_space"),
+    invite: held("invite"),
+    manageRoles: held("manage_roles"),
+    deleteSpace: space.isOwner,
+  };
+}

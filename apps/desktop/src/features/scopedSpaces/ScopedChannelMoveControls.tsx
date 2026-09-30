@@ -16,6 +16,7 @@ import {
   scopedChannelMoveUpNeighbors,
   type ScopedChannelMoveNeighbors,
 } from "./scopedChannelOrder";
+import { createRowLongPress, swallowNextClick } from "./scopedRowLongPress";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import type { ScopedChannelGroup } from "./scopedSpaceViewModel";
 
@@ -34,7 +35,7 @@ export interface ScopedChannelMoves {
 }
 
 /**
- * The owner's moves for one channel row (design-system 10.2): up and down
+ * A manager's moves for one channel row (design-system 10.2): up and down
  * within its category and to another category, computed from the list's
  * current order (`scopedChannelOrder.ts`). A failed move is a toast; the
  * row itself changes only when the refetched list arrives, and then the
@@ -161,6 +162,12 @@ export function handleChannelMoveKeyDown(event: KeyboardEvent<HTMLElement>, move
   void (event.key === "ArrowUp" ? moves.moveUp() : moves.moveDown());
 }
 
+/** What a row tells a held touch when it lets go. */
+export interface RowHold {
+  /** Whether Motion started dragging the row since the press began. */
+  dragged(): boolean;
+}
+
 /**
  * Starts a channel row's drag from the row itself (owner decisions,
  * 2026-09-28): nothing on the row shows a move control, on hover, focus or
@@ -169,11 +176,91 @@ export function handleChannelMoveKeyDown(event: KeyboardEvent<HTMLElement>, move
  * still joins. The row's own tools (the settings gear) never start a drag.
  * A screen-reader or keyboard-only reader reorders with
  * `handleChannelMoveKeyDown` or the row's context menu instead.
+ *
+ * On a touch screen a finger that goes down on a row would be scrolling the
+ * list, so the drag waits for a long press (`scopedRowLongPress.ts`): a finger
+ * that rests on the row starts it, and one that lets go without dragging opens
+ * the row's menu instead, as a long press does elsewhere on a touch screen.
  */
-export function startRowDrag(event: PointerEvent<HTMLElement>, controls: DragControls): void {
+export function startRowDrag(
+  event: PointerEvent<HTMLElement>,
+  controls: DragControls,
+  hold: RowHold,
+): void {
   if (event.button !== 0) return;
   if (event.target instanceof Element && event.target.closest('[data-part="tool"]') !== null) return;
+  if (event.pointerType === "touch") {
+    holdToDrag(event.currentTarget, event.nativeEvent, controls, hold);
+    return;
+  }
   controls.start(event);
+}
+
+/** Whether the browser raised this context menu event for a touch, where a long press stands for the row's drag. */
+export function isTouchContextMenu(event: { nativeEvent: Event }): boolean {
+  const native: Event & { pointerType?: string } = event.nativeEvent;
+  return native.pointerType === "touch";
+}
+
+/** Opens `row`'s context menu at `point`, by the same event a right click raises, so the row's own handler answers. */
+function openRowMenu(row: HTMLElement, point: { x: number; y: number }): void {
+  const target = row.querySelector<HTMLElement>(
+    '[data-scope="channel-row"][data-part="link"], [data-scope="voice-channel"][data-part="row"]',
+  );
+  target?.dispatchEvent(
+    new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: point.x, clientY: point.y, button: 2 }),
+  );
+}
+
+/** Waits for the long press of `down`'s finger, starts the drag then, and follows the finger until it lets go. */
+function holdToDrag(
+  row: HTMLElement,
+  down: globalThis.PointerEvent,
+  controls: DragControls,
+  hold: RowHold,
+): void {
+  const pointerId = down.pointerId;
+  const press = createRowLongPress(() => {
+    stopWaiting();
+    // From now on the finger drags instead of scrolling the list.
+    window.addEventListener("touchmove", keepStill, { passive: false });
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    navigator.vibrate?.(12);
+    controls.start(down);
+  });
+
+  function onMove(event: globalThis.PointerEvent) {
+    if (event.pointerId === pointerId) press.move({ x: event.clientX, y: event.clientY });
+  }
+  function onEnd(event: globalThis.PointerEvent) {
+    if (event.pointerId !== pointerId) return;
+    press.end();
+    stopWaiting();
+  }
+  function stopWaiting() {
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onEnd);
+    window.removeEventListener("pointercancel", onEnd);
+  }
+  function keepStill(event: TouchEvent) {
+    if (event.cancelable) event.preventDefault();
+  }
+  function release(event: globalThis.PointerEvent) {
+    if (event.pointerId !== pointerId) return;
+    window.removeEventListener("touchmove", keepStill);
+    window.removeEventListener("pointerup", release);
+    window.removeEventListener("pointercancel", release);
+    if (event.type !== "pointerup") return;
+    // A finger that held the row opens neither the channel nor the call when it lets go.
+    swallowNextClick(window);
+    if (!hold.dragged()) openRowMenu(row, { x: event.clientX, y: event.clientY });
+  }
+
+  press.down({ x: down.clientX, y: down.clientY });
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", onEnd);
+  window.addEventListener("pointercancel", onEnd);
 }
 
 /** Focuses a channel row's link (a voice row's first control) in the Space's list, wherever it now sits. */

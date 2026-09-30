@@ -240,11 +240,41 @@ describe("createScopedChannelAction", () => {
       "general",
       { kind: "open" },
       "voice",
+      null,
     );
 
     expect(result).toEqual({ ok: true, channelId: CHANNEL_ID });
-    expect(scopedCreateChannel).toHaveBeenCalledWith(SPACE_ID, "general", { kind: "open" }, "voice");
+    expect(scopedCreateChannel).toHaveBeenCalledWith(
+      SPACE_ID,
+      "general",
+      { kind: "open" },
+      "voice",
+      null,
+    );
     const entry = store.getState().entries[scopedChannelsKey(SPACE_ID)];
     expect(entry?.kind === "channels" ? entry.channels[0]?.channelId : null).toBe(CHANNEL_ID);
+  });
+
+  it("creates the channel with its icon, and an announcement channel with its writers", async () => {
+    vi.mocked(scopedCreateChannel).mockResolvedValue({ channelId: CHANNEL_ID });
+    vi.mocked(scopedSpaceChannels).mockResolvedValue({ channels: [], categories: [] });
+    const writers = [{ kind: "role" as const, roleId: "5".repeat(64) }];
+
+    await createScopedChannelAction(
+      createScopedSpaceQueryStore(),
+      SPACE_ID,
+      "news",
+      { kind: "announcement", writers },
+      "text",
+      "scroll",
+    );
+
+    expect(scopedCreateChannel).toHaveBeenLastCalledWith(
+      SPACE_ID,
+      "news",
+      { kind: "announcement", writers },
+      "text",
+      "scroll",
+    );
   });
 });

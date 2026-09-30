@@ -14,6 +14,8 @@ import { localDayKey } from "../../shared/ui/composite/messageGrouping";
 
 import { ScopedBlockedRun, createRevealedStore } from "./ScopedBlockedNotice";
 import { ScopedMessageRow } from "./ScopedMessageRow";
+import { ScopedRoleBadge } from "./ScopedRoleName";
+import { memberLookIndex, nameLookFor } from "./roleLookModel";
 import {
   groupScopedMessages,
   scopedAuthor,
@@ -131,6 +133,8 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   const dayFormat = useMemo(() => scopedDayFormat(localeTag), [localeTag]);
   const dayDetailFormat = useMemo(() => scopedDayDetailFormat(localeTag), [localeTag]);
   const memberIndex = useMemo(() => scopedMemberIndex(members), [members]);
+  // The colour and badge of each author's top roles (test round 1, T10).
+  const memberLooks = useMemo(() => memberLookIndex(members, roles), [members, roles]);
   const memberNames = useMemo(() => scopedMemberNames(members ?? []), [members]);
   const naming = useMemo(
     () => ({ localAccountId, localName, youLabel: text.authorYou, contacts, memberNames }),
@@ -154,6 +158,12 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
       const author = scopedAuthor(group.author, naming);
       const own = group.author === localAccountId;
       const roleLabel = scopedRoleLabel(group.author, memberIndex, roles, ownerAccountId, roleLabels);
+      // A role's colour wins over the look's people palette, moved to read in this look.
+      const { color, badge: mark } = nameLookFor(memberLooks.get(group.author), effective.look);
+      const badge =
+        mark === null ? undefined : (
+          <ScopedRoleBadge badge={mark.icon} roleName={mark.roleName} color={color} />
+        );
       return (
         <div
           data-scope="space-message-group"
@@ -161,7 +171,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
           style={{ "--person-color": personColor(group.author) } as CSSProperties}
         >
           <HubMessageGroup
-            author={{ name: author.name, seed: group.author, roleLabel }}
+            author={{ name: author.name, seed: group.author, roleLabel, color, badge }}
             time={{ label: timeFormat.format(group.startedAtMs), dateTime: new Date(group.startedAtMs).toISOString() }}
             own={own}
           >
@@ -197,8 +207,10 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
       channelId,
       channelName,
       editingId,
+      effective.look,
       localAccountId,
       memberIndex,
+      memberLooks,
       metaPlacement,
       naming,
       onEdit,

@@ -1,12 +1,16 @@
 // The Create channel form's steps (test round 1, plan slice F), pure apart
-// from the two actions they call: the type (text or voice), the name, the
-// category and the private switch. The channel is made first. A category
-// other than none is a move after it, so a failure there is reported while
-// the channel, which exists by then, still opens; another press of the form's
-// button repeats only the move.
+// from the two actions they call: the kind (text, voice or announcement), the
+// name, the icon, the category and the private switch. The channel is made
+// first. A category other than none is a move after it, so a failure there is
+// reported while the channel, which exists by then, still opens; another press
+// of the form's button repeats only the move.
 
 import type { ScopedChannelGrantee } from "../../bridge/scopedChannelAccessBridge";
-import type { ScopedCategorySummary, ScopedChannelType } from "../../bridge/scopedSpacesBridge";
+import type {
+  ScopedCategorySummary,
+  ScopedChannelAccessChoice,
+  ScopedChannelType,
+} from "../../bridge/scopedSpacesBridge";
 import type { MessageCatalog } from "../../i18n/types";
 
 import { moveScopedChannelAction } from "./scopedCategoryActions";
@@ -40,14 +44,25 @@ export function listedCategoryId(
   return categories.some((category) => category.categoryId === categoryId) ? categoryId : null;
 }
 
+/**
+ * What the form makes, in the order it offers it: a text channel, a voice channel, or an
+ * announcement channel -- a text channel everyone reads and only chosen roles and members write in.
+ * The backend knows the last as a text channel with an announcement access choice.
+ */
+export const SCOPED_CHANNEL_KINDS = ["text", "voice", "announcement"] as const;
+
+export type ScopedChannelKind = (typeof SCOPED_CHANNEL_KINDS)[number];
+
 /** What the create-channel form holds while it is open. */
 export interface CreateChannelState {
   name: string;
-  channelType: ScopedChannelType;
+  channelKind: ScopedChannelKind;
+  /** The icon shown before the channel's name (a library id), or `null` for the default glyph. */
+  icon: string | null;
   /** The category the channel goes into, or `null` for none. */
   categoryId: string | null;
   isPrivate: boolean;
-  /** The members and roles a private channel adds beside its creator. */
+  /** The members and roles a private channel adds beside its creator, or an announcement channel lets write. */
   chosen: readonly ScopedChannelGrantee[];
   nameError: string | null;
   /** The channel, once it exists. */
@@ -56,7 +71,8 @@ export interface CreateChannelState {
 
 export const CREATE_CHANNEL_START: CreateChannelState = {
   name: "",
-  channelType: "text",
+  channelKind: "text",
+  icon: null,
   categoryId: null,
   isPrivate: false,
   chosen: [],
@@ -65,10 +81,12 @@ export const CREATE_CHANNEL_START: CreateChannelState = {
 };
 
 export type CreateChannelAction =
-  | { kind: "open" }
+  /** Each opening starts empty, in `categoryId` when the form was opened from a category's "+". */
+  | { kind: "open"; categoryId?: string | null }
   | { kind: "name"; value: string }
   | { kind: "nameError"; message: string }
-  | { kind: "type"; value: ScopedChannelType }
+  | { kind: "type"; value: ScopedChannelKind }
+  | { kind: "icon"; value: string | null }
   | { kind: "category"; value: string | null }
   | { kind: "private"; value: boolean }
   | { kind: "grantee"; grantee: ScopedChannelGrantee; checked: boolean }
@@ -78,7 +96,10 @@ export type CreateChannelAction =
  * The form's steps (pure): each opening starts empty; typing clears the
  * field's error; once the channel exists only the category can still change,
  * for its move is what is owed; turning the switch off forgets who was
- * picked, for an open channel names nobody.
+ * picked, for an open channel names nobody. Who may write an announcement
+ * channel is not who reads and writes a private one, so choosing the
+ * announcement kind, or leaving it, starts the picked list over, and an
+ * announcement channel is never private.
  */
 export function createChannelReducer(
   state: CreateChannelState,
@@ -86,7 +107,7 @@ export function createChannelReducer(
 ): CreateChannelState {
   switch (action.kind) {
     case "open":
-      return CREATE_CHANNEL_START;
+      return { ...CREATE_CHANNEL_START, categoryId: action.categoryId ?? null };
     case "nameError":
       return { ...state, nameError: action.message };
     case "category":
@@ -102,8 +123,14 @@ export function createChannelReducer(
     case "name":
       return { ...state, name: action.value, nameError: null };
     case "type":
-      return { ...state, channelType: action.value };
+      if (action.value === state.channelKind) return state;
+      return action.value === "announcement" || state.channelKind === "announcement"
+        ? { ...state, channelKind: action.value, isPrivate: false, chosen: [] }
+        : { ...state, channelKind: action.value };
+    case "icon":
+      return { ...state, icon: action.value };
     case "private":
+      if (state.channelKind === "announcement") return state;
       return { ...state, isPrivate: action.value, chosen: action.value ? state.chosen : [] };
     case "grantee": {
       const key = scopedGranteeKey(action.grantee);
@@ -111,6 +138,18 @@ export function createChannelReducer(
       return { ...state, chosen: action.checked ? [...without, action.grantee] : without };
     }
   }
+}
+
+/** The backend's channel type for a kind: only a voice channel is voice. */
+export function scopedChannelTypeOf(kind: ScopedChannelKind): ScopedChannelType {
+  return kind === "voice" ? "voice" : "text";
+}
+
+/** Who reads and writes the channel the form makes beside its creator (ADR 0055 plan slice S36c). */
+export function createChannelAccess(state: CreateChannelState): ScopedChannelAccessChoice {
+  return state.channelKind === "announcement"
+    ? { kind: "announcement", writers: state.chosen }
+    : scopedChannelAccessChoice(state.isPrivate, state.chosen);
 }
 
 /** What one press of the form's button came to. */
@@ -149,8 +188,9 @@ export async function attemptCreateChannel(
       scopedSpaceQueryStore,
       spaceId,
       state.name.trim(),
-      scopedChannelAccessChoice(state.isPrivate, state.chosen),
-      state.channelType,
+      createChannelAccess(state),
+      scopedChannelTypeOf(state.channelKind),
+      state.icon,
     );
     if (!made.ok) return { kind: "failed", message: text.errorMessage(made.errorCode) };
     channelId = made.channelId;

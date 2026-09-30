@@ -1,0 +1,79 @@
+// Space short codes for the preview (test round 1, wave 3, T41 and T29f): the three commands the
+// invite dialog calls (`shortCodesBridge.ts`) -- `create_space_short_code`, `space_short_codes` and
+// `revoke_space_short_code` -- over in-memory state, answering the shapes `state/short_codes.rs`
+// does. A code for one person makes a real invite of the Space (`space.invites`, as
+// `scoped_create_invite_link` does) and is listed only while that invite stands, as the backend
+// forgets the code of a cancelled invite. A join-link code needs the Space's policy to allow links.
+
+import { refuse } from "./scoped-context.mjs";
+import { findMember } from "./scoped-state.mjs";
+
+/** `ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS`: a code lives as long as an invite. */
+const CODE_LIFETIME_MS = 7 * 24 * 60 * 60 * 1_000;
+/** The most live codes a device shares for one Space (`space_codes_full` past it). */
+const MAX_CODES = 8;
+/** Crockford base32, as the backend shows a code. */
+const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/** The `n`th code the preview makes, `XXXX-XXXX`, the same every run. */
+export function previewCode(n) {
+  let seed = (n * 2654435761 + 12345) >>> 0;
+  let text = "";
+  for (let index = 0; index < 8; index += 1) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    text += ALPHABET[(seed >>> 27) & 31];
+    if (index === 3) text += "-";
+  }
+  return text;
+}
+
+export function shortCodeHandlers(context) {
+  const codes = [];
+  let made = 0;
+
+  function live(space) {
+    const now = Date.now();
+    return codes.filter(
+      (code) =>
+        code.spaceId === space.spaceId &&
+        code.expiresAtMs > now &&
+        (code.inviteOperationId === null ||
+          space.invites.some((invite) => invite.inviteOperationId === code.inviteOperationId)),
+    );
+  }
+
+  return {
+    create_space_short_code(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "invite");
+      if (live(space).length >= MAX_CODES) refuse("space_codes_full");
+      let inviteOperationId = null;
+      if (args.targetAccountId === null) {
+        if (space.joinPolicy === "invite_only") refuse("scoped_rejected");
+      } else {
+        if (findMember(space, args.targetAccountId) !== null) refuse("scoped_rejected");
+        inviteOperationId = context.nextId("invite");
+        space.invites.push({ inviteOperationId, targetAccountId: args.targetAccountId });
+      }
+      made += 1;
+      const code = {
+        code: previewCode(made),
+        spaceId: space.spaceId,
+        inviteOperationId,
+        expiresAtMs: Date.now() + CODE_LIFETIME_MS,
+      };
+      codes.push(code);
+      return { ...code };
+    },
+    space_short_codes(args) {
+      const space = context.memberSpace(args.spaceId);
+      return { codes: live(space).map((code) => ({ ...code })) };
+    },
+    revoke_space_short_code(args) {
+      const index = codes.findIndex((code) => code.code === args.code);
+      if (index === -1) return { revoked: false };
+      codes.splice(index, 1);
+      return { revoked: true };
+    },
+  };
+}

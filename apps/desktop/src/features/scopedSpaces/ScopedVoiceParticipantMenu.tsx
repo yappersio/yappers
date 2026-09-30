@@ -1,0 +1,270 @@
+// The context menu of a voice participant (test round 1, T12): right-click, the
+// Menu key or Shift+F10 on a participant of the voice channel list, the voice
+// stage or the voice session opens a volume slider, Mute for me and the person
+// actions every Space member menu has. `useVoiceParticipantMenu` gives a row
+// what it spreads on its element and what it renders; nothing of the menu --
+// its stores, its router and confirmation hooks -- exists while it is closed,
+// so a row costs nothing until it is asked. A participant that leaves takes its
+// row away, and the menu with it.
+//
+// This device's own row has no menu: there is nothing to turn down in oneself.
+// The volume belongs to the person, not to the device: a person on two devices
+// has one volume, and one mute (`VoiceLocalMuteFlag` says so on every row).
+
+import { VolumeX } from "lucide-react";
+import {
+  useCallback,
+  useMemo,
+  useState,
+  type HTMLAttributes,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
+
+import type { ContactSnapshot } from "../../bridge/backend";
+import { useI18n } from "../../i18n/I18nProvider";
+import {
+  HubContextMenuLayer,
+  type ContextMenuPosition,
+  type HubMenuEntry,
+} from "../../shared/ui/primitive/HubMenu";
+import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+
+import { opensContextMenu, relationItem } from "./ScopedMemberRow";
+import { memberRelationActions, useMemberRelation, type MemberRelation } from "./memberRelation";
+import {
+  DEFAULT_PEER_VOLUME,
+  peerVolumeSender,
+  scopedVoicePeerVolumesStore,
+  usePeerVolume,
+  useScopedVoicePeerVolumesStore,
+} from "./scopedVoicePeerVolumes";
+import { voiceFriendRequests, useVoiceFriendRequestSending } from "./voiceFriendRequests";
+import { voiceParticipantMenuEntries } from "./voiceParticipantMenu";
+
+/** Who a participant's menu is about. */
+export interface VoiceParticipantMenuTarget {
+  accountId: string;
+  /** The name the row shows, for the menu's name and its messages. */
+  name: string;
+  /** This device's own row, which has no menu. */
+  isLocal: boolean;
+  /**
+   * The Space the participant is in: a friend request goes through the
+   * person's member card there. `null` offers the volume and the mute only.
+   */
+  spaceId: string | null;
+}
+
+/** What the participant's element takes to open the menu and be reached by keyboard. */
+export type VoiceParticipantMenuTargetProps = Pick<
+  HTMLAttributes<HTMLElement>,
+  "onContextMenu" | "onKeyDown" | "tabIndex"
+>;
+
+export interface VoiceParticipantMenu {
+  targetProps: VoiceParticipantMenuTargetProps;
+  /** The open menu, else nothing; rendered inside the element, it opens in the floating layer. */
+  layer: ReactNode;
+}
+
+interface MenuSession {
+  position: ContextMenuPosition;
+  anchor: HTMLElement | null;
+}
+
+const NO_MENU: VoiceParticipantMenu = { targetProps: {}, layer: null };
+const NO_ITEMS: readonly HubMenuEntry[] = [];
+const NO_CONTACTS: readonly ContactSnapshot[] = [];
+
+export function useVoiceParticipantMenu(target: VoiceParticipantMenuTarget): VoiceParticipantMenu {
+  const [session, setSession] = useState<MenuSession | null>(null);
+  const onClose = useCallback(() => setSession(null), []);
+  const onContextMenu = useCallback((event: MouseEvent<HTMLElement>) => {
+    // The open menu floats in a layer of its own, but its events still bubble here through React.
+    if (!event.currentTarget.contains(event.target as Node)) return;
+    event.preventDefault();
+    // Focus goes to the element first, so it comes back to it when the menu closes.
+    event.currentTarget.focus({ preventScroll: true });
+    setSession({ position: { x: event.clientX, y: event.clientY }, anchor: null });
+  }, []);
+  const onKeyDown = useCallback((event: KeyboardEvent<HTMLElement>) => {
+    if (event.target !== event.currentTarget) return;
+    if (!opensContextMenu(event.key, event.shiftKey)) return;
+    event.preventDefault();
+    const rect = event.currentTarget.getBoundingClientRect();
+    setSession({ position: { x: rect.left, y: rect.bottom }, anchor: event.currentTarget });
+  }, []);
+  if (target.isLocal) return NO_MENU;
+  return {
+    targetProps: { onContextMenu, onKeyDown, tabIndex: 0 },
+    layer:
+      session === null ? null : (
+        <VoiceParticipantMenuLayer target={target} session={session} onClose={onClose} />
+      ),
+  };
+}
+
+function VoiceParticipantMenuLayer({
+  target,
+  session,
+  onClose,
+}: {
+  target: VoiceParticipantMenuTarget;
+  session: MenuSession;
+  onClose(): void;
+}) {
+  return target.spaceId === null ? (
+    <ParticipantMenu target={target} session={session} relationItems={NO_ITEMS} onClose={onClose} />
+  ) : (
+    <RelationMenu target={target} spaceId={target.spaceId} session={session} onClose={onClose} />
+  );
+}
+
+/**
+ * The menu with the person actions: the reader's standing with the person
+ * (`memberRelationActions`) decides which show, and each runs as it does in
+ * the members panel. A friend request is answered after the menu has closed,
+ * so its outcome is announced, or raised as a toast when it was refused.
+ */
+function RelationMenu({
+  target,
+  spaceId,
+  session,
+  onClose,
+}: {
+  target: VoiceParticipantMenuTarget;
+  spaceId: string;
+  session: MenuSession;
+  onClose(): void;
+}) {
+  const { messages } = useI18n();
+  const localAccountId = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      ? state.loadState.snapshot.account.accountId
+      : "",
+  );
+  const localName = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      ? (state.loadState.snapshot.account.profile?.displayName ?? null)
+      : null,
+  );
+  const contacts = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      ? state.loadState.snapshot.account.contacts
+      : NO_CONTACTS,
+  );
+  const acceptSnapshot = useCanonicalStore((state) => state.acceptSnapshot);
+  const relation = useMemberRelation(localAccountId, spaceId, localName, acceptSnapshot);
+  const { accountId, name } = target;
+  const sending = useVoiceFriendRequestSending(accountId);
+  const standing: MemberRelation =
+    contacts.find((contact) => contact.accountId === accountId)?.state ?? null;
+
+  const items = useMemo(() => {
+    function addFriend(): void {
+      void voiceFriendRequests.send({
+        spaceId,
+        accountId,
+        name,
+        localName,
+        onSnapshot: acceptSnapshot,
+        text: {
+          sent: messages.shortCodes.memberRequestSent,
+          failed: messages.shortCodes.memberRequestFailed,
+          error: messages.people.error,
+        },
+      });
+    }
+    return memberRelationActions(standing).map((action) =>
+      relationItem(
+        action,
+        action === "addFriend" ? addFriend : () => relation.onRelation(action, accountId, name),
+        messages.scopedSpaces,
+        sending,
+      ),
+    );
+  }, [accountId, acceptSnapshot, localName, messages, name, relation, sending, spaceId, standing]);
+
+  return (
+    <ParticipantMenu target={target} session={session} relationItems={items} onClose={onClose} />
+  );
+}
+
+/** The volume and mute of a person, with `relationItems` below them. */
+function ParticipantMenu({
+  target,
+  session,
+  relationItems,
+  onClose,
+}: {
+  target: VoiceParticipantMenuTarget;
+  session: MenuSession;
+  relationItems: readonly HubMenuEntry[];
+  onClose(): void;
+}) {
+  const { messages } = useI18n();
+  const text = messages.voice;
+  const { accountId, name } = target;
+  const volume = usePeerVolume(accountId);
+  const failureCode = useScopedVoicePeerVolumesStore((state) => state.failures[accountId] ?? null);
+
+  const entries = useMemo(() => {
+    // A handler reads the store, not the value it was made with: a drag and a mute cross.
+    const current = () =>
+      scopedVoicePeerVolumesStore.getState().volumes[accountId] ?? DEFAULT_PEER_VOLUME;
+    return voiceParticipantMenuEntries({
+      text,
+      volume,
+      failureCode,
+      relationItems,
+      onVolumeChange: (gainPercent) =>
+        peerVolumeSender.set(accountId, { gainPercent, muted: current().muted }, false),
+      onVolumeCommit: (gainPercent) =>
+        peerVolumeSender.set(accountId, { gainPercent, muted: current().muted }, true),
+      onToggleMute: () =>
+        peerVolumeSender.set(
+          accountId,
+          { gainPercent: current().gainPercent, muted: !current().muted },
+          true,
+        ),
+    });
+  }, [accountId, failureCode, relationItems, text, volume]);
+
+  return (
+    <HubContextMenuLayer
+      label={text.participantActions(name)}
+      items={entries}
+      position={session.position}
+      anchor={session.anchor}
+      onClose={onClose}
+    />
+  );
+}
+
+/**
+ * The flag a person muted on this device wears in the surface named by
+ * `scope` (`voice-participant`, `voice-tile`, ...), so their silence has a
+ * reason; nothing for anyone else.
+ */
+export function VoiceLocalMuteFlag({ accountId, scope }: { accountId: string; scope: string }) {
+  const muted = useScopedVoicePeerVolumesStore((state) => state.volumes[accountId]?.muted === true);
+  return muted ? <VoiceLocalMuteBadge scope={scope} /> : null;
+}
+
+/** The flag itself, presentational so it renders without the store. */
+export function VoiceLocalMuteBadge({ scope }: { scope: string }) {
+  const { messages } = useI18n();
+  return (
+    <span
+      data-scope={scope}
+      data-part="flag"
+      data-flag="local-mute"
+      role="img"
+      aria-label={messages.voice.mutedForMe}
+    >
+      <VolumeX aria-hidden="true" size={14} />
+    </span>
+  );
+}

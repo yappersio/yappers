@@ -1,11 +1,15 @@
 import { ImagePlus, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import type { ScopedSpaceAvatarSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { PHOTO_ACCEPT, PhotoCropDialog, type PhotoApplyResult } from "../../shared/ui/photo/PhotoCropDialog";
+import type { EncodedPhoto } from "../../shared/ui/photo/photoEncoding";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubFileTrigger } from "../../shared/ui/primitive/HubFileTrigger";
+import { useNetworkOffline } from "../../state/canonical/useNetworkOffline";
 
 import { ScopedSpaceAvatar } from "./ScopedSpaceAvatar";
 import {
@@ -14,14 +18,22 @@ import {
   setScopedSpaceAvatarAction,
 } from "./scopedAvatarActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+import { applySpaceIcon, spaceIconRefusal } from "./spaceIconApply";
+import { spaceIconSpec } from "./spaceIconPhoto";
+import { currentAvatarOperationId, useSpaceImage } from "./spaceImages";
 
 /**
- * The owner's Space avatar (design-system 10.5, ADR 0055 plan slice S7b2c,
- * owner decision 22): a large preview, Set avatar (a PNG or JPEG file; busy
- * while it uploads), Remove behind a confirmation, and the error line in the
- * editor's reserved message area. Set and remove re-run through the Space
- * list's own generation-guarded fetch (`scopedAvatarActions.ts`), so the
- * preview only ever shows what the backend confirmed.
+ * The Space icon (design-system 10.5, ADR 0055 plan slice S7b2c, owner decision 22; test round 1,
+ * T9): a large preview, Set icon -- any picture, opened in the crop dialog and cropped square,
+ * written as a PNG or JPEG (the only types the backend takes) -- and Remove behind a confirmation.
+ * Shown to whoever holds `manage_space` (the owner and the Admins), which is who the backend lets
+ * set it. Set and remove re-run through the Space list's own generation-guarded fetch
+ * (`scopedAvatarActions.ts`), so the preview only ever shows what the backend confirmed.
+ *
+ * The icon can change under the reader: another member with the permission sets one while the
+ * crop dialog is open. The dialog then says so, and applying asks first whether to replace the
+ * new icon, checking again when that is accepted. Losing the permission or the Space meanwhile
+ * refuses the save with its own message.
  */
 export function ScopedSpaceAvatarEditor({
   spaceId,
@@ -35,47 +47,99 @@ export function ScopedSpaceAvatarEditor({
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
   const admin = messages.spaceAdmin;
+  const photos = messages.photos;
   const confirm = useConfirm();
-  const [pending, setPending] = useState(false);
-  const [errorCode, setErrorCode] = useState<string | null>(null);
+  const offline = useNetworkOffline();
+  const image = useSpaceImage(spaceId, avatar);
+  const [file, setFile] = useState<File | null>(null);
+  const [cropOpen, setCropOpen] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [saved, setSaved] = useState<string | null>(null);
+  /** The icon the dialog opened over: an operation id, or null for none. */
+  const openedOver = useRef<string | null>(null);
 
-  async function chooseAvatar(file: File | undefined) {
-    if (file === undefined || pending) return;
-    const encoding = encodeScopedSpaceAvatar(new Uint8Array(await file.arrayBuffer()), file.type);
+  function pick(files: FileList) {
+    const picked = files[0];
+    if (picked === undefined || removing) return;
+    openedOver.current = currentAvatarOperationId(spaceId);
+    setSaved(null);
+    setFile(picked);
+    setCropOpen(true);
+  }
+
+  const errorLine = (code: string) =>
+    spaceIconRefusal(code, { notAllowed: photos.spaceNotAllowed, gone: photos.spaceGone, other: text.errorMessage });
+
+  async function save(photo: EncodedPhoto): Promise<PhotoApplyResult> {
+    const encoding = encodeScopedSpaceAvatar(photo.bytes, photo.mediaType);
     if (encoding.kind !== "valid") {
-      setErrorCode(
-        encoding.reason === "too_large"
-          ? "scoped_avatar_too_large"
-          : encoding.reason === "type"
-            ? "scoped_avatar_invalid_type"
-            : "scoped_avatar_empty",
-      );
-      return;
+      return { ok: false, message: text.errorMessage(`scoped_avatar_${encoding.reason === "type" ? "invalid_type" : encoding.reason}`) };
     }
-    setPending(true);
-    setErrorCode(null);
     const result = await setScopedSpaceAvatarAction(scopedSpaceQueryStore, spaceId, encoding.avatarBase64);
-    setPending(false);
-    if (!result.ok) setErrorCode(result.errorCode);
+    if (!result.ok) return { ok: false, message: errorLine(result.errorCode) };
+    setSaved(photos.spaceSaved);
+    return { ok: true };
   }
 
-  function removeAvatar() {
-    if (pending) return;
-    setErrorCode(null);
-    void confirm({
-      title: admin.removeAvatarTitle,
-      description: admin.removeAvatarDetail,
-      confirmLabel: text.removeAvatar,
-      tone: "danger",
-      action: async () => {
-        const result = await clearScopedSpaceAvatarAction(scopedSpaceQueryStore, spaceId);
-        return result.ok ? { ok: true } : { ok: false, message: text.errorMessage(result.errorCode) };
+  function apply(photo: EncodedPhoto): Promise<PhotoApplyResult> {
+    return applySpaceIcon(
+      {
+        openedOver: openedOver.current,
+        current: () => currentAvatarOperationId(spaceId),
+        save,
+        // Someone set another icon while the dialog was open: ask before replacing theirs.
+        askReplace: async (action) =>
+          (
+            await confirm({
+              title: photos.spaceReplaceTitle,
+              description: photos.spaceReplaceDetail,
+              confirmLabel: photos.spaceReplaceConfirm,
+              tone: "danger",
+              action,
+            })
+          ).status === "confirmed",
+        changedAgain: photos.spaceChangedNotice,
       },
-    });
+      photo,
+    );
   }
+
+  async function removeAvatar() {
+    if (removing || cropOpen) return;
+    setRemoving(true);
+    setSaved(null);
+    try {
+      await confirm({
+        title: admin.removeAvatarTitle,
+        description: admin.removeAvatarDetail,
+        confirmLabel: text.removeAvatar,
+        tone: "danger",
+        action: async () => {
+          const result = await clearScopedSpaceAvatarAction(scopedSpaceQueryStore, spaceId);
+          if (!result.ok) return { ok: false, message: errorLine(result.errorCode) };
+          setSaved(photos.spaceRemoved);
+          return { ok: true };
+        },
+      });
+    } finally {
+      setRemoving(false);
+    }
+  }
+
+  const changedMeanwhile = cropOpen && (avatar?.operationId ?? null) !== openedOver.current;
+  const waiting = avatar !== null && image.url === null;
+  const message =
+    saved ??
+    (waiting && image.status === "failed"
+      ? photos.spaceFailed
+      : waiting && image.status === "loading"
+        ? photos.spaceLoading
+        : offline
+          ? `${photos.spaceHint} ${photos.spaceOffline}`
+          : photos.spaceHint);
 
   return (
-    <div data-scope="space-avatar-editor" data-part="root" aria-busy={pending || undefined}>
+    <div data-scope="space-avatar-editor" data-part="root" aria-busy={removing || undefined}>
       <ScopedSpaceAvatar spaceId={spaceId} name={spaceName} avatar={avatar} size="large" />
       <div data-scope="space-avatar-editor" data-part="body">
         <b data-scope="space-avatar-editor" data-part="label">
@@ -86,25 +150,38 @@ export function ScopedSpaceAvatarEditor({
             label={text.setAvatar}
             icon={<ImagePlus aria-hidden="true" size={14} />}
             size="sm"
-            accept="image/png,image/jpeg"
-            busy={pending}
-            onFiles={(files) => void chooseAvatar(files[0])}
+            accept={PHOTO_ACCEPT}
+            busy={removing}
+            onFiles={pick}
           />
           {avatar !== null && (
-            <HubButton type="button" variant="quiet" size="sm" disabled={pending} onClick={removeAvatar}>
+            <HubButton type="button" variant="quiet" size="sm" disabled={removing} onClick={() => void removeAvatar()}>
               <Trash2 aria-hidden="true" size={14} />
               {text.removeAvatar}
             </HubButton>
           )}
         </div>
-        <p
-          data-scope="space-avatar-editor"
-          data-part="message"
-          role={errorCode !== null ? "alert" : undefined}
-        >
-          {errorCode !== null ? text.errorMessage(errorCode) : admin.avatarHint}
+        <p data-scope="space-avatar-editor" data-part="message" role="status">
+          {message}
         </p>
       </div>
+      <PhotoCropDialog
+        open={cropOpen}
+        file={file}
+        title={photos.spaceCropTitle}
+        applyLabel={photos.spaceUse}
+        spec={spaceIconSpec}
+        notice={
+          changedMeanwhile ? (
+            <HubCallout tone="warning" title={photos.spaceReplaceTitle}>
+              {photos.spaceChangedNotice}
+            </HubCallout>
+          ) : undefined
+        }
+        onApply={apply}
+        onFileChange={setFile}
+        onClose={() => setCropOpen(false)}
+      />
     </div>
   );
 }

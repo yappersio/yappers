@@ -22,9 +22,9 @@ import {
   memberNewKeys,
   memberRowShifts,
   memberStickyHead,
+  type MemberHeadItem,
   type MemberListItem,
   type MemberMetrics,
-  type MemberSectionId,
 } from "./memberSections";
 
 /** Rows rendered past each edge of the windowed list's viewport. */
@@ -67,7 +67,7 @@ export function ScopedMemberSections({
   experience: ExperienceId;
   reducedMotion: boolean;
   label: string;
-  headLabel(section: MemberSectionId, count: number): ReactNode;
+  headLabel(head: MemberHeadItem): ReactNode;
   context: Omit<MemberRowContext, "register">;
   after?: ReactNode;
 }) {
@@ -196,7 +196,7 @@ export function ScopedMemberSections({
             : { position: "absolute", top: 0, insetInline: 0, height, transform: `translateY(${offset}px)` };
       return (
         <MemberHead key={item.key} item={item} style={style} sticky={sticky} register={register}>
-          {headLabel(item.section, item.count)}
+          {headLabel(item)}
         </MemberHead>
       );
     }
@@ -247,7 +247,7 @@ function MemberHead({
   register,
   children,
 }: {
-  item: Extract<MemberListItem, { kind: "head" }>;
+  item: MemberHeadItem;
   style: CSSProperties;
   sticky: boolean;
   register(key: string, element: HTMLElement | null): void;

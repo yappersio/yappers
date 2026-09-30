@@ -1,0 +1,301 @@
+/*
+ * Role and channel looks (test round 1, T10 and T19): the role form's colour and icon fields, the
+ * badge beside a name, a role's label and the member list's role groups. Structure and token
+ * consumption in hub.features; nothing here names a colour of its own -- a role's colour arrives
+ * as an inline value (a name's `color`, a swatch's `--swatch`) chosen by a person, and everything
+ * else reads the look's tokens, so the radii follow the look (round in Sky, Lens, Horizon and
+ * Night; square in Pixel City and Relay). Only transform and opacity animate; there is no motion
+ * here.
+ *
+ * The components import this file, so a build can put it ahead of styles/layers.css; the
+ * statement below restates that file's layer order (the same list), so the order comes out
+ * right whichever of the two the browser reads first.
+ */
+@layer hub.legacy, hub.reset, hub.tokens, hub.base, hub.components, hub.features, hub.skins,
+  hub.a11y;
+
+@layer hub.features {
+  /* The badge beside a name: the role's icon in the name's colour. */
+  [data-scope="role-badge"][data-part="root"] {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    align-self: center;
+    line-height: 0;
+  }
+
+  /* A role's label: its badge, then its name in its colour. */
+  [data-scope="role-label"][data-part="root"] {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--hub-space-1-5);
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+  [data-scope="role-label"][data-part="name"] {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    /* Room for a capital's dot and a cedilla inside the clip. */
+    padding-block: 0.2em;
+    margin-block: -0.2em;
+  }
+
+  /* The role form's preview: the name as chat draws it, on the reading surface. */
+  [data-scope="role-preview"][data-part="root"] {
+    display: grid;
+    gap: var(--hub-space-1);
+    min-inline-size: 0;
+  }
+  [data-scope="role-preview"][data-part="label"] {
+    color: var(--hub-text-secondary);
+  }
+  [data-scope="role-preview"][data-part="sample"] {
+    display: flex;
+    align-items: center;
+    gap: var(--hub-space-2);
+    min-inline-size: 0;
+    padding: var(--hub-space-2) var(--hub-space-3);
+    border-radius: var(--hub-radius-control);
+    background: var(--hub-surface-reading-solid, var(--hub-surface-reading));
+    box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+    color: var(--hub-text-primary);
+    font-weight: 600;
+  }
+  [data-scope="role-preview"][data-part="note"] {
+    margin: 0;
+    color: var(--hub-text-tertiary);
+  }
+
+  /* The colour field: a swatch for none, the palette, then the hex text. */
+  [data-scope="role-color"][data-part="root"] {
+    display: grid;
+    gap: var(--hub-space-2);
+    min-inline-size: 0;
+  }
+  [data-scope="role-color"][data-part="swatches"] {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--hub-space-1-5);
+    min-inline-size: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  [data-scope="role-color"][data-part="swatch"] {
+    position: relative;
+    display: grid;
+    place-items: center;
+    inline-size: var(--hub-control-md);
+    block-size: var(--hub-control-md);
+    border-radius: var(--hub-radius-pill);
+    color: var(--hub-text-secondary);
+    cursor: pointer;
+  }
+  [data-scope="role-color"][data-part="swatch"][data-disabled] {
+    opacity: 0.5;
+    cursor: default;
+  }
+  /* The native radio stays the accessibility substrate: focusable, laid over the swatch. */
+  [data-scope="role-color"][data-part="swatch-input"] {
+    position: absolute;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: inherit;
+  }
+  [data-scope="role-color"][data-part="swatch-fill"] {
+    display: grid;
+    place-items: center;
+    inline-size: calc(100% - var(--hub-space-2));
+    block-size: calc(100% - var(--hub-space-2));
+    border-radius: inherit;
+    background: var(--swatch, transparent);
+    box-shadow: inset 0 0 0 1px var(--hub-line-default);
+    transition: transform var(--hub-motion-micro) var(--hub-ease-standard);
+    pointer-events: none;
+  }
+  [data-scope="role-color"][data-part="swatch"]:hover [data-part="swatch-fill"] {
+    transform: scale(1.08);
+  }
+  [data-scope="role-color"][data-part="swatch"][data-state="checked"] {
+    box-shadow: 0 0 0 var(--hub-space-0-5) var(--hub-accent);
+  }
+  [data-scope="role-color"][data-part="swatch-input"]:focus-visible + [data-part="swatch-fill"] {
+    outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
+    outline-offset: var(--hub-focus-offset);
+  }
+  /* "No colour" is a plain circle with a slash, not a colour. */
+  [data-scope="role-color"][data-none] [data-part="swatch-fill"] {
+    background: var(--hub-surface-sunken);
+    color: var(--hub-text-secondary);
+  }
+  /* The custom field's leading chip previews the colour typed. */
+  [data-scope="role-color"][data-part="chip"] {
+    display: block;
+    inline-size: var(--hub-icon-md);
+    block-size: var(--hub-icon-md);
+    border-radius: var(--hub-radius-pill);
+    background: var(--swatch, transparent);
+    box-shadow: inset 0 0 0 1px var(--hub-line-default);
+  }
+
+  /* The icon field: the chosen icon and its name, then the picker on demand. */
+  [data-scope="icon-field"][data-part="root"] {
+    display: grid;
+    gap: var(--hub-space-2);
+    min-inline-size: 0;
+    --hub-icon-picker-grid-max: 11rem;
+  }
+  [data-scope="icon-field"][data-part="summary"] {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--hub-space-2);
+    min-inline-size: 0;
+  }
+  [data-scope="icon-field"][data-part="preview"] {
+    display: grid;
+    flex: none;
+    place-items: center;
+    inline-size: var(--hub-control-md);
+    block-size: var(--hub-control-md);
+    border-radius: var(--hub-radius-control);
+    background: var(--hub-surface-sunken);
+    box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+    color: var(--hub-text-primary);
+  }
+  [data-scope="icon-field"][data-part="name"] {
+    flex: 1 1 6rem;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding-block: 0.2em;
+    margin-block: -0.2em;
+    color: var(--hub-text-secondary);
+  }
+  [data-scope="icon-field"][data-part="notice"] {
+    margin: 0;
+    color: var(--hub-warning-ink);
+  }
+  [data-scope="icon-field"][data-part="error"] {
+    margin: 0;
+    color: var(--hub-danger-ink);
+  }
+
+  /* A channel's Icon section in its settings, headed like the Access section beside it. */
+  [data-scope="channel-icon"][data-part="root"] {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding-block-end: 16px;
+  }
+  [data-scope="channel-icon"][data-part="title"] {
+    margin: 0;
+    color: var(--hub-text-tertiary);
+    font: var(--hub-type-section-label);
+    font-stretch: var(--hub-type-section-label-stretch);
+    letter-spacing: var(--hub-type-section-label-tracking);
+    text-transform: var(--hub-type-section-label-case);
+  }
+  /* The line keeps its height, so a saving notice or an error never moves the section below. */
+  [data-scope="channel-icon"][data-part="message"] {
+    min-block-size: 1lh;
+    margin: 0;
+    color: var(--hub-text-secondary);
+  }
+  [data-scope="channel-icon"][data-part="message"][role="alert"] {
+    color: var(--hub-danger-ink);
+  }
+
+  /* The member list's role group: its badge before the name, the name clipped with room for marks. */
+  [data-scope="space-members"][data-part="head-badge"] {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+  }
+  [data-scope="space-members"][data-part="head-text"][data-role] {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding-block: 0.2em;
+    margin-block: -0.2em;
+  }
+
+  /* An author's badge in a message header and a search result. */
+  [data-scope="message-group"][data-part="header"] > [data-scope="role-badge"],
+  [data-scope="space-search-result"][data-part="header"] > [data-scope="role-badge"] {
+    margin-inline-start: calc(var(--hub-space-1) * -1);
+  }
+
+  /*
+   * The channel header's own icon: a box that the look sizes (each skin's rule for the sign), the
+   * picture filling it. A look that sizes none (Relay) gets the 20 px the picture is drawn at.
+   */
+  [data-scope="channel-header"][data-part="icon"][data-custom] {
+    display: grid;
+    place-items: center;
+    inline-size: 20px;
+    block-size: 20px;
+  }
+  [data-scope="channel-header"][data-part="icon"][data-custom] > [data-scope="game-icon"] {
+    inline-size: 100%;
+    block-size: 100%;
+  }
+
+  /* The create-channel dialog's three kinds in two columns: the odd one out takes a whole row. */
+  [data-scope="create-channel"][data-part="kinds"]
+    [data-scope="choice-cards"][data-part="item"]:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+}
+
+@layer hub.skins {
+  /*
+   * Night Transit draws no glyph before a text channel's name (the station on the line stands
+   * there, and a private channel's lock sits at the end). A channel its owner gave an icon shows
+   * that icon before the name in every look, so here it takes the glyph slot back and a private
+   * channel's lock moves to the end mark beside it.
+   */
+  .hub-exp-night [data-scope="channel-row"][data-part="root"][data-custom-icon] [data-part="icon"] {
+    display: grid;
+    order: 0;
+    margin-inline-start: 0;
+    padding-inline: 0 var(--hub-space-1-5);
+    color: var(--night-text-lo, var(--hub-text-tertiary));
+  }
+  .hub-exp-night
+    [data-scope="channel-row"][data-part="root"][data-custom-icon]
+    [data-part="icon"]
+    svg {
+    inline-size: 15px;
+    block-size: 15px;
+  }
+  .hub-exp-night [data-scope="channel-row"][data-part="root"][data-custom-icon] [data-part="end"] {
+    margin-inline-start: auto;
+  }
+}
+
+@layer hub.a11y {
+  @media (forced-colors: active) {
+    /* A swatch is a colour the person chose: it keeps it, and the ring is the system's. */
+    [data-scope="role-color"][data-part="swatch-fill"] {
+      forced-color-adjust: none;
+    }
+    [data-scope="role-color"][data-part="swatch"][data-state="checked"] {
+      box-shadow: 0 0 0 2px Highlight;
+    }
+  }
+
+  /* Reduced motion (design-system 8.5): no scale on hover. */
+  :root[data-hub-motion="reduced"]
+    [data-scope="role-color"][data-part="swatch"]:hover
+    [data-part="swatch-fill"] {
+    transform: none;
+  }
+}

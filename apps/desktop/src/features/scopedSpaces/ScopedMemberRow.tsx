@@ -26,6 +26,7 @@ import {
 } from "../../shared/ui/primitive/HubMenu";
 
 import { ScopedMemberRolesControl } from "./ScopedMemberRolesControl";
+import { ScopedRoleBadge, roleNameStyle, useRoleColor } from "./ScopedRoleName";
 import { memberRelationActions, type MemberRelation, type MemberRelationAction } from "./memberRelation";
 import { lastSeenAgo, type MemberView } from "./memberSections";
 import type { ScopedModerationTarget } from "./scopedModerationActions";
@@ -125,6 +126,8 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
     anchor: HTMLElement | null;
   } | null>(null);
   const items = memberMenuItems(view, context, text);
+  // An offline member's name is dimmed like the rest of the row, so it wears no role colour.
+  const nameColor = useRoleColor(view.presence === "offline" ? null : view.look.color);
   const tag = view.isOwner
     ? { kind: "owner", label: text.ownerBadge }
     : view.isAdmin
@@ -197,9 +200,17 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
               data-part="name-text"
               data-name-kind={view.nameKind}
               lang={userTextLang(view.name)}
+              style={roleNameStyle(nameColor)}
             >
               {view.name}
             </span>
+            {view.look.badge !== null && view.look.badgeRoleName !== null && (
+              <ScopedRoleBadge
+                badge={view.look.badge}
+                roleName={view.look.badgeRoleName}
+                color={nameColor}
+              />
+            )}
             {view.isLocal && (
               <span data-scope="space-members" data-part="you">
                 {admin.youSuffix}
@@ -358,7 +369,7 @@ export function memberMenuItems(view: MemberView, context: MemberRowContext, tex
 }
 
 /** One person action as a menu item; Add friend says "Sending request" while `sending`. */
-function relationItem(
+export function relationItem(
   action: MemberRelationAction,
   onSelect: () => void,
   text: SpacesText,

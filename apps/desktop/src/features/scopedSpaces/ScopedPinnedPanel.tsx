@@ -184,6 +184,7 @@ export function ScopedPinnedPanel({
                     rows.current[index] = element;
                   }}
                   author={scopedAuthor(message.authorAccountId, naming).name}
+                  authorId={message.authorAccountId}
                   time={{
                     label: timeFormat.format(message.createdAtMs),
                     dateTime: new Date(message.createdAtMs).toISOString(),

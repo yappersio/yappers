@@ -7,11 +7,14 @@ import {
   scopedVoiceParticipants,
   scopedVoiceSelectDevices,
   scopedVoiceSetFlags,
+  scopedVoiceSetNoiseSuppression,
   scopedVoiceSetPushToTalk,
   scopedVoiceSetTransmit,
   scopedVoiceState,
   type ScopedVoiceState,
 } from "../../bridge/scopedVoiceBridge";
+
+import type { ArbiterResult, CallArbiter, CallIntent, VoiceSide } from "../calls/callArbiter";
 
 import { scopedVoiceParticipantsKey } from "./scopedSpaceQueryRuntime";
 import { createScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
@@ -23,9 +26,11 @@ import {
   retryScopedVoiceMedia,
   selectScopedVoiceDevices,
   sendScopedVoiceTransmit,
+  setScopedVoiceNoiseSuppression,
   setScopedVoicePushToTalk,
   setScopedVoiceShortcut,
   toggleScopedVoiceFlag,
+  voiceSideOf,
 } from "./scopedVoiceActions";
 import { DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE } from "./scopedVoiceKeyBinding";
 import { createScopedVoiceStore, nextScopedVoiceGeneration } from "./scopedVoiceStore";
@@ -37,6 +42,7 @@ vi.mock("../../bridge/scopedVoiceBridge", () => ({
   scopedVoiceParticipants: vi.fn(),
   scopedVoiceSelectDevices: vi.fn(),
   scopedVoiceSetFlags: vi.fn(),
+  scopedVoiceSetNoiseSuppression: vi.fn(),
   scopedVoiceSetPushToTalk: vi.fn(),
   scopedVoiceSetTransmit: vi.fn(),
   scopedVoiceSpeakers: vi.fn(),
@@ -57,6 +63,8 @@ function voiceState(overrides: Partial<ScopedVoiceState> = {}): ScopedVoiceState
     transmitHeld: false,
     inputDeviceId: null,
     outputDeviceId: null,
+    aiNoiseSuppression: true,
+    inputSensitivity: 0,
     ...overrides,
   };
 }
@@ -103,6 +111,7 @@ beforeEach(() => {
   vi.mocked(scopedVoiceParticipants).mockReset().mockResolvedValue({ participants: [] });
   vi.mocked(scopedVoiceSelectDevices).mockReset();
   vi.mocked(scopedVoiceSetFlags).mockReset();
+  vi.mocked(scopedVoiceSetNoiseSuppression).mockReset();
   vi.mocked(scopedVoiceSetPushToTalk).mockReset();
   vi.mocked(scopedVoiceSetTransmit).mockReset().mockResolvedValue({ transmitting: true });
   vi.mocked(scopedVoiceState).mockReset();
@@ -202,6 +211,119 @@ describe("joinScopedVoiceChannel", () => {
     finish(inChannel(LOUNGE_ID));
     await joining;
     expect(store.getState().voice).toBeNull();
+  });
+});
+
+/** An arbiter that records the intent and answers `result`, or runs the action given none. */
+function arbiterAnswering(result?: ArbiterResult<never>) {
+  const runs: { intent: CallIntent; seen: ScopedVoiceState | null }[] = [];
+  const arbiter: CallArbiter = {
+    async run<T>(intent: CallIntent, voice: VoiceSide, act: () => Promise<T>) {
+      runs.push({ intent, seen: voice.read() });
+      if (result !== undefined) return result as ArbiterResult<T>;
+      return { status: "done", value: await act() };
+    },
+  };
+  return { arbiter, runs };
+}
+
+describe("joinScopedVoiceChannel and the call arbiter", () => {
+  it("joins through the arbiter, which sees the voice session as it is", async () => {
+    const { store, queryStore } = stores(inChannel(LOUNGE_ID));
+    const { arbiter, runs } = arbiterAnswering();
+    vi.mocked(scopedVoiceJoin).mockResolvedValue(inChannel(STAGE_ID));
+
+    await joinScopedVoiceChannel(store, queryStore, SPACE_ID, STAGE_ID, arbiter);
+
+    expect(runs).toHaveLength(1);
+    expect(runs[0].intent).toEqual({ kind: "joinVoice", spaceId: SPACE_ID, channelId: STAGE_ID });
+    expect(runs[0].seen?.channel?.channelId).toBe(LOUNGE_ID);
+    expect(store.getState().voice?.channel?.channelId).toBe(STAGE_ID);
+  });
+
+  it("keeps the join pending while the arbiter asks, and disables the controls meanwhile", async () => {
+    const { store, queryStore } = stores(voiceState());
+    let answer: (result: ArbiterResult<never>) => void = () => {};
+    const arbiter: CallArbiter = {
+      run: () => new Promise((resolve) => (answer = resolve as typeof answer)) as never,
+    };
+
+    const joining = joinScopedVoiceChannel(store, queryStore, SPACE_ID, LOUNGE_ID, arbiter);
+    expect(store.getState().pending).toBe("join");
+    expect(store.getState().joiningChannelId).toBe(LOUNGE_ID);
+    // A second press meanwhile is the double click: one command at a time.
+    await joinScopedVoiceChannel(store, queryStore, SPACE_ID, STAGE_ID, arbiter);
+
+    answer({ status: "cancelled" });
+    await joining;
+    expect(store.getState().pending).toBeNull();
+  });
+
+  it.each<[string, ArbiterResult<never>]>([
+    ["the person declines the question", { status: "cancelled" }],
+    ["the DM call could not be ended", { status: "failed" }],
+    ["another arbitration runs", { status: "ignored" }],
+    ["the device is there already", { status: "noop" }],
+  ])("changes nothing when %s", async (_, result) => {
+    const { store, queryStore } = stores(inChannel(LOUNGE_ID));
+    cacheParticipants(queryStore, STAGE_ID);
+    const { arbiter } = arbiterAnswering(result);
+
+    await joinScopedVoiceChannel(store, queryStore, SPACE_ID, STAGE_ID, arbiter);
+
+    expect(scopedVoiceJoin).not.toHaveBeenCalled();
+    expect(scopedVoiceParticipants).not.toHaveBeenCalled();
+    expect(store.getState().voice?.channel?.channelId).toBe(LOUNGE_ID);
+    expect(store.getState().pending).toBeNull();
+    expect(store.getState().errorCode).toBeNull();
+  });
+
+  it("keeps a refusal of the join itself for the panel, as before", async () => {
+    const { store, queryStore } = stores(voiceState());
+    vi.mocked(scopedVoiceJoin).mockRejectedValue({ code: "already_in_call" });
+
+    const { arbiter } = arbiterAnswering();
+
+    await joinScopedVoiceChannel(store, queryStore, SPACE_ID, LOUNGE_ID, arbiter);
+
+    expect(store.getState().errorCode).toBe("already_in_call");
+  });
+});
+
+describe("voiceSideOf", () => {
+  it("reads the session, its command in flight and its changes", () => {
+    const { store, queryStore } = stores(inChannel(LOUNGE_ID));
+    const side = voiceSideOf(store, queryStore);
+    const changes = vi.fn();
+    const stop = side.subscribe(changes);
+
+    expect(side.read()?.channel?.channelId).toBe(LOUNGE_ID);
+    expect(side.busy()).toBe(false);
+    store.getState().begin("flags");
+    expect(side.busy()).toBe(true);
+    expect(changes).toHaveBeenCalled();
+
+    stop();
+    changes.mockClear();
+    store.getState().finish(null);
+    expect(changes).not.toHaveBeenCalled();
+  });
+
+  it("leaves the channel and says whether it is left", async () => {
+    const { store, queryStore } = stores(inChannel(LOUNGE_ID));
+    vi.mocked(scopedVoiceLeave).mockResolvedValue(voiceState());
+    const side = voiceSideOf(store, queryStore);
+
+    expect(await side.leave()).toBe(true);
+    expect(store.getState().voice?.channel).toBeNull();
+  });
+
+  it("says the channel is not left when the leave was refused", async () => {
+    const { store, queryStore } = stores(inChannel(LOUNGE_ID));
+    vi.mocked(scopedVoiceLeave).mockRejectedValue({ code: "scoped_internal" });
+
+    expect(await voiceSideOf(store, queryStore).leave()).toBe(false);
+    expect(store.getState().voice?.channel?.channelId).toBe(LOUNGE_ID);
   });
 });
 
@@ -306,6 +428,54 @@ describe("devices", () => {
     await retryScopedVoiceMedia(store);
     expect(scopedVoiceSelectDevices).toHaveBeenCalledWith(null, "speakers");
     expect(store.getState().voice?.mediaError).toBeNull();
+  });
+});
+
+describe("AI noise suppression", () => {
+  it("turns it off through the bridge and shows the state the backend answers", async () => {
+    const { store } = stores(voiceState());
+    vi.mocked(scopedVoiceSetNoiseSuppression).mockResolvedValue(
+      voiceState({ aiNoiseSuppression: false }),
+    );
+    await setScopedVoiceNoiseSuppression(store, false);
+    expect(scopedVoiceSetNoiseSuppression).toHaveBeenCalledWith(false);
+    expect(store.getState().voice?.aiNoiseSuppression).toBe(false);
+    expect(store.getState().pending).toBeNull();
+    expect(store.getState().errorCode).toBeNull();
+  });
+
+  it("marks the command in flight, so the voice controls wait for it", async () => {
+    const { store } = stores(voiceState());
+    let settle: (voice: ScopedVoiceState) => void = () => {};
+    vi.mocked(scopedVoiceSetNoiseSuppression).mockReturnValue(
+      new Promise((resolve) => {
+        settle = resolve;
+      }),
+    );
+    const running = setScopedVoiceNoiseSuppression(store, false);
+    expect(store.getState().pending).toBe("noiseSuppression");
+    settle(voiceState({ aiNoiseSuppression: false }));
+    await running;
+    expect(store.getState().pending).toBeNull();
+  });
+
+  it("keeps the setting and shows the refusal when the backend could not keep it", async () => {
+    const { store } = stores(voiceState());
+    vi.mocked(scopedVoiceSetNoiseSuppression).mockRejectedValue({
+      code: "scoped_storage_unavailable",
+    });
+    await setScopedVoiceNoiseSuppression(store, false);
+    expect(store.getState().voice?.aiNoiseSuppression).toBe(true);
+    expect(store.getState().errorCode).toBe("scoped_storage_unavailable");
+    expect(store.getState().pending).toBeNull();
+  });
+
+  it("does nothing while another voice command runs", async () => {
+    const { store } = stores(voiceState());
+    store.getState().begin("flags");
+    await setScopedVoiceNoiseSuppression(store, false);
+    expect(scopedVoiceSetNoiseSuppression).not.toHaveBeenCalled();
+    expect(store.getState().pending).toBe("flags");
   });
 });
 

@@ -60,6 +60,8 @@ const OWNER = {
   membershipOperationId: "e".repeat(64),
   isAdmin: false,
   roleIds: [],
+  hasAvatar: false,
+  profileRevision: null,
 };
 const OWNER_STANDING = {
   canKick: true,

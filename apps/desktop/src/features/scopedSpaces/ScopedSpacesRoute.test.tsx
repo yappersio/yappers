@@ -14,7 +14,7 @@ import { describe, expect, it } from "vitest";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, hasPart } from "../../test/markup";
 
-import { ScopedChannelSidebar } from "./ScopedChannelSidebar";
+import { ScopedChannelSidebar, type ScopedChannelListActions } from "./ScopedChannelSidebar";
 import { ScopedSpacesEmpty, type ScopedSpacesEdge } from "./ScopedSpacesEmpty";
 import { ScopedSpacesRoute } from "./ScopedSpacesRoute";
 import type { ScopedSpaceChannelsEntry } from "./scopedSpaceQueryStore";
@@ -111,9 +111,20 @@ describe("ScopedSpacesEmpty", () => {
   });
 
   it("names the departed Space and leads back to Spaces", () => {
-    const html = render({ kind: "departed", name: "Film Club", onDismiss: () => {} });
+    const html = render({ kind: "departed", name: "Film Club", reason: "left", onDismiss: () => {} });
     expect(html).toContain("You&#x27;re no longer a member of Film Club.");
     expect(byRole(html, "button", "Back to Spaces")).not.toBeNull();
+  });
+
+  it("says a Space its owner deleted was deleted by its owner, and one the reader deleted just was", () => {
+    const byOwner = render({ kind: "departed", name: "Film Club", reason: "deletedByOwner", onDismiss: () => {} });
+    expect(byOwner).toContain("Space deleted");
+    expect(byOwner).toContain("Film Club was deleted by its owner.");
+    expect(byOwner).not.toContain("no longer a member");
+    expect(byRole(byOwner, "button", "Back to Spaces")).not.toBeNull();
+    const own = render({ kind: "departed", name: "Film Club", reason: "deleted", onDismiss: () => {} });
+    expect(own).toContain("Film Club was deleted.");
+    expect(own).not.toContain("by its owner");
   });
 });
 
@@ -165,7 +176,14 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
     ],
   };
 
-  function render(isOwner: boolean, activeChannelId: string | null) {
+  /** An account that manages channels: drag, menus and "+" appear for it. */
+  const MANAGER: ScopedChannelListActions = {
+    openSettings: () => {},
+    createChannel: () => {},
+    createCategory: () => {},
+  };
+
+  function render(actions: ScopedChannelListActions | null, activeChannelId: string | null) {
     const path = activeChannelId === null ? "/spaces/space-owned" : `/spaces/space-owned/channels/${activeChannelId}`;
     return renderToStaticMarkup(
       <MemoryRouter initialEntries={[path]}>
@@ -173,11 +191,10 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
           <ScopedChannelSidebar
             accountId="acc-1"
             spaceId="space-owned"
-            isOwner={isOwner}
             entry={entry}
             activeChannelId={activeChannelId}
             channelSettingsChannelId={null}
-            onOpenChannelSettings={null}
+            actions={actions}
             onOpenStage={() => {}}
           />
         </I18nProvider>
@@ -186,7 +203,7 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
   }
 
   it("groups channels as open disclosures (uncategorised first) and marks private and read-only rows", () => {
-    const html = render(false, "ch-in-cat");
+    const html = render(null, "ch-in-cat");
     const channels = html.indexOf(">Channels<");
     const general = html.indexOf(">General<");
     expect(channels).toBeGreaterThan(-1);
@@ -199,23 +216,23 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
     expect(html.match(/data-read-only=""/g)).toHaveLength(1);
     expect(html).toContain(">Private channel<");
     expect(html).toContain(">Read only<");
-    // Not the owner: no reorder toolbar.
+    // Not a manager of channels: no reorder toolbar.
     expect(html).not.toContain("Move channel up");
   });
 
   it("badges unread counts, capped at 100+, and none on the open channel", () => {
-    const open = render(false, "ch-in-cat");
+    const open = render(null, "ch-in-cat");
     expect(open).toContain("5 unread");
     expect(open).not.toContain("100+ unread");
-    const closed = render(false, null);
+    const closed = render(null, null);
     expect(closed).toContain("100+ unread");
   });
 
   // Owner decisions (2026-09-28): on desktop a channel moves by drag and drop
   // with a live preview, or Alt+Arrow and the row's context menu; the row
   // shows no move control at all -- no buttons, no handle.
-  it("lets the owner drag every row itself, with no handle or move buttons on the row", () => {
-    const html = render(true, null);
+  it("lets a manager of channels drag every row itself, with no handle or move buttons on the row", () => {
+    const html = render(MANAGER, null);
     expect(hasPart(html, "channel-row", "drag-handle")).toBe(false);
     expect(byRole(html, "toolbar", "Move #off-topic")).toBeNull();
     expect(html).not.toContain("Move channel up");

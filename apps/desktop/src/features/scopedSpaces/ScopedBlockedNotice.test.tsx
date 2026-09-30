@@ -197,6 +197,7 @@ describe("a blocked author's search result or pin", () => {
     return render(
       <ScopedSearchResultRow
         author="Yuki"
+        authorId={"y".repeat(64)}
         time={{ label: "12:00", dateTime: "2026-09-25T09:00:00.000Z" }}
         excerpt={{ cut: false, before: "a secret plan", match: "", after: "" }}
         busy={false}

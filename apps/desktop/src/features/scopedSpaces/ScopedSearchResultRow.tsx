@@ -5,6 +5,7 @@ import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 
 import { ScopedBlockedBar } from "./ScopedBlockedNotice";
+import { useNameLook } from "./ScopedRoleName";
 import type { ScopedJumpOutcome } from "./scopedSearchJump";
 
 /** How many user-perceived characters an excerpt keeps before the first match. */
@@ -70,6 +71,8 @@ export function scopedMatchExcerpt(text: string, query: string): ScopedMatchExce
 
 export interface ScopedSearchResultRowProps {
   author: string;
+  /** The author's account: its roles' colour and badge draw the name (test round 1, T10). */
+  authorId: string;
   time: { label: string; dateTime: string };
   excerpt: ScopedMatchExcerpt;
   /** The jump runs: the row is busy. */
@@ -99,11 +102,12 @@ export interface ScopedSearchResultRowProps {
  */
 export const ScopedSearchResultRow = forwardRef<HTMLButtonElement, ScopedSearchResultRowProps>(
   function ScopedSearchResultRow(
-    { author, time, excerpt, busy, outcome, onActivate, onKeepLoading, onKeyDown, blocked },
+    { author, authorId, time, excerpt, busy, outcome, onActivate, onKeepLoading, onKeyDown, blocked },
     ref,
   ) {
     const { messages } = useI18n();
     const text = messages.scopedSpaces;
+    const look = useNameLook(authorId);
     const bodyId = useId();
     const hideRef = useRef<HTMLButtonElement>(null);
     const rowRef = useRef<HTMLButtonElement | null>(null);
@@ -175,9 +179,11 @@ export const ScopedSearchResultRow = forwardRef<HTMLButtonElement, ScopedSearchR
               data-type="author"
               data-truncate=""
               lang={userTextLang(author)}
+              style={look.style}
             >
               {author}
             </span>
+            {look.badge}
             <time data-scope="space-search-result" data-part="time" data-type="meta" dateTime={time.dateTime}>
               {time.label}
             </time>

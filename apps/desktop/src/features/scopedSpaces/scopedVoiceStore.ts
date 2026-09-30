@@ -26,7 +26,13 @@ import {
 } from "./scopedVoiceKeyBinding";
 import type { ScopedVoiceGlobalShortcutStatus } from "./scopedVoicePushToTalk";
 
-export type ScopedVoiceCommand = "join" | "leave" | "flags" | "devices" | "pushToTalk";
+export type ScopedVoiceCommand =
+  | "join"
+  | "leave"
+  | "flags"
+  | "devices"
+  | "pushToTalk"
+  | "noiseSuppression";
 
 export type ScopedVoiceDevicesStatus = "idle" | "loading" | "ready" | "error";
 

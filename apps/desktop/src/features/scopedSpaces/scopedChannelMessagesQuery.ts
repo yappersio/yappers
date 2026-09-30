@@ -16,6 +16,7 @@ import { scopedChannelMessages, scopedMarkChannelRead } from "../../bridge/scope
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { id8, TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
 
+import { fetchScopedSpaceChannels } from "./scopedSpaceQueries";
 import {
   coalesceLoad,
   isLatestGeneration,
@@ -223,6 +224,11 @@ export async function loadOlderScopedChannelMessages(
  * if a newer fetch has since replaced that entry (an arriving message could
  * have bumped the count back up in the meantime; this must never clobber
  * that).
+ *
+ * A channel list fetched while the marker was being written may have counted
+ * before the marker landed, and would leave the read channel's circle up
+ * (test round 1, T40): a fetch that replaced the entry, or that is still
+ * running, is followed by one more, which starts after the marker.
  */
 export async function markScopedChannelRead(
   store: ScopedSpaceQueryStore,
@@ -236,11 +242,15 @@ export async function markScopedChannelRead(
   await scopedMarkChannelRead(spaceId, channelId, operationId);
   if (generation === null) return;
   const latest = store.getState().entries[channelsKey];
-  if (latest?.kind !== "channels" || latest.requestGeneration !== generation) return;
-  store.getState().replace(channelsKey, {
-    ...latest,
-    channels: latest.channels.map((channel) =>
-      channel.channelId === channelId ? { ...channel, unreadCount: 0 } : channel,
-    ),
-  });
+  if (latest?.kind !== "channels") return;
+  if (latest.requestGeneration === generation) {
+    store.getState().replace(channelsKey, {
+      ...latest,
+      channels: latest.channels.map((channel) =>
+        channel.channelId === channelId ? { ...channel, unreadCount: 0 } : channel,
+      ),
+    });
+    if (!loadInFlight(store, channelsKey)) return;
+  }
+  void fetchScopedSpaceChannels(store, spaceId);
 }

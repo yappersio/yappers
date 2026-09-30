@@ -21,6 +21,7 @@ import {
   scopedEditMessage,
 } from "../../bridge/scopedMessagesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
+import { uiSound } from "../../app/sounds/uiSounds";
 
 import {
   loadScopedChannelMessages,
@@ -41,6 +42,7 @@ export async function createScopedSpaceAction(
   try {
     const response = await scopedCreateSpace(name);
     await fetchScopedSpaceList(store);
+    uiSound("created");
     return {
       ok: true,
       spaceId: response.spaceId,
@@ -51,17 +53,22 @@ export async function createScopedSpaceAction(
   }
 }
 
-/** `access` is who may read and write the channel beside its creator (ADR 0055 plan slice S36c). */
+/**
+ * `access` is who may read and write the channel beside its creator (ADR 0055 plan slice S36c);
+ * `icon` the library icon shown before its name, or `null` for none (test round 1, T19).
+ */
 export async function createScopedChannelAction(
   store: ScopedSpaceQueryStore,
   spaceId: string,
   name: string,
   access: ScopedChannelAccessChoice,
   channelType: ScopedChannelType,
+  icon: string | null,
 ): Promise<{ ok: true; channelId: string } | { ok: false; errorCode: string }> {
   try {
-    const response = await scopedCreateChannel(spaceId, name, access, channelType);
+    const response = await scopedCreateChannel(spaceId, name, access, channelType, icon);
     await fetchScopedSpaceChannels(store, spaceId);
+    uiSound("created");
     return { ok: true, channelId: response.channelId };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };
@@ -93,6 +100,7 @@ export async function deleteScopedMessageAction(
   try {
     await scopedDeleteMessage(spaceId, channelId, createOperationId);
     await loadScopedChannelMessages(store, spaceId, channelId);
+    uiSound("deleted");
     return { ok: true };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };

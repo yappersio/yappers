@@ -1,0 +1,237 @@
+/*
+ * Test round 1, wave 3 (T41): how each look moves the invite dialog. One block per experience,
+ * nested under .hub-exp-<id> (design-system 2.5); imported into hub.skins by
+ * styles/imports/invite-flow.css. The structure and the tokens are styles/features/invite-flow.css;
+ * here a look sets
+ *   - the morph (transform and opacity only): where the picker goes as it leaves (`--_leave`),
+ *     where the sending view comes from (`--_arrive`), where a row comes from (`--_row-from`),
+ *     with the look's own easing and time;
+ *   - a short pulse of the whole dialog as the view changes (`invite-<look>-pulse`, on the frame
+ *     itself, keyed by `data-invite-flow`: `sending` going and `returned` coming back);
+ *   - the motif above the rows: five dots that become the look's own mark while anyone is still
+ *     being invited (`--_motif`).
+ * Reduced motion, last in this file, drops the travel, the pulse and the motif: opacity stays.
+ */
+
+/* ------------------------------------------------------------------------------------------ */
+/* Open Sky: paper lifts away and a new sheet rises in; the dots are clouds that bob            */
+
+@keyframes invite-sky-pulse {
+  45% { transform: scale(0.988); }
+}
+
+@keyframes invite-sky-bob {
+  0%, 100% { transform: translateY(0); opacity: 0.45; }
+  50% { transform: translateY(-7px); opacity: 1; }
+}
+
+.hub-exp-sky {
+  [data-scope="dialog"][data-part="content"][data-invite-flow] {
+    --_ease: var(--hub-ease-standard);
+    --_leave: translateY(-14px) scale(0.985);
+    --_arrive: translateY(20px) scale(0.985);
+    --_row-from: translateY(10px) scale(0.98);
+    --_motif: invite-sky-bob var(--hub-motion-breathe) ease-in-out infinite;
+    --_motif-step: 160ms;
+  }
+
+  [data-scope="dialog"][data-part="content"]:is([data-invite-flow="sending"], [data-invite-flow="returned"]) {
+    animation: invite-sky-pulse var(--hub-motion-route) var(--hub-ease-standard);
+  }
+
+  [data-scope="invite-flow"][data-part="motif"] > i {
+    width: 10px;
+    height: 10px;
+    background: var(--hub-surface-raised);
+    box-shadow: 0 0 0 2px var(--hub-accent), var(--hub-shadow-raised);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Night Transit: the picker pulls out of the station and the next view pulls in; windows run   */
+
+@keyframes invite-night-pulse {
+  45% { transform: translateX(-4px); }
+}
+
+@keyframes invite-night-run {
+  0% { transform: translateX(-12px); opacity: 0.1; }
+  50% { opacity: 1; }
+  100% { transform: translateX(12px); opacity: 0.1; }
+}
+
+.hub-exp-night {
+  [data-scope="dialog"][data-part="content"][data-invite-flow] {
+    --_ease: var(--hub-ease-emphasis);
+    --_leave: translateX(-30px);
+    --_arrive: translateX(36px);
+    --_row-from: translateX(26px);
+    --_row-step: 55ms;
+    --_motif: invite-night-run 1400ms ease-in-out infinite;
+    --_motif-step: 140ms;
+  }
+
+  [data-scope="dialog"][data-part="content"]:is([data-invite-flow="sending"], [data-invite-flow="returned"]) {
+    animation: invite-night-pulse var(--hub-motion-route) var(--hub-ease-emphasis);
+  }
+
+  [data-scope="invite-flow"][data-part="motif"] > i {
+    width: 16px;
+    height: 8px;
+    border-radius: var(--hub-radius-xs);
+    background: var(--hub-accent);
+    box-shadow: var(--hub-glow-accent);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Aperture: the shutter closes on the picker and opens on the next view; rings open outward    */
+
+@keyframes invite-lens-pulse {
+  45% { transform: scale(0.975); }
+}
+
+@keyframes invite-lens-iris {
+  0% { transform: scale(0.5); opacity: 0.9; }
+  100% { transform: scale(1.7); opacity: 0; }
+}
+
+.hub-exp-lens {
+  [data-scope="dialog"][data-part="content"][data-invite-flow] {
+    --_ease: var(--hub-ease-emphasis);
+    --_leave: scale(0.94);
+    --_arrive: scale(1.05);
+    --_row-from: scale(0.96);
+    --_motif: invite-lens-iris 1500ms ease-out infinite;
+    --_motif-step: 180ms;
+  }
+
+  [data-scope="dialog"][data-part="content"]:is([data-invite-flow="sending"], [data-invite-flow="returned"]) {
+    animation: invite-lens-pulse var(--hub-motion-route) var(--hub-ease-emphasis);
+  }
+
+  [data-scope="invite-flow"][data-part="motif"] > i {
+    width: 16px;
+    height: 16px;
+    border: 2px solid var(--hub-accent);
+    background: transparent;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Horizon: glass tilts away and the next view settles in; a wave crosses the dots              */
+
+@keyframes invite-horizon-pulse {
+  45% { transform: translateY(3px); }
+}
+
+@keyframes invite-horizon-wave {
+  0%, 100% { transform: translateY(0) scale(1); opacity: 0.4; }
+  50% { transform: translateY(-10px) scale(1.3); opacity: 1; }
+}
+
+.hub-exp-horizon {
+  [data-scope="dialog"][data-part="content"][data-invite-flow] {
+    --_ease: var(--hub-ease-standard);
+    --_leave: translateY(-8px) rotate(-0.6deg) scale(0.985);
+    --_arrive: translateY(18px) rotate(0.5deg) scale(0.985);
+    --_row-from: translateY(12px) rotate(0.4deg);
+    --_motif: invite-horizon-wave var(--hub-motion-breathe) ease-in-out infinite;
+    --_motif-step: 150ms;
+  }
+
+  [data-scope="dialog"][data-part="content"]:is([data-invite-flow="sending"], [data-invite-flow="returned"]) {
+    animation: invite-horizon-pulse var(--hub-motion-route) var(--hub-ease-standard);
+  }
+
+  [data-scope="invite-flow"][data-part="motif"] > i {
+    width: 9px;
+    height: 9px;
+    box-shadow: var(--hub-rim), 0 0 12px var(--hub-accent-soft);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Pixel City: everything moves in whole steps; the dots are pixels that blink in turn          */
+
+@keyframes invite-pixel-pulse {
+  50% { transform: translateY(calc(var(--hub-px) * 2)); }
+}
+
+@keyframes invite-pixel-blink {
+  0%, 59.99% { opacity: 0.25; }
+  60%, 100% { opacity: 1; }
+}
+
+.hub-exp-pixel {
+  [data-scope="dialog"][data-part="content"][data-invite-flow] {
+    --_dur: var(--hub-motion-utility);
+    --_ease: var(--hub-motion-quantize-enter);
+    --_leave: translateY(calc(var(--hub-px) * -4));
+    --_arrive: translateY(calc(var(--hub-px) * 4));
+    --_row-from: translateY(calc(var(--hub-px) * 4));
+    --_row-step: 60ms;
+    --_motif: invite-pixel-blink 1000ms steps(1, end) infinite;
+    --_motif-step: 200ms;
+  }
+
+  [data-scope="dialog"][data-part="content"]:is([data-invite-flow="sending"], [data-invite-flow="returned"]) {
+    animation: invite-pixel-pulse var(--hub-motion-utility) var(--hub-motion-quantize-enter);
+  }
+
+  [data-scope="invite-flow"][data-part="motif"] > i {
+    width: calc(var(--hub-px) * 6);
+    height: calc(var(--hub-px) * 6);
+    border-radius: 0;
+    background: var(--hub-text-primary);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Relay: the picker is cut off and the next view snaps in; packets run along the line          */
+
+@keyframes invite-relay-pulse {
+  45% { transform: scaleX(0.99); }
+}
+
+@keyframes invite-relay-packet {
+  0% { transform: translateX(-16px); opacity: 0; }
+  25% { opacity: 1; }
+  100% { transform: translateX(16px); opacity: 0; }
+}
+
+.hub-exp-relay {
+  [data-scope="dialog"][data-part="content"][data-invite-flow] {
+    --_ease: var(--hub-ease-emphasis);
+    --_leave: translateX(-18px);
+    --_arrive: translateX(22px);
+    --_row-from: translateX(-16px);
+    --_row-step: 50ms;
+    --_motif: invite-relay-packet 1300ms linear infinite;
+    --_motif-step: 130ms;
+  }
+
+  [data-scope="dialog"][data-part="content"]:is([data-invite-flow="sending"], [data-invite-flow="returned"]) {
+    animation: invite-relay-pulse var(--hub-motion-route) var(--hub-ease-emphasis);
+  }
+
+  [data-scope="invite-flow"][data-part="motif"] > i {
+    width: 14px;
+    height: 3px;
+    border-radius: 0;
+    background: var(--hub-accent);
+    box-shadow: var(--hub-glow-accent);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Reduced motion: no travel, no pulse, no motif; the views still fade                          */
+
+:root[data-hub-motion="reduced"] [data-scope="dialog"][data-part="content"][data-invite-flow] {
+  --_leave: none;
+  --_arrive: none;
+  --_row-from: none;
+  --_row-step: 0ms;
+  --_motif: none;
+  animation: none;
+}

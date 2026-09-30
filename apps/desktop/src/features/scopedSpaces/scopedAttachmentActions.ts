@@ -26,6 +26,7 @@ import {
 } from "../../bridge/backend";
 import { scopedSendAttachments } from "../../bridge/scopedAttachmentsBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
+import { uiSound } from "../../app/sounds/uiSounds";
 
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
 import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
@@ -120,6 +121,7 @@ export async function sendScopedAttachmentsAction(
       generation: selection.generation,
     });
     await loadScopedChannelMessages(store, spaceId, channelId);
+    uiSound("transferDone");
     return { ok: true };
   } catch (error) {
     const code = commandErrorCode(error);

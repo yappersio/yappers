@@ -21,6 +21,8 @@ const MEMBER: ScopedSpaceMember = {
   membershipOperationId: "e".repeat(64),
   isAdmin: false,
   roleIds: [MODERATORS_ROLE_ID],
+  hasAvatar: false,
+  profileRevision: null,
 };
 
 /** The local account holds `manage_roles` and the moderation bits, but not `manage_channels`. */

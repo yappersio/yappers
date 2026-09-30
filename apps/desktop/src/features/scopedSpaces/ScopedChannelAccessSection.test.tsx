@@ -25,6 +25,8 @@ const LOCAL: ScopedSpaceMember = {
   membershipOperationId: "1".repeat(64),
   isAdmin: false,
   roleIds: [],
+  hasAvatar: false,
+  profileRevision: null,
 };
 const ALICE: ScopedSpaceMember = {
   accountId: "2".repeat(64),
@@ -34,6 +36,8 @@ const ALICE: ScopedSpaceMember = {
   membershipOperationId: "3".repeat(64),
   isAdmin: false,
   roleIds: [],
+  hasAvatar: false,
+  profileRevision: null,
 };
 const BOB: ScopedSpaceMember = { ...ALICE, accountId: "4".repeat(64) };
 const MEMBERS = [LOCAL, ALICE, BOB];
@@ -239,6 +243,7 @@ describe("ScopedChannelSettingsPanel", () => {
           spaceId={SPACE_ID}
           channelId={CHANNEL_ID}
           channelName="staff"
+          channelIcon={null}
           accessEntry={accessEntry([FOUNDING])}
           membersEntry={{
             kind: "members",

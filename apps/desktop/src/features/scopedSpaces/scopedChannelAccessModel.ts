@@ -14,15 +14,9 @@ import type {
   ScopedChannelAccessChoice,
   ScopedSpaceMember,
 } from "../../bridge/scopedSpacesBridge";
-import type { ScopedPermission } from "../../bridge/scopedValidation";
 
 import { scopedAccountIdPrefix } from "./scopedSpaceViewModel";
 import { scopedAuthor, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
-
-/** Whether the local account may change channels' access lists: `manage_channels`, which the owner and every Admin hold. */
-export function canManageScopedChannels(permissions: readonly ScopedPermission[]): boolean {
-  return permissions.includes("manage_channels");
-}
 
 /** A stable identity for `grantee` within one Space: a member by account, a role by id. */
 export function scopedGranteeKey(grantee: ScopedChannelGrantee): string {

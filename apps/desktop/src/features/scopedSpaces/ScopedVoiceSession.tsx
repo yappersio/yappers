@@ -13,6 +13,7 @@ import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 
 import { ScopedVoiceBlockedTag } from "./ScopedBlockedNotice";
+import { VoiceLocalMuteFlag, useVoiceParticipantMenu } from "./ScopedVoiceParticipantMenu";
 import { ScopedVoiceSettings } from "./ScopedVoiceSettings";
 import { useVoiceChannelView, useVoiceSpeaking } from "./ScopedVoiceStage";
 import { useVoiceExperience, voicePathLabel } from "./ScopedVoiceTile";
@@ -229,12 +230,19 @@ const VoiceSessionPeer = memo(function VoiceSessionPeer({
   const text = messages.voice;
   const speaking = useVoiceSpeaking(spaceId, channelId, tile.key);
   const path = voicePathLabel(tile, text);
+  const menu = useVoiceParticipantMenu({
+    accountId: tile.accountId,
+    name: tile.name,
+    isLocal: tile.isLocal,
+    spaceId,
+  });
   return (
     <li
       data-scope="voice-session"
       data-part="peer"
       data-path={tile.path}
       data-speaking={speaking ? "" : undefined}
+      {...menu.targetProps}
     >
       <HubAvatar
         seed={tile.accountId}
@@ -248,6 +256,7 @@ const VoiceSessionPeer = memo(function VoiceSessionPeer({
           {tile.name}
         </span>
         {tile.blocked && <ScopedVoiceBlockedTag />}
+        <VoiceLocalMuteFlag accountId={tile.accountId} scope="voice-session" />
       </span>
       <span data-scope="voice-session" data-part="peer-path" data-path={tile.path} data-numeric="">
         {tile.path === "relayed" && <TriangleAlert size={12} aria-hidden="true" />}
@@ -277,6 +286,7 @@ const VoiceSessionPeer = memo(function VoiceSessionPeer({
       <span data-scope="voice-session" data-part="peer-since" data-numeric="">
         {joinedAt}
       </span>
+      {menu.layer}
     </li>
   );
 });

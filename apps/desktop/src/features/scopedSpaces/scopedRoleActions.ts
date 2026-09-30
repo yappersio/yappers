@@ -16,9 +16,9 @@
 // Space list (who owns it, and the local account's own standing) and the
 // moderation standing that rides on it.
 //
-// A role's look (test round 1, T10) rides on its definition and update: a
-// definition without one is plain, and an update without one keeps the look
-// the cached role list shows, so a rename never clears a colour or badge.
+// A role's look (test round 1, T10) rides on its definition and update, always
+// in full: an update states the whole look, so what the role form shows is
+// what the role becomes (a cleared colour or badge is `null`).
 
 import {
   scopedAppointAdmin,
@@ -33,6 +33,7 @@ import {
   type ScopedRoleLook,
 } from "../../bridge/scopedRolesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
+import { uiSound } from "../../app/sounds/uiSounds";
 
 import type { ScopedActionResult } from "./scopedSpaceActions";
 import {
@@ -41,34 +42,19 @@ import {
   fetchScopedSpaceModeration,
   fetchScopedSpaceRoles,
 } from "./scopedSpaceQueries";
-import { scopedRolesKey } from "./scopedSpaceQueryRuntime";
 import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
-
-/** No colour, no badge, not hoisted. */
-const PLAIN_ROLE_LOOK: ScopedRoleLook = { color: null, badge: null, hoist: false };
-
-/** Role `roleId`'s look as `store`'s cached role list of `spaceId` shows it; plain if unlisted. */
-function cachedRoleLook(
-  store: ScopedSpaceQueryStore,
-  spaceId: string,
-  roleId: string,
-): ScopedRoleLook {
-  const entry = store.getState().entries[scopedRolesKey(spaceId)];
-  const role =
-    entry?.kind === "roles" ? entry.roles.find((candidate) => candidate.roleId === roleId) : null;
-  return role ? { color: role.color, badge: role.badge, hoist: role.hoist } : PLAIN_ROLE_LOOK;
-}
 
 export async function defineScopedRoleAction(
   store: ScopedSpaceQueryStore,
   spaceId: string,
   name: string,
   permissions: readonly ScopedPermission[],
-  look: ScopedRoleLook = PLAIN_ROLE_LOOK,
+  look: ScopedRoleLook,
 ): Promise<ScopedActionResult> {
   try {
     await scopedDefineRole(spaceId, name, permissions, look);
     await fetchScopedSpaceRoles(store, spaceId);
+    uiSound("created");
     return { ok: true };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };
@@ -81,7 +67,7 @@ export async function updateScopedRoleAction(
   roleId: string,
   name: string,
   permissions: readonly ScopedPermission[],
-  look: ScopedRoleLook = cachedRoleLook(store, spaceId, roleId),
+  look: ScopedRoleLook,
 ): Promise<ScopedActionResult> {
   try {
     await scopedUpdateRole(spaceId, roleId, name, permissions, look);
@@ -104,6 +90,7 @@ export async function deleteScopedRoleAction(
       fetchScopedSpaceMembers(store, spaceId),
       fetchScopedSpaceList(store),
     ]);
+    uiSound("deleted");
     return { ok: true };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };

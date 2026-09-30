@@ -100,6 +100,8 @@ const readyEntry: ScopedSpaceMembersEntry = {
       membershipOperationId: "o1".padEnd(64, "0"),
       isAdmin: false,
       roleIds: [],
+      hasAvatar: false,
+      profileRevision: null,
     },
     {
       accountId: LOCAL_ACCOUNT_ID,
@@ -109,6 +111,8 @@ const readyEntry: ScopedSpaceMembersEntry = {
       membershipOperationId: "o2".padEnd(64, "0"),
       isAdmin: false,
       roleIds: [],
+      hasAvatar: false,
+      profileRevision: null,
     },
     {
       accountId: OTHER_ACCOUNT_ID,
@@ -118,6 +122,8 @@ const readyEntry: ScopedSpaceMembersEntry = {
       membershipOperationId: "o3".padEnd(64, "0"),
       isAdmin: false,
       roleIds: [],
+      hasAvatar: false,
+      profileRevision: null,
     },
   ],
 };
@@ -227,6 +233,20 @@ describe("ScopedMemberPanel", () => {
     const member = render(false);
     expect(member).not.toContain('aria-label="Invite people"');
     expect(member).toContain('aria-label="Close panel"');
+  });
+
+  // Test round 1, T29c: the header's invite follows the `invite` permission, not being the owner.
+  it("gives the invite to whoever holds the invite permission, an Admin included", () => {
+    // An Admin is no owner and holds every permission.
+    expect(render(false, readyEntry, null, SCOPED_PERMISSIONS)).toContain('aria-label="Invite people"');
+    // A member whose role grants invite alone.
+    expect(render(false, readyEntry, null, [...MEMBER_PERMISSIONS, "invite"])).toContain(
+      'aria-label="Invite people"',
+    );
+    // The other management permissions do not.
+    const others = render(false, readyEntry, null, [...MEMBER_PERMISSIONS, "manage_channels", "manage_space"]);
+    expect(others).not.toContain('aria-label="Invite people"');
+    expect(others).toContain('aria-label="Close panel"');
   });
 
   it("draws a Peers panel in Night Transit and Relay, a Members panel elsewhere", () => {
@@ -351,6 +371,8 @@ describe("ScopedMemberPanel roles and Admins", () => {
       membershipOperationId: accountId,
       isAdmin,
       roleIds,
+      hasAvatar: false,
+      profileRevision: null,
     });
     return {
       ...readyEntry,
@@ -646,6 +668,8 @@ describe("ScopedMemberSections windowing", () => {
     membershipOperationId: index.toString(16).padStart(64, "1"),
     isAdmin: false,
     roleIds: [],
+    hasAvatar: false,
+    profileRevision: null,
   }));
   const naming = {
     localAccountId: LOCAL_ACCOUNT_ID,
@@ -658,7 +682,9 @@ describe("ScopedMemberSections windowing", () => {
 
   /** The 200 members' list under `presence`, and its markup as the windowed list renders it. */
   function renderWindowed(presence: ScopedSpacePresence | null) {
-    const items = memberListItems(memberSections(memberViews(members, presence, naming, []), "presence", "en"));
+    const items = memberListItems(
+      memberSections(memberViews(members, presence, naming, []), "presence", "en", []),
+    );
     const html = renderToStaticMarkup(
       <I18nProvider initialPreference="en" systemLanguages={["en"]}>
         <ScopedMemberSections
@@ -667,7 +693,7 @@ describe("ScopedMemberSections windowing", () => {
           experience="lens"
           reducedMotion={false}
           label="Members"
-          headLabel={(section, count) => `${section} ${count}`}
+          headLabel={(head) => `${head.section} ${head.count}`}
           context={{
             spaceId: SPACE_ID,
             standing: { isOwner: false, permissions: MEMBER_PERMISSIONS },

@@ -49,6 +49,8 @@ function member(overrides: Partial<ScopedSpaceMember> = {}): ScopedSpaceMember {
     membershipOperationId: "e".repeat(64),
     isAdmin: false,
     roleIds: [],
+    hasAvatar: false,
+    profileRevision: null,
     ...overrides,
   };
 }

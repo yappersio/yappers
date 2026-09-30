@@ -19,13 +19,16 @@ import { useScopedNaming } from "./useScopedNaming";
  * decision 32; plan slice F): "Private channel" as a switch and, while it is
  * on, the grantee checklist -- roles, then members -- naming who reads and
  * writes the channel beside its creator, the owner and the Admins, with its
- * loading and nothing-to-pick lines. Presentational: the dialog holds
- * `isPrivate` and `chosen`; `members` and `roles` are what the Space's
- * entries hold, and `loading` is true while either still loads with nothing
- * to show.
+ * loading and nothing-to-pick lines. An `announcement` channel (test round 1,
+ * T29g) is read by every member, so it has no switch: its checklist, always
+ * shown, names who writes it beside the same three. Presentational: the
+ * dialog holds `isPrivate` and `chosen`; `members` and `roles` are what the
+ * Space's entries hold, and `loading` is true while either still loads with
+ * nothing to show.
  */
 export function ScopedChannelAccessFields({
   isPrivate,
+  announcement,
   chosen,
   members,
   roles,
@@ -35,6 +38,7 @@ export function ScopedChannelAccessFields({
   onToggle,
 }: {
   isPrivate: boolean;
+  announcement: boolean;
   chosen: readonly ScopedChannelGrantee[];
   members: readonly ScopedSpaceMember[];
   roles: readonly ScopedRoleSummary[];
@@ -51,21 +55,30 @@ export function ScopedChannelAccessFields({
 
   return (
     <div data-scope="channel-access" data-part="root">
-      <HubSwitch
-        checked={isPrivate}
-        disabled={disabled}
-        onCheckedChange={onPrivateChange}
-        label={
-          <span data-scope="channel-access" data-part="private-label">
-            <Lock aria-hidden="true" size={14} />
-            {text.privateChannel}
-          </span>
-        }
-        description={messages.createForms.privateDescription}
-      />
+      {!announcement && (
+        <HubSwitch
+          checked={isPrivate}
+          disabled={disabled}
+          onCheckedChange={onPrivateChange}
+          label={
+            <span data-scope="channel-access" data-part="private-label">
+              <Lock aria-hidden="true" size={14} />
+              {text.privateChannel}
+            </span>
+          }
+          description={messages.createForms.privateDescription}
+        />
+      )}
 
-      {isPrivate && (
-        <HubCheckboxGroup legend={text.channelGranteesLegend}>
+      {(isPrivate || announcement) && (
+        <HubCheckboxGroup
+          legend={announcement ? messages.createForms.writersLegend : text.channelGranteesLegend}
+        >
+          {announcement && (
+            <p data-scope="channel-access" data-part="status" data-type="caption">
+              {messages.createForms.writersDescription}
+            </p>
+          )}
           {loading && options.length === 0 ? (
             <p data-scope="channel-access" data-part="status" data-type="caption" role="status">
               {text.channelGranteesLoading}

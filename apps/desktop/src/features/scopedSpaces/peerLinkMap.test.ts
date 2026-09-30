@@ -22,6 +22,8 @@ function member(accountId: string, extra: Partial<ScopedSpaceMember> = {}): Scop
     membershipOperationId: accountId,
     isAdmin: false,
     roleIds: [],
+    hasAvatar: false,
+    profileRevision: null,
     ...extra,
   };
 }

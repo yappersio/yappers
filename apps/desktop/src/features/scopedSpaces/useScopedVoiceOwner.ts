@@ -1,14 +1,16 @@
 // The shell-level owner of Space voice (plan slice V9), mounted by
 // `DesktopShell` so a voice session and its push-to-talk key keep working on
 // every route, not only while the Spaces view is open. Per account it
-// activates `scopedVoiceStore`, subscribes to both voice events and reads
-// the voice state and speaking set once the subscriptions stand:
+// activates `scopedVoiceStore` and the people's volumes on this device
+// (`scopedVoicePeerVolumes.ts`, read once), subscribes to both voice events
+// and reads the voice state and speaking set once the subscriptions stand:
 // `scoped-voice-changed` `state` reads the state again, `links` refreshes
 // the local channel's cached participants (their link states), and
 // `scoped-voice-speaking` replaces the speaking set. It also runs the
 // push-to-talk controller (`scopedVoicePushToTalk.ts`) against the window
 // and the global-shortcut plugin while this device is in a voice channel
-// with push-to-talk on.
+// or a DM call with push-to-talk on (the gate is the device's, so a call is
+// silent until the key is held, as a voice channel is).
 //
 // `createScopedVoiceOwner` takes its listeners the way
 // `createScopedInvalidationOwner` does, so its start, stop and event
@@ -23,9 +25,14 @@ import {
 import {
   listenForScopedVoiceChanges,
   listenForScopedVoiceSpeaking,
+  scopedVoicePeerVolumes,
   type ScopedVoiceChangedEvent,
+  type ScopedVoicePeerVolume,
   type ScopedVoiceSpeakers,
 } from "../../bridge/scopedVoiceBridge";
+
+import { dmCallHasControls } from "../messages/calls/dmCallModel";
+import { useDmCallStore } from "../messages/calls/dmCallStore";
 
 import { scopedSpaceQueryStore, type ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import {
@@ -38,15 +45,23 @@ import {
   type ScopedVoiceShortcutPreference,
 } from "./scopedVoiceKeyBinding";
 import { refreshCachedScopedVoiceParticipants } from "./scopedVoiceParticipantsQuery";
+import {
+  loadScopedVoicePeerVolumes,
+  scopedVoicePeerVolumesStore,
+  type ScopedVoicePeerVolumesStore,
+} from "./scopedVoicePeerVolumes";
 import { createScopedVoicePushToTalk, type ScopedVoicePushToTalk } from "./scopedVoicePushToTalk";
 import { scopedVoiceStore, useScopedVoiceStore, type ScopedVoiceStore } from "./scopedVoiceStore";
 
 export interface ScopedVoiceOwnerDependencies {
   store: ScopedVoiceStore;
   queryStore: ScopedSpaceQueryStore;
+  /** How loud each person plays on this device. */
+  volumes: ScopedVoicePeerVolumesStore;
   listenChanges(onChanged: (event: ScopedVoiceChangedEvent) => void): Promise<() => void>;
   listenSpeaking(onSpeaking: (speakers: ScopedVoiceSpeakers) => void): Promise<() => void>;
   readShortcut(): ScopedVoiceShortcutPreference;
+  readVolumes(): Promise<ScopedVoicePeerVolume[]>;
 }
 
 export interface ScopedVoiceOwner {
@@ -57,9 +72,11 @@ export interface ScopedVoiceOwner {
 const productionDependencies: ScopedVoiceOwnerDependencies = {
   store: scopedVoiceStore,
   queryStore: scopedSpaceQueryStore,
+  volumes: scopedVoicePeerVolumesStore,
   listenChanges: listenForScopedVoiceChanges,
   listenSpeaking: listenForScopedVoiceSpeaking,
   readShortcut: () => readScopedVoiceShortcutPreference(),
+  readVolumes: scopedVoicePeerVolumes,
 };
 
 export function createScopedVoiceOwner(
@@ -91,6 +108,8 @@ export function createScopedVoiceOwner(
     const runGeneration = generation;
     const { store } = dependencies;
     store.getState().activateAccount(accountId, dependencies.readShortcut());
+    dependencies.volumes.getState().activateAccount(accountId);
+    void loadScopedVoicePeerVolumes(dependencies.volumes, dependencies.readVolumes);
 
     function keep(subscription: Promise<() => void>): Promise<void> {
       return subscription.then((unlisten) => {
@@ -141,9 +160,10 @@ export function useScopedVoiceOwner(accountId: string): void {
 }
 
 function useScopedVoicePushToTalkController(): void {
-  const active = useScopedVoiceStore(
-    (state) => state.voice !== null && state.voice.channel !== null && state.voice.pushToTalk,
-  );
+  const pushToTalk = useScopedVoiceStore((state) => state.voice?.pushToTalk === true);
+  const inVoiceChannel = useScopedVoiceStore((state) => state.voice?.channel != null);
+  const inDmCall = useDmCallStore((state) => dmCallHasControls(state.state));
+  const active = pushToTalk && (inVoiceChannel || inDmCall);
   const shortcut = useScopedVoiceStore((state) => state.shortcut);
   const controllerRef = useRef<ScopedVoicePushToTalk | null>(null);
 

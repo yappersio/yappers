@@ -39,6 +39,8 @@ function member(accountId: string, overrides: Partial<ScopedSpaceMember> = {}): 
     membershipOperationId: accountId.slice(0, 2).padEnd(64, "0"),
     isAdmin: false,
     roleIds: [],
+    hasAvatar: false,
+    profileRevision: null,
     ...overrides,
   };
 }
@@ -51,9 +53,11 @@ const MEMBERS: ScopedSpaceMember[] = [
   member(OWNER, { isOwner: true }),
 ];
 
-const ROLES: ScopedRoleSummary[] = [
-  { roleId: HELPERS, name: "Helpers", permissions: [], memberCount: 1 } as unknown as ScopedRoleSummary,
-];
+function role(roleId: string, name: string, look: Partial<ScopedRoleSummary> = {}): ScopedRoleSummary {
+  return { roleId, name, permissions: [], color: null, badge: null, hoist: false, memberCount: 1, ...look };
+}
+
+const ROLES: ScopedRoleSummary[] = [role(HELPERS, "Helpers")];
 
 function friend(accountId: string, displayName: string): ContactSnapshot {
   return {
@@ -148,7 +152,7 @@ describe("memberViews", () => {
       lastSeenMs: null,
     });
     const idsIn = (grouping: "presence" | "path", section: string) =>
-      memberSections(views, grouping, "en")
+      memberSections(views, grouping, "en", ROLES)
         .find((entry) => entry.id === section)
         ?.rows.map((view) => view.accountId);
     expect(idsIn("presence", "online")).toEqual([OWNER, LOCAL]);
@@ -178,13 +182,13 @@ describe("createMemberViewCache", () => {
 
 describe("memberSections", () => {
   it("is one Members group, owner then Admins then role holders, before presence answers", () => {
-    const sections = memberSections(memberViews(MEMBERS, null, NAMING, ROLES), "presence", "en");
+    const sections = memberSections(memberViews(MEMBERS, null, NAMING, ROLES), "presence", "en", ROLES);
     expect(sections.map((section) => section.id)).toEqual(["all"]);
     expect(sections[0]?.rows.map((view) => view.accountId)).toEqual([OWNER, ADMIN, FRIEND, STRANGER, LOCAL]);
   });
 
   it("splits online from offline by presence", () => {
-    const sections = memberSections(memberViews(MEMBERS, PRESENCE, NAMING, ROLES), "presence", "en");
+    const sections = memberSections(memberViews(MEMBERS, PRESENCE, NAMING, ROLES), "presence", "en", ROLES);
     expect(sections.map((section) => [section.id, section.rows.length])).toEqual([
       ["online", 4],
       ["offline", 1],
@@ -193,7 +197,7 @@ describe("memberSections", () => {
   });
 
   it("splits the online by path for a Peers panel, leaving out empty groups", () => {
-    const sections = memberSections(memberViews(MEMBERS, PRESENCE, NAMING, ROLES), "path", "en");
+    const sections = memberSections(memberViews(MEMBERS, PRESENCE, NAMING, ROLES), "path", "en", ROLES);
     expect(sections.map((section) => [section.id, section.rows.map((view) => view.accountId)])).toEqual([
       ["direct", [OWNER]],
       ["relayed", [FRIEND]],
@@ -207,10 +211,143 @@ describe("memberSections", () => {
       sharing: true,
       members: [row(OWNER, { lastSeenMs: 5 }), row(FRIEND, { lastSeenMs: 9 }), row(ADMIN)],
     };
-    const offline = memberSections(memberViews(MEMBERS, presence, NAMING, ROLES), "presence", "en").find(
+    const offline = memberSections(memberViews(MEMBERS, presence, NAMING, ROLES), "presence", "en", ROLES).find(
       (section) => section.id === "offline",
     );
     expect(offline?.rows.map((view) => view.accountId).slice(0, 3)).toEqual([FRIEND, OWNER, ADMIN]);
+  });
+});
+
+describe("a hoisted role's group", () => {
+  const MODS = "8".repeat(64);
+  const CREW = "6".repeat(64);
+  const KENJI = "1".repeat(64);
+  const ELIF = "2".repeat(64);
+  const MERT = "3".repeat(64);
+  const SOFIA = "4".repeat(64);
+  /** Helpers plain, then Moderators and Crew hoisted, top role first. */
+  const roles = [
+    role(HELPERS, "Helpers"),
+    role(MODS, "Moderators", { color: 0x3498db, badge: "crossed-swords", hoist: true }),
+    role(CREW, "Crew", { hoist: true }),
+  ];
+  const members = [
+    member(OWNER, { isOwner: true }),
+    member(LOCAL, { isLocal: true }),
+    member(KENJI, { roleIds: [MODS, CREW] }),
+    member(ELIF, { roleIds: [CREW] }),
+    member(MERT, { roleIds: [HELPERS] }),
+    member(SOFIA, { roleIds: [MODS] }),
+  ];
+  const presence: ScopedSpacePresence = {
+    sharing: true,
+    members: [
+      row(OWNER, { online: true, link: { path: "direct", rttMs: 20 } }),
+      row(LOCAL, { online: true }),
+      row(KENJI, { online: true, link: { path: "relayed", rttMs: 90 } }),
+      row(ELIF, { online: true }),
+      row(MERT, { online: true, link: { path: "direct", rttMs: 30 } }),
+      row(SOFIA, { lastSeenMs: 7 }),
+    ],
+  };
+  const sectionsOf = (
+    list: readonly ScopedSpaceMember[],
+    answer: ScopedSpacePresence | null,
+    grouping: "presence" | "path" = "presence",
+    available: readonly ScopedRoleSummary[] = roles,
+  ) =>
+    memberSections(memberViews(list, answer, NAMING, available), grouping, "en", available).map(
+      (section) => [section.id, section.rows.map((view) => view.accountId)] as const,
+    );
+
+  it("resolves a member's look from its top roles, the badge's role by name", () => {
+    const views = new Map(memberViews(members, presence, NAMING, roles).map((view) => [view.accountId, view]));
+    expect(views.get(KENJI)?.look).toEqual({
+      color: 0x3498db,
+      badge: "crossed-swords",
+      badgeRoleName: "Moderators",
+      hoistRoleId: MODS,
+    });
+    expect(views.get(ELIF)?.look).toMatchObject({ color: null, badge: null, hoistRoleId: CREW });
+    expect(views.get(MERT)?.look).toMatchObject({ color: null, hoistRoleId: null });
+    expect(views.get(OWNER)?.look.hoistRoleId).toBeNull();
+  });
+
+  it("puts each online holder above Online, in role order, once, in its first hoisted role", () => {
+    expect(sectionsOf(members, presence)).toEqual([
+      ["role", [KENJI]],
+      ["role", [ELIF]],
+      ["online", [OWNER, MERT, LOCAL]],
+      ["offline", [SOFIA]],
+    ]);
+    const sections = memberSections(memberViews(members, presence, NAMING, roles), "presence", "en", roles);
+    expect(sections.flatMap((section) => (section.id === "role" ? [section.role.name] : []))).toEqual([
+      "Moderators",
+      "Crew",
+    ]);
+  });
+
+  it("leaves an offline holder among the offline, as Discord does", () => {
+    const offlineMods = sectionsOf(members, presence).find(([id]) => id === "offline");
+    expect(offlineMods?.[1]).toEqual([SOFIA]);
+    expect(sectionsOf(members, presence).flatMap(([, ids]) => ids).filter((id) => id === SOFIA)).toHaveLength(1);
+  });
+
+  it("goes above the path groups of a Peers panel too, which keep the rest", () => {
+    expect(sectionsOf(members, presence, "path")).toEqual([
+      ["role", [KENJI]],
+      ["role", [ELIF]],
+      ["direct", [OWNER, MERT]],
+      ["reachable", [LOCAL]],
+      ["offline", [SOFIA]],
+    ]);
+  });
+
+  it("claims nothing about who is here before presence answers", () => {
+    expect(sectionsOf(members, null).map(([id]) => id)).toEqual(["all"]);
+  });
+
+  it("shows no group for a hoisted role nobody online holds", () => {
+    const quiet: ScopedSpacePresence = { sharing: true, members: [row(OWNER, { online: true })] };
+    expect(sectionsOf(members, quiet).map(([id]) => id)).toEqual(["online", "offline"]);
+  });
+
+  it("moves a member back to Online when it loses the hoisted role", () => {
+    const demoted = members.map((entry) => (entry.accountId === ELIF ? { ...entry, roleIds: [] } : entry));
+    expect(sectionsOf(demoted, presence).map(([id]) => id)).toEqual(["role", "online", "offline"]);
+    expect(sectionsOf(demoted, presence)[1]?.[1]).toContain(ELIF);
+  });
+
+  it("passes over a role deleted since, or not loaded yet, and groups nobody by it", () => {
+    const withoutMods = roles.filter((entry) => entry.roleId !== MODS);
+    const remaining = sectionsOf(members, presence, "presence", withoutMods);
+    expect(remaining.map(([id]) => id)).toEqual(["role", "online", "offline"]);
+    // Kenji's Moderators role is gone; Crew, its next hoisted role, now holds it.
+    expect(remaining[0]?.[1]).toEqual([KENJI, ELIF]);
+    expect(sectionsOf(members, presence, "presence", []).map(([id]) => id)).toEqual(["online", "offline"]);
+  });
+
+  it("keeps the views while the role list is the same, and remakes them when it changes", () => {
+    const viewsOf = createMemberViewCache();
+    const first = viewsOf(members, presence, NAMING, roles);
+    const again = viewsOf(members, presence, NAMING, roles);
+    expect(again[2]).toBe(first[2]);
+    const restyled = roles.map((entry) => (entry.roleId === CREW ? { ...entry, hoist: false } : entry));
+    const third = viewsOf(members, presence, NAMING, restyled);
+    expect(third[3]).not.toBe(first[3]);
+    expect(third[3]?.look.hoistRoleId).toBeNull();
+  });
+
+  it("heads a role's group with its own key and the role", () => {
+    const sections = memberSections(memberViews(members, presence, NAMING, roles), "presence", "en", roles);
+    const heads = memberListItems(sections).flatMap((item) => (item.kind === "head" ? [item] : []));
+    expect(heads.map((head) => [head.key, head.section, head.role?.name ?? null, head.count])).toEqual([
+      [`head:role:${MODS}`, "role", "Moderators", 1],
+      [`head:role:${CREW}`, "role", "Crew", 1],
+      ["head:online", "online", null, 3],
+      ["head:offline", "offline", null, 1],
+    ]);
+    expect(heads[0]?.first).toBe(true);
   });
 });
 
@@ -288,7 +425,7 @@ describe("peersPending", () => {
 
 describe("the list geometry", () => {
   const sky = MEMBER_METRICS.sky;
-  const sections = memberSections(memberViews(MEMBERS, PRESENCE, NAMING, ROLES), "presence", "en");
+  const sections = memberSections(memberViews(MEMBERS, PRESENCE, NAMING, ROLES), "presence", "en", ROLES);
 
   it("places headings and rows at the concept's fixed heights, with the gap above later headings", () => {
     const items = memberListItems(sections);
@@ -304,7 +441,7 @@ describe("the list geometry", () => {
     const before = memberListItems(sections);
     const beforeOffsets = new Map(before.map((item, index) => [item.key, memberItemOffsets(before, sky)[index] ?? 0]));
     const presence: ScopedSpacePresence = { ...PRESENCE, members: PRESENCE.members.map((entry) => ({ ...entry, online: true })) };
-    const after = memberListItems(memberSections(memberViews(MEMBERS, presence, NAMING, ROLES), "presence", "en"));
+    const after = memberListItems(memberSections(memberViews(MEMBERS, presence, NAMING, ROLES), "presence", "en", ROLES));
     const shifts = memberRowShifts(beforeOffsets, after, memberItemOffsets(after, sky));
     // The stranger came online: from the offline group (238) into the online one by name (156);
     // the reader, sorted after it, moves down a row.
@@ -322,7 +459,7 @@ describe("the list geometry", () => {
 
   /** The list a presence answer draws in `grouping`, with its offsets. */
   function listOf(presence: ScopedSpacePresence | null, grouping: "presence" | "path", look = sky) {
-    const items = memberListItems(memberSections(memberViews(MEMBERS, presence, NAMING, ROLES), grouping, "en"));
+    const items = memberListItems(memberSections(memberViews(MEMBERS, presence, NAMING, ROLES), grouping, "en", ROLES));
     return { items, offsets: memberItemOffsets(items, look) };
   }
 

@@ -16,7 +16,12 @@ import { SceneParkingContext, SpaceScene, landingChannel, rememberedChannel } fr
 import { SpacesDialogsHost, useSpacesDialogs } from "./SpacesDialogsHost";
 import { resolveScopedRouteSelection } from "./scopedRouteSelection";
 import { useScopedRouteQuerySync } from "./scopedRouteQuerySync";
-import { checkScopedSpaceDeparture, type ScopedListedSpace } from "./scopedSpaceDeparture";
+import { wasScopedSpaceDeleted } from "./scopedDeletedSpaces";
+import {
+  checkScopedSpaceDeparture,
+  type ScopedDepartureReason,
+  type ScopedListedSpace,
+} from "./scopedSpaceDeparture";
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
 import { fetchScopedSpaceChannels, fetchScopedSpaceList } from "./scopedSpaceQueries";
 import { SCOPED_SPACE_LIST_KEY, scopedChannelMessagesKey, scopedChannelsKey } from "./scopedSpaceQueryRuntime";
@@ -54,8 +59,9 @@ function useTravelTarget(): string | null {
  *
  * It is also the one owner the feature's route-query wiring mounts on
  * (`useScopedRouteQuerySync`), and it returns to `/spaces` with a notice
- * once the open Space leaves the list (this account left, or its kick or
- * ban arrived; `scopedSpaceDeparture.ts`). The cached lists' refetch on
+ * once the open Space leaves the list (this account left, its kick or ban
+ * arrived, or its owner deleted it; `scopedSpaceDeparture.ts` says which,
+ * and the notice says so). The cached lists' refetch on
  * their invalidations is the shell's (`useScopedSpacesInvalidationOwner` in
  * `DesktopShell`), not the route's: it runs on every route.
  */
@@ -94,22 +100,27 @@ export function ScopedSpacesRoute({
 
   // -- departure ---------------------------------------------------------------------
   const lastListedSpace = useRef<ScopedListedSpace | null>(null);
-  const [departedSpaceName, setDepartedSpaceName] = useState<string | null>(null);
+  const [departed, setDeparted] = useState<{ name: string; reason: ScopedDepartureReason } | null>(null);
   useEffect(() => {
     lastListedSpace.current = null;
-    setDepartedSpaceName(null);
+    setDeparted(null);
   }, [accountId]);
   useEffect(() => {
-    if (activeSpaceId !== null) setDepartedSpaceName(null);
+    if (activeSpaceId !== null) setDeparted(null);
   }, [activeSpaceId]);
   useEffect(() => {
     if (activeSpaceId === null) return;
-    const check = checkScopedSpaceDeparture(listEntry, activeSpaceId, lastListedSpace.current);
+    const check = checkScopedSpaceDeparture(
+      listEntry,
+      activeSpaceId,
+      lastListedSpace.current,
+      wasScopedSpaceDeleted,
+    );
     if (check.kind === "listed") {
       lastListedSpace.current = check.space;
     } else if (check.kind === "departed") {
       lastListedSpace.current = null;
-      setDepartedSpaceName(check.name);
+      setDeparted({ name: check.name, reason: check.reason });
       void navigate(productRoutePaths.spaces, { replace: true, state: productLocationState(accountId) });
     }
   }, [accountId, activeSpaceId, listEntry, navigate]);
@@ -186,8 +197,8 @@ export function ScopedSpacesRoute({
     edge = { kind: "invalid" };
   } else if (activeSpaceId === null) {
     const phase = scopedListPhase(listEntry, spaces.length);
-    if (departedSpaceName !== null) {
-      edge = { kind: "departed", name: departedSpaceName, onDismiss: () => setDepartedSpaceName(null) };
+    if (departed !== null) {
+      edge = { kind: "departed", name: departed.name, reason: departed.reason, onDismiss: () => setDeparted(null) };
     } else if (phase === "loading") {
       edge = { kind: "spaces-loading" };
     } else if (phase === "error") {

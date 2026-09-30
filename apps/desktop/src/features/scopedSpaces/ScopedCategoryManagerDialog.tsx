@@ -18,7 +18,8 @@ import {
 } from "./scopedCategoryActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
-const CATEGORY_NAME_MAX = 200;
+/** A category name field takes at most this many characters. */
+export const CATEGORY_NAME_MAX = 200;
 
 /**
  * The owner's category manager (design-system 10.5, ADR 0055 plan slice

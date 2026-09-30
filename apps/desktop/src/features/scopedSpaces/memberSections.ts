@@ -20,6 +20,7 @@ import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import type { ExperienceId } from "../../shared/theme/experiences";
 
+import { resolveMemberLook, type ResolvedMemberLook } from "./roleLookModel";
 import { scopedMemberRoles } from "./scopedRoleModel";
 import { scopedAuthor, type ScopedAuthorKind, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
 
@@ -39,6 +40,8 @@ export interface MemberView {
   isAdmin: boolean;
   /** The Space's roles the member holds, in the Space's role order (empty until the roles are loaded). */
   roles: readonly ScopedRoleSummary[];
+  /** What the member's name wears and which hoisted role groups it (test round 1, T10). */
+  look: ResolvedMemberLook;
   presence: MemberPresence;
   /** The member's newest signed announcement; `null` when hidden, never seen, or unknown. */
   lastSeenMs: number | null;
@@ -84,6 +87,7 @@ export function memberViews(
       isOwner: member.isOwner,
       isAdmin: member.isAdmin,
       roles: scopedMemberRoles(member, roles),
+      look: resolveMemberLook(member.roleIds, roles),
       presence: state,
       lastSeenMs: state === "offline" ? (row?.lastSeenMs ?? null) : null,
       path: link?.path ?? null,
@@ -135,13 +139,22 @@ export function createMemberViewCache(): typeof memberViews {
   };
 }
 
-/** The groups a panel shows. `all` is the one group before presence answers. */
-export type MemberSectionId = "all" | "online" | "direct" | "relayed" | "reachable" | "offline";
+/**
+ * The groups a panel shows. `all` is the one group before presence answers; `role` is the group
+ * of a hoisted role's online members (test round 1, T10), one per such role.
+ */
+export type MemberSectionId =
+  | "all"
+  | "online"
+  | "direct"
+  | "relayed"
+  | "reachable"
+  | "offline"
+  | "role";
 
-export interface MemberSection {
-  id: MemberSectionId;
-  rows: MemberView[];
-}
+export type MemberSection =
+  | { id: "role"; rows: MemberView[]; role: ScopedRoleSummary }
+  | { id: Exclude<MemberSectionId, "role">; rows: MemberView[]; role?: undefined };
 
 /**
  * How an experience groups its members: by presence (online, offline), or,
@@ -193,11 +206,19 @@ function byName(collator: Intl.Collator) {
  * sort by standing, then name; offline ones by who was seen last (hidden and
  * never-seen ones after), then name. `locale` orders names as the reader
  * reads them.
+ *
+ * A hoisted role in `roles` (the Space's role list, top role first) gets a
+ * group of its own above the rest, as on Discord: its online members, each
+ * in the first hoisted role they hold, and nobody twice. The groups of the
+ * hoisted roles come in role order; an offline member of one stays among the
+ * offline, and before presence answers the one `all` group makes no claim
+ * about who is here, so it makes none about a role's members either.
  */
 export function memberSections(
   views: readonly MemberView[],
   grouping: MemberGrouping,
   locale: string,
+  roles: readonly ScopedRoleSummary[],
 ): MemberSection[] {
   const collator = new Intl.Collator(locale, { sensitivity: "base" });
   const named = byName(collator);
@@ -207,20 +228,33 @@ export function memberSections(
   if (views.every((view) => view.presence === "unknown")) {
     return views.length === 0 ? [] : [{ id: "all", rows: [...views].sort(byStanding) }];
   }
-  const online = views.filter((view) => view.presence === "online").sort(byStanding);
+  const everyoneOnline = views.filter((view) => view.presence === "online").sort(byStanding);
   const offline = views.filter((view) => view.presence !== "online").sort(bySeen);
-  const sections: MemberSection[] =
-    grouping === "presence"
-      ? [{ id: "online", rows: online }]
+  const roleSections = roles
+    .filter((role) => role.hoist)
+    .map(
+      (role): MemberSection => ({
+        id: "role",
+        role,
+        rows: everyoneOnline.filter((view) => view.look.hoistRoleId === role.roleId),
+      }),
+    );
+  const placed = new Set(roleSections.flatMap((section) => section.rows));
+  const online = everyoneOnline.filter((view) => !placed.has(view));
+  const sections: MemberSection[] = [
+    ...roleSections,
+    ...(grouping === "presence"
+      ? [{ id: "online" as const, rows: online }]
       : [
-          { id: "direct", rows: online.filter((view) => view.path === "direct") },
-          { id: "relayed", rows: online.filter((view) => view.path === "relayed") },
+          { id: "direct" as const, rows: online.filter((view) => view.path === "direct") },
+          { id: "relayed" as const, rows: online.filter((view) => view.path === "relayed") },
           {
-            id: "reachable",
+            id: "reachable" as const,
             rows: online.filter((view) => view.path !== "direct" && view.path !== "relayed"),
           },
-        ];
-  sections.push({ id: "offline", rows: offline });
+        ]),
+    { id: "offline", rows: offline },
+  ];
   return sections.filter((section) => section.rows.length > 0);
 }
 
@@ -301,8 +335,19 @@ export const MEMBER_METRICS: Record<ExperienceId, MemberMetrics> = {
   relay: { row: 42, head: 32, gap: 0, avatar: 32 },
 };
 
+/** A group's heading in the flat list; a `role` group's names the hoisted role. */
+export type MemberHeadItem = {
+  kind: "head";
+  key: string;
+  count: number;
+  first: boolean;
+} & (
+  | { section: "role"; role: ScopedRoleSummary }
+  | { section: Exclude<MemberSectionId, "role">; role: null }
+);
+
 export type MemberListItem =
-  | { kind: "head"; key: string; section: MemberSectionId; count: number; first: boolean }
+  | MemberHeadItem
   | { kind: "row"; key: string; section: MemberSectionId; view: MemberView };
 
 /**
@@ -314,13 +359,11 @@ export function memberListItems(sections: readonly MemberSection[], headings = t
   const items: MemberListItem[] = [];
   sections.forEach((section, index) => {
     if (headings) {
-      items.push({
-        kind: "head",
-        key: `head:${section.id}`,
-        section: section.id,
-        count: section.rows.length,
-        first: index === 0,
-      });
+      const group =
+        section.id === "role"
+          ? ({ key: `head:role:${section.role.roleId}`, section: section.id, role: section.role } as const)
+          : ({ key: `head:${section.id}`, section: section.id, role: null } as const);
+      items.push({ kind: "head", count: section.rows.length, first: index === 0, ...group });
     }
     for (const view of section.rows) {
       items.push({ kind: "row", key: `row:${view.accountId}`, section: section.id, view });

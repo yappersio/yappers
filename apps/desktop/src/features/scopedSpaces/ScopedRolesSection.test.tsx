@@ -104,31 +104,53 @@ describe("spaceSettingsSections", () => {
     ]);
   });
 
-  it("gives a manage_space holder the history switch, and no Roles without manage_roles", () => {
+  it("gives a manage_space holder Joining and the history switch, and no Roles without manage_roles", () => {
     expect(spaceSettingsSections(false, ["manage_space", "send_message"])).toEqual([
       "space",
+      "joining",
       "history",
       "members",
     ]);
     expect(spaceSettingsSections(false, ["send_message", "view_channel"])).toEqual(["space", "members"]);
   });
 
+  it("gives a manage_channels holder Categories, and nothing about joining", () => {
+    expect(spaceSettingsSections(false, ["manage_channels", "send_message"])).toEqual([
+      "space",
+      "categories",
+      "members",
+    ]);
+  });
+
   it("gives an invite holder the join requests, and not Categories or Joining", () => {
     expect(spaceSettingsSections(false, ["invite"])).toEqual(["space", "requests", "members"]);
     expect(spaceSettingsSections(false, ["invite", "manage_roles", "manage_space"])).toEqual([
       "space",
+      "joining",
       "requests",
       "history",
       "roles",
       "members",
     ]);
   });
+
+  it("gives an Admin, who holds every permission but is not the owner, every section", () => {
+    expect(spaceSettingsSections(false, SCOPED_PERMISSIONS)).toEqual(
+      spaceSettingsSections(true, SCOPED_PERMISSIONS),
+    );
+  });
+
+  it("gives a plain member with the default permissions none of the manager's sections", () => {
+    expect(
+      spaceSettingsSections(false, ["add_reactions", "join_voice", "send_message", "speak", "view_channel"]),
+    ).toEqual(["space", "members"]);
+  });
 });
 
 describe("canOpenSpaceSettings", () => {
-  it("opens for the owner and for a holder of invite, manage_space or manage_roles", () => {
+  it("opens for the owner and for a holder of manage_channels, invite, manage_space or manage_roles", () => {
     expect(canOpenSpaceSettings(true, SCOPED_PERMISSIONS)).toBe(true);
-    for (const permission of ["invite", "manage_space", "manage_roles"] as const) {
+    for (const permission of ["manage_channels", "invite", "manage_space", "manage_roles"] as const) {
       expect(canOpenSpaceSettings(false, [permission, "send_message"])).toBe(true);
     }
   });

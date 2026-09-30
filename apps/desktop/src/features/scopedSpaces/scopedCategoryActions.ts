@@ -13,6 +13,7 @@ import {
   scopedRenameCategory,
 } from "../../bridge/scopedCategoriesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
+import { uiSound } from "../../app/sounds/uiSounds";
 
 import type { ScopedChannelMoveNeighbors } from "./scopedChannelOrder";
 import type { ScopedActionResult } from "./scopedSpaceActions";
@@ -27,6 +28,7 @@ export async function createScopedCategoryAction(
   try {
     const response = await scopedCreateCategory(spaceId, name);
     await fetchScopedSpaceChannels(store, spaceId);
+    uiSound("created");
     return { ok: true, categoryId: response.categoryId };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };
@@ -56,6 +58,7 @@ export async function archiveScopedCategoryAction(
   try {
     await scopedArchiveCategory(spaceId, categoryId);
     await fetchScopedSpaceChannels(store, spaceId);
+    uiSound("deleted");
     return { ok: true };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };

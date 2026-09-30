@@ -5,19 +5,21 @@ import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 
 import { ScopedChannelAccessSection } from "./ScopedChannelAccessSection";
+import { ScopedChannelIconSection } from "./ScopedChannelIconSection";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 
 /**
  * The open channel's settings in the context column (design-system 10.6,
  * ADR 0055 plan slice S36c), for an account holding `manage_channels`: the
- * header "#name settings" with close, then the Access section. The route
- * keys it by channel, so nothing picked or pending for one channel carries
- * over to the next.
+ * header "#name settings" with close, then the Icon section (test round 1,
+ * T19) and the Access section. The route keys it by channel, so nothing
+ * picked or pending for one channel carries over to the next.
  */
 export function ScopedChannelSettingsPanel({
   spaceId,
   channelId,
   channelName,
+  channelIcon,
   accessEntry,
   membersEntry,
   rolesEntry,
@@ -26,6 +28,8 @@ export function ScopedChannelSettingsPanel({
   spaceId: string;
   channelId: string;
   channelName: string;
+  /** The channel's icon (a library id) now, or `null`. */
+  channelIcon: string | null;
   accessEntry: ScopedQueryEntry | null;
   membersEntry: ScopedQueryEntry | null;
   rolesEntry: ScopedQueryEntry | null;
@@ -50,6 +54,7 @@ export function ScopedChannelSettingsPanel({
         />
       </header>
       <div data-scope="space-channel-settings" data-part="body">
+        <ScopedChannelIconSection spaceId={spaceId} channelId={channelId} icon={channelIcon} />
         <ScopedChannelAccessSection
           spaceId={spaceId}
           channelId={channelId}

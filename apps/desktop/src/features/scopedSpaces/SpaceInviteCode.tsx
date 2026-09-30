@@ -1,4 +1,4 @@
-import { Link2, RefreshCw, XCircle } from "lucide-react";
+import { Copy, RefreshCw, XCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
@@ -10,14 +10,21 @@ import {
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
-import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubButton, type HubButtonState } from "../../shared/ui/primitive/HubButton";
+import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
+import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
+import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
-import { ShortCodeCard, useCopyAction } from "../shortCodes/ShortCodeCard";
+import { useCopyAction } from "../shortCodes/ShortCodeCard";
 
+import { expiryTimerDelay, remainingTime } from "./inviteShare";
+import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
+import { useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { createScopedJoinLinkAction } from "./scopedSpaceSettingsActions";
+import { useLocalAccountId } from "./useInviteFlow";
 
 /** The QR's size beside the code in the invite dialog. */
-const INVITE_QR_SIZE = 112;
+const INVITE_QR_SIZE = 104;
 
 /**
  * The join-link code this device already shares for a Space (pure): a live
@@ -39,25 +46,162 @@ type CodeState =
   | { phase: "loading" }
   | { phase: "ready"; code: SpaceShortCode }
   | { phase: "failed"; errorCode: string }
-  | { phase: "revoked" };
+  | { phase: "revoked" }
+  | { phase: "expired" };
+
+/** The long join link behind "Show full link": not made until it is asked for. */
+export type LinkState =
+  | { phase: "idle" }
+  | { phase: "loading" }
+  | { phase: "ready"; text: string }
+  | { phase: "failed"; errorCode: string };
+
+/** The name of the Space on screen, as the Space list holds it; "" until it is read. */
+function useSpaceName(spaceId: string): string {
+  const accountId = useLocalAccountId();
+  const list = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
+  return list?.kind === "spaceList"
+    ? (list.spaces.find((space) => space.spaceId === spaceId)?.name ?? "")
+    : "";
+}
+
+export interface InviteCodeViewProps {
+  code: string;
+  /** When it stops working, in words. */
+  works: string;
+  copyState: HubButtonState;
+  /** What went wrong with the last copy, else null. */
+  problem: string | null;
+  linkOpen: boolean;
+  link: LinkState;
+  onCopy(): void;
+  onRevoke(): void;
+  onLinkOpenChange(open: boolean): void;
+  onLinkRetry(): void;
+}
 
 /**
- * The invite dialog's short code (plan slice FF1): the Space's join link as
- * a code people can read out or type (`XXXX-XXXX`), with Copy code, its QR
- * and when it stops working; Copy long link makes and copies the long join
- * link as the fallback, and Revoke code (confirmed) stops sharing it, with
- * New code after. A code this device already shares is reused; one is made
- * only when there is none. Answers for an earlier Space never land.
+ * The code as the dialog shows it (test round 1 T41): large and readable in the look's mono face, its
+ * QR beside it, when it stops working and who can use it in plain words, Copy invite text and
+ * Revoke code, and the long link collapsed behind "Show full link".
+ */
+export function InviteCodeView({
+  code,
+  works,
+  copyState,
+  problem,
+  linkOpen,
+  link,
+  onCopy,
+  onRevoke,
+  onLinkOpenChange,
+  onLinkRetry,
+}: InviteCodeViewProps) {
+  const { messages } = useI18n();
+  const text = messages.inviteFlow.share;
+  return (
+    <div data-scope="invite-code" data-part="root">
+      <div data-scope="invite-code" data-part="card">
+        <div data-scope="invite-code" data-part="main">
+          <p data-scope="invite-code" data-part="code" translate="no">
+            {code}
+          </p>
+          <p data-scope="invite-code" data-part="works" data-type="caption">
+            {works}
+          </p>
+          <p data-scope="invite-code" data-part="uses" data-type="caption">
+            {text.usesAnyone}
+          </p>
+          <div data-scope="invite-code" data-part="actions">
+            <HubButton
+              type="button"
+              variant="primary"
+              size="sm"
+              icon={<Copy aria-hidden="true" size={14} />}
+              state={copyState}
+              doneLabel={text.copied}
+              onClick={onCopy}
+            >
+              {text.copyText}
+            </HubButton>
+            <HubButton
+              type="button"
+              variant="quiet"
+              size="sm"
+              icon={<XCircle aria-hidden="true" size={14} />}
+              onClick={onRevoke}
+            >
+              {text.revoke}
+            </HubButton>
+          </div>
+        </div>
+        <HubQrFrame value={code} label={text.qr(code)} size={INVITE_QR_SIZE} />
+      </div>
+      <p data-scope="invite-code" data-part="message" role="status">
+        {problem}
+      </p>
+      <HubDisclosure
+        open={linkOpen}
+        onOpenChange={onLinkOpenChange}
+        trigger={linkOpen ? text.hideLink : text.showLink}
+      >
+        <div data-scope="invite-code" data-part="link">
+          {link.phase === "ready" ? (
+            <HubCopyField
+              value={link.text}
+              label={text.linkLabel}
+              copyLabel={messages.scopedSpaces.copyLink}
+              copiedLabel={text.copied}
+              failedLabel={text.copyFailed}
+            />
+          ) : link.phase === "failed" ? (
+            <>
+              <p data-scope="invite-code" data-part="message" role="alert">
+                {messages.scopedSpaces.errorMessage(link.errorCode)}
+              </p>
+              <HubButton
+                type="button"
+                variant="secondary"
+                size="sm"
+                icon={<RefreshCw aria-hidden="true" size={14} />}
+                onClick={onLinkRetry}
+              >
+                {text.retry}
+              </HubButton>
+            </>
+          ) : (
+            <p data-scope="invite-code" data-part="message" role="status">
+              {text.linkPreparing}
+            </p>
+          )}
+        </div>
+      </HubDisclosure>
+    </div>
+  );
+}
+
+/**
+ * The Space's invite code to share yourself (plan slice FF1, test round 1 T41): the join link as a
+ * code people can read out or type (`XXXX-XXXX`, `InviteCodeView`). Copy writes a short friendly
+ * text -- the code, how to join with it, and the long link as the last line -- and "Show full link"
+ * opens the long join link, made only when asked for and kept after. Revoke code (confirmed) stops
+ * sharing the code, with New code after; a code that ran out while the dialog stayed open says so
+ * and offers a new one. A code this device already shares is reused; one is made only when there
+ * is none. Answers for an earlier Space never land.
  */
 export function SpaceInviteCode({ spaceId }: { spaceId: string }) {
   const { messages, localeTag } = useI18n();
-  const text = messages.shortCodes;
+  const text = messages.inviteFlow.share;
   const spaces = messages.scopedSpaces;
   const confirm = useConfirm();
+  const spaceName = useSpaceName(spaceId);
   const [state, setState] = useState<CodeState>({ phase: "loading" });
-  const [linkErrorCode, setLinkErrorCode] = useState<string | null>(null);
-  const copyLink = useCopyAction(text.longLinkCopied);
+  const [link, setLink] = useState<LinkState>({ phase: "idle" });
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const copy = useCopyAction(text.copied);
   const generationRef = useRef(0);
+  const linkPromise = useRef<Promise<string | null> | null>(null);
 
   const create = useCallback(async () => {
     const generation = generationRef.current;
@@ -76,7 +220,10 @@ export function SpaceInviteCode({ spaceId }: { spaceId: string }) {
     const generation = generationRef.current + 1;
     generationRef.current = generation;
     setState({ phase: "loading" });
-    setLinkErrorCode(null);
+    setLink({ phase: "idle" });
+    setLinkOpen(false);
+    setNote(null);
+    linkPromise.current = null;
     void spaceShortCodes(spaceId).then(
       (codes) => {
         if (generationRef.current !== generation) return;
@@ -91,19 +238,64 @@ export function SpaceInviteCode({ spaceId }: { spaceId: string }) {
     );
   }, [create, spaceId]);
 
+  // The code runs out while the dialog is open: say so and offer a new one.
+  const shownCode = state.phase === "ready" ? state.code : null;
+  useEffect(() => {
+    if (shownCode === null) return undefined;
+    const timer = setTimeout(
+      () =>
+        setState((current) =>
+          current.phase === "ready" && current.code.code === shownCode.code
+            ? { phase: "expired" }
+            : current,
+        ),
+      expiryTimerDelay(shownCode.expiresAtMs, Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [shownCode]);
+
+  // The long join link, made the first time it is wanted (to show or to copy) and kept after.
+  const ensureLink = useCallback((): Promise<string | null> => {
+    if (linkPromise.current !== null) return linkPromise.current;
+    const generation = generationRef.current;
+    setLink({ phase: "loading" });
+    const promise = createScopedJoinLinkAction(spaceId).then((result) => {
+      if (generationRef.current !== generation) return null;
+      if (result.ok) {
+        setLink({ phase: "ready", text: result.linkText });
+        return result.linkText;
+      }
+      // A failure is not remembered: asking again tries again.
+      linkPromise.current = null;
+      setLink({ phase: "failed", errorCode: result.errorCode });
+      return null;
+    });
+    linkPromise.current = promise;
+    return promise;
+  }, [spaceId]);
+
   if (state.phase === "loading") {
     return (
-      <div data-scope="short-code" data-part="loading" role="status" aria-label={text.spaceCodePreparing}>
+      <div data-scope="invite-code" data-part="loading" role="status" aria-label={text.preparing}>
         <HubSkeleton shape="rect" />
       </div>
     );
   }
-  if (state.phase === "failed" || state.phase === "revoked") {
-    const failed = state.phase === "failed";
+  if (state.phase !== "ready") {
+    const message =
+      state.phase === "failed"
+        ? spaces.errorMessage(state.errorCode)
+        : state.phase === "revoked"
+          ? text.revoked
+          : text.expiredNotice;
     return (
-      <div data-scope="short-code" data-part="empty">
-        <p data-scope="short-code" data-part="message" role={failed ? "alert" : "status"}>
-          {failed ? spaces.errorMessage(state.errorCode) : text.revoked}
+      <div data-scope="invite-code" data-part="empty">
+        <p
+          data-scope="invite-code"
+          data-part="message"
+          role={state.phase === "failed" ? "alert" : "status"}
+        >
+          {message}
         </p>
         <HubButton
           type="button"
@@ -112,81 +304,65 @@ export function SpaceInviteCode({ spaceId }: { spaceId: string }) {
           icon={<RefreshCw aria-hidden="true" size={14} />}
           onClick={() => void create()}
         >
-          {failed ? text.spaceCodeRetry : text.newCode}
+          {state.phase === "failed" ? text.retry : text.newCode}
         </HubButton>
       </div>
     );
   }
 
   const code = state.code;
-  const expires = new Intl.DateTimeFormat(localeTag, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(code.expiresAtMs);
   const generation = generationRef.current;
+  const remaining = remainingTime(code.expiresAtMs, Date.now());
+  const until = new Intl.DateTimeFormat(
+    localeTag,
+    remaining.unit === "days" || remaining.unit === "expired"
+      ? { month: "short", day: "numeric" }
+      : { hour: "numeric", minute: "2-digit" },
+  ).format(code.expiresAtMs);
   return (
-    <>
-      <ShortCodeCard
-        kind="space"
-        code={code.code}
-        caption={text.spaceCodeExpires(expires)}
-        qrSize={INVITE_QR_SIZE}
-        actions={
-          <>
-            <HubButton
-              type="button"
-              variant="secondary"
-              size="sm"
-              icon={<Link2 aria-hidden="true" size={14} />}
-              state={copyLink.state}
-              doneLabel={text.longLinkCopied}
-              onClick={() =>
-                copyLink.copy(async () => {
-                  setLinkErrorCode(null);
-                  const result = await createScopedJoinLinkAction(spaceId);
-                  if (result.ok) return result.linkText;
-                  if (generationRef.current === generation) setLinkErrorCode(result.errorCode);
-                  return null;
-                })
-              }
-            >
-              {text.copyLongLink}
-            </HubButton>
-            <HubButton
-              type="button"
-              variant="quiet"
-              size="sm"
-              icon={<XCircle aria-hidden="true" size={14} />}
-              onClick={() =>
-                void confirm({
-                  title: text.revokeTitle,
-                  description: text.revokeDetail,
-                  confirmLabel: text.revokeConfirm,
-                  tone: "danger",
-                  action: async () => {
-                    try {
-                      await revokeSpaceShortCode(code.code);
-                    } catch (error) {
-                      return { ok: false, message: spaces.errorMessage(commandErrorCode(error)) };
-                    }
-                    if (generationRef.current === generation) setState({ phase: "revoked" });
-                    return { ok: true };
-                  },
-                })
-              }
-            >
-              {text.revokeCode}
-            </HubButton>
-          </>
-        }
-      />
-      <p data-scope="short-code" data-part="message" role={linkErrorCode !== null ? "alert" : undefined}>
-        {linkErrorCode !== null
-          ? spaces.errorMessage(linkErrorCode)
-          : copyLink.state === "failed"
-            ? text.copyFailed
-            : null}
-      </p>
-    </>
+    <InviteCodeView
+      code={code.code}
+      works={text.works(remaining, until)}
+      copyState={copy.state}
+      problem={copy.state === "failed" ? text.copyFailed : note}
+      linkOpen={linkOpen}
+      link={link}
+      onCopy={() =>
+        copy.copy(async () => {
+          setNote(null);
+          const long = await ensureLink();
+          if (generationRef.current !== generation) return null;
+          if (long === null) setNote(text.copiedWithoutLink);
+          return text.invitation(
+            spaceName !== "" ? spaceName : text.thisSpace,
+            code.code,
+            spaces.joinWithLink,
+            long,
+          );
+        })
+      }
+      onRevoke={() =>
+        void confirm({
+          title: text.revokeTitle,
+          description: text.revokeDetail,
+          confirmLabel: text.revokeConfirm,
+          tone: "danger",
+          action: async () => {
+            try {
+              await revokeSpaceShortCode(code.code);
+            } catch (error) {
+              return { ok: false, message: spaces.errorMessage(commandErrorCode(error)) };
+            }
+            if (generationRef.current === generation) setState({ phase: "revoked" });
+            return { ok: true };
+          },
+        })
+      }
+      onLinkOpenChange={(next) => {
+        setLinkOpen(next);
+        if (next && link.phase !== "ready") void ensureLink();
+      }}
+      onLinkRetry={() => void ensureLink()}
+    />
   );
 }

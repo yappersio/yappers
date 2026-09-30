@@ -18,7 +18,10 @@ import { ScopedJoinRequestsList } from "./ScopedJoinRequestsList";
 import { ScopedSpaceMembersSection } from "./ScopedOwnershipTransfer";
 import { ScopedRolesSection } from "./ScopedRolesSection";
 import { ScopedSpaceAvatarEditor } from "./ScopedSpaceAvatarEditor";
+import { ScopedSpaceDeleteZone } from "./ScopedSpaceDeleteZone";
+import { ScopedSpaceNameField } from "./ScopedSpaceNameField";
 import { SpaceBackdropDialog } from "./SpaceBackdropDialog";
+import { scopedSpaceCapabilities } from "./scopedSpaceCapabilities";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 
 export type SpaceSettingsSectionId =
@@ -33,28 +36,32 @@ export type SpaceSettingsSectionId =
 /**
  * The Space settings sections an account may open, in order (pure,
  * design-system 10.5; the gating of ADR 0055 plan slices S7b2c, S35d and
- * S36b): the owner's Space (avatar, backdrop), Categories and Joining; Join
- * requests for the owner or an `invite` holder (the backend asks for
- * `invite` to list, approve or deny them); History for the owner or a
- * `manage_space` holder; Roles for a `manage_roles` holder; Members (who owns
- * the Space, and the owner's transfer, S38) for everyone. Anyone else sees
- * Space's device-local backdrop and Members.
+ * S36b, by permission since test round 1, T29c): Categories for a
+ * `manage_channels` holder, Joining and History for a `manage_space` holder;
+ * Join requests for an `invite` holder (the backend asks for `invite` to list,
+ * approve or deny them); Roles for a `manage_roles` holder; Members (who owns
+ * the Space, and the owner's transfer, S38) for everyone, and the Space section
+ * for everyone too -- the Space's name and avatar for a `manage_space` holder
+ * inside it, the device-local backdrop for anyone. The owner and every Admin
+ * hold all these permissions.
  */
 export function spaceSettingsSections(isOwner: boolean, permissions: readonly ScopedPermission[]): SpaceSettingsSectionId[] {
+  const can = scopedSpaceCapabilities({ isOwner, permissions });
   const sections: SpaceSettingsSectionId[] = ["space"];
-  if (isOwner) sections.push("categories", "joining");
-  if (isOwner || permissions.includes("invite")) sections.push("requests");
-  if (isOwner || permissions.includes("manage_space")) sections.push("history");
-  if (permissions.includes("manage_roles")) sections.push("roles");
+  if (can.manageChannels) sections.push("categories");
+  if (can.manageSpace) sections.push("joining");
+  if (can.invite) sections.push("requests");
+  if (can.manageSpace) sections.push("history");
+  if (can.manageRoles) sections.push("roles");
   sections.push("members");
   return sections;
 }
 
 /**
  * Whether Space settings has anything for the account beyond the backdrop and
- * Members everyone sees (pure): the owner, or a holder of `invite`,
- * `manage_space` or `manage_roles`. Derived from the sections themselves, so
- * the Space menu never offers less than the sections allow.
+ * Members everyone sees (pure): a holder of `manage_channels`, `manage_space`,
+ * `invite` or `manage_roles`, the owner among them. Derived from the sections
+ * themselves, so the Space menu never offers less than the sections allow.
  */
 export function canOpenSpaceSettings(
   isOwner: boolean,
@@ -76,11 +83,12 @@ const SECTION_ICONS: Record<SpaceSettingsSectionId, ReactNode> = {
 
 /**
  * Space settings' sections as accordion groups (design-system 10.5), any
- * number open at once, Space open first: the avatar editor and the
- * device-local backdrop; "Manage categories" opening the category manager;
- * the join policy cards and the join link; the pending join requests; the
- * history switch; the roles with their dialogs; the owner and the ownership
- * transfer.
+ * number open at once, Space open first: the name field and the avatar editor
+ * for a `manage_space` holder, and the device-local backdrop; "Manage
+ * categories" opening the category manager; the join policy cards and the join
+ * link; the pending join requests; the history switch; the roles with their
+ * dialogs; the owner and the ownership transfer. Below them, for the owner
+ * only, Delete this Space (test round 1, T29a).
  */
 export function ScopedSpaceSettingsSections({
   spaceId,
@@ -110,6 +118,7 @@ export function ScopedSpaceSettingsSections({
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
   const admin = messages.spaceAdmin;
+  const can = scopedSpaceCapabilities({ isOwner, permissions });
   const [open, setOpen] = useState<readonly string[]>(["space"]);
   const [categoriesOpen, setCategoriesOpen] = useState(false);
   const [backdropOpen, setBackdropOpen] = useState(false);
@@ -117,7 +126,8 @@ export function ScopedSpaceSettingsSections({
   const content: Record<SpaceSettingsSectionId, ReactNode> = {
     space: (
       <div data-scope="space-settings" data-part="section-body">
-        {isOwner && <ScopedSpaceAvatarEditor spaceId={spaceId} spaceName={spaceName} avatar={avatar} />}
+        {can.manageSpace && <ScopedSpaceNameField spaceId={spaceId} spaceName={spaceName} />}
+        {can.manageSpace && <ScopedSpaceAvatarEditor spaceId={spaceId} spaceName={spaceName} avatar={avatar} />}
         <div data-scope="space-settings" data-part="setting">
           <span data-scope="space-settings" data-part="setting-text">
             <b>{admin.backdropLabel}</b>
@@ -171,7 +181,8 @@ export function ScopedSpaceSettingsSections({
   return (
     <>
       <HubAccordion mode="multiple" items={items} value={open} onValueChange={setOpen} />
-      {isOwner && (
+      {can.deleteSpace && <ScopedSpaceDeleteZone spaceId={spaceId} spaceName={spaceName} />}
+      {can.manageChannels && (
         <ScopedCategoryManagerDialog
           spaceId={spaceId}
           categories={categories}

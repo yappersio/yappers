@@ -7,6 +7,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
 import { HubPopover } from "../../shared/ui/primitive/HubPopover";
 
+import { ScopedRoleLabel } from "./ScopedRoleName";
 import { setScopedMemberRoleAction } from "./scopedRoleActions";
 import { scopedRoleToggleEnabled } from "./scopedRoleModel";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
@@ -173,7 +174,7 @@ export function ScopedMemberRolesList({
                   checked={assigned}
                   disabled={!grantable || (pendingRoleId !== null && !pending)}
                   busy={pending}
-                  label={role.name}
+                  label={<ScopedRoleLabel role={role} />}
                   description={
                     pending ? text.roleUpdating : grantable ? undefined : text.roleNotGrantableHint
                   }

@@ -35,6 +35,7 @@ import { placeOfSpace } from "../../app/shell/spaceTravel";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { userTextLang } from "../../shared/theme/userTextLang";
+import { GameIconWithFallback } from "../../shared/ui/icons/game/GameIconWithFallback";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
@@ -429,7 +430,7 @@ const ConnectedVoiceTile = memo(function ConnectedVoiceTile({
   channelId: string;
 }) {
   const speaking = useVoiceSpeaking(spaceId, channelId, tile.key);
-  return <ScopedVoiceTile tile={tile} speaking={speaking} />;
+  return <ScopedVoiceTile tile={tile} speaking={speaking} spaceId={spaceId} />;
 });
 
 const ConnectedVoiceListRow = memo(function ConnectedVoiceListRow({
@@ -442,7 +443,7 @@ const ConnectedVoiceListRow = memo(function ConnectedVoiceListRow({
   channelId: string;
 }) {
   const speaking = useVoiceSpeaking(spaceId, channelId, tile.key);
-  return <ScopedVoiceListRow tile={tile} speaking={speaking} />;
+  return <ScopedVoiceListRow tile={tile} speaking={speaking} spaceId={spaceId} />;
 });
 
 /** The name the live sign shows: the first speaker who is not this device, else this device. */
@@ -697,7 +698,11 @@ export function ScopedVoiceStageView({
         <div data-scope="voice-stage" data-part="header">
           <div data-scope="voice-stage" data-part="heading">
             <span data-scope="voice-stage" data-part="header-icon" aria-hidden="true">
-              <Volume2 size={18} />
+              <GameIconWithFallback
+                id={view.channel?.icon ?? null}
+                size={18}
+                fallback={<Volume2 size={18} />}
+              />
             </span>
             {view.channelNumber !== null && (
               <span data-scope="voice-stage" data-part="kicker" aria-hidden="true">

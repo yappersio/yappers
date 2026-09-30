@@ -5,6 +5,7 @@ import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { userTextLang } from "../../shared/theme/userTextLang";
+import { GameIconWithFallback } from "../../shared/ui/icons/game/GameIconWithFallback";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import {
   HubContextMenuLayer,
@@ -16,7 +17,11 @@ import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 
 import { ScopedVoiceBlockedTag } from "./ScopedBlockedNotice";
+import { isTouchContextMenu } from "./ScopedChannelMoveControls";
+import { useNameLook } from "./ScopedRoleName";
+import { ScopedUnreadCount } from "./ScopedUnreadCount";
 import { scopedVoiceDeviceKey, scopedVoiceLinkNotice } from "./scopedVoiceModel";
+import { VoiceLocalMuteFlag, useVoiceParticipantMenu } from "./ScopedVoiceParticipantMenu";
 import { VoiceClock, useEarliestSeen } from "./ScopedVoiceStage";
 import { voiceChannelLiveSince, voiceFirstName, voiceJoinOrder } from "./voiceStageModel";
 
@@ -35,9 +40,11 @@ type MenuState = { position: ContextMenuPosition; anchor: HTMLElement | null } |
  * channel how long it has been live as far as this device knows.
  *
  * The row's actions menu (right-click, the Menu key or Shift+F10), as the
- * text channels' rows have it: "Channel settings" when `onOpenSettings` is
- * given (an account that may manage channels), then `menuEntries` (the
- * list's own entries, such as moving the channel).
+ * text channels' rows have it: `menuEntries`, the list's own entries for an
+ * account that may manage channels (edit, settings, moves, delete), none for
+ * anyone else. `unreadCount` draws the unread circle in the row's end when
+ * it is above zero (test round 1, T40). Each participant under it has a menu
+ * of its own (volume, Mute for me and the person actions in `spaceId`).
  */
 export function ScopedVoiceChannelItem({
   channel,
@@ -49,8 +56,9 @@ export function ScopedVoiceChannelItem({
   participantName,
   onJoin,
   onOpenStage,
+  spaceId,
   active = false,
-  onOpenSettings,
+  unreadCount = 0,
   menuEntries = [],
 }: {
   channel: ScopedChannelSummary;
@@ -65,11 +73,13 @@ export function ScopedVoiceChannelItem({
   onJoin(): void;
   /** Opens this channel's voice stage (its route); the row then also opens it (D9). */
   onOpenStage?(): void;
+  /** The Space of the channel: the participants' menus offer their person actions in it. */
+  spaceId?: string;
   /** Whether the route shows this channel now. */
   active?: boolean;
-  /** Opens this channel's settings panel; `null` while the account may not manage channels. */
-  onOpenSettings: (() => void) | null;
-  /** More entries for the row's actions menu, after "Channel settings". */
+  /** The channel's unread messages the reader has not seen; a voice channel carries none today. */
+  unreadCount?: number;
+  /** The row's actions menu; none while the account may not manage channels. */
   menuEntries?: readonly HubMenuEntry[];
 }) {
   const { messages } = useI18n();
@@ -86,12 +96,7 @@ export function ScopedVoiceChannelItem({
     connected ? voiceChannelLiveSince(participants) : null,
   );
   const blocked = busy && !connected;
-  const entries: HubMenuEntry[] = [
-    ...(onOpenSettings === null
-      ? []
-      : [{ id: "settings", label: text.channelSettings, onSelect: onOpenSettings }]),
-    ...menuEntries,
-  ];
+  const entries = menuEntries;
 
   function activate(event: MouseEvent<HTMLButtonElement>) {
     if (blocked) {
@@ -120,6 +125,9 @@ export function ScopedVoiceChannelItem({
         onContextMenu={(event: MouseEvent<HTMLButtonElement>) => {
           if (entries.length === 0) return;
           event.preventDefault();
+          // A long press on a touch screen drags the row, or opens this menu once the finger
+          // lifts (`startRowDrag`); the browser's own long-press menu event comes too early.
+          if (isTouchContextMenu(event)) return;
           setMenu({ position: { x: event.clientX, y: event.clientY }, anchor: null });
         }}
         onKeyDown={(event: KeyboardEvent<HTMLButtonElement>) => {
@@ -131,7 +139,7 @@ export function ScopedVoiceChannelItem({
         }}
       >
         <span data-scope="voice-channel" data-part="icon" aria-hidden="true">
-          <Volume2 size={16} />
+          <GameIconWithFallback id={channel.icon} size={16} fallback={<Volume2 size={16} />} />
         </span>
         <span
           data-scope="voice-channel"
@@ -165,6 +173,9 @@ export function ScopedVoiceChannelItem({
               {text.joinHint}
             </span>
           )}
+          {unreadCount > 0 && (
+            <ScopedUnreadCount count={unreadCount} describe={messages.scopedSpaces.unreadCount} />
+          )}
         </span>
       </button>
       {ordered.length > 0 && (
@@ -182,12 +193,13 @@ export function ScopedVoiceChannelItem({
                 name={participantName(participant)}
                 speaking={speaking.has(key)}
                 last={index === ordered.length - 1}
+                spaceId={spaceId}
               />
             );
           })}
         </ul>
       )}
-      {menu !== null && (
+      {menu !== null && entries.length > 0 && (
         <HubContextMenuLayer
           label={text.channelActions(channel.name)}
           items={entries}
@@ -209,18 +221,23 @@ export function ScopedVoiceChannelItem({
  * relayed link warns, with a tooltip saying why; a link still connecting or
  * reconnecting shows a quiet dot. Someone the reader blocked carries the
  * Blocked notice by the name. `last` marks the list's last row (Night
- * Transit's branch ends there).
+ * Transit's branch ends there). Anyone but this device opens a menu of the
+ * person (right-click, the Menu key or Shift+F10): their volume here, Mute
+ * for me, and the person actions of `spaceId`; a person muted for me wears a
+ * flag.
  */
 export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow({
   participant,
   name,
   speaking,
   last = false,
+  spaceId,
 }: {
   participant: ScopedVoiceParticipant;
   name: string;
   speaking: boolean;
   last?: boolean;
+  spaceId?: string;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
@@ -233,6 +250,13 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
       : null;
   });
   const shown = ownName !== null && ownName.trim() !== "" ? ownName : name;
+  const look = useNameLook(participant.accountId);
+  const menu = useVoiceParticipantMenu({
+    accountId: participant.accountId,
+    name: shown,
+    isLocal: participant.isLocal,
+    spaceId: spaceId ?? null,
+  });
 
   return (
     <li
@@ -241,6 +265,7 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
       data-speaking={speaking ? "true" : "false"}
       data-local={participant.isLocal ? "" : undefined}
       data-last={last ? "" : undefined}
+      {...menu.targetProps}
     >
       <span data-scope="voice-participant" data-part="branch" aria-hidden="true" />
       <HubAvatar
@@ -256,6 +281,7 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
           data-part="name-full"
           data-truncate=""
           lang={userTextLang(shown)}
+          style={look.style}
         >
           {shown}
         </span>
@@ -264,10 +290,12 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
           data-part="name-first"
           data-truncate=""
           lang={userTextLang(shown)}
+          style={look.style}
           aria-hidden="true"
         >
           {voiceFirstName(shown)}
         </span>
+        {look.badge}
         {participant.isLocal && shown !== text.you && (
           <small data-scope="voice-participant" data-part="you">
             {text.youSuffix}
@@ -298,6 +326,7 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
             <MicOff aria-hidden="true" size={14} />
           </span>
         )}
+        <VoiceLocalMuteFlag accountId={participant.accountId} scope="voice-participant" />
         {participant.deafened && (
           <span
             data-scope="voice-participant"
@@ -331,6 +360,7 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
           </span>
         )}
       </span>
+      {menu.layer}
     </li>
   );
 });

@@ -2,14 +2,14 @@ import type { ScopedSpaceAvatarSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 
-import { useScopedSpaceAvatarUrl } from "./scopedSpaceAvatarSession";
+import { useSpaceImage } from "./spaceImages";
 
 /**
- * A Space's avatar, or its initial-letter fallback while none is loaded yet
- * (ADR 0055 plan slice S7b2c, brief item 4). Reuses the shared `HubAvatar`
- * primitive rather than a bespoke image element: the only Space-specific
- * behavior here is resolving `avatar` into a `blob:` object URL through
- * `useScopedSpaceAvatarUrl`, which also owns fetching and revoking it.
+ * A Space's avatar, or its initial-letter fallback while none is loaded (ADR 0055 plan slice
+ * S7b2c, brief item 4). Reuses the shared `HubAvatar` primitive: the only Space-specific
+ * behaviour is resolving `avatar` into a `blob:` URL through `useSpaceImage` (test round 1, T9),
+ * which owns fetching it from a peer, retrying a failed fetch and revoking the URL, and which
+ * every view of the same Space shares.
  */
 export function ScopedSpaceAvatar({
   spaceId,
@@ -23,7 +23,7 @@ export function ScopedSpaceAvatar({
   size?: "compact" | "default" | "large";
 }) {
   const { messages } = useI18n();
-  const snapshot = useScopedSpaceAvatarUrl(spaceId, avatar);
+  const { url } = useSpaceImage(spaceId, avatar);
 
   return (
     <HubAvatar
@@ -31,7 +31,7 @@ export function ScopedSpaceAvatar({
       label={messages.scopedSpaces.spaceAvatarLabel(name)}
       fallback={name}
       size={size}
-      icon={snapshot.status === "ready" ? <img src={snapshot.url} alt="" /> : undefined}
+      image={url}
     />
   );
 }

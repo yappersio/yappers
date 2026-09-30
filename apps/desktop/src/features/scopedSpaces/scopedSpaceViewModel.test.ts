@@ -4,6 +4,7 @@ import {
   chronologicalScopedMessages,
   groupScopedChannels,
   scopedAccountIdPrefix,
+  scopedGroupUnreadCount,
   scopedListPhase,
   scopedUnreadDisplay,
   SCOPED_CHANNEL_UNREAD_COUNT_CAP,
@@ -27,6 +28,24 @@ function channel(
     pinnedCount: 0,
   };
 }
+
+describe("scopedGroupUnreadCount", () => {
+  const group = [
+    channel("a", "cat", { unreadCount: 3 }),
+    channel("b", "cat", { unreadCount: 0 }),
+    channel("c", "cat", { unreadCount: 12 }),
+  ];
+
+  it("sums what a folded category hides", () => {
+    expect(scopedGroupUnreadCount(group, null)).toBe(15);
+    expect(scopedGroupUnreadCount([], null)).toBe(0);
+  });
+
+  it("leaves out the open channel, whose messages the reader is reading", () => {
+    expect(scopedGroupUnreadCount(group, "c")).toBe(3);
+    expect(scopedGroupUnreadCount(group, "elsewhere")).toBe(15);
+  });
+});
 
 describe("scopedUnreadDisplay", () => {
   it("formats a count under the cap exactly", () => {

@@ -316,6 +316,8 @@ describe("scopedRoleLabel", () => {
       membershipOperationId: "o".repeat(64),
       isAdmin: false,
       roleIds: [],
+      hasAvatar: false,
+      profileRevision: null,
       ...overrides,
     };
   }

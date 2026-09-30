@@ -12,6 +12,7 @@
 
 import { scopedExportAttachment, scopedFetchAttachment } from "../../bridge/scopedAttachmentsBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
+import { uiSound } from "../../app/sounds/uiSounds";
 
 export type ScopedAttachmentDownloadResult = { ok: true } | { ok: false; errorCode: string };
 
@@ -23,6 +24,7 @@ export async function downloadScopedAttachment(
 ): Promise<ScopedAttachmentDownloadResult> {
   try {
     await scopedFetchAttachment(spaceId, channelId, createOperationId, originOperationId);
+    uiSound("transferDone");
     return { ok: true };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };

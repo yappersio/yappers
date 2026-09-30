@@ -23,6 +23,8 @@ const MERT_MEMBER: ScopedSpaceMember = {
   membershipOperationId: "e".repeat(64),
   isAdmin: false,
   roleIds: [],
+  hasAvatar: false,
+  profileRevision: null,
 };
 
 const [MERT_VIEW] = memberViews(

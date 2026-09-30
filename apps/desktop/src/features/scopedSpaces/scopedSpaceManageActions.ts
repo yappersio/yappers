@@ -1,0 +1,104 @@
+// Mutation orchestration for renaming and deleting a Space and for editing and
+// deleting a channel (test round 1, T29a and T29b). Like the rest of this
+// feature's actions, each calls exactly one bridge command and then re-runs the
+// cached fetch its change moves, so nothing here writes a row by hand and the
+// backend's own invalidation refetches the same entries again.
+//
+// A deletion whose target is already gone (`scoped_not_found`: another device
+// of the account, or the owner, got there first) is the outcome the caller
+// asked for, so it answers `ok` after refreshing what it now knows.
+
+import {
+  scopedDeleteChannel,
+  scopedDeleteSpace,
+  scopedRenameSpace,
+  scopedUpdateChannel,
+  type ScopedChannelUpdate,
+} from "../../bridge/scopedSpacesBridge";
+import { commandErrorCode } from "../../bridge/scopedValidation";
+import { uiSound } from "../../app/sounds/uiSounds";
+
+import type { ScopedActionResult } from "./scopedSpaceActions";
+import { fetchScopedSpaceChannels, fetchScopedSpaceList } from "./scopedSpaceQueries";
+import {
+  scopedChannelAccessKey,
+  scopedChannelMessagesKey,
+  scopedVoiceParticipantsKey,
+} from "./scopedSpaceQueryRuntime";
+import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+
+/** The error code a deletion treats as done: its target was deleted already. */
+const ALREADY_DELETED = "scoped_not_found";
+
+export async function renameScopedSpaceAction(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  name: string,
+): Promise<ScopedActionResult> {
+  try {
+    await scopedRenameSpace(spaceId, name);
+    await fetchScopedSpaceList(store);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}
+
+/**
+ * Deletes the Space for everyone. The list refresh then leaves the owner's own
+ * copy out, and the Spaces route takes the reader off it
+ * (`scopedSpaceDeparture.ts`).
+ */
+export async function deleteScopedSpaceAction(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+): Promise<ScopedActionResult> {
+  try {
+    await scopedDeleteSpace(spaceId);
+  } catch (error) {
+    const errorCode = commandErrorCode(error);
+    if (errorCode !== ALREADY_DELETED) return { ok: false, errorCode };
+  }
+  await fetchScopedSpaceList(store);
+  uiSound("deleted");
+  return { ok: true };
+}
+
+export async function updateScopedChannelAction(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  channelId: string,
+  update: ScopedChannelUpdate,
+): Promise<ScopedActionResult> {
+  try {
+    await scopedUpdateChannel(spaceId, channelId, update);
+    await fetchScopedSpaceChannels(store, spaceId);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}
+
+/**
+ * Deletes the channel for everyone, then drops what this device cached of it
+ * (its message page, its access list and its call's participants), so nothing
+ * of a deleted channel lingers or counts against the store's bound.
+ */
+export async function deleteScopedChannelAction(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  channelId: string,
+): Promise<ScopedActionResult> {
+  try {
+    await scopedDeleteChannel(spaceId, channelId);
+  } catch (error) {
+    const errorCode = commandErrorCode(error);
+    if (errorCode !== ALREADY_DELETED) return { ok: false, errorCode };
+  }
+  await fetchScopedSpaceChannels(store, spaceId);
+  store.getState().remove(scopedChannelMessagesKey(spaceId, channelId));
+  store.getState().remove(scopedChannelAccessKey(spaceId, channelId));
+  store.getState().remove(scopedVoiceParticipantsKey(spaceId, channelId));
+  uiSound("deleted");
+  return { ok: true };
+}

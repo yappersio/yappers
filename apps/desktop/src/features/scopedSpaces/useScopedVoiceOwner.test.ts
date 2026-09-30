@@ -5,6 +5,7 @@ import {
   scopedVoiceSpeakers,
   scopedVoiceState,
   type ScopedVoiceChangedEvent,
+  type ScopedVoicePeerVolume,
   type ScopedVoiceSpeakers,
   type ScopedVoiceState,
 } from "../../bridge/scopedVoiceBridge";
@@ -12,6 +13,7 @@ import {
 import { scopedVoiceParticipantsKey } from "./scopedSpaceQueryRuntime";
 import { createScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE } from "./scopedVoiceKeyBinding";
+import { createScopedVoicePeerVolumesStore } from "./scopedVoicePeerVolumes";
 import { createScopedVoiceStore, NO_SCOPED_VOICE_SPEAKERS } from "./scopedVoiceStore";
 import { createScopedVoiceOwner } from "./useScopedVoiceOwner";
 
@@ -22,6 +24,7 @@ vi.mock("../../bridge/scopedVoiceBridge", () => ({
   scopedVoiceJoin: vi.fn(),
   scopedVoiceLeave: vi.fn(),
   scopedVoiceParticipants: vi.fn(),
+  scopedVoicePeerVolumes: vi.fn(),
   scopedVoiceSelectDevices: vi.fn(),
   scopedVoiceSetFlags: vi.fn(),
   scopedVoiceSetPushToTalk: vi.fn(),
@@ -47,6 +50,8 @@ const joined: ScopedVoiceState = {
   transmitHeld: false,
   inputDeviceId: null,
   outputDeviceId: null,
+  aiNoiseSuppression: true,
+  inputSensitivity: 0,
 };
 
 const speaking: ScopedVoiceSpeakers = {
@@ -55,9 +60,13 @@ const speaking: ScopedVoiceSpeakers = {
   speakers: [{ accountId: ACCOUNT_ID, deviceId: DEVICE_ID }],
 };
 
+const louder: ScopedVoicePeerVolume = { accountId: ACCOUNT_ID, gainPercent: 150, muted: false };
+
 function harness() {
   const store = createScopedVoiceStore();
   const queryStore = createScopedSpaceQueryStore();
+  const volumes = createScopedVoicePeerVolumesStore();
+  const readVolumes = vi.fn<() => Promise<ScopedVoicePeerVolume[]>>().mockResolvedValue([louder]);
   let onChanged: (event: ScopedVoiceChangedEvent) => void = () => {};
   let onSpeaking: (speakers: ScopedVoiceSpeakers) => void = () => {};
   const unlistenChanges = vi.fn();
@@ -65,6 +74,7 @@ function harness() {
   const owner = createScopedVoiceOwner({
     store,
     queryStore,
+    volumes,
     listenChanges: (handler) => {
       onChanged = handler;
       return Promise.resolve(unlistenChanges);
@@ -74,10 +84,13 @@ function harness() {
       return Promise.resolve(unlistenSpeaking);
     },
     readShortcut: () => DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE,
+    readVolumes,
   });
   return {
     store,
     queryStore,
+    volumes,
+    readVolumes,
     owner,
     unlistenChanges,
     unlistenSpeaking,
@@ -106,6 +119,26 @@ describe("createScopedVoiceOwner", () => {
     expect(scopedVoiceState).toHaveBeenCalledTimes(1);
     expect(scopedVoiceSpeakers).toHaveBeenCalledTimes(1);
     expect(store.getState().voice).toEqual(joined);
+  });
+
+  it("reads the people's volumes once for the account and forgets them with it", async () => {
+    const { volumes, readVolumes, owner } = harness();
+    owner.start("acc-1");
+    expect(volumes.getState().accountId).toBe("acc-1");
+    expect(volumes.getState().status).toBe("loading");
+    await flush();
+    expect(readVolumes).toHaveBeenCalledTimes(1);
+    expect(volumes.getState().status).toBe("ready");
+    expect(volumes.getState().volumes).toEqual({
+      [ACCOUNT_ID]: { gainPercent: 150, muted: false },
+    });
+
+    // Another account starts from nothing until its own volumes are read.
+    owner.start("acc-2");
+    expect(volumes.getState().accountId).toBe("acc-2");
+    expect(volumes.getState().volumes).toEqual({});
+    await flush();
+    expect(readVolumes).toHaveBeenCalledTimes(2);
   });
 
   it("reads the state again on a state change and the local channel's participants on a links change", async () => {

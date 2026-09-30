@@ -10,6 +10,8 @@ import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 
 import { ScopedVoiceBlockedTag } from "./ScopedBlockedNotice";
+import { useNameLook } from "./ScopedRoleName";
+import { VoiceLocalMuteFlag, useVoiceParticipantMenu } from "./ScopedVoiceParticipantMenu";
 import {
   voiceDeviceCode,
   voiceTileState,
@@ -117,23 +119,35 @@ function Meter({ bars }: { bars: number }) {
  * level bar) are decoration beside words that carry the same facts, so they
  * are hidden from assistive technology. The ripples and the level bar stay
  * mounted and only animate while `speaking`, so a speaker change adds and
- * removes nothing. Non-interactive: a tile is read, never pressed.
+ * removes nothing. A tile is read, never pressed; its one action is the menu
+ * of the person (right-click, the Menu key or Shift+F10) on anyone but this
+ * device: their volume here, Mute for me and the person actions of `spaceId`.
  */
 export const ScopedVoiceTile = memo(function ScopedVoiceTile({
   tile,
   speaking,
+  spaceId,
 }: {
   tile: VoiceTileModel;
   /** Whether the speaking set holds this device now. */
   speaking: boolean;
+  /** The Space of the channel: the person's menu offers their person actions in it. */
+  spaceId?: string;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
+  const menu = useVoiceParticipantMenu({
+    accountId: tile.accountId,
+    name: tile.name,
+    isLocal: tile.isLocal,
+    spaceId: spaceId ?? null,
+  });
   const state = voiceTileState(tile.baseState, speaking);
   const shownSpeaking = state === "speaking";
   const label = stateLabel(state, text);
   const path = voicePathLabel(tile, text);
   const corner = pathShort(tile, text);
+  const look = useNameLook(tile.accountId);
   const experience = useVoiceExperience();
   // The concepts that say it in the relayed chip's tooltip (Night Transit, Aperture).
   const relayHint =
@@ -160,6 +174,7 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
       data-path={tile.path}
       data-local={tile.isLocal ? "" : undefined}
       data-speaking={shownSpeaking ? "" : undefined}
+      {...menu.targetProps}
     >
       <span data-scope="voice-tile" data-part="frame" aria-hidden="true">
         <span data-scope="voice-tile" data-part="corner" data-corner="top-start" />
@@ -231,6 +246,7 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
           data-part="name-full"
           data-truncate=""
           lang={userTextLang(tile.name)}
+          style={look.style}
         >
           {tile.name}
         </span>
@@ -239,10 +255,12 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
           data-part="name-first"
           data-truncate=""
           lang={userTextLang(tile.name)}
+          style={look.style}
           aria-hidden="true"
         >
           {tile.firstName}
         </span>
+        {look.badge}
         {tile.isLocal && (
           <small data-scope="voice-tile" data-part="you">
             {text.youSuffix}
@@ -254,6 +272,7 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
           </span>
         )}
         {tile.blocked && <ScopedVoiceBlockedTag />}
+        <VoiceLocalMuteFlag accountId={tile.accountId} scope="voice-tile" />
       </span>
       <span data-scope="voice-tile" data-part="state" data-state={state}>
         {stateIcon(state)}
@@ -275,26 +294,38 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
       <span data-scope="voice-tile" data-part="level" aria-hidden="true">
         <i />
       </span>
+      {menu.layer}
     </li>
   );
 });
 
 /**
  * One participant in the stage's compact list, used past 25 participants
- * (design-system 10.3): the same facts as a tile in one row.
+ * (design-system 10.3): the same facts as a tile in one row, and the same
+ * menu of the person.
  */
 export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
   tile,
   speaking,
+  spaceId,
 }: {
   tile: VoiceTileModel;
   speaking: boolean;
+  /** The Space of the channel: the person's menu offers their person actions in it. */
+  spaceId?: string;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
+  const menu = useVoiceParticipantMenu({
+    accountId: tile.accountId,
+    name: tile.name,
+    isLocal: tile.isLocal,
+    spaceId: spaceId ?? null,
+  });
   const state = voiceTileState(tile.baseState, speaking);
   const label = stateLabel(state, text);
   const path = voicePathLabel(tile, text);
+  const look = useNameLook(tile.accountId);
 
   return (
     <li
@@ -303,6 +334,7 @@ export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
       data-state={state}
       data-path={tile.path}
       data-speaking={state === "speaking" ? "" : undefined}
+      {...menu.targetProps}
     >
       <HubAvatar
         seed={tile.accountId}
@@ -312,15 +344,17 @@ export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
         standalone={false}
       />
       <span data-scope="voice-list-row" data-part="name">
-        <span data-truncate="" lang={userTextLang(tile.name)}>
+        <span data-truncate="" lang={userTextLang(tile.name)} style={look.style}>
           {tile.name}
         </span>
+        {look.badge}
         {tile.isLocal && (
           <small data-scope="voice-list-row" data-part="you">
             {text.youSuffix}
           </small>
         )}
         {tile.blocked && <ScopedVoiceBlockedTag />}
+        <VoiceLocalMuteFlag accountId={tile.accountId} scope="voice-list-row" />
       </span>
       <span data-scope="voice-list-row" data-part="state" data-state={state}>
         {stateIcon(state)}
@@ -329,6 +363,7 @@ export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
       <span data-scope="voice-list-row" data-part="path" data-path={tile.path} data-numeric="">
         {path}
       </span>
+      {menu.layer}
     </li>
   );
 });

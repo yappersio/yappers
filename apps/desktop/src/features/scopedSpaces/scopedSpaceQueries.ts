@@ -23,7 +23,9 @@ import {
   scopedSpaceChannels,
   scopedSpaceMembers,
 } from "../../bridge/scopedSpacesBridge";
+import { marksOfMembers, publishPhotoMarks } from "../../state/photos/personPhotos";
 
+import { liveScopedSpaces } from "./scopedDeletedSpaces";
 import {
   coalesceLoad,
   isLatestGeneration,
@@ -38,6 +40,7 @@ import {
 } from "./scopedSpaceQueryRuntime";
 import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
+/** The account's Spaces, without the ones their owner deleted (test round 1, T29a). */
 export async function fetchScopedSpaceList(store: ScopedSpaceQueryStore): Promise<void> {
   const key = SCOPED_SPACE_LIST_KEY;
   const generation = nextRequestGeneration();
@@ -58,7 +61,8 @@ export async function fetchScopedSpaceList(store: ScopedSpaceQueryStore): Promis
     store.getState().replace(key, {
       kind: "spaceList",
       status: "ready",
-      spaces: response.spaces,
+      // A Space its owner deleted is not listed; `scopedDeletedSpaces.ts` holds it for its notice.
+      spaces: liveScopedSpaces(store.getState().accountId, response.spaces),
       syncing: response.syncing,
       requestGeneration: generation,
       errorCode: null,
@@ -145,6 +149,8 @@ export async function fetchScopedSpaceMembers(
   try {
     const response = await scopedSpaceMembers(spaceId);
     if (!isLatestGeneration(store, key, generation)) return;
+    // Every avatar of these people learns whether, and at which revision, a photo is held.
+    publishPhotoMarks(marksOfMembers(response.members));
     store.getState().replace(key, {
       kind: "members",
       spaceId,

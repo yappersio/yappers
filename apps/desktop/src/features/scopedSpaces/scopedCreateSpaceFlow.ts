@@ -8,6 +8,7 @@
 
 import type { ScopedJoinPolicy } from "../../bridge/scopedJoinBridge";
 import type { MessageCatalog } from "../../i18n/types";
+import type { EncodedPhoto } from "../../shared/ui/photo/photoEncoding";
 
 import { encodeScopedSpaceAvatar, setScopedSpaceAvatarAction } from "./scopedAvatarActions";
 import { createScopedSpaceAction } from "./scopedSpaceActions";
@@ -40,24 +41,16 @@ export interface SpaceIconChoice {
 }
 
 /**
- * Reads a picked file the way the Space settings' avatar editor does (a PNG
- * or JPEG of at most 512 KiB): the choice, or the field's error line.
+ * The icon the crop dialog prepared (test round 1, T9), as the form keeps it: a file to preview and
+ * the upload encoding the Space settings' icon editor writes. `null` when the backend would not
+ * take it (a PNG or JPEG of at most 512 KiB), which the crop's spec keeps from happening.
  */
-export async function readSpaceIcon(
-  file: File,
-  messages: MessageCatalog,
-): Promise<{ kind: "chosen"; icon: SpaceIconChoice } | { kind: "rejected"; message: string }> {
-  const encoding = encodeScopedSpaceAvatar(new Uint8Array(await file.arrayBuffer()), file.type);
-  if (encoding.kind === "valid") {
-    return { kind: "chosen", icon: { file, avatarBase64: encoding.avatarBase64 } };
-  }
-  const code =
-    encoding.reason === "too_large"
-      ? "scoped_avatar_too_large"
-      : encoding.reason === "type"
-        ? "scoped_avatar_invalid_type"
-        : "scoped_avatar_empty";
-  return { kind: "rejected", message: messages.scopedSpaces.errorMessage(code) };
+export function spaceIconChoice(photo: EncodedPhoto): SpaceIconChoice | null {
+  const encoding = encodeScopedSpaceAvatar(photo.bytes, photo.mediaType);
+  if (encoding.kind !== "valid") return null;
+  const extension = photo.mediaType === "image/png" ? "png" : "jpg";
+  const file = new File([photo.bytes], `icon.${extension}`, { type: photo.mediaType });
+  return { file, avatarBase64: encoding.avatarBase64 };
 }
 
 /** What the new Space holds so far, as far as this form knows. */
@@ -96,7 +89,6 @@ export type CreateSpaceAction =
   | { kind: "nameError"; message: string }
   | { kind: "admission"; value: ScopedJoinPolicy }
   | { kind: "icon"; icon: SpaceIconChoice }
-  | { kind: "iconRejected"; message: string }
   | { kind: "iconRemoved" }
   | {
       kind: "created";
@@ -108,7 +100,7 @@ export type CreateSpaceAction =
 /**
  * The form's steps (pure): each opening starts empty; typing clears the
  * field's error; the name is locked once the Space exists, and so is an icon
- * that is set; a rejected icon keeps the one chosen before it.
+ * that is set.
  */
 export function createSpaceReducer(
   state: CreateSpaceState,
@@ -127,8 +119,6 @@ export function createSpaceReducer(
       return state.created?.iconSet === true
         ? state
         : { ...state, icon: action.icon, iconError: null };
-    case "iconRejected":
-      return { ...state, iconError: action.message };
     case "iconRemoved":
       return state.created?.iconSet === true ? state : { ...state, icon: null, iconError: null };
     case "created":

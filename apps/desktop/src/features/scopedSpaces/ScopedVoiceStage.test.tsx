@@ -82,6 +82,8 @@ function voiceState(overrides: Partial<ScopedVoiceState> = {}): ScopedVoiceState
     transmitHeld: false,
     inputDeviceId: null,
     outputDeviceId: null,
+    aiNoiseSuppression: true,
+    inputSensitivity: 0,
     ...overrides,
   };
 }
@@ -309,6 +311,12 @@ describe("ScopedVoiceStageView", () => {
 
 describe("ScopedVoiceTile", () => {
   const [tile] = voiceTiles([participant(MERT, 1)], true, () => "Mert Kaya", new Map());
+  const [ownTile] = voiceTiles(
+    [participant(LOCAL, 1, { isLocal: true, link: null })],
+    true,
+    () => "Deniz Aydin",
+    new Map(),
+  );
 
   function renderTile(speaking: boolean) {
     if (tile === undefined) throw new Error("no tile");
@@ -318,6 +326,19 @@ describe("ScopedVoiceTile", () => {
       </I18nProvider>,
     );
   }
+
+  // Test round 1, T12: right-click (or the Menu key) on a tile opens the person's menu.
+  it("is a stop of the keyboard for the person's menu, except this device's own tile", () => {
+    if (tile === undefined || ownTile === undefined) throw new Error("no tile");
+    const rootTag = (html: string) => html.match(/<li[^>]*data-scope="voice-tile"[^>]*>/)?.[0] ?? "";
+    expect(rootTag(renderTile(false))).toContain('tabindex="0"');
+    const own = renderToStaticMarkup(
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+        <ScopedVoiceTile tile={ownTile} speaking={false} />
+      </I18nProvider>,
+    );
+    expect(rootTag(own)).not.toContain("tabindex");
+  });
 
   it("says Speaking from the speaking flag and keeps its ripple and level nodes mounted", () => {
     const quiet = renderTile(false);

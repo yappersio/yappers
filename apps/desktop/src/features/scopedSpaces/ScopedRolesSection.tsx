@@ -3,13 +3,13 @@ import { useState } from "react";
 
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 
 import { useScopedRoleDelete } from "./ScopedRoleDeleteDialog";
 import { ScopedRoleDialog, type ScopedRoleDialogTarget } from "./ScopedRoleDialog";
+import { ScopedRoleLabel } from "./ScopedRoleName";
 import { scopedRolePermissionSummary } from "./scopedRoleModel";
 import { fetchScopedSpaceRoles } from "./scopedSpaceQueries";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
@@ -90,10 +90,17 @@ export function ScopedRolesSection({
               <li key={role.roleId} data-scope="space-roles" data-part="row">
                 <span data-scope="space-roles" data-part="text">
                   <span data-scope="space-roles" data-part="name">
-                    <b lang={userTextLang(role.name)}>{role.name}</b>
+                    <b>
+                      <ScopedRoleLabel role={role} />
+                    </b>
                     <span data-scope="space-roles" data-part="count" data-numeric="">
                       {text.roleMemberCount(role.memberCount)}
                     </span>
+                    {role.hoist && (
+                      <span data-scope="space-roles" data-part="count">
+                        {messages.roleLooks.hoistedTag}
+                      </span>
+                    )}
                   </span>
                   <span data-scope="space-roles" data-part="summary">
                     {text.rolePermissionSummary(
@@ -121,7 +128,13 @@ export function ScopedRolesSection({
         </ul>
       )}
 
-      <ScopedRoleDialog spaceId={spaceId} target={dialogTarget} held={held} onClose={() => setDialogTarget(null)} />
+      <ScopedRoleDialog
+        spaceId={spaceId}
+        target={dialogTarget}
+        held={held}
+        roles={roles}
+        onClose={() => setDialogTarget(null)}
+      />
     </div>
   );
 }

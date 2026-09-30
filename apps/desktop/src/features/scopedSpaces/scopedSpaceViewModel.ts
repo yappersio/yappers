@@ -98,6 +98,22 @@ export function scopedUnreadDisplay(count: number, localeTag: string): string {
   return count >= SCOPED_CHANNEL_UNREAD_COUNT_CAP ? `${exact}+` : exact;
 }
 
+/**
+ * The unread messages a folded category hides (test round 1, T40): the sum over
+ * its channels other than the open one, whose messages the reader is reading.
+ * A voice channel carries no messages, so its count is 0 as the backend states
+ * it; it is summed all the same rather than assumed.
+ */
+export function scopedGroupUnreadCount(
+  channels: readonly Pick<ScopedChannelSummary, "channelId" | "unreadCount">[],
+  activeChannelId: string | null,
+): number {
+  return channels.reduce(
+    (total, channel) => (channel.channelId === activeChannelId ? total : total + channel.unreadCount),
+    0,
+  );
+}
+
 /** Reorders a newest-first message page (the store's own order) into chronological, oldest-first reading order for the timeline. */
 export function chronologicalScopedMessages(
   messages: readonly ScopedMessage[],

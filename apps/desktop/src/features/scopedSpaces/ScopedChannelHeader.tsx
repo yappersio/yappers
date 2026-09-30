@@ -1,4 +1,4 @@
-import { Hash, Lock, Megaphone, Pin, ShieldCheck, UsersRound } from "lucide-react";
+import { Hash, Images, Lock, Megaphone, Pin, ShieldCheck, UsersRound } from "lucide-react";
 import type { Ref } from "react";
 
 import { ChannelMuteToggle } from "../../app/notifications/ChannelMuteToggle";
@@ -7,6 +7,8 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { userTextLang } from "../../shared/theme/userTextLang";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { usePlaceArt } from "../../shared/ui/art/usePlaceArt";
+import { GameIcon } from "../../shared/ui/icons/game/GameIcon";
+import { useGameIconStatus } from "../../shared/ui/icons/game/GameIconWithFallback";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
@@ -16,6 +18,7 @@ import {
   ScopedChannelSearchField,
   type ScopedChannelSearchFieldHandle,
 } from "./ScopedChannelSearchField";
+import { ScopedChannelTopic } from "./ScopedChannelTopic";
 
 export interface ScopedChannelHeaderProps {
   spaceId: string;
@@ -29,6 +32,9 @@ export interface ScopedChannelHeaderProps {
   onToggleMembers(): void;
   pinsOpen: boolean;
   onTogglePins(): void;
+  /** The shared-content panel (test round 1, T23) is open. */
+  sharedOpen: boolean;
+  onToggleShared(): void;
   searchOpen: boolean;
   onSearchOpenChange(open: boolean): void;
   onSearchSubmitted(): void;
@@ -38,14 +44,17 @@ export interface ScopedChannelHeaderProps {
 
 /**
  * The text channel's stage header (design-system 10.2): `#` (a lock for a
- * private channel, a megaphone for one the reader only reads) and the
+ * private channel, a megaphone for one the reader only reads; the channel's
+ * own icon in place of any of them) and the
  * channel name as the stage heading in the channel-title role, "Private"
  * and "Read only" labels, then the actions -- the search field (Ctrl+F)
  * and the Members toggle (no concept draws a settings gear here: channel
  * settings open from the channel's row). The bell before them mutes the
  * channel's notifications on this device (plan slice T5). The Pinned toggle
  * shows while the channel has pins (or its list is open): no concept draws
- * it, and an empty list is nothing to open. The channel's encryption shows as
+ * it, and an empty list is nothing to open. The shared-content button (test
+ * round 1, T23) opens the channel's media, files and links in the context
+ * column. The channel's encryption shows as
  * its concept draws it, all true of a Space channel: Sky's "E2EE" chip (a
  * tooltip with the full sentence), Pixel's "Encrypted", Relay's kicker
  * ending "END-TO-END ENCRYPTED"; the abbreviations read out in full.
@@ -53,8 +62,9 @@ export interface ScopedChannelHeaderProps {
  * Every part carries an anatomy hook, so each experience's skin draws the
  * header its concept shows: Relay's kicker line ("CH 02 // LOBBY", from
  * the channel's real position and category) and Aperture's place
- * thumbnail are rendered here and shown only by their skins; the channel
- * topic joins once the channel DTO carries it.
+ * thumbnail are rendered here and shown only by their skins. The channel's
+ * topic sits under its name (test round 1, T29b): one line, and a click opens
+ * a long one in full (`ScopedChannelTopic`).
  */
 export function ScopedChannelHeader({
   spaceId,
@@ -66,6 +76,8 @@ export function ScopedChannelHeader({
   onToggleMembers,
   pinsOpen,
   onTogglePins,
+  sharedOpen,
+  onToggleShared,
   searchOpen,
   onSearchOpenChange,
   onSearchSubmitted,
@@ -77,6 +89,8 @@ export function ScopedChannelHeader({
   const { effective } = useAppearance();
   const readOnly = channel.mode === "read_only";
   const Icon = channel.isPrivate ? Lock : readOnly ? Megaphone : Hash;
+  // The channel's own icon (test round 1, T19), unless the library does not have it.
+  const ownIcon = useGameIconStatus(channel.icon) === "unknown" ? null : channel.icon;
   const lang = userTextLang(channel.name);
   const ordinal = new Intl.NumberFormat(localeTag, { minimumIntegerDigits: 2 }).format(position);
 
@@ -113,9 +127,15 @@ export function ScopedChannelHeader({
           </span>
         </p>
         <div data-scope="channel-header" data-part="title-row">
-          <Icon aria-hidden="true" size={20} data-scope="channel-header" data-part="icon" />
+          {ownIcon === null ? (
+            <Icon aria-hidden="true" size={20} data-scope="channel-header" data-part="icon" />
+          ) : (
+            <span data-scope="channel-header" data-part="icon" data-custom="" aria-hidden="true">
+              <GameIcon id={ownIcon} size={20} />
+            </span>
+          )}
           {/* The typeface's own "#", for the skins whose concept sets it in type (Relay). */}
-          {!channel.isPrivate && !readOnly && (
+          {ownIcon === null && !channel.isPrivate && !readOnly && (
             <span data-scope="channel-header" data-part="glyph" aria-hidden="true">
               #
             </span>
@@ -134,6 +154,7 @@ export function ScopedChannelHeader({
             </span>
           )}
         </div>
+        {channel.topic !== null && <ScopedChannelTopic channelName={channel.name} topic={channel.topic} />}
       </div>
       <div data-scope="channel-header" data-part="actions">
         {effective.experience === "sky" && (
@@ -176,6 +197,16 @@ export function ScopedChannelHeader({
             />
           </span>
         )}
+        <span data-scope="channel-header" data-part="tool" data-tool="shared">
+          <HubIconButton
+            label={messages.sharedContent.open}
+            size="md"
+            pressed={sharedOpen}
+            shortcut={{ keys: [messages.shell.keys.ctrl, messages.shell.keys.shift, messages.shell.keys.names.f] }}
+            icon={<Images aria-hidden="true" />}
+            onClick={onToggleShared}
+          />
+        </span>
         <span data-scope="channel-header" data-part="tool" data-tool="members">
           <HubIconButton
             label={text.members}

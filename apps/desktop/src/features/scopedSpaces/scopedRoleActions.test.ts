@@ -76,6 +76,8 @@ const MEMBER = {
   membershipOperationId: "e".repeat(64),
   isAdmin: false,
   roleIds: [ROLE_ID],
+  hasAvatar: false,
+  profileRevision: null,
 };
 
 beforeEach(() => {
@@ -101,7 +103,7 @@ describe("defineScopedRoleAction", () => {
     vi.mocked(scopedDefineRole).mockResolvedValue({ roleId: ROLE_ID });
     const store = createScopedSpaceQueryStore();
 
-    const result = await defineScopedRoleAction(store, SPACE_ID, "Moderators", ["kick"]);
+    const result = await defineScopedRoleAction(store, SPACE_ID, "Moderators", ["kick"], PLAIN);
 
     expect(result).toEqual({ ok: true });
     expect(scopedDefineRole).toHaveBeenCalledWith(SPACE_ID, "Moderators", ["kick"], PLAIN);
@@ -118,7 +120,7 @@ describe("defineScopedRoleAction", () => {
     vi.mocked(scopedDefineRole).mockRejectedValue({ code: "scoped_rejected" });
     const store = createScopedSpaceQueryStore();
 
-    const result = await defineScopedRoleAction(store, SPACE_ID, "Moderators", ["kick"]);
+    const result = await defineScopedRoleAction(store, SPACE_ID, "Moderators", ["kick"], PLAIN);
 
     expect(result).toEqual({ ok: false, errorCode: "scoped_rejected" });
     expect(scopedSpaceRoles).not.toHaveBeenCalled();
@@ -140,7 +142,14 @@ describe("updateScopedRoleAction/deleteScopedRoleAction", () => {
     vi.mocked(scopedUpdateRole).mockResolvedValue({ operationId: OPERATION_ID });
     const store = createScopedSpaceQueryStore();
 
-    const result = await updateScopedRoleAction(store, SPACE_ID, ROLE_ID, "Mods", ["ban", "kick"]);
+    const result = await updateScopedRoleAction(
+      store,
+      SPACE_ID,
+      ROLE_ID,
+      "Mods",
+      ["ban", "kick"],
+      PLAIN,
+    );
 
     expect(result).toEqual({ ok: true });
     expect(scopedUpdateRole).toHaveBeenCalledWith(
@@ -155,24 +164,13 @@ describe("updateScopedRoleAction/deleteScopedRoleAction", () => {
     expect(scopedSpaceMembers).not.toHaveBeenCalled();
   });
 
-  it("keeps the cached role's look when given none, and passes the one it is given", async () => {
+  it("sends the whole look it is given, and a cleared colour and badge as null", async () => {
     vi.mocked(scopedUpdateRole).mockResolvedValue({ operationId: OPERATION_ID });
     const store = createScopedSpaceQueryStore();
-    store.getState().replace(scopedRolesKey(SPACE_ID), {
-      kind: "roles",
-      spaceId: SPACE_ID,
-      status: "ready",
-      roles: [MODERATORS],
-      requestGeneration: 1,
-      errorCode: null,
-    });
+    const look = { color: 0x3498db, badge: "crossed-swords", hoist: true };
 
-    await updateScopedRoleAction(store, SPACE_ID, ROLE_ID, "Mods", ["kick"]);
-    expect(scopedUpdateRole).toHaveBeenLastCalledWith(SPACE_ID, ROLE_ID, "Mods", ["kick"], {
-      color: 0x3498db,
-      badge: "crossed-swords",
-      hoist: true,
-    });
+    await updateScopedRoleAction(store, SPACE_ID, ROLE_ID, "Mods", ["kick"], look);
+    expect(scopedUpdateRole).toHaveBeenLastCalledWith(SPACE_ID, ROLE_ID, "Mods", ["kick"], look);
 
     await updateScopedRoleAction(store, SPACE_ID, ROLE_ID, "Mods", ["kick"], PLAIN);
     expect(scopedUpdateRole).toHaveBeenLastCalledWith(SPACE_ID, ROLE_ID, "Mods", ["kick"], PLAIN);
