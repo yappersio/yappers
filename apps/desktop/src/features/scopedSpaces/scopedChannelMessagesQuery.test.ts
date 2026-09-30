@@ -270,6 +270,43 @@ describe("loadOlderScopedChannelMessages", () => {
       nextCursor: "older-cursor-cd",
     });
   });
+
+  it("keeps newer messages and the live cursor when an older-page request fails late", async () => {
+    const store = createScopedSpaceQueryStore();
+    await seed(store);
+    let rejectOlder!: (error: unknown) => void;
+    vi.mocked(scopedChannelMessages).mockReturnValueOnce(new Promise((_, reject) => {
+      rejectOlder = reject;
+    }));
+    const older = loadOlderScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    vi.mocked(scopedChannelMessages).mockResolvedValueOnce({
+      messages: [message("3", 3), message("1", 2)],
+      nextCursor: null,
+    });
+    await loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    rejectOlder({ code: "scoped_no_channel_access" });
+    await older;
+    expect(store.getState().entries[KEY]).toMatchObject({
+      status: "error",
+      errorCode: "scoped_no_channel_access",
+      messages: [message("3", 3), message("1", 2)],
+      nextCursor: null,
+    });
+  });
+
+  it("ignores an older-page failure after an account switch", async () => {
+    const store = createScopedSpaceQueryStore();
+    await seed(store);
+    let rejectOlder!: (error: unknown) => void;
+    vi.mocked(scopedChannelMessages).mockReturnValueOnce(new Promise((_, reject) => {
+      rejectOlder = reject;
+    }));
+    const older = loadOlderScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    store.getState().activateAccount("other");
+    rejectOlder({ code: "scoped_no_channel_access" });
+    await older;
+    expect(store.getState().entries[KEY]).toBeUndefined();
+  });
 });
 
 describe("markScopedChannelRead", () => {

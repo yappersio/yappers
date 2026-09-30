@@ -201,12 +201,12 @@ export async function loadOlderScopedChannelMessages(
     });
   } catch (error) {
     if (!isLatestGeneration(store, key, generation)) return;
-    // Keeps `current`'s already-loaded messages and cursor: only the older
-    // page this call tried to fetch is missing, matching every other
-    // fetcher's own "retain prior data, surface the error code" rule (see
-    // `scopedSpaceQueries.ts`).
+    // A newest-page refresh may have landed meanwhile. Keep its live messages and cursor;
+    // only the older page this call tried to fetch is missing.
+    const latest = store.getState().entries[key];
+    if (latest?.kind !== "messages") return;
     store.getState().replace(key, {
-      ...current,
+      ...latest,
       status: "error",
       requestGeneration: generation,
       errorCode: commandErrorCode(error),
