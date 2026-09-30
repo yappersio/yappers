@@ -13,6 +13,25 @@ function render(locale: "en" | "tr" = "en"): string {
   );
 }
 
+describe("profile setup's optional photo", () => {
+  it("offers a photo to choose, with nothing to remove before one is chosen", () => {
+    const html = render();
+    // A group named for the photo, beside the step's own preview card, with the hint spoken.
+    expect(byRole(html, "group", "Profile photo")).not.toBeNull();
+    expect(html).toContain("Choose photo");
+    expect(html).not.toContain("Remove photo");
+    expect(html).toContain("Optional. Friends and the people in your Spaces see it.");
+    // The picker offers pictures only; the crop dialog reads what it really is.
+    expect(html).toContain('accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"');
+  });
+
+  it("is translated", () => {
+    const html = render("tr");
+    expect(byRole(html, "group", "Profil fotoğrafı")).not.toBeNull();
+    expect(html).toContain("Fotoğraf seç");
+  });
+});
+
 describe("profile setup fields", () => {
   it("gives every field a placeholder and a help line that describes it", () => {
     const html = render();

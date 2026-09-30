@@ -71,21 +71,7 @@ export const spaceAdminMessages = {
     `Nobody from ${space} is reachable right now. Everything you write is kept on this device and syncs when someone comes online.`,
   // Moderation.
   banTypePrompt: (name: string) => `Type ${name} to ban them.`,
-  // Invites.
-  inviteRecipientLabel: "Friend or account id",
-  inviteRecipientHint: "Pick a friend, or paste someone's 64-character account id.",
-  inviteNoFriendsHint: "You have no accepted friends yet. Paste someone's 64-character account id.",
-  inviteRecipientRequired: "Choose a friend or paste an account id.",
-  inviteShowFriends: "Show friends",
-  inviteAccountIdGroup: "Account id",
-  inviteUseAccountId: (value: string) => `Invite ${value}`,
-  inviteLinkLabel: "Invite link",
-  cancelInviteTitle: "Cancel this invite?",
-  cancelInviteDetail: "The invite link stops working.",
-  // The invite flow (the Space header's Invite, the Space menu, the voice stage).
-  inviteDialogDescription: (spaceName: string) => `Bring people into ${spaceName}.`,
-  inviteLinkSection: "Share an invite code",
-  inviteByNameSection: "Invite one person",
+  // The invite dialog's share section under Invite only (`ScopedJoinPolicyControls`).
   inviteSwitchToLinkDetail:
     "To share a code or link, let anyone who has one join: they join right away, without approval. You can change this back in Space settings.",
   inviteSwitchToLink: "Open to anyone with a code",
@@ -112,7 +98,6 @@ export const spaceAdminMessages = {
   transferNobody: "There is nobody else in this Space to hand it to.",
   backdropLabel: "Backdrop",
   backdropHint: "Only on this device.",
-  avatarHint: "PNG or JPEG. Everyone in the Space sees it.",
   removeAvatarTitle: "Remove the Space avatar?",
   removeAvatarDetail: "Everyone sees the Space's generated art instead.",
   categoriesCount: (count: number) => (count === 1 ? "1 category" : `${count} categories`),

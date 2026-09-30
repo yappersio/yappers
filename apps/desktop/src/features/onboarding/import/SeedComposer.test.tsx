@@ -10,7 +10,6 @@ function render(words: readonly string[], visible: boolean, invalid: readonly nu
       <SeedComposer
         words={words}
         visible={visible}
-        disabled={false}
         invalidWordIndexes={invalid}
         describedBy="hint"
         onWordsChange={() => {}}

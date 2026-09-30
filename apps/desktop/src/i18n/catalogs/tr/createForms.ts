@@ -50,4 +50,37 @@ export const createFormsMessages: MessageCatalog["createForms"] = {
     `Kanal oluşturuldu ama bu kategoriye taşınamadı. ${reason} Yeniden dene ya da kanal listesinden taşı.`,
   privateDescription:
     "Yalnızca seçtiğin üyeler ve roller okur ve yazar. Sahip ve yöneticiler her zaman erişebilir.",
+
+  channelKindLabel: (kind: "text" | "voice" | "announcement"): string => {
+    switch (kind) {
+      case "text":
+        return "Metin kanalı";
+      case "voice":
+        return "Ses kanalı";
+      case "announcement":
+        return "Duyuru kanalı";
+    }
+  },
+  channelKindDescription: (kind: "text" | "voice" | "announcement"): string => {
+    switch (kind) {
+      case "text":
+        return "Mesajlar ve dosyalar";
+      case "voice":
+        return "Canlı konuş";
+      case "announcement":
+        return "Herkes okur, seçilenler yazar";
+    }
+  },
+  writersLegend: "Kimler yazabilir",
+  writersDescription:
+    "Space'teki herkes okuyabilir. Sen, sahip ve yöneticiler her zaman yazabilir; aşağıdan rol ya da üye ekle.",
+  channelIconLabel: "Simge",
+  channelIconDescription: "Kanal adının önünde görünür. İsteğe bağlı.",
+  channelIconNone: "Simge yok",
+  channelIconChoose: "Simge seç",
+  channelIconChange: "Simgeyi değiştir",
+  channelIconRemove: "Simgeyi kaldır",
+  channelIconMissing: "Bu simge artık simge kitaplığında yok. Başka bir tane seç ya da kaldır.",
+  channelIconSaving: "Simge kaydediliyor…",
+  channelIconSaveFailed: (reason: string) => `Simge kaydedilemedi. ${reason}`,
 };

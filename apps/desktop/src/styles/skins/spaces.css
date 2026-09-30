@@ -72,19 +72,6 @@
     border-radius: var(--hub-radius-md);
   }
 
-  /* .countbadge--quiet */
-  [data-scope="channel-row"] [data-scope="badge"][data-part="root"] {
-    display: inline-grid;
-    place-items: center;
-    min-inline-size: 18px;
-    block-size: 18px;
-    padding: 0 5px;
-    border-radius: var(--hub-radius-pill);
-    background: var(--hub-badge-bg);
-    box-shadow: none;
-    color: var(--hub-badge-fg);
-  }
-
   /* .chead: 60 px under a line-1 rule; the title, then the tools (members), then the channel search field */
   [data-scope="channel-header"][data-part="root"] {
     border-block-end: var(--hub-line-width) solid var(--hub-line-subtle);
@@ -525,20 +512,6 @@
     box-shadow: var(--night-stop-active-ring, none);
   }
 
-  /* .count */
-  [data-scope="channel-row"] [data-scope="badge"][data-part="root"] {
-    display: inline-block;
-    min-inline-size: 18px;
-    block-size: 18px;
-    padding: 0 5px;
-    border-radius: var(--night-radius-badge, var(--hub-radius-pill));
-    background: var(--hub-badge-bg);
-    box-shadow: none;
-    color: var(--hub-badge-fg);
-    font: 700 11.5px/18px var(--night-font-sign, var(--hub-font-label));
-    text-align: center;
-  }
-
   /* .chhead: the channel's stop, the name in signage, the tools; the hairline rule, the line's 220 px spark */
   [data-scope="channel-header"][data-part="root"] {
     position: relative;
@@ -942,20 +915,6 @@
 
   [data-scope="channel-row"][data-unread] > [data-part="link"] [data-part="icon"] {
     color: var(--hub-text-secondary);
-  }
-
-  /* .count: ink-1, white, 20 x 18 */
-  [data-scope="channel-row"] [data-scope="badge"][data-part="root"] {
-    display: inline-block;
-    min-inline-size: 20px;
-    block-size: 18px;
-    padding: 0 6px;
-    border-radius: var(--hub-radius-lg);
-    background: var(--hub-badge-bg);
-    box-shadow: none;
-    color: var(--hub-badge-fg);
-    font: 700 11px/18px var(--hub-font-ui);
-    text-align: center;
   }
 
   /* .chhead: 68 px of frosted glass over the history, a hairline under it; the window onto the place, the title, the
@@ -1396,20 +1355,6 @@
     border-end-end-radius: 3px;
     background: var(--horizon-sun, var(--hub-text-primary));
     box-shadow: var(--horizon-sun-glow, none);
-  }
-
-  /* .cnt */
-  [data-scope="channel-row"] [data-scope="badge"][data-part="root"] {
-    display: inline-block;
-    min-inline-size: 20px;
-    block-size: 18px;
-    padding: 0 6px;
-    border-radius: var(--horizon-radius-count, var(--hub-radius-pill));
-    background: var(--hub-badge-bg);
-    box-shadow: none;
-    color: var(--hub-badge-fg);
-    font: 700 11px/18px var(--hub-font-ui);
-    text-align: center;
   }
 
   /* .ch-head: 64 px; the channel tile, the title, then search and tools */
@@ -1922,27 +1867,6 @@
 
   [data-scope="channel-row"][data-active] > [data-part="link"] [data-part="end"] {
     padding-inline-end: 22px;
-  }
-
-  /* .badge.soft */
-  [data-scope="channel-row"] [data-scope="badge"][data-part="root"] {
-    --_fc: var(--hub-badge-bg);
-    display: inline-grid;
-    place-items: center;
-    min-inline-size: 18px;
-    block-size: 16px;
-    padding: 0 4px;
-    border-radius: 0;
-    background: var(--hub-badge-bg);
-    box-shadow:
-      0 calc(-1 * var(--hub-px)) 0 var(--_fc),
-      0 var(--hub-px) 0 var(--_fc),
-      calc(-1 * var(--hub-px)) 0 0 var(--_fc),
-      var(--hub-px) 0 0 var(--_fc);
-    color: var(--hub-badge-fg);
-    font: 600 12px/16px var(--hub-font-label);
-    font-stretch: 87.5%;
-    letter-spacing: 0.02em;
   }
 
   /* .chead: 56 px on the chat surface over a 2 px warm rule; the title in Monda, the tools, the framed search */
@@ -2524,20 +2448,6 @@
   [data-scope="channel-row"][data-part="icon"] svg {
     inline-size: 16px;
     block-size: 16px;
-  }
-
-  /* .cnt: lime, ink text, Fira */
-  [data-scope="channel-row"] [data-scope="badge"][data-part="root"] {
-    display: grid;
-    place-items: center;
-    min-inline-size: 20px;
-    block-size: 17px;
-    padding: 0 5px;
-    border-radius: 0;
-    background: var(--hub-badge-bg);
-    box-shadow: none;
-    color: var(--hub-badge-fg);
-    font: 700 9.5px/1 var(--hub-font-mono);
   }
 
   /* .chh: 64 px over a line-1 rule; the micro kicker over the condensed title; the tools */

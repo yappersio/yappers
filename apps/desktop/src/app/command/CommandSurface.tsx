@@ -5,9 +5,10 @@
 // placed by its best match. An empty query shows recents
 // and suggestions; no match shows "No matches" with the query. A
 // highlighted Space row prepares its portal; Spaces and conversations
-// travel with their portals; "Switch to <experience>" applies the picker
-// model's card input and commits after the palette's exit, because the
-// switch never runs under an open modal. Ctrl+K toggles it from anywhere
+// travel with their portals; "Switch to <experience>" warms that pack while
+// highlighted, then applies the picker model's card input and commits after
+// the palette's exit, because the switch never runs under an open modal.
+// Ctrl+K toggles it from anywhere
 // (the shell's shortcut registry); Escape closes it through the layer
 // stack. Opened from the title strip's search pill, it grows out of the
 // pill (M2). It lives in the product shell only (7.9): before an account is
@@ -28,6 +29,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { useNavigate } from "react-router";
 
 import { useActivityStore } from "../../features/activity/activityStore";
+import { deviceDisplayName } from "../../features/devices/deviceModel";
 import { SCOPED_SPACE_LIST_KEY, scopedChannelsKey } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
 import {
   scopedSpaceQueryStore,
@@ -41,7 +43,7 @@ import {
 } from "../../features/scopedSpaces/scopedVoiceActions";
 import { scopedVoiceStore, useScopedVoiceStore } from "../../features/scopedSpaces/scopedVoiceStore";
 import { useI18n } from "../../i18n/I18nProvider";
-import { commitSwitch } from "../../shared/theme/experienceSwitch";
+import { commitSwitch, warmExperience } from "../../shared/theme/experienceSwitch";
 import { EXPERIENCE_IDS, type ExperienceId } from "../../shared/theme/experiences";
 import { PALETTE_EXIT_MS, applyPickerInput, latchFor } from "../../shared/theme/experiencePickerModel";
 import { useAppearance } from "../../shared/theme/useAppearance";
@@ -164,6 +166,7 @@ export function CommandSurface() {
       accountId: account?.accountId ?? null,
       contacts: account?.contacts ?? [],
       devices: account?.devices.items ?? [],
+      deviceName: (device) => deviceDisplayName(device, messages.devices),
       recentActivity: recentActivity ?? [],
       providerActivity: providerActivity ?? [],
       spaces: spaces.map((space) => ({ spaceId: space.spaceId, name: space.name })),
@@ -174,7 +177,7 @@ export function CommandSurface() {
           : { spaceId: voiceChannel.spaceId, channelId: voiceChannel.channelId, muted: voiceChannel.muted },
       appearance: { current: effective.experience, names: experienceNames },
     }),
-    [account, channels, effective.experience, experienceNames, loadState, providerActivity, recentActivity, spaces, voiceChannel],
+    [account, channels, effective.experience, experienceNames, loadState, messages.devices, providerActivity, recentActivity, spaces, voiceChannel],
   );
   const open = command.status === "open";
   const liveRegistry = useMemo(
@@ -229,11 +232,13 @@ export function CommandSurface() {
     if (command.status === "open" && command.selectedResultId !== selectedId) selectResult(command.sessionId, selectedId);
   }, [command, selectResult, selectedId]);
 
-  // A highlighted Space row prepares its portal; the highlight stays in view.
+  // A highlighted Space row prepares its portal, and an experience row warms
+  // its pack; the highlight stays in view.
   const selected = results.find((result) => result.id === selectedId) ?? null;
   useEffect(() => {
     if (!open || selected === null) return;
     if (selected.intent.kind === "open-space") prepareSpace(selected.intent.spaceId);
+    if (selected.intent.kind === "switch-experience") warmExperience(selected.intent.experience);
     listRef.current
       ?.querySelector<HTMLElement>(`#${CSS.escape(optionDomId(selected.id))}`)
       ?.scrollIntoView({ block: "nearest" });
@@ -431,7 +436,7 @@ export function CommandSurface() {
                     onClick={(event) => run(result, event.detail === 0)}
                   >
                     <span data-scope="command" data-part="item-icon" aria-hidden="true">
-                      <CommandResultIcon icon={result.icon} />
+                      <CommandResultIcon icon={result.icon} gameIcon={result.gameIcon} />
                     </span>
                     <span data-scope="command" data-part="item-text">
                       <span data-scope="command" data-part="item-title" data-type="nav-item" data-truncate="" lang={result.titleLang}>

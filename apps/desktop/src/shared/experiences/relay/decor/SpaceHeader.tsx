@@ -18,6 +18,7 @@ import { createRef, useLayoutEffect, useMemo, useRef, useSyncExternalStore } fro
 import { useStore } from "zustand";
 
 import { useShellDrawer, useShellMetrics } from "../../../../app/shell/RegionSlots";
+import { SpaceHeaderIcon } from "../../../../features/scopedSpaces/SpaceHeaderIcon";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
 import { userTextLang } from "../../../theme/userTextLang";
@@ -104,6 +105,7 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
           )}
         </div>
         <div data-scope="space-header" data-part="bottom">
+          <SpaceHeaderIcon spaceId={space.id} />
           <h2 data-scope="space-header" data-part="name" data-type="space-title" data-truncate="" lang={lang}>
             {space.name}
           </h2>

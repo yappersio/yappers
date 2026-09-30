@@ -1,22 +1,36 @@
-import { useId, useRef, type KeyboardEvent, type ReactNode } from "react";
-import { motion, type Transition } from "motion/react";
+import { useId, useRef, type HTMLAttributes, type KeyboardEvent, type ReactNode } from "react";
+import type { Transition } from "motion/react";
 
 import { MOTION_PRESETS, springTransition } from "../motion/springs";
 import { useHubMotion } from "../motion/useHubMotion";
 import { isAppShortcutChord } from "./toolbarModel";
+import { INDICATOR_SLIDE_STYLE, useIndicatorSlide } from "./useIndicatorSlide";
 
 /**
  * The M4 indicator slide (design-system 5.2, 8.2 E) shared by every
- * `layoutId` indicator of the primitives (segmented, tabs, choice cards,
- * list rows, nav items): the active experience's snappy spring, or in Pixel
- * City a stepped move (`quantize.hover` steps, 4.7). Values come from the
- * motion profile and P1D's springs module, never inline.
+ * indicator of the primitives (segmented, tabs, choice cards, list rows, nav
+ * items): the active experience's snappy spring, or in Pixel City a stepped
+ * move (`quantize.hover` steps, 4.7). Values come from the motion profile and
+ * P1D's springs module, never inline.
  */
 export function useIndicatorTransition(): Transition {
   const { springs, quantize } = useHubMotion();
   if (quantize === null) return springTransition(springs.snappy);
   const steps = quantize.hover;
   return { type: "tween", duration: MOTION_PRESETS.control.duration, ease: (t: number) => Math.floor(t * steps) / steps };
+}
+
+/**
+ * The indicator element of a group of items, mounted inside the active one so
+ * the look's own rules place it; it slides in from the previous item's place
+ * (`useIndicatorSlide`) with the transition above. `group` names the set of
+ * items it moves within (unique per instance). Not a shared layout: Motion
+ * keeps the projection node of every `layoutId` element that unmounts.
+ */
+export function SlidingIndicator({ group, ...attributes }: { group: string } & HTMLAttributes<HTMLSpanElement>) {
+  const transition = useIndicatorTransition();
+  const ref = useIndicatorSlide<HTMLSpanElement>(group, transition);
+  return <span ref={ref} style={INDICATOR_SLIDE_STYLE} {...attributes} />;
 }
 
 export interface HubSegmentedOption {
@@ -45,7 +59,7 @@ export interface HubSegmentedProps {
 /**
  * Two to five immediate modes (design-system 6.22): `grid-auto-columns: 1fr`
  * keeps every segment as wide as the widest (Turkish-safe), so the indicator
- * (a shared `layoutId`) only ever slides, never resizes.
+ * (a `SlidingIndicator`) only ever slides, never resizes.
  */
 export function HubSegmented({
   options,
@@ -62,7 +76,6 @@ export function HubSegmented({
 }: HubSegmentedProps) {
   const groupId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
-  const indicatorTransition = useIndicatorTransition();
 
   const enabledIndexes = () => options.flatMap((option, index) => (disabled || option.disabled === true ? [] : [index]));
 
@@ -134,12 +147,11 @@ export function HubSegmented({
               {option.label}
             </span>
             {checked && (
-              <motion.span
-                layoutId={`segmented:${groupId}:indicator`}
+              <SlidingIndicator
+                group={`segmented:${groupId}:indicator`}
                 data-scope="segmented"
                 data-part="indicator"
                 aria-hidden="true"
-                transition={indicatorTransition}
               />
             )}
           </button>

@@ -14,12 +14,12 @@ import { useStore } from "zustand";
 
 import type { DeviceSnapshot } from "../../bridge/backend";
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
-import { deviceLinkMap } from "../../features/devices/deviceModel";
+import { deviceDisplayName, deviceLinkMap } from "../../features/devices/deviceModel";
 import type { MemberPath, MemberView } from "../../features/scopedSpaces/memberSections";
 import { peerLinkMap } from "../../features/scopedSpaces/peerLinkMap";
+import { PLAIN_MEMBER_LOOK } from "../../features/scopedSpaces/roleLookModel";
 import { voiceLinkMap, voiceTiles } from "../../features/scopedSpaces/voiceStageModel";
 import { useI18n } from "../../i18n/I18nProvider";
-import { shortId } from "../../shared/format/shortId";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { useDecor, type LinkEdge, type LinkNode } from "../../shared/theme/decorSlots";
 import { loadPackKits } from "../../shared/theme/packRegistry";
@@ -58,6 +58,7 @@ function view(person: Person): MemberView {
     isOwner: false,
     isAdmin: false,
     roles: [],
+    look: PLAIN_MEMBER_LOOK,
     presence: online ? "online" : "offline",
     lastSeenMs: null,
     path,
@@ -70,6 +71,8 @@ function view(person: Person): MemberView {
       membershipOperationId: accountId,
       isAdmin: false,
       roleIds: [],
+      hasAvatar: false,
+      profileRevision: null,
     },
   };
 }
@@ -170,12 +173,32 @@ function deviceId(seed: number): string {
   ).join("");
 }
 
+/** A device the account lists and nothing more is known of. */
+function listedDevice(
+  id: string,
+  deviceGeneration: number,
+  status: DeviceSnapshot["status"],
+  isLocal: boolean,
+): DeviceSnapshot {
+  return {
+    deviceId: id,
+    deviceGeneration,
+    status,
+    isLocal,
+    irohEndpointId: null,
+    name: null,
+    platform: null,
+    addedAtMs: null,
+    lastActiveAtMs: null,
+  };
+}
+
 const DEVICES: DeviceSnapshot[] = [
-  { deviceId: "a".repeat(64), deviceGeneration: 1, status: "active", isLocal: true, irohEndpointId: null },
-  { deviceId: deviceId(11), deviceGeneration: 2, status: "active", isLocal: false, irohEndpointId: null },
-  { deviceId: deviceId(23), deviceGeneration: 1, status: "inactive", isLocal: false, irohEndpointId: null },
-  { deviceId: deviceId(37), deviceGeneration: 1, status: "conflict", isLocal: false, irohEndpointId: null },
-  { deviceId: deviceId(41), deviceGeneration: 3, status: "revoked", isLocal: false, irohEndpointId: null },
+  listedDevice("a".repeat(64), 1, "active", true),
+  listedDevice(deviceId(11), 2, "active", false),
+  listedDevice(deviceId(23), 1, "inactive", false),
+  listedDevice(deviceId(37), 1, "conflict", false),
+  listedDevice(deviceId(41), 3, "revoked", false),
 ];
 
 interface MapSet {
@@ -212,8 +235,9 @@ export function LinkMapsSection() {
       new Map([[AIKO, { path: "direct" as const, rttMs: 24 }]]),
     );
     const voice = voiceLinkMap(tiles, messages.voice.you, messages.voice.rttShort);
-    const nameOf = (device: DeviceSnapshot) => `Device generation ${device.deviceGeneration}, ${shortId(device.deviceId)}`;
-    const devices = (list: DeviceSnapshot[]) => deviceLinkMap(list, "This device", nameOf);
+    const nameOf = (device: DeviceSnapshot) => deviceDisplayName(device, messages.devices);
+    const devices = (list: DeviceSnapshot[]) =>
+      deviceLinkMap(list, messages.devices.localDevice, nameOf);
     return [
       peers("A Space: mixed direct, relayed and no session", "mixed", MIXED),
       peers("A Space: nobody reachable", "alone", MIXED.map((person) => ({ ...person, online: false }))),

@@ -7,6 +7,7 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   progressLabel: "Kurulum adımları",
   stepExperience: "Deneyim",
   stepAccount: "Hesap",
+  stepPassword: "Parola",
   stepBackup: "Yedek",
   stepProfile: "Profil",
   stepReady: "Hazır",

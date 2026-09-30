@@ -7,7 +7,8 @@
 // the switcher being the way to Spaces there. Each entry carries
 // `data-destination`, so a layout may hide the ones its mockup leaves out
 // (Open Sky's and Pixel City's wordmark is the Home link). The current route
-// carries `aria-current="page"` and the look's indicator slides to it (M4).
+// carries `aria-current="page"` and the look's indicator slides to it (M4:
+// a FLIP from the previous link's indicator, `useIndicatorSlide`).
 // Icons with label tooltips are the default; the labels show from 1600 px,
 // or at every width where the experience opts in with
 // `--hub-sysnav-labels: always` on the shell root (Relay's numbered tabs) --
@@ -20,7 +21,6 @@
 // second list after the status, so the focus order is the visual order.
 
 import { Activity, Boxes, House, Laptop, MessageCircle, Settings, UsersRound, type LucideIcon } from "lucide-react";
-import { motion } from "motion/react";
 import type { ReactNode } from "react";
 import { Link, useLocation } from "react-router";
 import { useStore } from "zustand";
@@ -31,7 +31,7 @@ import { conversationStore, type ConversationEntry } from "../../features/messag
 import { compareDecimalStrings } from "../../features/messages/messagesModel";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
-import { useIndicatorTransition } from "../../shared/ui/primitive/HubSegmented";
+import { SlidingIndicator } from "../../shared/ui/primitive/HubSegmented";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { buildSettingsRoute, productLocationState, productRoutePaths } from "../router/routeDescriptors";
@@ -48,7 +48,7 @@ const DESTINATIONS: readonly { id: Destination; icon: LucideIcon }[] = [
   { id: "devices", icon: Laptop },
 ];
 
-const INDICATOR_LAYOUT_ID = "shell:sysnav:indicator";
+const INDICATOR_GROUP = "shell:sysnav:indicator";
 
 function formatCount(value: number): string {
   return value > 99 ? "99+" : String(value);
@@ -100,7 +100,6 @@ interface SysnavLinkProps {
 }
 
 function SysnavLink({ to, active, accountId, label, name, icon, badge, tooltip, fallback }: SysnavLinkProps) {
-  const indicator = useIndicatorTransition();
   const link = (
     <Link
       to={to}
@@ -121,15 +120,7 @@ function SysnavLink({ to, active, accountId, label, name, icon, badge, tooltip, 
         </span>
       )}
       {badge}
-      {active && (
-        <motion.span
-          layoutId={INDICATOR_LAYOUT_ID}
-          data-scope="sysnav"
-          data-part="indicator"
-          aria-hidden="true"
-          transition={indicator}
-        />
-      )}
+      {active && <SlidingIndicator group={INDICATOR_GROUP} data-scope="sysnav" data-part="indicator" aria-hidden="true" />}
     </Link>
   );
   return (

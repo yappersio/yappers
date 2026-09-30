@@ -24,6 +24,7 @@ const base: CommandProviderContext = {
   accountId: "account-a",
   contacts: [],
   devices: [],
+  deviceName: () => "",
   recentActivity: [],
   providerActivity: [],
   spaces: [{ spaceId: "tokyo", name: "Tokyo Crew" }],
@@ -65,6 +66,23 @@ describe("voice in the palette", () => {
     const results = voiceProvider.collect({ ...base, voice: { spaceId: "tokyo", channelId: "lounge", muted: true } }, copy);
     expect(results.map((result) => result.id)).toEqual(["voice:leave", "voice:mute", "voice:join:tokyo:late"]);
     expect(results[1]).toMatchObject({ title: "Unmute", intent: { kind: "toggle-mute" } });
+  });
+
+  it("carries a voice channel's own icon, and none for a channel without one", () => {
+    const iconic = { ...channel("lounge", "Lounge", "voice"), icon: "headphones" };
+    const results = voiceProvider.collect(
+      {
+        ...base,
+        channels: [
+          { spaceId: "tokyo", spaceName: "Tokyo Crew", channels: [iconic, channel("late", "Late Night", "voice")] },
+        ],
+      },
+      copy,
+    );
+    expect(results.map((result) => [result.title, result.gameIcon])).toEqual([
+      ["Join Late Night", null],
+      ["Join Lounge", "headphones"],
+    ]);
   });
 
   it("offers every cached voice channel, so the query decides what is found", () => {

@@ -7,6 +7,7 @@ import {
 } from "../../app/router/routeDescriptors";
 import type { DeviceListSnapshot, DeviceSnapshot } from "../../bridge/backend";
 import {
+  deviceDisplayName,
   deviceLinkMap,
   deviceOrbitProjection,
   deviceTargetKey,
@@ -40,10 +41,7 @@ export function HomeDevices({
   const text = messages.home;
   const openInspector = useUtilityStore((state) => state.openInspector);
   const LinkMap = useDecor("LinkMap");
-  const nameOf = (device: DeviceSnapshot) =>
-    device.isLocal
-      ? messages.dock.localDevice
-      : messages.dock.device(device.deviceGeneration, shortId(device.deviceId));
+  const nameOf = (device: DeviceSnapshot) => deviceDisplayName(device, messages.devices);
   const { orbitDevices, hiddenCount } = deviceOrbitProjection(devices.items, MAX_HOME_DEVICE_NODES);
   const local = devices.items.find((device) => device.isLocal);
   // This device first, then the others the map shows.
@@ -94,7 +92,7 @@ export function HomeDevices({
                   data-focus-origin="device-trigger"
                   data-focus-target={`device:${deviceTargetKey(device)}`}
                   onClick={() => selectDevice(device)}
-                  aria-label={text.openDeviceDetails(nameOf(device), device.deviceGeneration)}
+                  aria-label={messages.devices.openDetails(nameOf(device))}
                 >
                   <span data-scope="home-devices" data-part="device-icon" aria-hidden="true">
                     <Laptop size={16} />

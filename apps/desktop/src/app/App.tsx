@@ -7,6 +7,8 @@ import {
   paintWindowBackground,
   revealWindow,
 } from "../bridge/windowChromeBridge";
+import { AppLockOwner } from "../features/lock/AppLockOwner";
+import { useAppLockCovers } from "../features/lock/appLockStore";
 import { appliedAppearanceStore } from "../shared/theme/applyAppearance";
 import { loadPackKits } from "../shared/theme/packRegistry";
 import { useCanonicalStore } from "../state/canonical/canonicalStore";
@@ -80,14 +82,21 @@ function useWindowBackground() {
 export function App() {
   const state = useCanonicalStore((store) => store.loadState);
   const acceptSnapshot = useCanonicalStore((store) => store.acceptSnapshot);
+  const locked = useAppLockCovers();
   useRevealWindow();
   useWindowBackground();
 
+  // Nothing of the app mounts before the app lock is known and, at a start with an app password,
+  // before it is entered; a lock while running hides the mounted app (test round 1, T30). The
+  // open intents are the exception: they render nothing, and a link that arrives meanwhile is
+  // held by the gate until the app is unlocked.
   return (
     <>
-      <OpenIntentGateOwner state={state} />
+      <OpenIntentGateOwner state={state} locked={locked} />
       <NativeOpenIntentOwner />
-      <ShellGate state={state} onSnapshot={acceptSnapshot} />
+      <AppLockOwner>
+        <ShellGate state={state} onSnapshot={acceptSnapshot} />
+      </AppLockOwner>
     </>
   );
 }

@@ -249,6 +249,22 @@ describe("HubSegmented", () => {
     expect(countRole(html, "radio")).toBe(2);
     expect(byRole(html, "radio", "Bas konuş")?.attrs["aria-checked"]).toBe("true");
   });
+
+  it("holds its indicator inside the checked option only: a plain element that slides in from the last one", () => {
+    const html = renderToStaticMarkup(
+      <HubSegmented
+        label="Mode"
+        value="ptt"
+        onValueChange={() => {}}
+        options={[
+          { value: "vad", label: "Voice activity" },
+          { value: "ptt", label: "Push to talk" },
+        ]}
+      />,
+    );
+    expect(html.match(/data-part="indicator"/gu)).toHaveLength(1);
+    expect(html).toMatch(/aria-checked="true"[^>]*>(?:(?!<\/button>)[\s\S])*<span[^>]*style="transform-origin:0 0"[^>]*data-part="indicator"/u);
+  });
 });
 
 describe("HubTabs", () => {
@@ -411,6 +427,13 @@ describe("HubListRow / HubLink / HubSurface", () => {
   it("HubListRow sets aria-current=page for the open item", () => {
     const html = renderToStaticMarkup(<HubListRow label="Genel" current />);
     expect(html).toContain('aria-current="page"');
+  });
+
+  it("HubListRow holds its selection highlight only while selected in a shared list", () => {
+    const selected = renderToStaticMarkup(<HubListRow label="Genel" selected layoutId="channels" />);
+    expect(selected).toMatch(/style="transform-origin:0 0"[^>]*data-part="selection"/u);
+    expect(renderToStaticMarkup(<HubListRow label="Genel" layoutId="channels" />)).not.toContain('data-part="selection"');
+    expect(renderToStaticMarkup(<HubListRow label="Genel" selected />)).not.toContain('data-part="selection"');
   });
 
   it("HubLink renders an internal route anchor", () => {

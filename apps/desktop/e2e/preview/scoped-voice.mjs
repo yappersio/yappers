@@ -1,9 +1,12 @@
-// Space voice for the scoped preview backend: the ten `scoped_voice_*`
+// Space voice for the scoped preview backend: the `scoped_voice_*`
 // commands, the global-shortcut plugin push-to-talk registers with, and the
-// two voice events. While this device is in a voice channel, `tick()` moves
+// voice events. While this device is in a voice channel, `tick()` moves
 // a scripted speaking set on (the preview calls it a few times a second), so
 // speaking rings come and go; muted and deafened participants never speak,
 // and neither does this device while muted or with push-to-talk released.
+// The microphone test answers like the desktop: outside a call it runs on its
+// own and may play back, in a call it follows the call and never plays back,
+// and while it is on `tick()` sends a scripted input level.
 
 import {
   refuse,
@@ -11,6 +14,13 @@ import {
   VOICE_CHANGED_EVENT,
   VOICE_SPEAKING_EVENT,
 } from "./scoped-context.mjs";
+
+const VOICE_LEVEL_EVENT = "scoped-voice-level";
+const VOICE_MIC_TEST_EVENT = "scoped-voice-mic-test";
+
+/** How many levels one `tick()` sends, and how far apart, so the meter moves between ticks. */
+const LEVELS_PER_TICK = 5;
+const LEVEL_SPACING_MS = 130;
 
 /** How long a fresh join's links stay dialing before they connect. */
 const LINK_SETUP_MS = 900;
@@ -80,6 +90,7 @@ const NOBODY_SPEAKING = { spaceId: null, channelId: null, speakers: [] };
 export function voiceBackend(context) {
   const { state } = context;
   let frame = 0;
+  let levelStep = 0;
   let speaking = NOBODY_SPEAKING;
 
   function isLocalDevice(participant) {
@@ -116,7 +127,38 @@ export function voiceBackend(context) {
       transmitHeld: voice.transmitHeld,
       inputDeviceId: voice.inputDeviceId,
       outputDeviceId: voice.outputDeviceId,
+      aiNoiseSuppression: voice.aiNoiseSuppression ?? true,
+      inputSensitivity: voice.inputSensitivity ?? 0,
     };
+  }
+
+  /** How the microphone test stands: in a call it follows the call and never plays back. */
+  function micTestView() {
+    const test = state.voice.micTest ?? { active: false, hearing: false };
+    const inCall = state.voice.channel !== null;
+    return {
+      active: test.active,
+      hearing: test.active && test.hearing && !inCall,
+      source: test.active ? (inCall ? "call" : "device") : null,
+      error: null,
+    };
+  }
+
+  /** One scripted input level, moving smoothly; open once it passes the gate sensitivity. */
+  function scriptedLevel(step) {
+    const level = Math.min(1, Math.max(0, 0.42 + 0.3 * Math.sin(step / 3) + 0.08 * Math.sin(step * 1.7)));
+    const rounded = Math.round(level * 1000) / 1000;
+    return { level: rounded, open: rounded >= (state.voice.inputSensitivity ?? 0) / 100 };
+  }
+
+  /** A call that began or ended changes how an active microphone test stands. */
+  function announceMicTest() {
+    if (state.voice.micTest?.active === true) context.emit(VOICE_MIC_TEST_EVENT, micTestView());
+  }
+
+  function peerVolumes() {
+    state.voice.peerVolumes ??= new Map();
+    return state.voice.peerVolumes;
   }
 
   function linkFor(channel, participant, self) {
@@ -182,6 +224,8 @@ export function voiceBackend(context) {
     scoped_voice_join(args) {
       const { space, channel } = voiceChannel(args.spaceId, args.channelId);
       context.requirePermission(space, "join_voice");
+      // The one-call rule: a DM call holds the slot from its start (dm-call-backend.mjs).
+      if (context.dmCallHoldsSlot?.() === true) refuse("already_in_call");
       if (context.offline) refuse("scoped_network_unavailable");
       const previous = state.voice.channel;
       leaveCurrent();
@@ -210,6 +254,7 @@ export function voiceBackend(context) {
         // participants: their presence link appears from this point on.
         context.invalidate(scope.spacePresence(space.spaceId));
       }, LINK_SETUP_MS);
+      announceMicTest();
       return stateView();
     },
     scoped_voice_leave() {
@@ -217,6 +262,7 @@ export function voiceBackend(context) {
       state.voice.channel = null;
       state.voice.transmitHeld = false;
       setSpeaking(NOBODY_SPEAKING);
+      announceMicTest();
       return stateView();
     },
     scoped_voice_set_flags(args) {
@@ -240,6 +286,36 @@ export function voiceBackend(context) {
       voice.transmitHeld = voice.pushToTalk && args.held;
       const open = voice.pushToTalk ? voice.transmitHeld : true;
       return { transmitting: voice.channel !== null && !voice.channel.muted && open };
+    },
+    scoped_voice_set_noise_suppression(args) {
+      state.voice.aiNoiseSuppression = args.enabled;
+      return stateView();
+    },
+    scoped_voice_set_input_sensitivity(args) {
+      if (!Number.isInteger(args.percent) || args.percent < 0 || args.percent > 100) {
+        refuse("scoped_invalid_input");
+      }
+      state.voice.inputSensitivity = args.percent;
+      return stateView();
+    },
+    scoped_voice_mic_test(args) {
+      state.voice.micTest = { active: args.active, hearing: args.active && args.hearing };
+      return micTestView();
+    },
+    scoped_voice_peer_volumes() {
+      return { volumes: [...peerVolumes().values()].map((volume) => ({ ...volume })) };
+    },
+    scoped_voice_set_peer_volume(args) {
+      if (!Number.isInteger(args.gainPercent) || args.gainPercent < 0 || args.gainPercent > 200) {
+        refuse("scoped_invalid_input");
+      }
+      const volume = { accountId: args.accountId, gainPercent: args.gainPercent, muted: args.muted };
+      if (args.gainPercent === 100 && !args.muted) {
+        peerVolumes().delete(args.accountId);
+      } else {
+        peerVolumes().set(args.accountId, volume);
+      }
+      return volume;
     },
     scoped_voice_state() {
       return stateView();
@@ -268,8 +344,17 @@ export function voiceBackend(context) {
 
   return {
     commands,
-    /** Moves the scripted speaking set one frame on; a no-op outside a voice channel. */
+    /** Moves the scripted speaking set one frame on, and sends the microphone test its levels. */
     tick() {
+      if (state.voice.micTest?.active === true) {
+        for (let index = 0; index < LEVELS_PER_TICK; index += 1) {
+          context.later(() => {
+            if (state.voice.micTest?.active !== true) return;
+            levelStep += 1;
+            context.emit(VOICE_LEVEL_EVENT, scriptedLevel(levelStep));
+          }, index * LEVEL_SPACING_MS);
+        }
+      }
       const joined = current();
       if (joined === null) return;
       const voice = state.voice;

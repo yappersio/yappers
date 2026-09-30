@@ -145,7 +145,7 @@ export function ContentContributionSection() {
           </SettingsGroup>
 
           <SettingsGroup title={text.resources}>
-            <SettingsRow label={text.diskLimit}>
+            <SettingsRow label={text.diskLimit} description={text.diskLimitDetail}>
               <HubNumberField
                 label={text.diskLimit}
                 unit={messages.common.units.gibibyteLong}
@@ -159,7 +159,7 @@ export function ContentContributionSection() {
                 onCommit={(value) => setDraft({ ...draft, maxDiskGiB: value })}
               />
             </SettingsRow>
-            <SettingsRow label={text.contentLimit}>
+            <SettingsRow label={text.contentLimit} description={text.contentLimitDetail}>
               <HubNumberField
                 label={text.contentLimit}
                 value={draft.maxContentCount}
@@ -172,7 +172,10 @@ export function ContentContributionSection() {
                 onCommit={(value) => setDraft({ ...draft, maxContentCount: value })}
               />
             </SettingsRow>
-            <SettingsRow label={text.concurrentTransfers}>
+            <SettingsRow
+              label={text.concurrentTransfers}
+              description={text.concurrentTransfersDetail}
+            >
               <HubNumberField
                 label={text.concurrentTransfers}
                 value={draft.maxServeConcurrency}
@@ -185,7 +188,7 @@ export function ContentContributionSection() {
                 onCommit={(value) => setDraft({ ...draft, maxServeConcurrency: value })}
               />
             </SettingsRow>
-            <SettingsRow label={text.uploadRate}>
+            <SettingsRow label={text.uploadRate} description={text.uploadRateDetail}>
               <HubNumberField
                 label={text.uploadRate}
                 unit={messages.common.units.mebibytesPerSecond}
@@ -199,7 +202,7 @@ export function ContentContributionSection() {
                 onCommit={(value) => setDraft({ ...draft, maxUploadMiBPerSecond: value })}
               />
             </SettingsRow>
-            <SettingsRow label={text.retention}>
+            <SettingsRow label={text.retention} description={text.retentionDetail}>
               <HubNumberField
                 label={text.retention}
                 unit={messages.common.units.day}
@@ -216,16 +219,24 @@ export function ContentContributionSection() {
           </SettingsGroup>
 
           <SettingsGroup title={text.conditions}>
-            <SettingsRow label={text.network} description={text.signal(settings.networkSignal)}>
+            <SettingsRow
+              label={text.network}
+              description={text.networkSignal(settings.networkSignal)}
+            >
               <ConditionSelect
+                kind="network"
                 label={text.network}
                 value={draft.networkCondition}
                 disabled={saving}
                 onChange={(value) => setDraft({ ...draft, networkCondition: value })}
               />
             </SettingsRow>
-            <SettingsRow label={text.battery} description={text.signal(settings.batterySignal)}>
+            <SettingsRow
+              label={text.battery}
+              description={text.batterySignal(settings.batterySignal)}
+            >
               <ConditionSelect
+                kind="battery"
                 label={text.battery}
                 value={draft.batteryCondition}
                 disabled={saving}
@@ -249,6 +260,14 @@ export function ContentContributionSection() {
                 maximum={settings.maxContentCount}
               />
             </SettingsRow>
+            <SettingsRow label={text.ownUsage}>
+              <span data-type="body">
+                {text.ownUsageValue(
+                  formatBytes(settings.ownCiphertextBytes, localeTag, messages.common.units),
+                  settings.ownContentCount,
+                )}
+              </span>
+            </SettingsRow>
           </SettingsGroup>
 
           <footer data-scope="settings-page" data-part="actions">
@@ -267,12 +286,15 @@ export function ContentContributionSection() {
   );
 }
 
+/** One condition's choice, worded for the network or the battery it governs. */
 function ConditionSelect({
+  kind,
   label,
   value,
   disabled,
   onChange,
 }: {
+  kind: "network" | "battery";
   label: string;
   value: ContentConditionPolicy;
   disabled: boolean;
@@ -280,10 +302,20 @@ function ConditionSelect({
 }) {
   const { messages } = useI18n();
   const text = messages.settings;
+  const network = kind === "network";
   const options: SelectOption[] = [
-    { value: "require_allowed", label: text.requireAllowed },
-    { value: "allow_unknown", label: text.allowUnknown },
-    { value: "allow_constrained", label: text.allowConstrained },
+    {
+      value: "require_allowed",
+      label: network ? text.networkRequireAllowed : text.batteryRequireAllowed,
+    },
+    {
+      value: "allow_unknown",
+      label: network ? text.networkAllowUnknown : text.batteryAllowUnknown,
+    },
+    {
+      value: "allow_constrained",
+      label: network ? text.networkAllowConstrained : text.batteryAllowConstrained,
+    },
   ];
   return (
     <HubSelect

@@ -1,7 +1,7 @@
-// Scoped-protocol bridge: voice channels (plan slice V8). Mirrors the ten
+// Scoped-protocol bridge: voice channels (plan slice V8). Mirrors the
 // `scoped_voice_*` Tauri commands registered from
 // `src-tauri/src/scoped_voice_commands.rs` whose own state methods live in
-// `src-tauri/src/state/scoped_voice.rs`, and the two events that module
+// `src-tauri/src/state/scoped_voice.rs`, and the four events that module
 // sends.
 //
 // Joining a voice channel joins its presence and attaches media there, with
@@ -20,6 +20,17 @@
 // leaving or changing flags arrive as the `spaceChannel` invalidation of
 // `app-state-changed` (`stateEvents.ts`). A malformed event payload is
 // dropped, never handed on.
+//
+// Test round 1 added three things to the voice settings. The AI noise
+// suppression switch and the voice gate's sensitivity are part of the voice
+// state (`aiNoiseSuppression`, `inputSensitivity`) and tune a running call at
+// once. The microphone test (`scopedVoiceMicTest`) turns an input level on,
+// in a call or outside one, and plays the processed microphone back on
+// request: `scoped-voice-level` carries the level about twenty times a
+// second and `scoped-voice-mic-test` how the test stands when that changes.
+// The volume of a person on this device (`0..=200` percent of their own
+// level and a local mute) is kept per account by the backend and applies to
+// every voice media, the moment that person's link comes up.
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -39,6 +50,13 @@ import {
 
 export const SCOPED_VOICE_CHANGED_EVENT = "scoped-voice-changed";
 export const SCOPED_VOICE_SPEAKING_EVENT = "scoped-voice-speaking";
+export const SCOPED_VOICE_LEVEL_EVENT = "scoped-voice-level";
+export const SCOPED_VOICE_MIC_TEST_EVENT = "scoped-voice-mic-test";
+
+/** The most a person can be turned up to, in percent of their own level. */
+export const MAX_VOICE_PEER_GAIN_PERCENT = 200;
+/** The highest sensitivity of the voice gate, in percent of the level meter's scale. */
+export const MAX_VOICE_INPUT_SENSITIVITY = 100;
 
 /** The longest audio device id the backend takes, in UTF-8 bytes. */
 const MAX_AUDIO_DEVICE_ID_BYTES = 1_024;
@@ -91,6 +109,10 @@ export interface ScopedVoiceState {
   /** The selected devices; `null` follows the system default. */
   inputDeviceId: string | null;
   outputDeviceId: string | null;
+  /** Whether the AI noise suppression cleans the microphone before the rest of the chain. */
+  aiNoiseSuppression: boolean;
+  /** The voice gate's sensitivity: `0..=100` percent of the meter's scale, `0` letting all through. */
+  inputSensitivity: number;
 }
 
 export interface ScopedVoiceTransmitResponse {
@@ -150,6 +172,46 @@ export interface ScopedVoiceSpeakers {
 }
 
 export type ScopedVoiceChangedEvent = { kind: "state" } | { kind: "links" };
+
+/** Where the microphone test level comes from. */
+export const SCOPED_VOICE_MIC_TEST_SOURCES = ["call", "device"] as const;
+export type ScopedVoiceMicTestSource = (typeof SCOPED_VOICE_MIC_TEST_SOURCES)[number];
+
+/** Why the microphone test's devices do not run: the `mediaError` codes its devices can meet. */
+export const SCOPED_VOICE_MIC_TEST_ERRORS = [
+  "unsupported",
+  "device_unavailable",
+  "permission_denied",
+  "device_busy",
+  "audio_failed",
+] as const;
+export type ScopedVoiceMicTestError = (typeof SCOPED_VOICE_MIC_TEST_ERRORS)[number];
+
+/** How the microphone test stands. */
+export interface ScopedVoiceMicTest {
+  /** The test runs. */
+  active: boolean;
+  /** The processed microphone plays on the speaker; never in a call. */
+  hearing: boolean;
+  /** `call`: the level is the call's own; `device`: the test opened the devices; `null` while off. */
+  source: ScopedVoiceMicTestSource | null;
+  error: ScopedVoiceMicTestError | null;
+}
+
+/** The capture level since the last event, `0..=1`, and whether the voice gate let a frame by. */
+export interface ScopedVoiceLevel {
+  level: number;
+  open: boolean;
+}
+
+/** How loud one person plays on this device. */
+export interface ScopedVoicePeerVolume {
+  accountId: string;
+  /** `0..=200` percent of the person's own level. */
+  gainPercent: number;
+  /** Nothing of the person plays, whatever the gain says. */
+  muted: boolean;
+}
 
 function parseScopedVoiceDevice(value: unknown): ScopedVoiceDevice {
   const device = record(value, "Scoped voice device");
@@ -219,6 +281,8 @@ function parseScopedVoiceState(value: unknown): ScopedVoiceState {
       "transmitHeld",
       "inputDeviceId",
       "outputDeviceId",
+      "aiNoiseSuppression",
+      "inputSensitivity",
     ],
     "Scoped voice state",
   );
@@ -233,6 +297,12 @@ function parseScopedVoiceState(value: unknown): ScopedVoiceState {
   assertBoolean(state.transmitHeld, "Scoped voice state transmitHeld");
   assertOptionalDeviceId(state.inputDeviceId, "inputDeviceId");
   assertOptionalDeviceId(state.outputDeviceId, "outputDeviceId");
+  assertBoolean(state.aiNoiseSuppression, "Scoped voice state aiNoiseSuppression");
+  assertSafeCount(
+    state.inputSensitivity,
+    "Scoped voice state inputSensitivity",
+    MAX_VOICE_INPUT_SENSITIVITY,
+  );
   return {
     channel,
     mediaActive: state.mediaActive,
@@ -241,6 +311,8 @@ function parseScopedVoiceState(value: unknown): ScopedVoiceState {
     transmitHeld: state.transmitHeld,
     inputDeviceId: state.inputDeviceId,
     outputDeviceId: state.outputDeviceId,
+    aiNoiseSuppression: state.aiNoiseSuppression,
+    inputSensitivity: state.inputSensitivity,
   };
 }
 
@@ -347,6 +419,59 @@ function parseScopedVoiceSpeakers(value: unknown): ScopedVoiceSpeakers {
   return { spaceId: response.spaceId, channelId: response.channelId, speakers };
 }
 
+function parseScopedVoiceMicTest(value: unknown): ScopedVoiceMicTest {
+  const test = record(value, "Scoped voice mic test");
+  exactKeys(test, ["active", "hearing", "source", "error"], "Scoped voice mic test");
+  assertBoolean(test.active, "Scoped voice mic test active");
+  assertBoolean(test.hearing, "Scoped voice mic test hearing");
+  let source: ScopedVoiceMicTestSource | null = null;
+  if (test.source !== null) {
+    assertClosedValue(test.source, SCOPED_VOICE_MIC_TEST_SOURCES, "Scoped voice mic test source");
+    source = test.source;
+  }
+  let error: ScopedVoiceMicTestError | null = null;
+  if (test.error !== null) {
+    assertClosedValue(test.error, SCOPED_VOICE_MIC_TEST_ERRORS, "Scoped voice mic test error");
+    error = test.error;
+  }
+  if (test.active !== (source !== null)) throw new Error("Scoped voice mic test source is invalid");
+  if (test.hearing && source !== "device") {
+    throw new Error("Scoped voice mic test hearing is invalid");
+  }
+  return { active: test.active, hearing: test.hearing, source, error };
+}
+
+function parseScopedVoiceLevel(value: unknown): ScopedVoiceLevel {
+  const level = record(value, "Scoped voice level");
+  exactKeys(level, ["level", "open"], "Scoped voice level");
+  if (typeof level.level !== "number" || !(level.level >= 0 && level.level <= 1)) {
+    throw new Error("Scoped voice level level is invalid");
+  }
+  assertBoolean(level.open, "Scoped voice level open");
+  return { level: level.level, open: level.open };
+}
+
+function parseScopedVoicePeerVolume(value: unknown): ScopedVoicePeerVolume {
+  const volume = record(value, "Scoped voice peer volume");
+  exactKeys(volume, ["accountId", "gainPercent", "muted"], "Scoped voice peer volume");
+  assertScopedId(volume.accountId, "accountId");
+  assertSafeCount(
+    volume.gainPercent,
+    "Scoped voice peer volume gainPercent",
+    MAX_VOICE_PEER_GAIN_PERCENT,
+  );
+  assertBoolean(volume.muted, "Scoped voice peer volume muted");
+  return { accountId: volume.accountId, gainPercent: volume.gainPercent, muted: volume.muted };
+}
+
+function parseScopedVoicePeerVolumes(value: unknown): ScopedVoicePeerVolume[] {
+  const response = record(value, "Scoped voice peer volumes");
+  exactKeys(response, ["volumes"], "Scoped voice peer volumes");
+  return array(response.volumes, "Scoped voice peer volumes volumes").map(
+    parseScopedVoicePeerVolume,
+  );
+}
+
 function parseScopedVoiceChangedEvent(value: unknown): ScopedVoiceChangedEvent {
   const event = record(value, "Scoped voice changed event");
   exactKeys(event, ["kind"], "Scoped voice changed event");
@@ -409,6 +534,75 @@ export async function scopedVoiceSetTransmit(held: boolean): Promise<ScopedVoice
   );
 }
 
+/** Turns the AI noise suppression on or off; it tunes a running call at once and persists. */
+export async function scopedVoiceSetNoiseSuppression(enabled: boolean): Promise<ScopedVoiceState> {
+  assertBoolean(enabled, "enabled");
+  return invoke<unknown>("scoped_voice_set_noise_suppression", { enabled }).then(
+    parseScopedVoiceState,
+  );
+}
+
+/**
+ * Sets the voice gate's sensitivity, `0..=100`. It applies at once; `commit`
+ * keeps it across restarts, so a slider being dragged sends `false` and its
+ * release `true`.
+ */
+export async function scopedVoiceSetInputSensitivity(
+  percent: number,
+  commit: boolean,
+): Promise<ScopedVoiceState> {
+  assertSafeCount(percent, "percent", MAX_VOICE_INPUT_SENSITIVITY);
+  assertBoolean(commit, "commit");
+  return invoke<unknown>("scoped_voice_set_input_sensitivity", { percent, commit }).then(
+    parseScopedVoiceState,
+  );
+}
+
+/**
+ * Turns the microphone test on or off, and hearing oneself with it, and
+ * answers how the test stands. Asking again after a failure tries the devices
+ * once more. In a call the level is the call's own and hearing is off.
+ */
+export async function scopedVoiceMicTest(
+  active: boolean,
+  hearing: boolean,
+): Promise<ScopedVoiceMicTest> {
+  assertBoolean(active, "active");
+  assertBoolean(hearing, "hearing");
+  return invoke<unknown>("scoped_voice_mic_test", { active, hearing }).then(
+    parseScopedVoiceMicTest,
+  );
+}
+
+/** Every person whose volume on this device differs from the default. */
+export async function scopedVoicePeerVolumes(): Promise<ScopedVoicePeerVolume[]> {
+  return invoke<unknown>("scoped_voice_peer_volumes").then(parseScopedVoicePeerVolumes);
+}
+
+/**
+ * Plays a person at `gainPercent` (`0..=200`) percent of their own level,
+ * muted or not, on every voice media -- now and whenever their link comes up.
+ * `commit` keeps it on this machine, so a slider being dragged sends `false`
+ * and its release `true`.
+ */
+export async function scopedVoiceSetPeerVolume(
+  accountId: string,
+  gainPercent: number,
+  muted: boolean,
+  commit: boolean,
+): Promise<ScopedVoicePeerVolume> {
+  assertScopedId(accountId, "accountId");
+  assertSafeCount(gainPercent, "gainPercent", MAX_VOICE_PEER_GAIN_PERCENT);
+  assertBoolean(muted, "muted");
+  assertBoolean(commit, "commit");
+  return invoke<unknown>("scoped_voice_set_peer_volume", {
+    accountId,
+    gainPercent,
+    muted,
+    commit,
+  }).then(parseScopedVoicePeerVolume);
+}
+
 export async function scopedVoiceState(): Promise<ScopedVoiceState> {
   return invoke<unknown>("scoped_voice_state").then(parseScopedVoiceState);
 }
@@ -455,5 +649,35 @@ export function listenForScopedVoiceSpeaking(
       return;
     }
     onSpeaking(parsed);
+  });
+}
+
+/** Hands on every well-formed input level of the microphone test. */
+export function listenForScopedVoiceLevel(
+  onLevel: (level: ScopedVoiceLevel) => void,
+): Promise<UnlistenFn> {
+  return listen<unknown>(SCOPED_VOICE_LEVEL_EVENT, (event) => {
+    let parsed: ScopedVoiceLevel;
+    try {
+      parsed = parseScopedVoiceLevel(event.payload);
+    } catch {
+      return;
+    }
+    onLevel(parsed);
+  });
+}
+
+/** Hands on every well-formed status of the microphone test. */
+export function listenForScopedVoiceMicTest(
+  onStatus: (status: ScopedVoiceMicTest) => void,
+): Promise<UnlistenFn> {
+  return listen<unknown>(SCOPED_VOICE_MIC_TEST_EVENT, (event) => {
+    let parsed: ScopedVoiceMicTest;
+    try {
+      parsed = parseScopedVoiceMicTest(event.payload);
+    } catch {
+      return;
+    }
+    onStatus(parsed);
   });
 }

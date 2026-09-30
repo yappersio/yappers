@@ -3,8 +3,11 @@ import { describe, expect, it, vi } from "vitest";
 import type { MailboxSettings } from "../../bridge/mailboxSettingsBridge";
 import {
   applyMailboxDraft,
+  IDLE_ROUTE_TEST,
   MAX_MAILBOX_ROUTE_BYTES,
   parseMailboxRouteText,
+  routeTestFor,
+  testMailboxRouteText,
   toMailboxDraft,
 } from "./mailboxSettingsModel";
 
@@ -107,10 +110,75 @@ describe("applyMailboxDraft", () => {
     expect(apply).not.toHaveBeenCalled();
   });
 
-  it("reports a typed refusal by its stable code", async () => {
-    const apply = vi.fn().mockRejectedValue({ code: "mailbox_rotation_in_grace" });
-    await expect(
-      applyMailboxDraft({ choice: "custom", customText: JSON.stringify(ROUTE) }, apply),
-    ).resolves.toEqual({ kind: "refused", code: "mailbox_rotation_in_grace" });
+  it.each(["mailbox_rotation_in_grace", "mailbox_unreachable", "mailbox_not_a_mailbox"])(
+    "reports the typed refusal %s by its stable code",
+    async (code) => {
+      const apply = vi.fn().mockRejectedValue({ code });
+      await expect(
+        applyMailboxDraft({ choice: "custom", customText: JSON.stringify(ROUTE) }, apply),
+      ).resolves.toEqual({ kind: "refused", code });
+    },
+  );
+});
+
+describe("testMailboxRouteText", () => {
+  const TEXT = JSON.stringify(ROUTE);
+
+  it("tests the pasted route and reads the answer", async () => {
+    const test = vi.fn().mockResolvedValue({ ok: true, connectMs: 312, error: null });
+    await expect(testMailboxRouteText(TEXT, test)).resolves.toEqual({
+      kind: "connected",
+      text: TEXT,
+      connectMs: 312,
+    });
+    expect(test).toHaveBeenCalledWith(ROUTE);
+  });
+
+  it.each(["invalid_route", "unreachable", "not_a_mailbox", "unavailable"] as const)(
+    "reads a %s answer",
+    async (error) => {
+      const test = vi.fn().mockResolvedValue({ ok: false, connectMs: null, error });
+      await expect(testMailboxRouteText(TEXT, test)).resolves.toEqual({
+        kind: "failed",
+        text: TEXT,
+        error,
+      });
+    },
+  );
+
+  it("never sends a malformed route", async () => {
+    const test = vi.fn();
+    await expect(testMailboxRouteText('{"endpoint_id":"short"}', test)).resolves.toEqual({
+      kind: "refused",
+      text: '{"endpoint_id":"short"}',
+      error: "shape",
+    });
+    await expect(testMailboxRouteText("", test)).resolves.toEqual({
+      kind: "refused",
+      text: "",
+      error: "empty",
+    });
+    expect(test).not.toHaveBeenCalled();
+  });
+
+  it("reads a test that cannot run as unavailable", async () => {
+    const test = vi.fn().mockRejectedValue(new Error("no backend"));
+    await expect(testMailboxRouteText(TEXT, test)).resolves.toEqual({
+      kind: "failed",
+      text: TEXT,
+      error: "unavailable",
+    });
+  });
+});
+
+describe("routeTestFor", () => {
+  it("shows a test only beside the text it ran on", () => {
+    const connected = { kind: "connected", text: "a", connectMs: 5 } as const;
+    expect(routeTestFor(connected, "a")).toBe(connected);
+    expect(routeTestFor(connected, "ab")).toBe(IDLE_ROUTE_TEST);
+    const testing = { kind: "testing", text: "a" } as const;
+    expect(routeTestFor(testing, "a")).toBe(testing);
+    expect(routeTestFor(testing, "")).toBe(IDLE_ROUTE_TEST);
+    expect(routeTestFor(IDLE_ROUTE_TEST, "a")).toBe(IDLE_ROUTE_TEST);
   });
 });

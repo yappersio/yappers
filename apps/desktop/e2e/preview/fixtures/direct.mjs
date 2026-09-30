@@ -1,10 +1,37 @@
 // Direct messages, network activity and content-provider settings for the
 // existing (non-scoped) commands. Each friend has a history of its own:
-// `[direction, minutesAgo, text]`, oldest first, and how far the local
-// account has read it.
+// `[direction, minutesAgo, text, files?]`, oldest first, and how far the local
+// account has read it. `files` (test round 1, T29h) are the files the DM
+// carries, made by `file()`: their state is how the local device holds them
+// (`available`, `not_downloaded`, `downloading`, or `failed` with its code).
+// A friend's device that is away (Mert, Sofia) fails every fetch of theirs.
 
 import { accountId, minutesAgo } from "../ids.mjs";
 import { LOCAL_DEVICE_ID } from "./people.mjs";
+
+/** A file of a DM: `state` is how this device holds it; a `failed` one names the code it failed with. */
+function file(name, type, bytes, state, failure = null) {
+  return { file: name, type, bytes, state, failure };
+}
+
+/** `count` DMs with one file each, newest last: a long shared-content list to page through. */
+function manyFiles(count, firstMinutes) {
+  const kinds = [
+    ["poster", "image/jpeg", "jpg", 812_440],
+    ["script", "application/pdf", "pdf", 264_118],
+    ["stills", "image/png", "png", 1_204_991],
+    ["notes", "text/plain", "txt", 3_210],
+  ];
+  return Array.from({ length: count }, (_unused, index) => {
+    const [label, type, extension, bytes] = kinds[index % kinds.length];
+    return [
+      index % 2 === 0 ? "in" : "out",
+      firstMinutes - index,
+      index % 5 === 0 ? `Attached: ${label} ${index + 1}` : "",
+      [file(`${label}-${String(index + 1).padStart(2, "0")}.${extension}`, type, bytes + index * 137, index % 3 === 0 ? "available" : "not_downloaded")],
+    ];
+  });
+}
 
 export const DIRECT_MESSAGES = {
   aiko: {
@@ -26,13 +53,52 @@ export const DIRECT_MESSAGES = {
     ],
   },
   kenji: {
-    readThrough: 4,
+    readThrough: 12,
     messages: [
       ["in", 4000, "Sending you the scans from the Shibuya roll"],
+      [
+        "in",
+        3999,
+        "",
+        [
+          file("shibuya-roll-01.jpg", "image/jpeg", 2_481_337, "available"),
+          file("shibuya-roll-02.jpg", "image/jpeg", 1_930_552, "not_downloaded"),
+        ],
+      ],
       ["out", 3990, "These are gorgeous"],
       ["in", 3980, "Pick your favourite, I'll make you a print"],
       ["out", 3970, "The one with the umbrellas, obviously"],
       ["in", 3960, "Good eye"],
+      [
+        "in",
+        700,
+        "Contact sheet and the print order form",
+        [
+          file("contact-sheet.pdf", "application/pdf", 3_402_118, "downloading"),
+          file(
+            "print-order.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            48_331,
+            "failed",
+            "dm_attachment_sender_unreachable",
+          ),
+        ],
+      ],
+      [
+        "out",
+        690,
+        "Thanks! The lab I use is https://prints.example.com/lab?ref=hub",
+        [file("lab-price-list.txt", "text/plain", 1_204, "available")],
+      ],
+      [
+        "in",
+        60,
+        "And a video of the develop process: https://video.example.com/watch/develop-c41",
+        [file("develop-c41.mp4", "video/mp4", 48_200_113, "not_downloaded")],
+      ],
+      ["out", 45, "Wow. Sending my layout back", [file("layout.png", "image/png", 432_000, "available")]],
+      ["in", 20, "Perfect. The preview site is https://preview.example.com/kenji/shibuya-roll"],
+      ["in", 19, "Also see https://film.example.com/c41-guide (page 4 has the times)"],
     ],
   },
   elif: {
@@ -58,11 +124,13 @@ export const DIRECT_MESSAGES = {
     ],
   },
   lina: {
-    readThrough: 2,
+    readThrough: 78,
     messages: [
       ["in", 800, "Film Club this Friday, you in?"],
       ["out", 790, "Yes! Which film?"],
       ["in", 780, "In the Mood for Love. Bring tissues"],
+      // The posters, scripts and stills of the club's year: a long list for the shared-content panel.
+      ...manyFiles(75, 700),
     ],
   },
 };
@@ -151,6 +219,8 @@ export function previewContentSettings() {
     batterySignal: "unknown",
     ciphertextBytes: 48_234_496,
     contentCount: 37,
+    ownCiphertextBytes: 9_437_184,
+    ownContentCount: 6,
     decision: "allowed",
   };
 }

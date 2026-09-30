@@ -6,6 +6,7 @@
 // open, hands the returned snapshot on (the lists refresh from it), and
 // shows a refusal in its feedback line.
 
+import { uiSound } from "../../app/sounds/uiSounds";
 import { commandErrorCode, removeFriend, type AppSnapshot } from "../../bridge/backend";
 import type { MessageCatalog } from "../../i18n/types";
 import type { ConfirmActionResult, ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
@@ -26,6 +27,7 @@ export async function runRemoveFriend(
 ): Promise<ConfirmActionResult<void>> {
   try {
     onSnapshot(await removeFriend(peerAccountId));
+    uiSound("deleted");
     return { ok: true };
   } catch (error) {
     return { ok: false, message: removeFriendErrorMessage(commandErrorCode(error), text) };

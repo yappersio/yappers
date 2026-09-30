@@ -26,6 +26,7 @@ import { useStore } from "zustand";
 import type { SwitcherItem } from "../../../../app/shell/switcherModel";
 import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
 import { switcherSections, useSwitcherScroller } from "../../../../app/shell/useSwitcherScroller";
+import { SpaceImageLayer } from "../../../../features/scopedSpaces/SpaceImageLayer";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
@@ -91,6 +92,7 @@ function Station({ props, index }: { props: SpaceSwitcherProps; index: number })
           <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
             <span data-scope="switcher" data-part="thumb">
               <NightPlace place={item.place} use="port" lite />
+              <SpaceImageLayer spaceId={item.spaceId} />
             </span>
             <i data-scope="night-route" data-part="halo" data-current={current ? "" : undefined} />
           </span>

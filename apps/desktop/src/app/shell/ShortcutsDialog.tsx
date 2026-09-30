@@ -6,11 +6,19 @@
 import { useSyncExternalStore } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import { usePasswordSet } from "../../features/lock/appLockStore";
 import { scopedVoiceBindingLabel } from "../../features/scopedSpaces/scopedVoiceKeyBinding";
 import { useScopedVoiceStore } from "../../features/scopedSpaces/scopedVoiceStore";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubKbd } from "../../shared/ui/primitive/HubKbd";
-import { SHORTCUT_GROUPS, SHORTCUT_IDS, SHORTCUT_TABLE, shortcutKeyNames, type ShortcutId } from "./shortcuts";
+import {
+  isShortcutListed,
+  SHORTCUT_GROUPS,
+  SHORTCUT_IDS,
+  SHORTCUT_TABLE,
+  shortcutKeyNames,
+  type ShortcutId,
+} from "./shortcuts";
 
 let open = false;
 /** Where focus returns when the dialog's own opener is gone (the palette's opener, when opened from it). */
@@ -43,6 +51,7 @@ export function ShortcutsDialog() {
   const shown = useSyncExternalStore(subscribe, () => open, () => false);
   const { messages } = useI18n();
   const binding = useScopedVoiceStore((state) => state.shortcut.binding);
+  const passwordSet = usePasswordSet();
   const text = messages.shell.shortcuts;
   const names = {
     ctrl: messages.shell.keys.ctrl,
@@ -82,7 +91,9 @@ export function ShortcutsDialog() {
               {text.groups[group]}
             </h3>
             <dl data-scope="shortcuts" data-part="list">
-              {SHORTCUT_IDS.filter((id) => SHORTCUT_TABLE[id].group === group).map((id) => (
+              {SHORTCUT_IDS.filter(
+                (id) => SHORTCUT_TABLE[id].group === group && isShortcutListed(id, passwordSet),
+              ).map((id) => (
                 <div key={id} data-scope="shortcuts" data-part="row">
                   <dt data-type="body">{text.items[id]}</dt>
                   <dd>

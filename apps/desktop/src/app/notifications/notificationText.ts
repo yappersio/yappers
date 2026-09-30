@@ -8,6 +8,10 @@
 //   - Anything while the app is locked (test round 1, T30): one fixed notice that tells of news
 //     and nothing of it -- no person, Space, channel or text.
 // Text is folded to one line and cut, so a long message or an attachment list stays a notification.
+// A notice may also name the conversation a click on it opens (`noticeTarget.ts`); the watchers add
+// it beside these words, and the locked notice names none.
+
+import type { NoticeTarget } from "./noticeTarget";
 
 /** The wording the notifications use, from the catalog (`notifications.toast`). */
 export interface NotificationCopy {
@@ -30,6 +34,8 @@ export interface NotificationCopy {
 export interface Notice {
   title: string;
   body: string;
+  /** The conversation a click opens; none for a notice that names one, like the locked notice. */
+  target?: NoticeTarget;
 }
 
 /** The longest body, in characters; a system notification shows about three lines. */

@@ -7,6 +7,7 @@
 // same times; and the ticker that moves the voice speaking set on.
 
 import { installTauriMock } from "../product-shell-mock.mjs";
+import { createAppLockBackend, readLockParams } from "./app-lock-backend.mjs";
 import { createDirectMessageBackend } from "./dm-backend.mjs";
 import { BASE_TIME_MS } from "./ids.mjs";
 import { createPairingBackend } from "./pairing-backend.mjs";
@@ -68,6 +69,7 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
     settings: world.contentSettings,
     handoffMode: world.handoffMode,
     holdSnapshot: world.holdSnapshot,
+    photos: world.photos,
     latencyMs: DEFAULT_LATENCY_MS,
     createFallback(mockHost) {
       host = {
@@ -89,6 +91,11 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
   // from the scoped backend's events).
   const directMessages = createDirectMessageBackend(world, host, window.__HUB_TEST__);
   const pairing = createPairingBackend();
+  // The device's app password and lock (test round 1, T30); `?lock=` picks where it starts.
+  const appLock = createAppLockBackend({
+    emit: host.emit,
+    params: readLockParams(window.location.search),
+  });
   const internals = window.__TAURI_INTERNALS__;
   const mockInvoke = internals.invoke;
   internals.invoke = async (command, args = {}) => {
@@ -96,6 +103,7 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
       await new Promise((resolve) => window.setTimeout(resolve, world.delayMs));
     }
     if (pairing.handles(command)) return pairing.invoke(command, args);
+    if (appLock.handles(command)) return appLock.invoke(command, args);
     return directMessages.handles(command)
       ? directMessages.invoke(command, args)
       : mockInvoke(command, args);
@@ -103,6 +111,6 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
   window.setInterval(() => scoped.tick(), SPEAKING_TICK_MS);
   // For poking at the preview from the devtools console, and for a
   // scenario's steps to pick a pairing script before starting one.
-  window.__HUB_PREVIEW__ = { scenario, backend: scoped, pairing };
+  window.__HUB_PREVIEW__ = { scenario, backend: scoped, pairing, appLock };
   return { defaultRoute: world.defaultRoute };
 }

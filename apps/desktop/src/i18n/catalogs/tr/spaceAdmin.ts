@@ -69,21 +69,7 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
     `${space} içinden şu an kimseye ulaşılamıyor. Yazdığın her şey bu cihazda tutulur ve biri çevrimiçi olunca eşitlenir.`,
   // Moderation.
   banTypePrompt: (name: string) => `Yasaklamak için ${name} yaz.`,
-  // Invites.
-  inviteRecipientLabel: "Arkadaş ya da hesap kimliği",
-  inviteRecipientHint: "Bir arkadaş seç ya da birinin 64 karakterlik hesap kimliğini yapıştır.",
-  inviteNoFriendsHint: "Henüz kabul edilmiş arkadaşın yok. Birinin 64 karakterlik hesap kimliğini yapıştır.",
-  inviteRecipientRequired: "Bir arkadaş seç ya da hesap kimliği yapıştır.",
-  inviteShowFriends: "Arkadaşları göster",
-  inviteAccountIdGroup: "Hesap kimliği",
-  inviteUseAccountId: (value: string) => `${value} davet et`,
-  inviteLinkLabel: "Davet bağlantısı",
-  cancelInviteTitle: "Bu davet iptal edilsin mi?",
-  cancelInviteDetail: "Davet bağlantısı çalışmayı bırakır.",
-  // The invite flow (the Space header's Invite, the Space menu, the voice stage).
-  inviteDialogDescription: (spaceName: string) => `${spaceName} Space'ine insanları getir.`,
-  inviteLinkSection: "Davet kodu paylaş",
-  inviteByNameSection: "Bir kişiyi davet et",
+  // The invite dialog's share section under Invite only (`ScopedJoinPolicyControls`).
   inviteSwitchToLinkDetail:
     "Kod ya da bağlantı paylaşmak için katılımı elinde kod olan herkese aç: onay beklemeden hemen katılırlar. Bunu Space ayarlarından geri alabilirsin.",
   inviteSwitchToLink: "Kodla katılıma aç",
@@ -109,7 +95,6 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   transferNobody: "Bu Space'te devredebileceğin başka kimse yok.",
   backdropLabel: "Arka plan",
   backdropHint: "Yalnızca bu cihazda.",
-  avatarHint: "PNG ya da JPEG. Space'teki herkes görür.",
   removeAvatarTitle: "Space görseli kaldırılsın mı?",
   removeAvatarDetail: "Herkes onun yerine Space'in üretilmiş resmini görür.",
   categoriesCount: (count: number) => `${count} kategori`,

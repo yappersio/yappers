@@ -12,6 +12,8 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { commandErrorCode, updateProfile, type AppSnapshot } from "../../../bridge/backend";
 import { useI18n } from "../../../i18n/I18nProvider";
+import type { EncodedPhoto } from "../../../shared/ui/photo/photoEncoding";
+import { useObjectUrl } from "../../../shared/ui/photo/useObjectUrl";
 import { HubAvatar } from "../../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
 import { HubCombobox } from "../../../shared/ui/primitive/HubCombobox";
@@ -19,6 +21,8 @@ import { HubField } from "../../../shared/ui/primitive/HubField";
 import { HubTextField } from "../../../shared/ui/primitive/HubTextField";
 import { announceMessage } from "../../../shared/ui/primitive/liveAnnouncer";
 import { canonicalStore } from "../../../state/canonical/canonicalStore";
+import { ProfilePhotoEditor } from "../../profile/ProfilePhotoEditor";
+import type { ProfilePhotoChange } from "../../profile/profilePhoto";
 import { OnboardingCard } from "../OnboardingCard";
 import { analyzeProfileDraft, MAX_PROFILE_STATUS_GRAPHEMES } from "./profileDraft";
 
@@ -53,6 +57,13 @@ export function ProfileSetup({
   const [about, setAbout] = useState("");
   const [status, setStatus] = useState("");
   const [statusDraft, setStatusDraft] = useState("");
+  // The optional photo, kept until the profile is saved: there is no profile to save it to yet.
+  const [photo, setPhoto] = useState<EncodedPhoto | null>(null);
+  const photoBlob = useMemo(
+    () => (photo === null ? null : new Blob([photo.bytes], { type: photo.mediaType })),
+    [photo],
+  );
+  const photoUrl = useObjectUrl(photoBlob);
   const [pending, setPending] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const requestToken = useRef(0);
@@ -121,7 +132,12 @@ export function ProfileSetup({
     setPending(true);
     setErrorCode(null);
     try {
-      const snapshot = await updateProfile(analysis.displayName, analysis.about, analysis.status);
+      const snapshot = await updateProfile(
+        analysis.displayName,
+        analysis.about,
+        analysis.status,
+        photo === null ? { kind: "keep" } : { kind: "set", bytes: photo.bytes },
+      );
       if (!mounted.current || token !== requestToken.current) {
         return;
       }
@@ -148,6 +164,13 @@ export function ProfileSetup({
     }
   }
 
+  /** The photo is only kept here; it is saved with the profile. */
+  async function changePhoto(change: ProfilePhotoChange) {
+    setPhoto(change.kind === "set" ? change.photo : null);
+    setErrorCode(null);
+    return { ok: true } as const;
+  }
+
   const previewName = displayName.trim() || copy.profilePreviewName;
   const statusCount = copy.profileStatusCount(
     draftAnalysis.statusGraphemes,
@@ -166,7 +189,9 @@ export function ProfileSetup({
       feedback={
         visibleErrorCode !== null && errorField === null ? (
           <p data-scope="onboarding" data-part="error" data-type="caption" role="alert">
-            {copy.error(visibleErrorCode)}
+            {visibleErrorCode.startsWith("profile_avatar_")
+              ? messages.photos.saveError(visibleErrorCode)
+              : copy.error(visibleErrorCode)}
           </p>
         ) : (
           <p data-scope="onboarding" data-part="note" data-type="caption">
@@ -192,23 +217,34 @@ export function ProfileSetup({
         </>
       }
     >
-      <div data-scope="onboarding" data-part="profile-preview" aria-live="polite">
-        <HubAvatar seed={accountId} name={previewName} size="lg" standalone={false} />
-        <div data-scope="onboarding" data-part="profile-preview-copy">
-          <span data-scope="onboarding" data-part="profile-preview-name" data-type="author">
-            {previewName}
-          </span>
-          {statusDraft.trim() ? (
-            <span data-scope="onboarding" data-part="profile-preview-status" data-type="caption">
-              {statusDraft.trim()}
+      <div data-scope="onboarding" data-part="profile-head">
+        <div data-scope="onboarding" data-part="profile-preview" aria-live="polite">
+          <HubAvatar seed={accountId} name={previewName} size="lg" image={photoUrl} standalone={false} />
+          <div data-scope="onboarding" data-part="profile-preview-copy">
+            <span data-scope="onboarding" data-part="profile-preview-name" data-type="author">
+              {previewName}
             </span>
-          ) : null}
-          {about.trim() ? (
-            <span data-scope="onboarding" data-part="profile-preview-about" data-type="caption">
-              {about.trim()}
-            </span>
-          ) : null}
+            {statusDraft.trim() ? (
+              <span data-scope="onboarding" data-part="profile-preview-status" data-type="caption">
+                {statusDraft.trim()}
+              </span>
+            ) : null}
+            {about.trim() ? (
+              <span data-scope="onboarding" data-part="profile-preview-about" data-type="caption">
+                {about.trim()}
+              </span>
+            ) : null}
+          </div>
         </div>
+        <ProfilePhotoEditor
+          accountId={accountId}
+          name={previewName}
+          hasPhoto={photo !== null}
+          blockedReason={pending ? messages.photos.profileBusy : null}
+          deferred
+          hint={messages.photos.profileOptionalHint}
+          onChange={changePhoto}
+        />
       </div>
       <div data-scope="onboarding" data-part="profile-fields">
         <HubField

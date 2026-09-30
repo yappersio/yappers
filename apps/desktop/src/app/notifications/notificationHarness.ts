@@ -35,6 +35,7 @@ import {
   memoryStorage,
   spaceSummary,
 } from "./notificationFixtures";
+import type { NoticeTarget } from "./noticeTarget";
 import { createNotificationPreferencesStore } from "./notificationPreferences";
 import type { OpenConversation } from "./openConversation";
 import type { NotificationEngineDeps } from "./watcherContext";
@@ -105,7 +106,10 @@ export function createHarness(options: HarnessOptions = {}) {
   };
 
   const unlisten = vi.fn();
+  // `notifier.show` sees the words of each notice; the conversation a click on it opens is kept
+  // apart, in `targets` (one per notice, `undefined` for a notice that names none).
   const notifier = { show: vi.fn() };
+  const targets: (NoticeTarget | undefined)[] = [];
   const sounds = { play: vi.fn() };
   const badge = { update: vi.fn(), refresh: vi.fn(), clear: vi.fn() };
   const fetchChannelMessages = vi.fn(async (spaceId: string, channelId: string) => [
@@ -167,7 +171,13 @@ export function createHarness(options: HarnessOptions = {}) {
     refreshChannels,
     refreshConversation,
     fetchVoiceParticipants,
-    notifier,
+    notifier: {
+      show(notice) {
+        const { target, ...words } = notice;
+        targets.push(target);
+        notifier.show(words);
+      },
+    },
     sounds,
     badge,
   };
@@ -224,6 +234,7 @@ export function createHarness(options: HarnessOptions = {}) {
     world,
     unlisten,
     notifier,
+    targets,
     sounds,
     badge,
     fetchChannelMessages,
@@ -271,6 +282,8 @@ export function createHarness(options: HarnessOptions = {}) {
         transmitHeld: false,
         inputDeviceId: null,
         outputDeviceId: null,
+        aiNoiseSuppression: true,
+        inputSensitivity: 0,
       };
       voiceStore.getState().applyVoice(++world.revision, voice);
     },

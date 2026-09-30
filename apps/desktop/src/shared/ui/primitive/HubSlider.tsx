@@ -10,6 +10,9 @@ import {
 } from "./sliderModel";
 import { isAppShortcutChord } from "./toolbarModel";
 
+/** The keys a menu keeps for moving between its rows, which a slider row leaves alone. */
+const MENU_KEYS: ReadonlySet<string> = new Set(["ArrowUp", "ArrowDown", "Home", "End"]);
+
 export interface HubSliderProps {
   value: number;
   min: number;
@@ -24,6 +27,13 @@ export interface HubSliderProps {
   disabled?: boolean;
   orientation?: "horizontal" | "vertical";
   className?: string;
+  /**
+   * The slider is one row of a menu (`HubMenu`): its thumb is the row the
+   * arrow keys move focus to, so Up, Down, Home and End stay with the menu
+   * (the value moves with Left, Right, PageUp and PageDown), and the menu
+   * hears when the row gains and loses focus.
+   */
+  menuRow?: { id: string; onFocus(): void; onBlur(): void };
 }
 
 /**
@@ -46,6 +56,7 @@ export function HubSlider({
   disabled = false,
   orientation = "horizontal",
   className,
+  menuRow,
 }: HubSliderProps) {
   const config: SliderConfig = { min, max, step };
   const controlRef = useRef<HTMLSpanElement>(null);
@@ -59,6 +70,7 @@ export function HubSlider({
   const [dragValue, setDragValue] = useState<number | null>(null);
   const [focused, setFocused] = useState(false);
   const id = useId();
+  const thumbId = menuRow?.id ?? `${id}-thumb`;
 
   const displayValue = dragValue ?? value;
   const ratio = sliderValueToRatio(displayValue, config);
@@ -136,6 +148,7 @@ export function HubSlider({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLSpanElement>) => {
     if (disabled || isAppShortcutChord(event)) return; // the app's own shortcuts (design-system 8.4)
+    if (menuRow !== undefined && MENU_KEYS.has(event.key)) return;
     const intent = sliderKeyIntent(event.key, event.shiftKey);
     if (intent === null) return;
     event.preventDefault();
@@ -161,7 +174,7 @@ export function HubSlider({
       </span>
       {/* The thumb's aria-valuetext carries the value; the visible output is
           aria-hidden so it is not a second, live copy of it. */}
-      <output htmlFor={`${id}-thumb`} aria-hidden="true" data-scope="slider" data-part="value" data-numeric="">
+      <output htmlFor={thumbId} aria-hidden="true" data-scope="slider" data-part="value" data-numeric="">
         {valueText}
       </output>
       <span
@@ -180,10 +193,11 @@ export function HubSlider({
           <span ref={rangeRef} data-scope="slider" data-part="range" style={{ "--p": ratio } as CSSProperties} />
         </span>
         <span
-          id={`${id}-thumb`}
+          id={thumbId}
           ref={thumbRef}
           role="slider"
-          tabIndex={disabled ? -1 : 0}
+          tabIndex={disabled || menuRow !== undefined ? -1 : 0}
+          data-menu-row={menuRow === undefined ? undefined : ""}
           aria-labelledby={`${id}-label`}
           aria-valuenow={displayValue}
           aria-valuemin={min}
@@ -195,8 +209,14 @@ export function HubSlider({
           data-part="thumb"
           style={{ "--p": ratio } as CSSProperties}
           onKeyDown={handleKeyDown}
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
+          onFocus={() => {
+            setFocused(true);
+            menuRow?.onFocus();
+          }}
+          onBlur={() => {
+            setFocused(false);
+            menuRow?.onBlur();
+          }}
         >
           {showBubble && (
             <span data-scope="slider" data-part="tooltip" aria-hidden="true">

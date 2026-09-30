@@ -50,6 +50,7 @@ import { useHubFloating, type FloatingKind, type HubFloating } from "../overlay/
 import { useLayerRoot } from "../overlay/useLayerRoot";
 import { HubButton, HubIconButton } from "./HubButton";
 import { HubKbd } from "./HubKbd";
+import { HubSlider } from "./HubSlider";
 import { targetDefersToDesktopContextMenu } from "./desktopContextMenuModel";
 import {
   ariaKeyShortcuts,
@@ -60,6 +61,7 @@ import {
   type HubMenuEntry,
   type HubMenuItem,
   type HubMenuRadioGroup,
+  type HubMenuSliderItem,
   type HubMenuSubmenu,
 } from "./menuModel";
 
@@ -70,6 +72,7 @@ export type {
   HubMenuItem,
   HubMenuRadioGroup,
   HubMenuSeparator,
+  HubMenuSliderItem,
   HubMenuSubmenu,
 } from "./menuModel";
 
@@ -296,6 +299,8 @@ function MenuLevel({
         return renderRadioGroup(entry);
       case "checkbox":
         return renderCheckbox(entry);
+      case "slider":
+        return renderSlider(entry);
       case "submenu":
         return (
           <SubmenuRow
@@ -364,6 +369,47 @@ function MenuLevel({
           {item.checked && <Check aria-hidden="true" size={16} />}
         </RowBody>
       </button>
+    );
+  }
+
+  function renderSlider(item: HubMenuSliderItem) {
+    const disabled = item.disabled === true;
+    return (
+      <div
+        key={item.id}
+        data-scope="menu"
+        data-part="slider-item"
+        data-disabled={disabled ? "" : undefined}
+        data-highlighted={highlighted === item.id ? "" : undefined}
+        onPointerMove={(event) => {
+          if (staticSpecimen || event.pointerType !== "mouse") return;
+          const thumb = event.currentTarget.querySelector<HTMLElement>('[role="slider"]');
+          if (thumb !== null && document.activeElement !== thumb) thumb.focus({ preventScroll: true });
+        }}
+      >
+        <HubSlider
+          className="hub-menu-slider"
+          label={item.label}
+          value={item.value}
+          min={item.min}
+          max={item.max}
+          step={item.step}
+          format={item.format}
+          disabled={disabled}
+          onValueChange={item.onValueChange}
+          onValueCommit={item.onValueCommit}
+          menuRow={{
+            id: `${id}-row-${item.id}`,
+            onFocus: () => setHighlighted(item.id),
+            onBlur: () => setHighlighted((current) => (current === item.id ? null : current)),
+          }}
+        />
+        {item.description !== undefined && (
+          <span data-scope="menu" data-part="item-description" role="status">
+            {item.description}
+          </span>
+        )}
+      </div>
     );
   }
 

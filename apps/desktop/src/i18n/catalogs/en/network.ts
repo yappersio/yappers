@@ -1,7 +1,8 @@
 // Catalog for the settings page's network section and the relay notices
 // (plan slice N1): the default relays or your own, the relay tests, what the
 // relays do now, and the notices when Hub falls back to the default relays
-// and returns.
+// and returns. The restart question is asked by the mailbox section too
+// (test round 1, T39): both apply at a network start.
 
 import type { RelayTestError } from "../../../bridge/relaySettingsBridge";
 import type {
@@ -18,7 +19,7 @@ export const networkMessages = {
   choicesLabel: "Choose your relays",
   defaultRelays: "Default relays",
   defaultRelaysHint:
-    "Run by the makers of iroh, the networking library Hub is built on. Nothing to set up.",
+    "Hub's own relay first, then the ones run by the makers of iroh, the networking library Hub is built on. Nothing to set up.",
   ownRelays: "Your own relays",
   ownRelaysHint: "Up to three relays you run yourself.",
   statusLabel: "Now",
@@ -77,6 +78,14 @@ export const networkMessages = {
   save: "Save",
   saved: "Network settings saved.",
   loadError: "Network settings couldn't be loaded.",
+  restartTitle: "Restart the network connection?",
+  restartDescription:
+    "Applying this restarts Hub's connection for a moment. Voice calls and file transfers in progress are interrupted.",
+  restartInCallDescription:
+    "You're in a call, and applying this disconnects it. File transfers in progress are interrupted too.",
+  restartConfirm: "Apply and restart",
+  restartStale:
+    "The settings changed while you were deciding, so nothing was applied. Check them and apply again.",
   toastFellBack: (host: string | null): string =>
     host === null
       ? "Your relays aren't answering. Hub switched to the default relays."

@@ -36,6 +36,26 @@ describe("open-intent coordinator", () => {
     expect(coordinator.pendingCount()).toBe(0);
   });
 
+  // Test round 1, T30: while the app lock covers the app the gate is set back to launching, so a
+  // link that arrives meanwhile waits and is dispatched after the unlock.
+  it("holds a link that arrives while the app is locked, and dispatches it once unlocked", () => {
+    const { coordinator, handlers } = readyCoordinator();
+    coordinator.setGate({ mode: "launching" });
+    const invite: AppOpenIntent = { kind: "join-space", link: "iroh-hub://join/abc" };
+    expect(coordinator.accept(invite, 100)).toBe("queued");
+    expect(handlers.onIntent).not.toHaveBeenCalled();
+    expect(coordinator.pendingCount()).toBe(1);
+    coordinator.setGate({ mode: "ready", accountId: "owner-a", contacts: [contact] });
+    expect(handlers.onIntent).toHaveBeenCalledExactlyOnceWith(invite);
+    expect(coordinator.pendingCount()).toBe(0);
+  });
+
+  it("closes what the last link left open when the app locks", () => {
+    const { coordinator, handlers } = readyCoordinator();
+    coordinator.setGate({ mode: "launching" });
+    expect(handlers.onClearEphemeral).toHaveBeenCalled();
+  });
+
   it("deduplicates rapid activation and admits it after the bounded window", () => {
     const coordinator = readyCoordinator();
     const intent: AppOpenIntent = {

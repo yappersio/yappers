@@ -545,7 +545,7 @@
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Manage roles popover and the invite popover                                                */
+/* Manage roles popover and the invite dialog's join policy                                   */
 
 [data-scope="space-member-roles"][data-part="list"] {
   display: flex;
@@ -569,63 +569,6 @@
 [data-scope="space-member-roles"][data-part="feedback"] {
   min-height: 16px;
   margin-top: 8px;
-}
-
-[data-scope="space-invite"][data-part="root"],
-[data-scope="space-invite"][data-part="form"],
-[data-scope="space-invite"][data-part="created"] {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-[data-scope="space-invite"][data-part="root"] {
-  width: 300px;
-  gap: 14px;
-}
-
-[data-scope="space-invite"][data-part="form"] > [data-scope="button"],
-[data-scope="space-invite"][data-part="actions"] > [data-scope="button"] {
-  align-self: flex-start;
-}
-
-[data-scope="space-invite"][data-part="actions"] {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-[data-scope="space-invite"][data-part="outcome"] {
-  min-height: 16px;
-  margin: 0;
-  color: var(--hub-text-secondary);
-  font: var(--hub-type-caption);
-}
-
-[data-scope="space-invite"][data-part="outcome"][data-tone="failed"] {
-  color: var(--hub-danger-ink);
-}
-
-/* The invite flow's dialog: the join link, then one person by name. */
-[data-scope="space-invite-dialog"][data-part="section"] {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-[data-scope="space-invite-dialog"][data-part="section"] + [data-scope="space-invite-dialog"][data-part="section"] {
-  margin-top: 20px;
-  padding-top: 16px;
-  border-top: 1px solid var(--hub-border-subtle);
-}
-
-[data-scope="space-invite-dialog"][data-part="heading"] {
-  margin: 0;
-  color: var(--hub-text-secondary);
-}
-
-[data-scope="space-invite-dialog"] [data-scope="space-invite"][data-part="root"] {
-  width: auto;
 }
 
 [data-scope="space-join-policy"][data-part="root"][data-variant="invite"] {

@@ -18,6 +18,10 @@ export interface MessageAuthor {
   image?: string | null;
   /** The author's first role label, when members and roles are loaded. */
   roleLabel?: string | null;
+  /** The colour the name is drawn in (a CSS colour already readable in the look); the look's own author colour without it. */
+  color?: string | null;
+  /** A mark drawn right after the name (a role badge). */
+  badge?: ReactNode;
 }
 
 export interface HubMessageGroupProps {
@@ -62,9 +66,11 @@ export function HubMessageGroup({ author, time, own = false, children }: HubMess
           data-type="author"
           data-truncate=""
           lang={userTextLang(author.name)}
+          style={author.color == null ? undefined : { color: author.color }}
         >
           {author.name}
         </span>
+        {author.badge}
         {author.roleLabel !== undefined && author.roleLabel !== null && (
           <span data-scope="message-group" data-part="role" data-type="badge" data-truncate="">
             {author.roleLabel}

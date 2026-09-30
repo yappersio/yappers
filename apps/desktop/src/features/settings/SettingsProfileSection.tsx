@@ -12,10 +12,18 @@ import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCombobox } from "../../shared/ui/primitive/HubCombobox";
 import { HubField, HubFieldGroup } from "../../shared/ui/primitive/HubField";
+import { useNetworkOffline } from "../../state/canonical/useNetworkOffline";
 import {
   analyzeProfileDraft,
   MAX_PROFILE_STATUS_GRAPHEMES,
 } from "../onboarding/create/profileDraft";
+import { ProfilePhotoEditor, type ProfilePhotoOutcome } from "../profile/ProfilePhotoEditor";
+import {
+  avatarChangeOf,
+  photoChangeBlock,
+  planProfilePhotoSave,
+  type ProfilePhotoChange,
+} from "../profile/profilePhoto";
 import { SettingsGroup, SettingsPage, SettingsResult } from "./SettingsPage";
 
 export function SettingsProfileSection({
@@ -30,6 +38,7 @@ export function SettingsProfileSection({
   onRefresh(): Promise<void>;
 }) {
   const { messages } = useI18n();
+  const offline = useNetworkOffline();
   const currentRevision = profile?.revision ?? 0;
   const [baseRevision, setBaseRevision] = useState(currentRevision);
   const [displayName, setDisplayName] = useState(profile?.displayName ?? "");
@@ -158,6 +167,46 @@ export function SettingsProfileSection({
     }
   }
 
+  /**
+   * Saves the profile photo at once, apart from the form's text (test round 1, T9): the text sent
+   * with it is the saved profile's, so a half-typed draft is never published by a photo change.
+   * A profile that does not exist yet (onboarding was skipped) is created from the draft, which
+   * must then be valid. The state is read again here, when the change is accepted: a save under
+   * way or a profile that changed elsewhere refuses it.
+   */
+  async function changePhoto(change: ProfilePhotoChange): Promise<ProfilePhotoOutcome> {
+    const block = photoChangeBlock({ busy, stale });
+    if (block !== null) {
+      return { ok: false, message: block === "busy" ? messages.photos.profileBusy : messages.photos.profileChangedElsewhere };
+    }
+    const plan = planProfilePhotoSave(profile, draftAnalysis);
+    if (plan.kind === "refuse") return { ok: false, message: messages.onboarding.error(plan.code) };
+    setBusy(true);
+    try {
+      const { displayName: name, about: aboutText, status: statusText } = plan.text;
+      const snapshot = await updateProfile(name, aboutText, statusText, avatarChangeOf(change));
+      onSnapshot(snapshot);
+      if (snapshot.account.state === "ready" && snapshot.account.profile !== null) {
+        setBaseRevision(snapshot.account.profile.revision);
+      }
+      return { ok: true };
+    } catch (error) {
+      const code = commandErrorCode(error);
+      if (code === "profile_refresh_pending") {
+        // The photo is saved; only this view has not caught up.
+        try {
+          await onRefresh();
+        } catch {
+          return { ok: false, message: messages.photos.saveError(code) };
+        }
+        return { ok: true };
+      }
+      return { ok: false, message: messages.photos.saveError(code) };
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <SettingsPage
       titleId="settings-profile-title"
@@ -183,6 +232,15 @@ export function SettingsProfileSection({
           </div>
           <SettingsGroup>
             <HubFieldGroup>
+              <ProfilePhotoEditor
+                accountId={accountId}
+                name={displayName.trim() || messages.common.unknownPeer}
+                hasPhoto={profile?.hasAvatar === true}
+                blockedReason={stale ? messages.photos.profileChangedElsewhere : null}
+                offline={offline}
+                hint={messages.photos.profileHint}
+                onChange={changePhoto}
+              />
               <HubField label={messages.profile.displayName} error={displayNameError}>
                 <input
                   autoComplete="name"

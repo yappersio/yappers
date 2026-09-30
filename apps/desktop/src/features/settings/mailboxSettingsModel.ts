@@ -2,10 +2,13 @@ import { commandErrorCode } from "../../bridge/backend";
 import {
   parseMailboxRoute,
   setMailboxSettings,
+  testMailbox,
   type MailboxChoice,
   type MailboxRoute,
   type MailboxSettingInput,
   type MailboxSettings,
+  type MailboxTestError,
+  type MailboxTestResult,
 } from "../../bridge/mailboxSettingsBridge";
 
 /** The largest route file the backend reads (`MAX_MAILBOX_ROUTE_FILE_BYTES` in `hub-mailbox`). */
@@ -92,5 +95,42 @@ export async function applyMailboxDraft(
     return { kind: "applied", settings: await apply(input.input) };
   } catch (error) {
     return { kind: "refused", code: commandErrorCode(error) };
+  }
+}
+
+// -- Testing the pasted route --
+
+/** The route test of the custom field, for the text it ran on: a result is shown only beside that text. */
+export type MailboxRouteTest =
+  | { kind: "idle" }
+  | { kind: "testing"; text: string }
+  | { kind: "connected"; text: string; connectMs: number }
+  | { kind: "refused"; text: string; error: MailboxRouteTextError }
+  | { kind: "failed"; text: string; error: MailboxTestError };
+
+export const IDLE_ROUTE_TEST: MailboxRouteTest = { kind: "idle" };
+
+/** `test` as it reads beside the field now holding `text`: a test of an older text is not shown. */
+export function routeTestFor(test: MailboxRouteTest, text: string): MailboxRouteTest {
+  return test.kind !== "idle" && test.text === text ? test : IDLE_ROUTE_TEST;
+}
+
+/**
+ * Tests the route pasted as `text` through `test` (the bridge's `testMailbox`); a malformed route
+ * is never sent, and a test that cannot run reads as "unavailable".
+ */
+export async function testMailboxRouteText(
+  text: string,
+  test: (route: MailboxRoute) => Promise<MailboxTestResult> = testMailbox,
+): Promise<MailboxRouteTest> {
+  const parsed = parseMailboxRouteText(text);
+  if (!parsed.ok) return { kind: "refused", text, error: parsed.error };
+  try {
+    const answer = await test(parsed.route);
+    return answer.ok
+      ? { kind: "connected", text, connectMs: answer.connectMs }
+      : { kind: "failed", text, error: answer.error };
+  } catch {
+    return { kind: "failed", text, error: "unavailable" };
   }
 }

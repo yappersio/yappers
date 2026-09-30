@@ -190,6 +190,7 @@ function readyContext(): CommandProviderContext {
       },
     ],
     devices: [fixtureDevice()],
+    deviceName: (device) => `Device ${device.deviceId}`,
     recentActivity: [fixtureActivity()],
     providerActivity: [fixtureProviderActivity()],
     spaces: [],
@@ -227,6 +228,7 @@ function fixtureDevice(): DeviceSnapshot {
     status: "active",
     isLocal: true,
     irohEndpointId: null,
+    name: null, platform: null, addedAtMs: null, lastActiveAtMs: null,
   };
 }
 

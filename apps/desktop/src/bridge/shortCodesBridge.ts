@@ -106,10 +106,19 @@ export async function rotateFriendShortCode(): Promise<FriendShortCodeResponse> 
   return invoke<unknown>("rotate_friend_short_code").then(parseFriendShortCodeResponse);
 }
 
-/** A Space code for the Space's join link (it lives 7 days). */
-export async function createSpaceShortCode(spaceId: string): Promise<SpaceShortCode> {
+/**
+ * A Space code for the Space's join link (it lives 7 days), or, given `targetAccountId`, for a
+ * new invite of that one account (it lives as long as the invite, and its `inviteOperationId`
+ * names the invite: cancelling it ends the code). The response does not say who the code is for:
+ * the caller keeps that.
+ */
+export async function createSpaceShortCode(
+  spaceId: string,
+  targetAccountId: string | null = null,
+): Promise<SpaceShortCode> {
   assertScopedId(spaceId, "spaceId");
-  return invoke<unknown>("create_space_short_code", { spaceId, targetAccountId: null }).then(
+  assertOptionalScopedId(targetAccountId, "targetAccountId");
+  return invoke<unknown>("create_space_short_code", { spaceId, targetAccountId }).then(
     parseSpaceShortCode,
   );
 }

@@ -34,6 +34,27 @@ export const deviceMessages = {
   inspectorTitle: "Device details",
   closeDetails: "Close device details",
   statusLabel: "Status",
+  nameLabel: "Name",
+  platformLabel: "Platform",
+  addedLabel: "Added",
+  lastActiveLabel: "Last active",
+  lastActiveNow: "Now",
+  platform: (platform: string): string => {
+    switch (platform) {
+      case "windows":
+        return "Windows";
+      case "macos":
+        return "macOS";
+      case "linux":
+        return "Linux";
+      case "android":
+        return "Android";
+      case "ios":
+        return "iOS";
+      default:
+        return platform;
+    }
+  },
   deviceId: "Device id",
   keyVersion: "Key version",
   endpoint: "Endpoint id",

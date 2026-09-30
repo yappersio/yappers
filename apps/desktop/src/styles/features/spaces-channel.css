@@ -423,7 +423,20 @@
  * floats over it set it from the composer's live height
  * (`--space-composer-block`, published by the view), so a growing composer
  * (the edit strip, a send error) never covers the newest line.
+ *
+ * The composer's height is written on the view's root at every line the
+ * composer grows by. Left inheriting, each write restyles the whole channel
+ * below it (2,400 elements, 70 to 100 ms) even where nothing reads the value
+ * below the root; registered without inheritance only the root's own
+ * declarations follow it, and the looks that set `--space-history-end` from it
+ * restyle what inherits that. No initial value: an unpublished height keeps
+ * the fallbacks of the `var()` reads.
  */
+@property --space-composer-block {
+  syntax: "*";
+  inherits: false;
+}
+
 [data-scope="space-channel"][data-part="root"] {
   --space-history-end: 0px;
   display: grid;

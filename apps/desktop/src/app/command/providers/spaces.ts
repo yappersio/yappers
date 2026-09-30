@@ -42,6 +42,7 @@ export const channelsProvider: CommandProvider = {
             subtitle: copy.channelSubtitle(list.spaceName),
             keywords: [list.spaceName],
             icon: "channel" as const,
+            gameIcon: channel.icon,
             intent: { kind: "open-channel" as const, spaceId: list.spaceId, channelId: channel.channelId },
             sourceRevision: context.sourceRevision,
             safeRecentDestination: true,

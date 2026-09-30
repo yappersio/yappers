@@ -45,6 +45,8 @@ function fixture(): ContentResourceSettings {
     batterySignal: "unknown",
     ciphertextBytes: 512,
     contentCount: 2,
+    ownCiphertextBytes: 256,
+    ownContentCount: 1,
     decision: "allowed",
   };
 }

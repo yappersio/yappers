@@ -7,8 +7,9 @@ import {
   type MailboxChoice,
   type MailboxSettings,
 } from "../../bridge/mailboxSettingsBridge";
-import { formatDateTime } from "../../i18n/format";
+import { formatDateTime, formatNumber } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
+import type { MessageCatalog } from "../../i18n/types";
 import { shortId } from "../../shared/format/shortId";
 import { AlertIcon } from "../../shared/ui/icons/HubIcons";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
@@ -19,10 +20,16 @@ import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import {
   applyMailboxDraft,
+  IDLE_ROUTE_TEST,
+  mailboxSettingInput,
+  routeTestFor,
+  testMailboxRouteText,
   toMailboxDraft,
   type MailboxDraft,
+  type MailboxRouteTest,
   type MailboxRouteTextError,
 } from "./mailboxSettingsModel";
+import { applyBehindRestartWarning, singleFlight, useNetworkRestartGuard } from "./networkRestart";
 import { SettingsGroup, SettingsPage, SettingsResult } from "./SettingsPage";
 
 /** Why the last apply did not take: a malformed custom route, never sent, or the backend's refusal code. */
@@ -31,10 +38,12 @@ export type MailboxApplyError =
   | { kind: "refused"; code: string };
 
 /**
- * The settings page's mailbox section (plan slice M07i, owner decision 58):
- * the operator's mailbox, this device's own, or a custom one, applied on
- * this device, with what the account's HubCard names now and why that
- * differs from the choice.
+ * The settings page's mailbox section (plan slice M07i, owner decision 58): the operator's
+ * mailbox, this device's own, or a custom one, applied on this device, with what the account's
+ * HubCard names now and why that differs from the choice. A custom route can be tested before it
+ * is applied, and applying is checked again by the backend, which refuses a route that does not
+ * answer. While the network runs, applying restarts it, so the person is warned first (test round
+ * 1, T39; see `networkRestart.ts`).
  */
 export function SettingsMailboxSection() {
   const [settings, setSettings] = useState<MailboxSettings | null>(null);
@@ -44,8 +53,13 @@ export function SettingsMailboxSection() {
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState<MailboxApplyError | null>(null);
   const [applied, setApplied] = useState(false);
+  const [routeTest, setRouteTest] = useState<MailboxRouteTest>(IDLE_ROUTE_TEST);
   const loadGeneration = useRef(0);
   const actionGeneration = useRef(0);
+  const mounted = useRef(false);
+  /** An apply is under way, a question to the person included: a second click starts nothing. */
+  const [once] = useState(singleFlight);
+  const guard = useNetworkRestartGuard();
 
   async function loadCurrent(resetDraft: boolean) {
     const generation = loadGeneration.current + 1;
@@ -64,23 +78,46 @@ export function SettingsMailboxSection() {
   }
 
   useEffect(() => {
+    mounted.current = true;
     void loadCurrent(true);
     return () => {
+      mounted.current = false;
       loadGeneration.current += 1;
       actionGeneration.current += 1;
     };
   }, []);
 
+  async function test() {
+    if (draft === null || routeTestFor(routeTest, draft.customText).kind === "testing") return;
+    const { customText } = draft;
+    setRouteTest({ kind: "testing", text: customText });
+    const result = await testMailboxRouteText(customText);
+    if (mounted.current) setRouteTest(result);
+  }
+
   async function apply() {
-    if (draft === null || applying) return;
-    const generation = actionGeneration.current + 1;
-    actionGeneration.current = generation;
-    setApplying(true);
-    setApplyError(null);
-    setApplied(false);
-    try {
-      const outcome = await applyMailboxDraft(draft);
-      if (actionGeneration.current !== generation) return;
+    if (draft === null) return;
+    await once(async () => {
+      const generation = actionGeneration.current + 1;
+      actionGeneration.current = generation;
+      const current = () => actionGeneration.current === generation;
+      const guarded = await applyBehindRestartWarning(
+        guard,
+        mailboxSettingInput(draft).ok,
+        current,
+        async () => {
+          setApplying(true);
+          setApplyError(null);
+          setApplied(false);
+          try {
+            return await applyMailboxDraft(draft);
+          } finally {
+            if (current()) setApplying(false);
+          }
+        },
+      );
+      if (guarded.status !== "done" || !current()) return;
+      const outcome = guarded.value;
       switch (outcome.kind) {
         case "applied":
           loadGeneration.current += 1;
@@ -98,9 +135,7 @@ export function SettingsMailboxSection() {
           await loadCurrent(false);
           break;
       }
-    } finally {
-      if (actionGeneration.current === generation) setApplying(false);
-    }
+    });
   }
 
   return (
@@ -112,14 +147,37 @@ export function SettingsMailboxSection() {
       applying={applying}
       applyError={applyError}
       applied={applied}
+      routeTest={routeTest}
       onDraft={(next) => {
         setDraft(next);
         setApplyError(null);
         setApplied(false);
       }}
+      onTest={() => void test()}
       onApply={() => void apply()}
     />
   );
+}
+
+function testOutcome(
+  test: MailboxRouteTest,
+  text: MessageCatalog["mailbox"],
+  localeTag: string,
+): { tone: "success" | "error"; message: string } | null {
+  switch (test.kind) {
+    case "idle":
+    case "testing":
+      return null;
+    case "connected":
+      return {
+        tone: "success",
+        message: text.answered(formatNumber(test.connectMs, localeTag, 0)),
+      };
+    case "refused":
+      return { tone: "error", message: text.routeError(test.error) };
+    case "failed":
+      return { tone: "error", message: text.testFailed(test.error) };
+  }
 }
 
 /** The section as it renders one state; see {@link SettingsMailboxSection}. */
@@ -131,7 +189,9 @@ export function MailboxSettingsView({
   applying,
   applyError,
   applied,
+  routeTest,
   onDraft,
+  onTest,
   onApply,
 }: {
   settings: MailboxSettings | null;
@@ -141,7 +201,10 @@ export function MailboxSettingsView({
   applying: boolean;
   applyError: MailboxApplyError | null;
   applied: boolean;
+  /** The pasted route's latest test, shown only beside the text it ran on. */
+  routeTest: MailboxRouteTest;
   onDraft(draft: MailboxDraft): void;
+  onTest(): void;
   onApply(): void;
 }) {
   const { localeTag, messages } = useI18n();
@@ -150,6 +213,9 @@ export function MailboxSettingsView({
     settings === null || settings.graceEndsAtMs === null
       ? null
       : formatDateTime(settings.graceEndsAtMs, localeTag);
+  const shownTest = draft === null ? IDLE_ROUTE_TEST : routeTestFor(routeTest, draft.customText);
+  const testing = shownTest.kind === "testing";
+  const outcome = testOutcome(shownTest, text, localeTag);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -242,14 +308,43 @@ export function MailboxSettingsView({
                   onChange={(event) => onDraft({ ...draft, customText: event.target.value })}
                 />
               </HubField>
+              <div data-scope="settings-mailbox" data-part="route-actions">
+                <HubButton
+                  type="button"
+                  size="compact"
+                  busy={testing}
+                  disabled={applying}
+                  onClick={onTest}
+                >
+                  {testing ? text.testing : text.test}
+                </HubButton>
+                {outcome !== null && (
+                  <p
+                    data-scope="settings-mailbox"
+                    data-part="route-test"
+                    data-tone={outcome.tone}
+                    role="status"
+                  >
+                    {outcome.message}
+                  </p>
+                )}
+              </div>
             </SettingsGroup>
+          )}
+          {applying && draft.choice === "custom" && (
+            <p role="status" data-scope="settings-page" data-part="loading">
+              <HubSpinner size={16} />
+              {text.checking}
+            </p>
           )}
           {applyError?.kind === "refused" && (
             <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
               {text.refusal(applyError.code, graceEnds)}
             </SettingsResult>
           )}
-          {applied && <SettingsResult tone="success">{text.applied}</SettingsResult>}
+          {applied && settings.fallbackReason !== "waits_for_network" && (
+            <SettingsResult tone="success">{text.applied}</SettingsResult>
+          )}
           <footer data-scope="settings-page" data-part="actions">
             <HubButton
               variant="primary"

@@ -1,9 +1,9 @@
 // Mailbox settings bridge (plan slice M07i, owner decision 58): which
 // mailbox the account's HubCard names, so friends and Space members reach
-// this account while it is offline. Mirrors the two Tauri commands
+// this account while it is offline. Mirrors the three Tauri commands
 // registered from `src-tauri/src/mailbox_commands.rs`, whose state methods
-// and DTO live in `src-tauri/src/state/mailbox_settings.rs`:
-// `mailbox_settings`, `set_mailbox_settings`.
+// and DTOs live in `src-tauri/src/state/mailbox_settings.rs`:
+// `mailbox_settings`, `set_mailbox_settings`, `test_mailbox`.
 //
 // A custom mailbox crosses in the Hub-owned route file's own shape
 // (`hub_mailbox::MailboxRouteFile`, snake_case keys), exactly as a mailbox
@@ -35,11 +35,18 @@ export const MAILBOX_EFFECTIVE_KINDS = [
 
 export type MailboxEffectiveKind = (typeof MAILBOX_EFFECTIVE_KINDS)[number];
 
-/** Why the card names another mailbox than the chosen one (`MailboxFallbackReason` in `state/mailbox_settings.rs`). */
+/**
+ * Why the card names another mailbox than the chosen one (`MailboxFallbackReason` in
+ * `state/mailbox_settings.rs`). `waits_for_network`: the choice is saved and the next network
+ * start moves the card. `changed_elsewhere`: the card named the chosen mailbox and was moved to
+ * another after that, so another device of the account chose more recently.
+ */
 export const MAILBOX_FALLBACK_REASONS = [
   "operator_unavailable",
   "rotation_in_grace",
   "mailbox_not_adopted",
+  "waits_for_network",
+  "changed_elsewhere",
 ] as const;
 
 export type MailboxFallbackReason = (typeof MAILBOX_FALLBACK_REASONS)[number];
@@ -48,7 +55,23 @@ export type MailboxFallbackReason = (typeof MAILBOX_FALLBACK_REASONS)[number];
 export type MailboxSettingsErrorCode =
   | "mailbox_route_invalid"
   | "mailbox_rotation_in_grace"
+  | "mailbox_unreachable"
+  | "mailbox_not_a_mailbox"
   | "mailbox_settings_unavailable";
+
+export const MAILBOX_TEST_ERRORS = [
+  "invalid_route",
+  "unreachable",
+  "not_a_mailbox",
+  "unavailable",
+] as const;
+
+export type MailboxTestError = (typeof MAILBOX_TEST_ERRORS)[number];
+
+/** One mailbox test: answered after `connectMs` (a throwaway connection's whole setup, never a bare round trip), or refused with `error`. */
+export type MailboxTestResult =
+  | { ok: true; connectMs: number; error: null }
+  | { ok: false; connectMs: null; error: MailboxTestError };
 
 /** One mailbox route file: the mailbox's endpoint id and its address hints. */
 export interface MailboxRoute {
@@ -170,6 +193,21 @@ function parseMailboxSettings(value: unknown): MailboxSettings {
   };
 }
 
+function parseMailboxTestResult(value: unknown): MailboxTestResult {
+  const context = "Mailbox test response";
+  const result = record(value, context);
+  exactKeys(result, ["ok", "connectMs", "error"], context);
+  assertBoolean(result.ok, `${context} ok`);
+  if (result.ok) {
+    assertSafeCount(result.connectMs, `${context} connectMs`);
+    if (result.error !== null) throw new Error(`${context} error is invalid`);
+    return { ok: true, connectMs: result.connectMs, error: null };
+  }
+  if (result.connectMs !== null) throw new Error(`${context} connectMs is invalid`);
+  assertClosedValue(result.error, MAILBOX_TEST_ERRORS, `${context} error`);
+  return { ok: false, connectMs: null, error: result.error };
+}
+
 /** `input` as the backend takes it: checked, and copied down to its choice's own keys. */
 function mailboxSettingArgument(input: MailboxSettingInput): MailboxSettingInput {
   switch (input.choice) {
@@ -189,4 +227,10 @@ export async function getMailboxSettings(): Promise<MailboxSettings> {
 export async function setMailboxSettings(input: MailboxSettingInput): Promise<MailboxSettings> {
   const settings = mailboxSettingArgument(input);
   return invoke<unknown>("set_mailbox_settings", { settings }).then(parseMailboxSettings);
+}
+
+/** Probes one mailbox route on its own; a route this network cannot use answers `invalid_route` without probing anything. */
+export async function testMailbox(route: MailboxRoute): Promise<MailboxTestResult> {
+  const checked = parseMailboxRoute({ ...route }, "route");
+  return invoke<unknown>("test_mailbox", { route: checked }).then(parseMailboxTestResult);
 }

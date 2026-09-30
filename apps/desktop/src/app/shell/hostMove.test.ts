@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { captureHostState, moveHost, restoreHostState, type HostState } from "./hostMove";
+import { captureHostState, moveHost, restoreHostState, trackScrolling, type HostState } from "./hostMove";
 
 function parent(moveBefore?: (node: Node, child: Node | null) => void) {
   return { isConnected: true, moveBefore, append: vi.fn() } as unknown as HTMLElement & {
@@ -18,7 +18,76 @@ class FakeElement {
   scrollLeft = 0;
 }
 
+/** A document that hands its scroll listener to the test, which fires scroll events at it. */
+function documentWithScrolling() {
+  const listeners: Array<(event: Event) => void> = [];
+  const added: Array<{ type: string; options: unknown }> = [];
+  trackScrolling({
+    addEventListener: (type: string, listener: unknown, options: unknown) => {
+      listeners.push(listener as (event: Event) => void);
+      added.push({ type, options });
+    },
+  } as unknown as Document);
+  return { added, fire: (target: unknown) => listeners.forEach((listener) => listener({ target } as unknown as Event)) };
+}
+
+/** A scrolling element stand-in: `scrollTo` moves it (its scroll event is the test's to fire); every offset read is counted. */
+function scroller() {
+  let top = 0;
+  let left = 0;
+  let reads = 0;
+  let connected = true;
+  const node = {
+    nodeType: 1,
+    get scrollTop() {
+      reads += 1;
+      return top;
+    },
+    get scrollLeft() {
+      reads += 1;
+      return left;
+    },
+    get isConnected() {
+      return connected;
+    },
+  } as unknown as Element;
+  return {
+    node,
+    scrollTo(nextTop: number, nextLeft: number) {
+      top = nextTop;
+      left = nextLeft;
+    },
+    leave() {
+      connected = false;
+    },
+    reads: () => reads,
+  };
+}
+
+/** The module keeps its records between tests: scroll an element back to its origin. */
+function retire(fire: (target: unknown) => void) {
+  return (element: ReturnType<typeof scroller>) => {
+    element.scrollTo(0, 0);
+    fire(element.node);
+  };
+}
+
+/** A host that holds exactly these elements. */
+function hostHolding(...held: Array<{ node: Element }>): HTMLElement {
+  const members = new Set<unknown>(held.map((entry) => entry.node));
+  return { ownerDocument: { activeElement: null }, contains: (node: unknown) => members.has(node) } as unknown as HTMLElement;
+}
+
 describe("host moves", () => {
+  let previousElement: unknown;
+  beforeEach(() => {
+    previousElement = (globalThis as { HTMLElement?: unknown }).HTMLElement;
+    (globalThis as { HTMLElement?: unknown }).HTMLElement = FakeElement;
+  });
+  afterEach(() => {
+    (globalThis as { HTMLElement?: unknown }).HTMLElement = previousElement;
+  });
+
   it("moves with moveBefore between connected places, else inserts", () => {
     const moveBefore = vi.fn();
     const connected = parent(moveBefore);
@@ -55,36 +124,88 @@ describe("host moves", () => {
     expect(focus).toHaveBeenCalledWith({ preventScroll: true });
   });
 
-  it("captures scrolled descendants and the focused element inside the host", () => {
-    const previous = (globalThis as { HTMLElement?: unknown }).HTMLElement;
-    (globalThis as { HTMLElement?: unknown }).HTMLElement = FakeElement;
+  it("captures the focused element inside the host, and the scrolled elements the scroll events reported", () => {
+    const { fire } = documentWithScrolling();
+    const scrolledA = scroller();
+    const scrolledB = scroller();
+    const atOrigin = scroller();
+    const outside = scroller();
+    const focused = new FakeElement();
     try {
-      const scrolledA = Object.assign(new FakeElement(), { scrollTop: 40, scrollLeft: 0 });
-      const scrolledB = Object.assign(new FakeElement(), { scrollTop: 0, scrollLeft: 12 });
-      const atOrigin = new FakeElement();
-      const focused = new FakeElement();
+      scrolledA.scrollTo(40, 0);
+      scrolledB.scrollTo(0, 12);
+      outside.scrollTo(7, 7);
+      for (const element of [scrolledA, scrolledB, atOrigin, outside]) fire(element.node);
       const inHost = {
         ownerDocument: { activeElement: focused },
-        querySelectorAll: () => [scrolledA, scrolledB, atOrigin],
-        contains: (element: unknown) => element === focused,
+        contains: (element: unknown) => [scrolledA.node, scrolledB.node, atOrigin.node, focused].includes(element as never),
       } as unknown as HTMLElement;
 
       const state = captureHostState(inHost);
       expect(state.scrolls).toEqual([
-        [scrolledA, 40, 0],
-        [scrolledB, 0, 12],
+        [scrolledA.node, 40, 0],
+        [scrolledB.node, 0, 12],
       ]);
       expect(state.focus).toBe(focused);
 
       // The active element exists but has left this host: no focus to restore.
       const outsideHost = {
         ownerDocument: { activeElement: focused },
-        querySelectorAll: () => [],
         contains: () => false,
       } as unknown as HTMLElement;
-      expect(captureHostState(outsideHost).focus).toBeNull();
+      expect(captureHostState(outsideHost)).toEqual({ focus: null, scrolls: [] });
     } finally {
-      (globalThis as { HTMLElement?: unknown }).HTMLElement = previous;
+      [scrolledA, scrolledB, outside].forEach(retire(fire));
+    }
+  });
+
+  it("forgets an element that scrolled back to its origin, or left the document", () => {
+    const { fire } = documentWithScrolling();
+    const back = scroller();
+    const gone = scroller();
+    const kept = scroller();
+    try {
+      for (const element of [back, gone, kept]) {
+        element.scrollTo(30, 0);
+        fire(element.node);
+      }
+      back.scrollTo(0, 0);
+      fire(back.node);
+      gone.leave();
+      expect(captureHostState(hostHolding(back, gone, kept)).scrolls).toEqual([[kept.node, 30, 0]]);
+    } finally {
+      retire(fire)(kept);
+    }
+  });
+
+  it("reads no layout when it parks a host: the offsets are the scroll events' own", () => {
+    const { fire } = documentWithScrolling();
+    const element = scroller();
+    try {
+      element.scrollTo(300, 0);
+      fire(element.node);
+      const reads = element.reads();
+      captureHostState(hostHolding(element));
+      captureHostState(hostHolding(element));
+      expect(element.reads()).toBe(reads);
+    } finally {
+      retire(fire)(element);
+    }
+  });
+
+  it("listens to scroll in the capture phase, where an element's non-bubbling event is seen, and ignores the document's own", () => {
+    const { added, fire } = documentWithScrolling();
+    expect(added).toEqual([{ type: "scroll", options: { capture: true, passive: true } }]);
+    const element = scroller();
+    try {
+      element.scrollTo(80, 0);
+      fire({ nodeType: 9, scrollTop: 500, scrollLeft: 0 } as never);
+      fire(null as never);
+      expect(captureHostState(hostHolding(element)).scrolls).toEqual([]);
+      fire(element.node);
+      expect(captureHostState(hostHolding(element)).scrolls).toEqual([[element.node, 80, 0]]);
+    } finally {
+      retire(fire)(element);
     }
   });
 });

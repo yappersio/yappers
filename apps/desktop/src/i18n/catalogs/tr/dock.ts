@@ -4,7 +4,6 @@ import type { MessageCatalog } from "../../types";
 export const dockMessages: MessageCatalog["dock"] = {
   devices: "Kişiler ve cihazlar",
   localDevice: "Bu cihaz",
-  device: (generation: number, id: string) => `${generation}. nesil cihaz, ${id}`,
   deviceState: (state: DeviceSnapshot["status"]): string => {
     switch (state) {
       case "active":

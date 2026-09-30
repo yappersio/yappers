@@ -246,6 +246,20 @@ describe("preview scoped backend reads", () => {
     await getMailboxSettings();
   });
 
+  it("states a member's profile photo as a mark, never as bytes (test round 1, T9)", async () => {
+    installScenario("default");
+    const members = (await scopedSpaceMembers(TOKYO)).members;
+    const mark = (key: string) => {
+      const member = members.find((entry) => entry.accountId === previewIds.account(key));
+      return member === undefined ? undefined : [member.hasAvatar, member.profileRevision];
+    };
+    // Friends with a photo state it and the revision of the card it came with.
+    expect(mark("aiko")).toEqual([true, 2]);
+    expect(mark("kenji")).toEqual([true, 2]);
+    // One without a photo keeps its initials, and its card is not held.
+    expect(mark("elif")).toEqual([false, null]);
+  });
+
   it("fills the busiest channel with a long, varied history", async () => {
     installScenario("default");
     const messages = await allMessages(TOKYO, TOKYO_GENERAL);
@@ -312,6 +326,74 @@ describe("preview scoped backend messages", () => {
     runScheduled();
     const [delivered] = (await scopedChannelMessages(TOKYO, TOKYO_GENERAL, null, 1)).messages;
     expect(delivered?.delivery).toBe("delivered");
+  });
+
+  it("receives another member's message: it counts as unread until the channel is read, and tells the app", async () => {
+    const { backend, emitted } = installScenario("default");
+    const unreadOf = async (channelId: string) =>
+      (await scopedSpaceChannels(TOKYO)).channels.find((channel) => channel.channelId === channelId)
+        ?.unreadCount;
+    const before = await unreadOf(TOKYO_GENERAL);
+    const kenji = previewIds.account("kenji");
+
+    await backend.invoke("preview_receive_message", {
+      spaceId: TOKYO,
+      channelId: TOKYO_GENERAL,
+      authorAccountId: kenji,
+      text: "See you at 8",
+    });
+
+    expect(await unreadOf(TOKYO_GENERAL)).toBe((before ?? 0) + 1);
+    const [newest] = (await scopedChannelMessages(TOKYO, TOKYO_GENERAL, null, 1)).messages;
+    expect(newest).toMatchObject({
+      authorAccountId: kenji,
+      content: { kind: "available", text: "See you at 8" },
+      delivery: null,
+    });
+    expect(emitted).toContainEqual({
+      event: "app-state-changed",
+      payload: {
+        revision: 12,
+        accountId: LOCAL,
+        sessionId: 1,
+        full: false,
+        scopes: [{ kind: "spaceChannel", spaceId: TOKYO, channelId: TOKYO_GENERAL }],
+      },
+    });
+
+    await scopedMarkChannelRead(TOKYO, TOKYO_GENERAL, newest?.createOperationId ?? "");
+    expect(await unreadOf(TOKYO_GENERAL)).toBe(0);
+  });
+
+  it("counts a voice channel's message without keeping one, up to the cap", async () => {
+    const { backend } = installScenario("default");
+    const unreadOf = async () =>
+      (await scopedSpaceChannels(TOKYO)).channels.find((channel) => channel.channelId === TOKYO_LOUNGE)
+        ?.unreadCount;
+    expect(await unreadOf()).toBe(0);
+    for (let count = 0; count < 103; count += 1) {
+      await backend.invoke("preview_receive_message", {
+        spaceId: TOKYO,
+        channelId: TOKYO_LOUNGE,
+        authorAccountId: previewIds.account("aiko"),
+      });
+    }
+    expect(await unreadOf()).toBe(100);
+  });
+
+  it("refuses the local account as the author of a received message, and an empty text", async () => {
+    const { backend } = installScenario("default");
+    const message = { spaceId: TOKYO, channelId: TOKYO_GENERAL, text: "hi" };
+    await expect(
+      backend.invoke("preview_receive_message", { ...message, authorAccountId: LOCAL }),
+    ).rejects.toEqual({ code: "scoped_not_member" });
+    await expect(
+      backend.invoke("preview_receive_message", {
+        ...message,
+        authorAccountId: previewIds.account("aiko"),
+        text: "   ",
+      }),
+    ).rejects.toEqual({ code: "scoped_invalid_input" });
   });
 
   it("edits and deletes the local account's own message and refuses another's edit", async () => {
@@ -691,6 +773,36 @@ describe("preview scoped backend channel and Space settings", () => {
     });
     await backend.invoke("scoped_delete_space", { spaceId: ISTANBUL });
     expect((await scopedListSpaces()).spaces.map((space) => space.spaceId)).not.toContain(ISTANBUL);
+  });
+
+  it("lets the owner delete a Space from another device: a member lists it archived until it leaves", async () => {
+    const { backend, emitted } = installScenario("voice-connected");
+    await backend.invoke("preview_owner_deletes_space", { spaceId: TOKYO });
+
+    const listed = (await scopedListSpaces()).spaces.find((space) => space.spaceId === TOKYO);
+    expect(listed).toMatchObject({ archived: true, isOwner: false, isMember: true });
+    expect(emitted).toContainEqual({
+      event: "app-state-changed",
+      payload: {
+        revision: 12,
+        accountId: LOCAL,
+        sessionId: 1,
+        full: false,
+        scopes: [{ kind: "spaceList" }, { kind: "space", spaceId: TOKYO }],
+      },
+    });
+    // The backend drops a call in a deleted Space.
+    expect((await scopedVoiceState()).channel).toBeNull();
+
+    await scopedLeaveSpace(TOKYO);
+    expect((await scopedListSpaces()).spaces.map((space) => space.spaceId)).not.toContain(TOKYO);
+  });
+
+  it("refuses to delete, as its owner, a Space this device owns", async () => {
+    const { backend } = installScenario("default");
+    await expect(backend.invoke("preview_owner_deletes_space", { spaceId: ISTANBUL })).rejects.toEqual({
+      code: "scoped_rejected",
+    });
   });
 });
 

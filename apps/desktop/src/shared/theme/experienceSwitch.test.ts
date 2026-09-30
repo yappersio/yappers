@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_APPEARANCE, type AppearanceDocument } from "../../state/appearance/appearanceSchema";
 import { appearanceStore, currentDocument } from "../../state/appearance/appearanceStore";
@@ -13,13 +13,18 @@ import {
   setAppearanceEnv,
   setSwitchAnnouncer,
   switchForEnvironment,
+  FRAME_PROBE_MS,
   switchLook,
   switchStatusStore,
   VIEW_TRANSITION_BOUND_MS,
+  warmExperience,
   type SwitchGate,
 } from "./experienceSwitch";
-import type { LookId } from "./experiences";
+import { PREPARE_LIMIT_MS } from "./experiencePickerModel";
+import { EXPERIENCE_IDS, type LookId } from "./experiences";
 import { FEATURES } from "./featureSupport";
+import { FONT_SAMPLE, loadPackKits, packFonts } from "./packRegistry";
+import { STALL_BEAT_MS } from "./stallWatch";
 
 // A minimal DOM: the switch runs its no-View-Transition path (FEATURES is
 // detected without a window, so the scrim fallback plays), and every font load
@@ -41,6 +46,19 @@ function fontGate(): FontGate {
 let fonts = fontGate();
 /** The fallback scrim's animations reject (as a cancelled animation would). */
 let scrimRejects = false;
+/** Runs when the classes on <html> change, i.e. inside the view transition's update callback. */
+let onClassChange: (() => void) | null = null;
+/** What the switch asked of the root's view-transition pseudo-elements. */
+interface RootAnimation {
+  pseudo: string;
+  props: string[];
+  duration: number;
+}
+let rootAnimations: RootAnimation[] = [];
+/** Frame callbacks the fake window holds until a test runs a frame. */
+let frameCallbacks: FrameRequestCallback[] = [];
+/** The root animation refuses transforms (an engine that cannot parse the standard set). */
+let rootRefusesTransform = false;
 
 function fakeElement(): Record<string, unknown> {
   return {
@@ -57,13 +75,22 @@ function installDom(): void {
   const classes = new Set<string>();
   const root = {
     classList: {
-      add: (...names: string[]) => names.forEach((name) => classes.add(name)),
+      add: (...names: string[]) => {
+        onClassChange?.();
+        names.forEach((name) => classes.add(name));
+      },
       remove: (name: string) => classes.delete(name),
       [Symbol.iterator]: () => classes.values(),
     },
     dataset: {},
     style: { setProperty: () => undefined },
     ownerDocument: null as unknown,
+    animate(keyframes: Record<string, unknown>, options: { pseudoElement: string; duration: number }) {
+      const props = Object.keys(keyframes);
+      if (rootRefusesTransform && props.includes("transform")) throw new TypeError("Invalid easing");
+      rootAnimations.push({ pseudo: options.pseudoElement, props, duration: options.duration });
+      return { ready: Promise.resolve(), startTime: 0 };
+    },
   };
   const document = {
     visibilityState: "visible",
@@ -82,6 +109,7 @@ function installDom(): void {
       // Through globalThis, so fake timers apply once installed.
       setTimeout: (callback: () => void, ms?: number) => globalThis.setTimeout(callback, ms),
       clearTimeout: (id: ReturnType<typeof setTimeout>) => globalThis.clearTimeout(id),
+      requestAnimationFrame: (callback: FrameRequestCallback) => frameCallbacks.push(callback),
       innerWidth: 1440,
       innerHeight: 900,
       devicePixelRatio: 1,
@@ -95,6 +123,14 @@ function removeDom(): void {
     Reflect.deleteProperty(globalThis, name);
   }
 }
+
+// A switch prepares by importing its pack's kits: real file reads that no fake clock advances, and slow
+// in a full run on a busy machine. The tests that drive the clock by hand would otherwise reach their
+// assertions while a pack is still loading, so every pack is loaded before the first test, one after
+// the other (the packs' load order matters, see the relay pack).
+beforeAll(async () => {
+  for (const experience of EXPERIENCE_IDS) await loadPackKits(experience);
+}, 120_000);
 
 const fixed = (look: LookId) => ({ selection: { kind: "fixed", look } as const, schemePreference: "dark" as const });
 const lookOnScreen = () => appliedAppearanceStore.getState().effective.look;
@@ -111,7 +147,12 @@ beforeEach(() => {
 
 afterEach(async () => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   scrimRejects = false;
+  onClassChange = null;
+  rootAnimations = [];
+  frameCallbacks = [];
+  rootRefusesTransform = false;
   cancelSwitches();
   fonts.open();
   await tick();
@@ -514,7 +555,106 @@ function stalledTransition(update: () => void, onSkip: () => void) {
   };
 }
 
-describe("view transitions in windows that render no frames", () => {
+interface TransitionScript {
+  /** Fake time from `startViewTransition` to the update callback (the old state's capture). */
+  captureMs: number;
+  /** Fake time from the end of the update callback to `ready`. */
+  readyMs: number;
+  /** Fake time from `ready` to `finished`; null: the frames stop and it never finishes. */
+  animationMs: number | null;
+}
+
+/**
+ * View transitions that run like the browser's: the update callback after a
+ * capture frame, `ready` after it, `finished` after the animations; a skip
+ * still runs the update, rejects `ready` and finishes at once.
+ */
+function scriptedTransitions(script: TransitionScript) {
+  const calls = { started: 0, skipped: 0 };
+  Object.assign(document, {
+    hasFocus: () => true,
+    startViewTransition(update: () => void) {
+      calls.started += 1;
+      let skipped = false;
+      let updated = false;
+      let resolveReady: () => void = () => undefined;
+      let rejectReady: (reason: unknown) => void = () => undefined;
+      let finish: () => void = () => undefined;
+      let resolveUpdate: () => void = () => undefined;
+      const ready = new Promise<void>((resolve, reject) => {
+        resolveReady = resolve;
+        rejectReady = reject;
+      });
+      const finished = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const updateCallbackDone = new Promise<void>((resolve) => {
+        resolveUpdate = resolve;
+      });
+      const runUpdate = () => {
+        if (updated) return;
+        updated = true;
+        update();
+        resolveUpdate();
+      };
+      setTimeout(() => {
+        if (skipped) return;
+        runUpdate();
+        setTimeout(() => {
+          if (skipped) return;
+          resolveReady();
+          if (script.animationMs !== null) setTimeout(finish, script.animationMs);
+        }, script.readyMs);
+      }, script.captureMs);
+      return {
+        ready,
+        finished,
+        updateCallbackDone,
+        skipTransition() {
+          if (skipped) return;
+          skipped = true;
+          calls.skipped += 1;
+          runUpdate();
+          rejectReady(new Error("AbortError"));
+          finish();
+        },
+      };
+    },
+  });
+  return calls;
+}
+
+/**
+ * Makes the main thread busy for as long as a test says: the monotonic clock
+ * jumps and no timer runs meanwhile, as in a long task. Call it after
+ * `vi.useFakeTimers()`.
+ */
+function mainThreadBlocker(): (ms: number) => void {
+  let offset = 0;
+  const now = performance.now.bind(performance);
+  vi.spyOn(performance, "now").mockImplementation(() => now() + offset);
+  return (ms) => {
+    offset += ms;
+  };
+}
+
+/** The four root animations of the standard switch, in the order they are made. */
+const STANDARD_ROOT = [
+  ["::view-transition-old(root)", "opacity", 320],
+  ["::view-transition-old(root)", "transform", 420],
+  ["::view-transition-new(root)", "opacity", 360],
+  ["::view-transition-new(root)", "transform", 520],
+];
+/** The plain crossfade of reduced motion. */
+const PLAIN_ROOT = [
+  ["::view-transition-old(root)", "opacity", 160],
+  ["::view-transition-new(root)", "opacity", 160],
+];
+const rootShape = () =>
+  rootAnimations.map((animation) => [animation.pseudo, animation.props.join("+"), animation.duration]);
+
+/** Runs the switch on view transitions for a suite, restoring the detected support after each test. */
+function withViewTransitions() {
   let supported = false;
   beforeEach(() => {
     supported = FEATURES.viewTransitions;
@@ -523,19 +663,14 @@ describe("view transitions in windows that render no frames", () => {
   afterEach(() => {
     FEATURES.viewTransitions = supported;
   });
+}
 
-  it("an unfocused window applies the switch at once, without a view transition", async () => {
-    const start = vi.fn();
-    Object.assign(document, { hasFocus: () => false, startViewTransition: start });
-    fonts.open();
-    await switchLook(fixed("night-dark"), { commit: true });
-    expect(start).not.toHaveBeenCalled();
-    expect(lookOnScreen()).toBe("night-dark");
-    expect(switchStatusStore.getState().phase).toBe("idle");
-  });
+describe("view transitions in windows that render no frames", () => {
+  withViewTransitions();
 
   it("a view transition that gets no frame is skipped after the bound, and the switch lands", async () => {
     vi.useFakeTimers();
+    const mark = vi.spyOn(performance, "mark");
     const skip = vi.fn();
     let startedAt: number | null = null;
     Object.assign(document, {
@@ -555,10 +690,322 @@ describe("view transitions in windows that render no frames", () => {
     await vi.advanceTimersByTimeAsync((startedAt ?? 0) + VIEW_TRANSITION_BOUND_MS - 1 - Date.now());
     expect(skip).not.toHaveBeenCalled();
     expect(lookOnScreen()).toBe("sky-light");
-    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(STALL_BEAT_MS + 1);
     expect(skip).toHaveBeenCalledTimes(1);
+    expect(mark).toHaveBeenCalledWith(
+      "hub:switch:instant",
+      expect.objectContaining({ detail: expect.objectContaining({ reason: "stalled" }) }),
+    );
     expect(lookOnScreen()).toBe("night-dark");
     expect(done).toBe(true);
     expect(switchStatusStore.getState().phase).toBe("idle");
+  });
+
+  it("an unfocused window that shows no frame applies the switch at once, and says why", async () => {
+    vi.useFakeTimers();
+    const mark = vi.spyOn(performance, "mark");
+    const calls = scriptedTransitions({ captureMs: 20, readyMs: 20, animationMs: 600 });
+    Object.assign(document, { hasFocus: () => false });
+    fonts.open();
+    const done = track(switchLook(fixed("night-dark"), { commit: true }));
+    await vi.advanceTimersByTimeAsync(FRAME_PROBE_MS - 1);
+    expect(lookOnScreen()).toBe("sky-light");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(lookOnScreen()).toBe("night-dark");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(done.done).toBe(true);
+    expect(calls.started).toBe(0);
+    expect(rootAnimations).toEqual([]);
+    expect(mark).toHaveBeenCalledWith(
+      "hub:switch:instant",
+      expect.objectContaining({ detail: expect.objectContaining({ reason: "unfocused" }) }),
+    );
+    expect(switchStatusStore.getState().phase).toBe("idle");
+  });
+
+  it("an unfocused window that shows a frame still gets the standard transition", async () => {
+    vi.useFakeTimers();
+    const calls = scriptedTransitions({ captureMs: 20, readyMs: 20, animationMs: 600 });
+    Object.assign(document, { hasFocus: () => false });
+    fonts.open();
+    const done = track(switchLook(fixed("night-dark"), { commit: true }));
+    await vi.advanceTimersByTimeAsync(5);
+    expect(calls.started).toBe(0);
+    // The window presents a frame: the probe passes.
+    frameCallbacks.splice(0).forEach((callback) => callback(0));
+    await vi.advanceTimersByTimeAsync(20 + 20 + 1);
+    expect(calls.started).toBe(1);
+    expect(rootShape()).toEqual(STANDARD_ROOT);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(done.done).toBe(true);
+    expect(lookOnScreen()).toBe("night-dark");
+  });
+
+  it("a window that hides while the switch waits applies it at once", async () => {
+    vi.useFakeTimers();
+    const calls = scriptedTransitions({ captureMs: 20, readyMs: 20, animationMs: 600 });
+    fonts.open();
+    const modal = fakeGate(true);
+    const unregister = registerSwitchGate(modal.gate);
+    const done = track(switchLook(fixed("night-dark"), { commit: true }));
+    await vi.advanceTimersByTimeAsync(50);
+    Object.assign(document, { visibilityState: "hidden" });
+    modal.set(false);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(done.done).toBe(true);
+    expect(lookOnScreen()).toBe("night-dark");
+    expect(calls.started).toBe(0);
+    unregister();
+  });
+});
+
+describe("which animation a switch plays", () => {
+  withViewTransitions();
+
+  it("a late preparation drops the accent only: the standard root animation still plays", async () => {
+    vi.useFakeTimers();
+    scriptedTransitions({ captureMs: 40, readyMs: 40, animationMs: 700 });
+    // The faces never arrive: Prepare gives up at its limit.
+    const done = track(switchLook(fixed("relay-dark"), { commit: true }));
+    await vi.advanceTimersByTimeAsync(PREPARE_LIMIT_MS - 1);
+    expect(switchStatusStore.getState().phase).toBe("preparing");
+    expect(rootAnimations).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1 + 40 + 40 + 1);
+    expect(rootShape()).toEqual(STANDARD_ROOT);
+    await vi.advanceTimersByTimeAsync(700);
+    expect(done.done).toBe(true);
+    expect(lookOnScreen()).toBe("relay-dark");
+    expect(switchStatusStore.getState().phase).toBe("idle");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("an in-time preparation plays the same standard animation", async () => {
+    vi.useFakeTimers();
+    scriptedTransitions({ captureMs: 40, readyMs: 40, animationMs: 700 });
+    fonts.open();
+    const done = track(switchLook(fixed("relay-dark"), { commit: true }));
+    await vi.advanceTimersByTimeAsync(40 + 40 + 1);
+    expect(rootShape()).toEqual(STANDARD_ROOT);
+    await vi.advanceTimersByTimeAsync(700);
+    expect(done.done).toBe(true);
+  });
+
+  it("reduced motion alone plays the plain crossfade", async () => {
+    vi.useFakeTimers();
+    setAppearanceEnv({ ...DEFAULT_ENV, reducedMotion: true });
+    scriptedTransitions({ captureMs: 40, readyMs: 40, animationMs: 200 });
+    fonts.open();
+    const done = track(switchLook(fixed("relay-dark"), { commit: true }));
+    await vi.advanceTimersByTimeAsync(40 + 40 + 1);
+    expect(rootShape()).toEqual(PLAIN_ROOT);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(done.done).toBe(true);
+    expect(lookOnScreen()).toBe("relay-dark");
+  });
+
+  it("an engine that refuses the standard set gets the plain crossfade rather than none", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    rootRefusesTransform = true;
+    scriptedTransitions({ captureMs: 40, readyMs: 40, animationMs: 400 });
+    fonts.open();
+    const done = track(switchLook(fixed("relay-dark"), { commit: true }));
+    await vi.advanceTimersByTimeAsync(40 + 40 + 1);
+    // The standard set made its first fade before the transform was refused; the crossfade follows it.
+    expect(rootShape().slice(-2)).toEqual(PLAIN_ROOT);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(done.done).toBe(true);
+    expect(lookOnScreen()).toBe("relay-dark");
+  });
+
+  it("two switches in a row each play the standard animation, the second after the first settles", async () => {
+    vi.useFakeTimers();
+    const calls = scriptedTransitions({ captureMs: 40, readyMs: 40, animationMs: 500 });
+    fonts.open();
+    const first = track(switchLook(fixed("night-dark"), { commit: true }));
+    const second = track(switchLook(fixed("relay-dark"), { commit: true }));
+    await vi.advanceTimersByTimeAsync(40 + 40 + 1);
+    expect(calls.started).toBe(1);
+    expect(second.done).toBe(false);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(first.done).toBe(true);
+    await vi.advanceTimersByTimeAsync(40 + 40 + 500 + 10);
+    expect(calls.started).toBe(2);
+    expect(second.done).toBe(true);
+    expect(rootShape()).toEqual([...STANDARD_ROOT, ...STANDARD_ROOT]);
+    expect(lookOnScreen()).toBe("relay-dark");
+  });
+});
+
+describe("the bound is on silence, never on work", () => {
+  withViewTransitions();
+
+  it("a 9 s update callback and a slow frame after it are never skipped", async () => {
+    vi.useFakeTimers();
+    const block = mainThreadBlocker();
+    // The capture and the frame after the callback alone take longer than the bound.
+    const calls = scriptedTransitions({ captureMs: 1_500, readyMs: 1_000, animationMs: 800 });
+    // The callback burns 9 s of the main thread: no timer runs meanwhile.
+    onClassChange = () => block(9_000);
+    fonts.open();
+    const done = track(switchLook(fixed("horizon-dark"), { commit: true }));
+    await vi.advanceTimersByTimeAsync(1_500 + 1_000 + 1);
+    expect(rootShape()).toEqual(STANDARD_ROOT);
+    await vi.advanceTimersByTimeAsync(800);
+    expect(calls.skipped).toBe(0);
+    expect(done.done).toBe(true);
+    expect(lookOnScreen()).toBe("horizon-dark");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("a main thread busy before the update callback is not silence either", async () => {
+    vi.useFakeTimers();
+    const block = mainThreadBlocker();
+    const calls = scriptedTransitions({ captureMs: 300, readyMs: 100, animationMs: 800 });
+    // The old state's capture keeps the thread for 5 s, so the timers only run after it.
+    const scripted = document.startViewTransition;
+    Object.assign(document, {
+      startViewTransition: (update: () => void) => {
+        block(5_000);
+        return scripted.call(document, update);
+      },
+    });
+    fonts.open();
+    const done = track(switchLook(fixed("horizon-dark"), { commit: true }));
+    await vi.advanceTimersByTimeAsync(300 + 100 + 1);
+    expect(calls.skipped).toBe(0);
+    expect(rootShape()).toEqual(STANDARD_ROOT);
+    await vi.advanceTimersByTimeAsync(800);
+    expect(done.done).toBe(true);
+    expect(calls.skipped).toBe(0);
+  });
+
+  it("a frame that takes longer than the bound after a slow callback is still waited for", async () => {
+    vi.useFakeTimers();
+    const block = mainThreadBlocker();
+    const wait = VIEW_TRANSITION_BOUND_MS + 3_000;
+    const calls = scriptedTransitions({ captureMs: 100, readyMs: wait, animationMs: 800 });
+    // A 4 s callback earns the frame after it 4 s more than the bound: the machine is slow, not silent.
+    onClassChange = () => block(4_000);
+    fonts.open();
+    const done = track(switchLook(fixed("horizon-dark"), { commit: true }));
+    await vi.advanceTimersByTimeAsync(100 + wait + 1);
+    expect(calls.skipped).toBe(0);
+    expect(rootShape()).toEqual(STANDARD_ROOT);
+    await vi.advanceTimersByTimeAsync(800);
+    expect(done.done).toBe(true);
+  });
+
+  it("animations that never finish are skipped once their time and the bound have passed", async () => {
+    vi.useFakeTimers();
+    const calls = scriptedTransitions({ captureMs: 100, readyMs: 100, animationMs: null });
+    fonts.open();
+    const done = track(switchLook(fixed("horizon-dark"), { commit: true }));
+    await vi.advanceTimersByTimeAsync(100 + 100 + 1);
+    expect(rootShape()).toEqual(STANDARD_ROOT);
+    // `ready` came at 200 ms; the animations may take 600 ms more, then the bound.
+    await vi.advanceTimersByTimeAsync(VIEW_TRANSITION_BOUND_MS + 600 - 300);
+    expect(calls.skipped).toBe(0);
+    await vi.advanceTimersByTimeAsync(STALL_BEAT_MS + 300);
+    expect(calls.skipped).toBe(1);
+    expect(done.done).toBe(true);
+    expect(lookOnScreen()).toBe("horizon-dark");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("a palette switch while something holds the gate", () => {
+  withViewTransitions();
+
+  /** What the palette does: commit the switch, then store the choice at once; the provider re-applies. */
+  function paletteCommit(look: LookId) {
+    const committed = track(commitSwitch(fixed(look)));
+    appearanceStore.getState().pick(fixed(look));
+    void reapplyAppearance();
+    return committed;
+  }
+
+  it("a Space portal running holds the switch: nothing applies, then the standard animation plays", async () => {
+    vi.useFakeTimers();
+    const calls = scriptedTransitions({ captureMs: 40, readyMs: 40, animationMs: 500 });
+    fonts.open();
+    const portal = fakeGate(true);
+    const unregister = registerSwitchGate(portal.gate);
+    const committed = paletteCommit("horizon-dark");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(lookOnScreen()).toBe("sky-light");
+    expect(calls.started).toBe(0);
+    expect(committed.done).toBe(false);
+    // The store already holds the choice; the screen waits for the portal.
+    expect(appearanceStore.getState().committed.selection).toEqual({ kind: "fixed", look: "horizon-dark" });
+    portal.set(false);
+    await vi.advanceTimersByTimeAsync(40 + 40 + 1);
+    expect(rootShape()).toEqual(STANDARD_ROOT);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(committed.done).toBe(true);
+    expect(lookOnScreen()).toBe("horizon-dark");
+    expect(appearanceStore.getState().committed.pickedAt).not.toBeNull();
+    expect(appearanceStore.getState().preview).toBeNull();
+    unregister();
+  });
+
+  it("a modal that opens during Prepare holds it prepared, then the standard animation plays", async () => {
+    vi.useFakeTimers();
+    const calls = scriptedTransitions({ captureMs: 40, readyMs: 40, animationMs: 500 });
+    const modal = fakeGate(false);
+    const unregister = registerSwitchGate(modal.gate);
+    const committed = paletteCommit("horizon-dark");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(switchStatusStore.getState().phase).toBe("preparing");
+    modal.set(true);
+    fonts.open();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(lookOnScreen()).toBe("sky-light");
+    expect(calls.started).toBe(0);
+    modal.set(false);
+    await vi.advanceTimersByTimeAsync(40 + 40 + 1);
+    expect(rootShape()).toEqual(STANDARD_ROOT);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(committed.done).toBe(true);
+    expect(lookOnScreen()).toBe("horizon-dark");
+    unregister();
+  });
+
+  it("the store's own re-apply, asked while the held switch waits, does not apply it at once", async () => {
+    vi.useFakeTimers();
+    const calls = scriptedTransitions({ captureMs: 40, readyMs: 40, animationMs: 500 });
+    fonts.open();
+    const portal = fakeGate(true);
+    const unregister = registerSwitchGate(portal.gate);
+    void paletteCommit("horizon-dark");
+    // The environment changes while it waits (a display move): still nothing on screen.
+    void switchForEnvironment({ ...DEFAULT_ENV, dpr: 2 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(lookOnScreen()).toBe("sky-light");
+    expect(calls.started).toBe(0);
+    portal.set(false);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(lookOnScreen()).toBe("horizon-dark");
+    expect(calls.started).toBe(1);
+    unregister();
+  });
+});
+
+describe("warming the pack a click would switch to", () => {
+  it("loads the pack's kits and starts its faces, and does it once for the kits however often it is asked", async () => {
+    const load = vi.spyOn(document.fonts, "load");
+    warmExperience("relay");
+    expect(load.mock.calls).toEqual(packFonts("relay").map((font) => [font, FONT_SAMPLE]));
+    const warmed = loadPackKits("relay");
+    warmExperience("relay");
+    // The same load answers the switch that follows: nothing is fetched twice.
+    expect(loadPackKits("relay")).toBe(warmed);
+    await warmed;
+  });
+
+  it("never throws or leaves a rejection behind for a face that fails to load", async () => {
+    vi.spyOn(document.fonts, "load").mockRejectedValue(new Error("no such face"));
+    expect(() => warmExperience("pixel")).not.toThrow();
+    await tick();
   });
 });

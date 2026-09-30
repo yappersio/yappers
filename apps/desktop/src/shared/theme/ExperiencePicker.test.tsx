@@ -15,7 +15,7 @@ import {
   textContent,
   type MarkupNode,
 } from "../../test/markup";
-import { ExperiencePicker, ExperiencePickerView } from "./ExperiencePicker";
+import { cardOfTarget, ExperiencePicker, ExperiencePickerView } from "./ExperiencePicker";
 import { derivePickerView, type PickerVariant } from "./experiencePickerModel";
 import type { ExperienceId } from "./experiences";
 
@@ -237,5 +237,27 @@ describe("ExperiencePicker", () => {
     const html = render(<ExperiencePicker variant="onboarding" labelledBy="picker-title" />);
     expect(isChecked(html, `Open Sky ${TWO} Day`)).toBe(true);
     expect(html).toContain("Open Sky by day, Night Transit at night");
+  });
+});
+
+describe("cardOfTarget", () => {
+  const CARD_ITEM = '[data-scope="choice-cards"][data-part="item"]';
+
+  /** An element-like target: `closest` finds a card item holding an input of this value. */
+  function target(inputValue: string | null): EventTarget {
+    const item = { matches: (selector: string) => selector === CARD_ITEM, querySelector: () => ({ value: inputValue }) };
+    return { closest: (selector: string) => (inputValue !== null && selector === CARD_ITEM ? item : null) } as never;
+  }
+
+  it("names the experience of the card the pointer or the keyboard focus sits in", () => {
+    expect(cardOfTarget(target("horizon"))).toBe("horizon");
+    expect(cardOfTarget(target("pixel"))).toBe("pixel");
+  });
+
+  it("names none outside the cards, for a value that is no experience, and without a target", () => {
+    expect(cardOfTarget(target(null))).toBeNull();
+    expect(cardOfTarget(target("not-an-experience"))).toBeNull();
+    expect(cardOfTarget(null)).toBeNull();
+    expect(cardOfTarget({} as EventTarget)).toBeNull();
   });
 });

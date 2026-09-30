@@ -19,10 +19,12 @@ import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubRadioGroup, type HubRadioOption } from "../../shared/ui/primitive/HubRadioGroup";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
+import { applyBehindRestartWarning, singleFlight, useNetworkRestartGuard } from "./networkRestart";
 import {
   applyRelayDraft,
   checkRelayUrl,
   latestRelayStatus,
+  relayDraftChanges,
   relayDraftReducer,
   relayStatusLine,
   type RelayApplyError,
@@ -44,7 +46,8 @@ const INITIAL_DRAFT: RelayDraft = {
  * The settings page's network section (plan slice N1): the default relays
  * or up to three of the user's own, each testable, applied on this device,
  * with what the relays do now as the `relay-status-changed` event reports
- * it.
+ * it. A changed choice restarts a running network, so the person is warned
+ * first (test round 1, T39; see `networkRestart.ts`).
  */
 export function SettingsNetworkSection() {
   const [settings, setSettings] = useState<RelaySettings | null>(null);
@@ -58,6 +61,9 @@ export function SettingsNetworkSection() {
   const loadGeneration = useRef(0);
   const actionGeneration = useRef(0);
   const mounted = useRef(false);
+  /** An apply is under way, a question to the person included: a second click starts nothing. */
+  const [once] = useState(singleFlight);
+  const guard = useNetworkRestartGuard();
 
   useEffect(() => {
     mounted.current = true;
@@ -123,14 +129,27 @@ export function SettingsNetworkSection() {
   }
 
   async function apply() {
-    if (settings === null || applying) return;
-    const generation = actionGeneration.current + 1;
-    actionGeneration.current = generation;
-    setApplying(true);
-    changed();
-    try {
-      const outcome = await applyRelayDraft(draft);
-      if (actionGeneration.current !== generation) return;
+    if (settings === null) return;
+    await once(async () => {
+      const generation = actionGeneration.current + 1;
+      actionGeneration.current = generation;
+      const current = () => actionGeneration.current === generation;
+      const guarded = await applyBehindRestartWarning(
+        guard,
+        settings.applies && relayDraftChanges(draft, settings),
+        current,
+        async () => {
+          setApplying(true);
+          changed();
+          try {
+            return await applyRelayDraft(draft);
+          } finally {
+            if (current()) setApplying(false);
+          }
+        },
+      );
+      if (guarded.status !== "done" || !current()) return;
+      const outcome = guarded.value;
       if (outcome.kind === "applied") {
         loadGeneration.current += 1;
         setSettings(outcome.settings);
@@ -141,9 +160,7 @@ export function SettingsNetworkSection() {
       } else {
         setApplyError(outcome.error);
       }
-    } finally {
-      if (actionGeneration.current === generation) setApplying(false);
-    }
+    });
   }
 
   return (

@@ -13,9 +13,14 @@
 // that ends outside never dismisses). An empty stack has no listeners. A
 // layer playing its exit stays counted for the switch gate but is no longer
 // live: keys and presses go to the layer below it.
+//
+// The host is told when a layer opens and when it begins to close (its exit starts, else it is
+// removed); the page's host plays the interface cues for that (test round 1, T47), except for
+// tooltips, hover cards and comboboxes, and a confirmation (`alert`) opens with the warning.
 
 import { useLayoutEffect, useRef } from "react";
 
+import { uiSound } from "../../../app/sounds/uiSounds";
 import { APP_ROOT_ID, getLayerRoots, LAYER_ROOT_NAMES, type LayerRootName } from "./useLayerRoot";
 
 export type LayerKind =
@@ -31,7 +36,7 @@ export type LayerKind =
   | "tooltip"
   | "palette";
 
-export type LayerDismissReason = "escape" | "outside-press" | "scroll" | "freeze";
+export type LayerDismissReason = "escape" | "outside-press" | "scroll" | "freeze" | "lock";
 
 /** The kinds the experience switch closes at Freeze (design-system 2.10 step 2). */
 const FLOATING_KINDS: ReadonlySet<LayerKind> = new Set([
@@ -43,6 +48,9 @@ const FLOATING_KINDS: ReadonlySet<LayerKind> = new Set([
   "combobox",
   "tooltip",
 ]);
+
+/** The kinds that make no interface sound when they open or close: hover-driven or typed into. */
+const SILENT_KINDS: ReadonlySet<LayerKind> = new Set(["hover-card", "combobox", "tooltip"]);
 
 /** The roots that never become inert: the portal and switch layers, static textures, the live region. */
 const NEVER_INERT: ReadonlySet<LayerRootName> = new Set(["transition", "texture", "announce"]);
@@ -63,6 +71,8 @@ export interface LayerEntryState {
 
 export interface LayerEntryOptions extends LayerEntryState {
   kind: LayerKind;
+  /** A confirmation (an alert dialog): it opens with the warning cue instead of the open cue. */
+  alert?: boolean;
   /** The layer's own surface: presses inside it are not outside presses; a modal's root stays live. */
   element(): Element | null;
   /** Further nodes that count as inside (the trigger, parts portaled elsewhere). */
@@ -98,6 +108,8 @@ export interface LayerHandle {
 interface Entry {
   readonly handle: LayerHandle;
   options: LayerEntryOptions;
+  /** The close was announced: the layer began its exit, or was removed. */
+  closeAnnounced: boolean;
 }
 
 /** What the stack needs from the page; tests pass a fake. */
@@ -112,6 +124,13 @@ export interface LayerStackHost {
   tabbables(element: Element): HTMLElement[];
   /** The layer root holding `element` (its floating children portal there too). */
   containerOf(element: Element): Element;
+  /**
+   * Whether `target` sits in a layer above every entry (the app lock screen): its keys and
+   * presses never reach the stack, so no layer left open beneath it traps Tab or takes Escape.
+   */
+  aboveLayers?(target: EventTarget | null): boolean;
+  /** A layer opened, or began to close (it starts its exit, or is removed without one). */
+  announce?(change: "open" | "close", layer: Pick<LayerEntryOptions, "kind" | "alert">): void;
 }
 
 export interface LayerStack {
@@ -123,6 +142,11 @@ export interface LayerStack {
   size(): number;
   /** Closes every floating layer (menus, popovers, tooltips, hover cards, selects, comboboxes), top first. */
   closeFloating(reason: LayerDismissReason): void;
+  /**
+   * Asks every open layer to close, top first, whatever its kind (the app locked: nothing may
+   * stay open behind the lock screen). A layer with work in flight decides for itself.
+   */
+  closeAll(reason: LayerDismissReason): void;
   /** Re-reads the modal elements (a portal attached one after its entry was pushed). */
   refresh(): void;
   /**
@@ -229,6 +253,7 @@ export function createLayerStack(host: LayerStackHost): LayerStack {
   }
 
   function handleKeyDown(event: KeyboardEvent) {
+    if (host.aboveLayers?.(event.target) === true) return;
     if (event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey) {
       trapTab(event);
       return;
@@ -252,7 +277,7 @@ export function createLayerStack(host: LayerStackHost): LayerStack {
 
   function handlePointerDown(event: PointerEvent) {
     const target = event.target;
-    if (!(target instanceof Node)) return;
+    if (!(target instanceof Node) || host.aboveLayers?.(target) === true) return;
     let bubbleFrom: Entry | null = null;
     for (const entry of liveEntries().reverse()) {
       if (!entry.handle.isOpen()) continue;
@@ -274,9 +299,17 @@ export function createLayerStack(host: LayerStackHost): LayerStack {
     }
   }
 
+  /** Tells the host once that a layer closes: when its exit starts, else when it goes. */
+  function announceClose(entry: Entry) {
+    if (entry.closeAnnounced) return;
+    entry.closeAnnounced = true;
+    host.announce?.("close", entry.options);
+  }
+
   function remove(entry: Entry) {
     const index = entries.indexOf(entry);
     if (index === -1) return;
+    announceClose(entry);
     entries.splice(index, 1);
     syncInert();
     syncListeners();
@@ -290,6 +323,7 @@ export function createLayerStack(host: LayerStackHost): LayerStack {
       const opener = options.opener ?? host.activeElement();
       const entry: Entry = {
         options: { ...options },
+        closeAnnounced: false,
         handle: {
           id,
           kind: options.kind,
@@ -301,6 +335,7 @@ export function createLayerStack(host: LayerStackHost): LayerStack {
             const keys = Object.keys(state) as (keyof LayerEntryState)[];
             if (keys.every((key) => entry.options[key] === state[key])) return;
             entry.options = { ...entry.options, ...state };
+            if (entry.options.closing === true) announceClose(entry);
             syncInert();
             notify();
           },
@@ -308,6 +343,7 @@ export function createLayerStack(host: LayerStackHost): LayerStack {
         },
       };
       entries.push(entry);
+      host.announce?.("open", entry.options);
       syncInert();
       syncListeners();
       notify();
@@ -321,6 +357,11 @@ export function createLayerStack(host: LayerStackHost): LayerStack {
         if (FLOATING_KINDS.has(entry.options.kind) && entry.handle.isOpen()) {
           entry.options.onDismiss(reason);
         }
+      }
+    },
+    closeAll(reason) {
+      for (const entry of liveEntries().reverse()) {
+        if (entry.handle.isOpen()) entry.options.onDismiss(reason);
       }
     },
     refresh: syncInert,
@@ -416,6 +457,13 @@ const browserHost: LayerStackHost = {
   containerOf(element) {
     return element.closest("[data-hub-layer-root]") ?? element;
   },
+  aboveLayers(target) {
+    return target instanceof Element && target.closest("[data-hub-lock-layer]") !== null;
+  },
+  announce(change, { kind, alert }) {
+    if (SILENT_KINDS.has(kind)) return;
+    uiSound(change === "close" ? "layerClose" : alert === true ? "confirmOpen" : "layerOpen");
+  },
 };
 
 /** The app's one layer stack. */
@@ -464,6 +512,7 @@ export function useLayer(open: boolean, options: UseLayerOptions): { current: La
     const current = optionsRef.current;
     const handle = layerStack.push({
       kind: current.kind,
+      alert: current.alert,
       modal: current.modal,
       opener: current.opener,
       parent: current.parent,

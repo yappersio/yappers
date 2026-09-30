@@ -3641,3 +3641,25 @@
   letter-spacing: 0.12em;
   text-transform: uppercase;
 }
+
+/* ------------------------------------------------------------------ */
+/* The microphone test's meter (test round 1, T27), beyond the base.   */
+
+/* Aperture: a thinner bar, since its controls are hairlines. */
+.hub-exp-lens .hub-voice-meter [data-scope="meter"][data-part="track"] {
+  block-size: 8px;
+}
+
+/* Pixel City: the level climbs in whole blocks, as the slider's track does. */
+.hub-exp-pixel .hub-voice-meter [data-scope="meter"][data-part="track"] {
+  border-radius: 0;
+  mask-image: repeating-linear-gradient(
+    to right,
+    currentColor 0 calc(5% - var(--hub-px)),
+    transparent calc(5% - var(--hub-px)) 5%
+  );
+}
+
+.hub-exp-pixel .hub-voice-meter [data-scope="meter"][data-part="threshold"] {
+  border-radius: 0;
+}

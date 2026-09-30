@@ -106,9 +106,9 @@ export const settingsMessages = {
     "About and status are accepted-contact data. Pre-acceptance identity stays bounded.",
   contributionTitle: "Content contribution",
   contributionDescription:
-    "Local limits for storing and serving verified encrypted content.",
+    "What this device keeps of other members' files, and how it passes them on.",
   contributionBoundary:
-    "Hub may store and serve verified encrypted content within these limits. These controls do not reveal plaintext and do not select, send, download, or pin files.",
+    "Resharing serves the copies you downloaded of other members' Space files to members who ask for them, so a file stays reachable while its sender is offline. Your own uploads are always kept, and served while you are online, whatever these settings say. Files you received in direct messages are never reshared, but count as copies. Copies stay encrypted. A value of 0 means never.",
   contributionSaved: "Contribution policy saved.",
   contributionRefreshPending:
     "Policy may have committed. Current policy was fetched again before editing continues.",
@@ -130,57 +130,89 @@ export const settingsMessages = {
   coarseNetwork: "Local network service state",
   fontsTitle: "Fonts",
   fontLicensesTrigger: "Third-party font licences (Monda, Fira Code)",
+  iconsTitle: "Icons",
+  /** `authors` is the artists' names joined into a list, `site` and `license` the library's. */
+  iconsCredit: (authors: string, site: string, license: string) =>
+    `Icons by ${authors} from ${site} (${license})`,
+  iconLicenseTrigger: "Icon licence (CC BY 3.0)",
+  noiseCreditTitle: "Noise suppression",
+  noiseCredit:
+    "AI noise suppression uses RNNoise, by Jean-Marc Valin, Mozilla and the Xiph.Org Foundation, through the nnnoiseless library by Joe Neeman (BSD-3-Clause).",
+  noiseLicenseTrigger: "Noise suppression licence (BSD-3-Clause)",
+  soundsCreditTitle: "Interface sounds",
+  soundsCredit:
+    "Interface sounds use Cuelume, by Daniel Hultin, a curated collection of Web Audio synthesized interaction sounds (MIT).",
+  soundsLicenseTrigger: "Interface sounds licence (MIT)",
   yes: "Yes",
   no: "No",
   sharingTitle: "Sharing",
   usageTitle: "Usage",
   reshare: "Resharing",
   pause: "Pause",
-  pauseDetail: "Hold new transfers",
+  pauseDetail: "Stop serving copies until you resume, transfers under way included",
   resources: "Resources",
   diskLimit: "Disk limit",
+  diskLimitDetail:
+    "Space for copies of others' files; the least recently used go first. A file opened in the last hour stays. 0: keep none.",
   contentLimit: "Content limit",
+  contentLimitDetail: "How many copies to keep. 0: keep none.",
   concurrentTransfers: "Concurrent transfers",
+  concurrentTransfersDetail: "Copies served at once. 0: never serve copies.",
   uploadRate: "Upload rate",
+  uploadRateDetail: "Upload speed for copies. 0: never upload copies.",
   retention: "Retention",
+  retentionDetail: "Let go of a copy unused this long. 0: never by age.",
   conditions: "Conditions",
   network: "Network",
   battery: "Battery",
-  diskUsage: "Disk usage",
-  content: "Content",
-  requireAllowed: "Only when allowed",
-  allowUnknown: "Allow when unknown",
-  allowConstrained: "Allow when constrained",
-  signal: (signal: ContentResourceSettings["networkSignal"]): string => {
+  diskUsage: "Copies of others' files",
+  content: "Copies",
+  ownUsage: "Your own uploads",
+  /** `size` is a formatted byte size. */
+  ownUsageValue: (size: string, count: number): string =>
+    count === 1 ? `${size} in 1 file` : `${size} in ${count} files`,
+  networkRequireAllowed: "Only on an unmetered network",
+  networkAllowUnknown: "Pause on a metered network",
+  networkAllowConstrained: "Also on a metered network",
+  batteryRequireAllowed: "Only on mains power",
+  batteryAllowUnknown: "Pause on battery",
+  batteryAllowConstrained: "Also on battery",
+  networkSignal: (signal: ContentResourceSettings["networkSignal"]): string => {
     switch (signal) {
       case "allowed":
-        return "Allowed";
+        return "Now: not metered";
       case "constrained":
-        return "Constrained";
+        return "Now: metered";
       case "unknown":
-        return "Unknown";
+        return "Now: not known on this device";
+    }
+  },
+  batterySignal: (signal: ContentResourceSettings["batterySignal"]): string => {
+    switch (signal) {
+      case "allowed":
+        return "Now: on mains power";
+      case "constrained":
+        return "Now: on battery";
+      case "unknown":
+        return "Now: not known on this device";
     }
   },
   decision: (decision: ContentResourceSettings["decision"]): string => {
     switch (decision) {
       case "allowed":
-        return "Contribution allowed";
+        return "On: copies are served to members who ask";
       case "disabled":
-        return "Contribution disabled";
+        return "Off: only your own uploads are served";
       case "paused":
-        return "Contribution paused";
+        return "Paused: only your own uploads are served";
       case "bandwidth_limit":
-        return "Bandwidth limit reached";
+        return "Stopped: the upload rate is 0";
       case "network_constrained":
-        return "Waiting for network conditions";
+        return "Waiting: this network is metered";
       case "battery_constrained":
-        return "Waiting for battery conditions";
-      case "disk_limit":
-        return "Disk limit reached";
-      case "content_count_limit":
-        return "Content limit reached";
+        return "Waiting: this device is on battery";
       case "serve_concurrency_limit":
-        return "Transfer limit reached";
+        return "Stopped: concurrent transfers are 0";
     }
   },
   error: (code: string): string => {

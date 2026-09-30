@@ -17,6 +17,7 @@ import {
   productRoutePaths,
 } from "../../app/router/routeDescriptors";
 import { ContextSlot, StageHeaderSlot } from "../../app/shell/RegionSlots";
+import { registerShortcut } from "../../app/shell/shortcuts";
 import { usePeerTravel } from "../../app/shell/spaceTravel";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -30,11 +31,13 @@ import type {
   MessagesAppearanceTarget,
 } from "../../state/layout/appearanceSchema";
 import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
+import { DmCallStageSlot } from "./calls/DmCallStage";
 import { ConversationHeader } from "./ConversationHeader";
 import { ConversationPanel } from "./ConversationPanel";
 import { ConversationProfileDrawer } from "./ConversationProfileDrawer";
 import { MessagesNav } from "./MessagesNav";
 import { CanvasViewport } from "./canvas/CanvasViewport";
+import { DmSharedContent } from "./sharedContent/DmSharedContent";
 import { conversationEligibility } from "./messagesModel";
 import { resolveAppearance } from "./appearance/appearanceResolver";
 import {
@@ -51,11 +54,13 @@ import {
 
 /**
  * What the context column shows (design-system 9.6): the conversation
- * profile by default, or the appearance inspector of one view -- the
+ * profile by default, the conversation's shared media, files and links
+ * (test round 1, T23), or the appearance inspector of one view -- the
  * classic view, the Canvas ("canvas") or one of its panels (a panel id).
  */
 type ContextView =
   | { kind: "profile" }
+  | { kind: "shared" }
   | {
       kind: "appearance";
       key: string;
@@ -146,6 +151,34 @@ export function MessagesRoute({
       current.trigger.focus({ preventScroll: true });
     }
   }, []);
+
+  // The shared-content panel: the header's button and Ctrl+Shift+F open and close it, in a conversation only.
+  const toggleShared = useCallback(() => {
+    if (contextRef.current.kind === "shared") {
+      setContext(PROFILE);
+      return;
+    }
+    setContext({ kind: "shared" });
+    revealContextColumn();
+  }, []);
+  const inConversation = view === "classic" && peerAccountId !== undefined && acceptedIds.has(peerAccountId);
+  const inConversationRef = useRef(inConversation);
+  inConversationRef.current = inConversation;
+  useEffect(
+    () =>
+      registerShortcut({
+        id: "sharedContent",
+        scope: "route",
+        keys: [{ key: "f", ctrl: true, shift: true }],
+        editable: true,
+        run: () => {
+          if (!inConversationRef.current) return false;
+          toggleShared();
+          return true;
+        },
+      }),
+    [toggleShared],
+  );
 
   const toggleAppearance = useCallback(
     (key: string, target: MessagesAppearanceTarget, trigger: HTMLElement) => {
@@ -354,13 +387,16 @@ export function MessagesRoute({
           contact={contact}
           headingRef={headingRef}
           appearanceOpen={appearanceKey === "classic"}
+          sharedOpen={context.kind === "shared"}
           onShowProfile={() => {
             setContext(PROFILE);
             revealContextColumn();
           }}
+          onToggleShared={toggleShared}
           onToggleAppearance={(trigger) => toggleAppearance("classic", classicTarget, trigger)}
         />
       </StageHeaderSlot>
+      <DmCallStageSlot accountId={accountId} peerAccountId={contact.accountId} />
       {classicSurface(
         <ConversationPanel
           accountId={accountId}
@@ -370,10 +406,32 @@ export function MessagesRoute({
           placement="stage"
         />,
       )}
-      {inspector ?? (
-        <ProfileContext accountId={accountId} contact={contact} onSnapshot={onSnapshot} />
-      )}
+      {inspector ??
+        (context.kind === "shared" ? (
+          <SharedContext accountId={accountId} contact={contact} onClose={() => setContext(PROFILE)} />
+        ) : (
+          <ProfileContext accountId={accountId} contact={contact} onSnapshot={onSnapshot} />
+        ))}
     </>
+  );
+}
+
+/** The conversation's shared media, files and links in the context column. */
+function SharedContext({
+  accountId,
+  contact,
+  onClose,
+}: {
+  accountId: string;
+  contact: ContactSnapshot;
+  onClose(): void;
+}) {
+  const { messages } = useI18n();
+  const name = contact.profile?.displayName ?? shortId(contact.accountId);
+  return (
+    <ContextSlot title={messages.sharedContent.titleDm(name)}>
+      <DmSharedContent accountId={accountId} peerAccountId={contact.accountId} peerName={name} onClose={onClose} />
+    </ContextSlot>
   );
 }
 

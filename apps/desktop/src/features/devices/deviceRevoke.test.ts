@@ -43,7 +43,18 @@ function appSnapshot(status: DeviceSnapshot["status"], accountId = ACCOUNT): App
       contacts: [],
       devices: {
         manifestId: "manifest-a",
-        items: [{ ...TARGET, status, isLocal: false, irohEndpointId: null }],
+        items: [
+          {
+            ...TARGET,
+            status,
+            isLocal: false,
+            irohEndpointId: null,
+            name: null,
+            platform: null,
+            addedAtMs: null,
+            lastActiveAtMs: null,
+          },
+        ],
       },
     },
   };

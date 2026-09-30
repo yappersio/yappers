@@ -1,7 +1,8 @@
 // The product shell's root route (design-system 9): the account-bound
 // guard, the account's owners (conversations, the Dock document, Space voice
-// and the Space lists' refetches on every route, notifications, open intents,
-// managed backgrounds), the portal engine's host, the shell frame with its
+// and the Space lists' refetches on every route, the notice of a Space its
+// owner deleted, notifications, open intents, managed backgrounds), the portal
+// engine's host, the shell frame with its
 // regions, and the Utility Layer.
 
 import { useEffect } from "react";
@@ -9,9 +10,12 @@ import { Navigate, useLocation } from "react-router";
 
 import type { AccountSnapshot, AppSnapshot } from "../../bridge/backend";
 import { ManagedBackgroundLifecycleOwner } from "../../features/messages/appearance/ManagedBackgroundLifecycleOwner";
+import { DmCallIncomingHost } from "../../features/messages/calls/DmCallIncomingCard";
+import { useDmCallOwner } from "../../features/messages/calls/useDmCallOwner";
 import { conversationStore } from "../../features/messages/conversationStore";
 import { SCOPED_SPACE_LIST_KEY } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
 import { useScopedSpaceQuery } from "../../features/scopedSpaces/scopedSpaceQueryStore";
+import { useScopedDeletedSpaces } from "../../features/scopedSpaces/useScopedDeletedSpaces";
 import { useScopedSpaceListOwner } from "../../features/scopedSpaces/useScopedSpaceListOwner";
 import { useScopedSpacesInvalidationOwner } from "../../features/scopedSpaces/useScopedSpacesInvalidationOwner";
 import { useScopedVoiceOwner } from "../../features/scopedSpaces/useScopedVoiceOwner";
@@ -70,10 +74,15 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
   // Space voice and its push-to-talk key outlive the Spaces route (plan
   // slice V9): a voice session keeps running on every route.
   useScopedVoiceOwner(account.accountId);
+  // A DM call rings and is answered on every route too (test round 1, wave 3).
+  useDmCallOwner(account.accountId);
   // So does every cached Space list's refetch on its invalidation (plan slice
   // T5): the switcher's unread counts, the badge on the app icon and the
   // notifications read them on every route, not only while a Space is open.
   useScopedSpacesInvalidationOwner(account.accountId);
+  // A Space its owner deleted is told to the member and left for them, whichever
+  // route is open (test round 1, T29a).
+  useScopedDeletedSpaces(account.accountId);
 
   useEffect(() => {
     conversationStore.getState().activateAccount(account.accountId);
@@ -125,6 +134,7 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
       <ManagedBackgroundLifecycleOwner />
       <NotificationOwner accountId={account.accountId} />
       <OpenIntentDispatcher accountId={account.accountId} revision={revision} />
+      <DmCallIncomingHost accountId={account.accountId} />
       <PortalHost />
       <ShellFrame
         accountId={account.accountId}

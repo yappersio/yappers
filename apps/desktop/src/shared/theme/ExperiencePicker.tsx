@@ -4,8 +4,10 @@
 // and in Settings the day-and-night switch with its two look selects. Every
 // input goes through the picker model (`applyPickerInput`); the frame moves
 // at once, the card plays its pack's accent, and the whole app switches after
-// the debounce and the accent (design-system 10.12.3.1). Leaving with an
-// uncommitted preview rolls back instantly, before the route change paints.
+// the debounce and the accent (design-system 10.12.3.1). The pointer or the
+// keyboard focus on a card warms that pack's kits and faces, so the click
+// finds them loaded. Leaving with an uncommitted preview rolls back
+// instantly, before the route change paints.
 //
 // The choice the picker is about to apply is committed through its handle:
 // P10's Continue and Enter on a card, and P9's Keep changes, call
@@ -46,7 +48,7 @@ import {
   type PickerVariant,
   type PickerView,
 } from "./experiencePickerModel";
-import { commitSwitch, rollbackInstantly, switchLook, switchStatusStore } from "./experienceSwitch";
+import { commitSwitch, rollbackInstantly, switchLook, switchStatusStore, warmExperience } from "./experienceSwitch";
 import { EXPERIENCE_IDS, LOOK_IDS, isTwoScheme, type ExperienceId, type LookId } from "./experiences";
 import { SwitchAccentHost, type CardAccentReport } from "./SwitchAccentHost";
 import { lookLabel } from "./useAppearance";
@@ -84,6 +86,13 @@ function cardOfTrigger(trigger: HTMLElement | null): ExperienceId | null {
   return input === null ? null : experienceOf(input.value);
 }
 
+/** The experience of the card an event target sits in (the pointer or the keyboard focus), else null. */
+export function cardOfTarget(target: EventTarget | null): ExperienceId | null {
+  const element = target as Partial<Element> | null;
+  const item = typeof element?.closest === "function" ? element.closest<HTMLElement>(CARD_ITEM) : null;
+  return cardOfTrigger(item);
+}
+
 /** A look's colour swatch, the `leading` slot of its option in the By day and At night selects. */
 function LookSwatch({ look }: { look: LookId }) {
   return (
@@ -118,6 +127,8 @@ export interface ExperiencePickerViewProps {
   onInput(input: PickerInput, trigger: HTMLElement | null): void;
   /** A card's accent play started (or nothing plays): the picker schedules the switch after it. */
   onAccent?(experience: ExperienceId, report: CardAccentReport | null, playKey: number): void;
+  /** The pointer or the keyboard focus is on this card: its pack is worth loading before the click. */
+  onWarm?(experience: ExperienceId): void;
 }
 
 export function ExperiencePickerView({
@@ -128,16 +139,24 @@ export function ExperiencePickerView({
   accents = NO_ACCENTS,
   onInput,
   onAccent,
+  onWarm,
 }: ExperiencePickerViewProps) {
   const { messages } = useI18n();
   const copy = messages.appearance;
   const PreviewArt = useDecor("PreviewArt");
   const id = useId();
   const rootRef = useRef<HTMLDivElement>(null);
+  const warmed = useRef<ExperienceId | null>(null);
   const schemeLabelId = `${id}-scheme`;
   const selectIds = { dayLook: `${id}-day`, nightLook: `${id}-night` } as const;
 
   const find = (selector: string) => rootRef.current?.querySelector<HTMLElement>(selector) ?? null;
+  const warm = (target: EventTarget | null) => {
+    const experience = cardOfTarget(target);
+    if (experience === null || experience === warmed.current) return;
+    warmed.current = experience;
+    onWarm?.(experience);
+  };
   const cardInput = (value: string) => {
     const experience = experienceOf(value);
     if (experience === null) return;
@@ -200,7 +219,14 @@ export function ExperiencePickerView({
   });
 
   return (
-    <div ref={rootRef} data-scope="experience-picker" data-part="root" data-variant={variant}>
+    <div
+      ref={rootRef}
+      data-scope="experience-picker"
+      data-part="root"
+      data-variant={variant}
+      onPointerOver={(event) => warm(event.target)}
+      onFocus={(event) => warm(event.target)}
+    >
       <HubChoiceCards
         legend={copy.experienceGroupLabel}
         labelledBy={labelledBy}
@@ -556,6 +582,7 @@ export function ExperiencePicker({ variant, labelledBy, ref }: ExperiencePickerP
       accents={accents}
       onInput={onInput}
       onAccent={onAccent}
+      onWarm={warmExperience}
     />
   );
 }

@@ -7,6 +7,7 @@
 
 import type { ProfileSnapshot } from "../../bridge/backend";
 import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
+import { DmCallPanelContainer } from "../../features/messages/calls/DmCallPanel";
 import { ScopedVoicePanelContainer } from "../../features/scopedSpaces/ScopedVoicePanel";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { coarseNetworkState } from "./GlobalStatusEdge";
@@ -33,6 +34,7 @@ export function NavFooter({ accountId, profile, spaces }: NavFooterProps) {
     <>
       <div data-scope="shell" data-part="voice-slot">
         <ScopedVoicePanelContainer accountId={accountId} spaces={spaces} />
+        <DmCallPanelContainer accountId={accountId} />
       </div>
       <IdentityStrip accountId={accountId} profile={profile} deviceId={deviceId} online={online} />
     </>

@@ -9,7 +9,6 @@ export const voiceMessages: MessageCatalog["voice"] = {
   connectedChannel: (name: string) => `${name} ses kanalı, bağlı`,
   joiningChannel: (name: string) => `${name} ses kanalına katılınıyor…`,
   participantsLabel: (name: string) => `${name} kanalındakiler`,
-  channelSettings: "Kanal ayarları",
   channelActions: (name: string) => `${name} işlemleri`,
   countIn: "içeride",
   joinHint: "Katıl",
@@ -230,4 +229,37 @@ export const voiceMessages: MessageCatalog["voice"] = {
         return fallback;
     }
   },
+
+  // Kişi başına ses seviyesi (deneme turu 1, T12): bir ses katılımcısının menüsü. Yalnızca bu
+  // cihazda tutulur; karşı taraf bilmez.
+  participantActions: (name: string) => `${name} işlemleri`,
+  participantVolume: "Ses seviyesi",
+  participantVolumeValue: (percent: number) => `%${percent}`,
+  muteForMe: "Benim için sustur",
+  unmuteForMe: "Benim için sesini aç",
+  mutedForMe: "Senin için susturuldu",
+  volumeNotKept: "Bu ses seviyesi şimdi geçerli, ama bu cihaza kaydedilemedi.",
+  volumeRefused: "Ses seviyesi değiştirilemedi.",
+
+  // Yapay zekâ gürültü engelleme ve mikrofon testi (deneme turu 1, T17 ve T27), ses ayarlarında.
+  aiNoiseSuppression: "Yapay zekâ gürültü engelleme",
+  aiNoiseSuppressionHint:
+    "Sesin gönderilmeden önce mikrofonundaki klavye tıkırtısını, vantilatör gibi arka plan gürültülerini ayıklar. Bu cihazda çalışır.",
+  micTestTitle: "Mikrofon testi",
+  micTestDescription:
+    "Mikrofonunun ne kadar yüksek olduğunu görmek için konuş. Burada söylediklerin kimseye gönderilmez.",
+  micLevel: "Giriş düzeyi",
+  micTestStarting: "Mikrofon başlatılıyor…",
+  micTestListening: "Mikrofonun dinleniyor.",
+  micTestInCall: "Bir görüşmedesin, bu yüzden gösterge görüşmedeki mikrofonunu gösterir.",
+  micTestMuted: "Görüşmede sesin kapalı, bu yüzden hiçbir şey gönderilmez ve gösterge kıpırdamaz.",
+  micTestFailed: "Mikrofon testi cihazlarını kullanamadı.",
+  inputSensitivity: "Giriş duyarlılığı",
+  inputSensitivityHint:
+    "Göstergedeki çizgiden daha sessiz sesler gönderilmez. Her şeyi göndermek için kapalı bırak.",
+  sensitivityValue: (percent: number) => (percent === 0 ? "Kapalı" : `%${percent}`),
+  hearMyself: "Kendimi duy",
+  hearMyselfHint:
+    "İşlenmiş mikrofon sesini hoparlörden çalar; gürültü engellemeyi değerlendirebilirsin. Yankıyı önlemek için kulaklık kullan.",
+  hearMyselfInCall: "Mikrofonunu kullanan bir görüşme sürerken kullanılamaz.",
 };

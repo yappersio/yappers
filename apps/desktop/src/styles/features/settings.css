@@ -480,6 +480,28 @@ span[data-scope="settings-page"][data-part="home-place-thumb"] {
   overflow-wrap: anywhere;
 }
 
+/* The route's Test button and what its last test said, below the field. */
+[data-scope="settings-mailbox"][data-part="route-actions"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-2) var(--hub-space-3);
+}
+
+[data-scope="settings-mailbox"][data-part="route-test"] {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+[data-scope="settings-mailbox"][data-part="route-test"][data-tone="success"] {
+  color: var(--hub-accent-primary);
+}
+
+[data-scope="settings-mailbox"][data-part="route-test"][data-tone="error"] {
+  color: var(--hub-state-danger-text);
+}
+
 :root[data-hub-motion="reduced"] [data-scope="settings-page"][data-part="portal-preview-card"] {
   transition-duration: 0ms;
 }

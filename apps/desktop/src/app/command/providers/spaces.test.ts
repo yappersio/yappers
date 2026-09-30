@@ -24,6 +24,7 @@ const context: CommandProviderContext = {
   accountId: "account-a",
   contacts: [],
   devices: [],
+  deviceName: () => "",
   recentActivity: [],
   providerActivity: [],
   spaces: [
@@ -61,6 +62,18 @@ describe("Spaces and channels in the palette", () => {
       subtitle: "in Tokyo Crew",
       intent: { kind: "open-channel", spaceId: "tokyo", channelId: "general" },
     });
+  });
+
+  it("carries a channel's own icon so the palette draws it, and none for a channel without one", () => {
+    const iconic = { ...channel("news", "news"), icon: "bell" };
+    const results = channelsProvider.collect(
+      { ...context, channels: [{ spaceId: "tokyo", spaceName: "Tokyo Crew", channels: [iconic, channel("general", "general")] }] },
+      copy,
+    );
+    expect(results.map((result) => [result.id, result.gameIcon])).toEqual([
+      ["channel:tokyo:general", null],
+      ["channel:tokyo:news", "bell"],
+    ]);
   });
 
   it("returns every Space and cached channel, so the query decides what is found", () => {

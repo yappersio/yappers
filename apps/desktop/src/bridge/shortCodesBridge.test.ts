@@ -61,6 +61,22 @@ describe("Space codes", () => {
     expect(invoke).toHaveBeenCalledWith("space_short_codes", { spaceId: SPACE_ID });
   });
 
+  it("creates a code for one person's invite with the target account", async () => {
+    const invite = { ...SPACE_CODE, code: "ABCD-EF01", inviteOperationId: OPERATION_ID };
+    vi.mocked(invoke).mockResolvedValue(invite);
+    await expect(createSpaceShortCode(SPACE_ID, ACCOUNT_ID)).resolves.toEqual(invite);
+    expect(invoke).toHaveBeenCalledWith("create_space_short_code", {
+      spaceId: SPACE_ID,
+      targetAccountId: ACCOUNT_ID,
+    });
+  });
+
+  it("refuses a target that is no account id before asking the backend", async () => {
+    await expect(createSpaceShortCode(SPACE_ID, "nope")).rejects.toThrow("targetAccountId is invalid");
+    await expect(createSpaceShortCode(SPACE_ID, "")).rejects.toThrow("targetAccountId is invalid");
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it("rejects a Space code with an extra field", async () => {
     vi.mocked(invoke).mockResolvedValue({ ...SPACE_CODE, extra: 1 });
     await expect(createSpaceShortCode(SPACE_ID)).rejects.toThrow("shape is invalid");

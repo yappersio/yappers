@@ -2,6 +2,7 @@ import type {
   AccountSnapshot,
   DeviceSnapshot,
 } from "../../bridge/backend";
+import type { MessageCatalog } from "../../i18n/types";
 import type { LinkEdge, LinkNode } from "../../shared/theme/decorSlots";
 
 export interface DevicesProjection {
@@ -49,6 +50,18 @@ const DEVICE_LABEL_LENGTH = 7;
  */
 export function deviceLabel(deviceId: string): string {
   return deviceId.slice(0, DEVICE_LABEL_LENGTH);
+}
+
+/**
+ * A device's name wherever the interface lists devices (the ledger and map, Home, People, the
+ * command palette): "This device" for the one in use, else "Device" and the start of its id. One
+ * rule, so the same device never reads two ways.
+ */
+export function deviceDisplayName(
+  device: Pick<DeviceSnapshot, "deviceId" | "isLocal">,
+  text: Pick<MessageCatalog["devices"], "localDevice" | "deviceName">,
+): string {
+  return device.isLocal ? text.localDevice : text.deviceName(deviceLabel(device.deviceId));
 }
 
 export function deviceTargetKey(target: DeviceTarget): string {

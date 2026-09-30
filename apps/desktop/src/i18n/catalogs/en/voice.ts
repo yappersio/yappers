@@ -3,9 +3,11 @@
 // tiles, stage bar, not joined and empty), the voice session in the context
 // column, the voice panel in the nav footer, the device and push-to-talk
 // controls shared by the settings popover and the settings page's voice
-// section, and the media-error notices with what to do about each. Command
-// refusals keep `scopedSpaces.errorMessage`, which covers
-// `scoped_audio_unavailable` with the other closed scoped codes.
+// section, the media-error notices with what to do about each, the menu of a
+// participant (volume, Mute for me) and the voice section's AI noise
+// suppression and microphone test. Command refusals keep
+// `scopedSpaces.errorMessage`, which covers `scoped_audio_unavailable` with
+// the other closed scoped codes.
 
 import type { ScopedVoiceMediaError } from "../../../bridge/scopedVoiceBridge";
 
@@ -15,7 +17,6 @@ export const voiceMessages = {
   connectedChannel: (name: string) => `Voice channel ${name}, connected`,
   joiningChannel: (name: string) => `Joining voice channel ${name}\u2026`,
   participantsLabel: (name: string) => `In ${name}`,
-  channelSettings: "Channel settings",
   channelActions: (name: string) => `Actions for ${name}`,
   countIn: "in",
   joinHint: "Join",
@@ -253,4 +254,37 @@ export const voiceMessages = {
         return fallback;
     }
   },
+
+  // Per-person volume (test round 1, T12): the menu of a voice participant. Kept on this device
+  // only; the other person is never told.
+  participantActions: (name: string) => `Actions for ${name}`,
+  participantVolume: "Volume",
+  participantVolumeValue: (percent: number) => `${percent}%`,
+  muteForMe: "Mute for me",
+  unmuteForMe: "Unmute for me",
+  mutedForMe: "Muted for you",
+  volumeNotKept: "This volume applies now, but couldn't be saved on this device.",
+  volumeRefused: "The volume couldn't be changed.",
+
+  // AI noise suppression and the microphone test (test round 1, T17 and T27), in the voice settings.
+  aiNoiseSuppression: "AI noise suppression",
+  aiNoiseSuppressionHint:
+    "Filters keyboard clicks, fans and other background noise out of your microphone before your voice is sent. It runs on this device.",
+  micTestTitle: "Microphone test",
+  micTestDescription:
+    "Speak to see how loud your microphone is. Nothing you say here is sent to anyone.",
+  micLevel: "Input level",
+  micTestStarting: "Starting the microphone…",
+  micTestListening: "Listening to your microphone.",
+  micTestInCall: "You're in a call, so the meter shows your microphone in the call.",
+  micTestMuted: "You're muted in the call, so nothing is sent and the meter stays still.",
+  micTestFailed: "The microphone test couldn't use your devices.",
+  inputSensitivity: "Input sensitivity",
+  inputSensitivityHint:
+    "Sounds quieter than the line on the meter aren't sent. Leave it off to send everything.",
+  sensitivityValue: (percent: number) => (percent === 0 ? "Off" : `${percent}%`),
+  hearMyself: "Hear myself",
+  hearMyselfHint:
+    "Plays your processed microphone back on your speaker, so you can judge the noise suppression. Use headphones to avoid an echo.",
+  hearMyselfInCall: "Not available during a call, which is using your microphone.",
 } as const;

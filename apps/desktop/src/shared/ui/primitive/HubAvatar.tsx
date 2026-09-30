@@ -1,6 +1,7 @@
 import type { HTMLAttributes, ReactNode } from "react";
 import { MicOff, Radio, VolumeX } from "lucide-react";
 
+import { usePersonPhoto } from "../../../state/photos/personPhotos";
 import { useDecor } from "../../theme/decorSlots";
 import { userTextLocale } from "../../theme/userTextLang";
 import { idInitials, initials } from "../art/initials";
@@ -25,7 +26,10 @@ export interface HubAvatarProps extends HTMLAttributes<HTMLSpanElement> {
   /** The display name: the accessible name and the initials source. */
   name?: string;
   size?: HubAvatarSize;
-  /** A user picture URL; takes priority over generated art, which takes priority over initials. */
+  /**
+   * A picture URL; takes priority over the person's profile photo, which takes priority over
+   * generated art, which takes priority over initials.
+   */
   image?: string | null;
   speaking?: boolean;
   flags?: HubAvatarFlags;
@@ -78,7 +82,10 @@ function isLegacyAvatarSize(size: HubAvatarSize): size is LegacyAvatarSize {
  * design-system 6.27: art comes from the active pack's generator through
  * P1D's `useAvatarArt` (a `blob:` URL, or `null` while it is pending or when
  * the pack has no avatar art), seeded by the account id; the avatar shows
- * its initials meanwhile and whenever there is no art. Initials follow the
+ * its initials meanwhile and whenever there is no art. Test round 1, T9: an
+ * account with a profile photo shows it instead, through `usePersonPhoto`
+ * (one shared, cached read per account, keyed by the seed), and the art or
+ * initials stay the fallback while it loads or fails. Initials follow the
  * name's own language (`userTextLocale`, like Space codes), never the UI
  * locale, so a cached avatar never changes when the UI language does. The
  * speaking ring is P1A's `SpeakingRing` decor slot.
@@ -104,7 +111,10 @@ export function HubAvatar({
   const normalizedSize = normalizeAvatarSize(size);
   const pixelSize = AVATAR_PIXEL_SIZES[size];
   const SpeakingRing = useDecor("SpeakingRing");
-  const artUrl = useAvatarArt({ seed: seed ?? "", name: initialsSource, size: pixelSize });
+  const photo = usePersonPhoto(seed);
+  const picture = image ?? photo;
+  // Art is drawn for an avatar with no picture only.
+  const artUrl = useAvatarArt({ seed: picture === null ? (seed ?? "") : "", name: initialsSource, size: pixelSize });
   const flag = flags?.deafened === true ? "deafened" : flags?.muted === true ? "muted" : flags?.relay === true ? "relay" : null;
 
   const initialsText = initials(initialsSource, userTextLocale(initialsSource));
@@ -125,8 +135,8 @@ export function HubAvatar({
       data-legacy-size={isLegacyAvatarSize(size) ? size : undefined}
       data-hub-art
     >
-      {image != null ? (
-        <img className="hub-avatar-image" data-scope="avatar" data-part="image" src={image} alt="" draggable={false} decoding="async" />
+      {picture !== null ? (
+        <img className="hub-avatar-image" data-scope="avatar" data-part="image" src={picture} alt="" draggable={false} decoding="async" />
       ) : artUrl !== null ? (
         <img className="hub-avatar-image" data-scope="avatar" data-part="image" src={artUrl} alt="" draggable={false} decoding="async" />
       ) : (

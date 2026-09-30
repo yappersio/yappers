@@ -28,6 +28,7 @@ import { useStore } from "zustand";
 import type { SwitcherItem, SwitcherSpaceItem } from "../../../../app/shell/switcherModel";
 import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
 import { switcherSections, useSwitcherScroller } from "../../../../app/shell/useSwitcherScroller";
+import { useSpaceIconUrl } from "../../../../features/scopedSpaces/spaceImages";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
@@ -121,6 +122,16 @@ function LandmarkArt({ sprite }: { sprite: LandmarkSprite }) {
       <PixelSprite sprite={sprite} />
     </span>
   );
+}
+
+/**
+ * A Space's uploaded icon (test round 1, T9) as a small square on its sign. Pixel City draws a
+ * Space as a landmark on the skyline, and the landmark stays; the icon rides on the sign under it.
+ */
+function IconChip({ spaceId }: { spaceId: string }) {
+  const url = useSpaceIconUrl(spaceId);
+  if (url === null) return null;
+  return <img data-scope="switcher" data-part="icon" src={url} alt="" draggable={false} />;
 }
 
 function LiveBars() {
@@ -249,6 +260,7 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
           </span>
           <span data-scope="switcher" data-part="label" aria-hidden="true" lang={userTextLang(item.name)}>
             {unread && <i data-scope="switcher" data-part="dot" />}
+            <IconChip spaceId={item.spaceId} />
             <span data-scope="switcher" data-part="name">
               {item.name}
             </span>

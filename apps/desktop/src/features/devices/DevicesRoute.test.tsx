@@ -21,7 +21,17 @@ function device(
   status: DeviceSnapshot["status"],
   isLocal: boolean,
 ): DeviceSnapshot {
-  return { deviceId, deviceGeneration, status, isLocal, irohEndpointId: null };
+  return {
+    deviceId,
+    deviceGeneration,
+    status,
+    isLocal,
+    irohEndpointId: null,
+    name: null,
+    platform: null,
+    addedAtMs: null,
+    lastActiveAtMs: null,
+  };
 }
 
 function projection(overrides: Partial<DevicesProjection> = {}): DevicesProjection {

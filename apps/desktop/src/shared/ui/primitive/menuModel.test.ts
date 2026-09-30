@@ -78,6 +78,45 @@ describe("aria-keyshortcuts", () => {
   });
 });
 
+describe("a slider row", () => {
+  const volume: HubMenuEntry = {
+    kind: "slider",
+    id: "volume",
+    label: "Volume",
+    value: 100,
+    min: 0,
+    max: 200,
+    onValueChange: () => undefined,
+  };
+
+  it("is one row among the others, in DOM order, disabled or not", () => {
+    const items: HubMenuEntry[] = [
+      volume,
+      { id: "mute", label: "Mute for me", onSelect: () => undefined },
+      { ...volume, id: "second", disabled: true },
+    ];
+    expect(menuNavItems(items)).toEqual([
+      { key: "volume", label: "Volume", disabled: false },
+      { key: "mute", label: "Mute for me", disabled: false },
+      { key: "second", label: "Volume", disabled: true },
+    ]);
+  });
+
+  it("moves focus with Up and Down like any row", () => {
+    const rows = menuNavItems([volume, { id: "mute", label: "Mute for me", onSelect: () => undefined }]);
+    expect(menuKey(rows, key("ArrowDown"), 0, context()).action).toEqual({ type: "focus", index: 1 });
+    expect(menuKey(rows, key("ArrowUp"), 0, context()).action).toEqual({ type: "focus", index: 1 });
+    // The slider moves its value with Left and Right, which the menu leaves alone.
+    expect(menuKey(rows, key("ArrowRight"), 0, context()).action).toEqual({ type: "none" });
+    expect(menuKey(rows, key("ArrowLeft"), 0, context()).action).toEqual({ type: "none" });
+  });
+
+  it("reserves an icon slot only when it has an icon", () => {
+    expect(menuHasIcons([volume])).toBe(false);
+    expect(menuHasIcons([{ ...volume, icon: "v" }])).toBe(true);
+  });
+});
+
 describe("menu keyboard", () => {
   const rows = menuNavItems(entries);
 

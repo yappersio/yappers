@@ -11,7 +11,9 @@
 //     from a ResizeObserver; dragging it uses pointer capture; it hides after
 //     800 ms without scrolling.
 // A viewport with nothing focusable inside is itself a tab stop named by
-// `label`.
+// `label`. The thumb's size and travel are written on the thumb, the one element
+// that reads them: a custom property written on the root would restyle the whole
+// message list at every resize.
 
 import {
   useEffect,
@@ -80,8 +82,8 @@ export function HubScrollArea({ tier = "a", label, children, viewportRef, edges 
     };
     const measure = () => {
       geometry = thumbGeometry(scroller.clientHeight, scroller.scrollHeight, track.clientHeight);
-      root.style.setProperty("--hub-scroll-thumb-size", `${geometry.size}px`);
-      root.style.setProperty("--hub-scroll-thumb-travel", `${geometry.travel}px`);
+      thumb.style.setProperty("--hub-scroll-thumb-size", `${geometry.size}px`);
+      thumb.style.setProperty("--hub-scroll-thumb-travel", `${geometry.travel}px`);
       if (geometry.visible) root.dataset.overflowing = "";
       else delete root.dataset.overflowing;
       if (!FEATURES.scrollDrivenAnimations) writePosition();
@@ -165,7 +167,6 @@ export function HubScrollArea({ tier = "a", label, children, viewportRef, edges 
       data-timeline={FEATURES.scrollDrivenAnimations ? "" : undefined}
       data-edges={edges ? "" : undefined}
       className={className}
-      style={tier === "b" ? ({ "--hub-scroll-thumb-size": "0px" } as CSSProperties) : undefined}
     >
       <div
         ref={viewport}
@@ -191,6 +192,7 @@ export function HubScrollArea({ tier = "a", label, children, viewportRef, edges 
             ref={thumbRef}
             data-scope="scroll-area"
             data-part="thumb"
+            style={{ "--hub-scroll-thumb-size": "0px" } as CSSProperties}
             onPointerDown={onThumbPointerDown}
             onPointerMove={onThumbPointerMove}
             onPointerUp={endThumbDrag}

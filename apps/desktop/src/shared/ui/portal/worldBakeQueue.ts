@@ -19,6 +19,7 @@ import { DEFAULT_ART_KIT } from "../../theme/themePack";
 import { artworkBitmap } from "../art/artworks";
 import { rasterizeSvg } from "../art/artRaster";
 import { derivePlace, placeKey } from "../art/placeModel";
+import { requestQuietIdle } from "./appQuiet";
 import { artCacheDb } from "./artCacheDb";
 import { effects } from "./effectsClient";
 import { textureKey, textures } from "./textureCache";
@@ -208,10 +209,11 @@ export function bakeWorld(
 const pending = new Map<string, { place: PlaceRef; target: WorldTarget; mode: WorldBakeMode }>();
 let scheduled = false;
 
+/** One bake per idle callback, and only in a quiet app: no bake lands in the frames of a portal or a switch. */
 function schedule(): void {
   if (scheduled || pending.size === 0) return;
   scheduled = true;
-  const run = () => {
+  requestQuietIdle(() => {
     scheduled = false;
     const next = pending.entries().next();
     if (next.done === true) return;
@@ -220,9 +222,7 @@ function schedule(): void {
     void bakeWorld(item.place, item.target, item.mode)
       .catch(() => null)
       .finally(schedule);
-  };
-  if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(run);
-  else window.setTimeout(run, 0);
+  });
 }
 
 /**

@@ -28,6 +28,7 @@ its brief assigns, e.g. `-- --port 1421`.) Then open
 | `delay=<ms>` | Every read waits this long before answering (any scenario). |
 | `clock=live` | Keep the real clock; by default time starts at the fixtures' base time. |
 | `run=<name>` | Runs a named step list from the scenario's catalogue entry (`runs`) instead of its default `steps`; `run=none` runs no steps. |
+| `lock=set\|locked\|sealed` | Where the device's app password and lock start (`app-lock-backend.mjs`, test round 1, T30): `set` -- a password (`hub-preview`), unlocked; `locked` -- locked, the keys open; `sealed` -- a fresh start, the keys sealed (the startup prompt). Absent: no password, the app as it always was. `&failures=N` starts with N wrong entries behind it (the next wrong one waits 250 ms x 2^N). `__HUB_PREVIEW__.appLock.outside.lock()`, `.unlock()` and `.removePassword()` do to the device what a second window would. |
 | `freeze=1`, `p=<0..1>` | Reserved for the portal engine's frame freeze (P1D); not consumed by anything yet. |
 
 Routes: `/home`, `/people`, `/messages`, `/messages/classic/<accountId>`,
@@ -74,6 +75,11 @@ either locale).
 | `link-map-alone` | As `default`, with nobody but this device reachable in Tokyo Crew. Opens `#general`. |
 | `link-map-crowd` | As `default`, plus "Fifty Friends": 50 members with international, long and hex-id names, 12 direct, 4 relayed, 18 online without a session, 15 offline. Opens its `#general`. |
 | `link-map-voice` | As `voice-connected`, with this account's laptop in the Lounge too (a second device of the reader, through a relay). Opens `#general`. |
+| `dm-call-incoming` | As `default`, with Aiko ringing this device: the incoming call card over Tokyo Crew's `#general`. |
+| `dm-call-incoming-in-voice` | As `voice-connected`, with Aiko ringing this device: the card says accepting leaves the Lounge. |
+| `dm-call-ringing-out` | As `default`, with this device calling Aiko: her conversation shows the calling view, then "Ringing" once her device rings. |
+| `dm-call-in-call` | As `default`, four minutes into a call with Aiko: the in-call view in her conversation and "In call with Aiko" in the nav footer. |
+| `dm-call-log` | As `default`, with the calls this device kept with Aiko as lines in her conversation (missed, 12:04 long, declined, unanswered). |
 
 ## Fixtures
 
@@ -97,6 +103,13 @@ readable label, so the same screen renders the same way on every run.
 - **People and direct messages** (`fixtures/people.mjs`, `fixtures/direct.mjs`):
   eight friends with profiles and statuses, a pending request, a blocked
   account, per-friend histories, network activity and content settings.
+- **Profile photos** (`fixtures/avatars.mjs`, `fixtures/people.mjs`; test round 1, T9): six friends
+  (Aiko, Kenji, Sofia, Mert, Ada, Lina) hold a small PNG portrait, made without a canvas, that
+  `profile_avatar` answers as raw bytes (`product-shell-mock.mjs`); their contact profiles and their
+  Space member rows state it (`hasAvatar`, `profileRevision`). The local account starts without
+  one: `update_profile` takes the `avatar` argument (keep, remove or a base64 photo, refused with
+  the backend's `profile_avatar_*` codes) and the snapshot follows. A concept-mockup world and
+  an empty account hold none. Spaces keep their generated SVG icons (`fixtures/spaces.mjs`).
 - **Crowd** (`fixtures/crowd.mjs`, opt-in with `buildPreviewWorld(scenario, { crowd: true })`,
   or a catalogue entry's `crowd: true`): a generated stress-test population --
   30 Spaces (including Book Club and Aile), 40 people with international
@@ -109,6 +122,11 @@ readable label, so the same screen renders the same way on every run.
   fixed code and named scripts (`default`, `expired`, `failed`, `recovery`,
   `discardRequired`) a joiner pairing session plays through
   `resume_device_pairing`.
+- **DM calls** (`fixtures/dm-calls.mjs`, driven by `dm-call-backend.mjs`): how
+  each friend answers a call (`FRIEND_ANSWERS`: Aiko answers, Kenji declines,
+  Elif is busy, Mert has no device online, Sofia rings until the 45 seconds
+  are over), the four calls this device kept with Aiko, and the five
+  `dm-call-*` worlds that start in a call or a ring.
 
 ## Backend
 
@@ -122,7 +140,13 @@ command, over state that mutations really change, emitting `app-state-changed`
 invalidations, `scoped-voice-changed`, a `scoped-voice-speaking` set that moves
 every 650 ms while this device is in a voice channel, and
 `scoped-typing-changed`. `dm-backend.mjs` gives each friend a conversation of
-its own. `pairing-backend.mjs` mocks the joiner side of device pairing
+its own. `dm-call-backend.mjs` answers the seven `dm_call_*` commands over one
+call state they really change (`dm-call-changed`, `dm-call-incoming` and
+`dm-call-ended` events; a hang-up answers with the call still up and ends it a
+moment later, as the real call task does), and applies the one-call rule against
+the voice channel (`scoped-voice.mjs` refuses a join while a call holds the
+slot); from the console, `__HUB_PREVIEW__.backend.dmCall.ring("kenji")` rings
+this device as that friend. `pairing-backend.mjs` mocks the joiner side of device pairing
 (`start_device_pairing` and its two siblings) with a scripted session, since a
 real pairing needs a second device.
 
@@ -201,6 +225,42 @@ holds) that holds the *next* call to `command` -- any command, scoped ones
 included -- until released, for loading, pending and late-arrival shots
 (`space-portal-late-arrival` holds the destination's first
 `scoped_channel_messages`).
+
+### Wave 3: invites and short codes (T41, T29f)
+
+- `short-code-backend.mjs` answers `create_space_short_code({ spaceId,
+  targetAccountId })`, `space_short_codes(spaceId)` and
+  `revoke_space_short_code(code)` over the Space's real state. A code for one
+  person makes a real invite in `space.invites` and is listed only while that
+  invite stands (cancelling the invite forgets the code, as `scoped_cancel_invite`
+  does in the backend); a join-link code is refused while the Space is
+  invite-only; a Space holds at most 8 live codes (`space_codes_full`). A listed
+  code names no person, as in the backend: the invite dialog keeps who a code is
+  for on the device (`personCodes.ts`).
+- `dm-backend.mjs` answers `send_direct_message` like `send_packet` (deferred,
+  receipt unverified, outbox pending). Mert and Sofia are the two friends it
+  cannot reach: a message to them stays `retrying` in the activity list, which is
+  how a queued invite reads; every other friend's message turns `received` a
+  moment later.
+
+### Wave 4: files in DMs and the shared-content panel (T29h, T23)
+
+- `dm-files-backend.mjs` answers `pick_dm_attachments`, `discard_dm_attachment_selection`,
+  `remove_dm_attachment_selection_file`, `dm_send_attachments`, `dm_fetch_attachment`,
+  `dm_export_attachment`, `dm_preview_attachment` and `dm_shared_content` over the conversations
+  `dm-backend.mjs` keeps; a DM's files are records on the message (`fixtures/direct.mjs`'s
+  optional fourth tuple element, made by `file()`), so a fetch, a send and the shared-content
+  pages read and change the same state. A fetch takes about 1.6 s and fails with
+  `dm_attachment_sender_unreachable` for Mert and Sofia (their devices are away) and with
+  `dm_attachment_network_unavailable` in the `offline` scenario; a send takes about 1.2 s (the
+  pending row's moment). A pick hands back canned files in turn (the third set holds an empty one
+  and one over the limit, which the tray marks). Delivery ids are 32 hex characters, as on the
+  wire. `get_conversation_page_around` answers the page that holds one DM.
+- `scoped-shared-content.mjs` answers `scoped_shared_content` over a text channel's messages.
+- Kenji's conversation holds files in all four states, images, a video and links (open it, then
+  the header's "Shared media, files and links" button or Ctrl+Shift+F); Lina's holds 75 files, a
+  long list to page through (a query reads at most 60 messages, so its pages come back short).
+  Tokyo Crew's `#general` has three links in its messages next to its attachments.
 
 ## Capture screenshots
 

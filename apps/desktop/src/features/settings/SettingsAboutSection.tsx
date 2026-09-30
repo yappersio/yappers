@@ -1,9 +1,13 @@
 import { useState } from "react";
 
+import cuelumeLicense from "cuelume/LICENSE?raw";
+import noiseSuppressionLicense from "../../shared/audio/NNNOISELESS-BSD-3-CLAUSE.txt?raw";
 import fireCodeLicense from "../../shared/fonts/FIRA-CODE-OFL.txt?raw";
 import mondaLicense from "../../shared/fonts/MONDA-OFL.txt?raw";
 import type { AppSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import { GAME_ICON_AUTHORS, GAME_ICONS_CREDIT } from "../../shared/ui/icons/game/credits";
+import gameIconsLicense from "../../shared/ui/icons/game/LICENSE.txt?raw";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { SettingsDiagnostics } from "./SettingsDiagnostics";
 import { SettingsGroup, SettingsPage } from "./SettingsPage";
@@ -11,7 +15,10 @@ import { SettingsGroup, SettingsPage } from "./SettingsPage";
 /**
  * Design-system 10.12.10: local projection facts, then the diagnostics a bug
  * report needs (the build, the relays and paths, the sync state, with Copy
- * diagnostics; `SettingsDiagnostics`), plus the bundled fonts' licences.
+ * diagnostics; `SettingsDiagnostics`), plus the bundled fonts' licences, the
+ * credit the fantasy icons' licence (CC BY 3.0) asks for (`SettingsIconsCredit`,
+ * test round 1, T11) and the notice of the AI noise suppression's licence
+ * (`SettingsNoiseSuppressionCredit`, test round 1, T17).
  */
 export function SettingsAboutSection({ backend }: { backend: AppSnapshot["backend"] }) {
   const { messages } = useI18n();
@@ -55,7 +62,102 @@ export function SettingsAboutSection({ backend }: { backend: AppSnapshot["backen
           </div>
         </HubDisclosure>
       </SettingsGroup>
+      <SettingsIconsCredit />
+      <SettingsSoundsCredit />
+      <SettingsNoiseSuppressionCredit />
     </SettingsPage>
+  );
+}
+
+/**
+ * The credit the fantasy icons' licence (CC BY 3.0) asks for (test round 1, T11): "Icons by" the
+ * artists of `GAME_ICON_AUTHORS`, joined as a list in the reader's language, "from" the site and
+ * the licence of `GAME_ICONS_CREDIT`, with the licence's own text a click away.
+ */
+export function SettingsIconsCredit() {
+  const { messages, localeTag } = useI18n();
+  const text = messages.settings;
+  const [licenseOpen, setLicenseOpen] = useState(false);
+  const artists = new Intl.ListFormat(localeTag, { style: "long", type: "conjunction" }).format(
+    GAME_ICON_AUTHORS.map((author) => author.name),
+  );
+  return (
+    <SettingsGroup title={text.iconsTitle}>
+      <p data-scope="settings-page" data-part="credit" data-type="body">
+        {text.iconsCredit(artists, GAME_ICONS_CREDIT.site, GAME_ICONS_CREDIT.license)}
+      </p>
+      <HubDisclosure
+        open={licenseOpen}
+        onOpenChange={setLicenseOpen}
+        trigger={text.iconLicenseTrigger}
+        heavy
+      >
+        <div data-scope="settings-page" data-part="license">
+          <pre data-scope="settings-page" data-part="license-text" data-type="caption">
+            {gameIconsLicense}
+          </pre>
+        </div>
+      </HubDisclosure>
+    </SettingsGroup>
+  );
+}
+
+/**
+ * The notice the interface sounds' licence (MIT; Cuelume) asks for when a program is
+ * distributed in binary form (test round 1, T47): its copyright holders and licence text.
+ */
+export function SettingsSoundsCredit() {
+  const { messages } = useI18n();
+  const text = messages.settings;
+  const [licenseOpen, setLicenseOpen] = useState(false);
+  return (
+    <SettingsGroup title={text.soundsCreditTitle}>
+      <p data-scope="settings-page" data-part="credit" data-type="body">
+        {text.soundsCredit}
+      </p>
+      <HubDisclosure
+        open={licenseOpen}
+        onOpenChange={setLicenseOpen}
+        trigger={text.soundsLicenseTrigger}
+        heavy
+      >
+        <div data-scope="settings-page" data-part="license">
+          <pre data-scope="settings-page" data-part="license-text" data-type="caption">
+            {cuelumeLicense}
+          </pre>
+        </div>
+      </HubDisclosure>
+    </SettingsGroup>
+  );
+}
+
+/**
+ * The notice the AI noise suppression's licence (BSD-3-Clause; RNNoise through the nnnoiseless
+ * library) asks for when a program is distributed in binary form (test round 1, T17): its
+ * copyright holders and licence text, a click away.
+ */
+export function SettingsNoiseSuppressionCredit() {
+  const { messages } = useI18n();
+  const text = messages.settings;
+  const [licenseOpen, setLicenseOpen] = useState(false);
+  return (
+    <SettingsGroup title={text.noiseCreditTitle}>
+      <p data-scope="settings-page" data-part="credit" data-type="body">
+        {text.noiseCredit}
+      </p>
+      <HubDisclosure
+        open={licenseOpen}
+        onOpenChange={setLicenseOpen}
+        trigger={text.noiseLicenseTrigger}
+        heavy
+      >
+        <div data-scope="settings-page" data-part="license">
+          <pre data-scope="settings-page" data-part="license-text" data-type="caption">
+            {noiseSuppressionLicense}
+          </pre>
+        </div>
+      </HubDisclosure>
+    </SettingsGroup>
   );
 }
 

@@ -6,6 +6,7 @@ export const onboardingMessages = {
   progressLabel: "Setup progress",
   stepExperience: "Experience",
   stepAccount: "Account",
+  stepPassword: "Password",
   stepBackup: "Backup",
   stepProfile: "Profile",
   stepReady: "Ready",

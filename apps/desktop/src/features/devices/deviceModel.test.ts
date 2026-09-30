@@ -4,9 +4,12 @@ import type {
   AccountSnapshot,
   DeviceSnapshot,
 } from "../../bridge/backend";
+import { enCatalog } from "../../i18n/catalogs/en";
+import { trCatalog } from "../../i18n/catalogs/tr";
 import { createUtilityStore } from "../../state/utility/utilityStore";
 import { createTargetRequestCoordinator } from "../feedback/targetRequestCoordinator";
 import {
+  deviceDisplayName,
   deviceLabel,
   deviceStateCounts,
   deviceOrbitProjection,
@@ -115,6 +118,23 @@ describe("Device names", () => {
     expect(deviceLabel("ed5c016a3f8b9c2d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5")).toBe("ed5c016");
     expect(deviceLabel("local")).toBe("local");
   });
+
+  it("names a device alike in every list: This device, else Device and the start of its id", () => {
+    const local = device("ed5c016a3f8b", 1, "active", true);
+    const remote = device("3fa9c2b1d0e4", 2, "active", false);
+    expect(deviceDisplayName(local, enCatalog.devices)).toBe("This device");
+    expect(deviceDisplayName(remote, enCatalog.devices)).toBe("Device 3fa9c2b");
+    expect(deviceDisplayName(local, trCatalog.devices)).toBe("Bu cihaz");
+    expect(deviceDisplayName(remote, trCatalog.devices)).toBe("3fa9c2b cihaz\u{131}");
+  });
+
+  it("does not name a device by its key version, which is a technical detail", () => {
+    const first = device("3fa9c2b1d0e4", 1, "active", false);
+    const second = device("3fa9c2b1d0e4", 2, "active", false);
+    const named = (value: DeviceSnapshot) => deviceDisplayName(value, enCatalog.devices);
+    expect(named(first)).toBe(named(second));
+    expect(named(first)).not.toMatch(/generation|nesil/iu);
+  });
 });
 
 describe("Device detail targeting", () => {
@@ -206,5 +226,6 @@ function device(
     status,
     isLocal,
     irohEndpointId: null,
+    name: null, platform: null, addedAtMs: null, lastActiveAtMs: null,
   };
 }

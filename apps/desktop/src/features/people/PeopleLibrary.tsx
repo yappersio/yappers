@@ -4,6 +4,7 @@ import { useNavigate } from "react-router";
 import { ContextSlot, useContextColumn } from "../../app/shell/RegionSlots";
 import { setFriendRequestPrefill } from "../../app/open-intents/friendRequestPrefill";
 import { isFriendInvite } from "../../app/open-intents/parseOpenIntent";
+import { uiSound } from "../../app/sounds/uiSounds";
 import { executeMessagesContactIntent } from "../../app/targets/messagesContactHandoff";
 import {
   acceptContact,
@@ -15,7 +16,6 @@ import {
   type ProfileSnapshot,
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
-import { shortId } from "../../shared/format/shortId";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
@@ -23,6 +23,7 @@ import {
   utilityStore,
   useUtilityStore,
 } from "../../state/utility/utilityStore";
+import { deviceDisplayName } from "../devices/deviceModel";
 import { initialFriendRequestSession } from "./friendRequestSession";
 import { buildPeopleLibrary } from "./peopleModel";
 import { PeopleList, type PeopleCollection } from "./PeopleList";
@@ -134,6 +135,7 @@ export function PeopleLibrary({
       const snapshot = "snapshot" in response ? response.snapshot : response;
       current.settleRelationship(accountId, contact.accountId, generation);
       onSnapshot(snapshot);
+      if (action === "accept") uiSound("friendRequestAccepted");
       current.reconcileRelationship(accountId, snapshot.account.state === "ready" ? snapshot.account.contacts : []);
     } catch (error) {
       peopleSessionStore.getState().failRelationship(accountId, contact.accountId, generation, commandErrorCode(error));
@@ -298,9 +300,7 @@ function PeopleContext({
           voiceLinks={null}
           devices={(devices?.items ?? []).map((device) => ({
             id: `${device.deviceId}:${device.deviceGeneration}`,
-            label: device.isLocal
-              ? messages.dock.localDevice
-              : messages.dock.device(device.deviceGeneration, shortId(device.deviceId)),
+            label: deviceDisplayName(device, messages.devices),
             state: device.status,
             local: device.isLocal,
           }))}

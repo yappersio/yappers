@@ -1,6 +1,7 @@
 import { Laptop, ShieldAlert, ShieldOff } from "lucide-react";
 import { useState } from "react";
 
+import { formatDateTime } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
@@ -27,7 +28,9 @@ import { revokeNote, type RevokeNote } from "./governanceModel";
  * id's start, marked "This device" for the one in use), its status, the ids and the key version
  * folded into "Technical details", and one sentence on revoking with the Revoke button, which
  * asks through the confirmation service. Content for `ContextSlot`, on the sheet's panel inset.
- * The snapshot carries no device name, platform or times, so those rows wait for the data.
+ * Between the status and the technical details go the rows of what this machine knows of the
+ * device (a name, a platform, when it was added and when it was last active); a row shows only
+ * what is known, and a device this machine knows nothing of shows none.
  * The prop shape (`projection`, `target`, `sessionId`) matches `shared/utility/InspectorHost.tsx`
  * (shared, unedited): a device selected from Home or the command palette still opens this same
  * component as its Utility Layer overlay; `device` is `null` once the target drops out of the
@@ -44,7 +47,7 @@ export function DeviceInspector({
   sessionId: number;
   onClose(): void;
 }) {
-  const { messages } = useI18n();
+  const { messages, localeTag } = useI18n();
   const text = messages.devices;
   const confirm = useConfirm();
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -103,6 +106,34 @@ export function DeviceInspector({
                 <DeviceStateCue status={device.status} />
               </dd>
             </div>
+            {device.name !== null && (
+              <div>
+                <dt data-type="section-label">{text.nameLabel}</dt>
+                <dd dir="auto">{device.name}</dd>
+              </div>
+            )}
+            {device.platform !== null && (
+              <div>
+                <dt data-type="section-label">{text.platformLabel}</dt>
+                <dd>{text.platform(device.platform)}</dd>
+              </div>
+            )}
+            {device.addedAtMs !== null && (
+              <div>
+                <dt data-type="section-label">{text.addedLabel}</dt>
+                <dd>{formatDateTime(device.addedAtMs, localeTag)}</dd>
+              </div>
+            )}
+            {device.lastActiveAtMs !== null && (
+              <div>
+                <dt data-type="section-label">{text.lastActiveLabel}</dt>
+                <dd>
+                  {device.isLocal
+                    ? text.lastActiveNow
+                    : formatDateTime(device.lastActiveAtMs, localeTag)}
+                </dd>
+              </div>
+            )}
           </dl>
 
           <HubDisclosure

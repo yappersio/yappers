@@ -75,6 +75,8 @@ export interface CommandResult {
   safeRecentDestination: boolean;
   /** A user-written name in the title: its own language, for casing (design-system 3.6). */
   titleLang?: "tr";
+  /** A channel's own icon (a library id, test round 1, T19), drawn in place of `icon`'s glyph. */
+  gameIcon?: string | null;
 }
 
 export interface CommandRecent {
@@ -100,6 +102,8 @@ export interface CommandProviderContext {
   accountId: string | null;
   contacts: readonly ContactSnapshot[];
   devices: readonly DeviceSnapshot[];
+  /** A device's name as the interface shows it everywhere (`deviceDisplayName`). */
+  deviceName(device: DeviceSnapshot): string;
   recentActivity: readonly ActivityItemSnapshot[];
   providerActivity: readonly ContentProviderActivitySnapshot[];
   spaces: readonly CommandSpace[];

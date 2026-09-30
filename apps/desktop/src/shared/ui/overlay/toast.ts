@@ -9,6 +9,7 @@
 
 import { createStore } from "zustand/vanilla";
 
+import { uiSound } from "../../../app/sounds/uiSounds";
 import { announceMessage } from "../primitive/liveAnnouncer";
 import { layerStack } from "./layerStack";
 import {
@@ -23,6 +24,7 @@ import {
   updateToast,
   type ToastDeckState,
   type ToastOptions,
+  type ToastTone,
 } from "./toastQueue";
 import { getLayerRoots } from "./useLayerRoot";
 
@@ -91,6 +93,12 @@ function announceToast(options: Pick<ToastOptions, "tone" | "title" | "descripti
   announceMessage(message, { politeness: options.tone === "danger" ? "assertive" : "polite" });
 }
 
+/** An error or a success is heard as well as read (interface sounds); the other tones are silent. */
+function soundToast(tone: ToastTone): void {
+  if (tone === "danger") uiSound("errorToast");
+  else if (tone === "positive") uiSound("successToast");
+}
+
 function topSink(): ModalFeedbackSink | null {
   if (layerStack.modalDepth() === 0) return null;
   for (let index = sinks.length - 1; index >= 0; index -= 1) {
@@ -104,6 +112,7 @@ export const toast = {
   show(options: ToastOptions): ToastId {
     const id = `toast-${nextId}`;
     nextId += 1;
+    soundToast(options.tone);
     const sink = topSink();
     if (sink !== null) {
       routed.set(id, sink);
@@ -126,6 +135,7 @@ export const toast = {
     // A new outcome (a promise settling, a retry) is news; a same-words refresh is not.
     if (before !== undefined && (patch.tone !== undefined || patch.title !== undefined)) {
       const next = { ...before.options, ...patch };
+      if (next.tone !== before.options.tone) soundToast(next.tone);
       if (next.tone !== before.options.tone || next.title !== before.options.title) announceToast(next);
     }
   },

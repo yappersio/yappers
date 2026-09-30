@@ -18,7 +18,6 @@ const SUPPORTED_LONG_COUNT = 24;
 export function SeedComposer({
   words,
   visible,
-  disabled,
   invalidWordIndexes,
   describedBy,
   onWordsChange,
@@ -26,7 +25,6 @@ export function SeedComposer({
 }: {
   words: readonly string[];
   visible: boolean;
-  disabled: boolean;
   invalidWordIndexes: readonly number[];
   /** The ids of the word count hint and the feedback area. */
   describedBy: string;
@@ -127,7 +125,6 @@ export function SeedComposer({
               autoCapitalize="none"
               spellCheck={false}
               data-1p-ignore="true"
-              disabled={disabled}
               aria-invalid={invalid.has(index) ? true : undefined}
               aria-label={copy.seedWordLabel(index + 1)}
               autoFocus={index === 0}

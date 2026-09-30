@@ -40,6 +40,7 @@ export type OnboardingPath = "create" | "import" | "pair";
 export type OnboardingStep =
   | "experience"
   | "account"
+  | "password"
   | "backup"
   | "profile"
   | "import"
@@ -49,11 +50,13 @@ export type OnboardingStep =
 /**
  * The steps of each path. Profile setup is offered only in the create
  * session (an imported or paired account brings its profile), so the import
- * and pair paths show no Profile step.
+ * and pair paths show no Profile step. The optional app password (test round
+ * 1, T30) is chosen before the account exists, on the create and import paths;
+ * a device that pairs with an existing account has no such step.
  */
 const PATHS: Readonly<Record<OnboardingPath, readonly OnboardingStep[]>> = {
-  create: ["experience", "account", "backup", "profile", "ready"],
-  import: ["experience", "import", "ready"],
+  create: ["experience", "account", "password", "backup", "profile", "ready"],
+  import: ["experience", "import", "password", "ready"],
   pair: ["experience", "pair", "ready"],
 };
 
@@ -94,6 +97,8 @@ function stepLabel(step: OnboardingStep, copy: Catalog): string {
       return copy.stepExperience;
     case "account":
       return copy.stepAccount;
+    case "password":
+      return copy.stepPassword;
     case "backup":
       return copy.stepBackup;
     case "profile":
@@ -137,6 +142,8 @@ export interface OnboardingCardProps {
   /** The product mark above the title (the picker's card). */
   wordmark?: boolean;
   lead?: ReactNode;
+  /** A display above the header (the lock screen's clock). */
+  hero?: ReactNode;
   back?: { label: string; onBack(): void; disabled?: boolean };
   /** The reserved feedback area's content: callouts, error lines, diagnostic codes. */
   feedback?: ReactNode;
@@ -162,6 +169,7 @@ export function OnboardingCard({
   titleRole = "page-title",
   wordmark = false,
   lead,
+  hero,
   back,
   feedback,
   feedbackLines = 1,
@@ -203,6 +211,11 @@ export function OnboardingCard({
     <KeptThrough part="card-body" frame={(mount) => <Frame as="div">{mount}</Frame>}>
       <div data-scope="onboarding-card" data-part="body">
         <header data-scope="onboarding-card" data-part="header">
+          {hero !== undefined ? (
+            <div data-scope="onboarding-card" data-part="hero">
+              {hero}
+            </div>
+          ) : null}
           <div data-scope="onboarding-card" data-part="topline">
             {back !== undefined ? (
               <span data-scope="onboarding-card" data-part="back">

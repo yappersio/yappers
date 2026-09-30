@@ -8,6 +8,7 @@ const context: CommandProviderContext = {
   accountId: "account-a",
   contacts: [],
   devices: [],
+  deviceName: () => "",
   recentActivity: [],
   providerActivity: [],
   spaces: [],

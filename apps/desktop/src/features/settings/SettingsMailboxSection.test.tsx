@@ -6,7 +6,12 @@ import { formatDateTime } from "../../i18n/format";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
 import { MailboxSettingsView, type MailboxApplyError } from "./SettingsMailboxSection";
-import { toMailboxDraft, type MailboxDraft } from "./mailboxSettingsModel";
+import {
+  IDLE_ROUTE_TEST,
+  toMailboxDraft,
+  type MailboxDraft,
+  type MailboxRouteTest,
+} from "./mailboxSettingsModel";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -33,6 +38,7 @@ function render({
   applying = false,
   applyError = null,
   applied = false,
+  routeTest = IDLE_ROUTE_TEST,
   locale = "en",
 }: {
   settings?: MailboxSettings | null;
@@ -42,6 +48,7 @@ function render({
   applying?: boolean;
   applyError?: MailboxApplyError | null;
   applied?: boolean;
+  routeTest?: MailboxRouteTest;
   locale?: "en" | "tr";
 } = {}) {
   return renderToStaticMarkup(
@@ -54,7 +61,9 @@ function render({
         applying={applying}
         applyError={applyError}
         applied={applied}
+        routeTest={routeTest}
         onDraft={() => {}}
+        onTest={() => {}}
         onApply={() => {}}
       />
     </I18nProvider>,
@@ -181,6 +190,92 @@ describe("MailboxSettingsView", () => {
     expect(html).toContain("Mailbox settings applied.");
   });
 
+  it("says the operator's mailbox is the default", () => {
+    expect(option(render(), "operator")).toContain("The default, run by the people who publish");
+  });
+
+  it("says a saved choice waits for the network to start, and no change was applied yet", () => {
+    const html = render({
+      settings: {
+        ...SETTINGS,
+        choice: "this_device",
+        effective: "operator",
+        fallbackReason: "waits_for_network",
+      },
+      applied: true,
+    });
+    expect(html).toContain("Your choice is saved. It takes effect the next time");
+    expect(html).not.toContain("Mailbox settings applied.");
+  });
+
+  it("says another device moved the account's mailbox after the choice", () => {
+    const html = render({
+      settings: { ...SETTINGS, effective: "other", fallbackReason: "changed_elsewhere" },
+    });
+    expect(html).toContain("Another device of your account moved the account&#x27;s mailbox");
+    expect(html).toContain("Apply your choice again to switch back.");
+  });
+
+  it.each([
+    ["mailbox_unreachable", "The mailbox didn&#x27;t answer, so nothing changed."],
+    ["mailbox_not_a_mailbox", "but it isn&#x27;t a Hub mailbox, so nothing changed."],
+  ])("explains the refusal %s", (code, sentence) => {
+    const html = render({
+      draft: { choice: "custom", customText: "{}" },
+      applyError: { kind: "refused", code },
+    });
+    expect(html).toContain('role="alert"');
+    expect(html).toContain(sentence);
+  });
+
+  it("says the route is being checked while a custom mailbox applies", () => {
+    const custom = { choice: "custom", customText: "{}" } as const;
+    expect(render({ draft: custom, applying: true })).toContain(
+      "Checking that the mailbox answers...",
+    );
+    expect(render({ applying: true })).not.toContain("Checking that the mailbox answers");
+  });
+
+  it("offers a test of the pasted route, and only for a custom mailbox", () => {
+    const custom = render({ draft: { choice: "custom", customText: "{}" } });
+    expect(custom).toContain('data-part="route-actions"');
+    expect(custom).toContain(">Test<");
+    expect(render()).not.toContain('data-part="route-actions"');
+  });
+
+  it("shows a test's outcome beside the text it ran on, and no other", () => {
+    const text = '{"endpoint_id":"x"}';
+    const draft: MailboxDraft = { choice: "custom", customText: text };
+    const connected = render({
+      draft,
+      routeTest: { kind: "connected", text, connectMs: 1_284 },
+    });
+    expect(connected).toContain("The mailbox answered in 1,284 ms.");
+    expect(connected).toContain('data-tone="success"');
+
+    for (const [error, sentence] of [
+      ["invalid_route", "Hub can&#x27;t use this route on this network."],
+      ["unreachable", "The mailbox didn&#x27;t answer. Check the route"],
+      ["not_a_mailbox", "Something answered at this address, but it isn&#x27;t a Hub mailbox."],
+      ["unavailable", "The mailbox couldn&#x27;t be tested right now."],
+    ] as const) {
+      const failed = render({ draft, routeTest: { kind: "failed", text, error } });
+      expect(failed).toContain(sentence);
+      expect(failed).toContain('data-tone="error"');
+    }
+    expect(render({ draft, routeTest: { kind: "refused", text, error: "not_json" } })).toContain(
+      "This isn&#x27;t valid JSON.",
+    );
+    expect(render({ draft, routeTest: { kind: "testing", text } })).toContain("Testing...");
+
+    // The field was edited since: the old outcome is gone.
+    const edited = render({
+      draft: { ...draft, customText: `${text} ` },
+      routeTest: { kind: "connected", text, connectMs: 5 },
+    });
+    expect(edited).not.toContain("The mailbox answered");
+  });
+
   it("holds every control while a change applies", () => {
     const html = render({ applying: true });
     expect(html).toContain('aria-busy="true"');
@@ -195,5 +290,31 @@ describe("MailboxSettingsView", () => {
     expect(html).toContain("Posta kutusu");
     expect(html).toContain("Yalnızca bu cihaz");
     expect(html).toContain("operatör posta kutusu yok");
+  });
+
+  it("speaks Turkish about a saved choice, a moved card, a refusal and a test", () => {
+    const waiting = render({
+      locale: "tr",
+      settings: { ...SETTINGS, fallbackReason: "waits_for_network" },
+    });
+    expect(waiting).toContain("Seçimin kaydedildi.");
+    expect(
+      render({ locale: "tr", settings: { ...SETTINGS, fallbackReason: "changed_elsewhere" } }),
+    ).toContain("başka bir cihazı");
+    expect(
+      render({
+        locale: "tr",
+        draft: { choice: "custom", customText: "{}" },
+        applyError: { kind: "refused", code: "mailbox_unreachable" },
+      }),
+    ).toContain("Posta kutusu yanıt vermedi");
+    const text = "{}";
+    const tested = render({
+      locale: "tr",
+      draft: { choice: "custom", customText: text },
+      routeTest: { kind: "failed", text, error: "not_a_mailbox" },
+    });
+    expect(tested).toContain(">Dene<");
+    expect(tested).toContain("bu bir Hub posta kutusu değil");
   });
 });

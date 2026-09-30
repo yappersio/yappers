@@ -21,6 +21,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import type { RefreshState } from "../../state/canonical/canonicalStore";
+import { deviceDisplayName } from "../devices/deviceModel";
 import { FriendCodeCard } from "../people/FriendCodeCard";
 import { HomeAttention } from "./HomeAttention";
 import { HomeDevices } from "./HomeDevices";
@@ -213,7 +214,7 @@ function HomeContext({
         voiceLinks={null}
         devices={devices.items.map((device) => ({
           id: `${device.deviceId}:${device.deviceGeneration}`,
-          label: device.isLocal ? messages.dock.localDevice : messages.dock.device(device.deviceGeneration, shortId(device.deviceId)),
+          label: deviceDisplayName(device, messages.devices),
           state: device.status,
           local: device.isLocal,
         }))}

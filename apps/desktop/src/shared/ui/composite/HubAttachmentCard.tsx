@@ -4,19 +4,14 @@
 // disguise the extension; truncated in the middle so the extension always
 // shows.
 // The action slot has a fixed box; a state change swaps its content in
-// place, and the reserved message line holds saved and error notes.
+// place, and the reserved message line holds saved and error notes. The glyph is the one the
+// composer tray and the viewer give the file (`shared/files/fileKind.ts`): its media type first,
+// then its extension, so a file sent as `application/octet-stream` still shows what it is.
 
-import {
-  File,
-  FileArchive,
-  FileCode,
-  FileImage,
-  FileMusic,
-  FileText,
-  FileVideoCamera,
-  type LucideIcon,
-} from "lucide-react";
 import type { ReactNode } from "react";
+
+import { detectFileKind } from "../../files/fileKind";
+import { FileTypeIcon } from "../viewer/FileTypeIcon";
 
 /**
  * What the card shows about the file (design-system 6.49): on this device and
@@ -50,13 +45,13 @@ export function HubAttachmentCard({
   progress,
   message,
 }: HubAttachmentCardProps) {
-  const Icon = attachmentIcon(mediaType);
+  const { icon } = detectFileKind(name, mediaType);
   const { start, end } = splitFileName(name);
   const determinate = progress !== undefined && progress !== null;
   return (
     <div data-scope="attachment-card" data-part="root" data-state={state} aria-label={start + end} role="group">
       <span data-scope="attachment-card" data-part="icon" aria-hidden="true">
-        <Icon focusable={false} />
+        <FileTypeIcon icon={icon} />
         {determinate && <AttachmentProgress value={progress} />}
       </span>
       <span data-scope="attachment-card" data-part="text">
@@ -106,26 +101,6 @@ function AttachmentProgress({ value }: { value: number }) {
       />
     </svg>
   );
-}
-
-const ICON_BY_PREFIX: ReadonlyArray<readonly [string, LucideIcon]> = [
-  ["image/", FileImage],
-  ["video/", FileVideoCamera],
-  ["audio/", FileMusic],
-  ["text/", FileText],
-  ["application/pdf", FileText],
-  ["application/json", FileCode],
-  ["application/zip", FileArchive],
-  ["application/x-7z", FileArchive],
-  ["application/x-rar", FileArchive],
-  ["application/gzip", FileArchive],
-  ["application/x-tar", FileArchive],
-];
-
-export function attachmentIcon(mediaType: string): LucideIcon {
-  const type = mediaType.toLowerCase();
-  for (const [prefix, icon] of ICON_BY_PREFIX) if (type.startsWith(prefix)) return icon;
-  return File;
 }
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });

@@ -274,6 +274,22 @@ export function relaySettingInput(
   };
 }
 
+/**
+ * Whether applying `draft` changes what `settings` hold, so restarts a running network: the
+ * choice differs, or the custom relays do (their order counts). A draft that breaks the rules is
+ * never sent, so it changes nothing.
+ */
+export function relayDraftChanges(draft: RelayDraft, settings: RelaySettings): boolean {
+  const input = relaySettingInput(draft);
+  if (!input.ok) return false;
+  if (input.input.choice !== settings.choice) return true;
+  return (
+    input.input.choice === "custom" &&
+    (input.input.urls.length !== settings.urls.length ||
+      input.input.urls.some((url, index) => url !== settings.urls[index]))
+  );
+}
+
 /** Applies `draft` through `apply` (the bridge's `setRelaySettings`); a draft that breaks the rules is never sent. */
 export async function applyRelayDraft(
   draft: RelayDraft,

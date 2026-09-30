@@ -1465,6 +1465,58 @@
 }
 
 /* ------------------------------------------------------------------ */
+/* The microphone test (test round 1, T27), in the voice section.       */
+
+[data-scope="voice-mic-test"][data-part="level"],
+[data-scope="voice-mic-test"][data-part="sensitivity"] {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+[data-scope="voice-mic-test"][data-part="level-label"] {
+  color: var(--hub-text-secondary);
+}
+
+/* The meter is thick enough to read, and the threshold line stands out of it. */
+.hub-voice-meter [data-scope="meter"][data-part="track"] {
+  block-size: 12px;
+}
+
+.hub-voice-meter [data-scope="meter"][data-part="threshold"] {
+  inset-block: -4px;
+}
+
+[data-scope="voice-mic-test"][data-part="status"],
+[data-scope="voice-mic-test"][data-part="hint"] {
+  margin: 0;
+  color: var(--hub-text-tertiary);
+}
+
+/* ------------------------------------------------------------------ */
+/* A participant's menu (test round 1, T12): its target and its flag.  */
+
+/* A speaking tile draws its glow as an outline; keyboard focus still shows its ring. */
+[data-scope="voice-tile"][data-part="root"]:focus-visible,
+[data-scope="voice-list-row"][data-part="root"]:focus-visible,
+[data-scope="voice-session"][data-part="peer"]:focus-visible {
+  outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
+  outline-offset: var(--hub-focus-offset);
+}
+
+/* The flag of a person muted on this device: quiet, since it is not a state of theirs. */
+[data-scope="voice-participant"][data-part="flag"][data-flag="local-mute"],
+[data-scope="voice-tile"][data-part="flag"][data-flag="local-mute"],
+[data-scope="voice-list-row"][data-part="flag"][data-flag="local-mute"],
+[data-scope="voice-session"][data-part="flag"][data-flag="local-mute"] {
+  display: inline-grid;
+  flex: none;
+  align-self: center;
+  place-items: center;
+  color: var(--hub-text-tertiary);
+}
+
+/* ------------------------------------------------------------------ */
 /* Reduced motion: functional indicators hold a static frame.          */
 
 :root[data-hub-motion="reduced"] [data-scope="voice-panel"][data-part="bars"] > i,

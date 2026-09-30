@@ -105,9 +105,9 @@ export const settingsMessages: MessageCatalog["settings"] = {
     "Hakkında ve durum, kabul edilmiş kişi verileridir. Kabulden önceki kimlik sınırlı kalır.",
   contributionTitle: "İçerik katkısı",
   contributionDescription:
-    "Doğrulanmış şifreli içeriği depolamak ve sunmak için yerel sınırlar.",
+    "Bu cihazın diğer üyelerin dosyalarından ne kadarını tuttuğu ve bunları nasıl aktardığı.",
   contributionBoundary:
-    "Hub, bu sınırlar dahilinde doğrulanmış şifreli içeriği depolayabilir ve sunabilir. Bu kontroller düz metni ifşa etmez ve dosya seçmez, göndermez, indirmez veya sabitlemez.",
+    "Yeniden paylaşım, diğer üyelerin Space dosyalarından indirdiğin kopyaları isteyen üyelere sunar; böylece gönderen çevrimdışıyken de dosyaya ulaşılır. Kendi yüklediklerin bu ayarlar ne derse desin her zaman tutulur ve sen çevrimiçiyken sunulur. Doğrudan mesajlarda aldığın dosyalar asla yeniden paylaşılmaz, ama kopya sayılır. Kopyalar şifreli kalır. 0 değeri hiçbir zaman demektir.",
   contributionSaved: "Katkı ilkesi kaydedildi.",
   contributionRefreshPending:
     "İlke uygulanmış olabilir. Düzenlemeye devam etmeden önce geçerli ilke tekrar alındı.",
@@ -129,57 +129,86 @@ export const settingsMessages: MessageCatalog["settings"] = {
   coarseNetwork: "Yerel ağ hizmeti durumu",
   fontsTitle: "Yazı tipleri",
   fontLicensesTrigger: "Üçüncü taraf yazı tipi lisansları (Monda, Fira Code)",
+  iconsTitle: "Simgeler",
+  iconsCredit: (authors: string, site: string, license: string) =>
+    `Simgeler: ${authors}. Kaynak: ${site} (${license})`,
+  iconLicenseTrigger: "Simge lisansı (CC BY 3.0)",
+  noiseCreditTitle: "Gürültü engelleme",
+  noiseCredit:
+    "Yapay zekâ gürültü engelleme, Jean-Marc Valin, Mozilla ve Xiph.Org Foundation'ın RNNoise'unu, Joe Neeman'ın nnnoiseless kitaplığı üzerinden kullanır (BSD-3-Clause).",
+  noiseLicenseTrigger: "Gürültü engelleme lisansı (BSD-3-Clause)",
+  soundsCreditTitle: "Arayüz sesleri",
+  soundsCredit:
+    "Arayüz sesleri, Daniel Hultin'in Cuelume'unu kullanır, Web Audio ile sentezlenen kuratörlü etkileşim sesleri (MIT).",
+  soundsLicenseTrigger: "Arayüz sesleri lisansı (MIT)",
   yes: "Evet",
   no: "Hayır",
   sharingTitle: "Paylaşım",
   usageTitle: "Kullanım",
   reshare: "Yeniden paylaşım",
   pause: "Duraklat",
-  pauseDetail: "Yeni aktarımları beklet",
+  pauseDetail: "Devam ettirene kadar kopyaları sunmayı durdur, süren aktarımlar dahil",
   resources: "Kaynaklar",
   diskLimit: "Disk sınırı",
+  diskLimitDetail:
+    "Başkalarının dosyalarının kopyaları için alan; en uzun süredir kullanılmayanlar önce gider. Son bir saatte açılan dosya kalır. 0: hiçbirini tutma.",
   contentLimit: "İçerik sınırı",
+  contentLimitDetail: "Tutulacak kopya sayısı. 0: hiçbirini tutma.",
   concurrentTransfers: "Eşzamanlı aktarımlar",
+  concurrentTransfersDetail: "Aynı anda sunulan kopyalar. 0: kopyaları hiç sunma.",
   uploadRate: "Yükleme hızı",
+  uploadRateDetail: "Kopyalar için yükleme hızı. 0: kopyaları hiç yükleme.",
   retention: "Saklama süresi",
+  retentionDetail: "Bu kadar süre kullanılmayan kopyayı bırak. 0: yaşı yüzünden hiç bırakma.",
   conditions: "Koşullar",
   network: "Ağ",
   battery: "Pil",
-  diskUsage: "Disk kullanımı",
-  content: "İçerik",
-  requireAllowed: "Yalnızca izin verildiğinde",
-  allowUnknown: "Bilinmediğinde izin ver",
-  allowConstrained: "Kısıtlıyken izin ver",
-  signal: (signal: ContentResourceSettings["networkSignal"]): string => {
+  diskUsage: "Başkalarının dosyalarının kopyaları",
+  content: "Kopyalar",
+  ownUsage: "Kendi yüklediklerin",
+  ownUsageValue: (size: string, count: number): string => `${count} dosyada ${size}`,
+  networkRequireAllowed: "Yalnızca kotasız ağda",
+  networkAllowUnknown: "Kotalı ağda duraklat",
+  networkAllowConstrained: "Kotalı ağda da",
+  batteryRequireAllowed: "Yalnızca prizdeyken",
+  batteryAllowUnknown: "Pildeyken duraklat",
+  batteryAllowConstrained: "Pildeyken de",
+  networkSignal: (signal: ContentResourceSettings["networkSignal"]): string => {
     switch (signal) {
       case "allowed":
-        return "İzin verildi";
+        return "Şu an: kotasız";
       case "constrained":
-        return "Kısıtlı";
+        return "Şu an: kotalı";
       case "unknown":
-        return "Bilinmiyor";
+        return "Şu an: bu cihazda bilinmiyor";
+    }
+  },
+  batterySignal: (signal: ContentResourceSettings["batterySignal"]): string => {
+    switch (signal) {
+      case "allowed":
+        return "Şu an: prizde";
+      case "constrained":
+        return "Şu an: pilde";
+      case "unknown":
+        return "Şu an: bu cihazda bilinmiyor";
     }
   },
   decision: (decision: ContentResourceSettings["decision"]): string => {
     switch (decision) {
       case "allowed":
-        return "Katkıya izin verildi";
+        return "Açık: kopyalar isteyen üyelere sunuluyor";
       case "disabled":
-        return "Katkı devre dışı";
+        return "Kapalı: yalnızca kendi yüklediklerin sunuluyor";
       case "paused":
-        return "Katkı duraklatıldı";
+        return "Duraklatıldı: yalnızca kendi yüklediklerin sunuluyor";
       case "bandwidth_limit":
-        return "Bant genişliği sınırına ulaşıldı";
+        return "Durdu: yükleme hızı 0";
       case "network_constrained":
-        return "Ağ koşulları bekleniyor";
+        return "Bekliyor: bu ağ kotalı";
       case "battery_constrained":
-        return "Pil koşulları bekleniyor";
-      case "disk_limit":
-        return "Disk sınırına ulaşıldı";
-      case "content_count_limit":
-        return "İçerik sınırına ulaşıldı";
+        return "Bekliyor: bu cihaz pilde";
       case "serve_concurrency_limit":
-        return "Aktarım sınırına ulaşıldı";
+        return "Durdu: eşzamanlı aktarımlar 0";
     }
   },
   error: (code: string): string => {

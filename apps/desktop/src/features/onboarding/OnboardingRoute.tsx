@@ -1,7 +1,8 @@
 // The onboarding route inside the shell gate's pre-product frame
 // (design-system 10.13): "Pick your experience" first on every onboarding
-// start, then Entry, create and backup (with its resume after a restart),
-// import, pairing and the create session's profile setup. The picker step
+// start, then Entry, create (through the optional password step of test
+// round 1, T30) and backup (with its resume after a restart), import,
+// pairing and the create session's profile setup. The picker step
 // is local UI state; everything else follows the backend's onboarding
 // stage. This module also registers P10's pre-product strip and handoff
 // host into P2A's slots (the gate imports it before it renders anything).
@@ -24,6 +25,7 @@ import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { canonicalStore, type LoadState } from "../../state/canonical/canonicalStore";
 import { BackupFlow } from "./create/BackupFlow";
+import { PasswordStep } from "./create/PasswordStep";
 import { ProfileSetup } from "./create/ProfileSetup";
 import {
   backupCompletionSettled,
@@ -58,6 +60,8 @@ export function OnboardingRoute({
   const { messages } = useI18n();
   const copy = messages.onboarding;
   const [experiencePicked, setExperiencePicked] = useState(false);
+  /** Create was chosen and the password step is up; the account is made when it is answered. */
+  const [passwordStep, setPasswordStep] = useState(false);
   const [entrySubstep, setEntrySubstep] = useState<"entry" | "import">("entry");
   const [backupSession, setBackupSession] = useState<BackupSecretSession | null>(null);
   const [resumeLoading, setResumeLoading] = useState(false);
@@ -183,13 +187,14 @@ export function OnboardingRoute({
     };
   }, [onProfileSessionActiveChange]);
 
-  async function createBackup(): Promise<string | null> {
+  /** Creates the account, its device keys sealed with `password` (`null`: the OS keystore alone). */
+  async function createBackup(password: string | null): Promise<string | null> {
     const token = requestToken.current + 1;
     requestToken.current = token;
     setResumeErrorCode(null);
     replaceBackupSession(null);
     try {
-      const response = await createAccount();
+      const response = await createAccount(password ?? undefined);
       return installResponse(response, token, "create");
     } catch (error) {
       return token === requestToken.current ? commandErrorCode(error) : null;
@@ -313,10 +318,23 @@ export function OnboardingRoute({
     if (!experiencePicked && stage.kind === "entry") {
       return <ExperienceStep onContinue={() => setExperiencePicked(true)} />;
     }
+    if (passwordStep && stage.kind === "entry") {
+      return (
+        <PasswordStep
+          path="create"
+          onSubmit={async (password) => {
+            const code = await createBackup(password);
+            if (code === null) setPasswordStep(false);
+            return code;
+          }}
+          onBack={() => setPasswordStep(false)}
+        />
+      );
+    }
     return (
       <Onboarding
         stage={stage}
-        onCreate={createBackup}
+        onCreate={() => setPasswordStep(true)}
         onImported={onSnapshot}
         onSelectImport={() => setEntrySubstep("import")}
         onReturnToEntry={() => setEntrySubstep("entry")}

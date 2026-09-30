@@ -213,10 +213,27 @@ export function spaceHandlers(context) {
       }
       return operation("delete-space", scope.spaceList(), scope.space(space.spaceId));
     },
+    // Preview only (a scenario's steps, the console): the owner deletes a Space on another
+    // device. This device is a member: it keeps its membership and lists the Space as archived
+    // until it leaves (the backend then drops its call in that Space), and the app is told with
+    // the Space list's invalidation.
+    preview_owner_deletes_space(args) {
+      const space = context.memberSpace(args.spaceId);
+      if (space.ownerAccountId === context.localAccountId()) refuse("scoped_rejected");
+      space.archived = true;
+      if (state.voice.channel?.spaceId === space.spaceId) {
+        state.voice.channel = null;
+        context.emit(VOICE_CHANGED_EVENT, { kind: "state" });
+      }
+      context.invalidate(scope.spaceList(), scope.space(space.spaceId));
+      return null;
+    },
     scoped_space_members(args) {
       const space = context.memberSpace(args.spaceId);
       const local = context.localAccountId();
-      return { members: space.members.map((member) => memberView(space, member, local)) };
+      return {
+        members: space.members.map((member) => memberView(space, member, local, context.world.photos)),
+      };
     },
     scoped_create_category(args) {
       const space = context.memberSpace(args.spaceId);

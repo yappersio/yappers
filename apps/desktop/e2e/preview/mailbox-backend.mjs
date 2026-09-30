@@ -1,6 +1,8 @@
 // The account's mailbox choice (`mailboxSettingsBridge.ts`): which mailbox
 // the HubCard names, falling back to this device while the operator's
-// mailbox is unreachable.
+// mailbox is unreachable, and a route test that answers in 312 ms (or not at
+// all offline). A custom route is probed before it is adopted, as the
+// backend does, so applying one offline is refused as unreachable.
 
 import { LOCAL_ENDPOINT_ID } from "./fixtures/people.mjs";
 import { hexId } from "./ids.mjs";
@@ -36,6 +38,7 @@ export function mailboxHandlers(context) {
       switch (input.choice) {
         case "custom":
           if (!validRoute(input.route)) refuse("mailbox_route_invalid");
+          if (context.offline) refuse("mailbox_unreachable");
           mailbox.choice = "custom";
           mailbox.customRoute = structuredClone(input.route);
           mailbox.effective = "custom";
@@ -62,6 +65,11 @@ export function mailboxHandlers(context) {
           refuse("mailbox_route_invalid");
       }
       return structuredClone(mailbox);
+    },
+    test_mailbox(args) {
+      if (!validRoute(args.route)) return { ok: false, connectMs: null, error: "invalid_route" };
+      if (context.offline) return { ok: false, connectMs: null, error: "unreachable" };
+      return { ok: true, connectMs: 312, error: null };
     },
   };
 }

@@ -13,6 +13,7 @@ import type { CSSProperties } from "react";
 
 import { SCOPED_SPACE_LIST_KEY } from "../../../../features/scopedSpaces/scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore } from "../../../../features/scopedSpaces/scopedSpaceQueryStore";
+import { SpaceImageLayer } from "../../../../features/scopedSpaces/SpaceImageLayer";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
 import { userTextLang } from "../../../theme/userTextLang";
@@ -84,6 +85,7 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
           lang={lang}
         >
           {lineCode(space.id, space.name)}
+          <SpaceImageLayer spaceId={space.id} />
         </span>
         <div data-scope="space-header" data-part="text">
           <h2 data-scope="space-header" data-part="name" data-truncate="" lang={lang}>

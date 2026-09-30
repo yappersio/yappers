@@ -309,32 +309,9 @@ export const scopedSpacesMessages = {
   addAccessNoneLeft: "Everyone who could be added already has access.",
   addAccessHistoryLabel: "Can see earlier messages",
 
-  inviteHeading: "Invite someone",
-  // Friend picker (MVP plan section 2.4, brief item 3): the default
-  // recipient surface is a picker over the account's own accepted friends;
-  // pasting an account id remains available for a non-friend, one toggle
-  // away.
-  inviteRecipientLabel: "Friend",
-  inviteRecipientPlaceholder: "Choose a friend…",
-  inviteRecipientRequired: "Choose a friend to invite.",
-  inviteNoFriends: "You have no accepted friends yet.",
-  inviteUseAccountId: "Paste an account id",
-  inviteUseFriendPicker: "Choose a friend",
-  inviteAccountIdLabel: "Account id",
-  inviteAccountIdPlaceholder: "64-character account id",
-  inviteAccountIdInvalid: "Enter a valid account id.",
-  inviteCreate: "Create invite link",
-  inviteCreating: "Creating invite link…",
   copyLink: "Copy link",
   copied: "Copied",
   copyFailed: "Couldn't copy to the clipboard.",
-  cancelInvite: "Cancel invite",
-  // Sending the just-created invite link as a direct message to its friend
-  // recipient (brief item 3's "Send in a direct message"), through the same
-  // send path the Messages composer uses.
-  inviteSendDm: "Send in a direct message",
-  inviteSendingDm: "Sending…",
-  inviteSendDmSent: "Sent in a direct message.",
 
   joinWithLink: "Join with a code or link",
   joinWithLinkTitle: "Join a Space",
@@ -403,12 +380,9 @@ export const scopedSpacesMessages = {
   moveChannelDown: "Move channel down",
   moveChannelToCategory: "Move to category",
 
-  // Text and voice channels (plan slice V9, owner decision 43).
+  // Text and voice channels (plan slice V9, owner decision 43); the type cards' own words are in
+  // `createForms` (`channelKindLabel`).
   channelTypeLegend: "Channel type",
-  channelTypeLabel: (type: "text" | "voice"): string =>
-    type === "text" ? "Text channel" : "Voice channel",
-  channelTypeDescription: (type: "text" | "voice"): string =>
-    type === "text" ? "Messages and files" : "Talk live",
 
   // The Spaces route rebuilt on the shell (plan 7.9, design-system 10.2 and 10.8).
   noSpacesNavNote: "Spaces you create or join appear in the switcher.",
@@ -577,6 +551,9 @@ export const scopedSpacesMessages = {
         return "The backend is temporarily unavailable.";
       case "device_unlock_failed":
         return "Your device could not be unlocked. Try again.";
+      // A DM call holds this device's one call slot (`docs/design/dm-calls.md`).
+      case "already_in_call":
+        return "You're already in a call. End it first.";
       default:
         return "Something went wrong.";
     }

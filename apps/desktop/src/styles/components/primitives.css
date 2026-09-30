@@ -1255,8 +1255,10 @@
   to { transform: translateX(100%) scaleX(0.4); }
 }
 
+[data-scope="meter"][data-part="root"] { position: relative; }
 [data-scope="meter"][data-part="track"] {
   position: relative;
+  display: block;
   block-size: 4px;
   border-radius: var(--hub-radius-pill);
   background: var(--hub-surface-sunken);
@@ -1270,6 +1272,22 @@
   transform-origin: left center;
   transform: scaleX(var(--p, 0));
   background: var(--hub-positive);
+  transition: transform var(--hub-motion-micro) var(--hub-motion-quantize);
+}
+/* A level the threshold does not let through is drawn quiet. */
+[data-scope="meter"][data-part="root"][data-passing="false"] [data-part="range"] {
+  background: var(--hub-text-tertiary);
+}
+/* The threshold: a line across the scale, taller than the track. */
+[data-scope="meter"][data-part="threshold"] {
+  position: absolute;
+  inset-block: -3px;
+  inset-inline-start: calc(var(--t, 0) * 100%);
+  inline-size: 2px;
+  translate: -50% 0;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-text-primary);
+  pointer-events: none;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -1630,6 +1648,10 @@ div[data-scope="divider"][data-part="root"]::after {
   [data-scope="meter"][data-part="range"] {
     background: Highlight;
   }
+  [data-scope="meter"][data-part="threshold"] {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
   /* Placeholders and count pills keep an extent. */
   [data-scope="skeleton"][data-part="item"] {
     outline: 1px dashed GrayText;
@@ -1660,7 +1682,8 @@ div[data-scope="divider"][data-part="root"]::after {
     animation-name: hub-primitive-fade-in;
   }
   [data-scope="disclosure"][data-part="indicator"],
-  [data-scope="accordion"][data-part="indicator"] {
+  [data-scope="accordion"][data-part="indicator"],
+  [data-scope="meter"][data-part="range"] {
     transition: none;
   }
   [data-scope="choice-cards"][data-part="item"]:active { transform: none; }

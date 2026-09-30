@@ -19,6 +19,7 @@ import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
 import { decodeImage } from "../../../ui/art/artRaster";
 import { ARTWORK_SIZE, ARTWORK_SOURCE, type ArtworkId } from "../../../ui/art/artworks";
 import { derivePlace, placeKey } from "../../../ui/art/placeModel";
+import { requestQuietIdle } from "../../../ui/portal/appQuiet";
 import { textureKey, textures } from "../../../ui/portal/textureCache";
 import { PORTAL_LAYER_ATTRIBUTE } from "../../../ui/portal/types";
 import { gridPixels, spriteRects, spriteSize } from "../art/pixelArt";
@@ -148,19 +149,20 @@ export function bakePicture(place: PlaceRef, area: Area, look: LookId, dpr: numb
 export function warmPictures(places: readonly PlaceRef[], chromeH: number, size: { width: number; height: number }, look: LookId, dpr: number): () => void {
   const area: Area = { x: 0, y: chromeH, w: size.width, h: Math.max(1, size.height - chromeH) };
   const queue = [...places];
-  let handle = 0;
+  let cancelIdle: () => void = () => undefined;
   let cancelled = false;
+  // Each picture waits for idle time in a quiet app (no portal, no switch).
   const next = () => {
     const place = queue.shift();
-    if (cancelled || place === undefined) return;
+    if (place === undefined) return;
     void bakePicture(place, area, look, dpr).finally(() => {
-      if (!cancelled) handle = window.requestIdleCallback(next);
+      if (!cancelled) cancelIdle = requestQuietIdle(next);
     });
   };
-  handle = window.requestIdleCallback(next);
+  cancelIdle = requestQuietIdle(next);
   return () => {
     cancelled = true;
-    window.cancelIdleCallback(handle);
+    cancelIdle();
   };
 }
 

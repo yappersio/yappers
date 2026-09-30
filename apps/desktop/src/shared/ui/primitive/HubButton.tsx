@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { uiSound } from "../../../app/sounds/uiSounds";
 import { AlertIcon, SuccessIcon } from "../icons/HubIcons";
 import { HubKbd } from "./HubKbd";
 import { HubSpinner } from "./HubSpinner";
@@ -85,6 +86,7 @@ export const HubButton = forwardRef<HTMLButtonElement, HubButtonProps>(function 
       event.preventDefault();
       return;
     }
+    uiSound("click");
     onClick?.(event);
   };
   const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
@@ -284,6 +286,7 @@ export const HubIconButton = forwardRef<HTMLButtonElement, HubIconButtonProps>(f
       event.preventDefault();
       return;
     }
+    uiSound("click");
     onClick?.(event);
   };
   const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {

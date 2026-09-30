@@ -162,6 +162,37 @@ export function installTauriMock(initial) {
   let activityPages = structuredClone(initial.activityPages ?? []);
   let conversationPages = structuredClone(initial.conversationPages ?? []);
   let settings = structuredClone(initial.settings);
+  // The profile photos (test round 1, T9): the local account's, kept as raw bytes by
+  // `update_profile`, and the others', which the world hands in as base64 by account id
+  // (`initial.photos`); `profile_avatar` answers either as raw bytes, empty for none.
+  const contactPhotos = initial.photos ?? {};
+  let localPhoto = null;
+  function photoBytes(base64) {
+    const binary = atob(base64);
+    return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  }
+  function photoKind(bytes) {
+    const starts = (prefix, at = 0) => prefix.every((byte, index) => bytes[at + index] === byte);
+    if (starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
+    if (starts([0x52, 0x49, 0x46, 0x46]) && starts([0x57, 0x45, 0x42, 0x50], 8)) return "image/webp";
+    if (starts([0xff, 0xd8, 0xff])) return "image/jpeg";
+    return null;
+  }
+  /** What `update_profile`'s `avatar` argument asks for, refused as the backend refuses a photo that is no small avatar. */
+  function photoChange(avatar) {
+    if (avatar === null || avatar === undefined) return { kind: "keep" };
+    if (avatar.kind === "remove") return { kind: "remove" };
+    let bytes;
+    try {
+      bytes = photoBytes(avatar.avatarBase64);
+    } catch {
+      throw { code: "profile_avatar_malformed" };
+    }
+    if (bytes.length === 0) throw { code: "profile_avatar_empty" };
+    if (bytes.length > 55138) throw { code: "profile_avatar_too_large" };
+    if (photoKind(bytes) === null) throw { code: "profile_avatar_unsupported_type" };
+    return { kind: "set", bytes };
+  }
   let nextFriendOutcome = null;
   let nextRevokeOutcome = null;
   let nextDeliveryActionOutcome = null;
@@ -283,6 +314,10 @@ export function installTauriMock(initial) {
           listeners.delete(args.eventId);
           listenerEvents.delete(args.eventId);
           return null;
+        case "app_password_status":
+          // Test round 1, T30: a device without an app password, so nothing is locked and the
+          // shell mounts as it always did (the UI shows nothing until it knows the lock).
+          return { passwordSet: false, locked: false, keysSealed: false, retryAtMs: null, seq: 0 };
         case "get_app_snapshot": {
           startupOrder.push("get_app_snapshot");
           snapshotFetches += 1;
@@ -613,7 +648,10 @@ export function installTauriMock(initial) {
           };
           return structuredClone(settings);
         }
-        case "update_profile":
+        case "update_profile": {
+          const change = photoChange(args.avatar);
+          if (change.kind === "set") localPhoto = change.bytes;
+          if (change.kind === "remove") localPhoto = null;
           snapshot = {
             ...snapshot,
             revision: snapshot.revision + 1,
@@ -623,12 +661,26 @@ export function installTauriMock(initial) {
                 displayName: args.displayName,
                 about: args.about || null,
                 status: args.status || null,
-                hasAvatar: false,
+                hasAvatar:
+                  change.kind === "keep" ? (snapshot.account.profile?.hasAvatar ?? false) : change.kind === "set",
                 revision: (snapshot.account.profile?.revision ?? 0) + 1,
               },
             },
           };
           return structuredClone(snapshot);
+        }
+        case "profile_avatar": {
+          if (typeof args.accountId !== "string" || !/^[0-9a-f]{64}$/u.test(args.accountId)) {
+            throw { code: "invalid_account_id" };
+          }
+          const stored =
+            readyAccount()?.accountId === args.accountId
+              ? localPhoto
+              : contactPhotos[args.accountId] === undefined
+                ? null
+                : photoBytes(contactPhotos[args.accountId].base64);
+          return stored === null ? new ArrayBuffer(0) : stored.slice().buffer;
+        }
         case "prepare_friend_invite":
           snapshot = {
             ...snapshot,
@@ -1066,9 +1118,20 @@ export function installTauriMock(initial) {
 // fallback/recovery notice the feedback host mounts unconditionally (plan
 // slice N1, `RELAY_STATUS_CHANGED_EVENT` in
 // `src/bridge/relaySettingsBridge.ts`, subscribed by
-// `src/app/shell/RelayStatusToast.tsx`).
+// `src/app/shell/RelayStatusToast.tsx`), and the three events of DM voice
+// calls, kept for the whole session so a ring reaches every route (test
+// round 1, wave 3: `DM_CALL_CHANGED_EVENT`, `DM_CALL_INCOMING_EVENT` and
+// `DM_CALL_ENDED_EVENT` in `src/bridge/dmCallsBridge.ts`, subscribed by
+// `src/features/messages/calls/useDmCallOwner.ts`), and the click on a
+// system notification (test round 1, T5 follow-up:
+// `NOTIFICATION_CLICKED_EVENT` in `src/bridge/notificationBridge.ts`,
+// subscribed by `src/app/notifications/NotificationOwner.tsx`).
 export const EXPECTED_SHELL_LISTENER_EVENTS = [
   "app-state-changed",
+  "dm-call-changed",
+  "dm-call-ended",
+  "dm-call-incoming",
+  "notification-clicked",
   "relay-status-changed",
   "scoped-voice-changed",
   "scoped-voice-speaking",
@@ -1234,6 +1297,8 @@ export function mockState() {
       batterySignal: "unknown",
       ciphertextBytes: 262_144,
       contentCount: 2,
+      ownCiphertextBytes: 131_072,
+      ownContentCount: 1,
       decision: "allowed",
     },
   };

@@ -340,7 +340,14 @@ export function pinnedCountOf(channel) {
   return channel.messages.filter((message) => message.pinned === true).length;
 }
 
-export function memberView(space, member, account) {
+/**
+ * A member row as `scoped_space_members` answers it. `photos` is the world's profile photos by
+ * account id (fixtures/people.mjs's `previewPhotos`): a member with one states it and the
+ * revision of the card it came with (test round 1, T9); the others state no photo, and no card
+ * revision either, as a member whose card this device does not hold yet.
+ */
+export function memberView(space, member, account, photos = {}) {
+  const photo = photos[member.accountId];
   return {
     accountId: member.accountId,
     isOwner: space.ownerAccountId === member.accountId,
@@ -349,6 +356,8 @@ export function memberView(space, member, account) {
     membershipOperationId: member.membershipOperationId,
     isAdmin: member.isAdmin,
     roleIds: [...member.roleIds],
+    hasAvatar: photo !== undefined,
+    profileRevision: photo === undefined ? null : photo.revision,
   };
 }
 

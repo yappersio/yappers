@@ -15,9 +15,29 @@ import {
   Users,
 } from "lucide-react";
 
+import { GameIconWithFallback } from "../../shared/ui/icons/game/GameIconWithFallback";
 import type { CommandIcon } from "./types";
 
-export function CommandResultIcon({ icon }: { icon: CommandIcon }) {
+/**
+ * A result's glyph: `gameIcon`, a channel's own icon, when the result has one the library holds;
+ * else the glyph `icon` names.
+ */
+export function CommandResultIcon({
+  icon,
+  gameIcon = null,
+}: {
+  icon: CommandIcon;
+  gameIcon?: string | null;
+}) {
+  const glyph = <CommandGlyph icon={icon} />;
+  return gameIcon === null ? (
+    glyph
+  ) : (
+    <GameIconWithFallback id={gameIcon} size={16} fallback={glyph} />
+  );
+}
+
+function CommandGlyph({ icon }: { icon: CommandIcon }) {
   const props = { "aria-hidden": true, size: 16 } as const;
   switch (icon) {
     case "home":

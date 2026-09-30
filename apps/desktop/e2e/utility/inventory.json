@@ -89,20 +89,6 @@
       "coverage": []
     },
     {
-      "id": "modal.revoke-device",
-      "semanticKind": "modal",
-      "descriptorKind": "revoke-device",
-      "sourceComponent": "src/features/devices/RevokeModal.tsx",
-      "styleOwners": ["src/features/devices/GovernanceModalFrame.tsx"],
-      "classification": "frame-only",
-      "targetPrimitive": "ModalFrame",
-      "compactBehavior": "blocking-fit",
-      "scrollOwner": "ModalFrame.body",
-      "phase002Invariant": "preserve-modal-session-focus",
-      "nonGoals": ["revoke workflow"],
-      "coverage": []
-    },
-    {
       "id": "modal.clear-conversation",
       "semanticKind": "modal",
       "descriptorKind": "clear-conversation",
@@ -353,20 +339,6 @@
       "phase002Invariant": "preserve-utility-slot-focus",
       "nonGoals": ["deep-link behavior", "global placement migration"],
       "coverage": [["feedback-publisher","src/app/open-intents/OpenIntentOwners.tsx","feedbackStore.getState().publish(",1]]
-    },
-    {
-      "id": "feedback.revoke-refresh",
-      "semanticKind": "feedback-publisher",
-      "descriptorKind": null,
-      "sourceComponent": "src/features/devices/RevokeModal.tsx",
-      "styleOwners": [],
-      "classification": "frame-only",
-      "targetPrimitive": "FeedbackSurface",
-      "compactBehavior": "unchanged",
-      "scrollOwner": null,
-      "phase002Invariant": "preserve-modal-session-focus",
-      "nonGoals": ["revoke workflow", "entity placement migration"],
-      "coverage": [["feedback-publisher","src/features/devices/RevokeModal.tsx","feedbackStore.getState().publish(",2]]
     },
     {
       "id": "feedback.profile-refresh",

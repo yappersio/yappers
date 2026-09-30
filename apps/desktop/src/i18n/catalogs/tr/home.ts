@@ -39,8 +39,6 @@ export const homeMessages: MessageCatalog["home"] = {
   unreadSpacesMoreChannels: (count: number) => `+${count}`,
   unreadSpaceLabel: (space: string, count: string, channel: string) =>
     `${space}: ${count} okunmamış. #${channel} kanalını aç`,
-  openDeviceDetails: (name: string, generation: number) =>
-    `${name} için ayrıntıları aç, ${generation}. nesil`,
   moreDevices: (count: number) => `+${count} daha`,
   recentActivityTitle: "Son etkinlik",
   recentActivityLoading: "Son etkinlik yükleniyor…",

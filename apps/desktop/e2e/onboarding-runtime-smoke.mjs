@@ -330,29 +330,25 @@ async function proveGovernance({
   });
 
   await owner.page.getByRole("link", { name: "Devices", exact: true }).click();
-  const remoteRow = owner.page
-    .locator(".device-ledger-list button")
-    .filter({
-      hasText: `Generation ${pairedDeviceGeneration}`,
-      hasNotText: "This device",
-    });
+  const remoteRow = owner.page.locator(
+    `.device-ledger-list button[data-focus-target="device:${pairedDeviceId}:${pairedDeviceGeneration}"]`,
+  );
   await remoteRow.focus();
   await owner.page.keyboard.press("Enter");
   await owner.page
-    .getByRole("button", { name: "Revoke access", exact: true })
+    .getByRole("button", { name: "Revoke device", exact: true })
     .click();
-  const revokeDialog = owner.page.getByRole("dialog");
-  assert.ok(
-    (await revokeDialog.innerText()).includes(
-      `generation ${pairedDeviceGeneration}`,
-    ),
-    "revoke confirmation omitted exact generation",
-  );
-  await owner.page
-    .getByRole("button", { name: "Revoke this generation", exact: true })
+  // The device panel asks through the shared confirmation, an alert dialog named by its question.
+  const revokeDialog = owner.page.getByRole("alertdialog", {
+    name: `Revoke Device ${pairedDeviceId.slice(0, 7)}?`,
+    exact: true,
+  });
+  await revokeDialog.waitFor();
+  await revokeDialog
+    .getByRole("button", { name: "Revoke device", exact: true })
     .click();
   await owner.page
-    .locator(".device-revoke-result")
+    .getByText("Device revoked", { exact: true })
     .waitFor({ timeout: startupTimeoutMs });
   await owner.page.screenshot({
     path: path.join(artifacts, "governance-revoke-committed.png"),

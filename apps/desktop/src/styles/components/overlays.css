@@ -245,6 +245,19 @@
   --_travel: 0px;
 }
 
+/* A slider row (a volume): the slider across the row, a caption under it. */
+[data-scope="menu"][data-part="slider-item"] {
+  display: grid;
+  gap: var(--hub-space-0-5);
+  min-width: 220px;
+  padding: var(--hub-space-1-5) var(--hub-space-2) var(--hub-space-1);
+  border-radius: var(--hub-row-radius, var(--hub-radius-sm));
+}
+
+[data-scope="menu"][data-part="slider-item"][data-disabled] {
+  color: var(--hub-text-disabled);
+}
+
 /* ------------------------------------------------------------------------
  * Select (design-system 6.16) and Combobox (6.17).
  */

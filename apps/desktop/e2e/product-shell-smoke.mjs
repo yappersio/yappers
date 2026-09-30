@@ -1862,24 +1862,29 @@ async function captureGovernanceEvidence({ browser, url, artifacts }) {
   });
   await page.getByRole("button", { name: "Close", exact: true }).click();
 
-  const remote = page
-    .locator(".device-ledger-list button")
-    .filter({ hasText: "Generation 2" });
+  // The mocked remote device is "f" x 64 at key version 2; its ledger row carries that target.
+  const remote = page.locator(
+    `.device-ledger-list button[data-focus-target="device:${"f".repeat(64)}:2"]`,
+  );
   await remote.focus();
   await page.keyboard.press("Enter");
-  await page.getByRole("button", { name: "Revoke access", exact: true }).click();
-  await page
-    .getByRole("heading", { name: "Revoke device generation", exact: true })
-    .waitFor();
-  const revokeDialog = page.getByRole("dialog");
+  await page.getByRole("button", { name: "Revoke device", exact: true }).click();
+  // The device panel asks through the shared confirmation, an alert dialog named by its question.
+  const revokeDialog = page.getByRole("alertdialog", {
+    name: "Revoke Device fffffff?",
+    exact: true,
+  });
+  await revokeDialog.waitFor();
   await assertFocused(
     page,
-    revokeDialog.getByRole("button", { name: "Close", exact: true }),
+    revokeDialog.getByRole("button", { name: "Cancel", exact: true }),
     "revoke safe initial action",
   );
   const modalText = await revokeDialog.innerText();
-  assert.ok(modalText.includes("generation 2"), "revoke modal omitted generation");
-  assert.ok(modalText.includes("Strict-freeze"), "strict-freeze consequence absent");
+  assert.ok(
+    modalText.includes("signed out of your account"),
+    "revoke confirmation omitted its consequence",
+  );
   const fetchesBeforeRevoke = await page.evaluate(
     () => window.__HUB_TEST__.snapshotFetches(),
   );
@@ -1889,16 +1894,12 @@ async function captureGovernanceEvidence({ browser, url, artifacts }) {
       networkRefreshFailed: true,
     }),
   );
+  await revokeDialog.getByRole("button", { name: "Revoke device", exact: true }).click();
+  await page.getByText("Device revoked", { exact: true }).waitFor();
   await page
-    .getByRole("button", { name: "Revoke this generation", exact: true })
-    .click();
-  await page
-    .getByRole("heading", {
-      name: "Device authority revoked",
-      exact: true,
-    })
+    .getByText("The device was revoked, but some views may take a moment to update.")
+    .first()
     .waitFor();
-  await page.getByText("Authority revoked; refresh needs attention").waitFor();
   assert.equal(
     await page.evaluate(() => window.__HUB_TEST__.snapshotFetches()),
     fetchesBeforeRevoke + 1,
@@ -1919,17 +1920,13 @@ async function captureGovernanceEvidence({ browser, url, artifacts }) {
       "devices-revoke-committed-degraded.png",
     ),
   });
-  await page
-    .locator(".device-revoke-result")
-    .getByRole("button", { name: "Close", exact: true })
-    .click();
 
   const local = page
     .locator(".device-ledger-list button")
     .filter({ hasText: "This device" });
   await local.click();
   assert.equal(
-    await page.getByRole("button", { name: "Revoke access", exact: true }).count(),
+    await page.getByRole("button", { name: "Revoke device", exact: true }).count(),
     0,
     "local device exposed revoke action",
   );

@@ -7,6 +7,8 @@ import {
   checkRelayUrls,
   latestRelayStatus,
   relayApplyError,
+  relayDraftChanges,
+  relayDraftReducer,
   relayHost,
   relayStatusLine,
   toRelayDraft,
@@ -133,6 +135,34 @@ describe("latestRelayStatus", () => {
     expect(latestRelayStatus(connected, connecting)).toBe(connected);
     expect(latestRelayStatus(connecting, connected)).toBe(connected);
     expect(latestRelayStatus(connected, { ...connected })).toBe(connected);
+  });
+});
+
+describe("relayDraftChanges", () => {
+  const OTHER = "https://other.example.org/";
+
+  it("is false for the settings as they are, however the URLs are spelled", () => {
+    expect(relayDraftChanges(toRelayDraft(SETTINGS), SETTINGS)).toBe(false);
+    const respelled = toRelayDraft({ ...SETTINGS, urls: [" https://RELAY.example.org:443 "] });
+    expect(relayDraftChanges(respelled, SETTINGS)).toBe(false);
+    const defaults: RelaySettings = { ...SETTINGS, choice: "default", urls: [] };
+    expect(relayDraftChanges(toRelayDraft(defaults), defaults)).toBe(false);
+  });
+
+  it("is true for another choice, other relays or the same relays in another order", () => {
+    const defaults: RelaySettings = { ...SETTINGS, choice: "default", urls: [] };
+    expect(relayDraftChanges(toRelayDraft(defaults), SETTINGS)).toBe(true);
+    expect(relayDraftChanges(toRelayDraft(SETTINGS), defaults)).toBe(true);
+    expect(relayDraftChanges(toRelayDraft({ ...SETTINGS, urls: [OTHER] }), SETTINGS)).toBe(true);
+    const two: RelaySettings = { ...SETTINGS, urls: [SETTINGS.urls[0]!, OTHER] };
+    expect(relayDraftChanges(toRelayDraft(two), SETTINGS)).toBe(true);
+    const reversed: RelaySettings = { ...SETTINGS, urls: [OTHER, SETTINGS.urls[0]!] };
+    expect(relayDraftChanges(toRelayDraft(reversed), two)).toBe(true);
+  });
+
+  it("is false for a draft that breaks the rules: it is never sent", () => {
+    const draft = relayDraftReducer(toRelayDraft(SETTINGS), { type: "add" });
+    expect(relayDraftChanges(draft, SETTINGS)).toBe(false);
   });
 });
 

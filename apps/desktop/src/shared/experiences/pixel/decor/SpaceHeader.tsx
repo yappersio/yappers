@@ -13,6 +13,7 @@ import { ChevronDown, RefreshCw, ShieldCheck } from "lucide-react";
 import { useMemo, type CSSProperties } from "react";
 import { useStore } from "zustand";
 
+import { SpaceHeaderIcon } from "../../../../features/scopedSpaces/SpaceHeaderIcon";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
@@ -66,6 +67,7 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
   const format = new Intl.NumberFormat(localeTag);
   const plate = (
     <>
+      <SpaceHeaderIcon spaceId={space.id} />
       <h2 data-scope="space-header" data-part="name" data-type="space-title" lang={lang}>
         {space.name}
       </h2>

@@ -58,6 +58,8 @@ export interface PreviewWorld {
   readonly holdSnapshot: boolean;
   readonly offline: boolean;
   readonly snapshot: AppSnapshot;
+  /** The profile photos the world holds (test round 1, T9): PNG bytes as base64 and the profile revision they came with, by account id. */
+  readonly photos: Readonly<Record<string, { revision: number; base64: string }>>;
 }
 
 export function buildPreviewWorld(

@@ -1,10 +1,12 @@
 // Catalog for the settings page's mailbox section (plan slice M07i, owner
 // decision 58): which mailbox the account's HubCard names, what is in use
-// now and why it differs from the choice, and the refusals a change meets.
+// now and why it differs from the choice, the refusals a change meets, and
+// the test of a pasted route (test round 1, T39).
 
 import type {
   MailboxEffectiveKind,
   MailboxFallbackReason,
+  MailboxTestError,
 } from "../../../bridge/mailboxSettingsBridge";
 import type { MailboxRouteTextError } from "../../../features/settings/mailboxSettingsModel";
 
@@ -17,7 +19,7 @@ export const mailboxMessages = {
   operator: "The operator's mailbox",
   recommended: "Recommended",
   operatorHint:
-    "Run by the people who publish this Hub app. Friends and Space members reach you even while this app is closed.",
+    "The default, run by the people who publish this Hub app. Friends and Space members reach you even while this app is closed.",
   operatorUnavailable: "This build of Hub doesn't include an operator's mailbox.",
   thisDevice: "This device only",
   thisDeviceHint:
@@ -40,6 +42,22 @@ export const mailboxMessages = {
         return "This isn't a mailbox route. It needs a 64-character lowercase endpoint_id, and lists of direct_addresses and relay_urls.";
     }
   },
+  test: "Test",
+  testing: "Testing...",
+  answered: (time: string) => `The mailbox answered in ${time} ms.`,
+  testFailed: (error: MailboxTestError): string => {
+    switch (error) {
+      case "invalid_route":
+        return "Hub can't use this route on this network. Check it with the mailbox's operator.";
+      case "unreachable":
+        return "The mailbox didn't answer. Check the route, and that this computer is online.";
+      case "not_a_mailbox":
+        return "Something answered at this address, but it isn't a Hub mailbox. Check the route with the mailbox's operator.";
+      case "unavailable":
+        return "The mailbox couldn't be tested right now. Try again.";
+    }
+  },
+  checking: "Checking that the mailbox answers...",
   apply: "Apply",
   applied: "Mailbox settings applied.",
   inUse: "In use now",
@@ -64,6 +82,10 @@ export const mailboxMessages = {
         return "Your mailbox changed recently, so your choice waits until the previous one is no longer checked. Apply it again after that.";
       case "mailbox_not_adopted":
         return "Your chosen mailbox couldn't be set up, so the previous one stays in use. Check its route and apply it again.";
+      case "waits_for_network":
+        return "Your choice is saved. It takes effect the next time this app's network starts.";
+      case "changed_elsewhere":
+        return "Another device of your account moved the account's mailbox after you chose yours, so that one stays in use. Apply your choice again to switch back.";
     }
   },
   graceEnds: (date: string) =>
@@ -77,6 +99,10 @@ export const mailboxMessages = {
           : `Your mailbox changed recently. You can switch to another one after ${graceEnds}; switching back to the previous mailbox works now.`;
       case "mailbox_route_invalid":
         return "This route doesn't name a mailbox Hub can reach. Check it with the mailbox's operator.";
+      case "mailbox_unreachable":
+        return "The mailbox didn't answer, so nothing changed. Check the route, and that this computer is online, then apply again.";
+      case "mailbox_not_a_mailbox":
+        return "Something answered at this address, but it isn't a Hub mailbox, so nothing changed. Check the route with the mailbox's operator.";
       default:
         return "Mailbox settings couldn't be applied. Try again.";
     }

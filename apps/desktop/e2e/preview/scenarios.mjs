@@ -16,9 +16,11 @@ import {
   LOCAL_KEY,
   previewContacts,
   previewDevices,
+  previewPhotos,
   previewProfile,
 } from "./fixtures/people.mjs";
 import { CROWD_PEOPLE, CROWD_SPACES } from "./fixtures/crowd.mjs";
+import { dmCallWorldFor } from "./fixtures/dm-calls.mjs";
 import { FIFTY_CONTACTS, linkMapSpaces } from "./fixtures/link-maps.mjs";
 import { MOCKUP_EXPERIENCES } from "./fixtures/mockups.mjs";
 import { BOOK_CLUB, DEFAULT_SPACES, SUNDAY_HIKES } from "./fixtures/spaces.mjs";
@@ -34,6 +36,7 @@ import { VOICE_SCENARIOS } from "./scenarios/voice.mjs";
 import { MESSAGES_SCENARIOS } from "./scenarios/messages.mjs";
 import { PEOPLE_HOME_SCENARIOS } from "./scenarios/people-home.mjs";
 import { DEVICES_ACTIVITY_SCENARIOS } from "./scenarios/devices-activity.mjs";
+import { DM_CALLS_SCENARIOS } from "./scenarios/dm-calls.mjs";
 import { SETTINGS_SCENARIOS } from "./scenarios/settings.mjs";
 import { ONBOARDING_SCENARIOS } from "./scenarios/onboarding.mjs";
 import { buildSpaceState, participantRecord } from "./scoped-state.mjs";
@@ -56,6 +59,11 @@ export const PREVIEW_SCENARIOS = {
   "link-map-alone": "Like default, with nobody but this device reachable in Tokyo Crew",
   "link-map-crowd": "Like default, plus Fifty Friends: 50 members, 16 with a live session, 18 more online, long and international names",
   "link-map-voice": "Like voice-connected, with this account's laptop in the Lounge too, through a relay",
+  "dm-call-incoming": "Like default, with Aiko ringing this device (the incoming call card)",
+  "dm-call-incoming-in-voice": "Like voice-connected, with Aiko ringing this device (accepting leaves the Lounge)",
+  "dm-call-ringing-out": "Like default, with this device calling Aiko (calling, then ringing)",
+  "dm-call-in-call": "Like default, with this device four minutes into a call with Aiko",
+  "dm-call-log": "Like default, with the calls this device kept with Aiko in her conversation",
 };
 
 export const PREVIEW_SCENARIO_NAMES = Object.keys(PREVIEW_SCENARIOS);
@@ -248,7 +256,8 @@ export function buildPreviewWorld(scenario, options = {}) {
     scenario === "voice-reconnecting" ||
     scenario === "voice-ptt-transmitting" ||
     scenario === "voice-storm" ||
-    scenario === "link-map-voice"
+    scenario === "link-map-voice" ||
+    scenario === "dm-call-incoming-in-voice"
   ) {
     const tokyo = spaces.find((space) => space.spaceId === spaceId("tokyo"));
     const loungeId = channelId("tokyo", "lounge");
@@ -384,9 +393,13 @@ export function buildPreviewWorld(scenario, options = {}) {
     activity: empty ? [] : previewActivity(),
     providerActivity: empty ? [] : previewProviderActivity(),
     contentSettings: previewContentSettings(),
+    // The profile photos of the default fixtures' friends (test round 1, T9); a concept mockup's
+    // people have none.
+    photos: mockup === null && !empty && !onboarding ? previewPhotos() : {},
     directMessages: directMessagesFor(empty),
     spaces,
     joinableSpace: BOOK_CLUB,
+    dmCall: dmCallWorldFor(scenario),
     voice,
     syncingSpaces: scenario === "syncing-space" ? SYNCING_PLACEHOLDERS : [],
     mailbox: mailboxFor({ offline, onboarding }),
@@ -404,6 +417,7 @@ export const SCENARIO_MODULE_OWNERS = {
   "spaces-admin": "P4",
   voice: "P5",
   messages: "P6",
+  "dm-calls": "P6",
   "people-home": "P7",
   "devices-activity": "P8",
   settings: "P9",
@@ -419,6 +433,7 @@ const SCENARIO_MODULES = {
   "spaces-admin": SPACES_ADMIN_SCENARIOS,
   voice: VOICE_SCENARIOS,
   messages: MESSAGES_SCENARIOS,
+  "dm-calls": DM_CALLS_SCENARIOS,
   "people-home": PEOPLE_HOME_SCENARIOS,
   "devices-activity": DEVICES_ACTIVITY_SCENARIOS,
   settings: SETTINGS_SCENARIOS,

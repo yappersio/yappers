@@ -4,7 +4,7 @@
 // (bridge/backend.ts) can be reached for a screenshot without a real second
 // device.
 
-import { hexId } from "../ids.mjs";
+import { BASE_TIME_MS, hexId } from "../ids.mjs";
 
 /** Shown in the QR code and as text; fixed, so every screenshot matches. */
 export const PAIRING_CODE = "7F3K-9QRT-XM2P";
@@ -63,6 +63,10 @@ export function pairedAccount() {
           status: "active",
           isLocal: true,
           irohEndpointId: hexId("endpoint:preview-paired"),
+          name: "PREVIEW-MAC",
+          platform: "macos",
+          addedAtMs: BASE_TIME_MS,
+          lastActiveAtMs: BASE_TIME_MS,
         },
       ],
     },

@@ -36,6 +36,31 @@ export interface HubMenuCheckboxItem {
   onCheckedChange(checked: boolean): void;
 }
 
+/**
+ * A slider that is one row of the menu (a volume): Up and Down move between
+ * the rows as they always do, Left, Right, PageUp and PageDown move the value,
+ * and dragging it sets it. `onValueChange` follows every step, so a value can
+ * apply as it moves; `onValueCommit` comes once it settles. The menu stays
+ * open through both.
+ */
+export interface HubMenuSliderItem {
+  kind: "slider";
+  id: string;
+  label: string;
+  icon?: ReactNode;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  /** The value as words ("120%"), for the visible value and the screen reader. */
+  format?(value: number): string;
+  /** A line under the slider, such as why the last change did not hold. */
+  description?: string;
+  disabled?: boolean;
+  onValueChange(value: number): void;
+  onValueCommit?(value: number): void;
+}
+
 export interface HubMenuRadioGroup {
   kind: "radio-group";
   id: string;
@@ -71,6 +96,7 @@ export interface HubMenuSeparator {
 export type HubMenuEntry =
   | HubMenuItem
   | HubMenuCheckboxItem
+  | HubMenuSliderItem
   | HubMenuRadioGroup
   | HubMenuSubmenu
   | HubMenuGroup

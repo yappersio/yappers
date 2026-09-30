@@ -44,6 +44,11 @@
 // method lives in `src-tauri/src/state/scoped_space_settings.rs`). A member
 // row lists its roles in the Space's role order, its top role first (see
 // `scopedRolesBridge.ts`'s `scopedMemberRoleLook`).
+//
+// Test round 1, T29a and T29b: a Space is renamed and deleted, and a channel
+// deleted, through `scopedRenameSpace`, `scopedDeleteSpace` and
+// `scopedDeleteChannel` (the commands beside `scoped_update_channel`, same
+// state file).
 
 import { invoke } from "@tauri-apps/api/core";
 
@@ -184,6 +189,14 @@ export interface ScopedSpaceMember {
   isAdmin: boolean;
   /** Every role the member holds, by role id, in the Space's role order: its top role first (see `scopedRolesBridge.ts`). */
   roleIds: string[];
+  /**
+   * Whether the card this device holds of the member (the local account's own profile, for the
+   * local account) carries a profile photo. Test round 1, T9: the photo itself is one
+   * `readProfileAvatar` read, keyed by `profileRevision` (`state/photos/personPhotos.ts`).
+   */
+  hasAvatar: boolean;
+  /** The profile revision of that card, which moves with every profile change; `null` while this device holds no card of the member. */
+  profileRevision: number | null;
 }
 
 export interface ScopedSpaceMembersResponse {
@@ -380,7 +393,17 @@ function parseScopedSpaceMember(value: unknown): ScopedSpaceMember {
   const member = record(value, "Scoped space member");
   exactKeys(
     member,
-    ["accountId", "isOwner", "isLocal", "displayName", "membershipOperationId", "isAdmin", "roleIds"],
+    [
+      "accountId",
+      "isOwner",
+      "isLocal",
+      "displayName",
+      "membershipOperationId",
+      "isAdmin",
+      "roleIds",
+      "hasAvatar",
+      "profileRevision",
+    ],
     "Scoped space member",
   );
   assertScopedId(member.accountId, "accountId");
@@ -393,6 +416,11 @@ function parseScopedSpaceMember(value: unknown): ScopedSpaceMember {
     assertScopedId(roleId, "roleId");
     return roleId;
   });
+  assertBoolean(member.hasAvatar, "Scoped space member hasAvatar");
+  // A profile revision counts up from 1; a member with no photo may still have a card.
+  if (member.profileRevision !== null) {
+    assertSafeCount(member.profileRevision, "Scoped space member profileRevision");
+  }
   return {
     accountId: member.accountId,
     isOwner: member.isOwner,
@@ -401,6 +429,8 @@ function parseScopedSpaceMember(value: unknown): ScopedSpaceMember {
     membershipOperationId: member.membershipOperationId,
     isAdmin: member.isAdmin,
     roleIds,
+    hasAvatar: member.hasAvatar,
+    profileRevision: member.profileRevision as number | null,
   };
 }
 
@@ -511,6 +541,43 @@ export async function scopedUpdateChannel(
     topic,
     icon: icon === null ? "" : icon,
   }).then(parseScopedOperationResponse);
+}
+
+/**
+ * Deletes the channel for everyone as their devices receive it
+ * (`scoped_delete_channel`): terminal, and it needs `manage_channels`.
+ */
+export async function scopedDeleteChannel(
+  spaceId: string,
+  channelId: string,
+): Promise<ScopedOperationResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  return invoke<unknown>("scoped_delete_channel", { spaceId, channelId }).then(
+    parseScopedOperationResponse,
+  );
+}
+
+/** Renames the Space (`scoped_rename_space`); needs `manage_space`. The name is trimmed by the backend. */
+export async function scopedRenameSpace(
+  spaceId: string,
+  name: string,
+): Promise<ScopedOperationResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertNonEmptyString(name, "name");
+  return invoke<unknown>("scoped_rename_space", { spaceId, name }).then(
+    parseScopedOperationResponse,
+  );
+}
+
+/**
+ * Deletes the Space for everyone as their devices receive it
+ * (`scoped_delete_space`): owner only and terminal. Its members then see it as
+ * `archived` in the Space list; the owner's own copy is not listed any more.
+ */
+export async function scopedDeleteSpace(spaceId: string): Promise<ScopedOperationResponse> {
+  assertScopedId(spaceId, "spaceId");
+  return invoke<unknown>("scoped_delete_space", { spaceId }).then(parseScopedOperationResponse);
 }
 
 export async function scopedSpaceMembers(spaceId: string): Promise<ScopedSpaceMembersResponse> {

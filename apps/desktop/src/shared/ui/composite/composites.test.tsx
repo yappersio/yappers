@@ -12,7 +12,9 @@ import {
   parseMarkup,
   type MarkupNode,
 } from "../../../test/markup";
-import { HubAttachmentCard, attachmentIcon, splitFileName, type AttachmentCardState } from "./HubAttachmentCard";
+import type { FileIcon } from "../../files/fileKind";
+import { FileTypeIcon } from "../viewer/FileTypeIcon";
+import { HubAttachmentCard, splitFileName, type AttachmentCardState } from "./HubAttachmentCard";
 import { HubComposer, type HubComposerProps } from "./HubComposer";
 import { HubDeliveryTick } from "./HubDeliveryTick";
 import { HubMessageGroup } from "./HubMessageGroup";
@@ -222,6 +224,44 @@ describe("HubMessageGroup", () => {
     expect(part(html, "avatar", "image").attrs.src).toBe("blob:ada");
   });
 
+  it("draws the author's name in a colour the caller made readable, and only then", () => {
+    const time = { label: "9:00", dateTime: "x" };
+    const coloured = render(
+      <HubMessageGroup author={{ name: "Ada", seed: "acct-2", color: "#3498db" }} time={time}>
+        {null}
+      </HubMessageGroup>,
+    );
+    expect(part(coloured, "message-group", "author").attrs.style).toBe("color:#3498db");
+    for (const color of [undefined, null]) {
+      const plain = render(
+        <HubMessageGroup author={{ name: "Ada", seed: "acct-2", color }} time={time}>
+          {null}
+        </HubMessageGroup>,
+      );
+      expect(part(plain, "message-group", "author").attrs.style).toBeUndefined();
+    }
+  });
+
+  it("puts the author's badge right after the name, before the role label and the time", () => {
+    const html = render(
+      <HubMessageGroup
+        author={{
+          name: "Ada",
+          seed: "acct-2",
+          roleLabel: "Crew",
+          badge: <span data-testid="badge" role="img" aria-label="Crew" />,
+        }}
+        time={{ label: "9:00", dateTime: "x" }}
+      >
+        {null}
+      </HubMessageGroup>,
+    );
+    const badge = html.indexOf('data-testid="badge"');
+    expect(badge).toBeGreaterThan(html.indexOf('data-part="author"'));
+    expect(badge).toBeLessThan(html.indexOf('data-part="role"'));
+    expect(badge).toBeLessThan(html.indexOf('data-part="time"'));
+  });
+
   it("names each row by its author and time and describes it by its content and tick", () => {
     const html = render(
       <HubMessageGroup author={{ name: "Ada", seed: "acct-2", roleLabel: "Crew" }} time={{ label: "14:05", dateTime: "a" }}>
@@ -329,10 +369,34 @@ describe("HubAttachmentCard", () => {
     expect(splitFileName(`abc${family}defgh.zip`)).toEqual({ start: "abc", end: `${family}defgh.zip` });
   });
 
-  it("picks the icon by media type", () => {
-    expect(attachmentIcon("image/png")).not.toBe(attachmentIcon("application/zip"));
-    expect(attachmentIcon("IMAGE/JPEG")).toBe(attachmentIcon("image/png"));
-    expect(attachmentIcon("application/x-unknown")).toBe(attachmentIcon("font/woff2"));
+  it("shows the tray's and the viewer's glyph: by media type, then by extension", () => {
+    const cases: readonly (readonly [name: string, mediaType: string, icon: FileIcon])[] = [
+      ["photo.png", "image/png", "image"],
+      ["IMG_0042", "IMAGE/JPEG", "image"],
+      // A sender's app names few types; a file sent as octet-stream is known by its name.
+      ["photo.png", "application/octet-stream", "image"],
+      ["take.mp4", "application/octet-stream", "video"],
+      ["song.flac", "", "audio"],
+      ["main.rs", "application/octet-stream", "code"],
+      ["notes.txt", "text/plain", "text"],
+      ["report.pdf", "application/pdf", "document"],
+      ["bundle.tar.gz", "application/gzip", "archive"],
+      ["mystery.bin", "application/x-unknown", "file"],
+    ];
+    for (const [name, mediaType, icon] of cases) {
+      const html = render(
+        <HubAttachmentCard
+          name={name}
+          mediaType={mediaType}
+          size="1 KB"
+          state="available"
+          action={null}
+        />,
+      );
+      expect(html, `${name} (${mediaType})`).toContain(render(<FileTypeIcon icon={icon} />));
+    }
+    const glyphs = new Set(cases.map(([, , icon]) => render(<FileTypeIcon icon={icon} />)));
+    expect(glyphs.size).toBe(new Set(cases.map(([, , icon]) => icon)).size);
   });
 });
 

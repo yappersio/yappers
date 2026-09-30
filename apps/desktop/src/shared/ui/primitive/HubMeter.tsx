@@ -5,10 +5,25 @@ export interface HubMeterProps {
   value: number;
   label: string;
   className?: string;
+  /**
+   * `0..1`: a line across the scale that marks a limit (the voice gate's
+   * threshold). It is a line to see, not a second value to read: the
+   * control that sets it names it.
+   */
+  threshold?: number;
+  /**
+   * With a `threshold`: whether the level counts as past it (the voice gate
+   * lets it through). A level that does not is drawn quiet.
+   */
+  passing?: boolean;
 }
 
 const ARIA_MIN_INTERVAL_MS = 1000;
 const ARIA_MIN_DELTA = 0.1;
+
+function unit(value: number): number {
+  return Math.min(1, Math.max(0, value));
+}
 
 /**
  * A live level meter (voice-activity threshold and similar): the visual
@@ -17,8 +32,8 @@ const ARIA_MIN_DELTA = 0.1;
  * (design-system 6.33), so assistive technology is not read a torrent of
  * numbers for a value that moves every frame.
  */
-export function HubMeter({ value, label, className }: HubMeterProps) {
-  const clamped = Math.min(1, Math.max(0, value));
+export function HubMeter({ value, label, className, threshold, passing }: HubMeterProps) {
+  const clamped = unit(value);
   const [announced, setAnnounced] = useState(clamped);
   const lastAnnouncedAt = useRef(0);
   const lastAnnouncedValue = useRef(clamped);
@@ -43,10 +58,19 @@ export function HubMeter({ value, label, className }: HubMeterProps) {
       aria-label={label}
       data-scope="meter"
       data-part="root"
+      data-passing={threshold === undefined || passing === undefined ? undefined : String(passing)}
     >
       <span data-scope="meter" data-part="track">
         <span data-scope="meter" data-part="range" style={{ "--p": clamped } as CSSProperties} />
       </span>
+      {threshold !== undefined && (
+        <span
+          data-scope="meter"
+          data-part="threshold"
+          aria-hidden="true"
+          style={{ "--t": unit(threshold) } as CSSProperties}
+        />
+      )}
     </div>
   );
 }

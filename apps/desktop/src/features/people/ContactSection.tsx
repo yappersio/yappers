@@ -40,10 +40,17 @@ import {
   type HubMenuItem,
 } from "../../shared/ui/primitive/HubMenu";
 import { hubMotionTransitions } from "../../shared/ui/motion/motionConfig";
+import { INDICATOR_SLIDE_STYLE, useIndicatorSlide } from "../../shared/ui/primitive/useIndicatorSlide";
 import { LIST_ANIMATE_MAX } from "../../shared/theme/breakpoints";
 import { userTextLang } from "../../shared/theme/userTextLang";
 
 const MotionHubRow = motion.create(HubRow);
+
+/** The hover highlight of the animated rows: it slides in from the previous row's (M4, `useIndicatorSlide`). */
+function RowHighlight() {
+  const ref = useIndicatorSlide<HTMLSpanElement>("people-row-highlight", hubMotionTransitions.control);
+  return <span ref={ref} data-scope="person-row" data-part="highlight" aria-hidden="true" style={INDICATOR_SLIDE_STYLE} />;
+}
 
 const OVERSCAN = 8;
 
@@ -121,7 +128,7 @@ export function personRowIntent(
  * actions as a context menu. A click,
  * Enter or Space selects a row (`personRowIntent`); pointer and focus only
  * preview it. Up to `LIST_ANIMATE_MAX` rows render in flow and share one
- * travelling hover highlight (a `layoutId`'d overlay); above that the rows
+ * hover highlight that slides from row to row; above that the rows
  * window through `@tanstack/react-virtual` over the stage's scrolling area
  * and nothing animates (the 500-member mandate).
  */
@@ -328,17 +335,7 @@ export function ContactSection({
     const content = (
       <>
         {highlightedContactId === contact.accountId &&
-          (windowed ? (
-            <span data-scope="person-row" data-part="highlight" aria-hidden="true" />
-          ) : (
-            <motion.span
-              data-scope="person-row"
-              data-part="highlight"
-              layoutId="people-row-highlight"
-              transition={hubMotionTransitions.control}
-              aria-hidden="true"
-            />
-          ))}
+          (windowed ? <span data-scope="person-row" data-part="highlight" aria-hidden="true" /> : <RowHighlight />)}
         <HubAvatar seed={contact.accountId} name={displayName} size="lg" standalone={false} />
         <span data-scope="person-row" data-part="copy">
           <span data-scope="person-row" data-part="name" lang={userTextLang(displayName)}>

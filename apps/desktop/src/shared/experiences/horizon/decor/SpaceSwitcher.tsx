@@ -32,6 +32,7 @@ import {
 
 import type { SwitcherItem, SwitcherSpaceItem } from "../../../../app/shell/switcherModel";
 import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
+import { useSpaceIconUrl } from "../../../../features/scopedSpaces/spaceImages";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
 import { userTextLang } from "../../../theme/userTextLang";
@@ -102,15 +103,18 @@ function useSonar(unread: number | null) {
 }
 
 function SpaceLens({ item }: { item: SwitcherSpaceItem }) {
+  // The Space's uploaded icon (test round 1, T9) takes the lens once it is there.
+  const icon = useSpaceIconUrl(item.spaceId);
   const url = useLens(item.place);
+  const picture = icon ?? url;
   return (
     <span data-scope="horizon-beacon" data-part="lens">
-      {url === null ? (
+      {picture === null ? (
         <span data-scope="horizon-beacon" data-part="code" lang={userTextLang(item.name)}>
           {item.code}
         </span>
       ) : (
-        <img data-scope="horizon-beacon" data-part="picture" src={url} alt="" draggable={false} />
+        <img data-scope="horizon-beacon" data-part="picture" src={picture} alt="" draggable={false} />
       )}
     </span>
   );

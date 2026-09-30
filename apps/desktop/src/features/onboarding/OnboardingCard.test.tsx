@@ -26,8 +26,8 @@ describe("the journey frame", () => {
     const root = rootAttrs(render(<OnboardingCard step="backup" path="create" title="Backup" />));
     expect(root).toContain('data-kind="journey"');
     expect(root).toContain('data-motion="forward"');
-    expect(root).toContain("--onb-steps:5");
-    expect(root).toContain("--onb-step:3");
+    expect(root).toContain("--onb-steps:6");
+    expect(root).toContain("--onb-step:4");
   });
 
   it("counts the shorter import and pair paths", () => {
@@ -43,6 +43,16 @@ describe("the journey frame", () => {
     expect(root).not.toContain("--onb-steps");
   });
 
+  it("puts a hero above the header when it has one (the lock screen's clock), and nothing when it has none", () => {
+    const withHero = render(
+      <OnboardingCard title="Locked" hero={<time>4:48 PM</time>} />,
+    );
+    expect(withHero).toContain('data-scope="onboarding-card" data-part="hero"');
+    expect(withHero.indexOf("4:48 PM")).toBeGreaterThan(-1);
+    expect(withHero.indexOf('data-part="hero"')).toBeLessThan(withHero.indexOf('data-part="title"'));
+    expect(render(<OnboardingCard title="Locked" />)).not.toContain('data-part="hero"');
+  });
+
   it("paints the handoff's stand-in without an entrance", () => {
     const root = rootAttrs(
       render(<OnboardingCard step="ready" path="create" title="Ready" ghost />),
@@ -56,7 +66,7 @@ describe("entry", () => {
   const html = render(
     <Onboarding
       stage={{ kind: "entry" }}
-      onCreate={async () => null}
+      onCreate={() => {}}
       onImported={() => {}}
       onSelectImport={() => {}}
       onReturnToEntry={() => {}}

@@ -8,7 +8,9 @@
 // While a modal is open only shortcuts registered with `modal: true` run.
 // While a capture surface records keys (the push-to-talk recorder, which
 // sets `data-scope="shortcut-recorder"` and `data-state="listening"`) no
-// app shortcut runs: every key goes to the recorder.
+// app shortcut runs: every key goes to the recorder. Nor does any while the
+// app lock covers the app (locked, or the lock not known yet; test round 1,
+// T30): the lock screen owns the keyboard.
 //
 // Precedence is explicit: a matching `layer` shortcut beats a `route` one,
 // which beats a `shell` default; within a scope the newest registration
@@ -18,6 +20,7 @@
 // catalog's localized key names; features register handlers for the ids
 // they own (Ctrl+F, the channel keys) and the shell registers the rest.
 
+import { appLockCovers } from "../../features/lock/appLockStore";
 import { layerStack } from "../../shared/ui/overlay/layerStack";
 
 /** One key combination. Letters match the produced key or, on a non-Latin layout, the physical key. */
@@ -46,11 +49,13 @@ export const SHORTCUT_IDS = [
   "previousRegion",
   "newestToast",
   "settings",
+  "lock",
   "shortcuts",
   "windowMenu",
   "contextMenu",
   "closeLayer",
   "editLast",
+  "sharedContent",
   "mute",
   "deafen",
   "pushToTalk",
@@ -80,17 +85,24 @@ export const SHORTCUT_TABLE: Readonly<Record<ShortcutId, ShortcutEntry>> = {
   previousRegion: { group: "navigation", display: [{ key: "F6", shift: true }] },
   newestToast: { group: "general", display: [{ key: "F8" }] },
   settings: { group: "general", display: [{ key: ",", ctrl: true }] },
+  lock: { group: "general", display: [{ key: "l", ctrl: true }] },
   shortcuts: { group: "general", display: [{ key: "/", ctrl: true }] },
   windowMenu: { group: "general", display: [{ key: " ", alt: true }] },
   contextMenu: { group: "general", display: [{ key: "F10", shift: true }] },
   closeLayer: { group: "general", display: [{ key: "Escape" }] },
   editLast: { group: "messages", display: [{ key: "ArrowUp" }] },
+  sharedContent: { group: "messages", display: [{ key: "f", ctrl: true, shift: true }] },
   mute: { group: "voice", display: [{ key: "m", ctrl: true, shift: true }] },
   deafen: { group: "voice", display: [{ key: "d", ctrl: true, shift: true }] },
   pushToTalk: { group: "voice", display: null },
 };
 
 export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = ["navigation", "messages", "voice", "general"];
+
+/** Whether the dialog lists `id`: Ctrl+L locks only with an app password, so without one it is not listed either. */
+export function isShortcutListed(id: ShortcutId, passwordSet: boolean): boolean {
+  return id !== "lock" || passwordSet;
+}
 
 /** A registered handler. */
 /** Who registers a shortcut, in rising precedence. */
@@ -168,6 +180,8 @@ export interface ShortcutContext {
   modal: boolean;
   /** A capture surface is recording keys: nothing runs. */
   capturing: boolean;
+  /** The app lock covers the app: nothing runs. */
+  locked?: boolean;
 }
 
 /** The capture surfaces that suspend app shortcuts while they record. */
@@ -197,7 +211,8 @@ export function createShortcutRegistry(): ShortcutRegistry {
       };
     },
     dispatch(event, context) {
-      if (context.capturing || event.isComposing === true || event.keyCode === 229) return false;
+      if (context.locked === true || context.capturing) return false;
+      if (event.isComposing === true || event.keyCode === 229) return false;
       // The highest scope wins, then the newest registration (a route's Ctrl+F over a default).
       const ordered = defs
         .map((def, index) => ({ def, index }))
@@ -228,6 +243,7 @@ function listen(): void {
       editable: isEditableTarget(event.target),
       modal: layerStack.modalDepth() > 0,
       capturing: isCapturingTarget(event.target),
+      locked: appLockCovers(),
     });
   };
   window.addEventListener("keydown", onKeyDown, { capture: true });

@@ -40,8 +40,6 @@ export const homeMessages = {
   unreadSpacesMoreChannels: (count: number) => `+${count}`,
   unreadSpaceLabel: (space: string, count: string, channel: string) =>
     `${space}: ${count} unread. Open #${channel}`,
-  openDeviceDetails: (name: string, generation: number) =>
-    `Open details for ${name}, generation ${generation}`,
   moreDevices: (count: number) => `+${count} more`,
   recentActivityTitle: "Recent activity",
   recentActivityLoading: "Loading recent activity…",

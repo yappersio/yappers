@@ -115,6 +115,16 @@ describe("NetworkSettingsView", () => {
     expect(html).toContain("Using the default relays.");
   });
 
+  it("says the default relays are Hub's own first, then iroh's", () => {
+    const html = render();
+    expect(option(html, "default")).toContain(
+      "Hub&#x27;s own relay first, then the ones run by the makers of iroh",
+    );
+    expect(option(render({ locale: "tr" }), "default")).toContain(
+      "Önce Hub&#x27;ın kendi aktarma sunucusu",
+    );
+  });
+
   it("shows one field per custom relay, each with a test and a remove button", () => {
     const html = render({ settings: CUSTOM_SETTINGS });
     expect(checked(option(html, "custom"))).toBe(true);

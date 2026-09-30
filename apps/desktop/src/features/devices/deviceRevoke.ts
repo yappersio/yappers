@@ -6,6 +6,7 @@ import {
   type DeviceRevokeResponse,
   type DeviceSnapshot,
 } from "../../bridge/backend";
+import { uiSound } from "../../app/sounds/uiSounds";
 import type { MessageCatalog } from "../../i18n/types";
 import type { ConfirmActionResult, ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
@@ -124,6 +125,7 @@ export async function revokeDeviceAction({
         text.revokeCommittedDegraded,
       );
     }
+    uiSound("deleted");
     return { ok: true, value: response };
   } catch (error) {
     return { ok: false, message: text.error(commandErrorCode(error)) };

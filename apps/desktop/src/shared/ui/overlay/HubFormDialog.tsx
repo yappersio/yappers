@@ -77,6 +77,9 @@ export function HubFormDialog({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    // The dialog's form is its own: a React submit bubbles through the portal to a form the dialog
+    // was opened from, and would submit that one too.
+    event.stopPropagation();
     if (working || submitDisabled || !openRef.current) return;
     generation.current += 1;
     const current = generation.current;

@@ -4,18 +4,27 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   listenForScopedVoiceChanges,
+  listenForScopedVoiceLevel,
+  listenForScopedVoiceMicTest,
   listenForScopedVoiceSpeaking,
   scopedVoiceDevices,
   scopedVoiceJoin,
   scopedVoiceLeave,
+  scopedVoiceMicTest,
   scopedVoiceParticipants,
+  scopedVoicePeerVolumes,
   scopedVoiceSelectDevices,
   scopedVoiceSetFlags,
+  scopedVoiceSetInputSensitivity,
+  scopedVoiceSetNoiseSuppression,
+  scopedVoiceSetPeerVolume,
   scopedVoiceSetPushToTalk,
   scopedVoiceSetTransmit,
   scopedVoiceSpeakers,
   scopedVoiceState,
   SCOPED_VOICE_CHANGED_EVENT,
+  SCOPED_VOICE_LEVEL_EVENT,
+  SCOPED_VOICE_MIC_TEST_EVENT,
   SCOPED_VOICE_SPEAKING_EVENT,
 } from "./scopedVoiceBridge";
 
@@ -42,6 +51,8 @@ const joinedState = {
   transmitHeld: false,
   inputDeviceId: null,
   outputDeviceId: "speakers",
+  aiNoiseSuppression: true,
+  inputSensitivity: 0,
 };
 
 const idleState = {
@@ -52,6 +63,8 @@ const idleState = {
   transmitHeld: false,
   inputDeviceId: null,
   outputDeviceId: null,
+  aiNoiseSuppression: false,
+  inputSensitivity: 35,
 };
 
 beforeEach(() => {
@@ -313,5 +326,211 @@ describe("voice events", () => {
     handler({ payload: speaking });
     handler({ payload: { ...speaking, speakers: [{ accountId: ACCOUNT_ID }] } });
     expect(onSpeaking.mock.calls).toEqual([[speaking]]);
+  });
+});
+
+describe("state fields of the noise suppression and the sensitivity", () => {
+  it.each([
+    [
+      "a missing aiNoiseSuppression",
+      (({ aiNoiseSuppression: _dropped, ...rest }) => rest)(joinedState),
+    ],
+    [
+      "a missing inputSensitivity",
+      (({ inputSensitivity: _dropped, ...rest }) => rest)(joinedState),
+    ],
+    ["a non-boolean aiNoiseSuppression", { ...joinedState, aiNoiseSuppression: "on" }],
+    ["a sensitivity beyond 100", { ...joinedState, inputSensitivity: 101 }],
+    ["a fractional sensitivity", { ...joinedState, inputSensitivity: 12.5 }],
+    ["a negative sensitivity", { ...joinedState, inputSensitivity: -1 }],
+  ])("rejects a state with %s", async (_label, response) => {
+    vi.mocked(invoke).mockResolvedValue(response);
+    await expect(scopedVoiceState()).rejects.toThrow();
+  });
+});
+
+describe("scopedVoiceSetNoiseSuppression", () => {
+  it("turns it on or off and returns the state", async () => {
+    vi.mocked(invoke).mockResolvedValue(idleState);
+    await expect(scopedVoiceSetNoiseSuppression(false)).resolves.toEqual(idleState);
+    expect(invoke).toHaveBeenCalledWith("scoped_voice_set_noise_suppression", { enabled: false });
+    await scopedVoiceSetNoiseSuppression(true);
+    expect(invoke).toHaveBeenLastCalledWith("scoped_voice_set_noise_suppression", {
+      enabled: true,
+    });
+  });
+
+  it("refuses a value that is not a boolean before invoking", async () => {
+    await expect(scopedVoiceSetNoiseSuppression("yes" as unknown as boolean)).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe("scopedVoiceSetInputSensitivity", () => {
+  it("sends the percent with whether it is kept, and returns the state", async () => {
+    vi.mocked(invoke).mockResolvedValue(idleState);
+    await expect(scopedVoiceSetInputSensitivity(35, false)).resolves.toEqual(idleState);
+    expect(invoke).toHaveBeenCalledWith("scoped_voice_set_input_sensitivity", {
+      percent: 35,
+      commit: false,
+    });
+    await scopedVoiceSetInputSensitivity(100, true);
+    expect(invoke).toHaveBeenLastCalledWith("scoped_voice_set_input_sensitivity", {
+      percent: 100,
+      commit: true,
+    });
+  });
+
+  it.each([-1, 101, 12.5, Number.NaN])("refuses %s before invoking", async (percent) => {
+    await expect(scopedVoiceSetInputSensitivity(percent, true)).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe("scopedVoiceMicTest", () => {
+  const off = { active: false, hearing: false, source: null, error: null };
+  const device = { active: true, hearing: false, source: "device", error: null };
+
+  it("asks for the test and for hearing, and returns how it stands", async () => {
+    vi.mocked(invoke).mockResolvedValue({ ...device, hearing: true });
+    await expect(scopedVoiceMicTest(true, true)).resolves.toEqual({ ...device, hearing: true });
+    expect(invoke).toHaveBeenCalledWith("scoped_voice_mic_test", { active: true, hearing: true });
+    vi.mocked(invoke).mockResolvedValue(off);
+    await expect(scopedVoiceMicTest(false, false)).resolves.toEqual(off);
+    expect(invoke).toHaveBeenLastCalledWith("scoped_voice_mic_test", {
+      active: false,
+      hearing: false,
+    });
+  });
+
+  it.each([
+    ["the test's own devices", device],
+    ["a call's level", { active: true, hearing: false, source: "call", error: null }],
+    ["devices that do not open", { ...device, error: "device_busy" }],
+    ["a refused microphone", { ...device, error: "permission_denied" }],
+  ])("accepts %s", async (_label, status) => {
+    vi.mocked(invoke).mockResolvedValue(status);
+    await expect(scopedVoiceMicTest(true, false)).resolves.toEqual(status);
+  });
+
+  it.each([
+    ["an extra key", { ...device, extra: 1 }],
+    ["an unknown source", { ...device, source: "cloud" }],
+    ["an unknown error", { ...device, error: "on_fire" }],
+    ["a session error, which the test's devices never meet", { ...device, error: "session_busy" }],
+    ["a test that runs without a source", { ...device, source: null }],
+    ["a source without a test", { ...off, source: "device" }],
+    [
+      "hearing outside the test's own devices",
+      { active: true, hearing: true, source: "call", error: null },
+    ],
+    ["hearing while the test is off", { ...off, hearing: true }],
+    ["a non-boolean active", { ...device, active: 1 }],
+  ])("rejects %s", async (_label, status) => {
+    vi.mocked(invoke).mockResolvedValue(status);
+    await expect(scopedVoiceMicTest(true, false)).rejects.toThrow();
+  });
+});
+
+describe("per-person volumes", () => {
+  const louder = { accountId: PEER_ACCOUNT_ID, gainPercent: 150, muted: false };
+  const muted = { accountId: ACCOUNT_ID, gainPercent: 100, muted: true };
+
+  it("lists the volumes that differ from the default", async () => {
+    vi.mocked(invoke).mockResolvedValue({ volumes: [louder, muted] });
+    await expect(scopedVoicePeerVolumes()).resolves.toEqual([louder, muted]);
+    expect(invoke).toHaveBeenCalledWith("scoped_voice_peer_volumes");
+  });
+
+  it.each([
+    ["an extra key", { volumes: [{ ...louder, extra: 1 }] }],
+    ["a gain beyond 200", { volumes: [{ ...louder, gainPercent: 201 }] }],
+    ["a fractional gain", { volumes: [{ ...louder, gainPercent: 99.5 }] }],
+    ["a malformed account", { volumes: [{ ...louder, accountId: "short" }] }],
+    ["a non-boolean muted", { volumes: [{ ...louder, muted: "no" }] }],
+    ["an extra top-level key", { volumes: [], extra: true }],
+  ])("rejects a list with %s", async (_label, response) => {
+    vi.mocked(invoke).mockResolvedValue(response);
+    await expect(scopedVoicePeerVolumes()).rejects.toThrow();
+  });
+
+  it("sets a person's volume, keeping it or not, and returns what was set", async () => {
+    vi.mocked(invoke).mockResolvedValue(louder);
+    await expect(scopedVoiceSetPeerVolume(PEER_ACCOUNT_ID, 150, false, false)).resolves.toEqual(
+      louder,
+    );
+    expect(invoke).toHaveBeenCalledWith("scoped_voice_set_peer_volume", {
+      accountId: PEER_ACCOUNT_ID,
+      gainPercent: 150,
+      muted: false,
+      commit: false,
+    });
+    await scopedVoiceSetPeerVolume(PEER_ACCOUNT_ID, 0, true, true);
+    expect(invoke).toHaveBeenLastCalledWith("scoped_voice_set_peer_volume", {
+      accountId: PEER_ACCOUNT_ID,
+      gainPercent: 0,
+      muted: true,
+      commit: true,
+    });
+  });
+
+  it("refuses a malformed account or a gain outside 0..=200 before invoking", async () => {
+    await expect(scopedVoiceSetPeerVolume("bad", 100, false, true)).rejects.toThrow(
+      "accountId is invalid",
+    );
+    await expect(scopedVoiceSetPeerVolume(PEER_ACCOUNT_ID, 201, false, true)).rejects.toThrow();
+    await expect(scopedVoiceSetPeerVolume(PEER_ACCOUNT_ID, -1, false, true)).rejects.toThrow();
+    await expect(scopedVoiceSetPeerVolume(PEER_ACCOUNT_ID, 99.5, false, true)).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("rejects an answer that is not a volume in range", async () => {
+    vi.mocked(invoke).mockResolvedValue({ ...louder, gainPercent: 250 });
+    await expect(scopedVoiceSetPeerVolume(PEER_ACCOUNT_ID, 150, false, true)).rejects.toThrow();
+  });
+});
+
+describe("microphone test events", () => {
+  function registeredHandler(name: string): (event: { payload: unknown }) => void {
+    const call = vi.mocked(listen).mock.calls.find(([event]) => event === name);
+    if (call === undefined) throw new Error(`no listener for ${name}`);
+    return call[1] as unknown as (event: { payload: unknown }) => void;
+  }
+
+  it("hands on well-formed input levels and drops malformed ones", async () => {
+    const unlisten = vi.fn();
+    vi.mocked(listen).mockResolvedValue(unlisten);
+    const onLevel = vi.fn();
+    await expect(listenForScopedVoiceLevel(onLevel)).resolves.toBe(unlisten);
+
+    const handler = registeredHandler(SCOPED_VOICE_LEVEL_EVENT);
+    handler({ payload: { level: 0.25, open: true } });
+    handler({ payload: { level: 0, open: false } });
+    handler({ payload: { level: 1, open: true } });
+    handler({ payload: { level: 1.5, open: true } });
+    handler({ payload: { level: -0.1, open: true } });
+    handler({ payload: { level: Number.NaN, open: true } });
+    handler({ payload: { level: "loud", open: true } });
+    handler({ payload: { level: 0.5 } });
+    handler({ payload: { level: 0.5, open: true, extra: 1 } });
+    expect(onLevel.mock.calls).toEqual([
+      [{ level: 0.25, open: true }],
+      [{ level: 0, open: false }],
+      [{ level: 1, open: true }],
+    ]);
+  });
+
+  it("hands on well-formed test statuses and drops malformed ones", async () => {
+    vi.mocked(listen).mockResolvedValue(vi.fn());
+    const onStatus = vi.fn();
+    await listenForScopedVoiceMicTest(onStatus);
+
+    const handler = registeredHandler(SCOPED_VOICE_MIC_TEST_EVENT);
+    const listening = { active: true, hearing: true, source: "device", error: null };
+    handler({ payload: listening });
+    handler({ payload: { ...listening, source: null } });
+    handler({ payload: { ...listening, source: "call" } });
+    handler({ payload: { ...listening, extra: true } });
+    expect(onStatus.mock.calls).toEqual([[listening]]);
   });
 });

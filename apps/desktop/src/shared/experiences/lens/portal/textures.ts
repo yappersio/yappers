@@ -26,6 +26,7 @@ import type { TextureCache } from "../../../theme/themePack";
 import { rasterizeSvg } from "../../../ui/art/artRaster";
 import { artworkBitmap } from "../../../ui/art/artworks";
 import { placeKey } from "../../../ui/art/placeModel";
+import { requestQuietIdle } from "../../../ui/portal/appQuiet";
 import { textureKey } from "../../../ui/portal/textureCache";
 import { sceneSvg } from "../art/renderPlace";
 import { SCENE_H, SCENE_W } from "../art/scenes";
@@ -384,22 +385,18 @@ export function ensureLensTexture(kind: LensTextureKind, look: LookId, dpr: numb
  * shell is on screen. Returns the cancel (a look change, an unmount).
  */
 export function bakeLensTexturesAtIdle(look: LookId, dpr: number, textures: TextureCache): () => void {
-  let cancelled = false;
-  let handle = 0;
+  let cancel: () => void = () => undefined;
   const queue = BARREL_KINDS.filter((kind) => !textures.has(lensTextureKey(kind, look, dpr)));
+  // Each step waits for idle time in a quiet app (no portal, no switch).
   const step = (deadline: IdleDeadline) => {
-    if (cancelled) return;
     const kind = queue.shift();
     if (kind === undefined) return;
     if (deadline.timeRemaining() >= 8 || deadline.didTimeout) ensureLensTexture(kind, look, dpr, textures);
     else queue.unshift(kind);
-    if (queue.length > 0) handle = window.requestIdleCallback(step);
+    if (queue.length > 0) cancel = requestQuietIdle(step);
   };
-  if (queue.length > 0) handle = window.requestIdleCallback(step);
-  return () => {
-    cancelled = true;
-    window.cancelIdleCallback(handle);
-  };
+  if (queue.length > 0) cancel = requestQuietIdle(step);
+  return () => cancel();
 }
 
 // ---------------------------------------------------------------------------

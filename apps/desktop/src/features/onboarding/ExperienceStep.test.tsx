@@ -38,7 +38,14 @@ describe("pick your experience", () => {
     const html = render();
     expect(html).toMatch(/aria-current="step"[^>]*data-state="current"/);
     const steps = stepperSteps("create", "experience", onboardingMessages);
-    expect(steps.map((step) => step.status)).toEqual(["current", "upcoming", "upcoming", "upcoming", "upcoming"]);
+    expect(steps.map((step) => step.status)).toEqual([
+      "current",
+      "upcoming",
+      "upcoming",
+      "upcoming",
+      "upcoming",
+      "upcoming",
+    ]);
   });
 });
 
@@ -47,6 +54,7 @@ describe("the journey paths", () => {
     expect(stepperSteps("import", "import", onboardingMessages).map((step) => step.label)).toEqual([
       "Experience",
       "Import",
+      "Password",
       "Ready",
     ]);
     expect(stepperSteps("pair", "ready", onboardingMessages).map((step) => step.status)).toEqual([

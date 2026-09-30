@@ -118,9 +118,8 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
       contacts: account.contacts,
       memberNames: scopedMemberNames(members?.kind === "members" ? members.members : []),
     });
-    context.deliver(
-      delivery,
-      channelNotice(deps.environment.copy(), {
+    context.deliver(delivery, {
+      ...channelNotice(deps.environment.copy(), {
         spaceName: space?.name ?? null,
         channelName: channel.name,
         // Without a name the device knows, the text stands alone rather than behind an id prefix.
@@ -129,7 +128,8 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
         mention,
         showContent: context.preferences().showContent,
       }),
-    );
+      target: { kind: "channel", spaceId, channelId },
+    });
   }
 
   return {

@@ -8,6 +8,10 @@
 // A browser starts an audio context suspended until the user has interacted with the page, so the
 // context is created (`prime`) on the first key or pointer press of the session, and resumed
 // whenever a sound finds it suspended. Later sounds then play with the window hidden to the tray.
+// A running context renders silence for as long as it lives (a busy audio thread, battery on a
+// laptop or a phone), so it is suspended once the last sound's tail and a short grace have passed,
+// and the next sound resumes it. The interface cues (`app/sounds`) borrow this same context
+// (`withContext`), so one context and one rule serve every sound of the app.
 
 import type { ExperienceId } from "../../shared/theme/experiences";
 import {
@@ -24,6 +28,7 @@ export type SoundContext = Pick<
   | "createBiquadFilter"
   | "createBuffer"
   | "createBufferSource"
+  | "createConvolver"
   | "createDynamicsCompressor"
   | "createGain"
   | "createOscillator"
@@ -32,6 +37,7 @@ export type SoundContext = Pick<
   | "resume"
   | "sampleRate"
   | "state"
+  | "suspend"
 >;
 
 export interface SoundPlayer {
@@ -41,6 +47,16 @@ export interface SoundPlayer {
   prime(): void;
 }
 
+/** The player, and the loan of its one audio context to the app's other sounds (the interface cues). */
+export interface SharedSoundPlayer extends SoundPlayer {
+  /**
+   * Runs `build` on the awake context. `build` schedules a sound and returns when it ends, in
+   * context time; the context then stays awake until that moment and the grace after it, like
+   * the player's own sounds. False when there is no audio.
+   */
+  withContext(build: (context: SoundContext) => number): boolean;
+}
+
 /** A moment after each note's end, so a scheduled stop never cuts its tail. */
 const STOP_MARGIN = 0.03;
 const DEFAULT_ATTACK = 0.002;
@@ -48,6 +64,24 @@ const SILENCE = 0.0001;
 const NOISE_SECONDS = 0.25;
 /** A little ahead of `currentTime`, so the first note is scheduled rather than late. */
 const LEAD_IN = 0.01;
+/** The context stays awake this long after the last sound's tail, so a burst of sounds never flaps it. */
+export const SUSPEND_GRACE_MS = 2_000;
+
+/** The timers the player suspends with; tests pass their own. */
+export interface SoundTimers {
+  set(callback: () => void, ms: number): unknown;
+  clear(handle: unknown): void;
+}
+
+const realTimers: SoundTimers = {
+  set: (callback, ms) => setTimeout(callback, ms),
+  clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+/** When a score ends, in seconds after its start: the latest voice end plus the stop margin. */
+function scoreEnd(voices: readonly SoundVoice[]): number {
+  return voices.reduce((end, voice) => Math.max(end, voice.at + voice.dur), 0) + STOP_MARGIN;
+}
 
 /** The gain a volume stands for (0 to 100, squared). */
 export function volumeLevel(volume: number): number {
@@ -66,10 +100,24 @@ function browserContext(): SoundContext | null {
 
 export function createSoundPlayer(
   createContext: () => SoundContext | null = browserContext,
-): SoundPlayer {
+  timers: SoundTimers = realTimers,
+): SharedSoundPlayer {
   let context: SoundContext | null = null;
   let output: GainNode | null = null;
   let noise: AudioBuffer | null = null;
+  let suspension: unknown = null;
+  /** When the sounds scheduled so far end, in context time. */
+  let silentAt = 0;
+
+  /** Suspends the context once `silentAt` and the grace have passed, unless another sound moves them. */
+  function rest(awake: SoundContext): void {
+    if (suspension !== null) timers.clear(suspension);
+    const wait = Math.max(0, silentAt - awake.currentTime) * 1_000 + SUSPEND_GRACE_MS;
+    suspension = timers.set(() => {
+      suspension = null;
+      if (awake.state === "running") void awake.suspend().catch(() => undefined);
+    }, wait);
+  }
 
   function ensure(): { context: SoundContext; output: GainNode; noise: AudioBuffer } | null {
     if (context === null) {
@@ -105,19 +153,28 @@ export function createSoundPlayer(
       if (ready === null) return false;
       const start = ready.context.currentTime + LEAD_IN;
       ready.output.gain.setValueAtTime(level, start);
-      for (const voice of SOUND_PALETTES[experience][kind]) {
-        schedule(ready.context, ready.output, voice, start, ready.noise);
-      }
+      const score = SOUND_PALETTES[experience][kind];
+      for (const voice of score) schedule(ready.context, ready.output, voice, start, ready.noise);
+      silentAt = Math.max(silentAt, start + scoreEnd(score));
+      rest(ready.context);
       return true;
     },
     prime() {
-      void ensure();
+      const ready = ensure();
+      if (ready !== null) rest(ready.context);
+    },
+    withContext(build) {
+      const ready = ensure();
+      if (ready === null) return false;
+      silentAt = Math.max(silentAt, build(ready.context));
+      rest(ready.context);
+      return true;
     },
   };
 }
 
 /** The one player every sound of the app goes through, so its audio context is created once. */
-export const soundPlayer: SoundPlayer = createSoundPlayer();
+export const soundPlayer: SharedSoundPlayer = createSoundPlayer();
 
 function schedule(
   context: SoundContext,
@@ -216,12 +273,14 @@ function scheduleTick(
 
 /** A sound louder in the reader's attention wins over a quieter one played just before it. */
 const PRIORITY: Readonly<Record<SoundKind, number>> = {
+  ring: 6,
   mention: 5,
   direct: 4,
   friendRequest: 3,
   message: 2,
   voiceJoin: 1,
   voiceLeave: 1,
+  ringback: 1,
 };
 
 /** A sound that is not more important than the one just played is dropped for this long. */

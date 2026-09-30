@@ -36,6 +36,8 @@ function members(names: Record<string, string | null>): ScopedQueryEntry {
       membershipOperationId: "e".repeat(64),
       isAdmin: false,
       roleIds: [],
+      hasAvatar: false,
+      profileRevision: null,
     })),
   };
 }

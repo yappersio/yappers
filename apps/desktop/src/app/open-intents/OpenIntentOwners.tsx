@@ -21,9 +21,24 @@ import { openIntentCoordinator } from "./OpenIntentCoordinator";
 import { openScopedSpaceJoin } from "./scopedJoinLinkPrefill";
 import type { AppOpenIntent, OpenIntentRejection } from "./types";
 
-export function OpenIntentGateOwner({ state }: { state: LoadState }) {
+export function OpenIntentGateOwner({
+  state,
+  locked,
+}: {
+  state: LoadState;
+  /**
+   * The app lock covers the app (test round 1, T30): intents wait, as they do while the app
+   * launches, and are dispatched once it is unlocked -- none opens a dialog behind the lock.
+   */
+  locked: boolean;
+}) {
   const lastAccountId = useRef<string | null>(null);
+  // Set once, as the lock arrives: a launching gate set again would drop what is waiting.
   useEffect(() => {
+    if (locked) openIntentCoordinator.setGate({ mode: "launching" });
+  }, [locked]);
+  useEffect(() => {
+    if (locked) return;
     if (state.kind !== "ready") {
       clearFriendRequestPrefill();
       feedbackStore.getState().reset();
@@ -59,7 +74,7 @@ export function OpenIntentGateOwner({ state }: { state: LoadState }) {
         contacts: account.contacts,
       });
     }
-  }, [state]);
+  }, [state, locked]);
   return null;
 }
 

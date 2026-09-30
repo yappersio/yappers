@@ -1,12 +1,17 @@
-import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
+import { isPermissionGranted, requestPermission } from "@tauri-apps/plugin-notification";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { showSystemNotification } from "../../bridge/notificationBridge";
+import { encodeNoticeTarget } from "./noticeTarget";
 import { createOsNotifier, type NotificationApi } from "./osNotifier";
 
 vi.mock("@tauri-apps/plugin-notification", () => ({
   isPermissionGranted: vi.fn(),
   requestPermission: vi.fn(),
-  sendNotification: vi.fn(),
+}));
+
+vi.mock("../../bridge/notificationBridge", () => ({
+  showSystemNotification: vi.fn(),
 }));
 
 async function flush() {
@@ -17,7 +22,7 @@ function fakeApi(overrides: Partial<NotificationApi> = {}): NotificationApi {
   return {
     isPermissionGranted: vi.fn(() => Promise.resolve(true)),
     requestPermission: vi.fn(() => Promise.resolve("granted")),
-    sendNotification: vi.fn(),
+    sendNotification: vi.fn(() => Promise.resolve()),
     ...overrides,
   };
 }
@@ -25,11 +30,36 @@ function fakeApi(overrides: Partial<NotificationApi> = {}): NotificationApi {
 const notice = { title: "Atlas", body: "hello" };
 
 describe("the system notifier", () => {
-  it("sends a notification with the title and the body, nothing else", async () => {
+  it("sends the title and the body, and no target for a notice that names none", async () => {
     const api = fakeApi();
     createOsNotifier(api).show(notice);
     await flush();
-    expect(api.sendNotification).toHaveBeenCalledWith({ title: "Atlas", body: "hello" });
+    expect(api.sendNotification).toHaveBeenCalledWith({
+      title: "Atlas",
+      body: "hello",
+      target: null,
+    });
+  });
+
+  it("sends the conversation a notice names as the target a click gives back", async () => {
+    const api = fakeApi();
+    const notifier = createOsNotifier(api);
+    notifier.show({ ...notice, target: { kind: "direct", peerAccountId: "peer-1" } });
+    notifier.show({
+      ...notice,
+      target: { kind: "channel", spaceId: "space-1", channelId: "channel-1" },
+    });
+    await flush();
+    expect(api.sendNotification).toHaveBeenNthCalledWith(1, {
+      title: "Atlas",
+      body: "hello",
+      target: encodeNoticeTarget({ kind: "direct", peerAccountId: "peer-1" }),
+    });
+    expect(api.sendNotification).toHaveBeenNthCalledWith(2, {
+      title: "Atlas",
+      body: "hello",
+      target: encodeNoticeTarget({ kind: "channel", spaceId: "space-1", channelId: "channel-1" }),
+    });
   });
 
   it("checks the permission once and keeps a yes", async () => {
@@ -66,7 +96,7 @@ describe("the system notifier", () => {
     expect(api.requestPermission).toHaveBeenCalledTimes(2);
   });
 
-  it("does not throw where the plugin is missing (the preview, the tests)", async () => {
+  it("does not throw where the native side is missing (the preview, the tests)", async () => {
     const api = fakeApi({
       isPermissionGranted: vi.fn(() => Promise.reject(new Error("no native side"))),
     });
@@ -76,29 +106,36 @@ describe("the system notifier", () => {
     expect(api.sendNotification).not.toHaveBeenCalled();
   });
 
-  it("does not throw when sending fails", async () => {
-    const api = fakeApi({
+  it("does not throw when sending fails, at once or later", async () => {
+    const immediate = fakeApi({
       sendNotification: vi.fn(() => {
         throw new Error("refused");
       }),
     });
-    createOsNotifier(api).show(notice);
+    createOsNotifier(immediate).show(notice);
+    const later = fakeApi({ sendNotification: vi.fn(() => Promise.reject(new Error("refused"))) });
+    createOsNotifier(later).show(notice);
     await flush();
-    expect(api.sendNotification).toHaveBeenCalledTimes(1);
+    expect(immediate.sendNotification).toHaveBeenCalledTimes(1);
+    expect(later.sendNotification).toHaveBeenCalledTimes(1);
   });
 });
 
-describe("the plugin functions", () => {
+describe("the native functions", () => {
   beforeEach(() => {
     vi.mocked(isPermissionGranted).mockReset().mockResolvedValue(true);
     vi.mocked(requestPermission).mockReset().mockResolvedValue("granted");
-    vi.mocked(sendNotification).mockReset();
+    vi.mocked(showSystemNotification).mockReset().mockResolvedValue(undefined);
   });
 
   it("are what the default notifier calls", async () => {
-    createOsNotifier().show(notice);
+    createOsNotifier().show({ ...notice, target: { kind: "person", accountId: "friend-1" } });
     await flush();
     expect(isPermissionGranted).toHaveBeenCalledTimes(1);
-    expect(sendNotification).toHaveBeenCalledWith({ title: "Atlas", body: "hello" });
+    expect(showSystemNotification).toHaveBeenCalledWith({
+      title: "Atlas",
+      body: "hello",
+      target: encodeNoticeTarget({ kind: "person", accountId: "friend-1" }),
+    });
   });
 });

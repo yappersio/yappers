@@ -3,7 +3,8 @@
 // pending request, a blocked account, and Space members who are nobody's
 // friend and so show as an account id prefix.
 
-import { accountId, deviceId, hexId } from "../ids.mjs";
+import { accountId, deviceId, hexId, minutesAgo } from "../ids.mjs";
+import { PHOTO_SPECS, bytesToBase64, photoPng } from "./avatars.mjs";
 
 export const LOCAL_KEY = "deniz";
 
@@ -80,6 +81,20 @@ export const LOCAL_ACCOUNT_ID = accountId(LOCAL_KEY);
 export const LOCAL_DEVICE_ID = deviceId(LOCAL_KEY);
 export const LOCAL_ENDPOINT_ID = hexId("endpoint:deniz:desktop");
 
+/**
+ * The profile photos the default fixtures hold (test round 1, T9), by account id: the profile
+ * revision they came with and the PNG as base64, what `profile_avatar` answers as bytes. The
+ * friends without one keep their initials.
+ */
+export function previewPhotos() {
+  return Object.fromEntries(
+    Object.entries(PHOTO_SPECS).map(([key, spec]) => [
+      accountId(key),
+      { revision: 2, base64: bytesToBase64(photoPng(spec)) },
+    ]),
+  );
+}
+
 function contactFor(key) {
   const person = PEOPLE[key];
   const profile =
@@ -89,7 +104,7 @@ function contactFor(key) {
           displayName: person.displayName,
           about: person.about,
           status: person.status,
-          hasAvatar: false,
+          hasAvatar: Object.hasOwn(PHOTO_SPECS, key),
           revision: 2,
         };
   const pending = person.friend === "pending";
@@ -121,20 +136,35 @@ export function previewDevices() {
         status: "active",
         isLocal: true,
         irohEndpointId: LOCAL_ENDPOINT_ID,
+        // This device knows its own machine; the desktop reports "now" as its last activity.
+        name: "DENIZ-PC",
+        platform: "windows",
+        addedAtMs: minutesAgo(60 * 24 * 40),
+        lastActiveAtMs: minutesAgo(0),
       },
       {
+        // A device this machine approved: dated, and nothing else known of it.
         deviceId: hexId("device:deniz:laptop"),
         deviceGeneration: 2,
         status: "active",
         isLocal: false,
         irohEndpointId: hexId("endpoint:deniz:laptop"),
+        name: null,
+        platform: null,
+        addedAtMs: minutesAgo(60 * 24 * 9),
+        lastActiveAtMs: null,
       },
       {
+        // A device another device added: nothing is known of it here.
         deviceId: hexId("device:deniz:old-phone"),
         deviceGeneration: 1,
         status: "revoked",
         isLocal: false,
         irohEndpointId: null,
+        name: null,
+        platform: null,
+        addedAtMs: null,
+        lastActiveAtMs: null,
       },
     ],
   };

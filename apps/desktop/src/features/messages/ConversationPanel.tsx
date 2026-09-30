@@ -1,4 +1,4 @@
-import { RotateCcw, TriangleAlert } from "lucide-react";
+import { History, RotateCcw, TriangleAlert } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type {
@@ -14,6 +14,7 @@ import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { visiblePendingRows } from "../../state/sendQueue";
+import { dmCallLogStore, loadDmCallLog, useDmCallLog } from "./calls/dmCallLogStore";
 import {
   conversationKey,
   useConversationEntry,
@@ -29,6 +30,7 @@ import {
   useDirectSendAliases,
   useDirectSendStatus,
 } from "./directSendQueue";
+import { endDmHighlight, useDmHighlight } from "./dmJump";
 import { MessageComposer } from "./MessageComposer";
 import { compareDecimalStrings } from "./messagesModel";
 import { MessageTimeline } from "./MessageTimeline";
@@ -116,6 +118,12 @@ export const ConversationPanel = memo(function ConversationPanel({
     };
   }, [accountId, contact.accountId]);
 
+  // This device's calls with the friend: read when the conversation opens, grown by each call end.
+  const calls = useDmCallLog(contact.accountId);
+  useEffect(() => {
+    void loadDmCallLog(dmCallLogStore, contact.accountId);
+  }, [contact.accountId]);
+
   const markVisibleIncoming = useCallback(
     (archiveSeq: string) => {
       if (
@@ -182,6 +190,15 @@ export const ConversationPanel = memo(function ConversationPanel({
   );
   const retryHistory = () =>
     void conversationQueryAdapter.loadNewest(accountId, contact.accountId);
+  // "Show in chat" from the shared-content panel: the DM to highlight, and the way back from the
+  // older stretch it may have opened.
+  const highlightKey = useDmHighlight(key);
+  const endHighlight = useCallback(
+    (deliveryId: string) => endDmHighlight(key, deliveryId),
+    [key],
+  );
+  const returnToNewest = () =>
+    void conversationQueryAdapter.returnToNewest(accountId, contact.accountId);
 
   if (entry.status === "idle" || entry.status === "loading") {
     return (
@@ -237,17 +254,26 @@ export const ConversationPanel = memo(function ConversationPanel({
   const notice =
     entry.errorCode !== null
       ? {
+          Icon: TriangleAlert,
           text: text.historyRefreshFailed(entry.errorCode),
           action: text.retryHistory,
           onAction: retryHistory,
         }
       : deliveryQuery.status === "degraded"
         ? {
+            Icon: TriangleAlert,
             text: text.deliveryRefreshFailed,
             action: text.retryDeliveryFacts,
             onAction: refreshDelivery,
           }
-        : null;
+        : entry.window.mode === "archive"
+          ? {
+              Icon: History,
+              text: messages.sharedContent.viewingOlder,
+              action: messages.sharedContent.backToNewest,
+              onAction: returnToNewest,
+            }
+          : null;
 
   return (
     <div
@@ -264,7 +290,7 @@ export const ConversationPanel = memo(function ConversationPanel({
       <div data-scope="messages-conversation" data-part="timeline">
         {notice !== null && (
           <p data-scope="messages-conversation" data-part="notice" data-type="caption" role="status">
-            <TriangleAlert
+            <notice.Icon
               aria-hidden="true"
               focusable={false}
               data-scope="messages-conversation"
@@ -304,6 +330,9 @@ export const ConversationPanel = memo(function ConversationPanel({
           }
           activityItems={deliveryQuery.items}
           onDeliveryChanged={refreshDelivery}
+          calls={calls}
+          highlightKey={highlightKey}
+          onHighlightEnd={endHighlight}
         />
       </div>
       <MessageComposer

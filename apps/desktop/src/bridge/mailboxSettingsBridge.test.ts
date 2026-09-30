@@ -5,6 +5,7 @@ import {
   getMailboxSettings,
   parseMailboxRoute,
   setMailboxSettings,
+  testMailbox,
   type MailboxRoute,
 } from "./mailboxSettingsBridge";
 
@@ -53,6 +54,18 @@ describe("getMailboxSettings", () => {
       fallbackReason: "rotation_in_grace",
       graceEndsAtMs: 1_800_000_000_000,
     });
+    vi.mocked(invoke).mockResolvedValue(value);
+    await expect(getMailboxSettings()).resolves.toEqual(value);
+  });
+
+  it.each([
+    "operator_unavailable",
+    "rotation_in_grace",
+    "mailbox_not_adopted",
+    "waits_for_network",
+    "changed_elsewhere",
+  ])("reads the %s fallback reason", async (fallbackReason) => {
+    const value = settings({ effective: "other", fallbackReason });
     vi.mocked(invoke).mockResolvedValue(value);
     await expect(getMailboxSettings()).resolves.toEqual(value);
   });
@@ -128,11 +141,52 @@ describe("setMailboxSettings", () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  it("passes a typed refusal through untouched", async () => {
-    vi.mocked(invoke).mockRejectedValue({ code: "mailbox_rotation_in_grace" });
-    await expect(setMailboxSettings({ choice: "this_device" })).rejects.toEqual({
-      code: "mailbox_rotation_in_grace",
+  it.each(["mailbox_rotation_in_grace", "mailbox_unreachable", "mailbox_not_a_mailbox"])(
+    "passes the typed refusal %s through untouched",
+    async (code) => {
+      vi.mocked(invoke).mockRejectedValue({ code });
+      await expect(setMailboxSettings({ choice: "this_device" })).rejects.toEqual({ code });
+    },
+  );
+});
+
+describe("testMailbox", () => {
+  it("sends the route in the route file's own shape, and nothing else", async () => {
+    vi.mocked(invoke).mockResolvedValue({ ok: true, connectMs: 284, error: null });
+    await expect(testMailbox({ ...ROUTE })).resolves.toEqual({
+      ok: true,
+      connectMs: 284,
+      error: null,
     });
+    expect(invoke).toHaveBeenCalledWith("test_mailbox", { route: ROUTE });
+
+    vi.mocked(invoke).mockClear();
+    const extra = { ...ROUTE, note: "not the route file's" } as MailboxRoute;
+    await expect(testMailbox(extra)).rejects.toThrow();
+    await expect(testMailbox({ ...ROUTE, endpoint_id: "short" })).rejects.toThrow(
+      "route endpoint_id is invalid",
+    );
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it.each(["invalid_route", "unreachable", "not_a_mailbox", "unavailable"] as const)(
+    "reads a %s answer",
+    async (error) => {
+      vi.mocked(invoke).mockResolvedValue({ ok: false, connectMs: null, error });
+      await expect(testMailbox(ROUTE)).resolves.toEqual({ ok: false, connectMs: null, error });
+    },
+  );
+
+  it.each([
+    ["an answer with a time and an error", { ok: true, connectMs: 3, error: "unreachable" }],
+    ["a refusal with a time", { ok: false, connectMs: 3, error: "unreachable" }],
+    ["a refusal of an unknown kind", { ok: false, connectMs: null, error: "offline" }],
+    ["a negative time", { ok: true, connectMs: -1, error: null }],
+    ["an extra key", { ok: true, connectMs: 3, error: null, extra: true }],
+    ["a missing key", { ok: true, connectMs: 3 }],
+  ])("rejects %s", async (_, answer) => {
+    vi.mocked(invoke).mockResolvedValue(answer);
+    await expect(testMailbox(ROUTE)).rejects.toThrow();
   });
 });
 

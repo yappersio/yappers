@@ -11,6 +11,7 @@
 
 import { ChevronDown, RefreshCw, ShieldCheck } from "lucide-react";
 
+import { SpaceHeaderIcon } from "../../../../features/scopedSpaces/SpaceHeaderIcon";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
 import { userTextLang } from "../../../theme/userTextLang";
@@ -33,6 +34,7 @@ export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeader
   return (
     <div data-scope="space-header" data-part="root" data-status={status}>
       <div data-scope="space-header" data-part="row">
+        <SpaceHeaderIcon spaceId={space.id} />
         <h2 data-scope="space-header" data-part="name" data-type="space-title" data-truncate="" lang={lang}>
           {space.name}
         </h2>

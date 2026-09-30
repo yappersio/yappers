@@ -1,7 +1,6 @@
 import { forwardRef, type ForwardedRef, type HTMLAttributes, type ReactNode } from "react";
-import { motion } from "motion/react";
 
-import { useIndicatorTransition } from "./HubSegmented";
+import { SlidingIndicator } from "./HubSegmented";
 
 export interface HubListRowProps extends HTMLAttributes<HTMLElement> {
   as?: "div" | "li";
@@ -14,7 +13,7 @@ export interface HubListRowProps extends HTMLAttributes<HTMLElement> {
   current?: boolean;
   /**
    * Shares one sliding selection highlight across every row in this list
-   * (a `motion/react` `layoutId`, design-system 6.36) -- pass the *same*
+   * (`SlidingIndicator`, design-system 6.36) -- pass the *same*
    * id to every row of one list, one that is under `LIST_ANIMATE_MAX`
    * (150) rows or windowed lists switch it instantly instead.
    */
@@ -26,7 +25,6 @@ export const HubListRow = forwardRef<HTMLElement, HubListRowProps>(function HubL
   { as: Element = "div", icon, label, meta, end, selected, current, layoutId, className, ...props },
   ref,
 ) {
-  const indicatorTransition = useIndicatorTransition();
   return (
     <Element
       ref={ref as ForwardedRef<HTMLDivElement & HTMLLIElement>}
@@ -56,13 +54,7 @@ export const HubListRow = forwardRef<HTMLElement, HubListRowProps>(function HubL
         </span>
       )}
       {selected === true && layoutId !== undefined && (
-        <motion.span
-          layoutId={layoutId}
-          data-scope="list-row"
-          data-part="selection"
-          aria-hidden="true"
-          transition={indicatorTransition}
-        />
+        <SlidingIndicator group={layoutId} data-scope="list-row" data-part="selection" aria-hidden="true" />
       )}
     </Element>
   );

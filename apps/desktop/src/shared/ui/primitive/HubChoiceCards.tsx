@@ -1,7 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { motion } from "motion/react";
 
-import { useIndicatorTransition } from "./HubSegmented";
+import { SlidingIndicator } from "./HubSegmented";
 import { HubSpinner } from "./HubSpinner";
 
 export interface HubChoiceCardOption {
@@ -59,8 +58,8 @@ const DEFAULT_DEBOUNCE_MS = 150;
  * experience" and similar heavy-preview choices. Built on native radios (APG
  * behavior for Tab and the arrow keys for free); Home and End are added on
  * top, guarded so Alt/Ctrl/Meta combinations -- the app's own shortcuts --
- * are left alone. The one shared selection frame moves with `layoutId`
- * (`motion/react`), never a re-mounted element, so nothing shifts.
+ * are left alone. The selection frame is inside the checked card and slides
+ * in from the previous one (`SlidingIndicator`), so nothing shifts.
  */
 export function HubChoiceCards({
   legend,
@@ -177,7 +176,6 @@ function ChoiceCard({
 }) {
   const itemDisabled = disabled || option.disabled === true;
   const showBusy = useDelayedCardBusy(option.busy === true);
-  const indicatorTransition = useIndicatorTransition();
   const labelId = useId();
   const tagId = useId();
   const descriptionId = useId();
@@ -245,12 +243,11 @@ function ChoiceCard({
         {showBusy && <HubSpinner size={12} />}
       </span>
       {checked && (
-        <motion.span
-          layoutId={`choice-cards:${frameId}:selection`}
+        <SlidingIndicator
+          group={`choice-cards:${frameId}:selection`}
           data-scope="choice-cards"
           data-part="selection"
           aria-hidden="true"
-          transition={indicatorTransition}
         />
       )}
     </label>

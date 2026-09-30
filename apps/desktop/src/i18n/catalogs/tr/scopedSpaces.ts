@@ -287,32 +287,9 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   addAccessNoneLeft: "Eklenebilecek herkesin zaten erişimi var.",
   addAccessHistoryLabel: "Önceki mesajları görebilir",
 
-  inviteHeading: "Birini davet et",
-  // Friend picker (MVP plan section 2.4, brief item 3): the default
-  // recipient surface is a picker over the account's own accepted friends;
-  // pasting an account id remains available for a non-friend, one toggle
-  // away.
-  inviteRecipientLabel: "Arkadaş",
-  inviteRecipientPlaceholder: "Bir arkadaş seç…",
-  inviteRecipientRequired: "Davet etmek için bir arkadaş seç.",
-  inviteNoFriends: "Henüz kabul edilmiş bir arkadaşın yok.",
-  inviteUseAccountId: "Hesap kimliği yapıştır",
-  inviteUseFriendPicker: "Arkadaş seç",
-  inviteAccountIdLabel: "Hesap kimliği",
-  inviteAccountIdPlaceholder: "64 karakterlik hesap kimliği",
-  inviteAccountIdInvalid: "Geçerli bir hesap kimliği gir.",
-  inviteCreate: "Bağlantı oluştur",
-  inviteCreating: "Davet bağlantısı oluşturuluyor…",
   copyLink: "Bağlantıyı kopyala",
   copied: "Kopyalandı",
   copyFailed: "Panoya kopyalanamadı.",
-  cancelInvite: "Daveti iptal et",
-  // Sending the just-created invite link as a direct message to its friend
-  // recipient (brief item 3's "Send in a direct message"), through the same
-  // send path the Messages composer uses.
-  inviteSendDm: "Mesaj olarak gönder",
-  inviteSendingDm: "Gönderiliyor…",
-  inviteSendDmSent: "Mesaj olarak gönderildi.",
 
   joinWithLink: "Kodla katıl",
   joinWithLinkTitle: "Bir Space'e katıl",
@@ -384,12 +361,9 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   moveChannelDown: "Kanalı aşağı taşı",
   moveChannelToCategory: "Kategoriye taşı",
 
-  // Text and voice channels (plan slice V9, owner decision 43).
+  // Text and voice channels (plan slice V9, owner decision 43); the type cards' own words are in
+  // `createForms` (`channelKindLabel`).
   channelTypeLegend: "Kanal türü",
-  channelTypeLabel: (type: "text" | "voice"): string =>
-    type === "text" ? "Metin kanalı" : "Ses kanalı",
-  channelTypeDescription: (type: "text" | "voice"): string =>
-    type === "text" ? "Mesajlar ve dosyalar" : "Canlı konuş",
 
   // The Spaces route rebuilt on the shell (plan 7.9, design-system 10.2 and 10.8).
   noSpacesNavNote: "Oluşturduğun ya da katıldığın Space'ler değiştiricide görünür.",
@@ -554,6 +528,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Arka uç geçici olarak kullanılamıyor.";
       case "device_unlock_failed":
         return "Cihazının kilidi açılamadı. Tekrar dene.";
+      case "already_in_call":
+        return "Zaten bir görüşmedesin. Önce onu bitir.";
       default:
         return "Bir şeyler ters gitti.";
     }

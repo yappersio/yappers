@@ -35,6 +35,27 @@ export const deviceMessages: MessageCatalog["devices"] = {
   inspectorTitle: "Cihaz ayrıntıları",
   closeDetails: "Cihaz ayrıntılarını kapat",
   statusLabel: "Durum",
+  nameLabel: "Ad",
+  platformLabel: "Platform",
+  addedLabel: "Eklenme",
+  lastActiveLabel: "Son etkinlik",
+  lastActiveNow: "Şimdi",
+  platform: (platform: string): string => {
+    switch (platform) {
+      case "windows":
+        return "Windows";
+      case "macos":
+        return "macOS";
+      case "linux":
+        return "Linux";
+      case "android":
+        return "Android";
+      case "ios":
+        return "iOS";
+      default:
+        return platform;
+    }
+  },
   deviceId: "Cihaz kimliği",
   keyVersion: "Anahtar sürümü",
   endpoint: "Uç nokta kimliği",

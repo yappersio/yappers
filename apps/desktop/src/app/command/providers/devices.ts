@@ -8,7 +8,7 @@ export const devicesProvider: CommandProvider = {
       context.devices.map((device) => ({
         id: `device:${device.deviceId}:${device.deviceGeneration}`,
         group: "devices",
-        title: device.deviceId.slice(0, 12),
+        title: context.deviceName(device),
         subtitle: copy.deviceSubtitle(device),
         keywords: [
           device.deviceId,

@@ -54,6 +54,7 @@ export const voiceProvider: CommandProvider = {
             subtitle: copy.voice.joinSubtitle(list.spaceName),
             keywords: [channel.name, list.spaceName, ...copy.voice.keywords],
             icon: "voice",
+            gameIcon: channel.icon,
             intent: { kind: "join-voice", spaceId: list.spaceId, channelId: channel.channelId },
             sourceRevision: context.sourceRevision,
             safeRecentDestination: false,

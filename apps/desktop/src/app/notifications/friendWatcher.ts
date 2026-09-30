@@ -29,16 +29,16 @@ export function createFriendWatcher(context: WatcherContext): Watcher {
         const names = knownMemberNames(deps.queryStore.getState().entries);
         const copy = deps.environment.copy();
         for (const contact of changes.requests) {
-          context.deliver(
-            decideFriend(context.preferences()),
-            friendRequestNotice(copy, contactDisplayName(contact, names)),
-          );
+          context.deliver(decideFriend(context.preferences()), {
+            ...friendRequestNotice(copy, contactDisplayName(contact, names)),
+            target: { kind: "person", accountId: contact.accountId },
+          });
         }
         for (const contact of changes.accepted) {
-          context.deliver(
-            decideFriend(context.preferences()),
-            friendAcceptedNotice(copy, contactDisplayName(contact, names)),
-          );
+          context.deliver(decideFriend(context.preferences()), {
+            ...friendAcceptedNotice(copy, contactDisplayName(contact, names)),
+            target: { kind: "person", accountId: contact.accountId },
+          });
         }
       };
       look();

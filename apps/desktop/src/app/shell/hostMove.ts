@@ -10,12 +10,69 @@ export interface HostState {
   scrolls: readonly (readonly [Element, number, number])[];
 }
 
-/** Records the focused element and every scrolled descendant's offsets inside `host`. */
+/** The offsets an element reported the last time it scrolled. */
+interface ScrollRecord {
+  top: number;
+  left: number;
+}
+
+// Every element that is scrolled off its origin. Weakly held: a scene that is gone for good must not
+// stay in memory because it once scrolled.
+const records = new WeakMap<Element, ScrollRecord>();
+const handles = new WeakMap<Element, WeakRef<Element>>();
+const scrolled = new Set<WeakRef<Element>>();
+
+function recordScroll(event: Event): void {
+  const target = event.target as Partial<Element> | null;
+  // The document itself scrolls too; only elements are kept. Inside a scroll event layout is clean, so
+  // these reads cost nothing.
+  if (target === null || target.nodeType !== 1) return;
+  const element = target as Element;
+  const { scrollTop: top, scrollLeft: left } = element;
+  const handle = handles.get(element);
+  if (top === 0 && left === 0) {
+    records.delete(element);
+    if (handle !== undefined) {
+      scrolled.delete(handle);
+      handles.delete(element);
+    }
+    return;
+  }
+  records.set(element, { top, left });
+  if (handle === undefined) {
+    const created = new WeakRef(element);
+    handles.set(element, created);
+    scrolled.add(created);
+  }
+}
+
+/**
+ * Records the offsets of whatever scrolls, from its scroll events: a scroll
+ * event does not bubble, but the capture phase sees it at the document. Parking
+ * a host then reads no layout: a `scrollTop` read in a commit that has already
+ * touched the document forces the whole document's style and layout early, and
+ * again after the commit (reading it on every element of a scene cost 218 ms
+ * of one warm Space trip, docs/design/perf/).
+ */
+export function trackScrolling(target: Pick<Document, "addEventListener">): void {
+  target.addEventListener("scroll", recordScroll, { capture: true, passive: true });
+}
+
+if (typeof document !== "undefined") trackScrolling(document);
+
+/** Records the focused element and the offsets of the scrolled elements inside `host`. It reads no layout. */
 export function captureHostState(host: HTMLElement): HostState {
   const active = host.ownerDocument.activeElement;
-  const scrolls = [...host.querySelectorAll("*")]
-    .filter((element) => element.scrollTop !== 0 || element.scrollLeft !== 0)
-    .map((element) => [element, element.scrollTop, element.scrollLeft] as const);
+  const scrolls: Array<readonly [Element, number, number]> = [];
+  for (const handle of scrolled) {
+    const element = handle.deref();
+    const record = element === undefined ? undefined : records.get(element);
+    if (element === undefined || record === undefined || !element.isConnected) {
+      scrolled.delete(handle);
+      continue;
+    }
+    if (host.contains(element)) scrolls.push([element, record.top, record.left]);
+  }
   return { focus: active instanceof HTMLElement && host.contains(active) ? active : null, scrolls };
 }
 

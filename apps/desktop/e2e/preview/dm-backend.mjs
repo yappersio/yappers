@@ -20,16 +20,20 @@
 // treats "sent" and "received" alike), so this is a fixture honesty fix, not
 // a visible behaviour change.
 
+import { createDmFileCommands, dmFileView } from "./dm-files-backend.mjs";
 import { LOCAL_DEVICE_ID } from "./fixtures/people.mjs";
-import { minutesAgo } from "./ids.mjs";
+import { accountId, hexId, minutesAgo } from "./ids.mjs";
 
 const PAGE_SIZE = 20;
 /** Wall-clock delay before a sent packet's own activity entry steps from "pending" to "received" (scoped-voice.mjs's own LINK_SETUP_MS is the same order of magnitude). */
 const DELIVERY_STEP_MS = 900;
+/** Friends `send_direct_message` cannot reach right now (Mert is away, Sofia does not want to be disturbed): their DM waits in the outbox, retrying. */
+const UNREACHABLE_FRIENDS = new Set([accountId("mert"), accountId("sofia")]);
 
 /** The one deliveryId/packetId scheme every view of a peer's message uses, so a sent message's own response and its later appearance in history always agree. */
 function deliveryIdFor(peerAccountId, seq) {
-  return `preview-dm-${peerAccountId.slice(0, 8)}-${seq}`;
+  // 32 hex characters, as a delivery id is on the wire (the DM file commands check the shape).
+  return hexId(`delivery:${peerAccountId}:${seq}`).slice(0, 32);
 }
 
 function packetIdFor(peerAccountId, seq) {
@@ -42,11 +46,13 @@ export function createDirectMessageBackend(world, host, mock) {
       peerAccountId,
       {
         readThroughSeq: history.readThrough,
-        messages: history.messages.map(([direction, minutes, text], index) => ({
+        messages: history.messages.map(([direction, minutes, text, files], index) => ({
           direction: direction === "out" ? "outgoing" : "incoming",
           createdAtMs: minutesAgo(minutes),
           text,
           seq: index + 1,
+          // The files the DM carries (test round 1, T29h): records `dm-files-backend.mjs` reads and changes.
+          files: files ?? [],
         })),
       },
     ]),
@@ -77,6 +83,7 @@ export function createDirectMessageBackend(world, host, mock) {
       archiveSeq: String(message.seq),
       text: message.text,
       replyTo: null,
+      attachments: (message.files ?? []).map((file, index) => dmFileView(peerAccountId, message.seq, index, file)),
     };
   }
 
@@ -93,6 +100,69 @@ export function createDirectMessageBackend(world, host, mock) {
     const revision = host.revision() + 1;
     mock.setActivity(activity, world.providerActivity, revision);
     mock.emitStateChanged(revision);
+  }
+
+  /**
+   * Sends `text` to `peerAccountId`: the message lands in the conversation and, while the network
+   * is up (`tracked`), an outbox entry follows it -- "pending", stepped to "received" when the peer
+   * is `reachable`, else "retrying" for good. `send_packet` tracks a send only while reachable.
+   */
+  function sendText(peerAccountId, text, reachable, tracked = reachable) {
+    const target = conversation(peerAccountId);
+    const seq = (target.messages.at(-1)?.seq ?? 0) + 1;
+    const createdAtMs = Date.now();
+    target.messages.push({ direction: "outgoing", createdAtMs, text, seq });
+    target.readThroughSeq = seq;
+    const deliveryId = deliveryIdFor(peerAccountId, seq);
+    const packetId = packetIdFor(peerAccountId, seq);
+    if (tracked) {
+      // Pending now, stepped to received below: `receiptVerified` stays false in the response
+      // either way (see the return below), so the projection reads this device's own
+      // retry-eligible "pending" entry until the step below flips it, exactly the two-phase tick a
+      // real send shows rather than an instant, unearned "verified".
+      const entry = {
+        deliveryId,
+        packetId,
+        localDeviceId: LOCAL_DEVICE_ID,
+        localDeviceGeneration: 1,
+        direction: "outgoing",
+        peerAccountId,
+        deliveryRevision: 1,
+        packetKind: "generic",
+        contentType: "text/plain; charset=utf-8",
+        byteCount: new TextEncoder().encode(text).length,
+        createdAtMs,
+        state: reachable ? "pending" : "retrying",
+        localDelivery: {
+          attemptCount: 1,
+          lastAttemptAtMs: createdAtMs,
+          nextRetryAtMs: reachable ? null : createdAtMs + 60_000,
+          terminalAtMs: null,
+        },
+      };
+      activity = [entry, ...activity];
+      publishActivity();
+      if (reachable) {
+        host.schedule?.(() => {
+          entry.state = "received";
+          entry.localDelivery = { ...entry.localDelivery, terminalAtMs: Date.now() };
+          publishActivity();
+        }, DELIVERY_STEP_MS);
+      }
+    }
+    return {
+      revision: host.revision(),
+      snapshot: null,
+      accountId: host.accountId(),
+      peerAccountId,
+      deliveryId,
+      packetId,
+      deliveryPath: reachable ? "direct_receipt" : "deferred",
+      receiptVerified: false,
+      outboxPending: !reachable,
+      deliveryStateDegraded: false,
+      snapshotRefreshFailed: false,
+    };
   }
 
   const commands = {
@@ -113,6 +183,23 @@ export function createDirectMessageBackend(world, host, mock) {
         readThroughSeq: readThroughSeq > 0 ? String(readThroughSeq) : null,
       };
     },
+    // The page that holds one DM (test round 1, T20 and T23): a window of messages around it, newest
+    // first, with the cursor to page older ones and whether newer ones remain.
+    get_conversation_page_around(args) {
+      const { messages, readThroughSeq } = conversation(args.peerAccountId);
+      const index = messages.findIndex((message) => deliveryIdFor(args.peerAccountId, message.seq) === args.deliveryId);
+      if (index < 0) throw { code: "message_history_failed" };
+      const end = Math.min(messages.length, index + PAGE_SIZE / 2);
+      const start = Math.max(0, end - PAGE_SIZE);
+      const page = messages.slice(start, end).reverse();
+      return {
+        revision: host.revision(),
+        messages: page.map((message) => messageView(args.peerAccountId, message)),
+        nextBeforeSeq: start > 0 ? String(page.at(-1).seq) : null,
+        readThroughSeq: readThroughSeq > 0 ? String(readThroughSeq) : null,
+        hasNewer: end < messages.length,
+      };
+    },
     mark_conversation_read(args) {
       const target = conversation(args.peerAccountId);
       target.readThroughSeq = Math.max(target.readThroughSeq, Number(args.archiveSeq));
@@ -126,62 +213,24 @@ export function createDirectMessageBackend(world, host, mock) {
       return { revision: host.revision(), removed };
     },
     send_packet(args) {
-      const target = conversation(args.peerAccountId);
       const text = new TextDecoder().decode(Uint8Array.from(args.payload));
-      const seq = (target.messages.at(-1)?.seq ?? 0) + 1;
-      const createdAtMs = Date.now();
-      target.messages.push({ direction: "outgoing", createdAtMs, text, seq });
-      target.readThroughSeq = seq;
-      const deliveryId = deliveryIdFor(args.peerAccountId, seq);
-      const packetId = packetIdFor(args.peerAccountId, seq);
-      if (!world.offline) {
-        // Pending now, stepped to received below: `receiptVerified` stays
-        // false in the response either way (see the return below), so the
-        // projection reads this device's own retry-eligible "pending" entry
-        // until the step below flips it, exactly the two-phase tick a real
-        // send shows rather than an instant, unearned "verified".
-        const entry = {
-          deliveryId,
-          packetId,
-          localDeviceId: LOCAL_DEVICE_ID,
-          localDeviceGeneration: 1,
-          direction: "outgoing",
-          peerAccountId: args.peerAccountId,
-          deliveryRevision: 1,
-          packetKind: "generic",
-          contentType: "text/plain; charset=utf-8",
-          byteCount: new TextEncoder().encode(text).length,
-          createdAtMs,
-          state: "pending",
-          localDelivery: {
-            attemptCount: 1,
-            lastAttemptAtMs: createdAtMs,
-            nextRetryAtMs: null,
-            terminalAtMs: null,
-          },
-        };
-        activity = [entry, ...activity];
-        publishActivity();
-        host.schedule?.(() => {
-          entry.state = "received";
-          entry.localDelivery = { ...entry.localDelivery, terminalAtMs: Date.now() };
-          publishActivity();
-        }, DELIVERY_STEP_MS);
-      }
-      return {
-        revision: host.revision(),
-        snapshot: null,
-        accountId: host.accountId(),
-        peerAccountId: args.peerAccountId,
-        deliveryId,
-        packetId,
-        deliveryPath: world.offline ? "deferred" : "direct_receipt",
-        receiptVerified: false,
-        outboxPending: world.offline,
-        deliveryStateDegraded: false,
-        snapshotRefreshFailed: false,
-      };
+      return sendText(args.peerAccountId, text, !world.offline);
     },
+    // `send_direct_message` (T20): the same DM, given as text; a friend it cannot reach keeps it
+    // in the outbox, "retrying", which is how a queued DM reads in `get_recent_activity`.
+    send_direct_message(args) {
+      const reachable = !world.offline && !UNREACHABLE_FRIENDS.has(args.peerAccountId);
+      return sendText(args.peerAccountId, args.text, reachable, !world.offline);
+    },
+    // Files in DMs and the conversation's shared content (test round 1, T29h and T23).
+    ...createDmFileCommands({
+      world,
+      host,
+      conversation,
+      sendText,
+      deliveryIdFor,
+      unreachable: (peerAccountId) => UNREACHABLE_FRIENDS.has(peerAccountId),
+    }),
   };
 
   return {
@@ -189,7 +238,7 @@ export function createDirectMessageBackend(world, host, mock) {
       return Object.hasOwn(commands, command);
     },
     async invoke(command, args) {
-      return structuredClone(commands[command](args ?? {}));
+      return structuredClone(await commands[command](args ?? {}));
     },
   };
 }

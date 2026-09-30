@@ -146,6 +146,7 @@ function PortaledDialog(
   // returns once the exit has played.
   useLayer(true, {
     kind: "dialog",
+    alert: props.role === "alertdialog",
     modal: true,
     closing,
     element: () => frameRef.current,

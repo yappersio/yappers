@@ -4,17 +4,22 @@
 // component only hands it what React owns -- the wording of the current language and the
 // conversation the router shows -- through refs it reads when it needs them, follows the app lock
 // (test round 1, T30; locked until the first status says otherwise, so nothing tells content
-// before the lock is known), and readies the audio on the first key or pointer press (browsers
-// start audio only after the user has touched the page). It renders nothing.
+// before the lock is known), opens the conversation of a system notification the person clicks
+// (test round 1, T5 follow-up; a click the desktop hears is checked again before it moves the
+// window anywhere), and readies the audio on the first key or pointer press (browsers start audio
+// only after the user has touched the page). It renders nothing.
 
 import { useEffect, useMemo, useRef } from "react";
 import { useLocation } from "react-router";
 
 import { followAppLock } from "../../bridge/appLockBridge";
+import { followNotificationClicks } from "../../bridge/notificationBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { parseNoticeTarget } from "./noticeTarget";
 import { createDesktopNotificationEngine } from "./notificationRuntime";
 import { installAudioPriming, soundPlayer } from "./notificationSounds";
 import { openConversationOf } from "./openConversation";
+import { useNoticeTargetOpener } from "./useNoticeTargetOpener";
 import { documentAttended } from "./windowAttention";
 
 export function NotificationOwner({ accountId }: { accountId: string }) {
@@ -23,6 +28,7 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
   const latest = useRef({ copy: messages.notifications.toast, pathname });
   latest.current = { copy: messages.notifications.toast, pathname };
   const locked = useRef(true);
+  const openTarget = useNoticeTargetOpener(accountId, locked);
 
   const engine = useMemo(
     () =>
@@ -49,6 +55,15 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
         locked.current = status.locked;
       }),
     [],
+  );
+
+  useEffect(
+    () =>
+      followNotificationClicks((text) => {
+        const target = parseNoticeTarget(text);
+        if (target !== null) openTarget(target);
+      }),
+    [openTarget],
   );
 
   useEffect(() => {

@@ -21,6 +21,7 @@ import type {
   ConversationMessageSnapshot,
   PacketDeliveryResponse,
 } from "../../bridge/backend";
+import type { DmCallLogEntry } from "../../bridge/dmCallsBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { packPalette } from "../../shared/theme/packRegistry";
 import { useAppearance } from "../../shared/theme/useAppearance";
@@ -55,10 +56,19 @@ import {
   scopedDayDetailFormat,
 } from "../scopedSpaces/scopedTimelineAdapter";
 import {
+  isCallLineGroup,
+  mergeCallLines,
+  type DirectTimelineGroup,
+} from "./calls/callTimeline";
+import { DmCallLine } from "./calls/DmCallLine";
+import {
   DeliveryIndicator,
   useDeliveryActions,
   type DeliveryActions,
 } from "./DeliveryIndicator";
+import { dmSendRetryable } from "./dmAttachmentModel";
+import { DmAttachmentView } from "./DmAttachmentView";
+import { DmPendingFiles } from "./DmPendingFiles";
 import {
   detectSpaceInviteLinkMessage,
   isEmojiOnlyMessage,
@@ -81,6 +91,8 @@ import {
   type DirectDeliveryView,
   type DirectMessageGroup,
 } from "./messagesTimelineAdapter";
+
+const NO_CALLS: readonly DmCallLogEntry[] = [];
 
 export interface MessageTimelineProps {
   /** The conversation (`conversationKey`): a new one resets the "New messages" divider. */
@@ -107,6 +119,12 @@ export interface MessageTimelineProps {
   activityItems: readonly ActivityItemSnapshot[];
   /** A delivery action ran: the projection refreshes. */
   onDeliveryChanged(): void;
+  /** This device's finished calls with the peer, oldest first: each is a line in the timeline. */
+  calls?: readonly DmCallLogEntry[];
+  /** A DM to scroll to and highlight for two seconds ("Show in chat"), by delivery id. */
+  highlightKey?: string | null;
+  /** The highlight of `deliveryId` ended: the owner clears it. */
+  onHighlightEnd?(deliveryId: string): void;
 }
 
 // ---------------------------------------------------------------------------
@@ -177,6 +195,9 @@ export function MessageTimeline({
   sendResponses,
   activityItems,
   onDeliveryChanged,
+  calls = NO_CALLS,
+  highlightKey = null,
+  onHighlightEnd,
 }: MessageTimelineProps) {
   const { localeTag, messages } = useI18n();
   const text = messages.messages;
@@ -215,6 +236,11 @@ export function MessageTimeline({
     previousGroups.current = next;
     return next;
   }, [newestFirst, rowKeys, unreadKey]);
+  // The calls' lines among them, once the history reaches back to where they happened.
+  const timelineGroups = useMemo(
+    () => mergeCallLines(groups, calls, nextBeforeSeq !== null),
+    [groups, calls, nextBeforeSeq],
+  );
   // Read while rendering rows (the groups change whenever these do).
   const pendingIds = useMemo(() => new Set(pending.map(directMessageKey)), [pending]);
   const rows = useRef({ pendingIds, rowKeys });
@@ -235,7 +261,7 @@ export function MessageTimeline({
   const dayFormat = useMemo(() => dayDividerFormat(localeTag), [localeTag]);
   const dayDetailFormat = useMemo(() => scopedDayDetailFormat(localeTag), [localeTag]);
 
-  const renderGroup = useCallback(
+  const renderMessageGroup = useCallback(
     (group: DirectMessageGroup, info: TimelineGroupInfo) => {
       const seed = group.own ? accountId : peer.accountId;
       const name = group.own ? selfName : peer.name;
@@ -284,9 +310,19 @@ export function MessageTimeline({
     ],
   );
 
+  const renderGroup = useCallback(
+    (group: DirectTimelineGroup, info: TimelineGroupInfo) =>
+      isCallLineGroup(group) ? (
+        <DmCallLine entry={group.call} timeLabel={timeFormat.format(group.startedAtMs)} />
+      ) : (
+        renderMessageGroup(group, info)
+      ),
+    [renderMessageGroup, timeFormat],
+  );
+
   // As in a channel: the label, and beside "Today" or "Yesterday" the date written out (where the look shows it).
   const dayOf = useCallback(
-    (group: DirectMessageGroup) => {
+    (group: DirectTimelineGroup) => {
       const now = Date.now();
       const detail = scopedDayDetail(group.startedAtMs, now, dayDetailFormat);
       return {
@@ -335,7 +371,7 @@ export function MessageTimeline({
 
   return (
     <HubTimeline
-      groups={groups}
+      groups={timelineGroups}
       groupKey={groupKey}
       renderGroup={renderGroup}
       head={<ConversationStart peer={peer} empty={newestFirst.length === 0} />}
@@ -357,24 +393,27 @@ export function MessageTimeline({
         retry: text.retryOlder,
       }}
       announce={announce}
+      highlightKey={highlightKey}
+      onHighlightEnd={onHighlightEnd}
     />
   );
 }
 
-function groupKey(group: DirectMessageGroup): string {
+function groupKey(group: DirectTimelineGroup): string {
   return group.key;
 }
 
-function messageCount(group: DirectMessageGroup): number {
-  return group.messages.length;
+// A call's line is no message: it never counts as one that arrived, or as the reader's own.
+function messageCount(group: DirectTimelineGroup): number {
+  return isCallLineGroup(group) ? 0 : group.messages.length;
 }
 
-function messageKeys(group: DirectMessageGroup): readonly string[] {
-  return group.messages.map(directMessageKey);
+function messageKeys(group: DirectTimelineGroup): readonly string[] {
+  return isCallLineGroup(group) ? [] : group.messages.map(directMessageKey);
 }
 
-function isOwn(group: DirectMessageGroup): boolean {
-  return group.own;
+function isOwn(group: DirectTimelineGroup): boolean {
+  return !isCallLineGroup(group) && group.own;
 }
 
 /**
@@ -496,23 +535,42 @@ const DirectMessageRow = memo(function DirectMessageRow({
   }
   const hasMenu = message.text.trim().length > 0 || actionable;
 
-  const content: MessageRowContent =
-    invite === null
-      ? { kind: "available", text: message.text }
-      : {
-          kind: "available",
-          text: null,
-          attachments: <SpaceInviteMessageCard accountId={accountId} invite={invite} />,
-        };
+  // The invitation card, and the files a message carries (test round 1, T29h), under its text.
+  const files = message.attachments;
+  const content: MessageRowContent = {
+    kind: "available",
+    text: invite === null ? message.text : null,
+    attachments:
+      invite === null && files.length === 0 ? undefined : (
+        <>
+          {invite !== null && <SpaceInviteMessageCard accountId={accountId} invite={invite} />}
+          {files.map((file) => (
+            <DmAttachmentView
+              key={file.contentId}
+              accountId={accountId}
+              peerAccountId={message.peerAccountId}
+              deliveryId={message.deliveryId}
+              attachment={file}
+            />
+          ))}
+        </>
+      ),
+  };
 
   if (pending !== undefined && pendingId !== null) {
     const tick = sendTick(pending.state);
+    const failedCode = pending.errorCode ?? "message_send_failed";
     // The same element as a confirmed row's first child, so confirming keeps the DOM row.
     return (
       <>
         <HubMessageRow
           messageKey={directMessageKey(message)}
-          content={{ kind: "available", text: message.text }}
+          content={{
+            kind: "available",
+            text: message.text,
+            attachments:
+              files.length === 0 ? undefined : <DmPendingFiles files={files} failed={pending.state === "failed"} />,
+          }}
           own
           time={time}
           metaPlacement={metaPlacement}
@@ -522,11 +580,13 @@ const DirectMessageRow = memo(function DirectMessageRow({
             pending.state === "failed" ? (
               <p data-scope="space-message" data-part="failed" data-type="caption" role="status">
                 <span data-scope="space-message" data-part="failed-text">
-                  {text.sendFailed(pending.errorCode ?? "message_send_failed")}
+                  {files.length > 0 ? messages.dmFiles.sendFailed(failedCode) : text.sendFailed(failedCode)}
                 </span>
-                <HubButton variant="link" size="xs" onClick={() => directSendQueue.retry(pendingId)}>
-                  {text.retrySend}
-                </HubButton>
+                {(files.length === 0 || dmSendRetryable(failedCode)) && (
+                  <HubButton variant="link" size="xs" onClick={() => directSendQueue.retry(pendingId)}>
+                    {text.retrySend}
+                  </HubButton>
+                )}
                 <HubButton variant="link" size="xs" onClick={() => directSendQueue.discard(pendingId)}>
                   {text.discardMessage}
                 </HubButton>

@@ -1,8 +1,10 @@
 // The onboarding stages before an account exists (design-system 10.13.2,
 // 10.13.4, 10.13.5): Entry (create, or bring an existing account by its
 // recovery words or by pairing), Import, and every state of the joiner's
-// pairing session. The pairing commands are guarded by a request token and
-// the session id, so an answer for a session that is gone changes nothing.
+// pairing session. Creating goes on to the optional password step before the
+// account exists (test round 1, T30). The pairing commands are guarded by a
+// request token and the session id, so an answer for a session that is gone
+// changes nothing.
 
 import { KeyRound, Link2, Plus } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -24,14 +26,15 @@ import { PairingFlow } from "./PairingFlow";
 
 interface OnboardingProps {
   stage: UninitializedOnboardingStage;
-  onCreate(): Promise<string | null>;
+  /** Create was chosen: the password step comes next. */
+  onCreate(): void;
   onImported(snapshot: AppSnapshot): void;
   onSelectImport(): void;
   onReturnToEntry(): void;
   onReturnToExperience(): void;
 }
 
-type Pending = "create" | "pair" | "session" | null;
+type Pending = "pair" | "session" | null;
 
 export function Onboarding({
   stage,
@@ -70,21 +73,10 @@ export function Onboarding({
     };
   }, []);
 
-  async function create() {
+  function create() {
     setOnboardingPath("create");
-    setPending("create");
     setError(null);
-    try {
-      const code = await onCreate();
-      if (code !== null) {
-        setError(copy.error(code));
-      }
-      onReturnToEntry();
-    } catch (cause) {
-      setError(copy.error(commandErrorCode(cause)));
-    } finally {
-      setPending(null);
-    }
+    onCreate();
   }
 
   async function startPairing() {
@@ -193,13 +185,7 @@ export function Onboarding({
             {copy.createDescription}
           </p>
           <div data-scope="onboarding" data-part="choice-actions">
-            <HubButton
-              variant="primary"
-              size="lg"
-              busy={pending === "create"}
-              disabled={busy}
-              onClick={() => void create()}
-            >
+            <HubButton variant="primary" size="lg" disabled={busy} onClick={create}>
               {copy.createAccount}
             </HubButton>
           </div>

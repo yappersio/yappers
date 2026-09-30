@@ -27,9 +27,8 @@ import { useStore } from "zustand";
 
 import type { AppSnapshot, ProfileSnapshot } from "../../bridge/backend";
 import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
-import { scopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
-import { toggleScopedVoiceFlag } from "../../features/scopedSpaces/scopedVoiceActions";
-import { scopedVoiceStore } from "../../features/scopedSpaces/scopedVoiceStore";
+import { toggleActiveCallFlag } from "../../features/calls/callShortcuts";
+import { DmCallChip } from "../../features/messages/calls/DmCallChip";
 import { useI18n } from "../../i18n/I18nProvider";
 
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
@@ -475,11 +474,7 @@ function useShellShortcuts({
         keys: [{ key: "m", ctrl: true, shift: true }],
         editable: true,
         modal: true,
-        run: () => {
-          if (scopedVoiceStore.getState().voice?.channel == null) return false;
-          void toggleScopedVoiceFlag(scopedVoiceStore, scopedSpaceQueryStore, "mute");
-          return true;
-        },
+        run: () => toggleActiveCallFlag("mute"),
       }),
       registerShortcut({
         scope: "shell",
@@ -487,11 +482,7 @@ function useShellShortcuts({
         keys: [{ key: "d", ctrl: true, shift: true }],
         editable: true,
         modal: true,
-        run: () => {
-          if (scopedVoiceStore.getState().voice?.channel == null) return false;
-          void toggleScopedVoiceFlag(scopedVoiceStore, scopedSpaceQueryStore, "deafen");
-          return true;
-        },
+        run: () => toggleActiveCallFlag("deafen"),
       }),
     ];
     return () => unregister.forEach((stop) => stop());
@@ -799,6 +790,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
                       detail={metrics.statusDetail}
                     />
                     {metrics.drawer && <VoiceChip accountId={accountId} spaces={spaces} />}
+                    {metrics.drawer && <DmCallChip />}
                     <SystemNav accountId={accountId} placement="trailing" />
                   </div>
                 }

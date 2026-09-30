@@ -4,7 +4,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   scopedCreateChannel,
   scopedCreateSpace,
+  scopedDeleteChannel,
+  scopedDeleteSpace,
   scopedListSpaces,
+  scopedRenameSpace,
   scopedSpaceChannels,
   scopedSpaceMembers,
   scopedUpdateChannel,
@@ -388,6 +391,71 @@ describe("scopedUpdateChannel", () => {
   });
 });
 
+describe("scopedDeleteChannel", () => {
+  const OPERATION_ID = "9".repeat(64);
+
+  it("sends the two ids and returns the deletion's operation id", async () => {
+    vi.mocked(invoke).mockResolvedValue({ operationId: OPERATION_ID });
+    const response = await scopedDeleteChannel(SPACE_ID, CHANNEL_ID);
+    expect(invoke).toHaveBeenLastCalledWith("scoped_delete_channel", {
+      spaceId: SPACE_ID,
+      channelId: CHANNEL_ID,
+    });
+    expect(response).toEqual({ operationId: OPERATION_ID });
+  });
+
+  it.each([
+    ["a bad space id", "short", CHANNEL_ID, "spaceId is invalid"],
+    ["a bad channel id", SPACE_ID, "short", "channelId is invalid"],
+  ])("refuses %s before invoking", async (_label, spaceId, channelId, message) => {
+    await expect(scopedDeleteChannel(spaceId, channelId)).rejects.toThrow(message);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("refuses a reply that is not an operation id", async () => {
+    vi.mocked(invoke).mockResolvedValue({ operationId: "short" });
+    await expect(scopedDeleteChannel(SPACE_ID, CHANNEL_ID)).rejects.toThrow();
+  });
+});
+
+describe("scopedRenameSpace", () => {
+  const OPERATION_ID = "9".repeat(64);
+
+  it("sends the new name and returns the rename's operation id", async () => {
+    vi.mocked(invoke).mockResolvedValue({ operationId: OPERATION_ID });
+    const response = await scopedRenameSpace(SPACE_ID, "Design Crew");
+    expect(invoke).toHaveBeenLastCalledWith("scoped_rename_space", {
+      spaceId: SPACE_ID,
+      name: "Design Crew",
+    });
+    expect(response).toEqual({ operationId: OPERATION_ID });
+  });
+
+  it.each([
+    ["a bad space id", "short", "Design", "spaceId is invalid"],
+    ["an empty name", SPACE_ID, "", "name is invalid"],
+  ])("refuses %s before invoking", async (_label, spaceId, name, message) => {
+    await expect(scopedRenameSpace(spaceId, name)).rejects.toThrow(message);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe("scopedDeleteSpace", () => {
+  const OPERATION_ID = "9".repeat(64);
+
+  it("sends the Space id and returns the deletion's operation id", async () => {
+    vi.mocked(invoke).mockResolvedValue({ operationId: OPERATION_ID });
+    const response = await scopedDeleteSpace(SPACE_ID);
+    expect(invoke).toHaveBeenLastCalledWith("scoped_delete_space", { spaceId: SPACE_ID });
+    expect(response).toEqual({ operationId: OPERATION_ID });
+  });
+
+  it("refuses a bad Space id before invoking", async () => {
+    await expect(scopedDeleteSpace("short")).rejects.toThrow("spaceId is invalid");
+    expect(invoke).not.toHaveBeenCalled();
+  });
+});
+
 describe("scopedSpaceMembers", () => {
   const member = {
     accountId: MEMBER_ACCOUNT_ID,
@@ -397,6 +465,8 @@ describe("scopedSpaceMembers", () => {
     membershipOperationId: MEMBERSHIP_OPERATION_ID,
     isAdmin: false,
     roleIds: [],
+    hasAvatar: false,
+    profileRevision: null,
   };
 
   it("pre-validates spaceId and returns parsed members", async () => {
@@ -420,8 +490,26 @@ describe("scopedSpaceMembers", () => {
     await expect(scopedSpaceMembers(SPACE_ID)).resolves.toEqual({ members: [admin] });
   });
 
+  it("returns a member's photo mark: whether its card has a photo, and the card's revision", async () => {
+    const withPhoto = { ...member, hasAvatar: true, profileRevision: 7 };
+    const named = { ...member, hasAvatar: false, profileRevision: 3 };
+    vi.mocked(invoke).mockResolvedValue({ members: [withPhoto, named, member] });
+    const response = await scopedSpaceMembers(SPACE_ID);
+    expect(response.members.map((entry) => [entry.hasAvatar, entry.profileRevision])).toEqual([
+      [true, 7],
+      [false, 3],
+      [false, null],
+    ]);
+  });
+
   it.each([
     ["extra member key", { members: [{ ...member, extra: true }] }],
+    ["missing hasAvatar", { members: [{ ...member, hasAvatar: undefined }] }],
+    ["missing profileRevision", { members: [{ ...member, profileRevision: undefined }] }],
+    ["non-boolean hasAvatar", { members: [{ ...member, hasAvatar: 1 }] }],
+    ["non-numeric profileRevision", { members: [{ ...member, profileRevision: "7" }] }],
+    ["negative profileRevision", { members: [{ ...member, profileRevision: -1 }] }],
+    ["fractional profileRevision", { members: [{ ...member, profileRevision: 1.5 }] }],
     ["undefined displayName", { members: [{ ...member, displayName: undefined }] }],
     ["non-string displayName", { members: [{ ...member, displayName: 1 }] }],
     ["bad membershipOperationId", { members: [{ ...member, membershipOperationId: "short" }] }],

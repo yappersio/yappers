@@ -1,0 +1,69 @@
+// The glue between a clicked system notification and the app's own navigation (test round 1, T5
+// follow-up). The facts `openNoticeTarget` judges by are read from the live stores when the click
+// arrives, and the conversation opens the way the rest of the app opens it: a channel with the
+// Space portal, a friend's messages with the peer portal, a person on the People page. The
+// decisions are `openNoticeTarget.ts`'s; this only wires them.
+
+import { useCallback, useRef, type RefObject } from "react";
+import { useNavigate } from "react-router";
+
+import { scopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
+import { useI18n } from "../../i18n/I18nProvider";
+import { toast } from "../../shared/ui/overlay/toast";
+import { canonicalStore } from "../../state/canonical/canonicalStore";
+import { useUtilityStore } from "../../state/utility/utilityStore";
+import { buildProductRoute, productLocationState } from "../router/routeDescriptors";
+import { usePeerTravel, useSpaceTravel } from "../shell/spaceTravel";
+import type { NoticeTarget } from "./noticeTarget";
+import { readNoticeTargetFacts } from "./noticeTargetFacts";
+import { openNoticeTarget, type NoticeTargetOutcome } from "./openNoticeTarget";
+
+/** Returns what to call with the target of a clicked notification. */
+export function useNoticeTargetOpener(
+  accountId: string,
+  locked: RefObject<boolean>,
+): (target: NoticeTarget) => NoticeTargetOutcome {
+  const { messages } = useI18n();
+  const travelToSpace = useSpaceTravel();
+  const travelToPeer = usePeerTravel();
+  const navigate = useNavigate();
+  const openInspector = useUtilityStore((state) => state.openInspector);
+  const latest = useRef({ messages, travelToSpace, travelToPeer, navigate, openInspector });
+  latest.current = { messages, travelToSpace, travelToPeer, navigate, openInspector };
+
+  return useCallback(
+    (target) => {
+      const openPeople = () => {
+        void latest.current.navigate(buildProductRoute({ kind: "people" }), {
+          state: productLocationState(accountId),
+        });
+      };
+      const facts = readNoticeTargetFacts(
+        { canonical: canonicalStore, queryStore: scopedSpaceQueryStore },
+        accountId,
+        locked.current,
+      );
+      return openNoticeTarget(target, facts, {
+        openChannel: (spaceId, channelId) => latest.current.travelToSpace({ spaceId, channelId }),
+        openDirect: (peerAccountId) => latest.current.travelToPeer({ peerAccountId }),
+        openFriend: (peerAccountId) => {
+          openPeople();
+          void latest.current.openInspector({
+            kind: "conversation-profile",
+            target: { accountId, peerAccountId },
+            origin: "route-fallback",
+          });
+        },
+        openPeople,
+        unavailable: () =>
+          toast.show({
+            tone: "info",
+            title: latest.current.messages.notifications.conversationGone,
+            dedupeKey: "notification-target-gone",
+            owner: "notifications",
+          }),
+      });
+    },
+    [accountId, locked],
+  );
+}

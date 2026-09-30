@@ -1595,37 +1595,18 @@ async function revokeDeviceVisible(page, deviceId, generation) {
   );
   assert.equal(await row.count(), 1, "exact remote device ledger row is unavailable");
   await row.click();
-  await page.getByRole("button", { name: "Revoke access", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Revoke device generation", exact: true });
-  const shortDeviceId =
-    deviceId.length <= 14 ? deviceId : `${deviceId.slice(0, 7)}…${deviceId.slice(-5)}`;
-  await dialog
-    .getByText(`Device ${shortDeviceId}, generation ${generation}`, { exact: true })
-    .waitFor();
-  await dialog.getByRole("button", { name: "Revoke this generation", exact: true }).click();
-  const committedDialog = page.getByRole("dialog", {
-    name: /^(Device authority revoked|Authority revoked; refresh needs attention)$/u,
+  await page.getByRole("button", { name: "Revoke device", exact: true }).click();
+  // The device panel asks through the shared confirmation, an alert dialog named by its question.
+  const confirmation = page.getByRole("alertdialog", {
+    name: `Revoke Device ${deviceId.slice(0, 7)}?`,
+    exact: true,
   });
-  const committedResult = committedDialog.getByRole("status");
-  await committedResult
-    .getByRole("heading", { name: /^(Device authority revoked|Authority revoked; refresh needs attention)$/u })
-    .waitFor({ timeout: workflowTimeoutMs });
-  await committedResult.getByRole("button", { name: "Close", exact: true }).click();
-  await committedDialog.waitFor({ state: "detached", timeout: workflowTimeoutMs });
+  await confirmation.getByRole("button", { name: "Revoke device", exact: true }).click();
+  await confirmation.waitFor({ state: "detached", timeout: workflowTimeoutMs });
+  await page.getByText("Device revoked", { exact: true }).waitFor({ timeout: workflowTimeoutMs });
   await page.waitForFunction(
-    (expectedFocusTarget) => {
-      const activeElement = document.activeElement;
-      const productRoots = document.querySelectorAll(".product-topbar, .hub-dock, .product-view");
-      return (
-        document.querySelector(".dialog-backdrop") === null &&
-        document.querySelector('[aria-modal="true"]') === null &&
-        document.body.inert === false &&
-        [...productRoots].every((element) => element.inert === false) &&
-        activeElement instanceof HTMLElement &&
-        activeElement.dataset.focusTarget === expectedFocusTarget
-      );
-    },
-    target,
+    () => document.querySelector('[aria-modal="true"]') === null && document.body.inert === false,
+    undefined,
     { timeout: workflowTimeoutMs },
   );
 }

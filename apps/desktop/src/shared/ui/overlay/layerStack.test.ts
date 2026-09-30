@@ -20,7 +20,10 @@ class FakeNode {
   }
 }
 
-function setup(focus: { active: FakeNode | null; tabbables: FakeNode[] } = { active: null, tabbables: [] }) {
+function setup(
+  focus: { active: FakeNode | null; tabbables: FakeNode[] } = { active: null, tabbables: [] },
+  aboveLayers: (target: unknown) => boolean = () => false,
+) {
   let keydown: ((event: KeyboardEvent) => void) | null = null;
   let pointerdown: ((event: PointerEvent) => void) | null = null;
   const inert: (FakeNode | null)[] = [];
@@ -37,6 +40,7 @@ function setup(focus: { active: FakeNode | null; tabbables: FakeNode[] } = { act
     activeElement: () => focus.active as unknown as HTMLElement | null,
     tabbables: () => focus.tabbables as unknown as HTMLElement[],
     containerOf: (element) => (element as unknown as FakeNode).root() as unknown as Element,
+    aboveLayers,
   };
   const stack = createLayerStack(host);
   const escape = (overrides: Partial<KeyboardEvent> = {}) => {
@@ -303,5 +307,38 @@ describe("layer stack", () => {
     const opener = new FakeNode("button") as unknown as HTMLElement;
     expect(stack.push({ ...layer(new FakeNode("a")), opener }).opener).toBe(opener);
     expect(stack.push(layer(new FakeNode("b"))).opener).toBeNull();
+  });
+
+  it("asks every open layer to close at a lock, top first, whatever its kind", () => {
+    const { stack } = setup();
+    const order: string[] = [];
+    const ask = (name: string, kind: LayerEntryOptions["kind"], modal = false) =>
+      layer(new FakeNode(name), { kind, modal, onDismiss: (reason) => order.push(`${name}:${reason}`) });
+    stack.push(ask("dialog", "dialog", true));
+    stack.push(ask("palette", "palette", true));
+    const gone = stack.push(ask("gone", "menu"));
+    const closing = stack.push(ask("closing", "popover"));
+    stack.push(ask("menu", "menu"));
+    gone.remove();
+    closing.update({ closing: true });
+    stack.closeAll("lock");
+    expect(order).toEqual(["menu:lock", "palette:lock", "dialog:lock"]);
+  });
+
+  it("never lets the lock layer's keys and presses reach a layer left open beneath it", () => {
+    const lock = new FakeNode("lock");
+    const focus = { active: lock as FakeNode | null, tabbables: [] as FakeNode[] };
+    const { stack, escape, press } = setup(focus, (target) => target === lock);
+    const dialog = layer(new FakeNode("dialog"), { kind: "dialog", modal: true });
+    stack.push(dialog);
+    const tab = escape({ key: "Tab", target: lock as unknown as EventTarget });
+    expect(tab.preventDefault).not.toHaveBeenCalled();
+    escape({ target: lock as unknown as EventTarget });
+    expect(dialog.onDismiss).not.toHaveBeenCalled();
+    press(lock);
+    expect(dialog.onDismiss).not.toHaveBeenCalled();
+    // The same keys from anywhere else still reach it.
+    escape({ target: new FakeNode("page") as unknown as EventTarget });
+    expect(dialog.onDismiss).toHaveBeenCalledWith("escape");
   });
 });

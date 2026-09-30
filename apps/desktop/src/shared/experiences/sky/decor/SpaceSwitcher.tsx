@@ -21,6 +21,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 
 import { useI18n } from "../../../../i18n/I18nProvider";
+import { SpaceImageLayer } from "../../../../features/scopedSpaces/SpaceImageLayer";
 import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
 import { switcherSections, useShownInSwitcher, useSwitcherScroller } from "../../../../app/shell/useSwitcherScroller";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
@@ -284,6 +285,7 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
             <span data-scope="switcher" data-part="thumb">
               {/* A hidden item's view stands still (no loop on an invisible element); remounted when shown. */}
               <PlaceView key={shown ? "pan" : "still"} place={item.place} w={42} h={42} framing="window" pan={shown} />
+              <SpaceImageLayer spaceId={item.spaceId} />
             </span>
             {item.refreshing && <SyncRing turning={shown} />}
             {!current && mentions !== null && (

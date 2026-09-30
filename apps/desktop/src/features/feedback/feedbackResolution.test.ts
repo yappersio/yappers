@@ -58,6 +58,7 @@ function snapshot({
                 status: deviceStatus,
                 isLocal: false,
                 irohEndpointId: null,
+                name: null, platform: null, addedAtMs: null, lastActiveAtMs: null,
               },
             ]
           : [],

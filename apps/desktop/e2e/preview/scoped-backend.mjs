@@ -18,14 +18,17 @@
 // break today's frozen parser for an existing command answers through its
 // own small command instead (each site's own comment explains why).
 
+import { dmCallBackend } from "./dm-call-backend.mjs";
 import { mailboxHandlers } from "./mailbox-backend.mjs";
 import { relayHandlers } from "./relay-backend.mjs";
 import { createScopedContext } from "./scoped-context.mjs";
 import { governanceHandlers } from "./scoped-governance.mjs";
 import { messageHandlers } from "./scoped-messages.mjs";
 import { presenceHandlers, typingScript } from "./scoped-presence.mjs";
+import { sharedContentHandlers } from "./scoped-shared-content.mjs";
 import { spaceHandlers } from "./scoped-spaces.mjs";
 import { voiceBackend } from "./scoped-voice.mjs";
+import { shortCodeHandlers } from "./short-code-backend.mjs";
 
 /**
  * `world` is `buildPreviewWorld(scenario)`; `host` is described on
@@ -36,14 +39,18 @@ export function createScopedBackend(world, host) {
   const context = createScopedContext(world, host);
   const voice = voiceBackend(context);
   const typing = typingScript(context);
+  const dmCalls = dmCallBackend(context);
   const commands = {
     ...spaceHandlers(context),
+    ...dmCalls.commands,
     ...messageHandlers(context),
+    ...sharedContentHandlers(context),
     ...governanceHandlers(context),
     ...voice.commands,
     ...presenceHandlers(context),
     ...mailboxHandlers(context),
     ...relayHandlers(context),
+    ...shortCodeHandlers(context),
   };
 
   return {
@@ -62,5 +69,7 @@ export function createScopedBackend(world, host) {
       voice.tick();
       typing.tick();
     },
+    /** From the console: `__HUB_PREVIEW__.backend.dmCall.ring("kenji")` rings this device. */
+    dmCall: dmCalls.controls,
   };
 }

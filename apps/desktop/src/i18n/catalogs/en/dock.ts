@@ -3,8 +3,6 @@ import type { DeviceSnapshot } from "../../../bridge/backend";
 export const dockMessages = {
   devices: "People and devices",
   localDevice: "This device",
-  device: (generation: number, id: string) =>
-    `Device generation ${generation}, ${id}`,
   deviceState: (state: DeviceSnapshot["status"]): string => {
     switch (state) {
       case "active":

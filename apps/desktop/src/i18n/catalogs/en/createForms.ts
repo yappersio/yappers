@@ -56,4 +56,38 @@ export const createFormsMessages = {
     `The channel was created, but it wasn't moved to this category. ${reason} Try again, or move it from the channel list.`,
   privateDescription:
     "Only the members and roles you pick read and write it. The owner and Admins always can.",
+
+  // Create channel: the type cards, the announcement's writers and the channel icon.
+  channelKindLabel: (kind: "text" | "voice" | "announcement"): string => {
+    switch (kind) {
+      case "text":
+        return "Text channel";
+      case "voice":
+        return "Voice channel";
+      case "announcement":
+        return "Announcement channel";
+    }
+  },
+  channelKindDescription: (kind: "text" | "voice" | "announcement"): string => {
+    switch (kind) {
+      case "text":
+        return "Messages and files";
+      case "voice":
+        return "Talk live";
+      case "announcement":
+        return "Everyone reads, chosen people write";
+    }
+  },
+  writersLegend: "Who can write",
+  writersDescription:
+    "Everyone in the Space can read it. You, the owner and Admins can always write; add roles or members below.",
+  channelIconLabel: "Icon",
+  channelIconDescription: "Shown before the channel's name. Optional.",
+  channelIconNone: "No icon",
+  channelIconChoose: "Choose icon",
+  channelIconChange: "Change icon",
+  channelIconRemove: "Remove icon",
+  channelIconMissing: "This icon isn't in the icon library any more. Pick another one or remove it.",
+  channelIconSaving: "Saving the icon…",
+  channelIconSaveFailed: (reason: string) => `The icon wasn't saved. ${reason}`,
 } as const;

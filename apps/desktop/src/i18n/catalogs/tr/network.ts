@@ -16,7 +16,7 @@ export const networkMessages: MessageCatalog["network"] = {
   choicesLabel: "Aktarma sunucularını seç",
   defaultRelays: "Varsayılan aktarma sunucuları",
   defaultRelaysHint:
-    "Hub'ın üzerine kurulduğu ağ kitaplığı iroh'un geliştiricileri işletir. Kurman gereken bir şey yok.",
+    "Önce Hub'ın kendi aktarma sunucusu, ardından Hub'ın üzerine kurulduğu ağ kitaplığı iroh'un geliştiricilerinin işlettiği sunucular. Kurman gereken bir şey yok.",
   ownRelays: "Kendi aktarma sunucuların",
   ownRelaysHint: "Kendi işlettiğin en fazla üç sunucu.",
   statusLabel: "Şu an",
@@ -76,6 +76,14 @@ export const networkMessages: MessageCatalog["network"] = {
   save: "Kaydet",
   saved: "Ağ ayarları kaydedildi.",
   loadError: "Ağ ayarları yüklenemedi.",
+  restartTitle: "Ağ bağlantısı yeniden başlatılsın mı?",
+  restartDescription:
+    "Bunu uygulamak Hub'ın bağlantısını bir an için yeniden başlatır. Süren sesli aramalar ve dosya aktarımları yarıda kesilir.",
+  restartInCallDescription:
+    "Şu an bir aramadasın; bunu uygulamak aramanın bağlantısını keser. Süren dosya aktarımları da yarıda kesilir.",
+  restartConfirm: "Uygula ve yeniden başlat",
+  restartStale:
+    "Sen karar verirken ayarlar değişti, bu yüzden hiçbir şey uygulanmadı. Ayarları kontrol edip yeniden uygula.",
   toastFellBack: (host: string | null): string =>
     host === null
       ? "Aktarma sunucuların yanıt vermiyor. Hub varsayılan sunuculara geçti."

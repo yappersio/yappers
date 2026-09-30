@@ -17,12 +17,11 @@
 // allowed in this module (plan 6.6).
 
 import type { LookId } from "../../../theme/experiences";
-import { switchStatusStore } from "../../../theme/experienceSwitch";
 import type { TextureCache } from "../../../theme/themePack";
 import { rasterizeSvg } from "../../../ui/art/artRaster";
 import type { LayerAnimation } from "../../../ui/motion/choreograph";
 import { EXPERIENCE_SPRINGS } from "../../../ui/motion/springs";
-import { portalStore } from "../../../ui/portal/portalStore";
+import { requestQuietIdle } from "../../../ui/portal/appQuiet";
 import { textureKey } from "../../../ui/portal/textureCache";
 import { PORTAL_LAYER_ATTRIBUTE } from "../../../ui/portal/types";
 import {
@@ -456,34 +455,13 @@ interface BakeJob {
   cancelled: boolean;
 }
 
-/** Whether no portal and no experience switch is running (the bakes keep out of their frames). */
-function quiet(): boolean {
-  return portalStore.getState().phase === "idle" && switchStatusStore.getState().phase === "idle";
-}
-
-/** Resolves once the app is quiet (no portal, no switch). */
-function whenQuiet(): Promise<void> {
-  if (quiet()) return Promise.resolve();
-  return new Promise((resolve) => {
-    const check = () => {
-      if (!quiet()) return;
-      stopPortal();
-      stopSwitch();
-      resolve();
-    };
-    const stopPortal = portalStore.subscribe(check);
-    const stopSwitch = switchStatusStore.subscribe(check);
-  });
-}
-
 /** One step's own task: an idle callback with time left in a quiet app, or the next task when urgent. */
 async function nextStep(job: BakeJob): Promise<void> {
   while (!job.urgent) {
-    await whenQuiet();
     const enough = await new Promise<boolean>((resolve) => {
-      window.requestIdleCallback((deadline) => resolve(deadline.timeRemaining() >= 8 || deadline.didTimeout));
+      requestQuietIdle((deadline) => resolve(deadline.timeRemaining() >= 8 || deadline.didTimeout));
     });
-    if (job.cancelled || (enough && quiet())) return;
+    if (job.cancelled || enough) return;
   }
   await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
 }

@@ -1,4 +1,4 @@
-import { Eraser, MoreHorizontal, Paintbrush } from "lucide-react";
+import { Eraser, Images, MoreHorizontal, Paintbrush } from "lucide-react";
 import { useRef, type Ref } from "react";
 
 import type { ContactSnapshot } from "../../bridge/backend";
@@ -9,29 +9,36 @@ import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { useUtilityStore } from "../../state/utility/utilityStore";
+import { DmCallButton } from "./calls/DmCallButton";
 import { markConversationClearOpener } from "./ClearConversationModal";
 
 /**
  * A direct conversation's stage header (design-system 10.9): the person --
  * avatar, name and the status text of their profile (never presence) -- as
- * the button that shows their profile in the context column, then
+ * the button that shows their profile in the context column, then the
+ * shared-content button (their media, files and links in the context column,
+ * test round 1, T23), the call button (a voice call with the person),
  * Appearance, and More (clear this device's copy), sized and dressed as the
- * channel header's tools (`channel-header` / `tool`). The visually hidden
- * heading names the stage and takes focus when the conversation is opened
- * from the keyboard.
+ * channel header's tools
+ * (`channel-header` / `tool`). The visually hidden heading names the stage
+ * and takes focus when the conversation is opened from the keyboard.
  */
 export function ConversationHeader({
   accountId,
   contact,
   appearanceOpen,
+  sharedOpen,
   onShowProfile,
+  onToggleShared,
   onToggleAppearance,
   headingRef,
 }: {
   accountId: string;
   contact: ContactSnapshot;
   appearanceOpen: boolean;
+  sharedOpen: boolean;
   onShowProfile(trigger: HTMLElement): void;
+  onToggleShared(): void;
   onToggleAppearance(trigger: HTMLElement): void;
   headingRef: Ref<HTMLHeadingElement>;
 }) {
@@ -86,6 +93,19 @@ export function ConversationHeader({
         </span>
       </button>
       <div data-scope="messages-header" data-part="actions">
+        <span data-scope="channel-header" data-part="tool" data-tool="shared">
+          <HubIconButton
+            size="md"
+            label={messages.sharedContent.open}
+            pressed={sharedOpen}
+            shortcut={{ keys: [messages.shell.keys.ctrl, messages.shell.keys.shift, messages.shell.keys.names.f] }}
+            icon={<Images aria-hidden="true" />}
+            onClick={onToggleShared}
+          />
+        </span>
+        <span data-scope="channel-header" data-part="tool">
+          <DmCallButton peerAccountId={contact.accountId} name={name} />
+        </span>
         <span data-scope="channel-header" data-part="tool">
           <HubIconButton
             size="md"

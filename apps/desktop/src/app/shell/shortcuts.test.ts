@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  isShortcutListed,
   SHORTCUT_IDS,
   SHORTCUT_TABLE,
   createShortcutRegistry,
@@ -113,6 +114,44 @@ describe("shortcut registry", () => {
     expect(event.preventDefault).not.toHaveBeenCalled();
   });
 
+  // Test round 1, T30: while the app lock covers the app, the lock screen owns the keyboard.
+  it("runs nothing while the app lock covers the app, not even a key that works in text fields and dialogs", () => {
+    const registry = createShortcutRegistry();
+    const palette = vi.fn();
+    const mute = vi.fn();
+    registry.register({ scope: "shell", id: "palette", keys: [{ key: "k", ctrl: true }], editable: true, modal: true, run: palette });
+    registry.register({ scope: "layer", id: "mute", keys: [{ key: "m", ctrl: true, shift: true }], editable: true, modal: true, run: mute });
+    const locked = { editable: true, modal: true, capturing: false, locked: true };
+    const event = key({ key: "k", ctrlKey: true });
+    expect(registry.dispatch(event, locked)).toBe(false);
+    expect(registry.dispatch(key({ key: "m", ctrlKey: true, shiftKey: true }), locked)).toBe(false);
+    expect(palette).not.toHaveBeenCalled();
+    expect(mute).not.toHaveBeenCalled();
+    // The key is left alone for the lock screen's own field.
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    // The same keys run again once the app is unlocked.
+    expect(registry.dispatch(key({ key: "k", ctrlKey: true }), { ...locked, locked: false })).toBe(true);
+    expect(palette).toHaveBeenCalledOnce();
+  });
+
+  it("lets a Ctrl+L that locks nothing (no app password) pass on unhandled", () => {
+    const registry = createShortcutRegistry();
+    let passwordSet = false;
+    const lock = vi.fn(() => {
+      if (!passwordSet) return false;
+      return true;
+    });
+    registry.register({ scope: "shell", id: "lock", keys: [{ key: "l", ctrl: true }], editable: true, modal: true, run: lock });
+    const context = { editable: true, modal: false, capturing: false, locked: false };
+    const without = key({ key: "l", ctrlKey: true });
+    expect(registry.dispatch(without, context)).toBe(false);
+    expect(without.preventDefault).not.toHaveBeenCalled();
+    passwordSet = true;
+    const withPassword = key({ key: "l", ctrlKey: true });
+    expect(registry.dispatch(withPassword, context)).toBe(true);
+    expect(withPassword.preventDefault).toHaveBeenCalled();
+  });
+
   it("skips auto-repeat unless asked", () => {
     const registry = createShortcutRegistry();
     const run = vi.fn();
@@ -127,6 +166,15 @@ describe("shortcut table", () => {
   it("lists every shortcut of design-system 8.4 once, in a group", () => {
     expect(new Set(SHORTCUT_IDS).size).toBe(SHORTCUT_IDS.length);
     for (const id of SHORTCUT_IDS) expect(SHORTCUT_TABLE[id].group).toMatch(/navigation|messages|voice|general/);
+  });
+
+  it("has Ctrl+L to lock the app in the general group, listed only with an app password", () => {
+    expect(SHORTCUT_TABLE.lock).toEqual({ group: "general", display: [{ key: "l", ctrl: true }] });
+    expect(isShortcutListed("lock", false)).toBe(false);
+    expect(isShortcutListed("lock", true)).toBe(true);
+    for (const id of SHORTCUT_IDS.filter((candidate) => candidate !== "lock")) {
+      expect(isShortcutListed(id, false)).toBe(true);
+    }
   });
 
   it("names keys from the catalog, never by uppercasing in script", () => {

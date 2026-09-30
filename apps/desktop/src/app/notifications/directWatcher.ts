@@ -46,14 +46,14 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
     if (newest === undefined || contact === undefined) return;
     const delivery = decideDirectMessage(context.preferences(), context.attention(), peerAccountId);
     if (delivery === null) return;
-    context.deliver(
-      delivery,
-      directNotice(deps.environment.copy(), {
+    context.deliver(delivery, {
+      ...directNotice(deps.environment.copy(), {
         sender: contactDisplayName(contact, knownMemberNames(deps.queryStore.getState().entries)),
         text: newest.text,
         showContent: context.preferences().showContent,
       }),
-    );
+      target: { kind: "direct", peerAccountId },
+    });
   }
 
   return {

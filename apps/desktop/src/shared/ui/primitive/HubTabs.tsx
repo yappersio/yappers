@@ -1,7 +1,6 @@
 import { Activity, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { motion } from "motion/react";
 
-import { useIndicatorTransition } from "./HubSegmented";
+import { SlidingIndicator } from "./HubSegmented";
 import { tabsMoveFocus, tabsNeighborAfterClose, type TabsOrientation } from "./tabsModel";
 import { isAppShortcutChord } from "./toolbarModel";
 
@@ -50,7 +49,6 @@ export function HubTabs({
   const [focusId, setFocusId] = useState(value);
   const listRef = useRef<HTMLDivElement>(null);
   const groupId = useId();
-  const indicatorTransition = useIndicatorTransition();
 
   useEffect(() => {
     setFocusId(value);
@@ -161,12 +159,11 @@ export function HubTabs({
                 </button>
               )}
               {selected && (
-                <motion.span
-                  layoutId={`tabs:${groupId}:indicator`}
+                <SlidingIndicator
+                  group={`tabs:${groupId}:indicator`}
                   data-scope="tabs"
                   data-part="indicator"
                   aria-hidden="true"
-                  transition={indicatorTransition}
                 />
               )}
             </div>

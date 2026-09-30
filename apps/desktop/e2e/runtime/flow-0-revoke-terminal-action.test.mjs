@@ -1,27 +1,29 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-const smokeSource = await readFile(
-  new URL("../flow-0-product-dom-smoke.mjs", import.meta.url),
-  "utf8",
-);
-const modalSource = await readFile(
-  new URL("../../src/features/devices/RevokeModal.tsx", import.meta.url),
-  "utf8",
-);
-const copySource = await readFile(
-  new URL("../../src/i18n/catalogs/en/devices.ts", import.meta.url),
-  "utf8",
-);
+// A source-level contract between the flow 0 smoke's revoke helper and the device panel it drives:
+// the panel asks through the shared confirmation and, once it is confirmed, shows a toast. The
+// smoke's labels must be the catalog's, the helper must wait for the confirmation to leave, and
+// A1's product navigation may follow only after that.
 
-assert.match(copySource, /revokeCommittedTitle: "Device authority revoked"/u);
-assert.match(
-  copySource,
-  /revokeCommittedDegradedTitle: "Authority revoked; refresh needs attention"/u,
-);
-assert.match(modalSource, /className=\{`device-revoke-result/u);
-assert.match(modalSource, /role="status"/u);
-assert.match(modalSource, /messages\.common\.close/u);
+const source = (path) => readFile(new URL(path, import.meta.url), "utf8");
+
+const smokeSource = await source("../flow-0-product-dom-smoke.mjs");
+const inspectorSource = await source("../../src/features/devices/DeviceInspector.tsx");
+const requestSource = await source("../../src/features/devices/deviceRevoke.ts");
+const modelSource = await source("../../src/features/devices/deviceModel.ts");
+const copySource = await source("../../src/i18n/catalogs/en/devices.ts");
+
+assert.match(copySource, /revokeDevice: "Revoke device"/u);
+assert.match(copySource, /revoked: "Device revoked"/u);
+assert.match(copySource, /revokeConfirmTitle: \(name: string\) => `Revoke \$\{name\}\?`/u);
+assert.match(copySource, /deviceName: \(shortDeviceId: string\) => `Device \$\{shortDeviceId\}`/u);
+assert.match(modelSource, /DEVICE_LABEL_LENGTH = 7;/u);
+
+assert.match(requestSource, /confirmLabel: text\.revokeDevice/u);
+assert.match(requestSource, /tone: "danger"/u);
+assert.match(inspectorSource, /await confirm\(\s*deviceRevokeRequest\(/u);
+assert.match(inspectorSource, /toast\.show\(\{ tone: "positive", title: text\.revoked \}\)/u);
 
 const helperStart = smokeSource.indexOf("async function revokeDeviceVisible(");
 const helperEnd = smokeSource.indexOf("async function attemptRevokedAuthoring(", helperStart);
@@ -30,32 +32,25 @@ const helper = smokeSource.slice(helperStart, helperEnd);
 
 assert.match(helper, /data-focus-target/u);
 assert.match(helper, /assert\.equal\(await row\.count\(\), 1/u);
-assert.match(helper, /Device \$\{shortDeviceId\}, generation \$\{generation\}/u);
-assert.equal((helper.match(/Revoke this generation/gu) ?? []).length, 1);
-assert.match(
-  helper,
-  /const committedDialog = page\.getByRole\("dialog", \{\s*name: \/\^\(Device authority revoked\|Authority revoked; refresh needs attention\)\$\/u/u,
-  "terminal dialog must use its committed accessible name",
+assert.equal(
+  (helper.match(/getByRole\("button", \{ name: "Revoke device", exact: true \}\)/gu) ?? []).length,
+  2,
+  "the helper presses Revoke device in the panel, then in the confirmation",
 );
 assert.match(
   helper,
-  /const committedResult = committedDialog\.getByRole\("status"\)/u,
-  "terminal action must be scoped to the semantic committed result",
+  /const confirmation = page\.getByRole\("alertdialog", \{\s*name: `Revoke Device \$\{deviceId\.slice\(0, 7\)\}\?`,\s*exact: true,\s*\}\);/u,
+  "the confirmation must be found by its question",
 );
 assert.match(
   helper,
-  /committedResult\s*\.getByRole\("heading", \{ name: \/\^\(Device authority revoked\|Authority revoked; refresh needs attention\)\$\/u \}\)\s*\.waitFor/u,
-  "exact committed heading must be visible in the committed result",
+  /confirmation\.getByRole\("button", \{ name: "Revoke device", exact: true \}\)\.click\(\)/u,
+  "the confirming press must be scoped to the confirmation",
 );
-assert.match(
-  helper,
-  /committedResult\.getByRole\("button", \{ name: "Close", exact: true \}\)\.click/u,
-  "visible committed-result Close must terminate presentation",
-);
-assert.match(helper, /committedDialog\.waitFor\(\{ state: "detached"/u);
-assert.match(helper, /document\.querySelector\("\.dialog-backdrop"\) === null/u);
+assert.match(helper, /confirmation\.waitFor\(\{ state: "detached"/u);
+assert.match(helper, /getByText\("Device revoked", \{ exact: true \}\)\.waitFor/u);
 assert.match(helper, /document\.querySelector\('\[aria-modal="true"\]'\) === null/u);
-assert.match(helper, /activeElement\.dataset\.focusTarget === expectedFocusTarget/u);
+assert.match(helper, /document\.body\.inert === false/u);
 assert.doesNotMatch(helper, /force:\s*true|waitForTimeout|setTimeout|\.remove\(\)/u);
 
 const phaseStart = smokeSource.indexOf('phase = "revoke_a2_and_continue"');
@@ -65,7 +60,7 @@ const phase = smokeSource.slice(phaseStart, phaseEnd);
 assert.ok(
   phase.indexOf("await revokeDeviceVisible(") <
     phase.indexOf('await openConversation(app("a1").page'),
-  "A1 product navigation must follow terminal modal cleanup",
+  "A1 product navigation must follow the confirmation's cleanup",
 );
 
 process.stdout.write("Flow 0 revoke terminal action contract passed.\n");

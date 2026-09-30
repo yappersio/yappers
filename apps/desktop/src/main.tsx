@@ -1,3 +1,7 @@
+// The cascade layer order comes first. The app's modules import stylesheets of their own
+// (GameIcon, the icon picker), which reach the browser before `styles/index.css`; the first
+// layer statement the browser reads fixes the order of every layer, so it must be this one.
+import "./styles/layers.css";
 // macOS WKWebView has no requestIdleCallback; the polyfill adds it before the app mounts.
 // The script path skips the package's looser typings, so lib.dom's IdleDeadline types stay.
 import "requestidlecallback-polyfill/index.js";

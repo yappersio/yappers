@@ -28,6 +28,7 @@ import { BUILD_VERSION } from "../../../../app/shell/buildInfo";
 import type { SwitcherItem, SwitcherSpaceItem } from "../../../../app/shell/switcherModel";
 import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
 import { useShownInSwitcher, useSwitcherScroller } from "../../../../app/shell/useSwitcherScroller";
+import { useSpaceIconUrl } from "../../../../features/scopedSpaces/spaceImages";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
 import { userTextLang } from "../../../theme/userTextLang";
@@ -80,11 +81,13 @@ function useDoorGlitch(ref: RefObject<HTMLElement | null>, spaceId: string, stil
 
 function DoorArt({ item, still }: { item: SwitcherSpaceItem; still: boolean }) {
   const art = usePlaceArt({ place: item.place, kind: "thumb", size: DOOR_ART_PX });
+  // The Space's uploaded icon (test round 1, T9) takes the door's art, under the same duotone.
+  const icon = useSpaceIconUrl(item.spaceId);
   // A new ref when the door turns still or starts to glitch, so the ambient
   // loop is rebuilt (only doors that are neither current nor hidden glitch).
   const glitch = useMemo(() => createRef<HTMLSpanElement>(), [still]);
   useDoorGlitch(glitch, item.spaceId, still);
-  const url = art.status === "url" ? art.url : null;
+  const url = icon ?? (art.status === "url" ? art.url : null);
   const picture = url === null ? null : <img data-scope="relay-door" data-part="image" src={url} alt="" draggable={false} />;
   return (
     <span data-scope="relay-door" data-part="art" aria-hidden="true">

@@ -70,4 +70,38 @@ describe("HubMenu markup", () => {
     expect(html).toMatch(/aria-disabled="true"[^>]*data-disabled=""[^>]*data-part="item" data-tone="danger"/);
     expect(html).not.toMatch(/role="menuitem"[^>]* disabled=""/);
   });
+
+  it("renders a slider entry as one row of the menu, its thumb the row", () => {
+    const html = renderToStaticMarkup(
+      createElement(HubMenu, {
+        label: "Actions for Ada",
+        portal: false,
+        defaultOpen: true,
+        items: [
+          {
+            kind: "slider",
+            id: "volume",
+            label: "Volume",
+            value: 120,
+            min: 0,
+            max: 200,
+            step: 5,
+            format: (value: number) => `${value}%`,
+            description: "This volume could not be saved.",
+            onValueChange: () => undefined,
+          },
+          { id: "mute", label: "Mute for me", onSelect: () => undefined },
+        ],
+      }),
+    );
+    expect(html).toContain('data-part="slider-item"');
+    expect(html).toMatch(/role="slider"[^>]*tabindex="-1"/);
+    expect(html).toContain('aria-valuenow="120"');
+    expect(html).toContain('aria-valuemin="0"');
+    expect(html).toContain('aria-valuemax="200"');
+    expect(html).toContain('aria-valuetext="120%"');
+    expect(html).toMatch(/id="[^"]*-row-volume"[^>]*data-menu-row=""/);
+    expect(html).toContain("This volume could not be saved.");
+    expect(html).toContain('role="menuitem"');
+  });
 });

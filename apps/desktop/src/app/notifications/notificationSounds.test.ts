@@ -3,12 +3,14 @@ import { describe, expect, it, vi } from "vitest";
 import { EXPERIENCE_IDS } from "../../shared/theme/experiences";
 import {
   SOUND_COOLDOWN_MS,
+  SUSPEND_GRACE_MS,
   createNotificationSounds,
   createSoundPlayer,
   installAudioPriming,
   volumeLevel,
   type SoundContext,
   type SoundPlayer,
+  type SoundTimers,
 } from "./notificationSounds";
 import { SOUND_KINDS, SOUND_PALETTES, type SoundKind, type SoundVoice } from "./soundPalettes";
 
@@ -45,6 +47,7 @@ function fakeContext(state: "running" | "suspended" = "running") {
     state,
     destination: node(),
     resume: vi.fn(() => Promise.resolve()),
+    suspend: vi.fn(() => Promise.resolve()),
     createDynamicsCompressor: () => ({
       ...node(),
       threshold: param(),
@@ -84,7 +87,7 @@ function fakeContext(state: "running" | "suspended" = "running") {
 }
 
 describe("the palettes", () => {
-  it("cover every look with all six sounds", () => {
+  it("cover every look with every sound", () => {
     expect(Object.keys(SOUND_PALETTES).sort()).toEqual([...EXPERIENCE_IDS].sort());
     for (const experience of EXPERIENCE_IDS) {
       for (const kind of SOUND_KINDS) {
@@ -126,6 +129,16 @@ describe("the palettes", () => {
     for (const experience of EXPERIENCE_IDS) {
       const scores = SOUND_KINDS.map((kind) => JSON.stringify(SOUND_PALETTES[experience][kind]));
       expect(new Set(scores).size, experience).toBe(SOUND_KINDS.length);
+    }
+  });
+
+  it("make a call's ring a phrase that fills a second or more and its ringback a softer one", () => {
+    const loudest = (voices: readonly SoundVoice[]) =>
+      voices.reduce((peak, voice) => Math.max(peak, voice.peak), 0);
+    for (const experience of EXPERIENCE_IDS) {
+      const { ring, ringback } = SOUND_PALETTES[experience];
+      expect(scoreLength(ring), `${experience} ring`).toBeGreaterThanOrEqual(1);
+      expect(loudest(ringback), `${experience} ringback`).toBeLessThan(loudest(ring));
     }
   });
 });
@@ -335,6 +348,16 @@ describe("the notification sounds", () => {
     expect(played.map((entry) => entry.kind)).toEqual(["voiceLeave", "message", "friendRequest", "direct", "mention"]);
   });
 
+  it("lets a ring through over everything, and drops a ringback behind any news", () => {
+    const { sounds, played, tick } = setup();
+    sounds.play("mention");
+    tick(10);
+    sounds.play("ringback");
+    tick(10);
+    sounds.play("ring");
+    expect(played.map((entry) => entry.kind)).toEqual(["mention", "ring"]);
+  });
+
   it("does not start a cooldown for a sound that did not play", () => {
     const player: SoundPlayer = { play: vi.fn(() => false), prime: () => undefined };
     const sounds = createNotificationSounds({
@@ -378,5 +401,99 @@ describe("installAudioPriming", () => {
     remove();
     expect(listeners.size).toBe(0);
     expect(prime).not.toHaveBeenCalled();
+  });
+});
+
+describe("the audio context rests", () => {
+  /** Timers the test fires by hand, keyed by their delay. */
+  function manualTimers() {
+    const pending = new Map<number, { callback: () => void; ms: number }>();
+    let next = 0;
+    const timers: SoundTimers = {
+      set(callback, ms) {
+        next += 1;
+        pending.set(next, { callback, ms });
+        return next;
+      },
+      clear(handle) {
+        pending.delete(handle as number);
+      },
+    };
+    const only = () => {
+      expect(pending.size).toBe(1);
+      return [...pending.values()][0];
+    };
+    // A timer that fires is gone, as a real one is.
+    const fire = () => {
+      const due = [...pending.values()];
+      pending.clear();
+      due.forEach((timer) => timer.callback());
+    };
+    return { timers, pending, only, fire };
+  }
+
+  /** The score's wall-clock rest: its end after a start 10 ms ahead, a stop margin, and the grace. */
+  const restAfter = (voices: readonly SoundVoice[]) => (0.01 + scoreLength(voices) + 0.03) * 1_000 + SUSPEND_GRACE_MS;
+
+  it("suspends the context once the last sound's tail and the grace have passed", () => {
+    const fake = fakeContext();
+    const { timers, only, fire, pending } = manualTimers();
+    createSoundPlayer(() => fake.context, timers).play("message", "sky", 80);
+    expect(only().ms).toBeCloseTo(restAfter(SOUND_PALETTES.sky.message), 6);
+    expect(fake.raw.suspend).not.toHaveBeenCalled();
+    fire();
+    expect(fake.raw.suspend).toHaveBeenCalledTimes(1);
+    expect(pending.size).toBe(0);
+  });
+
+  it("a later sound moves the suspension out: one timer, at the end of the longer score", () => {
+    const fake = fakeContext();
+    const { timers, only } = manualTimers();
+    const player = createSoundPlayer(() => fake.context, timers);
+    player.play("message", "sky", 80);
+    player.play("ring", "sky", 80);
+    expect(only().ms).toBeCloseTo(restAfter(SOUND_PALETTES.sky.ring), 6);
+    // A shorter sound after it does not pull the suspension back.
+    player.play("message", "sky", 80);
+    expect(only().ms).toBeCloseTo(restAfter(SOUND_PALETTES.sky.ring), 6);
+  });
+
+  it("resumes a suspended context for the next sound, and rests again after it", async () => {
+    const fake = fakeContext();
+    fake.raw.suspend.mockImplementation(() => {
+      fake.raw.state = "suspended";
+      return Promise.resolve();
+    });
+    const { timers, fire, only } = manualTimers();
+    const player = createSoundPlayer(() => fake.context, timers);
+    player.play("message", "sky", 80);
+    fire();
+    expect(fake.raw.state).toBe("suspended");
+    expect(fake.raw.resume).not.toHaveBeenCalled();
+    expect(player.play("mention", "sky", 80)).toBe(true);
+    expect(fake.raw.resume).toHaveBeenCalledTimes(1);
+    expect(only().ms).toBeGreaterThan(SUSPEND_GRACE_MS);
+  });
+
+  it("rests after the priming press too, with only the grace to wait", () => {
+    const fake = fakeContext();
+    const { timers, only } = manualTimers();
+    createSoundPlayer(() => fake.context, timers).prime();
+    expect(only().ms).toBe(SUSPEND_GRACE_MS);
+  });
+
+  it("leaves a context that is not running alone, and survives one that refuses to suspend", async () => {
+    const asleep = fakeContext("suspended");
+    const first = manualTimers();
+    createSoundPlayer(() => asleep.context, first.timers).play("message", "sky", 80);
+    first.fire();
+    expect(asleep.raw.suspend).not.toHaveBeenCalled();
+
+    const stubborn = fakeContext();
+    stubborn.raw.suspend.mockReturnValue(Promise.reject(new Error("not allowed")));
+    const second = manualTimers();
+    createSoundPlayer(() => stubborn.context, second.timers).play("message", "sky", 80);
+    expect(() => second.fire()).not.toThrow();
+    await Promise.resolve();
   });
 });

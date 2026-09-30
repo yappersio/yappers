@@ -3,7 +3,7 @@ import { ChevronRight, Laptop } from "lucide-react";
 import type { DeviceSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { DeviceStateCue } from "./DeviceStateCue";
-import { deviceLabel, orderedDevices, type DeviceTarget } from "./deviceModel";
+import { deviceDisplayName, orderedDevices, type DeviceTarget } from "./deviceModel";
 
 /**
  * The device ledger (design-system 10.15, N): every device as a two-line row
@@ -36,9 +36,7 @@ export function DeviceLedger({
       </div>
       <ol className="device-ledger-list">
         {ordered.map((device) => {
-          const name = device.isLocal
-            ? messages.devices.localDevice
-            : messages.devices.deviceName(deviceLabel(device.deviceId));
+          const name = deviceDisplayName(device, messages.devices);
           const isSelected =
             selected !== null &&
             selected.deviceId === device.deviceId &&

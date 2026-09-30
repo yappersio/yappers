@@ -1,8 +1,9 @@
 // Identity strip (design-system 9.7): the bottom of the nav column -- your
 // avatar (generated art) with a presence square, and a button with your
 // display name, a secondary line (your status text, else "This device") and
-// this device's node id, which opens Edit profile; then Settings. Mute and
-// Deafen live in the voice panel above it while this device is in a voice
+// this device's node id, which opens Edit profile; then the lock button
+// (only while an app password is set; test round 1, T30) and Settings. Mute
+// and Deafen live in the voice panel above it while this device is in a voice
 // channel (owner 2026-09-28: the strip no longer repeats them). The presence
 // square states only what this device knows of itself: online while its
 // network runs.
@@ -11,6 +12,7 @@ import { Settings } from "lucide-react";
 import { useNavigate } from "react-router";
 
 import type { ProfileSnapshot } from "../../bridge/backend";
+import { LockButton } from "../../features/lock/LockButton";
 import { useI18n } from "../../i18n/I18nProvider";
 import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
@@ -88,6 +90,7 @@ export function IdentityStrip({ accountId, profile, deviceId, online }: Identity
         )}
       </button>
       <div data-scope="identity-strip" data-part="actions">
+        <LockButton />
         <HubIconButton
           size="sm"
           label={text.settings}

@@ -6,13 +6,9 @@
  * --hub-icon-picker-grid-max to change how tall the grid grows before it scrolls. Only
  * transform is animated (the press); reduced motion removes it.
  *
- * The component imports this file, so a build can put it ahead of styles/layers.css; the
- * statement below restates that file's layer order (the same list), so the order comes out
- * right whichever of the two the browser reads first.
+ * The component imports this file, ahead of styles/index.css; main.tsx imports styles/layers.css
+ * before it, so the layer order is set and this file only names the layers it fills.
  */
-@layer hub.legacy, hub.reset, hub.tokens, hub.base, hub.components, hub.features, hub.skins,
-  hub.a11y;
-
 @layer hub.components {
   [data-scope="icon-picker"][data-part="root"] {
     display: grid;

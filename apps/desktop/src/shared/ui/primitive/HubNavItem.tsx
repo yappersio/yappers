@@ -1,8 +1,7 @@
 import type { MouseEventHandler, ReactNode } from "react";
 import { NavLink } from "react-router";
-import { motion } from "motion/react";
 
-import { useIndicatorTransition } from "./HubSegmented";
+import { SlidingIndicator } from "./HubSegmented";
 
 export interface HubNavItemProps {
   to: string;
@@ -31,7 +30,6 @@ export interface HubNavItemProps {
  * router's own element.
  */
 export function HubNavItem({ to, state, icon, label, meta, end, layoutId, className, onClick }: HubNavItemProps) {
-  const indicatorTransition = useIndicatorTransition();
   return (
     <NavLink
       to={to}
@@ -60,13 +58,7 @@ export function HubNavItem({ to, state, icon, label, meta, end, layoutId, classN
             </span>
           )}
           {isActive && layoutId !== undefined && (
-            <motion.span
-              layoutId={layoutId}
-              data-scope="nav-item"
-              data-part="selection"
-              aria-hidden="true"
-              transition={indicatorTransition}
-            />
+            <SlidingIndicator group={layoutId} data-scope="nav-item" data-part="selection" aria-hidden="true" />
           )}
         </span>
       )}

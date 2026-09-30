@@ -64,6 +64,8 @@ describe("this device's own voice cues", () => {
       transmitHeld: false,
       inputDeviceId: null,
       outputDeviceId: null,
+      aiNoiseSuppression: true,
+      inputSensitivity: 0,
     });
     expect(sounds(harness)).toEqual([]);
   });

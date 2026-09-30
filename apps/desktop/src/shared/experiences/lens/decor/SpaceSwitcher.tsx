@@ -25,6 +25,7 @@ import { useStore } from "zustand";
 
 import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
 import { switcherSections, useShownInSwitcher, useSwitcherScroller } from "../../../../app/shell/useSwitcherScroller";
+import { SpaceImageLayer } from "../../../../features/scopedSpaces/SpaceImageLayer";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
@@ -59,6 +60,7 @@ function LensGlass({ item, size }: { item: Extract<SpaceSwitcherProps["items"][n
       {item.syncing === null && (
         <Aperture place={item.place} w={glass} h={glass} width={framings.lens.k * glass} f={framings.lens.f} soft part="lens" />
       )}
+      <SpaceImageLayer spaceId={item.spaceId} />
     </span>
   );
 }

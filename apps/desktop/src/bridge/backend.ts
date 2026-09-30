@@ -84,6 +84,16 @@ export interface DeviceSnapshot {
   status: "active" | "revoked" | "conflict" | "inactive";
   isLocal: boolean;
   irohEndpointId: string | null;
+  // The four below are what this machine knows of the device beyond the account's own records
+  // (`src-tauri/src/state/device_book.rs`); `null` where it does not know.
+  /** The host name of the machine: this device's own, as another device's is on its own machine. */
+  name: string | null;
+  /** The operating system as Rust names it ("windows", "macos", "linux"): this device's own. */
+  platform: string | null;
+  /** When this machine saw the device join the account. */
+  addedAtMs: number | null;
+  /** The last time the device was seen active: now, for this device. */
+  lastActiveAtMs: number | null;
 }
 
 export interface AppSnapshot {
@@ -238,8 +248,13 @@ export interface ContentResourceSettings {
   retentionMs: number;
   networkSignal: "allowed" | "constrained" | "unknown";
   batterySignal: "allowed" | "constrained" | "unknown";
+  /** Copies of other people's files this device keeps: what the limits govern. */
   ciphertextBytes: number;
   contentCount: number;
+  /** The user's own uploads, always kept and served. */
+  ownCiphertextBytes: number;
+  ownContentCount: number;
+  /** Whether this device reshares copies right now. */
   decision:
     | "allowed"
     | "disabled"
@@ -247,8 +262,6 @@ export interface ContentResourceSettings {
     | "bandwidth_limit"
     | "network_constrained"
     | "battery_constrained"
-    | "disk_limit"
-    | "content_count_limit"
     | "serve_concurrency_limit";
 }
 
