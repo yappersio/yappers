@@ -85,6 +85,8 @@ use attachment_selections::AttachmentSelectionRegistry;
 pub use attachment_selections::{
     DiscardSpaceAttachmentSelectionResponse, PickSpaceAttachmentsResponse,
 };
+mod composer_attachments;
+pub use composer_attachments::AttachmentSelectionBase;
 mod device;
 pub use device::DeviceRevokeResponse;
 mod device_book;
@@ -186,6 +188,9 @@ pub struct DesktopState {
     #[cfg(test)]
     content_test_gates: AsyncMutex<attachment_selections::DesktopContentTestGates>,
     attachment_selections: Mutex<AttachmentSelectionRegistry>,
+    /// The files the operating system dropped on the window, which a drop may add to a
+    /// selection (test round 1, wave 4; see `state/composer_attachments.rs`).
+    dropped_paths: Mutex<composer_attachments::DroppedPaths>,
     /// This session's running and failed DM file fetches (test round 1,
     /// T29h; see `state/dm_attachments.rs`).
     dm_attachment_transfers: Mutex<DmAttachmentTransfers>,
@@ -661,6 +666,16 @@ pub enum DesktopStateError {
     SpaceAttachmentSelectionEntropyUnavailable,
     SpaceAttachmentPickerUnavailable,
     SpaceAttachmentSourceUnavailable,
+    /// Test round 1, wave 4: a message carries no more files than its selection holds, so a
+    /// pasted or dropped file found the tray full.
+    SpaceAttachmentSelectionFull,
+    /// A pasted file, or the copies staged for pasted files together, are larger than a paste may
+    /// be.
+    SpaceAttachmentPasteTooLarge,
+    /// A paste holds nothing, or bytes that are no base64.
+    SpaceAttachmentPasteInvalid,
+    /// The device could not write the copy of a pasted file.
+    SpaceAttachmentStagingUnavailable,
     /// A custom mailbox route names no usable mailbox for the network's
     /// transport (plan slice M07i).
     MailboxRouteInvalid,
@@ -1058,6 +1073,8 @@ impl DesktopState {
             }),
         );
         let app_lock = DesktopAppLock::open(&app);
+        // No selection outlives a run, so the copies an earlier one staged for pasted files go.
+        composer_attachments::sweep_staged_files(app.store().data_dir());
         let state = Self {
             app,
             session_id,
@@ -1082,6 +1099,7 @@ impl DesktopState {
                 attachment_selections::DesktopContentTestGates::default(),
             ),
             attachment_selections: Mutex::new(AttachmentSelectionRegistry::default()),
+            dropped_paths: Mutex::default(),
             dm_attachment_transfers: Mutex::new(DmAttachmentTransfers::default()),
             content_resource_signals,
             network_condition: Mutex::new(NetworkCondition::healthy(network_status)),

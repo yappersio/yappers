@@ -500,7 +500,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
       case "scoped_audio_unavailable":
         return "Bu cihazın mikrofonları ve hoparlörleri şu anda listelenemiyor. Birinin bağlı olduğunu kontrol et, sonra yeniden dene.";
       case "scoped_word_filter_blocked":
-        return "Bu Space'in kelime filtresi o mesajı engelliyor.";
+        return "Bu Space'in kelime filtresi o mesajı engelliyor. Kelimeleri değiştirip tekrar gönder.";
       case "scoped_internal":
         return "Bu cihazda bir şeyler ters gitti.";
       case "scoped_avatar_invalid_type":
@@ -523,7 +523,15 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
       case "space_attachment_picker_unavailable":
         return "Dosya seçici şu anda kullanılamıyor.";
       case "space_attachment_source_unavailable":
-        return "Seçilen dosyalardan biri artık kullanılamıyor.";
+        return "Bunlardan biri okunabilir bir dosya değil: taşınmış olabilir ya da bir klasördür.";
+      case "space_attachment_selection_full":
+        return "Bir mesaja en fazla 8 dosya eklenebilir.";
+      case "space_attachment_paste_too_large":
+        return "Bu yapıştırmak için çok büyük. Ataç düğmesiyle ekle ya da sürükleyip bırak.";
+      case "space_attachment_paste_invalid":
+        return "Yapıştırılacak bir şey yoktu.";
+      case "space_attachment_staging_unavailable":
+        return "Bu cihaz yapıştırılan dosyanın bir kopyasını saklayamadı. Boş yeri kontrol et, sonra yeniden dene.";
       case "space_authority_unavailable":
         return "Hesabın henüz hazır değil. Birazdan tekrar dene.";
       case "state_unavailable":

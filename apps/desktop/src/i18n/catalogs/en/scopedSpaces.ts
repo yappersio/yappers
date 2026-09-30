@@ -523,7 +523,7 @@ export const scopedSpacesMessages = {
       case "scoped_audio_unavailable":
         return "This device's microphones and speakers can't be listed right now. Check that one is connected, then try again.";
       case "scoped_word_filter_blocked":
-        return "This Space's word filter blocks that message.";
+        return "This Space's word filter blocks that message. Change the words and send it again.";
       case "scoped_internal":
         return "Something went wrong on this device.";
       case "scoped_avatar_invalid_type":
@@ -546,7 +546,16 @@ export const scopedSpacesMessages = {
       case "space_attachment_picker_unavailable":
         return "The file picker is unavailable right now.";
       case "space_attachment_source_unavailable":
-        return "One of the selected files is no longer available.";
+        return "One of those isn't a readable file: it may have moved, or it is a folder.";
+      // Pasted and dropped files join the same tray (test round 1, wave 4, the composer lane).
+      case "space_attachment_selection_full":
+        return "A message can carry up to 8 files.";
+      case "space_attachment_paste_too_large":
+        return "That is too large to paste. Attach it with the paperclip, or drop it in.";
+      case "space_attachment_paste_invalid":
+        return "There was nothing to paste.";
+      case "space_attachment_staging_unavailable":
+        return "This device couldn't keep a copy of the pasted file. Check the free space, then try again.";
       case "space_authority_unavailable":
         return "Your account is not ready yet. Try again in a moment.";
       case "state_unavailable":

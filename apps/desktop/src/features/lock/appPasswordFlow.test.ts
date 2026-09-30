@@ -44,6 +44,7 @@ function setup(initial: AppLockStatus | null, overrides: Partial<AppPasswordFlow
     confirm: confirmation.confirm,
     text: () => text,
     now: () => 1_000_000,
+    armedTriggers: () => [],
     ...overrides,
   };
   return {
@@ -182,6 +183,23 @@ describe("removing the app password", () => {
     expect(deps.applyStatus).toHaveBeenCalledWith(status({ passwordSet: false, seq: 6 }));
   });
 
+  it("names the deadhand triggers that go with the password, and only those that are on", async () => {
+    const plain = setup(status());
+    await plain.flow.removePassword({ current: "old password" });
+    expect(plain.confirmation.requests[0]?.details).toBeUndefined();
+
+    const armed = setup(status(), { armedTriggers: () => ["panic", "inactivity"] });
+    await armed.flow.removePassword({ current: "old password" });
+    expect(armed.confirmation.requests[0]?.details).toBe(
+      "It also turns off the panic shortcut and the inactivity wipe, which need the password.",
+    );
+    const all = setup(status(), { armedTriggers: () => ["panic", "duress", "inactivity"] });
+    await all.flow.removePassword({ current: "old password" });
+    expect(all.confirmation.requests[0]?.details).toBe(
+      "It also turns off the panic shortcut, the duress password and the inactivity wipe, which need the password.",
+    );
+  });
+
   it("removes nothing when the question is declined", async () => {
     const declined = fakeConfirm("cancel");
     const { flow, deps } = setup(status(), { confirm: declined.confirm });
@@ -228,6 +246,7 @@ describe("removing the app password", () => {
       },
       text: () => text,
       now: () => 0,
+      armedTriggers: () => [],
     };
     const flow = createAppPasswordFlow(deps);
     expect(await flow.removePassword({ current: "old password" })).toEqual({ kind: "cancelled" });

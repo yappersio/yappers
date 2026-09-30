@@ -12,6 +12,8 @@ import {
 } from "../../bridge/appLockBridge";
 import { toast } from "../../shared/ui/overlay/toast";
 import { requestConfirm } from "../../shared/ui/overlay/useConfirm";
+import { armedTriggers } from "../deadhand/deadhandModel";
+import { deadhandStore } from "../deadhand/deadhandStore";
 import { createAppPasswordFlow } from "./appPasswordFlow";
 import { startAppLockFollower, type AppLockFollower } from "./appLockFollower";
 import { appLockCovers, appLockStore } from "./appLockStore";
@@ -71,4 +73,5 @@ export const appPasswordFlow = createAppPasswordFlow({
   confirm: requestConfirm,
   text: lockCopy,
   now: () => Date.now(),
+  armedTriggers: () => armedTriggers(deadhandStore.getState().status),
 });

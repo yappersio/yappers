@@ -368,10 +368,14 @@ export const ScopedChannelView = memo(function ScopedChannelView({
 
       {phase !== "error" && (
         <ScopedComposer
+          accountId={accountId}
           spaceId={spaceId}
           channelId={channelId}
           channelName={channel.name}
           readOnly={readOnly}
+          members={members}
+          contacts={contacts}
+          localName={localName}
           editing={editing}
           onEditLast={editLast}
           onEditEnd={endEdit}

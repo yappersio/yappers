@@ -85,6 +85,7 @@ export const spaceAdminMessages = {
     requests: "Join requests",
     history: "History",
     roles: "Roles",
+    moderation: "Moderation",
     members: "Members",
   },
   // Space settings > Members: who owns the Space, and the owner's transfer.

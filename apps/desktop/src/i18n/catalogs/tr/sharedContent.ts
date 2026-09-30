@@ -58,10 +58,4 @@ export const sharedContentMessages: MessageCatalog["sharedContent"] = {
   // The conversation, after "Show in chat" opened an older stretch of it.
   viewingOlder: "Eski mesajlara bakıyorsun.",
   backToNewest: "En yeniye dön",
-
-  // Opening a link.
-  linkConfirmTitle: "Bu bağlantı açılsın mı?",
-  linkConfirmDescription: "Varsayılan tarayıcında açılır. Hub bağlantının nereye gittiğini denetleyemez.",
-  linkConfirmLabel: "Bağlantıyı aç",
-  linkOpenFailed: "Bağlantı açılamadı.",
 };

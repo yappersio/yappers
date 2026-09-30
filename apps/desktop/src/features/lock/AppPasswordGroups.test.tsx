@@ -131,7 +131,7 @@ describe("the Privacy section", () => {
   it("places the app password after the presence choices and before its statements", () => {
     const html = renderToStaticMarkup(
       <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-        <SettingsPrivacySection />
+        <SettingsPrivacySection accountId={"a".repeat(64)} />
       </I18nProvider>,
     );
     const presence = html.indexOf("Presence &amp; typing");

@@ -15,6 +15,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import { usePanicOpen } from "../deadhand/panicStore";
 import { useAppLockPhase, usePasswordSet } from "./appLockStore";
 import { LockScreen } from "./LockScreen";
 import { ensureLockRoot } from "./lockDom";
@@ -42,6 +43,7 @@ export function AppLockOwner({ children }: { children: ReactNode }) {
   const { messages } = useI18n();
   const phase = useAppLockPhase();
   const passwordSet = usePasswordSet();
+  const panicOpen = usePanicOpen();
   const root = useLockRoot();
 
   useEffect(() => setLockCopy(messages.lock), [messages]);
@@ -52,7 +54,8 @@ export function AppLockOwner({ children }: { children: ReactNode }) {
   }, [phase]);
   useLockShortcut();
   useIdleLock(phase === "open" && passwordSet);
-  useCoverApp(phase !== "open");
+  // The panic prompt (test round 1, T44) covers an open app the way the lock does.
+  useCoverApp(phase !== "open" || panicOpen);
   useAnswerAfterUnlock(phase);
 
   return (

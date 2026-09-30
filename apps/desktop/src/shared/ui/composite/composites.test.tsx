@@ -152,14 +152,73 @@ describe.each(LOCALES)("HubMessageRow (%s)", (locale) => {
     }
   });
 
-  it("keeps the body selectable plain text in its own direction", () => {
+  it("keeps the body selectable plain text, its paragraph in its own direction", () => {
     const html = render(
       <HubMessageRow messageKey="m1" content={{ kind: "available", text: "<b>not markup</b>" }} own />,
     );
     const body = part(html, "message-row", "body");
-    expect(body.attrs.dir).toBe("auto");
     expect(body.attrs["data-selectable"]).toBe("");
+    expect(part(html, "message-markup", "paragraph").attrs.dir).toBe("auto");
     expect(text(body)).toBe("<b>not markup</b>");
+  });
+
+  it("draws the owner's body, given what follows its last line", () => {
+    const html = render(
+      <HubMessageRow
+        messageKey="m1"
+        content={{
+          kind: "available",
+          text: "hi there",
+          body: (trailing) => (
+            <p data-scope="probe" data-part="own-body">
+              rich
+              {trailing}
+            </p>
+          ),
+        }}
+        own={false}
+        edited={copy.edited}
+      />,
+    );
+    const body = part(html, "message-row", "body");
+    expect(text(part(html, "probe", "own-body"))).toBe(`rich ${copy.edited}`);
+    expect(hasPart(html, "message-markup", "paragraph")).toBe(false);
+    expect(text(body)).not.toContain("hi there");
+  });
+
+  it("puts cards under the text, the reply line above it, and marks a mention", () => {
+    const html = render(
+      <HubMessageRow
+        messageKey="m1"
+        content={{ kind: "available", text: "look", embeds: <i data-scope="probe" data-part="card" /> }}
+        reply={<i data-scope="probe" data-part="quote" />}
+        mentioned
+        own={false}
+      />,
+    );
+    const main = part(html, "message-row", "main");
+    expect(main.children.map((child) => child.attrs["data-part"])).toEqual(["quote", "body", "embeds"]);
+    expect(part(html, "message-row", "row").attrs["data-mentioned"]).toBe("");
+    expect(part(html, "message-row", "embeds").children[0]?.attrs["data-part"]).toBe("card");
+  });
+
+  it("shows cards alone for a message that has no text of its own, and never as an empty message", () => {
+    const html = render(
+      <HubMessageRow
+        messageKey="m1"
+        content={{
+          kind: "available",
+          text: null,
+          embeds: <i data-scope="probe" data-part="card" />,
+          emptyLabel: "Empty",
+        }}
+        own={false}
+      />,
+    );
+    expect(hasPart(html, "message-row", "body")).toBe(false);
+    expect(hasPart(html, "message-row", "embeds")).toBe(true);
+    expect(hasPart(html, "message-row", "status")).toBe(false);
+    expect(part(html, "message-row", "row").attrs["data-mentioned"]).toBeUndefined();
   });
 
   it("marks own, editing and highlighted rows and shows the edited marker", () => {

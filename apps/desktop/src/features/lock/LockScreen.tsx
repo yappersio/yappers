@@ -17,6 +17,8 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { registerDefaultDecor, useDecor } from "../../shared/theme/decorSlots";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { ONBOARDING_PLACE } from "../../state/appearance/spaceArtStore";
+import { PanicPrompt } from "../deadhand/PanicPrompt";
+import { usePanicOpen } from "../deadhand/panicStore";
 import { OnboardingCard } from "../onboarding/OnboardingCard";
 import { OnboardingStage as PreProductRoot } from "../onboarding/visual/OnboardingStage";
 import type { AppLockPhase } from "./appLockStore";
@@ -103,19 +105,39 @@ export class LockBoundary extends Component<
   }
 }
 
-/** What the lock layer shows for a phase; the `open` phase shows nothing. */
+/** A prompt in the lock frame, drawn again on the default stage if the look's art fails. */
+function Framed({ children }: { children: ReactNode }) {
+  return (
+    <LockBoundary fallback={<LockFrame plain>{children}</LockFrame>}>
+      <LockFrame>{children}</LockFrame>
+    </LockBoundary>
+  );
+}
+
+/**
+ * What the lock layer shows for a phase; the `open` phase shows nothing. The panic prompt (test
+ * round 1, T44) comes before every phase: the shortcut opens it whatever the app or its lock shows,
+ * in the same frame, so the look's stage stays as it is.
+ */
 export function LockScreen({ phase }: { phase: AppLockPhase }) {
+  const panic = usePanicOpen();
+  if (panic) {
+    return (
+      <Framed>
+        <div data-scope="panic" data-part="root">
+          <PanicPrompt />
+        </div>
+      </Framed>
+    );
+  }
   if (phase === "open") return null;
   if (phase === "unknown") return <LockCover />;
   if (phase === "failed") return <LockUnreadable />;
-  const prompt = (
-    <div data-scope="lock" data-part="root" data-kind={phase}>
-      <LockPrompt kind={phase} />
-    </div>
-  );
   return (
-    <LockBoundary fallback={<LockFrame plain>{prompt}</LockFrame>}>
-      <LockFrame>{prompt}</LockFrame>
-    </LockBoundary>
+    <Framed>
+      <div data-scope="lock" data-part="root" data-kind={phase}>
+        <LockPrompt kind={phase} />
+      </div>
+    </Framed>
   );
 }

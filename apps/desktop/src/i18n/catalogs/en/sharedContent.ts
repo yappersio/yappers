@@ -64,10 +64,4 @@ export const sharedContentMessages = {
   // The conversation, after "Show in chat" opened an older stretch of it.
   viewingOlder: "You're looking at older messages.",
   backToNewest: "Back to the newest",
-
-  // Opening a link.
-  linkConfirmTitle: "Open this link?",
-  linkConfirmDescription: "It opens in your default browser. Hub can't check where it leads.",
-  linkConfirmLabel: "Open link",
-  linkOpenFailed: "The link couldn't be opened.",
 } as const;

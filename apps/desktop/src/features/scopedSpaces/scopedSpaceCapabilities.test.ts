@@ -14,6 +14,7 @@ const EVERY_PERMISSION: ScopedPermission[] = [
   "manage_channels",
   "manage_roles",
   "manage_space",
+  "moderate_messages",
   "send_message",
   "speak",
   "unban",
@@ -35,6 +36,7 @@ describe("scopedSpaceCapabilities", () => {
       manageSpace: true,
       invite: true,
       manageRoles: true,
+      moderateMessages: true,
       deleteSpace: true,
     });
   });
@@ -45,6 +47,7 @@ describe("scopedSpaceCapabilities", () => {
     expect(admin.manageSpace).toBe(true);
     expect(admin.invite).toBe(true);
     expect(admin.manageRoles).toBe(true);
+    expect(admin.moderateMessages).toBe(true);
     expect(admin.deleteSpace).toBe(false);
   });
 
@@ -54,6 +57,7 @@ describe("scopedSpaceCapabilities", () => {
       manageSpace: false,
       invite: false,
       manageRoles: false,
+      moderateMessages: false,
       deleteSpace: false,
     });
   });
@@ -65,6 +69,13 @@ describe("scopedSpaceCapabilities", () => {
     expect(only("manage_space")).toMatchObject({ manageChannels: false, manageSpace: true, invite: false });
     expect(only("invite")).toMatchObject({ manageChannels: false, manageSpace: false, invite: true });
     expect(only("manage_roles")).toMatchObject({ manageRoles: true, manageChannels: false });
+    // The word filter and its queue belong to `moderate_messages` alone (test round 1, T34b).
+    expect(only("moderate_messages")).toMatchObject({
+      moderateMessages: true,
+      manageSpace: false,
+      manageRoles: false,
+    });
+    expect(only("delete_others_messages").moderateMessages).toBe(false);
   });
 
   it("gives nothing while the Space is not known", () => {
@@ -73,6 +84,7 @@ describe("scopedSpaceCapabilities", () => {
       manageSpace: false,
       invite: false,
       manageRoles: false,
+      moderateMessages: false,
       deleteSpace: false,
     });
   });

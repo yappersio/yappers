@@ -17,6 +17,8 @@ export interface ScopedSpaceCapabilities {
   invite: boolean;
   /** Roles (`manage_roles`). */
   manageRoles: boolean;
+  /** The word filter and its review queue (`moderate_messages`, test round 1, T34b). */
+  moderateMessages: boolean;
   /** Only the owner deletes a Space; the backend refuses everyone else. */
   deleteSpace: boolean;
 }
@@ -26,6 +28,7 @@ const NONE: ScopedSpaceCapabilities = {
   manageSpace: false,
   invite: false,
   manageRoles: false,
+  moderateMessages: false,
   deleteSpace: false,
 };
 
@@ -40,6 +43,7 @@ export function scopedSpaceCapabilities(
     manageSpace: held("manage_space"),
     invite: held("invite"),
     manageRoles: held("manage_roles"),
+    moderateMessages: held("moderate_messages"),
     deleteSpace: space.isOwner,
   };
 }

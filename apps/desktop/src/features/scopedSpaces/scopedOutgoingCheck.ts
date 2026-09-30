@@ -1,0 +1,63 @@
+// The composer's look at the Space's word filter before a send (test round 1, T34b). The backend is
+// the authority -- a send the filter blocks is refused with `scoped_word_filter_blocked` whichever
+// command it comes through -- so this only names the words early: a blocked text stays in the
+// composer with the matched words said, a text that would be held goes on with a note that it waits
+// for review. A check that cannot be made (offline, not a member any more) never stops a send: it
+// goes on, and the send's own answer says what is wrong.
+
+import { useCallback, useRef } from "react";
+
+import {
+  scopedCheckOutgoingText,
+  type ScopedOutgoingTextCheck,
+} from "../../bridge/scopedWordFilterBridge";
+
+export type OutgoingVerdict =
+  | { kind: "clear" }
+  /** The text would be held for review: the entries that hold it. */
+  | { kind: "held"; entries: string[] }
+  /** The text would be refused: the entries that refuse it. */
+  | { kind: "blocked"; entries: string[] }
+  /** The check could not be made; the send goes on and the backend decides. */
+  | { kind: "unchecked" };
+
+type Check = (spaceId: string, text: string) => Promise<ScopedOutgoingTextCheck>;
+
+/** What the filter makes of `text` if it were sent to the Space now. */
+export async function screenOutgoingText(
+  spaceId: string,
+  text: string,
+  check: Check = scopedCheckOutgoingText,
+): Promise<OutgoingVerdict> {
+  try {
+    const result = await check(spaceId, text);
+    if (result.blocked.length > 0) return { kind: "blocked", entries: result.blocked };
+    if (result.held.length > 0) return { kind: "held", entries: result.held };
+    return { kind: "clear" };
+  } catch {
+    return { kind: "unchecked" };
+  }
+}
+
+/**
+ * The composer's screen for one Space: `screen(text)` answers the verdict, or `"busy"` while an
+ * earlier check is still out, so a second Enter cannot send the same text twice.
+ */
+export function useOutgoingScreen(
+  spaceId: string,
+  check: Check = scopedCheckOutgoingText,
+): (text: string) => Promise<OutgoingVerdict | "busy"> {
+  const running = useRef(false);
+  return useCallback(
+    async (text) => {
+      if (running.current) return "busy";
+      running.current = true;
+      try {
+        return await screenOutgoingText(spaceId, text, check);
+      } finally {
+        running.current = false;
+      }
+    },
+    [check, spaceId],
+  );
+}

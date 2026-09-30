@@ -18,18 +18,18 @@ export interface SpaceInviteLinkMessage {
 }
 
 /**
- * A message renders as a Space-invitation card (MVP plan section 2.4, DM
- * timeline item) only when its trimmed text is *exactly* one recognized
+ * What a text is when its trimmed form is *exactly* one recognized Space
  * link -- a raw `hubinvite1:`/`hubjoin1:` link, or an
- * `iroh-hub://spaces/join?link=...` deep link wrapping one -- never for a
- * link merely present somewhere inside a longer message, which still
- * renders as plain text. The deep-link form is recognized by reusing
- * `parseOpenIntent` itself rather than re-parsing the URL here, so a
- * message body and an actual deep link agree on shape by construction; both
- * forms bottom out in `classifyScopedSpaceLink`, the one shared validator
- * `parseOpenIntent.ts` also uses for the `spaces/join` route. Like that
- * validator, this never decodes the ticket -- only its syntactic shape and,
- * for the deep-link form, which query key wrapped it.
+ * `iroh-hub://spaces/join?link=...` deep link wrapping one -- else null. It
+ * decides each candidate link of a message (`messageBody/spaceLinks.ts`,
+ * which finds them in longer text and gives each a card, test round 1, T7).
+ * The deep-link form is recognized by reusing `parseOpenIntent` itself
+ * rather than re-parsing the URL here, so a message body and an actual deep
+ * link agree on shape by construction; both forms bottom out in
+ * `classifyScopedSpaceLink`, the one shared validator `parseOpenIntent.ts`
+ * also uses for the `spaces/join` route. Like that validator, this never
+ * decodes the ticket -- only its syntactic shape and, for the deep-link form,
+ * which query key wrapped it.
  */
 export function detectSpaceInviteLinkMessage(
   text: string,

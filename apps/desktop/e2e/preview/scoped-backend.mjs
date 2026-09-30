@@ -21,12 +21,15 @@
 import { dmCallBackend } from "./dm-call-backend.mjs";
 import { mailboxHandlers } from "./mailbox-backend.mjs";
 import { relayHandlers } from "./relay-backend.mjs";
+import { saveFileHandlers } from "./save-file-backend.mjs";
 import { createScopedContext } from "./scoped-context.mjs";
 import { governanceHandlers } from "./scoped-governance.mjs";
+import { linkPreviewHandlers } from "./scoped-link-preview.mjs";
 import { messageHandlers } from "./scoped-messages.mjs";
 import { presenceHandlers, typingScript } from "./scoped-presence.mjs";
 import { sharedContentHandlers } from "./scoped-shared-content.mjs";
 import { spaceHandlers } from "./scoped-spaces.mjs";
+import { wordFilterHandlers } from "./scoped-word-filter.mjs";
 import { voiceBackend } from "./scoped-voice.mjs";
 import { shortCodeHandlers } from "./short-code-backend.mjs";
 
@@ -43,13 +46,16 @@ export function createScopedBackend(world, host) {
   const commands = {
     ...spaceHandlers(context),
     ...dmCalls.commands,
-    ...messageHandlers(context),
+    // The word filter (test round 1, T34) wraps the message commands it changes the meaning of.
+    ...wordFilterHandlers(context, messageHandlers(context)),
     ...sharedContentHandlers(context),
+    ...linkPreviewHandlers(context),
     ...governanceHandlers(context),
     ...voice.commands,
     ...presenceHandlers(context),
     ...mailboxHandlers(context),
     ...relayHandlers(context),
+    ...saveFileHandlers(context),
     ...shortCodeHandlers(context),
   };
 

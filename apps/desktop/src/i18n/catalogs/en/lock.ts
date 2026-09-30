@@ -14,6 +14,19 @@ function wait(minutes: number, seconds: number): string {
 
 const STRENGTH = { weak: "Weak", fair: "Fair", good: "Good", strong: "Strong" } as const;
 
+/** The panic and deadhand triggers (test round 1, T44), as a sentence names them. */
+const TRIGGER_NAMES = {
+  panic: "the panic shortcut",
+  duress: "the duress password",
+  inactivity: "the inactivity wipe",
+} as const;
+
+/** "a", "a and b", "a, b and c". */
+function nameList(names: readonly string[]): string {
+  if (names.length <= 1) return names.join("");
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
 export const lockMessages = {
   // The lock screen and the startup prompt.
   lockedTitle: "Hub is locked",
@@ -130,6 +143,8 @@ export const lockMessages = {
     removeConfirmDescription:
       "Hub will no longer ask for a password when it starts or locks, and anyone using this computer can open it. You can set a new password at any time.",
     removeConfirmAction: "Remove password",
+    removeConfirmDeadhand: (triggers: readonly ("panic" | "duress" | "inactivity")[]): string =>
+      `It also turns off ${nameList(triggers.map((trigger) => TRIGGER_NAMES[trigger]))}, which need the password.`,
     removeChanged: "The app password changed while you were deciding. Nothing was removed.",
     staleForm: "The app password changed in the meantime. Nothing was changed.",
     lockNowAction: "Lock now",

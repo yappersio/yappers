@@ -8,6 +8,7 @@
 
 import { installTauriMock } from "../product-shell-mock.mjs";
 import { createAppLockBackend, readLockParams } from "./app-lock-backend.mjs";
+import { createDeadhandBackend, readDeadhandParams } from "./deadhand-backend.mjs";
 import { createDirectMessageBackend } from "./dm-backend.mjs";
 import { BASE_TIME_MS } from "./ids.mjs";
 import { createPairingBackend } from "./pairing-backend.mjs";
@@ -96,6 +97,17 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
     emit: host.emit,
     params: readLockParams(window.location.search),
   });
+  // The deadhand pack (test round 1, T44) sits on the lock: it answers first, and hands the app
+  // lock's own commands on. A wipe hides the page, as the window hides while the app restarts.
+  const deadhand = createDeadhandBackend({
+    emit: host.emit,
+    appLock,
+    params: readDeadhandParams(window.location.search),
+    onWipe: () => {
+      document.documentElement.setAttribute("data-preview-wiped", "");
+      document.documentElement.style.visibility = "hidden";
+    },
+  });
   const internals = window.__TAURI_INTERNALS__;
   const mockInvoke = internals.invoke;
   internals.invoke = async (command, args = {}) => {
@@ -103,6 +115,7 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
       await new Promise((resolve) => window.setTimeout(resolve, world.delayMs));
     }
     if (pairing.handles(command)) return pairing.invoke(command, args);
+    if (deadhand.handles(command)) return deadhand.invoke(command, args);
     if (appLock.handles(command)) return appLock.invoke(command, args);
     return directMessages.handles(command)
       ? directMessages.invoke(command, args)
@@ -111,6 +124,6 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
   window.setInterval(() => scoped.tick(), SPEAKING_TICK_MS);
   // For poking at the preview from the devtools console, and for a
   // scenario's steps to pick a pairing script before starting one.
-  window.__HUB_PREVIEW__ = { scenario, backend: scoped, pairing, appLock };
+  window.__HUB_PREVIEW__ = { scenario, backend: scoped, pairing, appLock, deadhand };
   return { defaultRoute: world.defaultRoute };
 }

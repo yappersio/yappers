@@ -46,13 +46,15 @@ export function createDirectMessageBackend(world, host, mock) {
       peerAccountId,
       {
         readThroughSeq: history.readThrough,
-        messages: history.messages.map(([direction, minutes, text, files], index) => ({
+        messages: history.messages.map(([direction, minutes, text, files, replyTo], index) => ({
           direction: direction === "out" ? "outgoing" : "incoming",
           createdAtMs: minutesAgo(minutes),
           text,
           seq: index + 1,
           // The files the DM carries (test round 1, T29h): records `dm-files-backend.mjs` reads and changes.
           files: files ?? [],
+          // The DM this one answers (test round 1, T20): the index of an earlier one, or "missing".
+          replyTo: replyTo ?? null,
         })),
       },
     ]),
@@ -72,6 +74,37 @@ export function createDirectMessageBackend(world, host, mock) {
     return found;
   }
 
+  /** What a send that answers the DM `deliveryId` names stores: its index in the archive, or "missing" (test round 1, T20). */
+  function replyIndex(peerAccountId, deliveryId) {
+    if (deliveryId === null || deliveryId === undefined) return null;
+    const index = conversation(peerAccountId).messages.findIndex(
+      (message) => deliveryIdFor(peerAccountId, message.seq) === deliveryId,
+    );
+    return index < 0 ? "missing" : index;
+  }
+
+  /** The quote of the DM `message` answers, resolved from the archive as it is now (T20). */
+  function replyView(peerAccountId, message) {
+    if (message.replyTo === null) return null;
+    if (message.replyTo === "missing") {
+      return {
+        deliveryId: hexId(`delivery:missing:${peerAccountId}:${message.seq}`).slice(0, 32),
+        state: "missing",
+        authorAccountId: null,
+        excerpt: null,
+        mentionsReader: false,
+      };
+    }
+    const target = conversation(peerAccountId).messages[message.replyTo];
+    return {
+      deliveryId: deliveryIdFor(peerAccountId, target.seq),
+      state: "available",
+      authorAccountId: target.direction === "outgoing" ? host.accountId() : peerAccountId,
+      excerpt: [...target.text.split("\n")[0]].slice(0, 120).join(""),
+      mentionsReader: target.direction === "outgoing" && message.direction === "incoming",
+    };
+  }
+
   function messageView(peerAccountId, message) {
     return {
       direction: message.direction,
@@ -82,7 +115,7 @@ export function createDirectMessageBackend(world, host, mock) {
       admittedAtMs: message.createdAtMs + 400,
       archiveSeq: String(message.seq),
       text: message.text,
-      replyTo: null,
+      replyTo: replyView(peerAccountId, message),
       attachments: (message.files ?? []).map((file, index) => dmFileView(peerAccountId, message.seq, index, file)),
     };
   }
@@ -107,11 +140,11 @@ export function createDirectMessageBackend(world, host, mock) {
    * is up (`tracked`), an outbox entry follows it -- "pending", stepped to "received" when the peer
    * is `reachable`, else "retrying" for good. `send_packet` tracks a send only while reachable.
    */
-  function sendText(peerAccountId, text, reachable, tracked = reachable) {
+  function sendText(peerAccountId, text, reachable, tracked = reachable, replyTo = null) {
     const target = conversation(peerAccountId);
     const seq = (target.messages.at(-1)?.seq ?? 0) + 1;
     const createdAtMs = Date.now();
-    target.messages.push({ direction: "outgoing", createdAtMs, text, seq });
+    target.messages.push({ direction: "outgoing", createdAtMs, text, seq, replyTo: replyIndex(peerAccountId, replyTo) });
     target.readThroughSeq = seq;
     const deliveryId = deliveryIdFor(peerAccountId, seq);
     const packetId = packetIdFor(peerAccountId, seq);
@@ -220,7 +253,7 @@ export function createDirectMessageBackend(world, host, mock) {
     // in the outbox, "retrying", which is how a queued DM reads in `get_recent_activity`.
     send_direct_message(args) {
       const reachable = !world.offline && !UNREACHABLE_FRIENDS.has(args.peerAccountId);
-      return sendText(args.peerAccountId, args.text, reachable, !world.offline);
+      return sendText(args.peerAccountId, args.text, reachable, !world.offline, args.replyTo);
     },
     // Files in DMs and the conversation's shared content (test round 1, T29h and T23).
     ...createDmFileCommands({

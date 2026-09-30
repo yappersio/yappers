@@ -32,9 +32,10 @@ const FIRST_FAILURE_DELAY_MS = 250;
 const MAX_FAILURE_DELAY_MS = 300_000;
 const MAX_PASSWORD_BYTES = 1024;
 /** The key derivation takes a moment in the real backend; so does the mock, so a busy button shows. */
-const KDF_MS = 350;
+export const KDF_MS = 350;
 
-function refuse(code, retryAtMs) {
+/** A refusal as a command rejects: `{ code }`, with `retryAtMs` when it names a wait. */
+export function refuse(code, retryAtMs) {
   throw retryAtMs === undefined ? { code } : { code, retryAtMs };
 }
 
@@ -170,6 +171,21 @@ export function createAppLockBackend({
     handles: (command) => COMMANDS.includes(command),
     async invoke(command, args) {
       return structuredClone(await commands[command](args ?? {}));
+    },
+    /**
+     * What the deadhand mock (`deadhand-backend.mjs`, test round 1, T44) asks of the lock: whether a
+     * password is set, when a backoff ends, and the check a command that needs the current password
+     * makes -- the app unlocked (unless `requireUnlocked` is false: the panic prompt works locked
+     * too), then the password, which backs the next entry off when wrong.
+     */
+    passwordSet: () => device.password !== null,
+    throttledUntil: () =>
+      device.retryAtMs !== null && now() < device.retryAtMs ? device.retryAtMs : null,
+    check(password, { requireUnlocked = true } = {}) {
+      checkPassword(password);
+      if (requireUnlocked) unlocked();
+      if (device.password === null) refuse("app_password_not_set");
+      checkCurrent(password);
     },
     /** What a second window or a script does to this device: locks it, unlocks it, drops its password. */
     outside: {

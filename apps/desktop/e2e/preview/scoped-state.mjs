@@ -88,6 +88,50 @@ function messageRecord(spaceKey, channelKey, localKey, index, entry) {
   };
 }
 
+/** The first line of a message's text, at most 120 characters (`REPLY_EXCERPT_CHARS`). */
+function replyExcerpt(text) {
+  return [...(text ?? "").split("\n")[0]].slice(0, 120).join("");
+}
+
+/**
+ * Fills each message's `replyTo` from its fixture's `extra.replyTo` (test round 1, T20): the index
+ * of an earlier message of the channel (deleted or available as that message stands), or
+ * `"missing"` for one this device does not hold. Resolved as the backend does, from the target as
+ * it is now.
+ */
+function withReplies(records, entries, localKey) {
+  records.forEach((record, index) => {
+    const wanted = entries[index][3]?.replyTo;
+    if (wanted === undefined) return;
+    if (wanted === "missing") {
+      record.replyTo = {
+        targetOperationId: hexId(`operation:missing:${record.messageId}`),
+        state: "missing",
+        authorAccountId: null,
+        authorDisplayName: null,
+        excerpt: null,
+        hasAttachments: false,
+        mentionsReader: false,
+      };
+      return;
+    }
+    const target = records[wanted];
+    const deleted = target.content.kind !== "available";
+    record.replyTo = {
+      targetOperationId: target.createOperationId,
+      state: deleted ? "deleted" : "available",
+      authorAccountId: target.authorAccountId,
+      authorDisplayName: null,
+      excerpt: deleted ? null : replyExcerpt(target.content.text),
+      hasAttachments: !deleted && target.content.attachments.length > 0,
+      mentionsReader:
+        target.authorAccountId === accountId(localKey) &&
+        record.authorAccountId !== accountId(localKey),
+    };
+  });
+  return records;
+}
+
 function granteeFromLabel(spaceKey, label) {
   const [kind, key] = label.split(":");
   return kind === "role"
@@ -174,8 +218,12 @@ export function buildSpaceState(spec, localKey) {
       grants: grantsForAccess(fixtureAccess(key, channel.access), nextGrantId),
       unreadCount: channel.unread ?? 0,
       olderUnloaded: false,
-      messages: (spec.messages[channel.key] ?? []).map((entry, index) =>
-        messageRecord(key, channel.key, localKey, index, entry),
+      messages: withReplies(
+        (spec.messages[channel.key] ?? []).map((entry, index) =>
+          messageRecord(key, channel.key, localKey, index, entry),
+        ),
+        spec.messages[channel.key] ?? [],
+        localKey,
       ),
       participants: (spec.voice[channel.key] ?? []).map(([person, minutes, flags]) =>
         participantRecord(person, minutesAgo(minutes), flags),

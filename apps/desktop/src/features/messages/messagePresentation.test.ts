@@ -42,7 +42,7 @@ describe("Space-invitation message detection (MVP plan section 2.4)", () => {
     ).toEqual({ kind: "join", link: joinLink });
   });
 
-  it("never renders a card for a link merely present in a longer message", () => {
+  it("reads a text as an invitation only when it is nothing but the link", () => {
     expect(detectSpaceInviteLinkMessage(`join my space: ${inviteLink}`)).toBeNull();
     expect(detectSpaceInviteLinkMessage(`${inviteLink} thanks!`)).toBeNull();
   });

@@ -7,6 +7,7 @@ import {
   paintWindowBackground,
   revealWindow,
 } from "../bridge/windowChromeBridge";
+import { DeadhandOwner } from "../features/deadhand/DeadhandOwner";
 import { AppLockOwner } from "../features/lock/AppLockOwner";
 import { useAppLockCovers } from "../features/lock/appLockStore";
 import { appliedAppearanceStore } from "../shared/theme/applyAppearance";
@@ -94,6 +95,7 @@ export function App() {
     <>
       <OpenIntentGateOwner state={state} locked={locked} />
       <NativeOpenIntentOwner />
+      <DeadhandOwner />
       <AppLockOwner>
         <ShellGate state={state} onSnapshot={acceptSnapshot} />
       </AppLockOwner>

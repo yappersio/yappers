@@ -56,6 +56,7 @@ import type { VoiceContextMode } from "../../shared/theme/themePack";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
 import { useSpaceArt } from "../../state/appearance/spaceArtStore";
+import { SpaceReplyJumpProvider } from "../messageBody/replyJump";
 import { ScopedSharedContent } from "../messages/sharedContent/ScopedSharedContent";
 import { scopedSharedSignal } from "../messages/sharedContent/sharedRows";
 
@@ -753,26 +754,29 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       />
     ) : null;
   } else if (textChannel !== null) {
+    // A reply's quoted line jumps to the message it answers through this scene's jump (T20).
     stage = (
-      <ScopedChannelView
-        key={textChannel.channelId}
-        accountId={accountId}
-        spaceId={spaceId}
-        spaceName={name}
-        place={place}
-        channel={textChannel}
-        entry={messagesEntry}
-        localName={localName}
-        contacts={contacts}
-        ownerAccountId={space?.ownerAccountId ?? null}
-        members={membersEntry?.kind === "members" && membersEntry.status !== "loading" ? membersEntry.members : null}
-        roles={rolesEntry?.kind === "roles" && rolesEntry.status !== "loading" ? rolesEntry.roles : null}
-        canDeleteOthers={canDeleteOthers}
-        canReact={canReact}
-        highlightId={highlight?.channelId === textChannel.channelId ? highlight.messageId : null}
-        onHighlightEnd={endHighlight}
-        composerRef={composerRef}
-      />
+      <SpaceReplyJumpProvider value={jumpToOperation}>
+        <ScopedChannelView
+          key={textChannel.channelId}
+          accountId={accountId}
+          spaceId={spaceId}
+          spaceName={name}
+          place={place}
+          channel={textChannel}
+          entry={messagesEntry}
+          localName={localName}
+          contacts={contacts}
+          ownerAccountId={space?.ownerAccountId ?? null}
+          members={membersEntry?.kind === "members" && membersEntry.status !== "loading" ? membersEntry.members : null}
+          roles={rolesEntry?.kind === "roles" && rolesEntry.status !== "loading" ? rolesEntry.roles : null}
+          canDeleteOthers={canDeleteOthers}
+          canReact={canReact}
+          highlightId={highlight?.channelId === textChannel.channelId ? highlight.messageId : null}
+          onHighlightEnd={endHighlight}
+          composerRef={composerRef}
+        />
+      </SpaceReplyJumpProvider>
     );
   } else if (shownId !== null) {
     stage = <ScopedSceneEmpty kind="channel-missing" spaceId={spaceId} errorCode={null} onCreateChannel={null} />;

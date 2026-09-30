@@ -10,6 +10,19 @@ function wait(minutes: number, seconds: number): string {
 
 const STRENGTH = { weak: "Zayıf", fair: "Orta", good: "İyi", strong: "Güçlü" } as const;
 
+/** The panic and deadhand triggers (test round 1, T44), as a sentence names them. */
+const TRIGGER_NAMES = {
+  panic: "panik kısayolu",
+  duress: "baskı parolası",
+  inactivity: "hareketsizlik silmesi",
+} as const;
+
+/** "a", "a ve b", "a, b ve c" (the Turkish "and"). */
+function nameList(names: readonly string[]): string {
+  if (names.length <= 1) return names.join("");
+  return `${names.slice(0, -1).join(", ")} ve ${names[names.length - 1]}`;
+}
+
 export const lockMessages: MessageCatalog["lock"] = {
   lockedTitle: "Hub kilitli",
   startupTitle: "Tekrar hoş geldin",
@@ -120,6 +133,8 @@ export const lockMessages: MessageCatalog["lock"] = {
     removeConfirmDescription:
       "Hub başlarken ya da kilitlenirken artık parola istemez ve bu bilgisayarı kullanan herkes Hub'ı açabilir. İstediğin zaman yeni bir parola belirleyebilirsin.",
     removeConfirmAction: "Parolayı kaldır",
+    removeConfirmDeadhand: (triggers: readonly ("panic" | "duress" | "inactivity")[]): string =>
+      `Bunlar da kapanır: ${nameList(triggers.map((trigger) => TRIGGER_NAMES[trigger]))}. Hepsi parola ister.`,
     removeChanged: "Sen karar verirken uygulama parolası değişti. Hiçbir şey kaldırılmadı.",
     staleForm: "Uygulama parolası bu arada değişti. Hiçbir şey değişmedi.",
     lockNowAction: "Şimdi kilitle",

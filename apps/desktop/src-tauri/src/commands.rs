@@ -155,6 +155,12 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceAttachmentSourceUnavailable => {
                 "space_attachment_source_unavailable"
             }
+            DesktopStateError::SpaceAttachmentSelectionFull => "space_attachment_selection_full",
+            DesktopStateError::SpaceAttachmentPasteTooLarge => "space_attachment_paste_too_large",
+            DesktopStateError::SpaceAttachmentPasteInvalid => "space_attachment_paste_invalid",
+            DesktopStateError::SpaceAttachmentStagingUnavailable => {
+                "space_attachment_staging_unavailable"
+            }
             DesktopStateError::MailboxRouteInvalid => "mailbox_route_invalid",
             DesktopStateError::MailboxRotationInGrace => "mailbox_rotation_in_grace",
             DesktopStateError::MailboxUnreachable => "mailbox_unreachable",
@@ -1616,6 +1622,22 @@ mod tests {
             (
                 DesktopStateError::SpaceAttachmentSourceUnavailable,
                 "space_attachment_source_unavailable",
+            ),
+            (
+                DesktopStateError::SpaceAttachmentSelectionFull,
+                "space_attachment_selection_full",
+            ),
+            (
+                DesktopStateError::SpaceAttachmentPasteTooLarge,
+                "space_attachment_paste_too_large",
+            ),
+            (
+                DesktopStateError::SpaceAttachmentPasteInvalid,
+                "space_attachment_paste_invalid",
+            ),
+            (
+                DesktopStateError::SpaceAttachmentStagingUnavailable,
+                "space_attachment_staging_unavailable",
             ),
             (
                 DesktopStateError::PlatformVaultUnavailable,

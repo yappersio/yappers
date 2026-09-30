@@ -22,6 +22,7 @@ import {
 import { CROWD_PEOPLE, CROWD_SPACES } from "./fixtures/crowd.mjs";
 import { dmCallWorldFor } from "./fixtures/dm-calls.mjs";
 import { FIFTY_CONTACTS, linkMapSpaces } from "./fixtures/link-maps.mjs";
+import { MESSAGE_LAB_CHANNEL, withMessageLab, withMessageLabDm } from "./fixtures/message-body.mjs";
 import { MOCKUP_EXPERIENCES } from "./fixtures/mockups.mjs";
 import { BOOK_CLUB, DEFAULT_SPACES, SUNDAY_HIKES } from "./fixtures/spaces.mjs";
 import { accountId, channelId, minutesAgo, spaceId } from "./ids.mjs";
@@ -64,6 +65,7 @@ export const PREVIEW_SCENARIOS = {
   "dm-call-ringing-out": "Like default, with this device calling Aiko (calling, then ringing)",
   "dm-call-in-call": "Like default, with this device four minutes into a call with Aiko",
   "dm-call-log": "Like default, with the calls this device kept with Aiko in her conversation",
+  "message-body": "Like default, with a message-lab channel in Tokyo Crew and Aiko's conversation full of formatted text, links, cards and replies",
 };
 
 export const PREVIEW_SCENARIO_NAMES = Object.keys(PREVIEW_SCENARIOS);
@@ -215,13 +217,16 @@ function relaysFor({ offline, onboarding }) {
   };
 }
 
-function directMessagesFor(empty) {
+function directMessagesFor(empty, scenario) {
   if (empty) return {};
-  return Object.fromEntries(
-    Object.entries(DIRECT_MESSAGES).map(([peerKey, history]) => [
-      accountId(peerKey),
-      structuredClone(history),
-    ]),
+  return withMessageLabDm(
+    scenario,
+    Object.fromEntries(
+      Object.entries(DIRECT_MESSAGES).map(([peerKey, history]) => [
+        accountId(peerKey),
+        structuredClone(history),
+      ]),
+    ),
   );
 }
 
@@ -241,7 +246,8 @@ export function buildPreviewWorld(scenario, options = {}) {
   const mockup = mockupExperienceFor(scenario);
   const baseSpecs =
     mockup !== null ? mockup.spaces : empty ? [] : scenario === "new-space" ? [SUNDAY_HIKES] : DEFAULT_SPACES;
-  const spaceSpecs = linkMapSpaces(scenario, baseSpecs) ?? baseSpecs;
+  const spaceSpecs =
+    linkMapSpaces(scenario, baseSpecs) ?? withMessageLab(scenario, baseSpecs) ?? baseSpecs;
   const crowdSpecs = options.crowd === true ? CROWD_SPACES : [];
   const spaces = [...spaceSpecs, ...crowdSpecs].map((spec) => buildSpaceState(spec, LOCAL_KEY));
   const voice = {
@@ -364,6 +370,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     "link-map-mixed": spacesRoute("tokyo", "general"),
     "link-map-alone": spacesRoute("tokyo", "general"),
     "link-map-voice": spacesRoute("tokyo", "general"),
+    "message-body": spacesRoute("tokyo", MESSAGE_LAB_CHANNEL.key),
     "link-map-crowd": spacesRoute("link-map-fifty", "general"),
     "new-space": spacesRoute("sunday-hikes", "general"),
     loading: spacesRoute("tokyo", "general"),
@@ -396,7 +403,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     // The profile photos of the default fixtures' friends (test round 1, T9); a concept mockup's
     // people have none.
     photos: mockup === null && !empty && !onboarding ? previewPhotos() : {},
-    directMessages: directMessagesFor(empty),
+    directMessages: directMessagesFor(empty, scenario),
     spaces,
     joinableSpace: BOOK_CLUB,
     dmCall: dmCallWorldFor(scenario),

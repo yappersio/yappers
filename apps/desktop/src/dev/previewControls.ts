@@ -18,6 +18,8 @@ import { textures } from "../shared/ui/portal/textureCache";
 import { switchPreviewLook } from "./previewLook";
 import { previewIds } from "../../e2e/preview/index.mjs";
 import type { PairingBackend, PreviewScenarioName, ScopedPreviewBackend } from "../../e2e/preview/index.mjs";
+import type { AppLockBackend } from "../../e2e/preview/app-lock-backend.mjs";
+import type { DeadhandBackend } from "../../e2e/preview/deadhand-backend.mjs";
 
 /**
  * One scenario step: a click or key press addressed by ARIA role and an
@@ -48,6 +50,10 @@ export interface PreviewControls {
   readonly backend: ScopedPreviewBackend;
   /** The joiner pairing mock (`e2e/preview/pairing-backend.mjs`); a scenario's steps pick its script before starting one. */
   readonly pairing?: PairingBackend;
+  /** The app password and lock mock (`e2e/preview/app-lock-backend.mjs`, test round 1, T30). */
+  readonly appLock?: AppLockBackend;
+  /** The deadhand mock (`e2e/preview/deadhand-backend.mjs`, test round 1, T44): a press of the panic shortcut, a wipe. */
+  readonly deadhand?: DeadhandBackend;
   /** Resolves once fonts are loaded, every present image has decoded, and a couple of frames have settled. */
   readonly ready: Promise<void>;
   /** A dotted path into the active locale's catalog (e.g. `"common.cancel"`); throws on a missing or non-string leaf. */
@@ -321,19 +327,21 @@ function createReadySignal(): Promise<void> {
 
 /**
  * Installs the full preview control surface once `installPreviewBackend` has
- * set `scenario`, `backend` and (always) `pairing` on `window.__HUB_PREVIEW__`;
- * this replaces that object, so it carries `pairing` forward rather than
- * dropping it.
+ * set `scenario`, `backend` and (always) `pairing`, `appLock` and `deadhand` on
+ * `window.__HUB_PREVIEW__`; this replaces that object, so it carries those
+ * forward rather than dropping them.
  */
 export function installPreviewControls(base: {
   scenario: PreviewScenarioName;
   backend: ScopedPreviewBackend;
 }): void {
-  const pairing = window.__HUB_PREVIEW__?.pairing;
+  const { pairing, appLock, deadhand } = window.__HUB_PREVIEW__ ?? {};
   window.__HUB_PREVIEW__ = {
     scenario: base.scenario,
     backend: base.backend,
     pairing,
+    appLock,
+    deadhand,
     ready: createReadySignal(),
     t,
     run: runSteps,

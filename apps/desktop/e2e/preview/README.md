@@ -80,6 +80,7 @@ either locale).
 | `dm-call-ringing-out` | As `default`, with this device calling Aiko: her conversation shows the calling view, then "Ringing" once her device rings. |
 | `dm-call-in-call` | As `default`, four minutes into a call with Aiko: the in-call view in her conversation and "In call with Aiko" in the nav footer. |
 | `dm-call-log` | As `default`, with the calls this device kept with Aiko as lines in her conversation (missed, 12:04 long, declined, unanswered). |
+| `message-body` | As `default`, with a `#message-lab` channel added to Tokyo Crew and Aiko's conversation replaced (`fixtures/message-body.mjs`): every kind of message text (markup, code blocks, spoilers, quotes, links, an IDN look-alike and a user name in an address, images, a YouTube card, a video card, Space invitation cards in every state, mentions) and replies in every state. Opens `#message-lab`. |
 
 ## Fixtures
 
@@ -127,6 +128,12 @@ readable label, so the same screen renders the same way on every run.
   Elif is busy, Mert has no device online, Sofia rings until the 45 seconds
   are over), the four calls this device kept with Aiko, and the five
   `dm-call-*` worlds that start in a call or a ring.
+- **Message lab** (`fixtures/message-body.mjs`; test round 1, wave 4): only the `message-body` world
+  has it. Tokyo Crew's `#message-lab` holds a message of every kind of text the message body
+  draws, and Aiko's conversation is replaced by one with the same kinds (formatting, code, a quote,
+  images, cards, a mention of the reader, replies). A message's Space invitation link picks its
+  card's state with a marker in the link (see the link preview handlers below); replies point at an
+  earlier message by index, or at one this device does not hold (`"missing"`).
 
 ## Backend
 
@@ -261,6 +268,24 @@ included -- until released, for loading, pending and late-arrival shots
   the header's "Shared media, files and links" button or Ctrl+Shift+F); Lina's holds 75 files, a
   long list to page through (a query reads at most 60 messages, so its pages come back short).
   Tokyo Crew's `#general` has three links in its messages next to its attachments.
+- `scoped-link-preview.mjs` answers `scoped_preview_join` (a Space invitation's card),
+  `fetch_link_image` (an embed's picture) and the opener plugin's `plugin:opener|open_url`, whose
+  calls `preview_opened_urls` lists. No network is touched. A link's fate is read from a marker in
+  its text: `OPEN` (the default), `MEMBER`, `EXPIRED`, `REVOKED`, `NOTFORYOU`, `INVALID`,
+  `UNREACHABLE`, and `SLOW` (answers after two seconds); an image address answers a generated PNG,
+  `wide` and `tall` change its shape, `slow` holds it, and `broken`, `toolarge`, `notimage` and
+  `private` refuse with the backend's own `link_image_*` codes. The reply quotes of
+  `scoped_channel_messages` and `get_conversation_page` are resolved from the target as it stands.
+
+### Wave 5: saving files (T26, J)
+
+- `save-file-backend.mjs` answers `save_logs` and `save_recovery_words` after 700 ms, the time a
+  dialog takes: the path a user would have picked (`C:\Users\Deniz\Documents\...`). Nothing is
+  written and no words are kept; `save_recovery_words` refuses what is not 12 or 24 words
+  (`recovery_words_invalid`). `__HUB_PREVIEW__.backend.invoke("preview_cancel_next_save")` makes the
+  next dialog cancel; a failure comes from the harness's own `failNext(command)`. The same module
+  answers the three diagnostics Settings > About reads (`get_desktop_build_provenance`,
+  `get_network_diagnostic`, `get_account_sync_diagnostic`) with a quiet, healthy device.
 
 ## Capture screenshots
 
@@ -409,3 +434,5 @@ would use) -- channel and Space settings, reactions and pins, presence and
 its settings, the Night mockup's scripted typist (`backend.tick()`, as the
 voice tests already do), and the `syncing-space` scenario's placeholder rows.
 `src/dev/previewUrl.test.ts` covers the URL contract in isolation.
+`src/dev/previewLinkPreview.test.ts` runs the link preview answers through the real
+`linkPreviewBridge` parsers (and the opener plugin's own call) and checks the message lab's replies.

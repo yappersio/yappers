@@ -3,7 +3,8 @@
 // two entries that differ, the state it needs) and checks the state again when it acts, because the
 // lock can arrive between the click and the command: a password set, changed or removed needs the
 // app unlocked and, for change and removal, the current password. Removing asks first through the
-// shared confirm, and the confirm re-checks the state when it is accepted.
+// shared confirm, and the confirm re-checks the state when it is accepted. When deadhand triggers are
+// on (test round 1, T44) the question names them: they need the password and go with it.
 //
 // Everything it touches comes in through `AppPasswordFlowDeps`, so the tests run it on fakes.
 
@@ -14,6 +15,7 @@ import {
 } from "../../bridge/appLockBridge";
 import type { MessageCatalog } from "../../i18n/types";
 import type { ConfirmRequest, ConfirmResult } from "../../shared/ui/overlay/confirmQueue";
+import type { DeadhandTrigger } from "../deadhand/deadhandModel";
 import {
   backoffRemainingMs,
   lockRefusalKind,
@@ -53,6 +55,8 @@ export interface AppPasswordFlowDeps {
   confirm<R>(request: ConfirmRequest<R>): Promise<ConfirmResult<R>>;
   text(): MessageCatalog["lock"];
   now(): number;
+  /** The deadhand triggers that are on (test round 1, T44): removing the password turns them off. */
+  armedTriggers(): readonly DeadhandTrigger[];
 }
 
 export interface AppPasswordFlow {
@@ -133,12 +137,15 @@ export function createAppPasswordFlow(deps: AppPasswordFlowDeps): AppPasswordFlo
   async function askAndRemove(current: string): Promise<FlowResult> {
     const text = deps.text();
     const changed = text.settings.removeChanged;
+    const armed = deps.armedTriggers();
     // What the backend refused with, if it did: the dialog shows it and stays open.
     const outcome: { refusal: AppLockRefusal | null } = { refusal: null };
     const answer = await deps.confirm<null>({
       title: text.settings.removeConfirmTitle,
       description: text.settings.removeConfirmDescription,
       confirmLabel: text.settings.removeConfirmAction,
+      // The triggers that need the password go with it, and the question says which.
+      details: armed.length === 0 ? undefined : text.settings.removeConfirmDeadhand(armed),
       tone: "danger",
       target: {
         key: "app-password-remove",

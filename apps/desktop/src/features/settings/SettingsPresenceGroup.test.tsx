@@ -106,7 +106,7 @@ describe("the presence settings group", () => {
   it("is the first group of Settings > Privacy, before its statements", () => {
     const html = renderToStaticMarkup(
       <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-        <SettingsPrivacySection />
+        <SettingsPrivacySection accountId={"a".repeat(64)} />
       </I18nProvider>,
     );
     expect(html.indexOf("Presence &amp; typing")).toBeGreaterThan(-1);

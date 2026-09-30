@@ -27,6 +27,7 @@ export type PreviewScenarioName =
   | "link-map-alone"
   | "link-map-crowd"
   | "link-map-voice"
+  | "message-body"
   // The six concept-mockup worlds (docs/design/mockups, fixtures/mockups.mjs):
   // never a bare `?scenario=`, only ever reached through a mockup-<exp>-chat
   // or mockup-<exp>-voice catalogue entry's own `world` field.

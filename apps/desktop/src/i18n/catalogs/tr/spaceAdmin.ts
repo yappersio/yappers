@@ -83,6 +83,7 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
     requests: "Katılma istekleri",
     history: "Geçmiş",
     roles: "Roller",
+    moderation: "Denetim",
     members: "Üyeler",
   },
   ownerLabel: "Sahip",

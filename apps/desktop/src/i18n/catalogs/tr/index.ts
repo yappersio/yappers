@@ -4,7 +4,9 @@ import { appearanceMessages } from "./appearance";
 import { callsMessages } from "./calls";
 import { commandMessages } from "./command";
 import { commonMessages } from "./common";
+import { composerMessages } from "./composer";
 import { createFormsMessages } from "./createForms";
+import { deadhandMessages } from "./deadhand";
 import { deviceMessages } from "./devices";
 import { diagnosticsMessages } from "./diagnostics";
 import { dmFilesMessages } from "./dmFiles";
@@ -21,6 +23,7 @@ import { iconPickerMessages } from "./iconPicker";
 import { inviteFlowMessages } from "./inviteFlow";
 import { lockMessages } from "./lock";
 import { mailboxMessages } from "./mailbox";
+import { messageBodyMessages } from "./messageBody";
 import { messagesMessages } from "./messages";
 import { networkMessages } from "./network";
 import { notificationsMessages } from "./notifications";
@@ -41,6 +44,7 @@ import { spaceManageMessages } from "./spaceManage";
 import { uiMessages } from "./ui";
 import { viewerMessages } from "./viewer";
 import { voiceMessages } from "./voice";
+import { wordFilterMessages } from "./wordFilter";
 import type { MessageCatalog } from "../../types";
 
 export const trCatalog: MessageCatalog = {
@@ -56,8 +60,10 @@ export const trCatalog: MessageCatalog = {
   feedback: feedbackMessages,
   home: homeMessages,
   messages: messagesMessages,
+  messageBody: messageBodyMessages,
   scopedSpaces: scopedSpacesMessages,
   dmFiles: dmFilesMessages,
+  composer: composerMessages,
   sharedContent: sharedContentMessages,
   roleLooks: roleLooksMessages,
   createForms: createFormsMessages,
@@ -68,6 +74,7 @@ export const trCatalog: MessageCatalog = {
   activity: activityMessages,
   settings: settingsMessages,
   lock: lockMessages,
+  deadhand: deadhandMessages,
   notifications: notificationsMessages,
   photos: photosMessages,
   presence: presenceMessages,
@@ -81,6 +88,7 @@ export const trCatalog: MessageCatalog = {
   shell: shellMessages,
   spaceAdmin: spaceAdminMessages,
   spaceManage: spaceManageMessages,
+  wordFilter: wordFilterMessages,
   experienceSky: experienceSkyMessages,
   experienceNight: experienceNightMessages,
   experienceLens: experienceLensMessages,

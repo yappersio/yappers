@@ -382,18 +382,6 @@
   justify-content: center;
 }
 
-/* The address a link confirmation shows in full. */
-[data-scope="shared-item"][data-part="confirm-address"] {
-  display: block;
-  padding: var(--hub-space-2) var(--hub-space-2-5);
-  border-radius: var(--hub-radius-control);
-  background: var(--hub-surface-field);
-  color: var(--hub-text-primary);
-  font-family: var(--hub-font-mono);
-  overflow-wrap: anywhere;
-  user-select: text;
-}
-
 :root[data-hub-motion="reduced"] [data-scope="shared-item"][data-layout="tile"] [data-part="actions"] {
   transition: none;
 }

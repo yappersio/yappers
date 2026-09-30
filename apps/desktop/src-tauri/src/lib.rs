@@ -2,6 +2,7 @@ mod app_lock_commands;
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 pub mod audio;
 mod commands;
+mod composer_attachment_commands;
 mod content_signals;
 mod deadhand_commands;
 mod dm_attachment_commands;
@@ -10,10 +11,15 @@ mod invalidation;
 mod latency_trace;
 mod link_image;
 mod link_preview_commands;
+mod log_capture;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod log_redaction;
 mod mailbox_commands;
 mod network;
 mod projection;
 mod relay_commands;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod save_file_commands;
 mod scoped_attachment_commands;
 mod scoped_channel_access_commands;
 mod scoped_commands;
@@ -40,9 +46,9 @@ use tauri::{AppHandle, Manager};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // MC3: the latency trace's subscriber, installed only when
-    // `HUB_TRACE_LATENCY` is set.
-    latency_trace::install();
+    // The log ring "Save logs" reads (test round 1, T26); with
+    // `HUB_TRACE_LATENCY` set the lines also go to stderr (MC3).
+    log_capture::install();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let mut context = tauri::generate_context!();
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -169,6 +175,10 @@ pub fn run() {
             window_lifecycle::set_main_window_background,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             system_notification::show_system_notification,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            save_file_commands::save_logs,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            save_file_commands::save_recovery_words,
             scoped_commands::scoped_list_spaces,
             scoped_commands::scoped_create_space,
             scoped_commands::scoped_space_channels,
@@ -272,6 +282,10 @@ pub fn run() {
             dm_attachment_commands::dm_preview_attachment,
             dm_attachment_commands::dm_shared_content,
             dm_attachment_commands::scoped_shared_content,
+            composer_attachment_commands::stage_pasted_space_attachment,
+            composer_attachment_commands::stage_pasted_dm_attachment,
+            composer_attachment_commands::add_dropped_space_attachments,
+            composer_attachment_commands::add_dropped_dm_attachments,
             mailbox_commands::mailbox_settings,
             mailbox_commands::set_mailbox_settings,
             mailbox_commands::test_mailbox,
@@ -290,6 +304,17 @@ pub fn run() {
             link_preview_commands::scoped_preview_join,
             link_preview_commands::fetch_link_image
         ])
+        // The files the operating system drops on the window are the only paths a drop may add to
+        // a message's files (`state/composer_attachments.rs`): the page cannot name others.
+        .on_window_event(|window, event| {
+            let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event
+            else {
+                return;
+            };
+            if let Some(state) = window.try_state::<state::DesktopState>() {
+                state.grant_dropped_paths(paths);
+            }
+        })
         .build(context)
         .expect("desktop runtime build failed");
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -573,6 +598,43 @@ mod tests {
                 "missing Tauri command registration: {command}"
             );
         }
+    }
+
+    /// Test round 1, wave 4: pasted and dropped files, for a Space channel and for a DM,
+    /// registered beside the picker's commands.
+    #[test]
+    fn run_registers_every_composer_attachment_command() {
+        let source = include_str!("lib.rs");
+        let handler = source
+            .split_once(".invoke_handler(tauri::generate_handler![")
+            .and_then(|(_, rest)| rest.split_once("])"))
+            .map(|(handler, _)| handler)
+            .expect("Tauri handler list is present");
+        for command in [
+            "composer_attachment_commands::stage_pasted_space_attachment",
+            "composer_attachment_commands::stage_pasted_dm_attachment",
+            "composer_attachment_commands::add_dropped_space_attachments",
+            "composer_attachment_commands::add_dropped_dm_attachments",
+        ] {
+            assert!(
+                handler.contains(command),
+                "missing Tauri command registration: {command}"
+            );
+        }
+    }
+
+    /// Test round 1, wave 4: the window hands the files a drop names to the state, which is the
+    /// only way a drop command accepts a path.
+    #[test]
+    fn run_grants_the_paths_a_window_drop_names() {
+        let source = include_str!("lib.rs");
+        let hook = source
+            .split_once(".on_window_event(|window, event| {")
+            .and_then(|(_, rest)| rest.split_once(".build(context)"))
+            .map(|(hook, _)| hook)
+            .expect("the window event hook is present");
+        assert!(hook.contains("DragDropEvent::Drop"));
+        assert!(hook.contains("state.grant_dropped_paths(paths)"));
     }
 
     /// Test round 1, T34: the word filter, its review queue and the

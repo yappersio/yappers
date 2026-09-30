@@ -4,14 +4,13 @@
  * its timeline, rows, dividers, ticks and composer are the Space channel's own rules
  * (styles/skins/spaces.css, [data-chat-surface]) and its header tools the channel header's. What
  * is left here is Messages' own furniture in each look: the nav column's current row, the
- * chooser's cards, the invitation card, the shape of plates and chosen bubbles (rounded,
- * chamfered or pixel-framed), and the Canvas panels' focus.
+ * chooser's cards, the shape of plates and chosen bubbles (rounded, chamfered or pixel-framed),
+ * and the Canvas panels' focus.
  */
 
 /* Open Sky: soft white cards on the sky, rounded everything. */
 .hub-exp-sky {
-  [data-scope="messages-chooser"][data-part="card"],
-  [data-scope="messages-invite"][data-part="root"] {
+  [data-scope="messages-chooser"][data-part="card"] {
     box-shadow: var(--hub-shadow-raised);
   }
 }
@@ -24,10 +23,6 @@
   }
 
   [data-scope="messages-chooser"][data-part="card"]:hover {
-    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
-  }
-
-  [data-scope="messages-invite"][data-part="icon"] {
     box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
   }
 
@@ -59,7 +54,6 @@
   }
 
   [data-scope="messages-chooser"][data-part="card"],
-  [data-scope="messages-invite"][data-part="root"],
   [data-scope="messages-canvas"][data-part="panel"]::before {
     box-shadow: var(--hub-shadow-float);
   }
@@ -91,12 +85,6 @@
   [data-scope="messages-header"][data-part="person"] {
     border-radius: var(--hub-radius-pill);
   }
-
-  [data-scope="messages-invite"][data-part="root"] {
-    border-radius: var(--hub-radius-xl);
-    background: var(--hub-surface-raised);
-    box-shadow: var(--hub-rim);
-  }
 }
 
 /* Pixel City: frames of --hub-px, square corners, a shelf under raised things; the current row framed like a channel's. */
@@ -115,7 +103,6 @@
   }
 
   [data-scope="messages-chooser"][data-part="card"],
-  [data-scope="messages-invite"][data-part="root"],
   [data-scope="messages-canvas"][data-part="drag-ghost"] {
     border-radius: 0;
     outline: none;
@@ -128,7 +115,6 @@
     background: var(--hub-surface-hover);
   }
 
-  [data-scope="messages-invite"][data-part="icon"],
   [data-scope="messages-header"][data-part="person"],
   [data-scope="messages-canvas"]:is([data-part="panel-name"], [data-part="drag-handle"]),
   [data-scope="messages-canvas"][data-part="resize-handle"]::after,
@@ -215,7 +201,6 @@
   }
 
   [data-scope="messages-chooser"][data-part="card"],
-  [data-scope="messages-invite"][data-part="root"],
   [data-scope="messages-canvas"][data-part="drag-ghost"] {
     border-radius: 0;
     clip-path: var(--messages-plate-clip);
@@ -224,7 +209,6 @@
   /* The card's edge, lime on hover, and its focus ring inside the chamfer (design-system 6.3)
      are one notched ring (styles/skins/relay-notch.css). */
 
-  [data-scope="messages-invite"][data-part="icon"],
   [data-scope="messages-header"][data-part="person"],
   [data-scope="messages-canvas"]:is([data-part="panel-name"], [data-part="drag-handle"]),
   [data-scope="messages-canvas"][data-part="resize-handle"]::after,

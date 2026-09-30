@@ -371,9 +371,4 @@ export const messagesMessages: MessageCatalog["messages"] = {
     "Artık sana mesaj gönderemez ve profil değişikliklerini göremez. Engeli daha sonra Kişiler'den kaldırabilirsin.",
   controlFailed: (code: string) =>
     platformVaultErrorMessage(code) ?? `Bu işlem olmadı. Tanı kodu: ${code}`,
-
-  // The DM timeline's Space-invitation card (MVP plan section 2.4).
-  spaceInviteCardTitle: "Alan daveti",
-  spaceInviteCardKind: (kind: "invite" | "join") =>
-    kind === "invite" ? "Kişisel davet bağlantısı" : "Alan katılım bağlantısı",
 };

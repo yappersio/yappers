@@ -1,4 +1,13 @@
-import { Crown, FolderTree, History, ImageIcon, Inbox, LogIn, ShieldCheck } from "lucide-react";
+import {
+  Crown,
+  FolderTree,
+  History,
+  ImageIcon,
+  Inbox,
+  LogIn,
+  ShieldAlert,
+  ShieldCheck,
+} from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
@@ -15,6 +24,7 @@ import { ScopedCategoryManagerDialog } from "./ScopedCategoryManagerDialog";
 import { ScopedHistoryPolicyControls } from "./ScopedHistoryPolicyControls";
 import { ScopedJoinPolicyControls } from "./ScopedJoinPolicyControls";
 import { ScopedJoinRequestsList } from "./ScopedJoinRequestsList";
+import { ScopedModerationSection } from "./ScopedModerationSection";
 import { ScopedSpaceMembersSection } from "./ScopedOwnershipTransfer";
 import { ScopedRolesSection } from "./ScopedRolesSection";
 import { ScopedSpaceAvatarEditor } from "./ScopedSpaceAvatarEditor";
@@ -31,6 +41,7 @@ export type SpaceSettingsSectionId =
   | "requests"
   | "history"
   | "roles"
+  | "moderation"
   | "members";
 
 /**
@@ -39,8 +50,10 @@ export type SpaceSettingsSectionId =
  * S36b, by permission since test round 1, T29c): Categories for a
  * `manage_channels` holder, Joining and History for a `manage_space` holder;
  * Join requests for an `invite` holder (the backend asks for `invite` to list,
- * approve or deny them); Roles for a `manage_roles` holder; Members (who owns
- * the Space, and the owner's transfer, S38) for everyone, and the Space section
+ * approve or deny them); Roles for a `manage_roles` holder; Moderation (the
+ * word filter and its review queue, test round 1, T34b) for a `moderate_messages`
+ * holder; Members (who owns the Space, and the owner's transfer, S38) for
+ * everyone, and the Space section
  * for everyone too -- the Space's name and avatar for a `manage_space` holder
  * inside it, the device-local backdrop for anyone. The owner and every Admin
  * hold all these permissions.
@@ -53,6 +66,7 @@ export function spaceSettingsSections(isOwner: boolean, permissions: readonly Sc
   if (can.invite) sections.push("requests");
   if (can.manageSpace) sections.push("history");
   if (can.manageRoles) sections.push("roles");
+  if (can.moderateMessages) sections.push("moderation");
   sections.push("members");
   return sections;
 }
@@ -60,7 +74,7 @@ export function spaceSettingsSections(isOwner: boolean, permissions: readonly Sc
 /**
  * Whether Space settings has anything for the account beyond the backdrop and
  * Members everyone sees (pure): a holder of `manage_channels`, `manage_space`,
- * `invite` or `manage_roles`, the owner among them. Derived from the sections
+ * `invite`, `manage_roles` or `moderate_messages`, the owner among them. Derived from the sections
  * themselves, so the Space menu never offers less than the sections allow.
  */
 export function canOpenSpaceSettings(
@@ -78,6 +92,7 @@ const SECTION_ICONS: Record<SpaceSettingsSectionId, ReactNode> = {
   requests: <Inbox aria-hidden="true" size={16} />,
   history: <History aria-hidden="true" size={16} />,
   roles: <ShieldCheck aria-hidden="true" size={16} />,
+  moderation: <ShieldAlert aria-hidden="true" size={16} />,
   members: <Crown aria-hidden="true" size={16} />,
 };
 
@@ -87,8 +102,9 @@ const SECTION_ICONS: Record<SpaceSettingsSectionId, ReactNode> = {
  * for a `manage_space` holder, and the device-local backdrop; "Manage
  * categories" opening the category manager; the join policy cards and the join
  * link; the pending join requests; the history switch; the roles with their
- * dialogs; the owner and the ownership transfer. Below them, for the owner
- * only, Delete this Space (test round 1, T29a).
+ * dialogs; the word filter and its review queue (test round 1, T34b); the owner
+ * and the ownership transfer. Below them, for the owner only, Delete this Space
+ * (test round 1, T29a).
  */
 export function ScopedSpaceSettingsSections({
   spaceId,
@@ -155,6 +171,14 @@ export function ScopedSpaceSettingsSections({
     requests: <ScopedJoinRequestsList spaceId={spaceId} entry={requestsEntry} />,
     history: <ScopedHistoryPolicyControls spaceId={spaceId} isOwner={isOwner} permissions={permissions} />,
     roles: <ScopedRolesSection spaceId={spaceId} entry={rolesEntry} held={permissions} />,
+    moderation: (
+      <ScopedModerationSection
+        spaceId={spaceId}
+        channels={channels}
+        membersEntry={membersEntry}
+        canDeleteOthers={permissions.includes("delete_others_messages")}
+      />
+    ),
     members: (
       <ScopedSpaceMembersSection
         spaceId={spaceId}
@@ -175,7 +199,7 @@ export function ScopedSpaceSettingsSections({
       </span>
     ),
     content: content[id],
-    heavy: id === "roles" || id === "requests",
+    heavy: id === "roles" || id === "requests" || id === "moderation",
   }));
 
   return (

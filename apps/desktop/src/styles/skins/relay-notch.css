@@ -82,7 +82,7 @@
   }
 
   /* A message bubble of the soft or accent appearance: its edge colour, the bubble's notch. */
-  [data-scope="message-row"][data-part="row"]:not([data-emoji-only]) :is([data-part="body"], [data-part="attachments"]:not(:has(> [data-scope="messages-invite"]))) {
+  [data-scope="message-row"][data-part="row"]:not([data-emoji-only]) :is([data-part="body"], [data-part="attachments"]) {
     --_cut: var(--hub-cut-s);
     --_line: var(--messages-bubble-edge, transparent);
     --_line-w: var(--hub-line-width);
@@ -147,7 +147,7 @@
     display: none;
   }
 
-  [data-scope="message-row"][data-part="row"]:not([data-emoji-only]) :is([data-part="body"], [data-part="attachments"]:not(:has(> [data-scope="messages-invite"]))) {
+  [data-scope="message-row"][data-part="row"]:not([data-emoji-only]) :is([data-part="body"], [data-part="attachments"]) {
     position: relative;
     outline: none;
   }
@@ -174,7 +174,7 @@
       [data-scope="choice-cards"][data-part="item"],
       [data-scope="checkbox"][data-part="control"],
       [data-scope="onboarding"][data-part="choice"],
-      [data-scope="message-row"][data-part="row"]:not([data-emoji-only]) :is([data-part="body"], [data-part="attachments"]:not(:has(> [data-scope="messages-invite"])))
+      [data-scope="message-row"][data-part="row"]:not([data-emoji-only]) :is([data-part="body"], [data-part="attachments"])
     )::after,
   [data-scope="messages-surface"][data-view="classic"]:not([data-appearance-background="none"])
     > [data-scope="messages-conversation"]::before {

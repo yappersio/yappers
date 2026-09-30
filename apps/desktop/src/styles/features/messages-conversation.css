@@ -6,9 +6,8 @@
  * message exactly as its Space channel. The composer sits in the shared
  * composer wrapper (`space-composer`) for the same reason. This file adds
  * only what is the conversation's own: the frame, the one-line notice, the
- * region's states, the conversation's start, the invitation card and the
- * bubbles a reader may choose. Imported into hub.features by
- * styles/imports/p6.css.
+ * region's states, the conversation's start and the bubbles a reader may
+ * choose. Imported into hub.features by styles/imports/p6.css.
  */
 
 /* ------------------------------------------------------------------------------------------ */
@@ -207,57 +206,6 @@
   line-height: 1.2;
 }
 
-/* The Space invitation card: the message's content when it is exactly one Space link. */
-[data-scope="messages-invite"][data-part="root"] {
-  position: relative;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: var(--hub-space-3);
-  inline-size: min(100%, 26rem);
-  margin-block: var(--hub-space-1);
-  padding: var(--hub-space-2-5) var(--hub-space-3);
-  border-radius: var(--hub-radius-lg);
-  background: var(--hub-surface-raised);
-  outline: var(--hub-line-width) solid var(--hub-line-default);
-  outline-offset: calc(-1 * var(--hub-line-width));
-}
-
-[data-scope="messages-invite"][data-part="icon"] {
-  display: grid;
-  place-items: center;
-  inline-size: var(--hub-control-md);
-  block-size: var(--hub-control-md);
-  border-radius: var(--hub-radius-md);
-  background: var(--hub-accent-soft);
-  color: var(--hub-accent-ink);
-}
-
-[data-scope="messages-invite"][data-part="icon"] svg {
-  inline-size: var(--hub-icon-md);
-  block-size: var(--hub-icon-md);
-  stroke-width: var(--hub-icon-stroke);
-}
-
-[data-scope="messages-invite"][data-part="copy"] {
-  display: grid;
-  min-width: 0;
-}
-
-[data-scope="messages-invite"]:is([data-part="title"], [data-part="kind"]) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-[data-scope="messages-invite"][data-part="title"] {
-  color: var(--hub-text-primary);
-}
-
-[data-scope="messages-invite"][data-part="kind"] {
-  color: var(--hub-text-tertiary);
-}
-
 /* ------------------------------------------------------------------------------------------ */
 /* Bubbles: plain rows by default; the view's own appearance (its nearest surface) may ask     */
 /* for soft or accent bubbles. The surface's direct conversation child is matched, so a        */
@@ -307,23 +255,10 @@
   --messages-bubble-edge: var(--hub-line-accent);
 }
 
-/* An invitation card is its own surface: no bubble around it. */
-[data-scope="message-row"][data-part="row"] [data-part="attachments"]:has(> [data-scope="messages-invite"]) {
-  padding: 0;
-  outline: none;
-  background: none;
-  clip-path: none;
-}
-
-/* Forced colours drop fills: bubbles and cards keep a system-coloured edge, and no shape clips it. */
+/* Forced colours drop fills: bubbles keep a system-coloured edge, and no shape clips it. */
 @media (forced-colors: active) {
-  [data-scope="message-row"][data-part="row"] :is([data-part="body"], [data-part="attachments"]),
-  [data-scope="messages-invite"][data-part="root"] {
+  [data-scope="message-row"][data-part="row"] :is([data-part="body"], [data-part="attachments"]) {
     --messages-bubble-edge: CanvasText;
     clip-path: none;
-  }
-
-  [data-scope="messages-invite"][data-part="root"] {
-    outline-color: CanvasText;
   }
 }
