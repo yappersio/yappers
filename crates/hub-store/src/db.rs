@@ -142,6 +142,9 @@ impl Store {
         crate::room_scoped_read_marker::audit(&store.database)?;
         crate::room_scoped_last_seen::audit(&store.database)?;
         crate::room_scoped_room_origin::audit(&store.database)?;
+        // Cached cards an older version stored in a shape this one no longer reads are dropped
+        // before the audit, so an update never keeps the store from opening.
+        crate::room_scoped_member_profile::drop_undecodable(&store.database)?;
         crate::room_scoped_member_profile::audit(&store.database)?;
         crate::profile_card_publication::audit(&store.database)?;
         crate::room_scoped_delivery::audit(&store.database)?;

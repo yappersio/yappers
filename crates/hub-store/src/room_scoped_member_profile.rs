@@ -252,6 +252,37 @@ fn decode_row(
     Ok(card)
 }
 
+/// Drops the rows that no longer decode, so the store still opens after an update changed the
+/// card's shape (test round 1: T9 gave it a photo, and a store from before held cards without
+/// one). The table is a cache of other people's signed cards, which they publish again; nothing
+/// else is touched. Returns how many rows went.
+pub(crate) fn drop_undecodable(database: &redb::Database) -> Result<usize, StoreError> {
+    let stale: Vec<Vec<u8>> = {
+        let read = database.begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;
+        let mut stale = Vec::new();
+        for row in table.iter()? {
+            let (key, value) = row?;
+            if decode_row(key.value(), value.value()).is_err() {
+                stale.push(key.value().to_vec());
+            }
+        }
+        stale
+    };
+    if stale.is_empty() {
+        return Ok(0);
+    }
+    let write = database.begin_write()?;
+    {
+        let mut table = write.open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;
+        for key in &stale {
+            table.remove(key.as_slice())?;
+        }
+    }
+    write.commit()?;
+    Ok(stale.len())
+}
+
 pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
     let read = database.begin_read()?;
     let table = read.open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;
@@ -325,6 +356,38 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// A card an older version stored in a shape this one does not read (T9 added the photo) is
+    /// dropped when the store opens, instead of failing the open; readable cards stay.
+    #[test]
+    fn a_card_in_an_older_shape_is_dropped_when_the_store_opens() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        store
+            .put_room_scoped_member_profile(&card(1, 3, 2, "Ada"))
+            .unwrap();
+        let path = store.database_path();
+        drop(store);
+        let database = redb::Database::open(&path).unwrap();
+        let write = database.begin_write().unwrap();
+        {
+            let mut table = write
+                .open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)
+                .unwrap();
+            let key = encode_key(RoomId::from_bytes([1; 32]), AccountId::from_bytes([7; 32]));
+            let mut old = VALUE_VERSION.to_be_bytes().to_vec();
+            old.extend_from_slice(&[1, 2, 3]);
+            table.insert(key.as_slice(), old.as_slice()).unwrap();
+        }
+        write.commit().unwrap();
+        drop(database);
+
+        let store = Store::open(Some(temp.path())).unwrap();
+        assert_eq!(
+            names(&store, 1),
+            vec![(AccountId::from_bytes([3; 32]), "Ada".to_owned())]
+        );
     }
 
     #[test]
