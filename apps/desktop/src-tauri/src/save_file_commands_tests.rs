@@ -224,6 +224,68 @@ fn a_new_file_is_private_to_its_owner() {
     assert_eq!(mode & 0o777, 0o600);
 }
 
+#[cfg(unix)]
+#[test]
+fn replacing_a_public_file_makes_it_private_to_its_owner() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.txt");
+    std::fs::write(&path, "old export").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    write_private_file(&path, "private export").unwrap();
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "private export");
+}
+
+#[test]
+fn a_partial_write_keeps_the_previous_export_and_removes_staging() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.txt");
+    std::fs::write(&path, "previous export").unwrap();
+    let result = write_private_file_with(&path, |file| {
+        file.write_all(b"partial secret")?;
+        Err(std::io::Error::other("injected write failure"))
+    });
+    assert_eq!(result, Err(SaveFileError::WriteFailed));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "previous export");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn a_failed_sync_keeps_the_previous_export_and_removes_staging() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.txt");
+    std::fs::write(&path, "previous export").unwrap();
+    let result = write_private_file_with(&path, |file| {
+        file.write_all(b"complete new export")?;
+        Err(std::io::Error::other("injected sync failure"))
+    });
+    assert_eq!(result, Err(SaveFileError::WriteFailed));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "previous export");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn a_failed_replace_removes_staging_and_keeps_the_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let destination = dir.path().join("destination");
+    std::fs::create_dir(&destination).unwrap();
+    std::fs::write(destination.join("old.txt"), "old export").unwrap();
+    assert_eq!(
+        write_private_file(&destination, "new"),
+        Err(SaveFileError::WriteFailed)
+    );
+    assert_eq!(
+        std::fs::read_to_string(destination.join("old.txt")).unwrap(),
+        "old export"
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
 #[test]
 fn a_saved_recovery_file_reads_back_as_written() {
     let dir = tempfile::tempdir().expect("a temporary directory");

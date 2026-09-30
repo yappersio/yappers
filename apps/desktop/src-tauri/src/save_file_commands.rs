@@ -8,10 +8,10 @@
 
 use std::{
     fmt::Write as _,
-    fs::OpenOptions,
+    fs::{File, OpenOptions},
     io::Write as _,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -245,28 +245,66 @@ fn recovery_words_file(header: &str, words: &str) -> Result<Zeroizing<String>, S
     Ok(file)
 }
 
-/// Writes `text` to `path`, replacing what is there (the dialog asked the user about that), and
-/// nothing else: a file that could not be written whole is removed, not left half done. On Unix
-/// a new file is private to its owner.
+/// Stages a complete, synced file beside the destination, then replaces it atomically.
+/// A failed write leaves the previous export intact. Unix replacement inherits the
+/// staging file's private mode even when the old destination was readable by others.
 fn write_private_file(path: &Path, text: &str) -> Result<(), SaveFileError> {
+    write_private_file_with(path, |file| {
+        file.write_all(text.as_bytes())
+            .and_then(|()| file.sync_all())
+    })
+}
+
+static NEXT_EXPORT: AtomicU64 = AtomicU64::new(0);
+
+struct PendingExport(PathBuf);
+
+impl Drop for PendingExport {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn write_private_file_with(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> std::io::Result<()>,
+) -> Result<(), SaveFileError> {
+    let parent = path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
 
         options.mode(0o600);
     }
-    let mut file = options.open(path).map_err(|_| SaveFileError::WriteFailed)?;
-    let written = file
-        .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all());
-    if written.is_err() {
+    for _ in 0..32 {
+        let nonce = NEXT_EXPORT.fetch_add(1, Ordering::Relaxed);
+        let staged_path = parent.join(format!(
+            ".hub-export-{}-{}-{nonce}.tmp",
+            std::process::id(),
+            unix_seconds()
+        ));
+        let mut file = match options.open(&staged_path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                // This candidate belongs to another writer; do not remove it.
+                continue;
+            }
+            Err(_) => return Err(SaveFileError::WriteFailed),
+        };
+        let staged = PendingExport(staged_path);
+        let written = write(&mut file);
         drop(file);
-        let _ = std::fs::remove_file(path);
-        return Err(SaveFileError::WriteFailed);
+        written.map_err(|_| SaveFileError::WriteFailed)?;
+        // rename replaces an existing file on Unix and Windows without a
+        // delete-first window. On Windows the staging handle must be closed.
+        return std::fs::rename(&staged.0, path).map_err(|_| SaveFileError::WriteFailed);
     }
-    Ok(())
+    Err(SaveFileError::WriteFailed)
 }
 
 // -- The dialog --
