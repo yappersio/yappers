@@ -136,6 +136,15 @@ describe("embeds under a message", () => {
     expect(part(html, "message-markup", "link")).toHaveLength(1);
   });
 
+  it("keeps paused provider and direct media posters while preview fetches are off", () => {
+    previews.on = false;
+    const html = draw("https://youtu.be/dQw4w9WgXcQ https://cdn.example.com/audio.mp3");
+    expect(embeds(html).map((embed) => embed.attrs["data-kind"])).toEqual(["youtube", "audio"]);
+    expect(html).not.toContain("<iframe");
+    expect(html).not.toContain("<audio");
+    expect(html).not.toContain("poster-image");
+  });
+
   it("are none for an address in code, in a spoiler or in angle brackets", () => {
     for (const text of [
       "`https://cdn.example.com/a.png`",

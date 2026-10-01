@@ -40,7 +40,7 @@ export function useMessageBody(text: string | null, accountId: string): MessageB
   const alone = useMemo(() => isOnlyAtom(document, SPACE_LINK_TAG), [document]);
   const invites = useMemo(() => inviteCardLinks(document), [document]);
   const plans = useMemo(
-    () => (previews ? planEmbeds(collectLinks(document)) : []),
+    () => planEmbeds(collectLinks(document)).filter((plan) => previews || plan.kind !== "image"),
     [document, previews],
   );
   const mentionsReader = useMemo(

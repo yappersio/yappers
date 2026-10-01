@@ -93,6 +93,60 @@ export interface LinkImage {
   bytes: ArrayBuffer;
 }
 
+export interface LinkMetadata {
+  title: string | null;
+  thumbnailUrl: string | null;
+}
+
+export const LINK_MEDIA_TYPES = ["video/mp4", "video/webm", "audio/mpeg", "audio/ogg"] as const;
+export interface LinkMedia {
+  contentType: (typeof LINK_MEDIA_TYPES)[number];
+  bytes: ArrayBuffer;
+}
+export const LINK_MEDIA_MAX_BYTES = 32 * 1_048_576;
+
+function validFetchUrl(url: string): void {
+  if (typeof url !== "string" || url.length === 0 || url.length > LINK_IMAGE_URL_MAX_CHARS) {
+    throw new Error("url is invalid");
+  }
+}
+
+/** Provider metadata contains text and an image address, never remote HTML or iframe code. */
+export async function fetchLinkMetadata(url: string): Promise<LinkMetadata> {
+  validFetchUrl(url);
+  const value = record(await invoke<unknown>("fetch_link_metadata", { url }), "Link metadata");
+  exactKeys(value, ["title", "thumbnailUrl"], "Link metadata");
+  const { title, thumbnailUrl } = value;
+  assertOptionalString(title, "Link metadata title");
+  assertOptionalString(thumbnailUrl, "Link metadata thumbnailUrl");
+  if (title !== null && title.length > 512) throw new Error("Link metadata title is invalid");
+  if (thumbnailUrl !== null) {
+    validFetchUrl(thumbnailUrl);
+    const imageUrl = new URL(thumbnailUrl);
+    if (!["http:", "https:"].includes(imageUrl.protocol) || imageUrl.username || imageUrl.password) {
+      throw new Error("Link metadata thumbnailUrl is invalid");
+    }
+  }
+  return { title, thumbnailUrl };
+}
+
+/** Called only on Play. The backend enforces the cap before and while reading remote bytes. */
+export async function fetchLinkMedia(url: string): Promise<LinkMedia> {
+  validFetchUrl(url);
+  const value = await invoke<unknown>("fetch_link_media", { url });
+  if (!(value instanceof ArrayBuffer) || value.byteLength < 1) {
+    throw new Error("Link media response is invalid");
+  }
+  const typeLength = new Uint8Array(value, 0, 1)[0] ?? 0;
+  const size = value.byteLength - 1 - typeLength;
+  if (typeLength === 0 || size <= 0 || size > LINK_MEDIA_MAX_BYTES) {
+    throw new Error("Link media response is invalid");
+  }
+  const contentType = String.fromCharCode(...new Uint8Array(value, 1, typeLength));
+  assertClosedValue(contentType, LINK_MEDIA_TYPES, "Link media content type");
+  return { contentType, bytes: value.slice(1 + typeLength) };
+}
+
 /** `LINK_IMAGE_MAX_URL_BYTES` in `link_image.rs`: a longer URL is refused before any call. */
 const LINK_IMAGE_URL_MAX_CHARS = 4_096;
 

@@ -494,40 +494,78 @@
   color: var(--hub-text-tertiary);
 }
 
-/* A YouTube or video card: a play mark, the name, and what it does. */
-[data-scope="link-embed"]:is([data-kind="youtube"], [data-kind="video"])[data-state="card"] {
+/* Providers and direct media arrive as open, paused players, with a stable 16:9 stage. */
+[data-scope="link-embed-observer"] {
+  inline-size: 30rem;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+
+[data-scope="link-embed"][data-player-card] {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: var(--hub-space-3);
-  inline-size: min(100%, 27rem);
-  padding: var(--hub-space-2-5) var(--hub-space-3);
+  gap: var(--hub-space-1);
+  inline-size: 30rem;
+  max-inline-size: 100%;
+  padding: var(--hub-space-1);
   border-radius: var(--msg-card-radius, var(--hub-radius-lg));
   background: var(--msg-card-bg, var(--hub-surface-raised));
   outline: var(--hub-line-width) solid var(--msg-card-line, var(--hub-line-default));
   outline-offset: calc(-1 * var(--hub-line-width));
 }
 
-[data-scope="link-embed"][data-kind="video"][data-state="card"] {
-  grid-template-columns: auto minmax(0, 1fr) auto;
-}
-
 [data-scope="link-embed"][data-part="play"] {
+  position: relative;
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: var(--hub-space-3);
+  place-items: center;
+  inline-size: 100%;
+  block-size: 100%;
   min-inline-size: 0;
   padding: 0;
   text-align: start;
+  background: var(--hub-surface-sunken);
+  border-radius: inherit;
+  outline-offset: calc(-1 * var(--hub-focus-width));
   cursor: pointer;
 }
 
+[data-scope="link-embed"][data-part="play"]:disabled { cursor: default; }
+
+[data-scope="link-embed"][data-part="poster-image"] {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
+[data-scope="link-embed"][data-part="provider-glyph"] {
+  position: absolute;
+  inset-block-start: var(--hub-space-4);
+  inset-inline-start: var(--hub-space-4);
+  color: var(--hub-text-tertiary);
+  font: 700 1.5rem/1 var(--hub-font-ui);
+}
+
+[data-scope="link-embed"][data-part="poster-image"] ~ [data-part="provider-glyph"] {
+  display: none;
+}
+
+[data-scope="link-embed"][data-part="poster-copy"] {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  display: grid;
+  gap: var(--hub-space-px);
+  padding: var(--hub-space-2) var(--hub-space-3);
+  background: var(--hub-surface-reading-solid);
+}
+
 [data-scope="link-embed"][data-part="play-icon"] {
+  position: relative;
   display: grid;
   place-items: center;
-  inline-size: var(--hub-space-10);
-  block-size: var(--hub-space-10);
+  inline-size: var(--hub-space-12);
+  block-size: var(--hub-space-12);
   border-radius: var(--msg-card-icon-radius, var(--hub-radius-md));
   background: var(--msg-play-bg, var(--hub-accent-soft));
   color: var(--msg-play-ink, var(--hub-accent-ink));
@@ -563,22 +601,18 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: flex-start;
   gap: var(--hub-space-1) var(--hub-space-2);
-}
-
-/* The player: YouTube's frame at 16:9 with Stop and Open on YouTube under it. */
-[data-scope="link-embed"][data-kind="youtube"][data-state="playing"] {
-  display: grid;
-  gap: var(--hub-space-1);
-  inline-size: min(100%, 30rem);
+  padding-inline: var(--hub-space-1);
 }
 
 [data-scope="link-embed"][data-part="frame"] {
+  min-inline-size: 0;
   aspect-ratio: 16 / 9;
   border-radius: var(--msg-embed-radius, var(--hub-radius-md));
   background: var(--hub-surface-sunken);
   overflow: hidden;
+  container-type: inline-size;
 }
 
 [data-scope="link-embed"][data-part="player"] {
@@ -587,8 +621,21 @@
   border: 0;
 }
 
-[data-scope="link-embed"][data-kind="youtube"][data-state="playing"] > [data-part="side"] {
-  justify-content: flex-start;
+[data-scope="link-embed"][data-part="frame"] > [data-scope="viewer-player"],
+[data-scope="link-embed"][data-part="frame"] [data-scope="viewer-player"][data-part="stage"] {
+  block-size: 100%;
+}
+
+[data-scope="link-embed"][data-player-card] > [data-part="note"] {
+  padding-inline: var(--hub-space-2);
+  overflow-wrap: anywhere;
+}
+
+@container (max-width: 360px) {
+  [data-scope="link-embed"] [data-scope="viewer-player"][data-part="volume"] { display: none; }
+  [data-scope="link-embed"] [data-scope="viewer-player"][data-part="controls"] {
+    gap: var(--hub-space-1);
+  }
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -668,7 +715,7 @@
 @media (forced-colors: active) {
   [data-scope="message-markup"]:is([data-part="code"], [data-part="mention"], [data-part="code-block"]),
   [data-scope="link-embed"]:is([data-part="image-button"], [data-part="placeholder"]),
-  [data-scope="link-embed"]:is([data-kind="youtube"], [data-kind="video"])[data-state="card"] {
+  [data-scope="link-embed"][data-player-card] {
     border: 1px solid CanvasText;
     box-shadow: none;
   }

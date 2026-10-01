@@ -88,14 +88,14 @@ describe("the link previews group", () => {
     const html = drawView();
     expect(html).toContain("Link previews");
     expect(html).toContain("Kept on this device.");
-    expect(isChecked(html, "Show link previews and embeds")).toBe(true);
-    expect(isChecked(drawView({ previews: false }), "Show link previews and embeds")).toBe(false);
+    expect(isChecked(html, "Load link previews")).toBe(true);
+    expect(isChecked(drawView({ previews: false }), "Load link previews")).toBe(false);
   });
 
   it("says what a preview tells the other side: the reader's IP address", () => {
     const html = drawView();
-    expect(html).toContain("which then sees your IP address");
-    expect(html).toContain("Images, videos and Space invitations show under a message.");
+    expect(html).toContain("These requests reveal your IP address");
+    expect(html).toContain("Players load only when pressed, even with this off.");
   });
 
   it("says no site is trusted yet, with nothing to remove", () => {
@@ -125,9 +125,9 @@ describe("the link previews group", () => {
   it("speaks Turkish, with none of the English left", () => {
     const html = drawView({ trusted: ["docs.example.com"] }, "tr");
     const previews =
-      "Ba\u{11f}lant\u{131} \u{f6}nizlemelerini ve g\u{f6}m\u{fc}l\u{fc} i\u{e7}erikleri g\u{f6}ster";
+      "Ba\u{11f}lant\u{131} \u{f6}nizlemelerini y\u{fc}kle";
     expect(isChecked(html, previews)).toBe(true);
-    expect(html).not.toContain("Show link previews");
+    expect(html).not.toContain("Load link previews");
     const untrust = "docs.example.com sitesine g\u{fc}venmeyi b\u{131}rak";
     expect(byRole(html, "button", untrust)).not.toBeNull();
   });
@@ -154,7 +154,7 @@ describe("the group on this device", () => {
     seen.previews = false;
     seen.trusted = ["docs.example.com"];
     const html = drawGroup();
-    expect(isChecked(html, "Show link previews and embeds")).toBe(false);
+    expect(isChecked(html, "Load link previews")).toBe(false);
     expect(byRole(html, "button", "Stop trusting docs.example.com")).not.toBeNull();
   });
 

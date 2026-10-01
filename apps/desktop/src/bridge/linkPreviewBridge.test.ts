@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { fetchLinkImage, scopedPreviewJoin } from "./linkPreviewBridge";
+import { fetchLinkImage, fetchLinkMedia, fetchLinkMetadata, LINK_MEDIA_MAX_BYTES,
+  LINK_MEDIA_TYPES, scopedPreviewJoin } from "./linkPreviewBridge";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -35,6 +36,44 @@ const NO_LINK = {
 
 beforeEach(() => {
   vi.mocked(invoke).mockReset();
+});
+
+describe("bounded link player IPC", () => {
+  it("accepts plain provider metadata and passes only the requested URL", async () => {
+    const details = { title: "A video", thumbnailUrl: "https://cdn.example.com/poster.jpg" };
+    vi.mocked(invoke).mockResolvedValue(details);
+    await expect(fetchLinkMetadata("https://vimeo.com/12345")).resolves.toEqual(details);
+    expect(invoke).toHaveBeenCalledWith("fetch_link_metadata", { url: "https://vimeo.com/12345" });
+  });
+
+  it("rejects remote HTML, unbounded titles and unsafe thumbnail addresses", async () => {
+    for (const response of [{ title: "A video", thumbnailUrl: null, html: "<iframe/>" },
+      { title: "x".repeat(513), thumbnailUrl: null },
+      { title: null, thumbnailUrl: "javascript:alert(1)" },
+      { title: null, thumbnailUrl: "https://user@cdn.example.com/poster.png" }]) {
+      vi.mocked(invoke).mockResolvedValue(response);
+      await expect(fetchLinkMetadata("https://vimeo.com/12345")).rejects.toThrow("invalid");
+    }
+  });
+
+  it("splits every supported media envelope without a JSON byte array", async () => {
+    for (const contentType of LINK_MEDIA_TYPES) {
+      vi.mocked(invoke).mockResolvedValue(imageResponse(contentType, [1, 2, 3]));
+      const media = await fetchLinkMedia("https://media.example.com/song.mp3");
+      expect(media.contentType).toBe(contentType);
+      expect(Array.from(new Uint8Array(media.bytes))).toEqual([1, 2, 3]);
+    }
+    expect(invoke).toHaveBeenCalledWith("fetch_link_media", { url: "https://media.example.com/song.mp3" });
+  });
+
+  it("rejects oversized, empty, mistyped and non-binary media answers", async () => {
+    for (const response of [new ArrayBuffer(LINK_MEDIA_MAX_BYTES + 32),
+      imageResponse("video/mp4", []), imageResponse("text/html", [1, 2]),
+      new Uint8Array([100, 1]).buffer, [1, 2, 3]]) {
+      vi.mocked(invoke).mockResolvedValue(response);
+      await expect(fetchLinkMedia("https://media.example.com/clip.mp4")).rejects.toThrow("invalid");
+    }
+  });
 });
 
 describe("the Space join preview", () => {

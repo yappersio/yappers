@@ -27,7 +27,7 @@ const MAX_HOST_LENGTH = 253;
 
 export interface LinkPolicy {
   version: 1;
-  /** Space invitation cards and link embeds load. */
+  /** Automatic image, player metadata and Space invitation fetches are allowed. */
   previews: boolean;
   /** The trusted hosts of each account, in the order they were trusted. */
   trusted: Readonly<Record<string, readonly string[]>>;

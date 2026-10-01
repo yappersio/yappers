@@ -4,7 +4,8 @@
 //    size and type rules (`fetchLinkImage`); the fetch's own content-type check has the last word.
 //  - A YouTube address (watch, youtu.be or shorts) shows a card that plays the video in the
 //    privacy-enhanced player once pressed.
-//  - A direct .mp4 or .webm address shows a card that opens it in the browser.
+//  - Additional providers use fixed-origin sandboxed frames after a press.
+//  - A direct .mp4, .webm, .mp3 or .ogg address fetches bounded bytes after a press.
 // An address in angle brackets asks for no embed, one inside a spoiler or code is never here, and
 // a message gets at most `MAX_EMBEDS`, each address once.
 
@@ -16,6 +17,7 @@ export const MAX_EMBEDS = 3;
 /** The formats `fetch_link_image` answers with. */
 const IMAGE_EXTENSIONS: ReadonlySet<string> = new Set(["png", "jpg", "jpeg", "gif", "webp"]);
 const VIDEO_EXTENSIONS: ReadonlySet<string> = new Set(["mp4", "webm"]);
+const AUDIO_EXTENSIONS: ReadonlySet<string> = new Set(["mp3", "ogg"]);
 const YOUTUBE_HOSTS: ReadonlySet<string> = new Set([
   "youtube.com",
   "www.youtube.com",
@@ -31,13 +33,101 @@ const MAX_FILE_NAME_CHARS = 120;
 export type EmbedPlan =
   | { kind: "image"; href: string; fileName: string }
   | { kind: "youtube"; href: string; videoId: string; start: number | null }
-  | { kind: "video"; href: string; fileName: string; host: string };
+  | { kind: "video"; href: string; fileName: string; host: string }
+  | { kind: "audio"; href: string; fileName: string; host: string }
+  | { kind: "provider"; href: string; provider: LinkProvider; resource: string };
+
+export type LinkProvider = "vimeo" | "twitch" | "soundcloud" | "spotify" | "streamable" | "dailymotion";
+export type FramePlan = Extract<EmbedPlan, { kind: "youtube" | "provider" }>;
+export type DirectMediaPlan = Extract<EmbedPlan, { kind: "video" | "audio" }>;
+
+interface ProviderDefinition {
+  label: string;
+  glyph: string;
+  frameOrigins: readonly string[];
+  hosts: readonly string[];
+  path: RegExp;
+}
+
+/** Only these provider pages may be mounted; no provider script enters the app's document. */
+export const LINK_PROVIDERS: Readonly<Record<LinkProvider, ProviderDefinition>> = {
+  vimeo: { label: "Vimeo", glyph: "V", frameOrigins: ["https://player.vimeo.com"],
+    hosts: ["vimeo.com", "www.vimeo.com"], path: /^\/(?:channels\/[^/]+\/)?(\d{1,20})\/?$/u },
+  twitch: { label: "Twitch", glyph: "T", frameOrigins: ["https://player.twitch.tv", "https://clips.twitch.tv"],
+    hosts: ["twitch.tv", "www.twitch.tv", "clips.twitch.tv"], path: /^\/(?:videos\/)?([A-Za-z0-9_-]{1,100})\/?$/u },
+  soundcloud: { label: "SoundCloud", glyph: "SC", frameOrigins: ["https://w.soundcloud.com"],
+    hosts: ["soundcloud.com", "www.soundcloud.com"], path: /^\/[^/]+\/[^/]+\/?$/u },
+  spotify: { label: "Spotify", glyph: "S", frameOrigins: ["https://open.spotify.com"],
+    hosts: ["open.spotify.com"], path: /^\/(?:intl-[a-z]{2}\/)?((?:track|album|playlist|episode|show)\/[A-Za-z0-9]{22})\/?$/u },
+  streamable: { label: "Streamable", glyph: "S", frameOrigins: ["https://streamable.com"],
+    hosts: ["streamable.com", "www.streamable.com"], path: /^\/([A-Za-z0-9]{1,20})\/?$/u },
+  dailymotion: { label: "Dailymotion", glyph: "d", frameOrigins: ["https://www.dailymotion.com"],
+    hosts: ["dailymotion.com", "www.dailymotion.com", "dai.ly"], path: /^\/(?:video\/)?([A-Za-z0-9]{1,20})(?:_[^/]*)?\/?$/u },
+};
+
+export function frameProvider(plan: FramePlan): { label: string; glyph: string } {
+  return plan.kind === "youtube" ? { label: "YouTube", glyph: "YT" } : LINK_PROVIDERS[plan.provider];
+}
+
+/** Native custom-scheme and insecure non-local origins cannot meet Twitch's parent requirement. */
+export function twitchParent(origin: string): string | null {
+  try {
+    const url = new URL(origin);
+    if (url.protocol === "https:" || (url.protocol === "http:" &&
+      (url.hostname === "localhost" || url.hostname === "127.0.0.1"))) return url.hostname;
+  } catch { /* An opaque origin has no parent hostname. */ }
+  return null;
+}
+
+export function providerEmbedUrl(plan: FramePlan, origin: string): string | null {
+  if (plan.kind === "youtube") return youtubeEmbedUrl(plan);
+  const resource = encodeURIComponent(plan.resource);
+  switch (plan.provider) {
+    case "vimeo": return `https://player.vimeo.com/video/${resource}?autoplay=1`;
+    case "twitch": {
+      const parent = twitchParent(origin);
+      if (parent === null) return null;
+      const [kind, id] = plan.resource.split(":");
+      return kind === "clip"
+        ? `https://clips.twitch.tv/embed?clip=${encodeURIComponent(id)}&parent=${parent}&autoplay=true`
+        : `https://player.twitch.tv/?${kind}=${encodeURIComponent(id)}&parent=${parent}&autoplay=true`;
+    }
+    case "soundcloud": return `https://w.soundcloud.com/player/?url=${resource}&auto_play=true`;
+    // Spotify's isolated embed has no supported autoplay query. Its own Play remains available.
+    case "spotify": return `https://open.spotify.com/embed/${plan.resource}`;
+    case "streamable": return `https://streamable.com/e/${resource}?autoplay=1`;
+    case "dailymotion": return `https://www.dailymotion.com/embed/video/${resource}?autoplay=1`;
+  }
+}
+
+function providerEmbed(url: URL): EmbedPlan | null {
+  for (const [provider, definition] of Object.entries(LINK_PROVIDERS)) {
+    if (!definition.hosts.includes(url.hostname)) continue;
+    const match = definition.path.exec(url.pathname);
+    if (match === null) return null;
+    let resource = match[1] ?? "";
+    if (provider === "soundcloud") resource = `https://soundcloud.com${url.pathname}`;
+    if (provider === "twitch") {
+      const kind = url.hostname === "clips.twitch.tv" ? "clip" :
+        url.pathname.startsWith("/videos/") ? "video" : "channel";
+      if (kind === "video" && !/^\d+$/u.test(resource)) return null;
+      if (kind === "channel" && !/^[A-Za-z0-9_]{1,25}$/u.test(resource)) return null;
+      resource = `${kind}:${resource}`;
+    }
+    if (provider === "dailymotion" && url.hostname !== "dai.ly" &&
+      !url.pathname.startsWith("/video/")) return null;
+    return { kind: "provider", href: url.href, provider: provider as LinkProvider, resource };
+  }
+  return null;
+}
 
 /**
- * The one origin a frame of the app may load (`frame-src` in `tauri.conf.json`): YouTube's
+ * YouTube's origin in `frame-src` in `tauri.conf.json`: its
  * privacy-enhanced player, which sets no cookie until the video plays.
  */
 export const YOUTUBE_EMBED_ORIGIN = "https://www.youtube-nocookie.com";
+export const LINK_FRAME_ORIGINS = [YOUTUBE_EMBED_ORIGIN,
+  ...Object.values(LINK_PROVIDERS).flatMap((provider) => provider.frameOrigins)];
 
 /** The address of the player for a YouTube embed; it starts playing, since it loads on a press. */
 export function youtubeEmbedUrl(plan: Extract<EmbedPlan, { kind: "youtube" }>): string {
@@ -128,14 +218,20 @@ export function embedFor(href: string): EmbedPlan | null {
     return null;
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (url.username !== "" || url.password !== "" || url.port !== "") return null;
   const youtube = youtubeEmbed(url);
   if (youtube !== null) return youtube;
+  const provider = providerEmbed(url);
+  if (provider !== null) return provider;
   const extension = extensionOf(url);
   if (IMAGE_EXTENSIONS.has(extension)) {
     return { kind: "image", href: url.href, fileName: embedFileName(url) };
   }
   if (VIDEO_EXTENSIONS.has(extension)) {
     return { kind: "video", href: url.href, fileName: embedFileName(url), host: url.hostname };
+  }
+  if (AUDIO_EXTENSIONS.has(extension)) {
+    return { kind: "audio", href: url.href, fileName: embedFileName(url), host: url.hostname };
   }
   return null;
 }

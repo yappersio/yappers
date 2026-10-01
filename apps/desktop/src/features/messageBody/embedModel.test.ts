@@ -7,8 +7,12 @@ import {
   embedFileName,
   embedFor,
   imageFailure,
+  LINK_FRAME_ORIGINS,
+  LINK_PROVIDERS,
   MAX_EMBEDS,
   planEmbeds,
+  providerEmbedUrl,
+  twitchParent,
   youtubeEmbedUrl,
   youtubeStart,
   YOUTUBE_EMBED_ORIGIN,
@@ -221,11 +225,63 @@ describe("the content security policy", () => {
   ) as { app: { security: Record<"csp" | "devCsp", string> } };
 
   for (const key of ["csp", "devCsp"] as const) {
-    it(`${key} lets a frame load from the player's origin and from nowhere else`, () => {
+    it(`${key} allows only the fixed player origins and keeps remote media and scripts blocked`, () => {
       const directives = config.app.security[key].split(";").map((part) => part.trim());
       expect(directives.filter((part) => part.startsWith("frame-src"))).toEqual([
-        `frame-src ${YOUTUBE_EMBED_ORIGIN}`,
+        `frame-src ${LINK_FRAME_ORIGINS.join(" ")}`,
       ]);
+      expect(directives.find((part) => part.startsWith("media-src"))).toBe("media-src 'self' blob:");
+      const script = directives.find((part) => part.startsWith("script-src")) ?? "default-src 'self'";
+      for (const origin of LINK_FRAME_ORIGINS) expect(script).not.toContain(origin);
     });
   }
+});
+
+describe("additional isolated providers", () => {
+  const addresses = {
+    vimeo: "https://vimeo.com/123456789",
+    twitch: "https://www.twitch.tv/videos/12345",
+    soundcloud: "https://soundcloud.com/artist/song",
+    spotify: "https://open.spotify.com/track/1234567890123456789012",
+    streamable: "https://streamable.com/abcd12",
+    dailymotion: "https://www.dailymotion.com/video/x123abc_title",
+  } as const;
+
+  for (const provider of Object.keys(addresses) as (keyof typeof addresses)[]) {
+    it(`recognizes ${provider} and emits only its fixed frame origin`, () => {
+      const plan = embedFor(addresses[provider]);
+      expect(plan).toMatchObject({ kind: "provider", provider });
+      if (plan?.kind !== "provider") throw new Error("missing provider");
+      const frame = providerEmbedUrl(plan, "https://tauri.localhost");
+      expect(LINK_PROVIDERS[provider].frameOrigins).toContain(new URL(frame!).origin);
+      if (provider !== "spotify") expect(frame).toMatch(/auto_play=true|autoplay=(?:1|true)/u);
+      expect(embedFor(addresses[provider].replace("https://", "https://attacker@"))).toBeNull();
+    });
+  }
+
+  it("supports direct mp3 and ogg but does not classify arbitrary pages as media", () => {
+    expect(embedFor("https://media.example.com/audio.MP3?x=1")).toMatchObject({ kind: "audio" });
+    expect(embedFor("https://media.example.com/audio.ogg")).toMatchObject({ kind: "audio" });
+    expect(embedFor("https://media.example.com/audio.ogg.html")).toBeNull();
+  });
+
+  it("derives Twitch parent from supported origins and rejects opaque or insecure native origins", () => {
+    expect(twitchParent("https://tauri.localhost")).toBe("tauri.localhost");
+    expect(twitchParent("http://localhost:1488")).toBe("localhost");
+    expect(twitchParent("http://tauri.localhost")).toBeNull();
+    expect(twitchParent("tauri://localhost")).toBeNull();
+    expect(twitchParent("null")).toBeNull();
+    const clip = embedFor("https://clips.twitch.tv/ClipSlug");
+    if (clip?.kind !== "provider") throw new Error("missing clip");
+    expect(providerEmbedUrl(clip, "tauri://localhost")).toBeNull();
+    expect(providerEmbedUrl(clip, "https://tauri.localhost")).toContain("parent=tauri.localhost");
+  });
+
+  it("does not recognize provider lookalikes, home pages, injected identifiers or unsupported paths", () => {
+    for (const address of ["https://vimeo.com.evil.test/1234", "https://vimeo.com/",
+      "https://streamable.com/a%22b", "https://open.spotify.com/user/name",
+      "https://www.twitch.tv/videos/not-a-number", "https://dailymotion.com/home"]) {
+      expect(embedFor(address), address).toBeNull();
+    }
+  });
 });

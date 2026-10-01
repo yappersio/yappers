@@ -43,3 +43,16 @@ pub async fn fetch_link_image(url: String) -> Result<tauri::ipc::Response, LinkI
     let image = link_image_fetcher()?.fetch(&url).await?;
     Ok(tauri::ipc::Response::new(image.into_response_bytes()))
 }
+
+#[tauri::command]
+pub async fn fetch_link_metadata(
+    url: String,
+) -> Result<crate::link_metadata::LinkMetadata, LinkImageCommandError> {
+    crate::link_metadata::fetch(&url).await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn fetch_link_media(url: String) -> Result<tauri::ipc::Response, LinkImageCommandError> {
+    let media = link_image_fetcher()?.fetch_media(&url).await?;
+    Ok(tauri::ipc::Response::new(media.into_response_bytes()))
+}

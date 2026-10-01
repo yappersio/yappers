@@ -11,7 +11,7 @@
 // (a page under test reads it; nothing leaves the page).
 
 import { hexId } from "./ids.mjs";
-import { previewPng } from "./preview-files.mjs";
+import { previewPng, previewFileBytes } from "./preview-files.mjs";
 
 const SLOW_MS = 2_000;
 const TEXT = new TextEncoder();
@@ -107,6 +107,26 @@ export function linkPreviewHandlers(context) {
       const [width, height] = lower.includes("wide") ? [640, 220] : lower.includes("tall") ? [240, 420] : [480, 300];
       const answer = imageAnswer("image/png", previewPng(name, width, height));
       return lower.includes("slow") ? later(answer, SLOW_MS) : answer;
+    },
+
+    async fetch_link_metadata(args) {
+      const url = new URL(String(args.url ?? ""));
+      if (url.href.includes("broken")) throw { code: "link_image_unavailable" };
+      const answer = { title: "Kamakura route: a day by the sea",
+        thumbnailUrl: "https://images.example.com/link-player-poster-wide.png" };
+      return url.href.includes("slow") ? later(answer, SLOW_MS) : answer;
+    },
+
+    async fetch_link_media(args) {
+      const url = new URL(String(args.url ?? ""));
+      if (url.href.includes("toolarge")) throw { code: "link_image_too_large" };
+      if (url.href.includes("private")) throw { code: "link_image_private_address" };
+      if (url.href.includes("broken")) throw { code: "link_image_unavailable" };
+      // Existing offline preview audio fixture; video deliberately exercises the decode fallback.
+      const audio = /\.(mp3|ogg)$/iu.test(url.pathname);
+      const bytes = audio ? new Uint8Array(previewFileBytes("link-player.mp3")) : new Uint8Array([0, 0, 0, 0]);
+      const answer = imageAnswer(audio ? "audio/mpeg" : "video/mp4", bytes);
+      return url.href.includes("slow") ? later(answer, SLOW_MS) : answer;
     },
 
     "plugin:opener|open_url"(args) {

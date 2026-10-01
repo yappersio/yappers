@@ -69,8 +69,8 @@ export function LinkPreviewsView({
 
 /**
  * What a message's links can do, the third group of Settings > Privacy (test round 1, T6 and
- * T16). The switch turns link previews (images, videos and Space invitations under a message)
- * on and off for this device; it says what loading one tells the other side. The list is the
+ * T16/T64). The switch controls automatic image, player metadata and Space invitation fetches
+ * on this device; paused player posters remain available. The list is the
  * sites this account trusted when a link asked to open (`linkPolicyStore.ts`): their links open
  * without the question, and Remove takes the trust back at once, so the next link asks again.
  * Both are kept on this device, and a change takes effect at once.

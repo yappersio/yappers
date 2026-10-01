@@ -13,6 +13,7 @@ mod dm_call_commands;
 mod invalidation;
 mod latency_trace;
 mod link_image;
+mod link_metadata;
 mod link_preview_commands;
 mod log_capture;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -334,7 +335,9 @@ pub fn run() {
             short_code_commands::request_friend_from_space,
             short_code_commands::join_space_by_code,
             link_preview_commands::scoped_preview_join,
-            link_preview_commands::fetch_link_image
+            link_preview_commands::fetch_link_image,
+            link_preview_commands::fetch_link_metadata,
+            link_preview_commands::fetch_link_media
         ])
         // The files the operating system drops on the window are the only paths a drop may add to
         // a message's files (`state/composer_attachments.rs`): the page cannot name others.

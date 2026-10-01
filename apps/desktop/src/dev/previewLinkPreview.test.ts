@@ -11,7 +11,7 @@ import {
 } from "../../e2e/preview/index.mjs";
 import { commandErrorCode, getConversationPage } from "../bridge/backend";
 import { openExternalUrl } from "../bridge/linkOpenerBridge";
-import { fetchLinkImage, scopedPreviewJoin } from "../bridge/linkPreviewBridge";
+import { fetchLinkImage, fetchLinkMedia, fetchLinkMetadata, scopedPreviewJoin } from "../bridge/linkPreviewBridge";
 import { scopedChannelMessages } from "../bridge/scopedMessagesBridge";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -55,6 +55,22 @@ beforeEach(() => {
 afterEach(() => {
   Reflect.deleteProperty(globalThis, "window");
   Reflect.deleteProperty(globalThis, "__TAURI_INTERNALS__");
+});
+
+describe("offline link player previews", () => {
+  it("serves bounded metadata and media envelopes through the same preview command router", async () => {
+    install();
+    await expect(fetchLinkMetadata("https://vimeo.com/12345")).resolves.toEqual({
+      title: "Kamakura route: a day by the sea",
+      thumbnailUrl: "https://images.example.com/link-player-poster-wide.png",
+    });
+    const audio = await fetchLinkMedia("https://media.example.com/song.mp3");
+    expect(audio.contentType).toBe("audio/mpeg");
+    expect(audio.bytes.byteLength).toBeGreaterThan(44);
+    await expect(fetchLinkMedia("https://media.example.com/toolarge.mp4")).rejects.toMatchObject({
+      code: "link_image_too_large",
+    });
+  });
 });
 
 describe("the preview's Space invitation answers (test round 1, T7)", () => {
