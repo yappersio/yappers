@@ -123,6 +123,10 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
     if (pairing.handles(command)) return pairing.invoke(command, args);
     if (deadhand.handles(command)) return deadhand.invoke(command, args);
     if (appLock.handles(command)) return appLock.invoke(command, args);
+    if (command.startsWith("attachment_") && args.target !== undefined) {
+      return args.target.kind === "directMessage"
+        ? directMessages.invoke(command, args) : scoped.invoke(command, args);
+    }
     return directMessages.handles(command)
       ? directMessages.invoke(command, args)
       : mockInvoke(command, args);

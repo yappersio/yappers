@@ -9,6 +9,9 @@ import { inlineAttachmentKind, loadInlineAttachment, releaseInlinePreview,
 import type { ViewerSource } from "./previewContent";
 import { useVisibleAttachment } from "./useVisibleAttachment";
 import { FileTypeIcon } from "./FileTypeIcon";
+import { useAppearance } from "../../theme/useAppearance";
+import { attachmentMetadataKey } from "../../files/attachmentSafety";
+import { gifImage } from "./imagePreview";
 
 export interface InlineAttachmentBodyProps {
   source: ViewerSource;
@@ -53,18 +56,21 @@ export function InlineAttachmentBody({ source, kind, preview, failed, requested,
   );
 }
 
-export function InlineAttachmentMedia({ identity, source, available, downloadable, download, thumbnail, onOpen, children }: {
+export function InlineAttachmentMedia({ identity: sourceIdentity, source, available, downloadable, download, thumbnail, onOpen, children }: {
   /** Account and attachment identity; another account cannot inherit the old media URL. */
   identity: string;
   source: ViewerSource;
   available: boolean;
   downloadable: boolean;
   download(): Promise<boolean>;
-  thumbnail?(): Promise<string | null>;
+  thumbnail?(live: () => boolean, reducedMotion: boolean): Promise<string | null>;
   onOpen(): void;
   children: ReactNode;
 }) {
+  const identity = `${sourceIdentity}:${attachmentMetadataKey(source)}`;
+  const { reduced } = useAppearance();
   const kind = inlineAttachmentKind(source);
+  const imageReducedMotion = kind === "image" && gifImage(source) && reduced.motion;
   const root = useRef<HTMLDivElement>(null);
   const observed = useRef(false);
   const visible = useVisibleAttachment(root, observed, identity);
@@ -107,6 +113,8 @@ export function InlineAttachmentMedia({ identity, source, available, downloadabl
     setFailed(false);
     setRequested(false);
   }
+  const [seenMotion, setSeenMotion] = useState(imageReducedMotion);
+  if (seenMotion !== imageReducedMotion) { setSeenMotion(imageReducedMotion); setPreview(null); }
 
   useEffect(() => {
     setPreview(null);
@@ -128,7 +136,7 @@ export function InlineAttachmentMedia({ identity, source, available, downloadabl
       return networkState.pending;
     };
     const thumbnail = current.thumbnail === undefined ? undefined : async () => {
-      const result = await current.thumbnail!();
+      const result = await current.thumbnail!(() => live && current.source.actionTarget?.isCurrent() !== false, imageReducedMotion);
       if (result === null && live) networkState.decodeFailed = true;
       return result;
     };
@@ -145,13 +153,14 @@ export function InlineAttachmentMedia({ identity, source, available, downloadabl
     return () => {
       live = false;
       releaseInlinePreview(held);
+      setPreview(null);
     };
-  }, [visible, identity, kind, requested, available, downloadable]);
+  }, [visible, identity, kind, requested, available, downloadable, imageReducedMotion]);
 
   if (kind === null) return <>{children}</>;
   return (
     <div ref={root} data-scope="inline-attachment" data-part="root" data-kind={kind}>
-      <InlineAttachmentBody source={source} kind={kind} preview={preview} failed={failed}
+      <InlineAttachmentBody source={source} kind={kind} preview={visible && observed.current ? preview : null} failed={failed}
         requested={requested} onRequest={() => setRequested(true)} onFailed={() => {
           network.current.failed = true;
           network.current.decodeFailed = true;

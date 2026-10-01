@@ -1663,6 +1663,22 @@ mod tests {
                     ))
                 ));
 
+                let gif_source = tempfile::tempdir().unwrap();
+                let gif_path = gif_source.path().join("animation.gif");
+                let gif = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0\x3b";
+                std::fs::write(&gif_path, gif).unwrap();
+                let selection = dm_selection(&state_a, &account_b, vec![gif_path]);
+                let gif_sent = state_a.dm_send_attachments(account_b.clone(), Some("gif".into()), None, selection).await.unwrap();
+                let delivered = conversation_with(&state_b, &account_a, 3).await;
+                let gif_id = delivered["messages"][0]["attachments"][0]["contentId"].as_str().unwrap().to_owned();
+                let gif_target = super::super::super::attachment_thumbnails::StoredAttachmentThumbnailTarget::DirectMessage {
+                    peer_account_id: account_a.clone(), delivery_id: gif_sent.delivery_id.clone(), content_id: gif_id.clone(),
+                };
+                assert!(matches!(state_b.attachment_stored_image_preview(gif_target.clone()).await,
+                    Err(DesktopStateError::DmAttachment(DmAttachmentErrorKind::NotDownloaded))));
+                state_b.dm_fetch_attachment(account_a.clone(), gif_sent.delivery_id, gif_id).await.unwrap();
+                assert_eq!(state_b.attachment_stored_image_preview(gif_target).await.unwrap().unwrap(), gif);
+
                 assert!(state_a.shutdown_network().await.is_clean());
                 assert!(matches!(
                     state_b
@@ -1677,8 +1693,8 @@ mod tests {
                             | DmAttachmentErrorKind::TransferFailed
                     ))
                 ));
-                let page = conversation_with(&state_b, &account_a, 2).await;
-                assert_eq!(page["messages"][1]["attachments"][1]["state"], "failed");
+                let page = conversation_with(&state_b, &account_a, 3).await;
+                assert_eq!(page["messages"][2]["attachments"][1]["state"], "failed");
 
                 state_b.block_contact(account_a.clone()).await.unwrap();
                 assert!(matches!(

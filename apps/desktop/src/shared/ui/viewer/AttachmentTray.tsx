@@ -35,7 +35,7 @@ export interface AttachmentTrayProps {
   clearing: boolean;
   onRemove(index: number): void;
   onClear(): void;
-  thumbnail?: { identity: string; load(index: number): Promise<string | null> };
+  thumbnail?: { identity: string; load(index: number, live: () => boolean): Promise<string | null> };
 }
 
 /** A vertical wheel over an overflowing row scrolls it sideways. */
@@ -99,7 +99,7 @@ export function AttachmentTray({
               <span data-scope="attachment-tray" data-part="icon" aria-hidden="true">
                 {thumbnail === undefined ? <FileTypeIcon icon={info.icon} /> : (
                   <AttachmentThumbnail identity={`${thumbnail.identity}:${index}`} fileName={file.fileName}
-                    mediaType="" sizeBytes={file.sizeBytes} load={() => thumbnail.load(index)}>
+                    mediaType="" sizeBytes={file.sizeBytes} load={(live) => thumbnail.load(index, live)}>
                     <FileTypeIcon icon={info.icon} />
                   </AttachmentThumbnail>
                 )}

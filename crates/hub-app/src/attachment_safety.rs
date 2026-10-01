@@ -15,6 +15,24 @@ pub const ATTACHMENT_SAFETY_PREFIX_BYTES: usize = 64 * 1024;
 pub const ATTACHMENT_IMAGE_PREVIEW_MAX_PIXELS: u64 = 40 * 1024 * 1024;
 const MAX_IMAGE_DECODE_BYTES: u64 = 160 * 1024 * 1024;
 
+#[derive(Clone, Copy)]
+struct ImagePreviewBudget {
+    max_dimension: u32,
+    max_pixels: u64,
+    max_frames: u32,
+}
+
+const MANUAL_IMAGE_BUDGET: ImagePreviewBudget = ImagePreviewBudget {
+    max_dimension: 32768,
+    max_pixels: ATTACHMENT_IMAGE_PREVIEW_MAX_PIXELS,
+    max_frames: 512,
+};
+const INLINE_IMAGE_BUDGET: ImagePreviewBudget = ImagePreviewBudget {
+    max_dimension: 1024,
+    max_pixels: 4 * 1024 * 1024,
+    max_frames: 512,
+};
+
 pub const DANGEROUS_ATTACHMENT_EXTENSIONS: &str = "exe msi msp bat cmd ps1 psm1 psd1 vbs vbe js jse mjs cjs py pyw rb pl perl php lua wsf wsh hta sct msc scf application appref-ms appx appxbundle msix msixbundle xll jar scr com cpl dll so dylib desktop lnk url iso img app dmg pkg sh bash zsh fish ksh csh tcsh command workflow scpt applescript docm dotm xlsm xltm xlam xlsb pptm potm ppam ppsm sldm chm reg inf gadget";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -255,10 +273,12 @@ fn image_header_is_bounded(bytes: &[u8]) -> (bool, bool) {
     )
 }
 
-fn dimensions_bounded(width: u32, height: u32) -> bool {
+fn dimensions_bounded(width: u32, height: u32, budget: ImagePreviewBudget) -> bool {
     width > 0
         && height > 0
-        && u64::from(width) * u64::from(height) <= ATTACHMENT_IMAGE_PREVIEW_MAX_PIXELS
+        && width <= budget.max_dimension
+        && height <= budget.max_dimension
+        && u64::from(width) * u64::from(height) <= budget.max_pixels
 }
 
 fn gif_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -271,7 +291,7 @@ fn gif_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     ))
 }
 
-fn webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+fn webp_dimensions(bytes: &[u8], budget: ImagePreviewBudget) -> Option<(u32, u32)> {
     if bytes.len() < 20 || !bytes.starts_with(b"RIFF") || bytes.get(8..12) != Some(b"WEBP") {
         return None;
     }
@@ -304,7 +324,7 @@ fn webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
                 }
                 let width = 1 + u32::from_le_bytes([payload[4], payload[5], payload[6], 0]);
                 let height = 1 + u32::from_le_bytes([payload[7], payload[8], payload[9], 0]);
-                if !dimensions_bounded(width, height) {
+                if !dimensions_bounded(width, height, budget) {
                     return Some((width, height));
                 }
                 canvas = Some((width, height));
@@ -346,11 +366,11 @@ fn webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-fn gif_frames_bounded(bytes: &[u8]) -> bool {
+fn gif_frames_bounded(bytes: &[u8], budget: ImagePreviewBudget) -> bool {
     let Some((width, height)) = gif_dimensions(bytes) else {
         return false;
     };
-    if !dimensions_bounded(width, height) {
+    if !dimensions_bounded(width, height, budget) {
         return false;
     }
     let mut position = 13_usize;
@@ -402,11 +422,11 @@ fn gif_frames_bounded(bytes: &[u8]) -> bool {
                     return false;
                 }
                 pixels += u64::from(width) * u64::from(height);
-                if pixels > ATTACHMENT_IMAGE_PREVIEW_MAX_PIXELS {
+                if pixels > budget.max_pixels {
                     return false;
                 }
                 frames += 1;
-                if frames > 512 {
+                if frames > budget.max_frames {
                     return false;
                 }
                 position += 10;
@@ -501,11 +521,11 @@ fn png_frames_bounded(bytes: &[u8]) -> bool {
     false
 }
 
-fn webp_chunks_bounded(bytes: &[u8]) -> bool {
-    let Some((width, height)) = webp_dimensions(bytes) else {
+fn webp_chunks_bounded(bytes: &[u8], budget: ImagePreviewBudget) -> bool {
+    let Some((width, height)) = webp_dimensions(bytes, budget) else {
         return false;
     };
-    if !dimensions_bounded(width, height)
+    if !dimensions_bounded(width, height, budget)
         || u64::from(u32::from_le_bytes(bytes[4..8].try_into().unwrap())) + 8 != bytes.len() as u64
     {
         return false;
@@ -552,10 +572,24 @@ fn webp_chunks_bounded(bytes: &[u8]) -> bool {
 /// exposing original image bytes. It uses the already authenticated buffer.
 pub fn attachment_preview_image_is_bounded(bytes: &[u8]) -> bool {
     match type_from_prefix(bytes) {
-        "gif" => gif_frames_bounded(bytes),
-        "webp" => webp_chunks_bounded(bytes),
+        "gif" => gif_frames_bounded(bytes, MANUAL_IMAGE_BUDGET),
+        "webp" => webp_chunks_bounded(bytes, MANUAL_IMAGE_BUDGET),
         "png" => png_frames_bounded(bytes),
         "jpeg" => image_header_is_bounded(bytes).0,
+        _ => false,
+    }
+}
+
+/// Original GIF/static WebP bytes may reach automatic image decoding only
+/// after the full framing and tighter composed-pixel budget pass. PNG/JPEG
+/// keep the existing re-encoded thumbnail path.
+pub fn attachment_inline_image_is_bounded(bytes: &[u8]) -> bool {
+    if bytes.is_empty() || bytes.len() > crate::ATTACHMENT_THUMBNAIL_INPUT_MAX_BYTES {
+        return false;
+    }
+    match type_from_prefix(bytes) {
+        "gif" => gif_frames_bounded(bytes, INLINE_IMAGE_BUDGET),
+        "webp" => webp_chunks_bounded(bytes, INLINE_IMAGE_BUDGET),
         _ => false,
     }
 }
@@ -591,10 +625,12 @@ pub fn attachment_safety(prefix: &[u8], file_name: &str, media_type: &str) -> At
             let dimensions = if detected_type == "gif" {
                 gif_dimensions(prefix)
             } else {
-                webp_dimensions(prefix)
+                webp_dimensions(prefix, MANUAL_IMAGE_BUDGET)
             };
             (
-                dimensions.is_some_and(|(width, height)| dimensions_bounded(width, height)),
+                dimensions.is_some_and(|(width, height)| {
+                    dimensions_bounded(width, height, MANUAL_IMAGE_BUDGET)
+                }),
                 dimensions.is_some_and(|(width, height)| {
                     u64::from(width) * u64::from(height) > ATTACHMENT_IMAGE_PREVIEW_MAX_PIXELS
                 }),
@@ -825,7 +861,10 @@ mod tests {
             bytes
         };
         let valid_header = webp(2, 3);
-        assert_eq!(webp_dimensions(&valid_header), Some((2, 3)));
+        assert_eq!(
+            webp_dimensions(&valid_header, MANUAL_IMAGE_BUDGET),
+            Some((2, 3))
+        );
         assert!(attachment_safety(&valid_header, "pixel.webp", "image/webp").preview_allowed);
         assert!(attachment_preview_image_is_bounded(&valid_header));
         assert!(
@@ -1073,5 +1112,63 @@ mod tests {
             !attachment_preview_image_is_bounded(&large_canvas),
             "three1px delta frames still compose three16MP canvases"
         );
+    }
+
+    fn inline_gif(canvas: u16, frames: usize) -> Vec<u8> {
+        let pixel = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0\x3b";
+        let mut bytes = pixel[..19].to_vec();
+        bytes[6..8].copy_from_slice(&canvas.to_le_bytes());
+        bytes[8..10].copy_from_slice(&canvas.to_le_bytes());
+        for _ in 0..frames {
+            bytes.extend_from_slice(&pixel[19..pixel.len() - 1]);
+        }
+        bytes.push(0x3b);
+        bytes
+    }
+
+    #[test]
+    fn inline_gif_budget_preserves_animation_and_keeps_the_larger_manual_budget() {
+        assert!(attachment_inline_image_is_bounded(&inline_gif(1, 2)));
+        assert!(attachment_inline_image_is_bounded(&inline_gif(512, 16)));
+        let above_inline = inline_gif(512, 17);
+        assert!(!attachment_inline_image_is_bounded(&above_inline));
+        assert!(attachment_preview_image_is_bounded(&above_inline));
+        assert!(!attachment_inline_image_is_bounded(&inline_gif(1025, 1)));
+        assert!(attachment_preview_image_is_bounded(&inline_gif(1025, 1)));
+        assert!(attachment_inline_image_is_bounded(&inline_gif(1, 512)));
+        assert!(!attachment_inline_image_is_bounded(&inline_gif(1, 513)));
+        assert!(!attachment_inline_image_is_bounded(&inline_gif(1, 2)[..28]));
+        let mut hidden_frame = inline_gif(1, 2);
+        hidden_frame[24..28].copy_from_slice(&[0xff, 0xff, 0xff, 0xff]);
+        assert!(!attachment_inline_image_is_bounded(&hidden_frame));
+    }
+
+    #[test]
+    fn inline_static_webp_and_encoded_size_are_checked_before_browser_decode() {
+        // A real 1x1 lossless image generated with the already installed Pillow,
+        // not just a header. No Rust codec feature or dependency was added.
+        let webp = data_encoding::BASE64
+            .decode(b"UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAdQoIIUsP+BiOh/AAA=")
+            .unwrap();
+        assert!(attachment_inline_image_is_bounded(&webp));
+        let mut oversized = webp.clone();
+        oversized[21..25].copy_from_slice(&1024_u32.to_le_bytes());
+        assert!(!attachment_inline_image_is_bounded(&oversized));
+        assert!(attachment_preview_image_is_bounded(&oversized));
+        let mut hidden_animation = webp.clone();
+        hidden_animation.extend_from_slice(b"ANMF\0\0\0\0");
+        let size = (hidden_animation.len() - 8) as u32;
+        hidden_animation[4..8].copy_from_slice(&size.to_le_bytes());
+        assert!(!attachment_inline_image_is_bounded(&hidden_animation));
+        assert!(!attachment_inline_image_is_bounded(&webp[..webp.len() - 1]));
+        assert!(!attachment_inline_image_is_bounded(&vec![
+            0;
+            crate::ATTACHMENT_THUMBNAIL_INPUT_MAX_BYTES
+                + 1
+        ]));
+        assert!(!attachment_inline_image_is_bounded(b"not an image"));
+        assert!(!attachment_inline_image_is_bounded(include_bytes!(
+            "../../../apps/desktop/src-tauri/icons/icon.png"
+        )));
     }
 }

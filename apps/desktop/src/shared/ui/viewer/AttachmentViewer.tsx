@@ -30,6 +30,7 @@ import { TEXT_PREVIEW_MAX_BYTES, type PreviewContent, type ViewerSource } from "
 import { useAttachmentPreview, type PreviewState } from "./useAttachmentPreview";
 import { revealAttachmentSafely, saveAttachmentSafely, type AttachmentSaveResult } from "./attachmentActions";
 import { AttachmentSafetyNotice } from "./AttachmentSafetyNotice";
+import { useAppearance } from "../../theme/useAppearance";
 
 /** How a Save went: where it landed (null when the user cancelled the picker), or why not. */
 export type ViewerSaveResult = AttachmentSaveResult;
@@ -137,6 +138,7 @@ export function ViewerBody({
           url={content.url}
           fileName={fileName}
           onFailed={onUndecodable}
+          stopOnHide={content.gif === true}
         />
       );
     case "audio":
@@ -207,7 +209,8 @@ export function AttachmentViewer({
     [source.fileName, source.mediaType],
   );
   const [attempt, setAttempt] = useState(0);
-  const state = useAttachmentPreview(source, open, attempt);
+  const { reduced } = useAppearance();
+  const state = useAttachmentPreview(source, open, attempt, reduced.motion);
   const info = viewerFileInfo(source, state);
   const [undecodable, setUndecodable] = useState(false);
   const [filled, setFilled] = useState(false);

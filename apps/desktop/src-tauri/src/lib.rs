@@ -1,4 +1,5 @@
 mod app_lock_commands;
+mod attachment_image_preview_commands;
 mod attachment_safety_commands;
 mod attachment_thumbnail_commands;
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
@@ -239,6 +240,8 @@ pub fn run() {
             scoped_attachment_commands::scoped_preview_attachment,
             attachment_thumbnail_commands::attachment_selection_thumbnail,
             attachment_thumbnail_commands::attachment_stored_thumbnail,
+            attachment_image_preview_commands::attachment_selection_image_preview,
+            attachment_image_preview_commands::attachment_stored_image_preview,
             attachment_safety_commands::attachment_content_safety,
             attachment_safety_commands::attachment_reveal_saved,
             scoped_moderation_commands::scoped_kick_member,

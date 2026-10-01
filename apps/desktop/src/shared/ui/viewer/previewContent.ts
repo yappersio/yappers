@@ -13,6 +13,7 @@ import {
 import { attachmentPreviewInfo, type AttachmentSafety } from "../../files/attachmentSafety";
 import type { AttachmentActionTarget } from "./attachmentActions";
 import { safeSvgPreview } from "./svgPreview";
+import { MANUAL_STATIC_IMAGE_MAX_AXIS, prepareImageUrl } from "./imagePreview";
 
 /** Never request an attachment over this many bytes: the Save card shows instead (100 MiB). */
 export const PREVIEW_MAX_BYTES = 100 * 1_048_576;
@@ -44,7 +45,7 @@ export type PreviewFailure = "not_downloaded" | "too_large" | "unsupported" | "f
 export type PreviewContent =
   | { kind: "text"; text: string; truncated: boolean }
   | { kind: "code"; text: string; truncated: boolean; language: CodeLanguage | null }
-  | { kind: "image" | "audio" | "video"; url: string }
+  | { kind: "image" | "audio" | "video"; url: string; gif?: boolean }
   /** No preview for this file; its card offers Save. */
   | { kind: "other"; reason: "unsupported" | "too_large" | "mismatch" };
 
@@ -102,19 +103,23 @@ export function decodeText(bytes: Uint8Array): { text: string; truncated: boolea
  * requested at all. A media view holds an object URL: the caller revokes it
  * (`revokePreview`) when the view closes.
  */
-export async function loadPreview(source: ViewerSource): Promise<PreviewResult> {
+export async function loadPreview(source: ViewerSource,
+  options: { reducedMotion?: boolean | (() => boolean); live?(): boolean; onGif?(): void } = {}): Promise<PreviewResult> {
+  const live = () => options.live?.() !== false && source.actionTarget?.isCurrent() !== false;
+  if (!live()) return { ok: false, failure: "not_downloaded" };
   if (source.actionTarget?.isCurrent() === false) return { ok: false, failure: "not_downloaded" };
   if (source.sizeBytes > PREVIEW_MAX_BYTES) return { ok: true, content: { kind: "other", reason: "too_large" } };
   let safety: AttachmentSafety | undefined;
   if (source.inspectSafety !== undefined) {
     try { safety = await source.inspectSafety(); }
     catch { return { ok: true, content: { kind: "other", reason: "unsupported" } }; }
-    if (source.actionTarget?.isCurrent() === false) return { ok: false, failure: "not_downloaded" };
+    if (!live()) return { ok: false, failure: "not_downloaded" };
   }
   const inspected = safety === undefined ? {} : { safety };
   const info: FileKindInfo = safety === undefined ? detectFileKind(source.fileName, source.mediaType) : attachmentPreviewInfo(source.fileName, source.mediaType, safety);
   if (safety?.mismatch) return { ok: true, content: { kind: "other", reason: "mismatch" }, ...inspected };
   if (info.kind === "other") return { ok: true, content: { kind: "other", reason: "unsupported" }, ...inspected };
+  if (safety?.detectedType === "gif") options.onGif?.();
   let buffer: ArrayBuffer;
   try {
     buffer = await source.load();
@@ -122,7 +127,7 @@ export async function loadPreview(source: ViewerSource): Promise<PreviewResult> 
     const failure = previewFailure(error);
     return failure === "unsupported" ? { ok: true, content: { kind: "other", reason: "unsupported" }, ...inspected } : { ok: false, failure, ...inspected };
   }
-  if (source.actionTarget?.isCurrent() === false) return { ok: false, failure: "not_downloaded" };
+  if (!live()) return { ok: false, failure: "not_downloaded" };
   if (buffer.byteLength > PREVIEW_MAX_BYTES) return { ok: true, content: { kind: "other", reason: "too_large" }, ...inspected };
   if (safety?.detectedType === "svg" && !safeSvgPreview(new Uint8Array(buffer))) return { ok: true, content: { kind: "other", reason: "unsupported" }, ...inspected };
   switch (info.kind) {
@@ -143,8 +148,18 @@ export async function loadPreview(source: ViewerSource): Promise<PreviewResult> 
     default: {
       const realMime: Partial<Record<AttachmentSafety["detectedType"], string>> = { png: "image/png", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml" };
       const type = (safety === undefined ? undefined : realMime[safety.detectedType]) ?? previewBlobType(source.fileName, source.mediaType, info.kind);
+      const gif = info.kind === "image" && type === "image/gif";
+      if (gif) options.onGif?.();
+      const reducedMotion = typeof options.reducedMotion === "function" ? options.reducedMotion() : options.reducedMotion;
+      if (gif && reducedMotion) {
+        const url = await prepareImageUrl(buffer, type, { still: true, maxAxis: MANUAL_STATIC_IMAGE_MAX_AXIS, live });
+        if (url === null) return { ok: true, content: { kind: "other", reason: "unsupported" }, ...inspected };
+        if (!live()) { URL.revokeObjectURL(url); return { ok: false, failure: "not_downloaded" }; }
+        return { ok: true, content: { kind: "image", url, gif: true }, ...inspected };
+      }
+      if (!live()) return { ok: false, failure: "not_downloaded" };
       const url = URL.createObjectURL(new Blob([buffer], { type }));
-      return { ok: true, content: { kind: info.kind, url }, ...inspected };
+      return { ok: true, content: { kind: info.kind, url, ...(gif ? { gif: true } : {}) }, ...inspected };
     }
   }
 }

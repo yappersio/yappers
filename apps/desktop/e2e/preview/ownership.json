@@ -390,6 +390,12 @@
       "shared/ui/portal/workerRuntime.test.ts"
     ],
     "P1E": [
+      "bridge/attachmentImagePreviewsBridge.ts",
+      "bridge/attachmentImagePreviewsBridge.test.ts",
+      "shared/ui/viewer/imagePreview.ts",
+      "shared/ui/viewer/imagePreview.test.ts",
+      "shared/ui/viewer/attachmentImageLoader.ts",
+      "shared/ui/viewer/attachmentImageLoader.test.ts",
       "shared/ui/composite/HubAttachmentCard.tsx",
       "shared/ui/composite/HubComposer.tsx",
       "shared/ui/composite/HubDeliveryTick.tsx",

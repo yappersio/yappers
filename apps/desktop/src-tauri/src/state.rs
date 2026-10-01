@@ -80,6 +80,7 @@ mod deadhand;
 pub(crate) use deadhand::DeadhandTick;
 use deadhand::DesktopDeadhand;
 pub use deadhand::{DeadhandProofInput, DeadhandStatusResponse};
+pub(crate) mod attachment_image_previews;
 pub(crate) mod attachment_safety;
 mod attachment_selections;
 pub(crate) mod attachment_thumbnails;

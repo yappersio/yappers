@@ -18,6 +18,9 @@ export function useVisibleAttachment(ref: RefObject<HTMLElement | null>, observe
     return () => {
       live = false;
       observed.current = false;
+      for (const image of element.querySelectorAll("img")) {
+        if (image.getAttribute("src")?.startsWith("blob:")) image.removeAttribute("src");
+      }
       observer.disconnect();
     };
   }, [ref, observed, identity]);

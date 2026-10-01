@@ -2,7 +2,7 @@ import { Download, RotateCcw } from "lucide-react";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 
 import { previewDmAttachment, type DmAttachmentSnapshot } from "../../bridge/dmAttachmentsBridge";
-import { storedAttachmentThumbnail } from "../../bridge/attachmentThumbnailsBridge";
+import { loadStoredAttachmentImage } from "../../shared/ui/viewer/attachmentImageLoader";
 import { attachmentSafetyKey, cachedAttachmentSafety, invalidateAttachmentSafety } from "../../bridge/attachmentSafetyBridge";
 import { formatBytes } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -196,8 +196,8 @@ export function DmAttachmentView({
     <InlineAttachmentMedia identity={`${accountId}:${peerAccountId}:${deliveryId}:${attachment.contentId}`}
       source={viewerSource} available={shown.state === "available"} downloadable={shown.state === "not_downloaded"}
       download={async () => (await dmTransfers.download(target)).kind === "done"} onOpen={() => setViewer("open")}
-      thumbnail={async () => (await storedAttachmentThumbnail({ kind: "directMessage", peerAccountId,
-        deliveryId, contentId: attachment.contentId }))?.url ?? null}>
+      thumbnail={(live, reducedMotion) => loadStoredAttachmentImage(attachment, { kind: "directMessage", peerAccountId,
+        deliveryId, contentId: attachment.contentId }, live, reducedMotion, 1024)}>
     <div
       ref={root}
       data-scope="space-attachment"

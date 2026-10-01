@@ -107,7 +107,7 @@ pub mod sync;
 pub use attachment_safety::{
     ATTACHMENT_IMAGE_PREVIEW_MAX_PIXELS, ATTACHMENT_SAFETY_PREFIX_BYTES,
     AttachmentExportProtection, AttachmentSafety, DANGEROUS_ATTACHMENT_EXTENSIONS,
-    attachment_preview_image_is_bounded, attachment_safety,
+    attachment_inline_image_is_bounded, attachment_preview_image_is_bounded, attachment_safety,
 };
 pub use attachment_thumbnail::{
     ATTACHMENT_THUMBNAIL_INPUT_MAX_BYTES, AttachmentThumbnail, attachment_thumbnail,

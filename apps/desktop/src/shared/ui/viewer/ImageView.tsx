@@ -9,6 +9,7 @@ import { Scan, ZoomIn, ZoomOut } from "lucide-react";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -40,6 +41,7 @@ export interface ImageViewProps {
   fileName: string;
   /** The picture could not be decoded (a format this webview lacks). */
   onFailed(): void;
+  stopOnHide?: boolean;
 }
 
 /** A keyboard pan moves the picture this far. */
@@ -52,7 +54,7 @@ interface Geometry {
   fitted: boolean;
 }
 
-export function ImageView({ url, fileName, onFailed }: ImageViewProps) {
+export function ImageView({ url, fileName, onFailed, stopOnHide = false }: ImageViewProps) {
   const { localeTag, messages } = useI18n();
   const text = messages.viewer.image;
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -68,6 +70,10 @@ export function ImageView({ url, fileName, onFailed }: ImageViewProps) {
   const [loaded, setLoaded] = useState(false);
   const [fitted, setFitted] = useState(true);
   const percent = useMemo(() => new Intl.NumberFormat(localeTag, { style: "percent" }), [localeTag]);
+  useLayoutEffect(() => {
+    if (stopOnHide) imageRef.current?.setAttribute("src", url);
+    return () => { if (stopOnHide) imageRef.current?.removeAttribute("src"); };
+  }, [stopOnHide, url]);
   useFocusWhenIdle(stageRef);
 
   const show = useCallback(

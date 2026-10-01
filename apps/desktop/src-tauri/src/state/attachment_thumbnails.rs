@@ -19,7 +19,7 @@ use super::{
     scoped_spaces::ScopedErrorKind,
 };
 
-static THUMBNAIL_WORKERS: Semaphore = Semaphore::const_new(2);
+pub(super) static THUMBNAIL_WORKERS: Semaphore = Semaphore::const_new(2);
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
@@ -60,7 +60,7 @@ pub enum StoredAttachmentThumbnailTarget {
 }
 
 impl AttachmentThumbnailTarget {
-    fn resolve(self) -> Result<SelectionTarget, DesktopStateError> {
+    pub(super) fn resolve(self) -> Result<SelectionTarget, DesktopStateError> {
         match self {
             Self::SpaceChannel {
                 space_id,
@@ -86,6 +86,10 @@ pub struct AttachmentThumbnailResponse {
 }
 
 fn selected_thumbnail(file: &SelectedAttachment) -> Option<AttachmentThumbnailResponse> {
+    thumbnail_response(&selected_preview_bytes(file)?)
+}
+
+pub(super) fn selected_preview_bytes(file: &SelectedAttachment) -> Option<Vec<u8>> {
     if file.size_bytes > ATTACHMENT_THUMBNAIL_INPUT_MAX_BYTES as u64 {
         return None;
     }
@@ -102,7 +106,7 @@ fn selected_thumbnail(file: &SelectedAttachment) -> Option<AttachmentThumbnailRe
     if bytes.len() as u64 != file.size_bytes {
         return None;
     }
-    thumbnail_response(&bytes)
+    Some(bytes)
 }
 
 fn thumbnail_response(bytes: &[u8]) -> Option<AttachmentThumbnailResponse> {
@@ -162,7 +166,7 @@ impl DesktopState {
         Ok(thumbnail)
     }
 
-    async fn stored_thumbnail_plaintext(
+    pub(super) async fn stored_thumbnail_plaintext(
         &self,
         target: StoredAttachmentThumbnailTarget,
         validate_only: bool,

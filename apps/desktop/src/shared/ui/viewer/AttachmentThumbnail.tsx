@@ -2,9 +2,11 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { inlineAttachmentKind } from "./inlineAttachmentPreview";
 import { useVisibleAttachment } from "./useVisibleAttachment";
+import { releaseImageUrl } from "./imagePreview";
+import { attachmentMetadataKey } from "../../files/attachmentSafety";
 
 /** The glyph's existing box is also the picture's box; an unsupported or failed image keeps its glyph. */
-export function AttachmentThumbnail({ identity, fileName, mediaType, sizeBytes, enabled = true, available = true, load, children }: {
+export function AttachmentThumbnail({ identity: sourceIdentity, fileName, mediaType, sizeBytes, enabled = true, available = true, load, children }: {
   identity: string;
   fileName: string;
   mediaType: string;
@@ -16,6 +18,7 @@ export function AttachmentThumbnail({ identity, fileName, mediaType, sizeBytes, 
   load(live: () => boolean): Promise<string | null>;
   children: ReactNode;
 }) {
+  const identity = `${sourceIdentity}:${attachmentMetadataKey({ fileName, mediaType, sizeBytes })}`;
   const root = useRef<HTMLSpanElement>(null);
   const observed = useRef(false);
   const visible = useVisibleAttachment(root, observed, identity);
@@ -47,6 +50,7 @@ export function AttachmentThumbnail({ identity, fileName, mediaType, sizeBytes, 
     if (!visible || !observed.current || !enabled || !eligible || (availabilityLost.current && !available)) return undefined;
     let live = true;
     let settled = false;
+    let held: string | null = null;
     const mine = attempt.current;
     if (!attempt.current.started) {
       attempt.current.started = true;
@@ -57,16 +61,23 @@ export function AttachmentThumbnail({ identity, fileName, mediaType, sizeBytes, 
     }
     void attempt.current.result?.then((result) => {
       settled = true;
-      if (live) setUrl(result);
+      if (live) { held = result; setUrl(result); }
+      else releaseImageUrl(result);
     });
     return () => {
       live = false;
-      if (!settled && attempt.current === mine) attempt.current = { identity, started: false, terminal: false, result: null };
+      releaseImageUrl(held);
+      if (held?.startsWith("blob:")) setUrl(null);
+      if ((!settled || held?.startsWith("blob:")) && attempt.current === mine && !mine.terminal) {
+        attempt.current = { identity, started: false, terminal: false, result: null };
+      }
     };
   }, [visible, enabled, eligible, identity, available]);
   return (
     <span ref={root} data-scope="attachment-thumbnail" data-part="root" aria-hidden="true">
-      {url !== null && !failed ? <img src={url} alt="" onError={() => setFailed(true)} /> : children}
+      {url !== null && !failed && visible && observed.current ? <img src={url} alt="" onError={() => {
+        attempt.current.terminal = true; releaseImageUrl(url); setUrl(null); setFailed(true);
+      }} /> : children}
     </span>
   );
 }

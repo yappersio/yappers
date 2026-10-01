@@ -3,7 +3,7 @@ import { useMergeRefs } from "@floating-ui/react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 
 import { useSpacePresence } from "../../app/shell/spacePresence";
-import { attachmentSelectionThumbnail } from "../../bridge/attachmentThumbnailsBridge";
+import { loadSelectionAttachmentImage } from "../../shared/ui/viewer/attachmentImageLoader";
 import type { ContactSnapshot, SpaceAttachmentSelection } from "../../bridge/backend";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
@@ -654,9 +654,8 @@ export function ScopedComposer({
               }))}
               thumbnail={{
                 identity: `${selection.selectionToken}:${selection.generation}`,
-                load: async (index) => (await attachmentSelectionThumbnail(
-                  { kind: "spaceChannel", spaceId, channelId }, selection, index,
-                ))?.url ?? null,
+                load: (index, live) => loadSelectionAttachmentImage({ fileName: selection.files[index]!.fileName, mediaType: "" },
+                  { kind: "spaceChannel", spaceId, channelId }, selection, index, live),
               }}
               disabled={busy}
               removingIndex={removingIndex}

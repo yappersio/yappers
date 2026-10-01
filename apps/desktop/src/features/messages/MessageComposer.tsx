@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { DM_ATTACHMENTS_TEXT_BYTES } from "../../bridge/dmAttachmentsBridge";
-import { attachmentSelectionThumbnail } from "../../bridge/attachmentThumbnailsBridge";
+import { loadSelectionAttachmentImage } from "../../shared/ui/viewer/attachmentImageLoader";
 import { useI18n } from "../../i18n/I18nProvider";
 import { COMPOSER_GLYPHS } from "../scopedSpaces/ScopedComposer";
 import { ChatSecurityNote, type ChatSecurityWording } from "../scopedSpaces/ChatSecurityNote";
@@ -244,9 +244,8 @@ export function MessageComposer({
               }))}
               thumbnail={{
                 identity: `${tray.selection.selectionToken}:${tray.selection.generation}`,
-                load: async (index) => (await attachmentSelectionThumbnail(
-                  { kind: "directMessage", peerAccountId }, tray.selection!, index,
-                ))?.url ?? null,
+                load: (index, live) => loadSelectionAttachmentImage({ fileName: tray.selection!.files[index]!.fileName, mediaType: "" },
+                  { kind: "directMessage", peerAccountId }, tray.selection!, index, live),
               }}
               disabled={tray.work !== null}
               removingIndex={tray.work?.kind === "removing" ? tray.work.index : null}

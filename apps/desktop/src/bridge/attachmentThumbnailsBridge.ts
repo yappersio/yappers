@@ -25,6 +25,17 @@ export async function attachmentSelectionThumbnail(
   selection: { selectionToken: string; generation: number },
   attachmentIndex: number,
 ): Promise<AttachmentSelectionThumbnail | null> {
+  validateAttachmentThumbnailTarget(target);
+  assertSpaceAttachmentSelectionToken(selection.selectionToken);
+  assertSafeCount(selection.generation, "generation", U32_MAX);
+  assertSafeCount(attachmentIndex, "attachmentIndex", U32_MAX);
+  const value = await invoke<unknown>("attachment_selection_thumbnail", {
+    target, selectionToken: selection.selectionToken, generation: selection.generation, attachmentIndex,
+  });
+  return parseThumbnail(value);
+}
+
+export function validateAttachmentThumbnailTarget(target: AttachmentThumbnailTarget): void {
   if (target.kind === "spaceChannel") {
     exactKeys(record(target, "Attachment thumbnail target"), ["kind", "spaceId", "channelId"], "Attachment thumbnail target");
     assertScopedId(target.spaceId, "spaceId");
@@ -35,17 +46,15 @@ export async function attachmentSelectionThumbnail(
   } else {
     throw new Error("Attachment thumbnail target is invalid");
   }
-  assertSpaceAttachmentSelectionToken(selection.selectionToken);
-  assertSafeCount(selection.generation, "generation", U32_MAX);
-  assertSafeCount(attachmentIndex, "attachmentIndex", U32_MAX);
-  const value = await invoke<unknown>("attachment_selection_thumbnail", {
-    target, selectionToken: selection.selectionToken, generation: selection.generation, attachmentIndex,
-  });
-  return parseThumbnail(value);
 }
 
 /** Same authorization as manual previews, with native dimension/allocation limits before decode. */
 export async function storedAttachmentThumbnail(target: StoredAttachmentThumbnailTarget): Promise<AttachmentSelectionThumbnail | null> {
+  validateStoredAttachmentThumbnailTarget(target);
+  return parseThumbnail(await invoke<unknown>("attachment_stored_thumbnail", { target }));
+}
+
+export function validateStoredAttachmentThumbnailTarget(target: StoredAttachmentThumbnailTarget): void {
   if (target.kind === "spaceChannel") {
     exactKeys(record(target, "Stored thumbnail target"),
       ["kind", "spaceId", "channelId", "createOperationId", "originOperationId"], "Stored thumbnail target");
@@ -60,7 +69,6 @@ export async function storedAttachmentThumbnail(target: StoredAttachmentThumbnai
   } else {
     throw new Error("Stored thumbnail target is invalid");
   }
-  return parseThumbnail(await invoke<unknown>("attachment_stored_thumbnail", { target }));
 }
 
 function parseThumbnail(value: unknown): AttachmentSelectionThumbnail | null {

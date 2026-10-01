@@ -2,7 +2,7 @@ import { Download } from "lucide-react";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 
 import { previewScopedAttachment } from "../../bridge/scopedAttachmentsBridge";
-import { storedAttachmentThumbnail } from "../../bridge/attachmentThumbnailsBridge";
+import { loadStoredAttachmentImage } from "../../shared/ui/viewer/attachmentImageLoader";
 import { attachmentSafetyKey, cachedAttachmentSafety, invalidateAttachmentSafety } from "../../bridge/attachmentSafetyBridge";
 import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
 import { formatBytes } from "../../i18n/format";
@@ -199,8 +199,8 @@ export function ScopedMessageAttachmentView({
     <InlineAttachmentMedia identity={`${accountId}:${spaceId}:${channelId}:${createOperationId}:${attachment.originOperationId}`}
       source={viewerSource} available={attachment.state === "available"} downloadable={attachment.state === "not_downloaded"}
       download={() => run("downloading")} onOpen={() => setViewer("open")}
-      thumbnail={async () => (await storedAttachmentThumbnail({ kind: "spaceChannel", spaceId, channelId,
-        createOperationId, originOperationId: attachment.originOperationId }))?.url ?? null}>
+      thumbnail={(live, reducedMotion) => loadStoredAttachmentImage(attachment, { kind: "spaceChannel", spaceId, channelId,
+        createOperationId, originOperationId: attachment.originOperationId }, live, reducedMotion, 1024)}>
     <div
       ref={root}
       data-scope="space-attachment"

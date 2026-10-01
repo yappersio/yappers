@@ -8,7 +8,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { scopedSharedContent } from "../../../bridge/dmAttachmentsBridge";
-import { storedAttachmentThumbnail } from "../../../bridge/attachmentThumbnailsBridge";
+import { loadStoredAttachmentImage } from "../../../shared/ui/viewer/attachmentImageLoader";
 import { attachmentSafetyKey } from "../../../bridge/attachmentSafetyBridge";
 import { formatBytes } from "../../../i18n/format";
 import { useI18n } from "../../../i18n/I18nProvider";
@@ -225,19 +225,14 @@ export function ScopedSharedContent({
                 <AttachmentThumbnail identity={`${naming.localAccountId}:${spaceId}:${channelId}:${row.key}`}
                   fileName={row.fileName} mediaType={row.mediaType} sizeBytes={row.sizeBytes}
                   enabled={local.get(row.origin.attachment.originOperationId)?.kind === "available" ||
-                    row.origin.attachment.state === "available" ||
-                    (!local.has(row.origin.attachment.originOperationId) && row.origin.attachment.state === "not_downloaded")}
+                    row.origin.attachment.state === "available"}
                   available={local.get(row.origin.attachment.originOperationId)?.kind === "available" ||
                     row.origin.attachment.state === "available"}
                   load={async (live) => {
-                    if (row.origin.attachment.state !== "available" &&
-                      local.get(row.origin.attachment.originOperationId)?.kind !== "available" && !(await download(row))) {
-                      throw new Error("attachment_thumbnail_download_failed");
-                    }
                     if (!live()) return null;
-                    return (await storedAttachmentThumbnail({ kind: "spaceChannel", spaceId, channelId,
+                    return loadStoredAttachmentImage(row.origin.attachment, { kind: "spaceChannel", spaceId, channelId,
                       createOperationId: row.origin.createOperationId,
-                      originOperationId: row.origin.attachment.originOperationId }))?.url ?? null;
+                      originOperationId: row.origin.attachment.originOperationId }, live, true);
                   }}>
                   <FileTypeIcon icon={detectFileKind(row.fileName, row.mediaType).icon} />
                 </AttachmentThumbnail>

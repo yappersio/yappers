@@ -243,7 +243,34 @@ export function previewWav() {
 /** The plaintext the preview command answers for an attachment named `fileName`, as an ArrayBuffer. */
 export function previewFileBytes(fileName) {
   const extension = fileName.split(".").pop()?.toLowerCase() ?? "";
-  if (["png", "jpg", "jpeg", "gif", "webp"].includes(extension)) return toBuffer(previewPng(fileName));
+  if (extension === "gif") return fixtureBytes("R0lGODlhQAAwAIEAAPAoPAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQIFAAAACwAAAAAQAAwAAAIWgABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtGnRgAAh+QQIFAAAACwAAAAAQAAwAIEeZPAAAAAAAAAAAAAIWgABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtGnRgAA7");
+  if (extension === "webp") return fixtureBytes("UklGRiQAAABXRUJQVlA4TBcAAAAvP8ALAAdQ33qUrP8BICH8Xy9G9D/1AwA=");
+  if (["png", "jpg", "jpeg"].includes(extension)) return toBuffer(previewPng(fileName));
   if (["wav", "mp3", "ogg", "opus"].includes(extension)) return toBuffer(previewWav());
   return toBuffer(TEXT.encode(sampleText(fileName)));
+}
+
+function fixtureBytes(base64) {
+  return Uint8Array.from(atob(base64), (character) => character.charCodeAt(0)).buffer;
+}
+
+/** Dev-only generated samples: these are not native validation/security claims. */
+export function previewBoundedImage(fileName, bytes) {
+  if (bytes > 8 * 1_048_576 || !/\.(gif|webp)$/i.test(fileName)) return null;
+  return previewFileBytes(fileName);
+}
+
+export function previewThumbnail(fileName, bytes) {
+  if (bytes > 8 * 1_048_576 || !/\.(png|jpe?g)$/i.test(fileName)) return null;
+  return { bytesBase64: btoa(String.fromCharCode(...previewPng(fileName, 128, 80))),
+    mimeType: "image/png", width: 128, height: 80 };
+}
+
+export function previewSafety(fileName) {
+  const extension = fileName.split(".").pop()?.toLowerCase() ?? "";
+  const detectedType = ["gif", "webp"].includes(extension) ? extension
+    : ["png", "jpg", "jpeg"].includes(extension) ? "png"
+      : ["wav", "mp3", "ogg", "opus"].includes(extension) ? "audio"
+        : ["txt", "md", "ts", "rs", "json"].includes(extension) ? "text" : "unknown";
+  return { detectedType, dangerous: false, mismatch: false, previewAllowed: detectedType !== "unknown" };
 }

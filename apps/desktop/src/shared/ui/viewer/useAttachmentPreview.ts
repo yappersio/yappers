@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { attachmentMetadataKey, type AttachmentSafety } from "../../files/attachmentSafety";
+import { gifImage } from "./imagePreview";
 
 import {
   loadPreview,
@@ -30,6 +31,7 @@ export function useAttachmentPreview(
   source: ViewerSource,
   open: boolean,
   attempt: number,
+  reducedMotion = false,
 ): PreviewState {
   const [state, setState] = useState<PreviewState>({ status: "loading" });
   const sourceRef = useRef(source);
@@ -38,9 +40,19 @@ export function useAttachmentPreview(
   // A new opening or a retry starts from "loading" in the same render, so the
   // previous result (whose object URL may be freed by now) is never painted.
   const identity = `${source.actionTarget?.key ?? "attachment"}:${attachmentMetadataKey(source)}`;
-  const [seen, setSeen] = useState({ open, attempt, identity });
-  if (seen.open !== open || seen.attempt !== attempt || seen.identity !== identity) {
-    setSeen({ open, attempt, identity });
+  const detectedGif = useRef<string | null>(null);
+  const motion = useRef({ identity, value: reducedMotion, revision: 0 });
+  if (motion.current.identity !== identity) {
+    motion.current = { identity, value: reducedMotion, revision: 0 };
+    detectedGif.current = null;
+  } else if (motion.current.value !== reducedMotion) {
+    motion.current.value = reducedMotion;
+    if (gifImage(source) || detectedGif.current === identity) motion.current.revision += 1;
+  }
+  const motionRevision = motion.current.revision;
+  const [seen, setSeen] = useState({ open, attempt, identity, motionRevision });
+  if (seen.open !== open || seen.attempt !== attempt || seen.identity !== identity || seen.motionRevision !== motionRevision) {
+    setSeen({ open, attempt, identity, motionRevision });
     if (open) setState({ status: "loading" });
   }
 
@@ -48,7 +60,11 @@ export function useAttachmentPreview(
     if (!open) return undefined;
     let current = true;
     let held: PreviewContent | null = null;
-    void loadPreview(sourceRef.current).then((result) => {
+    void loadPreview(sourceRef.current, {
+      reducedMotion: () => motion.current.value,
+      onGif: () => { if (current) detectedGif.current = identity; },
+      live: () => current,
+    }).then((result) => {
       if (!result.ok) {
         if (current) setState({ status: "failed", failure: result.failure, ...(result.safety === undefined ? {} : { safety: result.safety }) });
         return;
@@ -63,9 +79,12 @@ export function useAttachmentPreview(
     return () => {
       current = false;
       const content = held;
+      if (content !== null && content.kind === "image" && content.gif === true) {
+        setState({ status: "loading" });
+      }
       if (content !== null) window.setTimeout(() => revokePreview(content), REVOKE_DELAY_MS);
     };
-  }, [open, attempt, identity]);
+  }, [open, attempt, identity, motionRevision]);
 
   return state;
 }

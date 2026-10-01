@@ -59,4 +59,22 @@ describe("inline attachment budget", () => {
     expect(await loadInlineAttachment(file, download, () => true, async () => null)).toBeNull();
     expect(file.load).not.toHaveBeenCalled();
   });
+  it("accepts GIF/static WebP only through a bounded image loader", async () => {
+    for (const mediaType of ["image/gif", "image/webp"]) {
+      const file = { ...source(), fileName: "image", mediaType };
+      expect(inlineAttachmentKind(file)).toBe("image");
+      expect(await loadInlineAttachment(file)).toBeNull();
+      expect(file.load).not.toHaveBeenCalled();
+    }
+  });
+  it("revokes a blob URL returned after the image consumer departed", async () => {
+    let live = true;
+    const release = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    const file = { ...source(), fileName: "motion.gif", mediaType: "image/gif" };
+    expect(await loadInlineAttachment(file, undefined, () => live, async () => {
+      live = false; return "blob:late";
+    })).toBeNull();
+    expect(release).toHaveBeenCalledWith("blob:late");
+    release.mockRestore();
+  });
 });

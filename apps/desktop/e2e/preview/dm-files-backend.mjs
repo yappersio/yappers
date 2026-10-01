@@ -10,7 +10,7 @@
 
 import { addToSelection, droppedFiles, pastedFile } from "./composer-attachments.mjs";
 import { base64UrlFromHex, hexId } from "./ids.mjs";
-import { previewFileBytes } from "./preview-files.mjs";
+import { previewBoundedImage, previewFileBytes, previewSafety, previewThumbnail } from "./preview-files.mjs";
 
 /** How long a fetch runs before the file is held (or fails). */
 const FETCH_MS = 1_600;
@@ -171,6 +171,33 @@ export function createDmFileCommands({ world, host, conversation, sendText, deli
   }
 
   return {
+    attachment_selection_image_preview(args) {
+      const selection = findSelection({ ...args, ...args.target });
+      const file = selection.files[args.attachmentIndex];
+      if (selection.generation !== args.generation || file === undefined) refuse("space_attachment_selection_invalid");
+      return previewBoundedImage(file.fileName, Number(file.sizeBytes));
+    },
+    attachment_selection_thumbnail(args) {
+      const selection = findSelection({ ...args, ...args.target });
+      const file = selection.files[args.attachmentIndex];
+      if (selection.generation !== args.generation || file === undefined) refuse("space_attachment_selection_invalid");
+      return previewThumbnail(file.fileName, Number(file.sizeBytes));
+    },
+    attachment_stored_image_preview(args) {
+      const { file } = findFile(args.target);
+      if (file.state !== "available") refuse("dm_attachment_not_downloaded");
+      return previewBoundedImage(file.file, file.bytes);
+    },
+    attachment_stored_thumbnail(args) {
+      const { file } = findFile(args.target);
+      if (file.state !== "available") refuse("dm_attachment_not_downloaded");
+      return previewThumbnail(file.file, file.bytes);
+    },
+    attachment_content_safety(args) {
+      const { file } = findFile(args.target);
+      if (file.state !== "available") refuse("dm_attachment_not_downloaded");
+      return previewSafety(file.file);
+    },
     pick_dm_attachments(args) {
       tokens += 1;
       const selectionToken = base64UrlFromHex(hexId(`dm-selection:${tokens}`));

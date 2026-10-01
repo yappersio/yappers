@@ -37,6 +37,7 @@ function source(
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("previewFailure", () => {
@@ -75,6 +76,24 @@ describe("decodeText", () => {
 });
 
 describe("loadPreview", () => {
+  it("freezes a native-inspected GIF with generic MIME before creating any animated URL", async () => {
+    const file = source("opaque.bin", "application/octet-stream", ENCODER.encode("GIF89a fixture"));
+    const close = vi.fn();
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 64, height: 48, close })));
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0,
+      getContext: () => ({ drawImage: vi.fn() }),
+      toBlob: (done: (blob: Blob) => void) => done(new Blob(["static"], { type: "image/png" })),
+    }) });
+    const create = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:still");
+    let reduce = false;
+    const result = await loadPreview({ ...file, inspectSafety: async () => {
+      reduce = true; return { detectedType: "gif", dangerous: false, mismatch: false, previewAllowed: true };
+    } }, { reducedMotion: () => reduce });
+    expect(result).toMatchObject({ ok: true, content: { kind: "image", url: "blob:still", gif: true } });
+    expect(create).toHaveBeenCalledOnce();
+    expect(create.mock.calls[0]?.[0]).toHaveProperty("type", "image/png");
+    expect(close).toHaveBeenCalledOnce();
+  });
   it("shows plain text with its text", async () => {
     const result = await loadPreview(source("notes.txt", "text/plain", ENCODER.encode("packing list\n")));
     expect(result).toEqual({ ok: true, content: { kind: "text", text: "packing list\n", truncated: false } });

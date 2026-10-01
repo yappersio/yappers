@@ -1,5 +1,6 @@
 import { detectFileKind, fileExtension, previewBlobType } from "../../files/fileKind";
 import type { ViewerSource } from "./previewContent";
+import { releaseImageUrl } from "./imagePreview";
 
 /** A UI budget, independent of the manual viewer's larger plaintext limit. */
 export const INLINE_ATTACHMENT_MAX_BYTES = 8 * 1_048_576;
@@ -10,8 +11,8 @@ export function inlineAttachmentKind(source: Pick<ViewerSource, "fileName" | "me
   }
   const { kind } = detectFileKind(source.fileName, source.mediaType);
   if (kind === "image") {
-    const supported = ["image/png", "image/jpeg"].includes(source.mediaType.toLowerCase()) ||
-      ["png", "jpg", "jpeg"].includes(fileExtension(source.fileName).toLowerCase());
+    const supported = ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(source.mediaType.toLowerCase()) ||
+      ["png", "jpg", "jpeg", "gif", "webp"].includes(fileExtension(source.fileName).toLowerCase());
     return supported ? kind : null;
   }
   return kind === "audio" ? kind : null;
@@ -34,6 +35,7 @@ export async function loadInlineAttachment(
     // Native code bounds dimensions and decoded allocation before handing the browser a small PNG.
     if (kind === "image") {
       const url = await thumbnail!();
+      if (!live()) { releaseImageUrl(url); return null; }
       return live() && url !== null ? { kind, url } : null;
     }
     const bytes = await source.load();
