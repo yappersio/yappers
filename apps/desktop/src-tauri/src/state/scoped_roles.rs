@@ -794,12 +794,25 @@ mod tests {
                 .await,
             ScopedErrorKind::Rejected,
         );
-        assert_refused(
-            owner
-                .scoped_assign_role(space_id.clone(), role_id.clone(), owner_account_id)
-                .await,
-            ScopedErrorKind::Rejected,
+        owner
+            .scoped_assign_role(space_id.clone(), role_id.clone(), owner_account_id.clone())
+            .await
+            .unwrap();
+        let row = member_row(&owner, &space_id, &owner_account_id).await;
+        assert_eq!(row["isOwner"], true);
+        assert_eq!(row["roleIds"], json!([role_id]));
+        assert_eq!(roles_of(&owner, &space_id).await[0]["memberCount"], 2);
+        assert_eq!(
+            space_summary(&owner, &space_id).await["permissions"],
+            json!(ALL_PERMISSIONS)
         );
+        owner
+            .scoped_unassign_role(space_id.clone(), role_id.clone(), owner_account_id.clone())
+            .await
+            .unwrap();
+        let row = member_row(&owner, &space_id, &owner_account_id).await;
+        assert_eq!(row["roleIds"], json!([]));
+        assert_eq!(roles_of(&owner, &space_id).await[0]["memberCount"], 1);
         assert_refused(
             owner
                 .scoped_assign_role(space_id.clone(), role_id.clone(), "5a".repeat(32))
@@ -873,9 +886,17 @@ mod tests {
                 .await,
             ScopedErrorKind::Rejected,
         );
+        owner
+            .scoped_assign_role(space_id.clone(), role_id.clone(), member_account_id.clone())
+            .await
+            .unwrap();
+        let row = member_row(&owner, &space_id, &member_account_id).await;
+        assert_eq!(row["isAdmin"], true);
+        assert_eq!(row["roleIds"], json!([role_id]));
+        assert_eq!(roles_of(&owner, &space_id).await[0]["memberCount"], 1);
         assert_refused(
-            owner
-                .scoped_assign_role(space_id.clone(), role_id, member_account_id.clone())
+            member
+                .scoped_remove_admin(space_id.clone(), member_account_id.clone())
                 .await,
             ScopedErrorKind::Rejected,
         );
@@ -888,6 +909,25 @@ mod tests {
         assert!(!removed["operationIds"].as_array().unwrap().is_empty());
         let row = member_row(&owner, &space_id, &member_account_id).await;
         assert_eq!(row["isAdmin"], false);
+        assert_eq!(row["roleIds"], json!([role_id]));
+        assert_eq!(roles_of(&owner, &space_id).await[0]["memberCount"], 1);
+
+        import_space_scope(&owner, &member, &space_id);
+        let summary = space_summary(&member, &space_id).await;
+        assert_eq!(summary["isAdmin"], false);
+        assert_eq!(
+            summary["permissions"],
+            json!([
+                "add_reactions",
+                "join_voice",
+                "kick",
+                "send_message",
+                "speak",
+                "view_channel"
+            ])
+        );
+        let row = member_row(&member, &space_id, &member_account_id).await;
+        assert_eq!(row["roleIds"], json!([role_id]));
 
         assert_refused(
             owner
