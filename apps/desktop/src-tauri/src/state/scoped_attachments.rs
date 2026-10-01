@@ -41,7 +41,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, atomic::Ordering},
+    sync::Arc,
 };
 
 use hub_app::{
@@ -56,6 +56,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::network::DesktopScopedAttachmentFetchNetworkError;
 
+use super::attachment_safety::{
+    ReceivedAttachmentExpectedMetadata, ReceivedAttachmentFetchPurpose,
+    map_attachment_fetch_intent_error,
+};
 use super::attachment_selections::{
     AttachmentSelectionError, AttachmentSelectionLease, SelectionTarget,
 };
@@ -64,7 +68,7 @@ use super::scoped_spaces::{
     parse_scoped_operation_id, parse_scoped_room_id, scoped_invalid_input, scoped_room_error_kind,
     scoped_stale_binding,
 };
-use super::{DesktopState, DesktopStateError, encode_id, now_ms};
+use super::{DesktopState, DesktopStateError, NetworkOperationContext, encode_id, now_ms};
 
 /// The media type an outgoing attachment claims when its extension is not
 /// one [`scoped_attachment_media_type`] recognises. The selection registry
@@ -137,6 +141,18 @@ pub struct ScopedFetchAttachmentResponse {
     ciphertext_blob_hash: Option<String>,
     ciphertext_bytes: Option<u64>,
     provider_account_id: Option<String>,
+}
+
+impl ScopedFetchAttachmentResponse {
+    fn already_available() -> Self {
+        Self {
+            fetched: true,
+            content_id: None,
+            ciphertext_blob_hash: None,
+            ciphertext_bytes: None,
+            provider_account_id: None,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -229,6 +245,7 @@ fn scoped_attachment_fetch_error_kind(error: &ScopedAttachmentFetchError) -> Sco
         E::AlreadyAvailable => ScopedErrorKind::Internal,
         E::BlobStore(_) | E::PhysicalBlob(_) => ScopedErrorKind::StorageUnavailable,
         E::ClockUnavailable => ScopedErrorKind::Internal,
+        E::Intent(_) => ScopedErrorKind::InvalidInput,
     }
 }
 
@@ -253,6 +270,9 @@ fn map_scoped_attachment_fetch_network_error(
     error: DesktopScopedAttachmentFetchNetworkError,
 ) -> DesktopStateError {
     use DesktopScopedAttachmentFetchNetworkError as E;
+    if let E::Fetch(ScopedAttachmentFetchError::Intent(intent)) = &error {
+        return map_attachment_fetch_intent_error(intent);
+    }
     tracing::warn!(error = ?error, "scoped attachment fetch failed");
     let kind = match &error {
         E::Unconfigured | E::Supervisor(_) => ScopedErrorKind::NetworkUnavailable,
@@ -714,75 +734,171 @@ impl DesktopState {
         channel_id: String,
         create_operation_id: String,
         origin_operation_id: String,
+        purpose: ReceivedAttachmentFetchPurpose,
+        expected_metadata: ReceivedAttachmentExpectedMetadata,
     ) -> Result<ScopedFetchAttachmentResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let create_operation_id = parse_scoped_operation_id(&create_operation_id)?;
         let origin_operation_id = parse_scoped_operation_id(&origin_operation_id)?;
-        {
-            let _operation = self.operations.lock().await;
-            self.ready_account()?;
-        }
-        let mut network = self.network.lock().await;
-        if self.shutting_down.load(Ordering::Acquire) {
-            return Err(DesktopStateError::Scoped(
+        let intent = expected_metadata.fetch_intent(purpose);
+        let context = self
+            .capture_network_operation_context(DesktopStateError::Scoped(
                 ScopedErrorKind::NetworkUnavailable,
-            ));
-        }
-        network
-            .ensure_running(Arc::clone(&self.app))
-            .await
-            .map_err(|error| map_scoped_attachment_fetch_network_error(error.into()))?;
-        let fetched = self
-            .until_shutdown(async {
-                #[cfg(test)]
-                let fetch_gate = self
-                    .content_test_gates
-                    .lock()
-                    .await
-                    .during_scoped_attachment_fetch
-                    .clone();
-                #[cfg(test)]
-                if let Some(gate) = fetch_gate {
-                    gate.enter().await;
-                }
-                network
-                    .fetch_scoped_attachment(
+            ))
+            .await?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let result = async {
+            let _operation = self.operations.lock().await;
+            if !self.device_binding_is_current(&binding, &device) {
+                return Err(DesktopStateError::StateUnavailable);
+            }
+            let available = self.preflight_scoped_attachment_fetch(
+                context,
+                device.signing_device(),
+                room_id,
+                channel_id,
+                create_operation_id,
+                origin_operation_id,
+                &intent,
+            )?;
+            drop(_operation);
+            if available {
+                return Ok(ScopedFetchAttachmentResponse::already_available());
+            }
+            #[cfg(test)]
+            let before_network = self
+                .content_test_gates
+                .lock()
+                .await
+                .before_scoped_attachment_network
+                .clone();
+            #[cfg(test)]
+            if let Some(gate) = before_network {
+                gate.enter().await;
+            }
+            let mut network = self.network.lock().await;
+            if network
+                .running_identity()
+                .is_some_and(|identity| identity != context.identity)
+            {
+                return Err(DesktopStateError::StateUnavailable);
+            }
+            if self.preflight_scoped_attachment_fetch(
+                context,
+                device.signing_device(),
+                room_id,
+                channel_id,
+                create_operation_id,
+                origin_operation_id,
+                &intent,
+            )? {
+                return Ok(ScopedFetchAttachmentResponse::already_available());
+            }
+            network
+                .ensure_running(Arc::clone(&self.app))
+                .await
+                .map_err(|error| map_scoped_attachment_fetch_network_error(error.into()))?;
+            if network
+                .running_identity()
+                .is_some_and(|identity| identity != context.identity)
+            {
+                return Err(DesktopStateError::StateUnavailable);
+            }
+            let fetched = self
+                .until_shutdown(async {
+                    #[cfg(test)]
+                    let fetch_gate = self
+                        .content_test_gates
+                        .lock()
+                        .await
+                        .during_scoped_attachment_fetch
+                        .clone();
+                    #[cfg(test)]
+                    if let Some(gate) = fetch_gate {
+                        gate.enter().await;
+                    }
+                    if self.preflight_scoped_attachment_fetch(
+                        context,
+                        device.signing_device(),
                         room_id,
                         channel_id,
                         create_operation_id,
                         origin_operation_id,
-                    )
-                    .await
-            })
-            .await;
-        drop(network);
-        let Some(result) = fetched else {
-            return Err(DesktopStateError::Scoped(
-                ScopedErrorKind::NetworkUnavailable,
-            ));
-        };
-        match result {
-            Ok(outcome) => Ok(ScopedFetchAttachmentResponse {
-                fetched: true,
-                content_id: Some(encode_id(outcome.content_id.as_bytes())),
-                ciphertext_blob_hash: Some(encode_id(outcome.ciphertext_blob_hash.as_bytes())),
-                ciphertext_bytes: Some(outcome.ciphertext_bytes),
-                provider_account_id: outcome
-                    .provider_account_id
-                    .map(|account_id| encode_id(account_id.as_bytes())),
-            }),
-            Err(DesktopScopedAttachmentFetchNetworkError::Fetch(
-                ScopedAttachmentFetchError::AlreadyAvailable,
-            )) => Ok(ScopedFetchAttachmentResponse {
-                fetched: true,
-                content_id: None,
-                ciphertext_blob_hash: None,
-                ciphertext_bytes: None,
-                provider_account_id: None,
-            }),
-            Err(other) => Err(map_scoped_attachment_fetch_network_error(other)),
+                        &intent,
+                    )? {
+                        return Ok(ScopedFetchAttachmentResponse::already_available());
+                    }
+                    let result = network
+                        .fetch_scoped_attachment(
+                            room_id,
+                            channel_id,
+                            create_operation_id,
+                            origin_operation_id,
+                            &intent,
+                        )
+                        .await;
+                    match result {
+                        Ok(outcome) => Ok(ScopedFetchAttachmentResponse {
+                            fetched: true,
+                            content_id: Some(encode_id(outcome.content_id.as_bytes())),
+                            ciphertext_blob_hash: Some(encode_id(
+                                outcome.ciphertext_blob_hash.as_bytes(),
+                            )),
+                            ciphertext_bytes: Some(outcome.ciphertext_bytes),
+                            provider_account_id: outcome
+                                .provider_account_id
+                                .map(|account_id| encode_id(account_id.as_bytes())),
+                        }),
+                        Err(DesktopScopedAttachmentFetchNetworkError::Fetch(
+                            ScopedAttachmentFetchError::AlreadyAvailable,
+                        )) => Ok(ScopedFetchAttachmentResponse::already_available()),
+                        Err(other) => Err(map_scoped_attachment_fetch_network_error(other)),
+                    }
+                })
+                .await;
+            drop(network);
+            let Some(result) = fetched else {
+                return Err(DesktopStateError::Scoped(
+                    ScopedErrorKind::NetworkUnavailable,
+                ));
+            };
+            if !self.network_operation_is_current(context) {
+                return Err(DesktopStateError::StateUnavailable);
+            }
+            result
         }
+        .await;
+        device.lock();
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn preflight_scoped_attachment_fetch(
+        &self,
+        context: NetworkOperationContext,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create_operation_id: RoomOperationId,
+        origin_operation_id: RoomOperationId,
+        intent: &hub_app::AttachmentFetchIntent,
+    ) -> Result<bool, DesktopStateError> {
+        if !self.network_operation_is_current(context) {
+            return Err(DesktopStateError::StateUnavailable);
+        }
+        hub_app::preflight_scoped_attachment_fetch(
+            &self.app,
+            device,
+            room_id,
+            channel_id,
+            create_operation_id,
+            origin_operation_id,
+            intent,
+        )
+        .map_err(|error| map_scoped_attachment_fetch_network_error(error.into()))
     }
 
     /// Resolves `create_operation_id`'s attachment, sanitizes its
@@ -1640,6 +1756,222 @@ mod tests {
         )
     }
 
+    async fn received_fetch_metadata(
+        state: &DesktopState,
+        space: &str,
+        channel: &str,
+    ) -> ReceivedAttachmentExpectedMetadata {
+        let page = serde_json::to_value(
+            state
+                .scoped_channel_messages(space.to_owned(), channel.to_owned(), None, 16)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let file = &page["messages"][0]["content"]["attachments"][0];
+        ReceivedAttachmentExpectedMetadata {
+            file_name: file["fileName"].as_str().unwrap().into(),
+            media_type: file["mediaType"].as_str().unwrap().into(),
+            plaintext_bytes: file["plaintextBytes"].as_u64().unwrap(),
+        }
+    }
+
+    fn release_scoped_fixture_custody(
+        state: &DesktopState,
+        space: &str,
+        channel: &str,
+        origin: &str,
+    ) {
+        let binding = state
+            .app
+            .scoped_rooms()
+            .scoped_attachment_origin_binding(
+                parse_scoped_room_id(space).unwrap(),
+                parse_scoped_channel_id(channel).unwrap(),
+                parse_scoped_operation_id(origin).unwrap(),
+            )
+            .unwrap();
+        let key = hub_store::PhysicalBlobKey::from_bytes(*binding.ciphertext_blob_hash.as_bytes());
+        let owners = state.app.store().physical_blobs().owners(key, 16).unwrap();
+        for owner in owners {
+            state
+                .app
+                .store()
+                .physical_blobs()
+                .remove_owner(key, binding.ciphertext_bytes, &owner, now_ms().unwrap())
+                .unwrap();
+        }
+        assert!(!state.app.store().physical_blobs().is_held(key).unwrap());
+    }
+
+    #[tokio::test]
+    async fn received_fetch_rejects_descriptor_drift_and_automatic_size_before_network_startup() {
+        let (_directory, state) = ready_state().await;
+        let (space, channel, create, origin) = send_attachment_named(
+            &state,
+            &vec![0; hub_app::AUTO_ATTACHMENT_FETCH_BYTES as usize + 1],
+            "large.png",
+        )
+        .await;
+        let metadata = received_fetch_metadata(&state, &space, &channel).await;
+        for field in 0..3 {
+            let mut stale = metadata.clone();
+            match field {
+                0 => stale.file_name = "old.png".into(),
+                1 => stale.media_type = "image/jpeg".into(),
+                _ => stale.plaintext_bytes -= 1,
+            }
+            assert!(matches!(
+                state
+                    .scoped_fetch_attachment(
+                        space.clone(),
+                        channel.clone(),
+                        create.clone(),
+                        origin.clone(),
+                        ReceivedAttachmentFetchPurpose::Manual,
+                        stale,
+                    )
+                    .await,
+                Err(DesktopStateError::AttachmentFetchIntentChanged)
+            ));
+            assert!(!state.network.lock().await.is_running());
+        }
+        assert!(matches!(
+            state
+                .scoped_fetch_attachment(
+                    space.clone(),
+                    channel.clone(),
+                    create.clone(),
+                    origin.clone(),
+                    ReceivedAttachmentFetchPurpose::Automatic,
+                    metadata.clone(),
+                )
+                .await,
+            Err(DesktopStateError::AttachmentAutomaticDownloadLimit)
+        ));
+        assert!(!state.network.lock().await.is_running());
+        assert!(
+            state
+                .scoped_fetch_attachment(
+                    space,
+                    channel,
+                    create,
+                    origin,
+                    ReceivedAttachmentFetchPurpose::Manual,
+                    metadata
+                )
+                .await
+                .unwrap()
+                .fetched
+        );
+        assert!(
+            !state.network.lock().await.is_running(),
+            "already-local manual files need no network"
+        );
+    }
+
+    #[tokio::test]
+    async fn queued_scoped_fetch_rechecks_deleted_descriptor_before_network_startup() {
+        let (_directory, state) = ready_state().await;
+        let (space, channel, create, origin) = send_attachment_named(
+            &state,
+            include_bytes!("../../icons/icon.png"),
+            "picture.png",
+        )
+        .await;
+        let metadata = received_fetch_metadata(&state, &space, &channel).await;
+        release_scoped_fixture_custody(&state, &space, &channel, &origin);
+        let gate = DesktopAsyncContentTestGate::default();
+        state
+            .content_test_gates
+            .lock()
+            .await
+            .before_scoped_attachment_network = Some(gate.clone());
+        let network = state.network.lock().await;
+        let fetch = state.scoped_fetch_attachment(
+            space.clone(),
+            channel.clone(),
+            create.clone(),
+            origin,
+            ReceivedAttachmentFetchPurpose::Automatic,
+            metadata,
+        );
+        tokio::pin!(fetch);
+        tokio::select! {
+            result = &mut fetch => panic!("valid fetch finished before its network gate: {}", result.is_ok()),
+            _ = gate.wait_until_entered() => {}
+        }
+        state
+            .content_test_gates
+            .lock()
+            .await
+            .before_scoped_attachment_network = None;
+        gate.release();
+        assert!(
+            timeout(Duration::from_millis(30), &mut fetch)
+                .await
+                .is_err(),
+            "the valid download must wait for the network lane"
+        );
+        timeout(
+            SHORT_WAIT,
+            state.scoped_delete_message(space, channel, create),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        drop(network);
+        assert!(matches!(
+            timeout(SHORT_WAIT, fetch).await.unwrap(),
+            Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected))
+        ));
+        assert!(!state.network.lock().await.is_running());
+    }
+
+    #[tokio::test]
+    async fn received_fetch_rejects_account_and_network_generation_changes_during_vault_wait() {
+        use crate::state::{NetworkOperationTestGate, NetworkOperationTestGates};
+        for change_account in [false, true] {
+            let (_directory, state) = ready_state().await;
+            let (_other_directory, other) = ready_state().await;
+            let (space, channel, create, origin) = send_attachment_note(&state, b"small").await;
+            let metadata = received_fetch_metadata(&state, &space, &channel).await;
+            let gate = NetworkOperationTestGate::default();
+            *state.device_unlock_gates.lock().await = NetworkOperationTestGates {
+                before_network: Some(gate.clone()),
+                before_commit: None,
+            };
+            let fetch = state.scoped_fetch_attachment(
+                space,
+                channel,
+                create,
+                origin,
+                ReceivedAttachmentFetchPurpose::Manual,
+                metadata,
+            );
+            tokio::pin!(fetch);
+            tokio::select! {
+                result = &mut fetch => panic!("fetch finished before the vault gate: {}", result.is_ok()),
+                _ = gate.wait_until_entered() => {}
+            }
+            {
+                let _operation = state.operations.lock().await;
+                if change_account {
+                    *state.account.lock().unwrap() = other.ready_account().unwrap();
+                } else {
+                    state.begin_network_generation();
+                }
+            }
+            *state.device_unlock_gates.lock().await = NetworkOperationTestGates::default();
+            gate.release();
+            assert!(matches!(
+                timeout(SHORT_WAIT, fetch).await.unwrap(),
+                Err(DesktopStateError::StateUnavailable)
+            ));
+            assert!(!state.network.lock().await.is_running());
+        }
+    }
+
     #[tokio::test]
     async fn stored_thumbnail_is_bounded_and_rechecks_message_tombstone_and_reference() {
         use super::super::attachment_thumbnails::StoredAttachmentThumbnailTarget;
@@ -2143,6 +2475,10 @@ mod tests {
     async fn scoped_attachment_fetch_ends_when_shutdown_begins() {
         timeout(Duration::from_secs(60), async {
             let (_directory, state) = ready_state().await;
+            let (space, channel, create, origin) =
+                send_attachment_note(&state, b"fetch shutdown").await;
+            let metadata = received_fetch_metadata(&state, &space, &channel).await;
+            release_scoped_fixture_custody(&state, &space, &channel, &origin);
             let state = Arc::new(state);
             let gate = DesktopAsyncContentTestGate::default();
             state
@@ -2154,10 +2490,12 @@ mod tests {
             let fetch = tokio::spawn(async move {
                 fetch_state
                     .scoped_fetch_attachment(
-                        "01".repeat(32),
-                        "02".repeat(32),
-                        "03".repeat(32),
-                        "04".repeat(32),
+                        space,
+                        channel,
+                        create,
+                        origin,
+                        ReceivedAttachmentFetchPurpose::Manual,
+                        metadata,
                     )
                     .await
             });

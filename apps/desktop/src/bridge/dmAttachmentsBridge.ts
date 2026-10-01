@@ -22,8 +22,8 @@
 // `dm_attachment_not_downloaded` and `dm_attachment_preview_too_large`.
 
 import { invoke } from "@tauri-apps/api/core";
-import { validateExpectedAttachmentMetadata } from "./attachmentSafetyBridge";
-import type { ExpectedAttachmentMetadata } from "../shared/files/attachmentSafety";
+import { validateAttachmentFetchPurpose, validateExpectedAttachmentMetadata } from "./attachmentSafetyBridge";
+import type { AttachmentFetchPurpose, ExpectedAttachmentMetadata } from "../shared/files/attachmentSafety";
 
 import {
   assertSpaceAttachmentSelectionToken,
@@ -376,9 +376,12 @@ export async function dmFetchAttachment(
   peerAccountId: string,
   deliveryId: string,
   contentId: string,
+  purpose: AttachmentFetchPurpose,
+  expected: ExpectedAttachmentMetadata,
 ): Promise<DmFetchAttachmentResponse> {
   assertFileArguments(peerAccountId, deliveryId, contentId);
-  return invoke<unknown>("dm_fetch_attachment", { peerAccountId, deliveryId, contentId }).then(
+  return invoke<unknown>("dm_fetch_attachment", { peerAccountId, deliveryId, contentId,
+    purpose: validateAttachmentFetchPurpose(purpose), expectedMetadata: validateExpectedAttachmentMetadata(expected) }).then(
     parseDmFetchAttachmentResponse,
   );
 }

@@ -500,6 +500,10 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Space bu işlemi reddetti.";
       case "scoped_network_unavailable":
         return "Ağ şu anda kullanılamıyor.";
+      case "attachment_fetch_intent_changed":
+        return "Bu dosyanın bilgileri değişti. İndirmeyi yeniden dene.";
+      case "attachment_automatic_download_limit":
+        return "Bu dosya otomatik indirmek için çok büyük. İndirmek için İndir'e bas.";
       case "scoped_attachment_content_unavailable":
         return "Bu cihazda dosyalar şu anda indirilemiyor. Hub'ı yeniden açıp tekrar dene.";
       case "scoped_attachment_no_connected_peer":

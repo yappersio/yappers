@@ -1,6 +1,7 @@
 import { detectFileKind, fileExtension, previewBlobType } from "../../files/fileKind";
 import type { ViewerSource } from "./previewContent";
 import { releaseImageUrl } from "./imagePreview";
+import { attachmentMetadataSnapshot, type AttachmentFetchPurpose, type ExpectedAttachmentMetadata } from "../../files/attachmentSafety";
 
 /** A UI budget, independent of the manual viewer's larger plaintext limit. */
 export const INLINE_ATTACHMENT_MAX_BYTES = 8 * 1_048_576;
@@ -20,17 +21,19 @@ export function inlineAttachmentKind(source: Pick<ViewerSource, "fileName" | "me
 
 export type InlineAttachmentResult = { kind: "image" | "audio"; url: string } | null;
 
-/** No network or plaintext read above the budget; a hidden/departed view stops between awaits. */
+/** Skips ineligible UI descriptors; native fetch enforces the fresh descriptor's automatic cap.
+ * A hidden/departed view stops before consuming later bytes or URLs. */
 export async function loadInlineAttachment(
   source: ViewerSource,
-  download?: () => Promise<boolean>,
+  download?: (purpose: AttachmentFetchPurpose, expected: ExpectedAttachmentMetadata) => Promise<boolean>,
   live: () => boolean = () => true,
   thumbnail?: () => Promise<string | null>,
 ): Promise<InlineAttachmentResult> {
   const kind = inlineAttachmentKind(source);
   if (kind === null || !live() || (kind === "image" && thumbnail === undefined)) return null;
   try {
-    if (download !== undefined && !await download()) return null;
+    const expected = attachmentMetadataSnapshot(source);
+    if (download !== undefined && !await download(kind === "image" ? "automatic" : "manual", expected)) return null;
     if (!live()) return null;
     // Native code bounds dimensions and decoded allocation before handing the browser a small PNG.
     if (kind === "image") {

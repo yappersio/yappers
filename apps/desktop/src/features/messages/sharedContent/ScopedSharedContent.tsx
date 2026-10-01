@@ -5,7 +5,7 @@
 // (a card in the timeline learns through the channel's invalidation). A link asks before it opens,
 // and "Show in chat" hands the message to the channel, which loads older pages until it is there.
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { scopedSharedContent } from "../../../bridge/dmAttachmentsBridge";
 import { loadStoredAttachmentImage } from "../../../shared/ui/viewer/attachmentImageLoader";
@@ -20,7 +20,7 @@ import type { ViewerSource } from "../../../shared/ui/viewer/previewContent";
 import { AttachmentViewer } from "../../../shared/ui/viewer/AttachmentViewer";
 import { AttachmentThumbnail } from "../../../shared/ui/viewer/AttachmentThumbnail";
 import { detectFileKind } from "../../../shared/files/fileKind";
-import { attachmentMetadataSnapshot, type ExpectedAttachmentMetadata } from "../../../shared/files/attachmentSafety";
+import { attachmentMetadataKey, attachmentMetadataSnapshot, type ExpectedAttachmentMetadata } from "../../../shared/files/attachmentSafety";
 import { FileTypeIcon } from "../../../shared/ui/viewer/FileTypeIcon";
 import { useLinkOpener } from "../../messageBody/linkOpen";
 import {
@@ -58,6 +58,19 @@ import { useShowInChat, type ShowResult } from "./useShowInChat";
 
 /** What a fetch the panel started stands at. */
 type Local = { kind: "downloading" } | { kind: "available" } | { kind: "failed"; code: string };
+
+/** A departed owner drops only its exact request key, including retained Activity state. */
+export function completeScopedSharedDownload(
+  held: ReadonlyMap<string, Local>,
+  key: string,
+  result: { ok: true } | { ok: false; errorCode: string },
+  current: boolean,
+): ReadonlyMap<string, Local> {
+  const next = new Map(held);
+  if (!current) next.delete(key);
+  else next.set(key, result.ok ? { kind: "available" } : { kind: "failed", code: result.errorCode });
+  return next;
+}
 
 /** How a jump of the channel ended, in the panel's words (pure). */
 export function scopedShowResult(outcome: ScopedJumpOutcome): ShowResult {
@@ -154,17 +167,26 @@ export function ScopedSharedContent({
   // What the panel fetched itself, by file; a fetch running is never started twice.
   const [local, setLocal] = useState<ReadonlyMap<string, Local>>(() => new Map());
   const running = useRef(new Set<string>());
+  function localKey(row: ScopedSharedFileRow): string {
+    return JSON.stringify([naming.localAccountId, spaceId, channelId, row.origin.createOperationId,
+      row.origin.attachment.originOperationId, attachmentMetadataKey(row.origin.attachment)]);
+  }
   function remember(originOperationId: string, entry: Local): void {
     setLocal((held) => new Map(held).set(originOperationId, entry));
   }
   async function download(row: ScopedSharedFileRow): Promise<boolean> {
-    const id = row.origin.attachment.originOperationId;
-    if (running.current.has(id)) return false;
-    running.current.add(id);
-    remember(id, { kind: "downloading" });
-    const result = await downloadScopedAttachment(spaceId, channelId, row.origin.createOperationId, id);
-    running.current.delete(id);
-    remember(id, result.ok ? { kind: "available" } : { kind: "failed", code: result.errorCode });
+    const key = localKey(row);
+    const source = sourceFor(row);
+    const expected = attachmentMetadataSnapshot(source);
+    if (running.current.has(key) || source.actionTarget?.isCurrent() === false) return false;
+    running.current.add(key);
+    remember(key, { kind: "downloading" });
+    const result = await downloadScopedAttachment(spaceId, channelId, row.origin.createOperationId,
+      row.origin.attachment.originOperationId, "manual", expected);
+    running.current.delete(key);
+    const current = source.actionTarget?.isCurrent() !== false;
+    setLocal((held) => completeScopedSharedDownload(held, key, result, current));
+    if (!current) return false;
     return result.ok;
   }
   async function save(
@@ -216,7 +238,7 @@ export function ScopedSharedContent({
               row={row}
               layout={layout}
               detail={detail(row)}
-              held={local.get(row.origin.attachment.originOperationId)}
+              held={local.get(localKey(row))}
               show={show(row, row.fileName)}
               jumpNote={showInChat.note(row.key, text)}
               onOpen={() => setViewing({ row, open: true })}
@@ -224,9 +246,9 @@ export function ScopedSharedContent({
               thumbnail={layout !== "tile" ? undefined : (
                 <AttachmentThumbnail identity={`${naming.localAccountId}:${spaceId}:${channelId}:${row.key}`}
                   fileName={row.fileName} mediaType={row.mediaType} sizeBytes={row.sizeBytes}
-                  enabled={local.get(row.origin.attachment.originOperationId)?.kind === "available" ||
+                  enabled={local.get(localKey(row))?.kind === "available" ||
                     row.origin.attachment.state === "available"}
-                  available={local.get(row.origin.attachment.originOperationId)?.kind === "available" ||
+                  available={local.get(localKey(row))?.kind === "available" ||
                     row.origin.attachment.state === "available"}
                   load={async (live) => {
                     if (!live()) return null;
@@ -238,7 +260,9 @@ export function ScopedSharedContent({
                 </AttachmentThumbnail>
               )}
               onSave={async () => {
-                const result = await saveAttachmentSafely({ source: sourceFor(row), confirm, text: messages.viewer.safety, save: (expected) => save(row, expected) });
+                const source = sourceFor(row);
+                const result = await saveAttachmentSafely({ source, confirm, text: messages.viewer.safety, save: (expected) => save(row, expected) });
+                if (source.actionTarget?.isCurrent() === false) return;
                 if (!result.ok) {
                   toast.show({ tone: "danger", title: result.message });
                 } else if (result.destination !== null) {
@@ -328,6 +352,7 @@ function ScopedSharedFile({
   };
   const safetyRoot = useRef<HTMLDivElement | null>(null);
   const safety = useAttachmentSafety(source, state === "available", safetyRoot);
+  useLayoutEffect(() => setSaving(false), [source.actionTarget?.key]);
   return (
     <SharedFileItem
       safety={safety}
@@ -355,7 +380,9 @@ function ScopedSharedFile({
               busy: saving,
               onSave: () => {
                 setSaving(true);
-                void onSave().finally(() => setSaving(false));
+                void onSave().finally(() => {
+                  if (source.actionTarget?.isCurrent() !== false) setSaving(false);
+                });
               },
             }
           : null

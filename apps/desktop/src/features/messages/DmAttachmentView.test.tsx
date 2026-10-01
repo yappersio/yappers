@@ -118,7 +118,10 @@ describe("DmAttachmentView (test round 1, T29h)", () => {
     expect(byRole(done, "button", "Preview report.pdf")).not.toBeNull();
     session({ kind: "failed", code: "dm_attachment_transfer_failed" });
     expect(render(attachment("not_downloaded"))).toContain("The download was interrupted.");
-    expect(vi.mocked(useDmTransfer)).toHaveBeenCalledWith(CONTENT_ID);
+    expect(vi.mocked(useDmTransfer)).toHaveBeenCalledWith(
+      { accountId: ACCOUNT_ID, peerAccountId: PEER_ID, deliveryId: DELIVERY_ID, contentId: CONTENT_ID },
+      { fileName: "report.pdf", mediaType: "application/pdf", plaintextBytes: 2000 },
+    );
   });
 
   it("speaks Turkish", () => {

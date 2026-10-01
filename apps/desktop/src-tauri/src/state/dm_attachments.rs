@@ -18,18 +18,15 @@
 //!
 //! # Error codes
 //!
-//! Every refusal particular to DM files is `dm_attachment_*`
+//! Refusals particular to DM files are `dm_attachment_*`; descriptor drift
+//! and the automatic budget use the shared `attachment_*` fetch codes.
 //! ([`DmAttachmentErrorKind`]); a preview of a file not downloaded yet is
 //! `dm_attachment_not_downloaded` and one over the 100 MiB cap
 //! `dm_attachment_preview_too_large`, the suffixes the viewer matches for the
 //! Space twins. The picker keeps its own `space_attachment_selection_*`
 //! codes, which the composer reads alike for both kinds of selection.
 
-use std::{
-    collections::BTreeMap,
-    path::PathBuf,
-    sync::{Arc, atomic::Ordering},
-};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use hub_app::{
     ConversationAttachment, DirectMessageAttachmentError, DirectMessageAttachmentFetchError,
@@ -87,6 +84,8 @@ pub(crate) enum DmAttachmentErrorKind {
     /// The file is larger than a preview reads.
     PreviewTooLarge,
     PreviewUnsupported,
+    FetchIntentChanged,
+    AutomaticDownloadLimit,
     /// The caption is longer than a DM with files may carry.
     TextTooLong,
     /// The friend is no accepted contact any more: unfriended or blocked.
@@ -115,6 +114,8 @@ impl DmAttachmentErrorKind {
             Self::NotDownloaded => "dm_attachment_not_downloaded",
             Self::PreviewTooLarge => "dm_attachment_preview_too_large",
             Self::PreviewUnsupported => "dm_attachment_preview_unsupported",
+            Self::FetchIntentChanged => "attachment_fetch_intent_changed",
+            Self::AutomaticDownloadLimit => "attachment_automatic_download_limit",
             Self::TextTooLong => "dm_attachment_text_too_long",
             Self::ContactUnavailable => "dm_attachment_contact_unavailable",
             Self::SenderUnreachable => "dm_attachment_sender_unreachable",
@@ -144,16 +145,38 @@ enum DmAttachmentTransfer {
 #[derive(Default)]
 pub(super) struct DmAttachmentTransfers {
     states: BTreeMap<ContentId, DmAttachmentTransfer>,
+    running: BTreeMap<ContentId, u64>,
+    next_operation: u64,
 }
 
 impl DmAttachmentTransfers {
-    fn begin(&mut self, content_id: ContentId) {
+    fn begin(&mut self, content_id: ContentId) -> u64 {
+        self.next_operation = self.next_operation.wrapping_add(1);
+        let operation = self.next_operation;
+        self.running.insert(content_id, operation);
         self.states
             .insert(content_id, DmAttachmentTransfer::Downloading);
+        operation
     }
 
-    /// Ends a fetch: forgotten on success, remembered as failed otherwise.
-    fn finish(&mut self, content_id: ContentId, failure: Option<DmAttachmentErrorKind>) {
+    /// Only the current operation may settle this file. Automatic attempts
+    /// leave no persistent failure badge; an explicit manual fetch can retry.
+    fn finish(
+        &mut self,
+        content_id: ContentId,
+        operation: u64,
+        purpose: hub_app::AttachmentFetchPurpose,
+        failure: Option<DmAttachmentErrorKind>,
+    ) {
+        if self.running.get(&content_id) != Some(&operation) {
+            return;
+        }
+        self.running.remove(&content_id);
+        let failure = if purpose == hub_app::AttachmentFetchPurpose::Automatic {
+            None
+        } else {
+            failure
+        };
         let Some(failure) = failure else {
             self.states.remove(&content_id);
             return;
@@ -397,6 +420,10 @@ fn dm_fetch_error_kind(error: &DesktopDmAttachmentFetchNetworkError) -> DmAttach
             F::ProviderDeviceGone => DmAttachmentErrorKind::SenderDeviceGone,
             F::Transfer(_) => DmAttachmentErrorKind::TransferFailed,
             F::HubCard(_) => DmAttachmentErrorKind::Internal,
+            F::Intent(hub_app::AttachmentFetchIntentError::AutomaticSizeLimit) => {
+                DmAttachmentErrorKind::AutomaticDownloadLimit
+            }
+            F::Intent(_) => DmAttachmentErrorKind::FetchIntentChanged,
         },
     }
 }
@@ -662,58 +689,198 @@ impl DesktopState {
         peer_account_id: String,
         delivery_id: String,
         content_id: String,
+        purpose: super::attachment_safety::ReceivedAttachmentFetchPurpose,
+        expected_metadata: super::attachment_safety::ReceivedAttachmentExpectedMetadata,
     ) -> Result<DmFetchAttachmentResponse, DesktopStateError> {
         let peer_account = parse_account_id(&peer_account_id)?;
         let delivery_id = parse_delivery_id(&delivery_id)?;
         let content_id = parse_content_id(&content_id)?;
-        {
+        let intent = expected_metadata.fetch_intent(purpose);
+        let context = self
+            .capture_network_operation_context(dm_error(DmAttachmentErrorKind::NetworkUnavailable))
+            .await?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let result = async {
             let _operation = self.operations.lock().await;
-            self.ready_account()?;
+            if !self.device_binding_is_current(&binding, &device) {
+                return Err(DesktopStateError::StateUnavailable);
+            }
+            let available = self.preflight_dm_attachment_fetch(
+                context,
+                device.signing_device(),
+                peer_account,
+                delivery_id,
+                content_id,
+                &intent,
+            )?;
+            if available {
+                return Ok(DmFetchAttachmentResponse { fetched: true });
+            }
+            let operation =
+                self.update_dm_attachment_transfers(|transfers| transfers.begin(content_id))?;
+            drop(_operation);
+            let result = self
+                .run_dm_attachment_fetch(
+                    context,
+                    device.signing_device(),
+                    peer_account,
+                    delivery_id,
+                    content_id,
+                    &intent,
+                )
+                .await;
+            let failure = match &result {
+                Ok(()) => None,
+                Err(DesktopStateError::AttachmentAutomaticDownloadLimit) => {
+                    Some(DmAttachmentErrorKind::AutomaticDownloadLimit)
+                }
+                Err(DesktopStateError::AttachmentFetchIntentChanged) => {
+                    Some(DmAttachmentErrorKind::FetchIntentChanged)
+                }
+                Err(DesktopStateError::DmAttachment(kind)) => Some(*kind),
+                Err(_) => Some(DmAttachmentErrorKind::Internal),
+            };
+            // The network guard is gone before this commit checkpoint. A late
+            // old-account result clears only its own operation, never a newer one.
+            let _operation = self.operations.lock().await;
+            let current = self.network_operation_is_current(context)
+                && self.device_binding_is_current(&binding, &device);
+            self.update_dm_attachment_transfers(|transfers| {
+                transfers.finish(
+                    content_id,
+                    operation,
+                    intent.purpose,
+                    if current { failure } else { None },
+                )
+            })?;
+            if !current {
+                return Err(DesktopStateError::StateUnavailable);
+            }
+            result.map(|()| DmFetchAttachmentResponse { fetched: true })
         }
-        self.update_dm_attachment_transfers(|transfers| transfers.begin(content_id));
-        let result = self
-            .run_dm_attachment_fetch(peer_account, delivery_id, content_id)
-            .await;
-        let failure = match &result {
-            Ok(())
-            | Err(DesktopDmAttachmentFetchNetworkError::Fetch(
-                DirectMessageAttachmentFetchError::AlreadyAvailable,
-            )) => None,
-            Err(error) => Some(dm_fetch_error_kind(error)),
-        };
-        self.update_dm_attachment_transfers(|transfers| transfers.finish(content_id, failure));
-        match failure {
-            None => Ok(DmFetchAttachmentResponse { fetched: true }),
-            Some(kind) => Err(dm_error(kind)),
-        }
+        .await;
+        device.lock();
+        result
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_dm_attachment_fetch(
         &self,
+        context: super::NetworkOperationContext,
+        device: &hub_crypto::DeviceKeyBundle,
         peer_account: AccountId,
         delivery_id: DeliveryId,
         content_id: ContentId,
-    ) -> Result<(), DesktopDmAttachmentFetchNetworkError> {
+        intent: &hub_app::AttachmentFetchIntent,
+    ) -> Result<(), DesktopStateError> {
         let mut network = self.network.lock().await;
-        if self.shutting_down.load(Ordering::Acquire) {
-            return Err(DesktopDmAttachmentFetchNetworkError::Unconfigured);
+        if network
+            .running_identity()
+            .is_some_and(|identity| identity != context.identity)
+        {
+            return Err(DesktopStateError::StateUnavailable);
         }
-        network.ensure_running(Arc::clone(&self.app)).await?;
+        if self.preflight_dm_attachment_fetch(
+            context,
+            device,
+            peer_account,
+            delivery_id,
+            content_id,
+            intent,
+        )? {
+            return Ok(());
+        }
+        network
+            .ensure_running(Arc::clone(&self.app))
+            .await
+            .map_err(|error| dm_error(dm_fetch_error_kind(&error.into())))?;
+        if network
+            .running_identity()
+            .is_some_and(|identity| identity != context.identity)
+        {
+            return Err(DesktopStateError::StateUnavailable);
+        }
+        if self.preflight_dm_attachment_fetch(
+            context,
+            device,
+            peer_account,
+            delivery_id,
+            content_id,
+            intent,
+        )? {
+            return Ok(());
+        }
         let fetched = self
-            .until_shutdown(network.fetch_dm_attachment(peer_account, delivery_id, content_id))
+            .until_shutdown(network.fetch_dm_attachment(
+                peer_account,
+                delivery_id,
+                content_id,
+                intent,
+            ))
             .await;
         drop(network);
-        fetched
-            .ok_or(DesktopDmAttachmentFetchNetworkError::Unconfigured)?
-            .map(|_| ())
+        if !self.network_operation_is_current(context) {
+            return Err(DesktopStateError::StateUnavailable);
+        }
+        match fetched.ok_or(dm_error(DmAttachmentErrorKind::NetworkUnavailable))? {
+            Ok(_)
+            | Err(DesktopDmAttachmentFetchNetworkError::Fetch(
+                DirectMessageAttachmentFetchError::AlreadyAvailable,
+            )) => Ok(()),
+            Err(DesktopDmAttachmentFetchNetworkError::Fetch(
+                DirectMessageAttachmentFetchError::Intent(error),
+            )) => Err(super::attachment_safety::map_attachment_fetch_intent_error(
+                &error,
+            )),
+            Err(error) => Err(dm_error(dm_fetch_error_kind(&error))),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn preflight_dm_attachment_fetch(
+        &self,
+        context: super::NetworkOperationContext,
+        device: &hub_crypto::DeviceKeyBundle,
+        peer_account: AccountId,
+        delivery_id: hub_core::ids::DeliveryId,
+        content_id: ContentId,
+        intent: &hub_app::AttachmentFetchIntent,
+    ) -> Result<bool, DesktopStateError> {
+        if !self.network_operation_is_current(context) {
+            return Err(DesktopStateError::StateUnavailable);
+        }
+        hub_app::preflight_direct_message_attachment_fetch(
+            &self.app,
+            device,
+            context.identity.account_id(),
+            peer_account,
+            delivery_id,
+            content_id,
+            intent,
+        )
+        .map_err(|error| match error {
+            DirectMessageAttachmentFetchError::Intent(error) => {
+                super::attachment_safety::map_attachment_fetch_intent_error(&error)
+            }
+            other => dm_error(dm_fetch_error_kind(
+                &DesktopDmAttachmentFetchNetworkError::Fetch(other),
+            )),
+        })
     }
 
     /// Updates this session's fetch states, which the conversation's next
     /// read shows.
-    fn update_dm_attachment_transfers(&self, update: impl FnOnce(&mut DmAttachmentTransfers)) {
-        if let Ok(mut transfers) = self.dm_attachment_transfers.lock() {
-            update(&mut transfers);
-        }
+    fn update_dm_attachment_transfers<T>(
+        &self,
+        update: impl FnOnce(&mut DmAttachmentTransfers) -> T,
+    ) -> Result<T, DesktopStateError> {
+        let mut transfers = self
+            .dm_attachment_transfers
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        Ok(update(&mut transfers))
     }
 
     /// Saves `content_id` of the DM delivered as `delivery_id` into
@@ -1374,26 +1541,99 @@ mod tests {
             state(false, &transfers),
             ("not_downloaded".into(), serde_json::Value::Null)
         );
-        transfers.begin(content_id);
+        let operation = transfers.begin(content_id);
         assert_eq!(state(false, &transfers).0, "downloading");
         assert_eq!(state(true, &transfers).0, "available");
-        transfers.finish(content_id, Some(DmAttachmentErrorKind::SenderUnreachable));
+        transfers.finish(
+            content_id,
+            operation,
+            hub_app::AttachmentFetchPurpose::Manual,
+            Some(DmAttachmentErrorKind::SenderUnreachable),
+        );
         assert_eq!(
             state(false, &transfers),
             ("failed".into(), "dm_attachment_sender_unreachable".into())
         );
-        transfers.finish(content_id, None);
+        let operation = transfers.begin(content_id);
+        transfers.finish(
+            content_id,
+            operation,
+            hub_app::AttachmentFetchPurpose::Manual,
+            None,
+        );
         assert_eq!(state(false, &transfers).0, "not_downloaded");
 
         for marker in 0..=MAX_REMEMBERED_FAILURES as u64 {
             let mut bytes = [0; 32];
             bytes[..8].copy_from_slice(&marker.to_be_bytes());
+            let id = ContentId::from_bytes(bytes);
+            let operation = transfers.begin(id);
             transfers.finish(
-                ContentId::from_bytes(bytes),
+                id,
+                operation,
+                hub_app::AttachmentFetchPurpose::Manual,
                 Some(DmAttachmentErrorKind::TransferFailed),
             );
         }
         assert!(transfers.states.len() <= MAX_REMEMBERED_FAILURES);
+    }
+
+    #[test]
+    fn automatic_fetch_failure_leaves_no_native_failure_badge() {
+        let content = ContentId::from_bytes([0x81; 32]);
+        let mut transfers = DmAttachmentTransfers::default();
+        for failure in [
+            DmAttachmentErrorKind::FetchIntentChanged,
+            DmAttachmentErrorKind::AutomaticDownloadLimit,
+            DmAttachmentErrorKind::SenderUnreachable,
+        ] {
+            let operation = transfers.begin(content);
+            transfers.finish(
+                content,
+                operation,
+                hub_app::AttachmentFetchPurpose::Automatic,
+                Some(failure),
+            );
+            assert_eq!(transfers.get(content), None);
+            assert!(!transfers.running.contains_key(&content));
+        }
+    }
+
+    #[test]
+    fn an_old_fetch_completion_cannot_overwrite_a_newer_descriptor_or_manual_result() {
+        let content = ContentId::from_bytes([0x82; 32]);
+        let mut transfers = DmAttachmentTransfers::default();
+        let old = transfers.begin(content);
+        let new = transfers.begin(content);
+        transfers.finish(
+            content,
+            old,
+            hub_app::AttachmentFetchPurpose::Manual,
+            Some(DmAttachmentErrorKind::FetchIntentChanged),
+        );
+        assert_eq!(
+            transfers.get(content),
+            Some(DmAttachmentTransfer::Downloading)
+        );
+        transfers.finish(
+            content,
+            new,
+            hub_app::AttachmentFetchPurpose::Manual,
+            Some(DmAttachmentErrorKind::SenderUnreachable),
+        );
+        transfers.finish(
+            content,
+            old,
+            hub_app::AttachmentFetchPurpose::Automatic,
+            None,
+        );
+        assert_eq!(
+            transfers.get(content),
+            Some(DmAttachmentTransfer::Failed(
+                DmAttachmentErrorKind::SenderUnreachable
+            ))
+        );
+        assert!(!transfers.running.contains_key(&content));
     }
 
     /// The DM file flow over two real account networks.
@@ -1552,6 +1792,25 @@ mod tests {
                 );
                 let picture_id = received_files[0]["contentId"].as_str().unwrap().to_owned();
                 let notes_id = received_files[1]["contentId"].as_str().unwrap().to_owned();
+                let picture_metadata = super::super::super::attachment_safety::ReceivedAttachmentExpectedMetadata {
+                    file_name: "photo.png".into(), media_type: "image/png".into(), plaintext_bytes: 20,
+                };
+                let notes_metadata = super::super::super::attachment_safety::ReceivedAttachmentExpectedMetadata {
+                    file_name: "notes.txt".into(), media_type: "text/plain".into(), plaintext_bytes: 12,
+                };
+                for field in 0..3 {
+                    let mut stale = picture_metadata.clone();
+                    match field {
+                        0 => stale.file_name = "old-photo.png".into(),
+                        1 => stale.media_type = "image/jpeg".into(),
+                        _ => stale.plaintext_bytes += 1,
+                    }
+                    assert!(matches!(state_b.dm_fetch_attachment(
+                        account_a.clone(), delivery_id.clone(), picture_id.clone(),
+                        super::super::super::attachment_safety::ReceivedAttachmentFetchPurpose::Automatic,
+                        stale,
+                    ).await, Err(DesktopStateError::AttachmentFetchIntentChanged)));
+                }
                 let preview = |content_id: &str, max_bytes| {
                     state_b.dm_preview_attachment_within(
                         account_a.clone(),
@@ -1579,6 +1838,8 @@ mod tests {
                             account_a.clone(),
                             delivery_id.clone(),
                             picture_id.clone(),
+                            super::super::super::attachment_safety::ReceivedAttachmentFetchPurpose::Manual,
+                            picture_metadata.clone(),
                         )
                         .await
                         .unwrap();
@@ -1676,7 +1937,11 @@ mod tests {
                 };
                 assert!(matches!(state_b.attachment_stored_image_preview(gif_target.clone()).await,
                     Err(DesktopStateError::DmAttachment(DmAttachmentErrorKind::NotDownloaded))));
-                state_b.dm_fetch_attachment(account_a.clone(), gif_sent.delivery_id, gif_id).await.unwrap();
+                state_b.dm_fetch_attachment(account_a.clone(), gif_sent.delivery_id, gif_id,
+                    super::super::super::attachment_safety::ReceivedAttachmentFetchPurpose::Automatic,
+                    super::super::super::attachment_safety::ReceivedAttachmentExpectedMetadata {
+                        file_name: "animation.gif".into(), media_type: "image/gif".into(), plaintext_bytes: gif.len() as u64,
+                    }).await.unwrap();
                 assert_eq!(state_b.attachment_stored_image_preview(gif_target).await.unwrap().unwrap(), gif);
 
                 assert!(state_a.shutdown_network().await.is_clean());
@@ -1686,6 +1951,8 @@ mod tests {
                             account_a.clone(),
                             delivery_id.clone(),
                             notes_id.clone(),
+                            super::super::super::attachment_safety::ReceivedAttachmentFetchPurpose::Manual,
+                            notes_metadata.clone(),
                         )
                         .await,
                     Err(DesktopStateError::DmAttachment(
@@ -1699,7 +1966,9 @@ mod tests {
                 state_b.block_contact(account_a.clone()).await.unwrap();
                 assert!(matches!(
                     state_b
-                        .dm_fetch_attachment(account_a.clone(), delivery_id.clone(), notes_id)
+                        .dm_fetch_attachment(account_a.clone(), delivery_id.clone(), notes_id,
+                            super::super::super::attachment_safety::ReceivedAttachmentFetchPurpose::Manual,
+                            notes_metadata)
                         .await,
                     Err(DesktopStateError::DmAttachment(
                         DmAttachmentErrorKind::ContactUnavailable

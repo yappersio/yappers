@@ -18,7 +18,7 @@
 //! `AccountNetworkRuntime` holds for its whole lifetime -- so the only
 //! sanctioned way in is through that runtime's own method.
 //!
-//! # The reference is the authority, not the peer
+//! # The current reference and immutable origin authorize the fetch
 //!
 //! [`resolve_not_downloaded_reference`] is the first thing every fetch does,
 //! and it never trusts the network for it: it resolves `create_operation_id`'s
@@ -37,6 +37,12 @@
 //! which [`fetch_from_a_connected_peer`] cross-checks against this exact
 //! reference and refuses outright, before any Blob GET, the moment it
 //! disagrees (see [`ScopedAttachmentTransferError::GrantMismatch`]).
+//! A caller also binds its purpose to the three metadata fields it reviewed.
+//! Fresh resolution checks them before local availability and again after
+//! waiting for the content guard. Every ciphertext binding and plaintext size
+//! must match the admitted immutable origin; an automatic fetch additionally
+//! requires a positive plaintext count within the 8 MiB budget. A message
+//! reference cannot underreport a larger origin to bypass that budget.
 //!
 //! # Trying every connected peer
 //!
@@ -173,7 +179,8 @@ use hub_store::{
 };
 
 use crate::{
-    HubApp, ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError, ScopedAttachmentState,
+    AttachmentFetchIntent, AttachmentFetchIntentError, AttachmentFetchMetadata, HubApp,
+    ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError, ScopedAttachmentState,
     ScopedMessageAttachmentReference, ScopedMessageContent, ScopedProjectionError,
     StateInvalidationScope, scoped_room::ScopedRoomSessionRuntime,
 };
@@ -201,6 +208,8 @@ pub struct ScopedAttachmentFetchOutcome {
 /// behind each group of variants.
 #[derive(Debug, thiserror::Error)]
 pub enum ScopedAttachmentFetchError {
+    #[error(transparent)]
+    Intent(#[from] AttachmentFetchIntentError),
     /// This account's content runtime is not active (`AccountNetworkRuntime`
     /// was started with no [`crate::AccountContentRuntimeConfig`]), so it
     /// holds no blob store to fetch into at all.
@@ -524,6 +533,15 @@ impl ScopedAttachmentFetchGuards {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_waiter_for_tests(&self, content_id: ContentId) -> bool {
+        self.locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&content_id)
+            .is_some_and(|entry| Arc::strong_count(entry) > 2)
+    }
+
     /// Drops the registry entry for `content_id` iff nothing else still
     /// references it. Called only from [`ScopedAttachmentFetchGuard::drop`],
     /// strictly after that guard's own held permit has already been
@@ -580,6 +598,7 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
     channel_id: RoomChannelId,
     create_operation_id: RoomOperationId,
     origin_operation_id: RoomOperationId,
+    intent: &AttachmentFetchIntent,
 ) -> Result<ScopedAttachmentFetchOutcome, ScopedAttachmentFetchError> {
     let reference = resolve_not_downloaded_reference(
         &app,
@@ -588,6 +607,7 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
         channel_id,
         create_operation_id,
         origin_operation_id,
+        intent,
     )?;
     let content_id = reference.content_id;
     let _guard = guards.acquire(content_id).await;
@@ -601,10 +621,11 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
         channel_id,
         create_operation_id,
         origin_operation_id,
+        intent,
     )?;
 
     let expected = ExpectedScopedCiphertext {
-        content_id,
+        content_id: reference.content_id,
         ciphertext_blob_hash: reference.ciphertext_blob_hash,
         ciphertext_bytes: reference.ciphertext_bytes,
     };
@@ -664,6 +685,57 @@ fn resolve_not_downloaded_reference(
     channel_id: RoomChannelId,
     create_operation_id: RoomOperationId,
     origin_operation_id: RoomOperationId,
+    intent: &AttachmentFetchIntent,
+) -> Result<ScopedMessageAttachmentReference, ScopedAttachmentFetchError> {
+    let reference = resolve_reviewed_reference(
+        app,
+        device,
+        room_id,
+        channel_id,
+        create_operation_id,
+        origin_operation_id,
+        intent,
+    )?;
+    if reference.state == ScopedAttachmentState::Available {
+        return Err(ScopedAttachmentFetchError::AlreadyAvailable);
+    }
+    Ok(reference)
+}
+
+/// Resolves current message/channel authority and reviewed metadata without
+/// starting a network runtime, acquiring fetch guards or opening a blob.
+#[allow(clippy::too_many_arguments)]
+pub fn preflight_scoped_attachment_fetch(
+    app: &Arc<HubApp>,
+    device: &DeviceKeyBundle,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    create_operation_id: RoomOperationId,
+    origin_operation_id: RoomOperationId,
+    intent: &AttachmentFetchIntent,
+) -> Result<bool, ScopedAttachmentFetchError> {
+    Ok(resolve_reviewed_reference(
+        app,
+        device,
+        room_id,
+        channel_id,
+        create_operation_id,
+        origin_operation_id,
+        intent,
+    )?
+    .state
+        == ScopedAttachmentState::Available)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_reviewed_reference(
+    app: &Arc<HubApp>,
+    device: &DeviceKeyBundle,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    create_operation_id: RoomOperationId,
+    origin_operation_id: RoomOperationId,
+    intent: &AttachmentFetchIntent,
 ) -> Result<ScopedMessageAttachmentReference, ScopedAttachmentFetchError> {
     let view = app
         .scoped_rooms()
@@ -682,12 +754,38 @@ fn resolve_not_downloaded_reference(
         .into_iter()
         .find(|attachment| attachment.origin_operation_id == origin_operation_id)
         .ok_or(ScopedAttachmentFetchError::AttachmentNotReferenced)?;
+    intent.validate(&AttachmentFetchMetadata::from(&reference))?;
     match reference.state {
-        ScopedAttachmentState::Available => Err(ScopedAttachmentFetchError::AlreadyAvailable),
-        ScopedAttachmentState::Pending => Err(ScopedAttachmentFetchError::AttachmentPending),
-        ScopedAttachmentState::Invalid => Err(ScopedAttachmentFetchError::AttachmentInvalid),
-        ScopedAttachmentState::NotDownloaded => Ok(reference),
+        ScopedAttachmentState::Pending => {
+            return Err(ScopedAttachmentFetchError::AttachmentPending);
+        }
+        ScopedAttachmentState::Invalid => {
+            return Err(ScopedAttachmentFetchError::AttachmentInvalid);
+        }
+        ScopedAttachmentState::Available | ScopedAttachmentState::NotDownloaded => {}
     }
+    let binding = app
+        .scoped_rooms()
+        .scoped_attachment_origin_binding(room_id, channel_id, origin_operation_id)
+        .map_err(ScopedProjectionError::from)?;
+    // The immutable binding stores ciphertext length, not a plaintext field.
+    // Container length is strictly increasing with plaintext length, including
+    // every chunk's tag; checked arithmetic therefore binds the claimed size.
+    let ciphertext_bytes = hub_core::content::ContentContainerHeader::new(
+        reference.content_id,
+        [0; 16],
+        reference.plaintext_bytes,
+    )
+    .and_then(|header| header.ciphertext_bytes())
+    .map_err(|_| AttachmentFetchIntentError::ReferenceMismatch)?;
+    if reference.content_id != binding.content_id
+        || reference.ciphertext_blob_hash != binding.ciphertext_blob_hash
+        || reference.ciphertext_bytes != binding.ciphertext_bytes
+        || ciphertext_bytes != binding.ciphertext_bytes
+    {
+        return Err(AttachmentFetchIntentError::ReferenceMismatch.into());
+    }
+    Ok(reference)
 }
 
 /// ADR 0055 plan slice S24b, owner decision 22: downloads `room_id`'s

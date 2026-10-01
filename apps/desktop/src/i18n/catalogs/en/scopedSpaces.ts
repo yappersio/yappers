@@ -523,6 +523,10 @@ export const scopedSpacesMessages = {
         return "The Space rejected this action.";
       case "scoped_network_unavailable":
         return "The network is unavailable right now.";
+      case "attachment_fetch_intent_changed":
+        return "This file's details changed. Try the download again.";
+      case "attachment_automatic_download_limit":
+        return "This file is too large to download automatically. Choose Download to get it.";
       case "scoped_attachment_content_unavailable":
         return "File downloads are unavailable on this device right now. Reopen Hub and try again.";
       case "scoped_attachment_no_connected_peer":

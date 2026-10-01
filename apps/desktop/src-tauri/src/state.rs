@@ -684,6 +684,10 @@ pub enum DesktopStateError {
     AttachmentProtectionFailed,
     /// The selected received file no longer matches the reviewed save intent.
     AttachmentSaveIntentChanged,
+    /// A received file no longer matches the descriptor chosen for its download.
+    AttachmentFetchIntentChanged,
+    /// A native automatic download exceeds its bounded content budget.
+    AttachmentAutomaticDownloadLimit,
     /// Test round 1, wave 4: a message carries no more files than its selection holds, so a
     /// pasted or dropped file found the tray full.
     SpaceAttachmentSelectionFull,

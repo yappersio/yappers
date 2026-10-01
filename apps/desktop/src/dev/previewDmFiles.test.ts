@@ -171,7 +171,7 @@ describe("the preview's files in direct messages (test round 1, T29h)", () => {
     await expect(previewDmAttachment(...args)).rejects.toMatchObject({ code: "dm_attachment_not_downloaded" });
     const expectedMetadata = { fileName: target.file.fileName, mediaType: target.file.mediaType, plaintextBytes: target.file.plaintextBytes };
     await expect(dmExportAttachment(...args, expectedMetadata)).rejects.toMatchObject({ code: "dm_attachment_not_downloaded" });
-    const fetching = dmFetchAttachment(...args);
+    const fetching = dmFetchAttachment(...args, "manual", expectedMetadata);
     runScheduled();
     await expect(fetching).resolves.toEqual({ fetched: true });
     const after = (await newest(KENJI))
@@ -181,14 +181,16 @@ describe("the preview's files in direct messages (test round 1, T29h)", () => {
     await expect(previewDmAttachment(...args)).resolves.toBeInstanceOf(ArrayBuffer);
     await expect(dmExportAttachment(...args, expectedMetadata)).resolves.toMatchObject({ fileBytes: target.file.plaintextBytes });
     // A second fetch of a file held is no work.
-    await expect(dmFetchAttachment(...args)).resolves.toEqual({ fetched: true });
+    await expect(dmFetchAttachment(...args, "manual", expectedMetadata)).resolves.toEqual({ fetched: true });
   });
 
   it("fails a fetch while the network is down, and remembers the failure with its code", async () => {
     install("offline");
     const held = (await newest(KENJI)).flatMap((message) => message.attachments.map((file) => ({ message, file })));
     const target = held.find(({ file }) => file.state === "not_downloaded")!;
-    await expect(dmFetchAttachment(KENJI, target.message.deliveryId, target.file.contentId)).rejects.toMatchObject({
+    await expect(dmFetchAttachment(KENJI, target.message.deliveryId, target.file.contentId, "manual", {
+      fileName: target.file.fileName, mediaType: target.file.mediaType, plaintextBytes: target.file.plaintextBytes,
+    })).rejects.toMatchObject({
       code: "dm_attachment_network_unavailable",
     });
     const after = (await newest(KENJI))
@@ -199,7 +201,9 @@ describe("the preview's files in direct messages (test round 1, T29h)", () => {
 
   it("refuses a file of a DM it does not hold", async () => {
     install();
-    await expect(dmFetchAttachment(KENJI, "0".repeat(32), "1".repeat(64))).rejects.toMatchObject({
+    await expect(dmFetchAttachment(KENJI, "0".repeat(32), "1".repeat(64), "manual", {
+      fileName: "file.txt", mediaType: "text/plain", plaintextBytes: 12,
+    })).rejects.toMatchObject({
       code: "dm_attachment_not_found",
     });
   });

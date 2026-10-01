@@ -24,6 +24,119 @@ pub struct ReceivedAttachmentExpectedMetadata {
     pub(crate) plaintext_bytes: u64,
 }
 
+/// Local fetch intent. A native command never infers an automatic download.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReceivedAttachmentFetchPurpose {
+    Automatic,
+    Manual,
+}
+
+impl ReceivedAttachmentExpectedMetadata {
+    pub(super) fn fetch_intent(
+        self,
+        purpose: ReceivedAttachmentFetchPurpose,
+    ) -> hub_app::AttachmentFetchIntent {
+        hub_app::AttachmentFetchIntent {
+            purpose: match purpose {
+                ReceivedAttachmentFetchPurpose::Automatic => {
+                    hub_app::AttachmentFetchPurpose::Automatic
+                }
+                ReceivedAttachmentFetchPurpose::Manual => hub_app::AttachmentFetchPurpose::Manual,
+            },
+            expected_metadata: hub_app::AttachmentFetchMetadata {
+                file_name: self.file_name,
+                media_type: self.media_type,
+                plaintext_bytes: self.plaintext_bytes,
+            },
+        }
+    }
+}
+
+pub(super) fn map_attachment_fetch_intent_error(
+    error: &hub_app::AttachmentFetchIntentError,
+) -> DesktopStateError {
+    match error {
+        hub_app::AttachmentFetchIntentError::AutomaticSizeLimit => {
+            DesktopStateError::AttachmentAutomaticDownloadLimit
+        }
+        hub_app::AttachmentFetchIntentError::MetadataChanged
+        | hub_app::AttachmentFetchIntentError::ReferenceMismatch => {
+            DesktopStateError::AttachmentFetchIntentChanged
+        }
+    }
+}
+
+#[cfg(test)]
+mod fetch_intent_tests {
+    use super::*;
+
+    #[test]
+    fn fetch_purpose_and_reviewed_metadata_are_strict_required_local_inputs() {
+        for (value, automatic) in [("automatic", true), ("manual", false)] {
+            let purpose: ReceivedAttachmentFetchPurpose =
+                serde_json::from_value(value.into()).unwrap();
+            let metadata: ReceivedAttachmentExpectedMetadata =
+                serde_json::from_value(serde_json::json!({
+                    "fileName": "picture.png", "mediaType": "image/png", "plaintextBytes": 17,
+                }))
+                .unwrap();
+            let intent = metadata.fetch_intent(purpose);
+            assert_eq!(
+                intent.purpose == hub_app::AttachmentFetchPurpose::Automatic,
+                automatic
+            );
+            assert_eq!(intent.expected_metadata.file_name, "picture.png");
+            assert_eq!(intent.expected_metadata.media_type, "image/png");
+            assert_eq!(intent.expected_metadata.plaintext_bytes, 17);
+        }
+        for value in [
+            serde_json::Value::Null,
+            "Automatic".into(),
+            "default".into(),
+            serde_json::json!({ "kind": "manual" }),
+        ] {
+            assert!(serde_json::from_value::<ReceivedAttachmentFetchPurpose>(value).is_err());
+        }
+        let valid = serde_json::json!({ "fileName": "picture.png", "mediaType": "image/png", "plaintextBytes": 17 });
+        for field in ["fileName", "mediaType", "plaintextBytes"] {
+            let mut missing = valid.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<ReceivedAttachmentExpectedMetadata>(missing).is_err());
+        }
+        let mut extra = valid.clone();
+        extra["path"] = "C:\\private.png".into();
+        assert!(serde_json::from_value::<ReceivedAttachmentExpectedMetadata>(extra).is_err());
+        for size in [serde_json::json!(-1), "17".into(), serde_json::Value::Null] {
+            let mut wrong = valid.clone();
+            wrong["plaintextBytes"] = size;
+            assert!(serde_json::from_value::<ReceivedAttachmentExpectedMetadata>(wrong).is_err());
+        }
+    }
+
+    #[test]
+    fn native_fetch_policy_errors_keep_distinct_global_ipc_codes() {
+        for (error, code) in [
+            (
+                hub_app::AttachmentFetchIntentError::MetadataChanged,
+                "attachment_fetch_intent_changed",
+            ),
+            (
+                hub_app::AttachmentFetchIntentError::ReferenceMismatch,
+                "attachment_fetch_intent_changed",
+            ),
+            (
+                hub_app::AttachmentFetchIntentError::AutomaticSizeLimit,
+                "attachment_automatic_download_limit",
+            ),
+        ] {
+            let mapped =
+                crate::commands::CommandError::from(map_attachment_fetch_intent_error(&error));
+            assert_eq!(serde_json::to_value(mapped).unwrap()["code"], code);
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum ReceivedAttachmentExportDescriptor {
     DirectMessage(hub_app::ConversationAttachment),

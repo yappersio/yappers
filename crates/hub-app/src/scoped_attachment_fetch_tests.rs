@@ -836,6 +836,7 @@ async fn member_fetches_reseeded_attachment_from_non_friend_after_author_goes_of
         channel_id,
         sent.operation_id,
         reference.origin_operation_id,
+        &crate::AttachmentFetchIntent::manual(crate::AttachmentFetchMetadata::from(&reference)),
     ))
     .await
     .expect("B fetches the author's ciphertext");
@@ -902,6 +903,7 @@ async fn member_fetches_reseeded_attachment_from_non_friend_after_author_goes_of
         channel_id,
         sent.operation_id,
         reference.origin_operation_id,
+        &crate::AttachmentFetchIntent::manual(crate::AttachmentFetchMetadata::from(&reference)),
     ))
     .await
     .expect("C fetches B's copy while A is offline without being B's friend");
@@ -1055,6 +1057,9 @@ async fn member_fetches_owner_attachment_over_real_iroh_then_delete_wins() {
         channel_id,
         sent.operation_id,
         origin_operation_id,
+        &crate::AttachmentFetchIntent::manual(crate::AttachmentFetchMetadata::from(
+            &owner_reference,
+        )),
     ))
     .await
     .expect("member fetches the attachment from the owner over real iroh");
@@ -1134,6 +1139,9 @@ async fn member_fetches_owner_attachment_over_real_iroh_then_delete_wins() {
         channel_id,
         sent.operation_id,
         origin_operation_id,
+        &crate::AttachmentFetchIntent::manual(crate::AttachmentFetchMetadata::from(
+            &owner_reference,
+        )),
     ))
     .await;
     assert!(
@@ -1565,6 +1573,9 @@ async fn member_fetches_owner_attachment_through_a_targeted_dial_when_no_connect
         channel_id,
         sent.operation_id,
         origin_operation_id,
+        &crate::AttachmentFetchIntent::manual(crate::AttachmentFetchMetadata::from(
+            &owner_reference,
+        )),
     ))
     .await
     .expect("fetcher fetches the attachment from owner through a targeted dial");

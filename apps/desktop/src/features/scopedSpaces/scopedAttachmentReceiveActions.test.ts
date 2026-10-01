@@ -5,6 +5,9 @@ import { scopedSpacesMessages as english } from "../../i18n/catalogs/en/scopedSp
 import { scopedSpacesMessages as turkish } from "../../i18n/catalogs/tr/scopedSpaces";
 
 import { downloadScopedAttachment, saveScopedAttachment } from "./scopedAttachmentReceiveActions";
+import { uiSound } from "../../app/sounds/uiSounds";
+
+vi.mock("../../app/sounds/uiSounds", () => ({ uiSound: vi.fn() }));
 
 vi.mock("../../bridge/scopedAttachmentsBridge", () => ({
   scopedFetchAttachment: vi.fn(),
@@ -15,13 +18,26 @@ const SPACE_ID = "1".repeat(64);
 const CHANNEL_ID = "2".repeat(64);
 const CREATE_OPERATION_ID = "3".repeat(64);
 const ORIGIN_OPERATION_ID = "4".repeat(64);
+const DOWNLOAD_METADATA = { fileName: "file.txt", mediaType: "text/plain", plaintextBytes: 12 };
 
 beforeEach(() => {
+  vi.mocked(uiSound).mockClear();
   vi.mocked(scopedFetchAttachment).mockReset();
   vi.mocked(scopedExportAttachment).mockReset();
 });
 
 describe("downloadScopedAttachment", () => {
+  it("passes automatic purpose and frozen raw metadata without a download sound", async () => {
+    vi.mocked(scopedFetchAttachment).mockResolvedValue({ fetched: true } as never);
+    const expected = { fileName: "picture\u061c.png", mediaType: "IMAGE/PNG", plaintextBytes: 12 };
+    const result = await downloadScopedAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID, "automatic", expected);
+    expected.fileName = "changed";
+    expect(result).toEqual({ ok: true });
+    expect(scopedFetchAttachment).toHaveBeenCalledWith(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID, "automatic",
+      { fileName: "picture\u061c.png", mediaType: "IMAGE/PNG", plaintextBytes: 12 });
+    expect(Object.isFrozen(vi.mocked(scopedFetchAttachment).mock.calls[0]![5])).toBe(true);
+    expect(uiSound).not.toHaveBeenCalled();
+  });
   it("calls scopedFetchAttachment with the exact space/channel/message/attachment ids", async () => {
     vi.mocked(scopedFetchAttachment).mockResolvedValue({
       fetched: true,
@@ -30,19 +46,20 @@ describe("downloadScopedAttachment", () => {
       ciphertextBytes: null,
       providerAccountId: null,
     });
-    const result = await downloadScopedAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID);
+    const result = await downloadScopedAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID, "manual", DOWNLOAD_METADATA);
     expect(scopedFetchAttachment).toHaveBeenCalledWith(
       SPACE_ID,
       CHANNEL_ID,
       CREATE_OPERATION_ID,
       ORIGIN_OPERATION_ID,
+      "manual", DOWNLOAD_METADATA,
     );
     expect(result).toEqual({ ok: true });
   });
 
   it("never marks it downloaded on failure -- it reports the error code instead", async () => {
     vi.mocked(scopedFetchAttachment).mockRejectedValue({ code: "scoped_network_unavailable" });
-    const result = await downloadScopedAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID);
+    const result = await downloadScopedAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID, "manual", DOWNLOAD_METADATA);
     expect(result).toEqual({ ok: false, errorCode: "scoped_network_unavailable" });
   });
 
@@ -55,7 +72,7 @@ describe("downloadScopedAttachment", () => {
     ];
     for (const code of codes) {
       vi.mocked(scopedFetchAttachment).mockRejectedValueOnce({ code });
-      const result = await downloadScopedAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID);
+      const result = await downloadScopedAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID, "manual", DOWNLOAD_METADATA);
       expect(result).toEqual({ ok: false, errorCode: code });
     }
     for (const catalog of [english, turkish]) {

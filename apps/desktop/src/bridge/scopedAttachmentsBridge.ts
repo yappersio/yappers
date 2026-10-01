@@ -21,8 +21,8 @@
 // the exception to "JSON": its response is the attachment's raw bytes.
 
 import { invoke } from "@tauri-apps/api/core";
-import { validateExpectedAttachmentMetadata } from "./attachmentSafetyBridge";
-import type { ExpectedAttachmentMetadata } from "../shared/files/attachmentSafety";
+import { validateAttachmentFetchPurpose, validateExpectedAttachmentMetadata } from "./attachmentSafetyBridge";
+import type { AttachmentFetchPurpose, ExpectedAttachmentMetadata } from "../shared/files/attachmentSafety";
 
 import {
   assertBoolean,
@@ -204,6 +204,8 @@ export async function scopedFetchAttachment(
   channelId: string,
   createOperationId: string,
   originOperationId: string,
+  purpose: AttachmentFetchPurpose,
+  expected: ExpectedAttachmentMetadata,
 ): Promise<ScopedFetchAttachmentResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
@@ -214,6 +216,8 @@ export async function scopedFetchAttachment(
     channelId,
     createOperationId,
     originOperationId,
+    purpose: validateAttachmentFetchPurpose(purpose),
+    expectedMetadata: validateExpectedAttachmentMetadata(expected),
   }).then(parseScopedFetchAttachmentResponse);
 }
 

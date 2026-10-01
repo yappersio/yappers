@@ -137,15 +137,27 @@ describe("dmSendAttachments", () => {
 });
 
 describe("a DM file", () => {
+  const expectedMetadata = { fileName: "photo.png", mediaType: "image/png", plaintextBytes: 20 };
+  it("requires a valid purpose and exact expected metadata before fetch IPC", async () => {
+    await expect(dmFetchAttachment(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID, "background" as never, expectedMetadata)).rejects.toThrow();
+    await expect(dmFetchAttachment(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID, "automatic", undefined as never)).rejects.toThrow();
+    await expect(dmFetchAttachment(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID, "manual", { ...expectedMetadata, path: "private" } as typeof expectedMetadata)).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+    vi.mocked(invoke).mockResolvedValue({ fetched: true });
+    await dmFetchAttachment(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID, "automatic", expectedMetadata);
+    expect(invoke).toHaveBeenCalledWith("dm_fetch_attachment", { peerAccountId: PEER_ACCOUNT_ID,
+      deliveryId: DELIVERY_ID, contentId: CONTENT_ID, purpose: "automatic", expectedMetadata });
+  });
   it("fetches, saves and previews by delivery and content id", async () => {
     vi.mocked(invoke).mockResolvedValue({ fetched: true });
     await expect(
-      dmFetchAttachment(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID),
+      dmFetchAttachment(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID, "manual", expectedMetadata),
     ).resolves.toEqual({ fetched: true });
     expect(invoke).toHaveBeenCalledWith("dm_fetch_attachment", {
       peerAccountId: PEER_ACCOUNT_ID,
       deliveryId: DELIVERY_ID,
       contentId: CONTENT_ID,
+      purpose: "manual", expectedMetadata,
     });
 
     vi.mocked(invoke).mockResolvedValue({ destination: "C:\\saved\\photo.png", fileBytes: 20 });
@@ -178,7 +190,7 @@ describe("a DM file", () => {
   });
 
   it("refuses malformed ids before invoking and passes the backend code through", async () => {
-    await expect(dmFetchAttachment(PEER_ACCOUNT_ID, "bad", CONTENT_ID)).rejects.toThrow(
+    await expect(dmFetchAttachment(PEER_ACCOUNT_ID, "bad", CONTENT_ID, "manual", expectedMetadata)).rejects.toThrow(
       "deliveryId is invalid",
     );
     await expect(previewDmAttachment(PEER_ACCOUNT_ID, DELIVERY_ID, "bad")).rejects.toThrow(

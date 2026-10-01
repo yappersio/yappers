@@ -1,12 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { INLINE_ATTACHMENT_MAX_BYTES, inlineAttachmentKind, loadInlineAttachment } from "./inlineAttachmentPreview";
+import type { AttachmentFetchPurpose, ExpectedAttachmentMetadata } from "../../files/attachmentSafety";
 
 describe("inline attachment budget", () => {
   const source = () => ({ fileName: "song.ogg", mediaType: "audio/ogg", sizeBytes: 40,
     load: vi.fn(async () => new Uint8Array([1, 2]).buffer) });
   it.each([INLINE_ATTACHMENT_MAX_BYTES + 1, 0, -1, Number.NaN, Infinity])(
-    "never fetches or reads plaintext outside the automatic cap (%s)", async (sizeBytes) => {
+    "skips ineligible UI descriptors before invoking a download or plaintext read (%s)", async (sizeBytes) => {
       const file = { ...source(), sizeBytes };
       const download = vi.fn(async () => true);
       expect(await loadInlineAttachment(file, download)).toBeNull();
@@ -57,6 +58,42 @@ describe("inline attachment budget", () => {
     expect(file.load).not.toHaveBeenCalled();
     expect(thumbnail).toHaveBeenCalledOnce();
     expect(await loadInlineAttachment(file, download, () => true, async () => null)).toBeNull();
+    expect(file.load).not.toHaveBeenCalled();
+  });
+
+  it("marks automatic images and explicitly requested audio with different native fetch purposes", async () => {
+    const audio = source();
+    const image = { ...source(), fileName: "photo.png", mediaType: "image/png" };
+    const download = vi.fn(async () => true);
+    const audioResult = await loadInlineAttachment(audio, download);
+    expect(download).toHaveBeenLastCalledWith("manual", {
+      fileName: audio.fileName, mediaType: audio.mediaType, plaintextBytes: audio.sizeBytes,
+    });
+    if (audioResult !== null) URL.revokeObjectURL(audioResult.url);
+    await loadInlineAttachment(image, download, () => true, async () => "data:image/png;base64,safe");
+    expect(download).toHaveBeenLastCalledWith("automatic", {
+      fileName: image.fileName, mediaType: image.mediaType, plaintextBytes: image.sizeBytes,
+    });
+  });
+
+  it("freezes raw decision metadata before a delayed download rejects descriptor drift", async () => {
+    const file = { ...source(), fileName: "photo\u061c.png", mediaType: "IMAGE/PNG" };
+    let finish!: (value: boolean) => void;
+    const thumbnail = vi.fn(async () => "data:image/png;base64,safe");
+    const download = vi.fn((_purpose: AttachmentFetchPurpose, expected: ExpectedAttachmentMetadata) => {
+      expect(Object.isFrozen(expected)).toBe(true);
+      return new Promise<boolean>((resolve) => { finish = resolve; });
+    });
+    const loading = loadInlineAttachment(file, download, () => true, thumbnail);
+    file.fileName = "changed.exe";
+    file.mediaType = "application/x-msdownload";
+    file.sizeBytes = INLINE_ATTACHMENT_MAX_BYTES + 1;
+    expect(download).toHaveBeenCalledWith("automatic", {
+      fileName: "photo\u061c.png", mediaType: "IMAGE/PNG", plaintextBytes: 40,
+    });
+    finish(false);
+    expect(await loading).toBeNull();
+    expect(thumbnail).not.toHaveBeenCalled();
     expect(file.load).not.toHaveBeenCalled();
   });
   it("accepts GIF/static WebP only through a bounded image loader", async () => {

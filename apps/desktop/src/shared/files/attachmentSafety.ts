@@ -10,7 +10,9 @@ export interface AttachmentSafety {
   previewAllowed: boolean;
 }
 
-/** Local export intent. Mutable message metadata is not part of attachment identity. */
+export type AttachmentFetchPurpose = "automatic" | "manual";
+
+/** Local fetch/export intent. Mutable message metadata is not part of attachment identity. */
 export interface ExpectedAttachmentMetadata {
   readonly fileName: string;
   readonly mediaType: string;

@@ -157,6 +157,10 @@ impl From<DesktopStateError> for CommandError {
             }
             DesktopStateError::AttachmentProtectionFailed => "attachment_protection_failed",
             DesktopStateError::AttachmentSaveIntentChanged => "attachment_save_intent_changed",
+            DesktopStateError::AttachmentFetchIntentChanged => "attachment_fetch_intent_changed",
+            DesktopStateError::AttachmentAutomaticDownloadLimit => {
+                "attachment_automatic_download_limit"
+            }
             DesktopStateError::SpaceAttachmentSelectionFull => "space_attachment_selection_full",
             DesktopStateError::SpaceAttachmentPasteTooLarge => "space_attachment_paste_too_large",
             DesktopStateError::SpaceAttachmentPasteInvalid => "space_attachment_paste_invalid",

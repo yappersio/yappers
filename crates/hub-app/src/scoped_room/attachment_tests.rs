@@ -49,10 +49,14 @@ use hub_core::{
     wire::{ContentType, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy, VaultPassword};
-use hub_net::FilesystemBlobStore;
+use hub_net::{FilesystemBlobStore, MemoryNetwork};
 use hub_store::{LocalIdentity, RoomScopedAdmissionObject};
 
-use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
+use crate::{
+    AUTO_ATTACHMENT_FETCH_BYTES, AttachmentFetchIntent, AttachmentFetchIntentError,
+    AttachmentFetchMetadata, AttachmentFetchPurpose, HubApp, InitialVaultProtector,
+    ScopedAttachmentFetchError, UnlockedLocalDevice, preflight_scoped_attachment_fetch,
+};
 
 use super::{
     ScopedOutgoingAttachment, ScopedRoomError, authoring, derived, governance, index,
@@ -1574,4 +1578,291 @@ fn the_smallest_payload_naming_an_attachment_meets_the_derive_bound() {
         "{} bytes",
         encoded.len()
     );
+}
+
+async fn fetch_test_runtime(
+    owner: &TestAccount,
+) -> (crate::LocalDeviceNode, super::ScopedRoomSessionRuntime) {
+    let node = owner
+        .unlocked
+        .duplicate()
+        .unwrap()
+        .bind(hub_net::EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let network = MemoryNetwork::new();
+    let endpoint = owner._identity.iroh_endpoint_id();
+    let runtime = super::ScopedRoomSessionRuntime::spawn_with_fanout(
+        Arc::clone(&owner.app),
+        owner._identity,
+        owner
+            .unlocked
+            .duplicate()
+            .unwrap()
+            .into_shared_signing_device(),
+        network.dialer(endpoint),
+        network.listen(endpoint, hub_core::ALPN_ROOM_SCOPED_SESSION),
+        super::session_runtime::ScopedSessionFanout {
+            outbound_target_per_room: 0,
+            inbound_limit_per_room: 15,
+        },
+    );
+    (node, runtime)
+}
+
+fn remove_fetch_test_custody(owner: &TestAccount, reference: &ScopedMessageAttachmentReference) {
+    owner
+        .app
+        .store()
+        .physical_blobs()
+        .remove_owner(
+            hub_store::PhysicalBlobKey::from_bytes(*reference.ciphertext_blob_hash.as_bytes()),
+            reference.ciphertext_bytes,
+            &hub_store::PhysicalBlobOwner {
+                kind: hub_store::PhysicalBlobOwnerKind::ScopedAttachment(reference.content_id),
+            },
+            super::session_runtime::current_time_ms().unwrap(),
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn fetch_intent_revalidates_every_signed_metadata_field_after_the_real_content_guard() {
+    let owner = TestAccount::create("fetch-intent-signed-wait").await;
+    let (room, channel) = setup_owned_channel(&owner, 1000);
+    let source = tempfile::tempdir().unwrap();
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room,
+            channel,
+            "file",
+            vec![outgoing_attachment(
+                source.path(),
+                "notes.txt",
+                "text/plain",
+                b"reviewed file",
+            )],
+            owner.staging_dir(),
+            1100,
+        )
+        .await
+        .unwrap();
+    let original = message_reference(&owner, room, channel, sent.operation_id);
+    remove_fetch_test_custody(&owner, &original);
+    let (node, sessions) = fetch_test_runtime(&owner).await;
+    let guards = crate::scoped_attachment_fetch::ScopedAttachmentFetchGuards::default();
+    let mut now = 1200;
+    for purpose in [
+        AttachmentFetchPurpose::Automatic,
+        AttachmentFetchPurpose::Manual,
+    ] {
+        for field in 0..3 {
+            let current = message_reference(&owner, room, channel, sent.operation_id);
+            assert_eq!(current.state, ScopedAttachmentState::NotDownloaded);
+            let intent = AttachmentFetchIntent {
+                purpose,
+                expected_metadata: AttachmentFetchMetadata::from(&current),
+            };
+            let held = guards.acquire(original.content_id).await;
+            let mut fetch = Box::pin(
+                crate::scoped_attachment_fetch::fetch_scoped_attachment_ciphertext(
+                    Arc::clone(&owner.app),
+                    node.endpoint(),
+                    &owner.blobs,
+                    &sessions,
+                    &guards,
+                    owner.device(),
+                    room,
+                    channel,
+                    sent.operation_id,
+                    original.origin_operation_id,
+                    &intent,
+                ),
+            );
+            tokio::select! {
+                result = &mut fetch => panic!("fetch did not reach its content guard: {result:?}"),
+                observed = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                    while !guards.has_waiter_for_tests(original.content_id) {
+                        tokio::task::yield_now().await;
+                    }
+                }) => observed.expect("fetch waits on the actual content guard"),
+            }
+            let mut changed = original.clone();
+            match field {
+                0 => changed.file_name = "notes.exe".to_owned(),
+                1 => changed.media_type = "application/octet-stream".to_owned(),
+                _ => {
+                    changed.plaintext_bytes += 1;
+                    changed.ciphertext_bytes = hub_core::content::ContentContainerHeader::new(
+                        changed.content_id,
+                        [0; 16],
+                        changed.plaintext_bytes,
+                    )
+                    .unwrap()
+                    .ciphertext_bytes()
+                    .unwrap();
+                }
+            }
+            import_fetch_test_revision(&owner, room, channel, sent.operation_id, &changed, now);
+            now += 1;
+            drop(held);
+            assert!(matches!(
+                fetch.await,
+                Err(ScopedAttachmentFetchError::Intent(
+                    AttachmentFetchIntentError::MetadataChanged
+                ))
+            ));
+            import_fetch_test_revision(&owner, room, channel, sent.operation_id, &original, now);
+            now += 1;
+        }
+    }
+    sessions.shutdown().await.unwrap();
+    node.shutdown().await;
+}
+
+fn import_fetch_test_revision(
+    owner: &TestAccount,
+    room: RoomId,
+    channel: RoomChannelId,
+    create: RoomOperationId,
+    reference: &ScopedMessageAttachmentReference,
+    now: u64,
+) {
+    let (edit, object) = build_message_revision_with_attachment_reference(
+        owner,
+        room,
+        channel,
+        reference,
+        Some(create),
+        now,
+    );
+    let edit_id = edit.unsigned.operation_id;
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room, vec![edit], vec![object])
+        .unwrap();
+    assert!(report.admitted.contains(&edit_id), "{report:?}");
+}
+
+fn message_reference(
+    owner: &TestAccount,
+    room: RoomId,
+    channel: RoomChannelId,
+    create: RoomOperationId,
+) -> ScopedMessageAttachmentReference {
+    let view = owner
+        .app
+        .scoped_rooms()
+        .scoped_message_view(owner.device(), room, channel, create)
+        .unwrap()
+        .unwrap();
+    let ScopedMessageContent::Available { attachments, .. } = view.content else {
+        panic!("attachment message unavailable");
+    };
+    attachments.into_iter().next().unwrap()
+}
+
+#[tokio::test]
+async fn automatic_fetch_refuses_an_underreported_large_origin_before_local_availability() {
+    let owner = TestAccount::create("fetch-intent-large-origin").await;
+    let (room, channel) = setup_owned_channel(&owner, 1000);
+    let source = tempfile::tempdir().unwrap();
+    let bytes = vec![b'a'; AUTO_ATTACHMENT_FETCH_BYTES as usize + 1];
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room,
+            channel,
+            "file",
+            vec![outgoing_attachment(
+                source.path(),
+                "large.bin",
+                "application/octet-stream",
+                &bytes,
+            )],
+            owner.staging_dir(),
+            1100,
+        )
+        .await
+        .unwrap();
+    let original = message_reference(&owner, room, channel, sent.operation_id);
+    assert!(original.plaintext_bytes > AUTO_ATTACHMENT_FETCH_BYTES);
+    assert_eq!(
+        preflight_scoped_attachment_fetch(
+            &owner.app,
+            owner.device(),
+            room,
+            channel,
+            sent.operation_id,
+            original.origin_operation_id,
+            &AttachmentFetchIntent::manual(AttachmentFetchMetadata::from(&original)),
+        )
+        .unwrap(),
+        true
+    );
+    assert!(matches!(
+        preflight_scoped_attachment_fetch(
+            &owner.app,
+            owner.device(),
+            room,
+            channel,
+            sent.operation_id,
+            original.origin_operation_id,
+            &AttachmentFetchIntent::automatic(AttachmentFetchMetadata::from(&original)),
+        ),
+        Err(ScopedAttachmentFetchError::Intent(
+            AttachmentFetchIntentError::AutomaticSizeLimit
+        ))
+    ));
+    let mut forged = original.clone();
+    forged.plaintext_bytes = 1;
+    forged.ciphertext_bytes =
+        hub_core::content::ContentContainerHeader::new(forged.content_id, [0; 16], 1)
+            .unwrap()
+            .ciphertext_bytes()
+            .unwrap();
+    let (edit, object) = build_message_revision_with_attachment_reference(
+        &owner,
+        room,
+        channel,
+        &forged,
+        Some(sent.operation_id),
+        1200,
+    );
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room, vec![edit], vec![object])
+        .unwrap();
+    assert!(report.rejected.is_empty(), "{report:?}");
+    for purpose in [
+        AttachmentFetchPurpose::Automatic,
+        AttachmentFetchPurpose::Manual,
+    ] {
+        assert!(matches!(
+            preflight_scoped_attachment_fetch(
+                &owner.app,
+                owner.device(),
+                room,
+                channel,
+                sent.operation_id,
+                original.origin_operation_id,
+                &AttachmentFetchIntent {
+                    purpose,
+                    expected_metadata: AttachmentFetchMetadata::from(&forged)
+                },
+            ),
+            Err(ScopedAttachmentFetchError::Intent(
+                AttachmentFetchIntentError::ReferenceMismatch
+            ))
+        ));
+    }
 }

@@ -851,6 +851,7 @@ impl AccountNetworkSupervisor {
         channel_id: hub_core::ids::RoomChannelId,
         create_operation_id: hub_core::ids::RoomOperationId,
         origin_operation_id: hub_core::ids::RoomOperationId,
+        intent: &crate::AttachmentFetchIntent,
     ) -> Result<
         Result<crate::ScopedAttachmentFetchOutcome, crate::ScopedAttachmentFetchError>,
         AccountNetworkSupervisorError,
@@ -862,6 +863,7 @@ impl AccountNetworkSupervisor {
                 channel_id,
                 create_operation_id,
                 origin_operation_id,
+                intent,
             )
             .await)
     }
@@ -874,6 +876,7 @@ impl AccountNetworkSupervisor {
         peer_account_id: hub_core::ids::AccountId,
         delivery_id: hub_core::ids::DeliveryId,
         content_id: hub_core::ids::ContentId,
+        intent: &crate::AttachmentFetchIntent,
     ) -> Result<
         Result<
             crate::DirectMessageAttachmentFetchOutcome,
@@ -883,7 +886,7 @@ impl AccountNetworkSupervisor {
     > {
         let runtime = self.active_runtime()?;
         Ok(runtime
-            .fetch_direct_message_attachment(peer_account_id, delivery_id, content_id)
+            .fetch_direct_message_attachment(peer_account_id, delivery_id, content_id, intent)
             .await)
     }
 

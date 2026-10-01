@@ -44,6 +44,8 @@ pub async fn scoped_fetch_attachment(
     channel_id: String,
     create_operation_id: String,
     origin_operation_id: String,
+    purpose: crate::state::attachment_safety::ReceivedAttachmentFetchPurpose,
+    expected_metadata: crate::state::attachment_safety::ReceivedAttachmentExpectedMetadata,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedFetchAttachmentResponse, CommandError> {
     state
@@ -52,6 +54,8 @@ pub async fn scoped_fetch_attachment(
             channel_id,
             create_operation_id,
             origin_operation_id,
+            purpose,
+            expected_metadata,
         )
         .await
         .map_err(Into::into)

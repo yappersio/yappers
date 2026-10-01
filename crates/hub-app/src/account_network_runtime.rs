@@ -954,6 +954,7 @@ impl AccountNetworkRuntime {
         channel_id: hub_core::ids::RoomChannelId,
         create_operation_id: hub_core::ids::RoomOperationId,
         origin_operation_id: hub_core::ids::RoomOperationId,
+        intent: &crate::AttachmentFetchIntent,
     ) -> Result<ScopedAttachmentFetchOutcome, ScopedAttachmentFetchError> {
         let blobs = self
             .content_blobs()
@@ -970,6 +971,7 @@ impl AccountNetworkRuntime {
             channel_id,
             create_operation_id,
             origin_operation_id,
+            intent,
         )
         .await
     }
@@ -1015,6 +1017,7 @@ impl AccountNetworkRuntime {
         peer_account_id: AccountId,
         delivery_id: hub_core::ids::DeliveryId,
         content_id: hub_core::ids::ContentId,
+        intent: &crate::AttachmentFetchIntent,
     ) -> Result<DirectMessageAttachmentFetchOutcome, DirectMessageAttachmentFetchError> {
         let blobs = self
             .content_blobs()
@@ -1030,6 +1033,7 @@ impl AccountNetworkRuntime {
             peer_account_id,
             delivery_id,
             content_id,
+            intent,
         )
         .await
     }

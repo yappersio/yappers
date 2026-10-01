@@ -5,7 +5,8 @@
 // and every card of that file (in the timeline, in the shared-content panel) reads the same entry.
 // A file the page already reports `available` needs none (`effectiveDmAttachment`).
 //
-// Keyed by content id, as the backend keys its own transfers. Module-level, so a download outlives
+// Keyed by account, content id and descriptor, so a late result cannot color another account or
+// edited descriptor. Module-level, so a download outlives
 // the card and the conversation that started it: leaving the conversation does not stop it, and
 // coming back finds the result.
 
@@ -13,7 +14,7 @@ import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
 import { uiSound } from "../../app/sounds/uiSounds";
-import type { ExpectedAttachmentMetadata } from "../../shared/files/attachmentSafety";
+import { attachmentMetadataKey, attachmentMetadataSnapshot, type AttachmentFetchPurpose, type ExpectedAttachmentMetadata } from "../../shared/files/attachmentSafety";
 import { commandErrorCode } from "../../bridge/backend";
 import {
   dmExportAttachment,
@@ -56,7 +57,7 @@ export type DmSaveOutcome =
   | { kind: "failed"; code: string };
 
 export interface DmTransferDependencies {
-  fetch(peerAccountId: string, deliveryId: string, contentId: string): Promise<unknown>;
+  fetch(peerAccountId: string, deliveryId: string, contentId: string, purpose: AttachmentFetchPurpose, expected: ExpectedAttachmentMetadata): Promise<unknown>;
   export(peerAccountId: string, deliveryId: string, contentId: string, expected: ExpectedAttachmentMetadata): Promise<{ destination: string } | null>;
   /** A download ended: the conversation reads its files again. */
   settled(accountId: string, peerAccountId: string): void;
@@ -64,11 +65,15 @@ export interface DmTransferDependencies {
 
 export interface DmTransfers {
   store: StoreApi<DmTransfersState>;
-  download(target: DmFileTarget): Promise<DmDownloadOutcome>;
+  download(target: DmFileTarget, purpose: AttachmentFetchPurpose, expected: ExpectedAttachmentMetadata): Promise<DmDownloadOutcome>;
   /** Saves a downloaded file into a folder the user picks. */
   save(target: DmFileTarget, expected: ExpectedAttachmentMetadata): Promise<DmSaveOutcome>;
   /** Drops what the session knows of a file, so the page's own state speaks again. */
-  forget(contentId: string): void;
+  forget(target: DmFileTarget, expected: ExpectedAttachmentMetadata): void;
+}
+
+export function dmTransferKey(target: Pick<DmFileTarget, "accountId" | "contentId">, purpose: AttachmentFetchPurpose, expected: ExpectedAttachmentMetadata): string {
+  return JSON.stringify([target.accountId, target.contentId, purpose, attachmentMetadataKey(expected)]);
 }
 
 export function createDmTransfers(dependencies: DmTransferDependencies): DmTransfers {
@@ -88,38 +93,45 @@ export function createDmTransfers(dependencies: DmTransferDependencies): DmTrans
     });
   }
 
-  function forget(contentId: string): void {
-    if (store.getState().transfers.get(contentId)?.kind === "downloading") return;
-    put(contentId, null);
+  function forget(target: DmFileTarget, expected: ExpectedAttachmentMetadata): void {
+    for (const purpose of ["manual", "automatic"] as const) {
+      const key = dmTransferKey(target, purpose, expected);
+      if (store.getState().transfers.get(key)?.kind !== "downloading") put(key, null);
+    }
   }
 
   return {
     store,
     forget,
-    async download(target) {
-      if (store.getState().transfers.get(target.contentId)?.kind === "downloading") return { kind: "running" };
-      put(target.contentId, { kind: "downloading" });
+    async download(target, purpose, expected) {
+      const request = Object.freeze({ ...target });
+      const metadata = attachmentMetadataSnapshot(expected);
+      const key = dmTransferKey(request, purpose, metadata);
+      if (store.getState().transfers.get(key)?.kind === "downloading") return { kind: "running" };
+      put(key, { kind: "downloading" });
       let outcome: DmDownloadOutcome = { kind: "done" };
       try {
-        await dependencies.fetch(target.peerAccountId, target.deliveryId, target.contentId);
-        put(target.contentId, { kind: "available" });
-        uiSound("transferDone");
+        await dependencies.fetch(request.peerAccountId, request.deliveryId, request.contentId, purpose, metadata);
+        put(key, { kind: "available" });
+        if (purpose === "manual") uiSound("transferDone");
       } catch (error) {
         const code = commandErrorCode(error);
-        put(target.contentId, { kind: "failed", code });
+        put(key, purpose === "automatic" ? null : { kind: "failed", code });
         outcome = { kind: "failed", code };
       }
-      dependencies.settled(target.accountId, target.peerAccountId);
+      dependencies.settled(request.accountId, request.peerAccountId);
       return outcome;
     },
     async save(target, expected) {
+      const request = Object.freeze({ ...target });
+      const metadata = attachmentMetadataSnapshot(expected);
       try {
-        const saved = await dependencies.export(target.peerAccountId, target.deliveryId, target.contentId, expected);
+        const saved = await dependencies.export(request.peerAccountId, request.deliveryId, request.contentId, metadata);
         return saved === null ? { kind: "cancelled" } : { kind: "saved", destination: saved.destination };
       } catch (error) {
         const code = commandErrorCode(error);
         // The device no longer holds it (cleaned up meanwhile): the page's state is the true one.
-        if (code === "dm_attachment_not_downloaded") forget(target.contentId);
+        if (code === "dm_attachment_not_downloaded") forget(request, metadata);
         return { kind: "failed", code };
       }
     },
@@ -133,8 +145,10 @@ export const dmTransfers: DmTransfers = createDmTransfers({
 });
 
 /** This session's entry for one file, or undefined. */
-export function useDmTransfer(contentId: string): DmTransfer | undefined {
-  return useStore(dmTransfers.store, (state) => state.transfers.get(contentId));
+export function useDmTransfer(target: DmFileTarget, expected: ExpectedAttachmentMetadata): DmTransfer | undefined {
+  const manual = dmTransferKey(target, "manual", expected);
+  const automatic = dmTransferKey(target, "automatic", expected);
+  return useStore(dmTransfers.store, (state) => state.transfers.get(manual) ?? state.transfers.get(automatic));
 }
 
 /**

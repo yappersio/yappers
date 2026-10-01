@@ -10,7 +10,7 @@ import type { ViewerSource } from "./previewContent";
 import { useVisibleAttachment } from "./useVisibleAttachment";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { useAppearance } from "../../theme/useAppearance";
-import { attachmentMetadataKey } from "../../files/attachmentSafety";
+import { attachmentMetadataKey, type AttachmentFetchPurpose, type ExpectedAttachmentMetadata } from "../../files/attachmentSafety";
 import { gifImage } from "./imagePreview";
 
 export interface InlineAttachmentBodyProps {
@@ -62,7 +62,7 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, source, availa
   source: ViewerSource;
   available: boolean;
   downloadable: boolean;
-  download(): Promise<boolean>;
+  download(purpose: AttachmentFetchPurpose, expected: ExpectedAttachmentMetadata): Promise<boolean>;
   thumbnail?(live: () => boolean, reducedMotion: boolean): Promise<string | null>;
   onOpen(): void;
   children: ReactNode;
@@ -125,11 +125,11 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, source, availa
     const current = facts.current;
     const networkState = network.current;
     const epoch = networkState.epoch;
-    const fetch = networkState.available ? undefined : async () => {
+    const fetch = networkState.available ? undefined : async (purpose: AttachmentFetchPurpose, expected: ExpectedAttachmentMetadata) => {
       if (networkState.pending !== null) return networkState.pending;
       if (!current.downloadable || networkState.attempted) return false;
       networkState.attempted = true;
-      networkState.pending = current.download().then((ok) => {
+      networkState.pending = current.download(purpose, expected).then((ok) => {
         if (ok && networkState.epoch === epoch) networkState.available = true;
         return ok;
       });
@@ -140,7 +140,8 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, source, availa
       if (result === null && live) networkState.decodeFailed = true;
       return result;
     };
-    void loadInlineAttachment(current.source, fetch, () => live, thumbnail).then((result) => {
+    void loadInlineAttachment(current.source, fetch,
+      () => live && current.source.actionTarget?.isCurrent() !== false, thumbnail).then((result) => {
       if (!live) {
         releaseInlinePreview(result);
         return;

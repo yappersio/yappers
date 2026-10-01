@@ -5,7 +5,7 @@
 // device, through the same transfer store the message cards use); a link asks before it opens;
 // "Show in chat" scrolls the conversation to the message.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { dmSharedContent } from "../../../bridge/dmAttachmentsBridge";
 import { loadStoredAttachmentImage } from "../../../shared/ui/viewer/attachmentImageLoader";
@@ -201,7 +201,9 @@ function DmSharedFile({
   const confirm = useConfirm();
   const attachment = row.origin.attachment;
   const [saving, setSaving] = useState(false);
-  const shown = effectiveDmAttachment(attachment, useDmTransfer(attachment.contentId));
+  const target: DmFileTarget = { accountId, peerAccountId, deliveryId: row.origin.deliveryId, contentId: attachment.contentId };
+  const expected = attachmentMetadataSnapshot(attachment);
+  const shown = effectiveDmAttachment(attachment, useDmTransfer(target, expected));
   const retryable = shown.failure === null || dmFetchRetryable(shown.failure);
   const state: SharedFileState =
     shown.state === "available"
@@ -213,18 +215,13 @@ function DmSharedFile({
             ? "failed"
             : "unavailable"
           : "downloadable";
-  const target: DmFileTarget = {
-    accountId,
-    peerAccountId,
-    deliveryId: row.origin.deliveryId,
-    contentId: shown.contentId,
-  };
   const safetyRoot = useRef<HTMLDivElement | null>(null);
   const actionTarget = useAttachmentActionTarget(accountId, attachmentSafetyKey(accountId, { kind: "directMessage", peerAccountId, deliveryId: row.origin.deliveryId, contentId: shown.contentId }, attachmentMetadataSnapshot(attachment)));
   versions.set(row.key, actionTarget.key);
   const source = useMemo(() => dmAttachmentViewerSource(peerAccountId, row.origin.deliveryId, attachment,
     { accountId, senderName: detail.who, actionTarget }), [accountId, peerAccountId, row.origin.deliveryId, attachment, detail.who, actionTarget]);
   const safety = useAttachmentSafety(source, state === "available", safetyRoot);
+  useLayoutEffect(() => setSaving(false), [actionTarget.key]);
 
   async function save() {
     setSaving(true);
@@ -233,6 +230,7 @@ function DmSharedFile({
       return result.kind === "failed" ? { ok: false, message: attachmentSaveError(result.code, files.errorMessage(result.code), messages.viewer.safety) }
         : { ok: true, destination: result.kind === "saved" ? result.destination : null };
     } });
+    if (source.actionTarget?.isCurrent() === false) return;
     setSaving(false);
     if (outcome.ok && outcome.destination !== null) toast.show({ tone: "positive", title: files.saved(outcome.destination) });
     else if (!outcome.ok) toast.show({ tone: "danger", title: outcome.message });
@@ -276,7 +274,7 @@ function DmSharedFile({
       stateLabel={stateLabels[state]}
       reason={shown.state === "failed" && shown.failure !== null ? files.errorMessage(shown.failure) : null}
       primaryLabel={state === "available" ? text.openFile(row.fileName) : text.downloadFile(row.fileName)}
-      onPrimary={state === "available" ? onOpen : () => void dmTransfers.download(target)}
+      onPrimary={state === "available" ? onOpen : () => void dmTransfers.download(target, "manual", attachmentMetadataSnapshot(source))}
       save={
         state === "available"
           ? { label: text.saveFile(row.fileName), busy: saving, onSave: () => void save() }

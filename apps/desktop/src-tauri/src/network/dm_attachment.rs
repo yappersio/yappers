@@ -22,10 +22,11 @@ impl DesktopNetwork {
         peer_account_id: AccountId,
         delivery_id: DeliveryId,
         content_id: ContentId,
+        intent: &hub_app::AttachmentFetchIntent,
     ) -> Result<DirectMessageAttachmentFetchOutcome, DesktopDmAttachmentFetchNetworkError> {
         self.full_supervisor()
             .ok_or(DesktopDmAttachmentFetchNetworkError::Unconfigured)?
-            .fetch_direct_message_attachment(peer_account_id, delivery_id, content_id)
+            .fetch_direct_message_attachment(peer_account_id, delivery_id, content_id, intent)
             .await?
             .map_err(Into::into)
     }

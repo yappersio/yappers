@@ -13,7 +13,7 @@
 import { scopedExportAttachment, scopedFetchAttachment } from "../../bridge/scopedAttachmentsBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { uiSound } from "../../app/sounds/uiSounds";
-import type { ExpectedAttachmentMetadata } from "../../shared/files/attachmentSafety";
+import { attachmentMetadataSnapshot, type AttachmentFetchPurpose, type ExpectedAttachmentMetadata } from "../../shared/files/attachmentSafety";
 
 export type ScopedAttachmentDownloadResult = { ok: true } | { ok: false; errorCode: string };
 
@@ -22,10 +22,13 @@ export async function downloadScopedAttachment(
   channelId: string,
   createOperationId: string,
   originOperationId: string,
+  purpose: AttachmentFetchPurpose,
+  expected: ExpectedAttachmentMetadata,
 ): Promise<ScopedAttachmentDownloadResult> {
+  const metadata = attachmentMetadataSnapshot(expected);
   try {
-    await scopedFetchAttachment(spaceId, channelId, createOperationId, originOperationId);
-    uiSound("transferDone");
+    await scopedFetchAttachment(spaceId, channelId, createOperationId, originOperationId, purpose, metadata);
+    if (purpose === "manual") uiSound("transferDone");
     return { ok: true };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };

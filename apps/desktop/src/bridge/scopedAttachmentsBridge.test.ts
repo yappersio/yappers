@@ -94,6 +94,23 @@ describe("scopedSendAttachments", () => {
 });
 
 describe("scopedFetchAttachment", () => {
+  const expectedMetadata = { fileName: "image.png", mediaType: "image/png", plaintextBytes: 4096 };
+  it("requires fetch purpose and a frozen raw descriptor before native IPC", async () => {
+    await expect(scopedFetchAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID,
+      "background" as never, expectedMetadata)).rejects.toThrow();
+    await expect(scopedFetchAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID,
+      "automatic", undefined as never)).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+    vi.mocked(invoke).mockResolvedValue({ fetched: true, contentId: null, ciphertextBlobHash: null,
+      ciphertextBytes: null, providerAccountId: null });
+    const raw = { ...expectedMetadata, fileName: "photo\u061c.png", mediaType: "IMAGE/PNG" };
+    const fetching = scopedFetchAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID, "automatic", raw);
+    raw.fileName = "edited";
+    await fetching;
+    expect(invoke).toHaveBeenCalledWith("scoped_fetch_attachment", { spaceId: SPACE_ID, channelId: CHANNEL_ID,
+      createOperationId: CREATE_OPERATION_ID, originOperationId: ORIGIN_OPERATION_ID, purpose: "automatic",
+      expectedMetadata: { fileName: "photo\u061c.png", mediaType: "IMAGE/PNG", plaintextBytes: 4096 } });
+  });
   it("returns every field on a freshly resolved fetch", async () => {
     vi.mocked(invoke).mockResolvedValue({
       fetched: true,
@@ -107,12 +124,15 @@ describe("scopedFetchAttachment", () => {
       CHANNEL_ID,
       CREATE_OPERATION_ID,
       ORIGIN_OPERATION_ID,
+      "manual",
+      expectedMetadata,
     );
     expect(invoke).toHaveBeenCalledWith("scoped_fetch_attachment", {
       spaceId: SPACE_ID,
       channelId: CHANNEL_ID,
       createOperationId: CREATE_OPERATION_ID,
       originOperationId: ORIGIN_OPERATION_ID,
+      purpose: "manual", expectedMetadata,
     });
     expect(response.ciphertextBytes).toBe(4_096);
   });
@@ -130,6 +150,8 @@ describe("scopedFetchAttachment", () => {
       CHANNEL_ID,
       CREATE_OPERATION_ID,
       ORIGIN_OPERATION_ID,
+      "manual",
+      expectedMetadata,
     );
     expect(response).toEqual({
       fetched: true,
@@ -154,7 +176,7 @@ describe("scopedFetchAttachment", () => {
       ...change,
     });
     await expect(
-      scopedFetchAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID),
+      scopedFetchAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID, "manual", expectedMetadata),
     ).rejects.toThrow();
   });
 });

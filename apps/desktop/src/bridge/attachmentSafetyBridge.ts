@@ -1,8 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 
-import { DETECTED_ATTACHMENT_TYPES, attachmentMetadataKey, attachmentMetadataSnapshot, type AttachmentSafety, type ExpectedAttachmentMetadata } from "../shared/files/attachmentSafety";
+import { DETECTED_ATTACHMENT_TYPES, attachmentMetadataKey, attachmentMetadataSnapshot, type AttachmentSafety, type AttachmentFetchPurpose, type ExpectedAttachmentMetadata } from "../shared/files/attachmentSafety";
 import type { StoredAttachmentThumbnailTarget } from "./attachmentThumbnailsBridge";
 import { assertNonEmptyString, assertSafeCount, assertScopedId, exactKeys, record } from "./scopedValidation";
+
+export function validateAttachmentFetchPurpose(purpose: AttachmentFetchPurpose): AttachmentFetchPurpose {
+  if (purpose !== "automatic" && purpose !== "manual") throw new Error("Attachment fetch purpose is invalid");
+  return purpose;
+}
 
 export function validateExpectedAttachmentMetadata(expected: ExpectedAttachmentMetadata): ExpectedAttachmentMetadata {
   const value = record(expected, "Expected attachment metadata");

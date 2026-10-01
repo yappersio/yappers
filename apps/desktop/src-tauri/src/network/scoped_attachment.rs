@@ -31,6 +31,7 @@ impl DesktopNetwork {
         channel_id: RoomChannelId,
         create_operation_id: RoomOperationId,
         origin_operation_id: RoomOperationId,
+        intent: &hub_app::AttachmentFetchIntent,
     ) -> Result<ScopedAttachmentFetchOutcome, DesktopScopedAttachmentFetchNetworkError> {
         self.full_supervisor()
             .ok_or(DesktopScopedAttachmentFetchNetworkError::Unconfigured)?
@@ -39,6 +40,7 @@ impl DesktopNetwork {
                 channel_id,
                 create_operation_id,
                 origin_operation_id,
+                intent,
             )
             .await?
             .map_err(Into::into)

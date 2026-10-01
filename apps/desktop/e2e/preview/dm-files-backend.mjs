@@ -64,6 +64,16 @@ function refuse(code) {
   throw { code };
 }
 
+function checkFetchIntent(args, file) {
+  if (!["automatic", "manual"].includes(args.purpose)) refuse("dm_attachment_invalid_input");
+  const expected = args.expectedMetadata;
+  if (!expected || expected.fileName !== file.file || expected.mediaType !== file.type ||
+    expected.plaintextBytes !== file.bytes) refuse("attachment_fetch_intent_changed");
+  if (args.purpose === "automatic" && (file.bytes <= 0 || file.bytes > 8 * 1_048_576)) {
+    refuse("attachment_automatic_download_limit");
+  }
+}
+
 /** A file's content id: one per DM and place in it, as the backend has one per staged container. */
 export function dmContentId(peerAccountId, seq, index) {
   return hexId(`dm-content:${peerAccountId}:${seq}:${index}`);
@@ -268,15 +278,22 @@ export function createDmFileCommands({ world, host, conversation, sendText, deli
     },
     async dm_fetch_attachment(args) {
       const { file } = findFile(args);
+      checkFetchIntent(args, file);
       if (file.state === "available") return { fetched: true };
       if (world.offline) {
         file.state = "failed";
         file.failure = "dm_attachment_network_unavailable";
         refuse(file.failure);
       }
+      const prior = { state: file.state, failure: file.failure };
       file.state = "downloading";
       file.failure = null;
       await sleep(FETCH_MS);
+      try { checkFetchIntent(args, findFile(args).file); }
+      catch (error) {
+        if (file.state === "downloading") Object.assign(file, prior);
+        throw error;
+      }
       if (unreachable(args.peerAccountId)) {
         file.state = "failed";
         file.failure = "dm_attachment_sender_unreachable";

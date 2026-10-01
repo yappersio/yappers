@@ -239,7 +239,7 @@ describe("files", () => {
     vi.mocked(scopedSendAttachments).mockResolvedValue({ messageId: MESSAGE_ID, operationId: OPERATION.operationId } as never);
     vi.mocked(scopedFetchAttachment).mockResolvedValue({ fetched: true } as never);
     await sendScopedAttachmentsAction(createScopedSpaceQueryStore(), SPACE_ID, CHANNEL_ID, "hi", selection);
-    await downloadScopedAttachment(SPACE_ID, CHANNEL_ID, MESSAGE_ID, MESSAGE_ID);
+    await downloadScopedAttachment(SPACE_ID, CHANNEL_ID, MESSAGE_ID, MESSAGE_ID, "manual", { fileName: "file.txt", mediaType: "text/plain", plaintextBytes: 12 });
     expect(heard()).toEqual(["transferDone", "transferDone"]);
   });
 
@@ -248,7 +248,7 @@ describe("files", () => {
     vi.mocked(scopedFetchAttachment).mockRejectedValue(REFUSED);
     vi.mocked(scopedExportAttachment).mockResolvedValue({ destination: "C:/Downloads" } as never);
     await sendScopedAttachmentsAction(createScopedSpaceQueryStore(), SPACE_ID, CHANNEL_ID, "hi", selection);
-    await downloadScopedAttachment(SPACE_ID, CHANNEL_ID, MESSAGE_ID, MESSAGE_ID);
+    await downloadScopedAttachment(SPACE_ID, CHANNEL_ID, MESSAGE_ID, MESSAGE_ID, "manual", { fileName: "file.txt", mediaType: "text/plain", plaintextBytes: 12 });
     await saveScopedAttachment(SPACE_ID, CHANNEL_ID, MESSAGE_ID, MESSAGE_ID, { fileName: "file.txt", mediaType: "text/plain", plaintextBytes: 12 });
     expect(heard()).toEqual([]);
   });

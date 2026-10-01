@@ -19,6 +19,7 @@ mod account_sync_runtime;
 mod account_view_publication;
 mod activity;
 mod app_password;
+mod attachment_fetch_intent;
 mod attachment_safety;
 mod attachment_thumbnail;
 mod audio_control_authoring;
@@ -104,6 +105,10 @@ mod stream_runtime;
 mod supported_friend_content;
 pub mod sync;
 
+pub use attachment_fetch_intent::{
+    AUTO_ATTACHMENT_FETCH_BYTES, AttachmentFetchIntent, AttachmentFetchIntentError,
+    AttachmentFetchMetadata, AttachmentFetchPurpose,
+};
 pub use attachment_safety::{
     ATTACHMENT_IMAGE_PREVIEW_MAX_PIXELS, ATTACHMENT_SAFETY_PREFIX_BYTES,
     AttachmentExportProtection, AttachmentSafety, DANGEROUS_ATTACHMENT_EXTENSIONS,
@@ -277,8 +282,8 @@ pub use dm_attachments::{
     DirectMessageAttachmentFetchError, DirectMessageAttachmentFetchOutcome,
     DirectMessageOutgoingAttachment, direct_message_attachment, export_direct_message_attachment,
     export_direct_message_attachment_with_protection, inspect_direct_message_attachment_prefix,
-    preview_direct_message_attachment, release_direct_message_attachments,
-    stage_direct_message_attachments,
+    preflight_direct_message_attachment_fetch, preview_direct_message_attachment,
+    release_direct_message_attachments, stage_direct_message_attachments,
 };
 pub use dm_call::{
     DM_CALL_RING_TIMEOUT, DmCallAddresses, DmCallDirection, DmCallError, DmCallId, DmCallNetwork,
@@ -428,7 +433,7 @@ pub use route_publication_runtime::{
 };
 pub use scoped_attachment_fetch::{
     ScopedAttachmentFetchError, ScopedAttachmentFetchOutcome, ScopedAttachmentTransferError,
-    ScopedSpaceAvatarFetchError, ScopedSpaceAvatarFetchOutcome,
+    ScopedSpaceAvatarFetchError, ScopedSpaceAvatarFetchOutcome, preflight_scoped_attachment_fetch,
 };
 pub use scoped_invite_link::{SCOPED_INVITE_LINK_PREFIX, ScopedInviteLink, ScopedInviteLinkError};
 pub use scoped_join_link::{SCOPED_JOIN_LINK_PREFIX, ScopedJoinLink, ScopedJoinLinkError};

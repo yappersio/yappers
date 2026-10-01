@@ -79,6 +79,7 @@ use tokio_util::io::SyncIoBridge;
 use zeroize::Zeroizing;
 
 use crate::{
+    AttachmentFetchIntent, AttachmentFetchIntentError, AttachmentFetchMetadata,
     ContentDownloadError, ContentPreparationError, ConversationAttachment, HubApp,
     MessageHistoryError, StateInvalidationScope,
     content_download::require_accepted_contact,
@@ -173,6 +174,8 @@ pub enum DirectMessageAttachmentError {
 /// the file on this device.
 #[derive(Debug, thiserror::Error)]
 pub enum DirectMessageAttachmentFetchError {
+    #[error(transparent)]
+    Intent(#[from] AttachmentFetchIntentError),
     /// This account's content runtime is not active, so it holds no blob
     /// store to fetch into.
     #[error("this account's content runtime is not active")]
@@ -382,6 +385,7 @@ pub(crate) async fn fetch_direct_message_attachment(
     peer_account_id: AccountId,
     delivery_id: DeliveryId,
     content_id: ContentId,
+    intent: &AttachmentFetchIntent,
 ) -> Result<DirectMessageAttachmentFetchOutcome, DirectMessageAttachmentFetchError> {
     let _content_operation = app
         .begin_content_operation()
@@ -394,16 +398,24 @@ pub(crate) async fn fetch_direct_message_attachment(
         delivery_id,
         content_id,
     )?;
+    validate_fetch_attachment(app, local_account, peer_account_id, &resolved, intent)?;
     let attachment = resolved.attachment;
     if direct_message_attachment_is_local(app, &attachment) {
         return Err(DirectMessageAttachmentFetchError::AlreadyAvailable);
     }
-    if resolved.direction == LocalMessageDirection::Outgoing {
-        return Err(DirectMessageAttachmentFetchError::OwnCopyMissing);
-    }
-    require_contact(app, local_account, peer_account_id)?;
     let _guard = guards.acquire(content_id).await;
-    // A fetch of the same file that held the guard may have finished it.
+    // Archive retention/clearing or current contact authority may have changed
+    // while another fetch held the real per-content guard.
+    let resolved = resolve_attachment(
+        app,
+        device,
+        local_account,
+        peer_account_id,
+        delivery_id,
+        content_id,
+    )?;
+    validate_fetch_attachment(app, local_account, peer_account_id, &resolved, intent)?;
+    let attachment = resolved.attachment;
     if direct_message_attachment_is_local(app, &attachment) {
         return Err(DirectMessageAttachmentFetchError::AlreadyAvailable);
     }
@@ -463,6 +475,57 @@ pub(crate) async fn fetch_direct_message_attachment(
         ciphertext_bytes: attachment.ciphertext_bytes,
         peer_account_id,
     })
+}
+
+/// Checks the fresh archived descriptor and current contact authority before
+/// any network/runtime work. Local availability never bypasses fetch policy.
+#[allow(clippy::too_many_arguments)]
+pub fn preflight_direct_message_attachment_fetch(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    local_account: AccountId,
+    peer_account_id: AccountId,
+    delivery_id: DeliveryId,
+    content_id: ContentId,
+    intent: &AttachmentFetchIntent,
+) -> Result<bool, DirectMessageAttachmentFetchError> {
+    let resolved = resolve_attachment(
+        app,
+        device,
+        local_account,
+        peer_account_id,
+        delivery_id,
+        content_id,
+    )?;
+    validate_fetch_attachment(app, local_account, peer_account_id, &resolved, intent)?;
+    Ok(direct_message_attachment_is_local(
+        app,
+        &resolved.attachment,
+    ))
+}
+
+fn validate_fetch_attachment(
+    app: &HubApp,
+    local_account: AccountId,
+    peer_account_id: AccountId,
+    resolved: &ResolvedAttachment,
+    intent: &AttachmentFetchIntent,
+) -> Result<(), DirectMessageAttachmentFetchError> {
+    let attachment = &resolved.attachment;
+    intent.validate(&AttachmentFetchMetadata {
+        file_name: attachment.file_name.as_str().to_owned(),
+        media_type: attachment.media_type.as_str().to_owned(),
+        plaintext_bytes: attachment.plaintext_bytes,
+    })?;
+    if resolved.direction == LocalMessageDirection::Outgoing
+        && !direct_message_attachment_is_local(app, attachment)
+    {
+        return Err(DirectMessageAttachmentFetchError::OwnCopyMissing);
+    }
+    if !direct_message_attachment_is_local(app, attachment) {
+        require_contact(app, local_account, peer_account_id)?;
+    }
+    Ok(())
 }
 
 /// Reads one file of a DM this device holds into memory, for the in-app
@@ -888,6 +951,7 @@ impl Write for CappedBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AUTO_ATTACHMENT_FETCH_BYTES;
 
     #[test]
     fn pin_owners_differ_by_direction_and_content() {
@@ -920,5 +984,71 @@ mod tests {
         assert!(buffer.write(b"x").is_err());
         assert!(buffer.exceeded);
         assert_eq!(buffer.bytes, b"four");
+    }
+
+    #[tokio::test]
+    async fn reviewed_local_dm_files_keep_manual_access_without_an_accepted_contact() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let local = AccountId::from_bytes([231; 32]);
+        let peer = AccountId::from_bytes([232; 32]);
+        let content_id = ContentId::from_bytes([233; 32]);
+        let hash = CiphertextBlobHash::from_bytes([234; 32]);
+        let bytes = AUTO_ATTACHMENT_FETCH_BYTES + 1;
+        let ciphertext_bytes =
+            hub_core::content::ContentContainerHeader::new(content_id, [0; 16], bytes)
+                .unwrap()
+                .ciphertext_bytes()
+                .unwrap();
+        let now = system_now_ms();
+        app.store()
+            .content_pins()
+            .add_reference(
+                content_id,
+                hash,
+                ciphertext_bytes,
+                pin_reference(LocalMessageDirection::Incoming, content_id, now),
+                now,
+            )
+            .unwrap();
+        let resolved = ResolvedAttachment {
+            direction: LocalMessageDirection::Incoming,
+            attachment: DirectMessageAttachment {
+                content_id,
+                ciphertext_blob_hash: hash,
+                ciphertext_bytes,
+                plaintext_bytes: bytes,
+                content_key: DirectMessageContentKey::from_bytes([235; 32]),
+                file_name: ContentFileName::new("archived.bin".to_owned()).unwrap(),
+                media_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
+                provider_device_id: hub_core::ids::DeviceId::from_bytes([236; 32]),
+                provider_device_generation: 1,
+            },
+        };
+        let intent = AttachmentFetchIntent::manual(AttachmentFetchMetadata {
+            file_name: "archived.bin".to_owned(),
+            media_type: "application/octet-stream".to_owned(),
+            plaintext_bytes: bytes,
+        });
+        assert!(validate_fetch_attachment(&app, local, peer, &resolved, &intent).is_ok());
+        let automatic = AttachmentFetchIntent::automatic(intent.expected_metadata.clone());
+        assert!(matches!(
+            validate_fetch_attachment(&app, local, peer, &resolved, &automatic),
+            Err(DirectMessageAttachmentFetchError::Intent(
+                AttachmentFetchIntentError::AutomaticSizeLimit
+            ))
+        ));
+        app.store()
+            .content_pins()
+            .remove_reference(
+                content_id,
+                &pin_reference(LocalMessageDirection::Incoming, content_id, now),
+                now,
+            )
+            .unwrap();
+        assert!(matches!(
+            validate_fetch_attachment(&app, local, peer, &resolved, &intent),
+            Err(DirectMessageAttachmentFetchError::Attachment(_))
+        ));
     }
 }

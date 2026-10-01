@@ -121,10 +121,18 @@ pub async fn dm_fetch_attachment(
     peer_account_id: String,
     delivery_id: String,
     content_id: String,
+    purpose: crate::state::attachment_safety::ReceivedAttachmentFetchPurpose,
+    expected_metadata: crate::state::attachment_safety::ReceivedAttachmentExpectedMetadata,
     state: State<'_, DesktopState>,
 ) -> Result<DmFetchAttachmentResponse, CommandError> {
     state
-        .dm_fetch_attachment(peer_account_id, delivery_id, content_id)
+        .dm_fetch_attachment(
+            peer_account_id,
+            delivery_id,
+            content_id,
+            purpose,
+            expected_metadata,
+        )
         .await
         .map_err(Into::into)
 }

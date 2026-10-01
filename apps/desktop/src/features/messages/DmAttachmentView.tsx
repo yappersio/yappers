@@ -1,5 +1,5 @@
 import { Download, RotateCcw } from "lucide-react";
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { previewDmAttachment, type DmAttachmentSnapshot } from "../../bridge/dmAttachmentsBridge";
 import { loadStoredAttachmentImage } from "../../shared/ui/viewer/attachmentImageLoader";
@@ -92,14 +92,15 @@ export function DmAttachmentView({
   const confirm = useConfirm();
   const { effective } = useAppearance();
   const Texture = useDecor("Texture");
-  const shown = effectiveDmAttachment(attachment, useDmTransfer(attachment.contentId));
+  const target: DmFileTarget = { accountId, peerAccountId, deliveryId, contentId: attachment.contentId };
+  const expected = attachmentMetadataSnapshot(attachment);
+  const shown = effectiveDmAttachment(attachment, useDmTransfer(target, expected));
   const [saving, setSaving] = useState(false);
   const [note, setNote] = useState<{ tone: "positive" | "danger"; text: string } | null>(null);
   const [viewer, setViewer] = useState<"never" | "open" | "closed">("never");
   const openRef = useRef<HTMLButtonElement | null>(null);
   const generation = useRef(0);
   const root = useRef<HTMLDivElement | null>(null);
-  const target: DmFileTarget = { accountId, peerAccountId, deliveryId, contentId: attachment.contentId };
   const actionTarget = useAttachmentActionTarget(accountId, attachmentSafetyKey(accountId, { kind: "directMessage", peerAccountId, deliveryId, contentId: attachment.contentId }, attachmentMetadataSnapshot(attachment)));
   const viewerSource = useMemo(
     () => dmAttachmentViewerSource(peerAccountId, deliveryId, attachment, { accountId, senderName: senderName ?? messages.viewer.safety.sender, actionTarget }),
@@ -107,6 +108,12 @@ export function DmAttachmentView({
   );
   const safety = useAttachmentSafety(viewerSource, shown.state === "available", root);
   const retryable = shown.failure === null || dmFetchRetryable(shown.failure);
+  useLayoutEffect(() => {
+    generation.current += 1;
+    setSaving(false);
+    setNote(null);
+    return () => { generation.current += 1; };
+  }, [actionTarget.key]);
 
   async function save() {
     if (saving) return;
@@ -115,7 +122,7 @@ export function DmAttachmentView({
     setSaving(true);
     setNote(null);
     const outcome = await saveAttachmentSafely({ source: viewerSource, confirm, text: messages.viewer.safety, save: saveFromViewer });
-    if (mine !== generation.current) return;
+    if (mine !== generation.current || !actionTarget.isCurrent()) return;
     setSaving(false);
     if (!outcome.ok) setNote({ tone: "danger", text: outcome.message });
     else if (outcome.destination !== null) setNote({ tone: "positive", text: text.saved(outcome.destination) });
@@ -129,7 +136,7 @@ export function DmAttachmentView({
 
   function download() {
     setNote(null);
-    void dmTransfers.download(target);
+    void dmTransfers.download(target, "manual", attachmentMetadataSnapshot(viewerSource));
   }
 
   let action: ReactNode;
@@ -195,7 +202,7 @@ export function DmAttachmentView({
   return (
     <InlineAttachmentMedia identity={`${accountId}:${peerAccountId}:${deliveryId}:${attachment.contentId}`}
       source={viewerSource} available={shown.state === "available"} downloadable={shown.state === "not_downloaded"}
-      download={async () => (await dmTransfers.download(target)).kind === "done"} onOpen={() => setViewer("open")}
+      download={async (purpose, metadata) => (await dmTransfers.download(target, purpose, metadata)).kind === "done"} onOpen={() => setViewer("open")}
       thumbnail={(live, reducedMotion) => loadStoredAttachmentImage(attachment, { kind: "directMessage", peerAccountId,
         deliveryId, contentId: attachment.contentId }, live, reducedMotion, 1024)}>
     <div

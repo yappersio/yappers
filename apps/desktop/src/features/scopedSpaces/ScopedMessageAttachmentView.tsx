@@ -1,5 +1,5 @@
 import { Download } from "lucide-react";
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { previewScopedAttachment } from "../../bridge/scopedAttachmentsBridge";
 import { loadStoredAttachmentImage } from "../../shared/ui/viewer/attachmentImageLoader";
@@ -8,7 +8,7 @@ import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
 import { formatBytes } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import { displayFileName } from "../../shared/files/fileKind";
-import { attachmentMetadataSnapshot, type ExpectedAttachmentMetadata } from "../../shared/files/attachmentSafety";
+import { attachmentMetadataSnapshot, type AttachmentFetchPurpose, type ExpectedAttachmentMetadata } from "../../shared/files/attachmentSafety";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { HubAttachmentCard } from "../../shared/ui/composite/HubAttachmentCard";
@@ -116,27 +116,36 @@ export function ScopedMessageAttachmentView({
     [accountId, spaceId, channelId, createOperationId, attachment, senderName, messages.viewer.safety.sender, actionTarget],
   );
   const safety = useAttachmentSafety(viewerSource, attachment.state === "available", root);
+  useLayoutEffect(() => {
+    generation.current += 1;
+    setBusy("idle");
+    setNote(null);
+    return () => { generation.current += 1; };
+  }, [actionTarget.key]);
+
+  async function download(purpose: AttachmentFetchPurpose, expected: ExpectedAttachmentMetadata): Promise<boolean> {
+    if (busy !== "idle" || !actionTarget.isCurrent()) return false;
+    generation.current += 1;
+    const mine = generation.current;
+    setBusy("downloading");
+    if (purpose === "manual") setNote(null);
+    const result = await downloadScopedAttachment(spaceId, channelId, createOperationId,
+      attachment.originOperationId, purpose, expected);
+    if (mine !== generation.current || !actionTarget.isCurrent()) return false;
+    setBusy("idle");
+    if (!result.ok && purpose === "manual") setNote({ tone: "danger", text: text.errorMessage(result.errorCode) });
+    return result.ok;
+  }
 
   async function run(kind: Exclude<Busy, "idle">): Promise<boolean> {
+    if (kind === "downloading") return download("manual", attachmentMetadataSnapshot(viewerSource));
     if (busy !== "idle") return false;
     generation.current += 1;
     const mine = generation.current;
     setBusy(kind);
     setNote(null);
-    if (kind === "downloading") {
-      const result = await downloadScopedAttachment(
-        spaceId,
-        channelId,
-        createOperationId,
-        attachment.originOperationId,
-      );
-      if (mine !== generation.current) return false;
-      setBusy("idle");
-      if (!result.ok) setNote({ tone: "danger", text: text.errorMessage(result.errorCode) });
-      return result.ok;
-    }
     const result = await saveAttachmentSafely({ source: viewerSource, confirm, text: messages.viewer.safety, save: saveFromViewer });
-    if (mine !== generation.current) return false;
+    if (mine !== generation.current || !actionTarget.isCurrent()) return false;
     setBusy("idle");
     if (!result.ok) setNote({ tone: "danger", text: result.message });
     else if (result.destination !== null) setNote({ tone: "positive", text: text.attachmentSaved(result.destination) });
@@ -198,7 +207,7 @@ export function ScopedMessageAttachmentView({
   return (
     <InlineAttachmentMedia identity={`${accountId}:${spaceId}:${channelId}:${createOperationId}:${attachment.originOperationId}`}
       source={viewerSource} available={attachment.state === "available"} downloadable={attachment.state === "not_downloaded"}
-      download={() => run("downloading")} onOpen={() => setViewer("open")}
+      download={download} onOpen={() => setViewer("open")}
       thumbnail={(live, reducedMotion) => loadStoredAttachmentImage(attachment, { kind: "spaceChannel", spaceId, channelId,
         createOperationId, originOperationId: attachment.originOperationId }, live, reducedMotion, 1024)}>
     <div

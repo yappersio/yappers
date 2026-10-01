@@ -539,6 +539,13 @@ export function messageHandlers(context) {
     },
     scoped_fetch_attachment(args) {
       const { space, channel, message, attachment } = findAttachment(args);
+      if (!["automatic", "manual"].includes(args.purpose)) refuse("scoped_invalid_input");
+      const expected = args.expectedMetadata;
+      if (!expected || expected.fileName !== attachment.fileName || expected.mediaType !== attachment.mediaType ||
+        expected.plaintextBytes !== attachment.plaintextBytes) refuse("attachment_fetch_intent_changed");
+      if (args.purpose === "automatic" && (attachment.plaintextBytes <= 0 || attachment.plaintextBytes > 8 * 1_048_576)) {
+        refuse("attachment_automatic_download_limit");
+      }
       if (attachment.state === "available") {
         return {
           fetched: true,
