@@ -9,7 +9,8 @@
 // never per frame, and signals a travel's arrival when no route claims it.
 
 import { PanelRightClose, PanelRightOpen } from "lucide-react";
-import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { FloatingFocusManager, FloatingPortal, useFloating } from "@floating-ui/react";
+import { useId, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { setSheetAnchor } from "../../shared/ui/overlay/HubSheet";
@@ -19,6 +20,7 @@ import type { ContextMode } from "./ContextColumn";
 import { mountHost } from "./NavColumn";
 import { useShellMetrics, useStageHeaderPresent } from "./RegionSlots";
 import { useShellArrivalFallback } from "./spaceTravel";
+import { useSpanningStageHeader } from "./spanningStageHeader";
 
 // ---------------------------------------------------------------------------
 // What a route's stage declares: a composer (the toast deck rises above it)
@@ -55,6 +57,7 @@ function createDeclaration() {
 
 const composerDeclaration = createDeclaration();
 const noticeDeclaration = createDeclaration();
+const contextControlsDeclaration = createDeclaration();
 
 /** Call from a route whose stage shows a composer while `present` holds. */
 export function useStageComposer(present: boolean): void {
@@ -64,6 +67,19 @@ export function useStageComposer(present: boolean): void {
 /** Call from a route whose stage can show a notice (`StageNoticeSlot`) while `present` holds. */
 export function useStageNotices(present: boolean): void {
   noticeDeclaration.useDeclare(present);
+}
+
+/** A route with its own Members/shared-content controls needs no generic side-panel arrow. */
+export function useStageContextControls(present: boolean): void {
+  contextControlsDeclaration.useDeclare(present);
+}
+
+export function stageContextToggleVisible(
+  mode: ContextMode,
+  policy: "always" | "overlay",
+  routeOwnsControls: boolean,
+): boolean {
+  return !routeOwnsControls && mode !== "none" && (mode !== "docked" || policy !== "overlay");
 }
 
 // ---------------------------------------------------------------------------
@@ -91,7 +107,13 @@ export function StageFrame({
   const { contextToggle } = useShellMetrics();
   const composer = composerDeclaration.usePresent();
   const notices = noticeDeclaration.usePresent();
+  const contextControls = contextControlsDeclaration.usePresent();
   const header = useStageHeaderPresent();
+  const headerRef = useRef<HTMLDivElement | null>(null);
+  const span = useSpanningStageHeader(contextControls, stageRef, headerRef, headerHost);
+  const floatingHeader = useFloating({ open: span !== null });
+  const spanningHeaderId = useId();
+  const stageBodyId = useId();
   const composerRef = useRef(composer);
   composerRef.current = composer;
   useShellArrivalFallback(pathname);
@@ -107,7 +129,7 @@ export function StageFrame({
         width: rect.width,
         composer: composerRef.current,
       });
-      setSheetAnchor({ top: rect.top });
+      setSheetAnchor({ top: rect.top + (contextControls ? (span?.height ?? 0) : 0) });
     };
     publish();
     const observer = new ResizeObserver(publish);
@@ -119,13 +141,13 @@ export function StageFrame({
       setToastAnchor(null);
       setSheetAnchor(null);
     };
-  }, [stageRef, composer]);
+  }, [stageRef, composer, contextControls, span?.height]);
 
   const text = messages.shell.context;
   // An experience whose concept toggles the docked column with its own button
   // keeps the shell's toggle for the overlay only (`ShellMetrics.contextToggle`).
   const toggle =
-    context.mode === "none" || (context.mode === "docked" && contextToggle === "overlay") ? null : (
+    !stageContextToggleVisible(context.mode, contextToggle, contextControls) ? null : (
       <HubIconButton
         size="sm"
         data-shell-part="context-toggle"
@@ -145,15 +167,49 @@ export function StageFrame({
       data-scope="shell"
       data-part="stage"
       data-region="stage"
+      aria-owns={span === null ? undefined : `${spanningHeaderId} ${stageBodyId}`}
       data-has-composer={composer ? "" : undefined}
       tabIndex={-1}
     >
-      <div data-scope="shell" data-part="stage-header" data-empty={header ? undefined : ""}>
-        <div ref={mountHost(headerHost)} data-scope="shell" data-part="stage-header-host" />
-        {toggle !== null && (
-          <div data-scope="shell" data-part="stage-header-end">
-            {toggle}
-          </div>
+      <div
+        ref={headerRef}
+        data-scope="shell"
+        data-part="stage-header"
+        data-empty={header ? undefined : ""}
+        data-placeholder={span === null ? undefined : ""}
+        style={span === null ? undefined : { height: span.height }}
+      >
+        {span === null ? (
+          <>
+            <div ref={mountHost(headerHost)} data-scope="shell" data-part="stage-header-host" />
+            {toggle !== null && <div data-scope="shell" data-part="stage-header-end">{toggle}</div>}
+          </>
+        ) : (
+          <>
+            <span aria-hidden="true" style={{ display: "block", width: 0, height: span.height, flex: "none" }} />
+            <FloatingPortal root={span.root} preserveTabOrder>
+              <FloatingFocusManager
+                context={floatingHeader.context}
+                modal={false}
+                initialFocus={-1}
+                returnFocus={false}
+                closeOnFocusOut={false}
+              >
+                <div
+                  id={spanningHeaderId}
+                  ref={floatingHeader.refs.setFloating}
+                  data-scope="shell"
+                  data-part="stage-header"
+                  data-region="stage"
+                  data-spanning=""
+                  data-layout={span.layout}
+                  style={span.style}
+                >
+                  <div ref={mountHost(headerHost)} data-scope="shell" data-part="stage-header-host" />
+                </div>
+              </FloatingFocusManager>
+            </FloatingPortal>
+          </>
         )}
       </div>
       <div
@@ -162,7 +218,7 @@ export function StageFrame({
         data-part="notice"
         data-reserved={notices ? "" : undefined}
       />
-      <div ref={contentRef} data-scope="shell" data-part="stage-content" className="product-view">
+      <div id={stageBodyId} ref={contentRef} data-scope="shell" data-part="stage-content" className="product-view">
         {children}
       </div>
     </main>

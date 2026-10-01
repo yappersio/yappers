@@ -973,6 +973,12 @@
   min-width: 0;
 }
 
+/* Space channel headers span both columns; panel content starts below that shared row. */
+[data-scope="shell"][data-part="root"][data-channel-header-span]
+  [data-scope="shell"][data-part="context"][data-state="docked"] {
+  margin-block-start: var(--hub-channel-header-offset, 0px);
+}
+
 [data-scope="shell"][data-part="stage-header-end"] {
   display: flex;
   margin-inline-start: auto;

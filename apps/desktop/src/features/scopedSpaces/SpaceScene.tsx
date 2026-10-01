@@ -102,6 +102,7 @@ import {
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { groupScopedChannels, scopedListPhase } from "./scopedSpaceViewModel";
 import { scopedRefreshVisible } from "./scopedRefreshPolicy";
+import { useStageContextControls } from "../../app/shell/StageFrame";
 import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
 
 const NO_PERMISSIONS: readonly ScopedPermission[] = [];
@@ -380,8 +381,10 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   // The channel's media, files and links (test round 1, T23), opened by the header's button or Ctrl+Shift+F.
   const sharedShown = panel.kind === "shared" && panel.channelId === shownId && contextColumn.shown;
   const toggleShared = useCallback(() => {
-    if (sharedShown || shownId === null) {
-      setPanel({ kind: "auto" });
+    if (shownId === null) return;
+    if (sharedShown) {
+      setPanel({ kind: "none" });
+      contextColumn.hide();
       return;
     }
     setPanel({ kind: "shared", channelId: shownId });
@@ -686,6 +689,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   );
 
   const textChannel = channel !== null && channel.channelType === "text" ? channel : null;
+  useStageContextControls(active && textChannel !== null);
   const position = textChannel === null ? 0 : ordered.findIndex((candidate) => candidate === textChannel) + 1;
   let stageHeader: ReactNode = null;
   if (textChannel !== null) {

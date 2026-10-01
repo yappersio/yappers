@@ -87,7 +87,9 @@ export function ContextColumn({ mode, title, host, shown, onShownChange, regionR
           closeLabel={text.close}
           width="context"
           inside={(target) =>
-            target instanceof Element && target.closest('[data-shell-part="context-toggle"]') !== null
+            target instanceof Element && target.closest(
+              '[data-shell-part="context-toggle"], [data-spanning] [data-scope="channel-header"]',
+            ) !== null
           }
           onClose={() => onShownChange(false)}
         >

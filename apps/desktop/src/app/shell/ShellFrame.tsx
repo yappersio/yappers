@@ -625,7 +625,11 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
       mode: contextMode,
       shown: contextShown,
       suspended: contextSuspended,
-      reveal: () => (contextMode === "docked" ? setDockedHidden(false) : setOverlayOpen(true)),
+      reveal: () => {
+        // A newly chosen panel registers its mode after the click that revealed it.
+        setDockedHidden(false);
+        setOverlayOpen(true);
+      },
       hide: () => (contextMode === "docked" ? setDockedHidden(true) : setOverlayOpen(false)),
     }),
     [contextMode, contextShown, contextSuspended],

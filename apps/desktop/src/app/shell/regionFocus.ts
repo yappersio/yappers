@@ -29,7 +29,7 @@ export function nextRegion(
 const REGION_ATTRIBUTE = "data-region";
 const TOASTS_SELECTOR = '[data-scope="toast"][data-part="viewport"]';
 const FOCUSABLE =
-  'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
+  'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [data-tabindex], [contenteditable="true"]';
 
 function isRegionName(value: string | undefined): value is RegionName {
   return value !== undefined && (REGION_ORDER as readonly string[]).includes(value);
@@ -53,23 +53,31 @@ function visible(element: Element): boolean {
 }
 
 /** The innermost region holding `element`. */
-function regionOf(element: Element | null): RegionName | null {
+export function focusRegionOf(element: Element | null): RegionName | null {
   if (element === null) return null;
   if (element.closest(TOASTS_SELECTOR) !== null) return "toasts";
-  const holder = element.closest<HTMLElement>(`[${REGION_ATTRIBUTE}]`);
-  const name = holder?.getAttribute(REGION_ATTRIBUTE) ?? undefined;
-  return isRegionName(name) ? name : null;
+  let holder = element.closest<HTMLElement>(`[${REGION_ATTRIBUTE}]`);
+  while (holder !== null) {
+    const name = holder.getAttribute(REGION_ATTRIBUTE) ?? undefined;
+    if (isRegionName(name)) return name;
+    // Portal animation hosts also use data-region (stageHeader/navHeader).
+    holder = holder.parentElement?.closest<HTMLElement>(`[${REGION_ATTRIBUTE}]`) ?? null;
+  }
+  return null;
 }
 
 /** Whether `element` belongs to `region` itself, not to a region nested inside it. */
 function ownedBy(element: Element, name: RegionName): boolean {
-  return regionOf(element) === name;
+  return focusRegionOf(element) === name;
 }
 
 const lastFocused = new Map<RegionName, HTMLElement>();
 
 /** Whether Tab can reach `element` (its tab index is not negative). */
 function inTabOrder(element: HTMLElement): boolean {
+  // FloatingPortal temporarily removes physical tab stops while preserving their logical order.
+  const preserved = element.getAttribute("data-tabindex");
+  if (preserved !== null) return preserved === "" || Number(preserved) >= 0;
   return element.tabIndex >= 0;
 }
 
@@ -78,14 +86,19 @@ function focusInto(element: HTMLElement, name: RegionName): void {
   if (
     remembered !== undefined &&
     remembered.isConnected &&
-    element.contains(remembered) &&
+    ownedBy(remembered, name) &&
     inTabOrder(remembered) &&
     visible(remembered)
   ) {
     remembered.focus({ preventScroll: true });
     return;
   }
-  const first = [...element.querySelectorAll<HTMLElement>(FOCUSABLE)].find(
+  const portals = (element.getAttribute("aria-owns") ?? "").split(/\s+/u)
+    .map((id) => element.ownerDocument.getElementById(id)).filter((portal) => portal !== null);
+  const first = [
+    ...portals.flatMap((portal) => [...portal.querySelectorAll<HTMLElement>(FOCUSABLE)]),
+    ...element.querySelectorAll<HTMLElement>(FOCUSABLE),
+  ].find(
     (candidate) => ownedBy(candidate, name) && inTabOrder(candidate) && visible(candidate),
   );
   if (first !== undefined) {
@@ -102,7 +115,7 @@ export function cycleRegion(doc: Document, direction: 1 | -1): boolean {
     const element = regionElement(doc, name);
     return element !== null && visible(element);
   });
-  const target = nextRegion(available, regionOf(doc.activeElement), direction);
+  const target = nextRegion(available, focusRegionOf(doc.activeElement), direction);
   if (target === null) return false;
   const element = regionElement(doc, target);
   if (element === null) return false;
@@ -114,7 +127,7 @@ export function cycleRegion(doc: Document, direction: 1 | -1): boolean {
 export function trackRegionFocus(doc: Document): () => void {
   const onFocusIn = (event: FocusEvent) => {
     if (!(event.target instanceof HTMLElement) || !inTabOrder(event.target)) return;
-    const name = regionOf(event.target);
+    const name = focusRegionOf(event.target);
     if (name !== null) lastFocused.set(name, event.target);
   };
   doc.addEventListener("focusin", onFocusIn);
