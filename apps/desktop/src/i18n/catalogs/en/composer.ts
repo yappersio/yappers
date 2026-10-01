@@ -33,6 +33,7 @@ export const composerMessages = {
   // Mentions (T22).
   mentionListLabel: "People you can mention",
   mentionOnline: "Online",
+  emojiSuggestionLabel: "Emoji suggestions",
 
   // Files that are pasted or dropped (X4, B4).
   filesBusy: "Another file action is still running. Try again in a moment.",

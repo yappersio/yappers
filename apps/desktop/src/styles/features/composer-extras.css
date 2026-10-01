@@ -75,6 +75,26 @@
   white-space: nowrap;
 }
 
+[data-scope="combobox"][data-suggestion-kind="emoji"] [data-part="item-text"] {
+  display: block;
+}
+
+[data-scope="combobox"][data-part="item-emoji"] {
+  display: grid;
+  place-items: center;
+  inline-size: var(--hub-space-8);
+  block-size: var(--hub-space-8);
+  font: 24px/1 var(--hub-font-emoji, sans-serif);
+}
+
+[data-scope="combobox"][data-part="item-emoji-name"] {
+  display: block;
+  color: var(--hub-text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ------------------------------------------------------------------------------------------ */
 /* The emoji picker: a search field over the recent emoji and the whole set, in rows of eight   */
 

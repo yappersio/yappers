@@ -17,12 +17,17 @@ import { useHubFloating } from "../../shared/ui/overlay/useHubFloating";
 import { useLayerRoot } from "../../shared/ui/overlay/useLayerRoot";
 
 import type { MentionCandidate } from "./mentionModel";
+import type { EmojiEntry } from "./emojiData";
+import { emojiName } from "./emojiModel";
+import { matchingEmojiShortcode } from "./emojiShortcodeModel";
+
+export type SuggestionCandidate = MentionCandidate | EmojiEntry;
 
 export interface MentionSuggestionListProps {
   /** The composer's bar: the list stands above it. */
   anchor: HTMLElement | null;
   open: boolean;
-  items: readonly MentionCandidate[];
+  items: readonly SuggestionCandidate[];
   /** The letters typed after the "@": the run of a name they match is marked. */
   query: string;
   /** The highlighted row. */
@@ -30,7 +35,7 @@ export interface MentionSuggestionListProps {
   /** The listbox's id: the input's `aria-controls`; the rows are `${id}-option-${index}`. */
   listId: string;
   onHover(index: number): void;
-  onPick(candidate: MentionCandidate): void;
+  onPick(candidate: SuggestionCandidate): void;
   /** Escape or a press outside closed the list. */
   onDismiss(): void;
   /** `false`: a static specimen (galleries, markup tests), rendered in place. */
@@ -49,7 +54,7 @@ export function MentionSuggestionList({
   onDismiss,
   portal = true,
 }: MentionSuggestionListProps) {
-  const { messages } = useI18n();
+  const { locale, messages } = useI18n();
   const text = messages.composer;
   const staticSpecimen = !portal;
   const root = useLayerRoot("floating");
@@ -65,6 +70,12 @@ export function MentionSuggestionList({
     floating.refs.setReference(anchor);
   }, [anchor, floating.refs]);
 
+  useLayoutEffect(() => {
+    if (!open || staticSpecimen) return;
+    floating.refs.floating.current?.querySelector<HTMLElement>('[role="option"][data-highlighted]')
+      ?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex, floating.refs.floating, open, staticSpecimen]);
+
   useLayer(open && !staticSpecimen, {
     kind: "combobox",
     element: () => floating.refs.floating.current,
@@ -73,6 +84,7 @@ export function MentionSuggestionList({
   });
 
   if (items.length === 0) return null;
+  const emojiList = "char" in items[0]!;
 
   const list = (
     <div
@@ -87,10 +99,11 @@ export function MentionSuggestionList({
       <div
         id={listId}
         role="listbox"
-        aria-label={text.mentionListLabel}
+        aria-label={emojiList ? text.emojiSuggestionLabel : text.mentionListLabel}
         data-scope="combobox"
         data-part="content"
         data-variant="mention"
+        data-suggestion-kind={emojiList ? "emoji" : "mention"}
         data-state="open"
         data-status={staticSpecimen ? "open" : floating.status}
         data-side={staticSpecimen ? "top" : floating.side}
@@ -98,20 +111,24 @@ export function MentionSuggestionList({
       >
         <div data-scope="combobox" data-part="viewport">
           {items.map((item, index) => {
-            const match = matchRange(item.name, query);
-            const characters = [...item.name];
+            const emoji = "char" in item;
+            const label = emoji ? `:${matchingEmojiShortcode(item, query)}:` : item.name;
+            const name = emoji ? emojiName(item, locale) : null;
+            const match = matchRange(label, query);
+            const characters = [...label];
+            const key = emoji ? item.char : item.accountId;
             return (
               <div
-                key={item.accountId}
+                key={key}
                 id={`${listId}-option-${index}`}
                 role="option"
                 aria-selected={index === activeIndex}
                 data-scope="combobox"
                 data-part="item"
                 data-variant="mention"
-                data-value={item.accountId}
+                data-value={key}
                 data-highlighted={index === activeIndex ? "" : undefined}
-                data-online={item.online === true ? "" : undefined}
+                data-online={!emoji && item.online === true ? "" : undefined}
                 onPointerMove={() => {
                   if (index !== activeIndex) onHover(index);
                 }}
@@ -120,11 +137,12 @@ export function MentionSuggestionList({
                 onClick={() => onPick(item)}
               >
                 <span data-scope="combobox" data-part="item-avatar" aria-hidden="true">
-                  <HubAvatar seed={item.accountId} name={item.name} size="sm" standalone={false} />
+                  {emoji ? <span data-scope="combobox" data-part="item-emoji">{item.char}</span> :
+                    <HubAvatar seed={item.accountId} name={item.name} size="sm" standalone={false} />}
                 </span>
                 <span data-scope="combobox" data-part="item-text" dir="auto" data-truncate="">
                   {match === null ? (
-                    item.name
+                    label
                   ) : (
                     <>
                       {characters.slice(0, match[0]).join("")}
@@ -134,8 +152,10 @@ export function MentionSuggestionList({
                       {characters.slice(match[1]).join("")}
                     </>
                   )}
+                  {name !== null && <span data-scope="combobox" data-part="item-emoji-name"
+                    data-type="caption">{name}</span>}
                 </span>
-                {item.online === true && (
+                {!emoji && item.online === true && (
                   <span data-scope="combobox" data-part="item-status" data-type="meta">
                     {text.mentionOnline}
                   </span>

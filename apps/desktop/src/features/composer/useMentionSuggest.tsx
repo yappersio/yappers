@@ -1,5 +1,5 @@
-// The composer side of @mention suggestions (test round 1, T22): follows the caret, opens the list
-// while an "@" and letters are being typed, takes Arrow Up and Down, Enter and Tab (which pick) and
+// The shared mention and emoji shortcode suggestions (T22/T63): follows the caret, opens the list
+// while an "@" or a ":" prefix is being typed, takes Arrow Up and Down, Enter and Tab (which pick) and
 // Escape (which closes it, keeping the text) from the input, and writes the picked name into the
 // draft. The composer hands `onKeyDown`, `onSelect` and `inputAria` to `HubComposer`, calls
 // `follow` whenever the draft changes, and puts `list` in its tree.
@@ -9,6 +9,7 @@ import {
   useId,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type KeyboardEvent,
   type ReactNode,
@@ -22,8 +23,11 @@ import {
   mentionMatches,
   type MentionCandidate,
 } from "./mentionModel";
-import { MentionSuggestionList } from "./MentionSuggestionList";
+import { MentionSuggestionList, type SuggestionCandidate } from "./MentionSuggestionList";
 import { currentSelection } from "./useDraftEditor";
+import { applyEmojiShortcode, emojiShortcodeMatches, findEmojiShortcodeToken,
+  replaceCompletedEmoji } from "./emojiShortcodeModel";
+import { pushRecentEmoji, readRecentEmoji, writeRecentEmoji } from "./emojiModel";
 
 export interface MentionSuggest {
   /** The list, to put in the composer's tree. */
@@ -61,8 +65,9 @@ export function useMentionSuggest({
   const listId = useId();
   const [caret, setCaret] = useState(0);
   const [active, setActive] = useState(0);
-  const [closed, setClosed] = useState<{ start: number; query: string } | null>(null);
+  const [closed, setClosed] = useState<{ start: number; query: string; kind: string } | null>(null);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const composing = useRef(false);
 
   // The list stands above the composer's bar, which exists once the input does.
   useLayoutEffect(() => {
@@ -70,19 +75,27 @@ export function useMentionSuggest({
     setAnchor(bar ?? inputRef.current);
   }, [inputRef]);
 
-  const token = enabled ? findMentionToken(value, caret) : null;
+  const mention = enabled ? findMentionToken(value, caret) : null;
+  const emoji = enabled && !composing.current ? findEmojiShortcodeToken(value, caret) : null;
+  const token = emoji !== null && !emoji.closed && (mention === null || emoji.start > mention.start)
+    ? { ...emoji, kind: "emoji" as const } : mention === null ? null :
+      { ...mention, kind: "mention" as const };
   const query = token?.query ?? null;
-  const matches = useMemo(
-    () => (query === null ? [] : mentionMatches(candidates, query)),
-    [candidates, query],
+  const kind = token?.kind ?? null;
+  const tokenKey = token === null ? null : `${token.kind}:${token.start}:${token.query}`;
+  const recents = useMemo(() => readRecentEmoji(), [tokenKey]);
+  const matches = useMemo<readonly SuggestionCandidate[]>(
+    () => query === null ? [] : kind === "emoji" ? emojiShortcodeMatches(query, recents) :
+      mentionMatches(candidates, query),
+    [candidates, kind, query, recents],
   );
   // Escape (or a pick) closes the list for the mention as it stands; other letters open it again.
   if (token === null && closed !== null) setClosed(null);
-  const hidden = token !== null && closed !== null && closed.start === token.start && closed.query === token.query;
+  const hidden = token !== null && closed !== null && closed.start === token.start &&
+    closed.query === token.query && closed.kind === token.kind;
   const open = token !== null && matches.length > 0 && !hidden;
 
   // A new mention or new letters start on the first row again.
-  const tokenKey = token === null ? null : `${token.start}:${token.query}`;
   const [seen, setSeen] = useState(tokenKey);
   if (seen !== tokenKey) {
     setSeen(tokenKey);
@@ -91,25 +104,39 @@ export function useMentionSuggest({
   const activeIndex = Math.min(active, Math.max(matches.length - 1, 0));
 
   const pick = useCallback(
-    (candidate: MentionCandidate) => {
+    (candidate: SuggestionCandidate) => {
       if (token === null) return;
-      const result = applyMention(value, token, candidate);
+      const result = token.kind === "emoji" && "char" in candidate
+        ? applyEmojiShortcode(value, token, candidate)
+        : token.kind === "mention" && "accountId" in candidate
+          ? applyMention(value, token, candidate) : null;
+      if (result === null) return;
+      if ("char" in candidate) writeRecentEmoji(pushRecentEmoji(readRecentEmoji(), candidate.char));
       setCaret(result.caret);
       // The name written stays a match for itself: the list must not open again on it.
       const after = findMentionToken(result.value, result.caret);
-      setClosed(after === null ? null : { start: after.start, query: after.query });
+      setClosed(after === null ? null : { start: after.start, query: after.query, kind: "mention" });
       edit(result.value, result.caret);
     },
     [edit, token, value],
   );
 
   const dismiss = useCallback(() => {
-    if (token !== null) setClosed({ start: token.start, query: token.query });
+    if (token !== null) setClosed({ start: token.start, query: token.query, kind: token.kind });
   }, [token]);
 
   const follow = useCallback(
-    (next: string) => setCaret(currentSelection(inputRef.current, next).start),
-    [inputRef],
+    (next: string) => {
+      const selection = currentSelection(inputRef.current, next);
+      const replacement = enabled && !composing.current && selection.start === selection.end
+        ? replaceCompletedEmoji(next, selection.start, inputRef.current?.value ?? "") : null;
+      if (replacement !== null) {
+        writeRecentEmoji(pushRecentEmoji(readRecentEmoji(), replacement.entry.char));
+        setCaret(replacement.caret);
+        edit(replacement.value, replacement.caret);
+      } else setCaret(selection.start === selection.end ? selection.start : -1);
+    },
+    [edit, enabled, inputRef],
   );
 
   const onSelect = useCallback((event: SyntheticEvent<HTMLTextAreaElement>) => {
@@ -120,7 +147,8 @@ export function useMentionSuggest({
 
   const onKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>) => {
-      if (!open || event.nativeEvent.isComposing || event.keyCode === 229) return;
+      composing.current = event.nativeEvent.isComposing || event.keyCode === 229;
+      if (!open || composing.current) return;
       if (event.ctrlKey || event.altKey || event.metaKey) return;
       const count = matches.length;
       switch (event.key) {

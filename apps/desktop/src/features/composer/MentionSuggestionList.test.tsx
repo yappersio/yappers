@@ -6,6 +6,7 @@ import { byRole, hasPart, optionValues, parseMarkup, textContent, type MarkupNod
 
 import { MentionSuggestionList, type MentionSuggestionListProps } from "./MentionSuggestionList";
 import type { MentionCandidate } from "./mentionModel";
+import { EMOJI } from "./emojiData";
 
 const KENJI: MentionCandidate = { accountId: "k".repeat(64), name: "Kenji Sato", online: true };
 const SOFIA: MentionCandidate = { accountId: "s".repeat(64), name: "Sofia Rossi", online: false };
@@ -120,5 +121,35 @@ describe("the @mention suggestion list", () => {
     const html = render({}, "tr");
     expect(byRole(html, "listbox", "Bahsedebileceğin kişiler")).not.toBeNull();
     expect(textContent(part(options(html)[0], "item-status"))).toBe("Çevrimiçi");
+  });
+});
+
+describe("emoji suggestions in the existing mention list", () => {
+  const joy = EMOJI.find((entry) => entry.shortcode === "joy")!;
+  const laughing = EMOJI.find((entry) => entry.shortcode === "laughing")!;
+
+  it("uses the shared listbox with glyphs, shortcodes and localized names instead of people", () => {
+    const html = render({ items: [joy, laughing], query: "jo" });
+    expect(byRole(html, "listbox", "Emoji suggestions")).not.toBeNull();
+    expect(optionValues(html, "Emoji suggestions")).toEqual([joy.char, laughing.char]);
+    const rows = options(html);
+    expect(textContent(part(rows[0], "item-emoji"))).toBe(joy.char);
+    expect(textContent(part(rows[0], "item-emoji-name"))).toBe("face with tears of joy");
+    expect(textContent(part(rows[0], "item-match"))).toBe("jo");
+    expect(rows.map(hasStatus)).toEqual([false, false]);
+  });
+
+  it("keeps the existing active-descendant option identifiers and highlight contract", () => {
+    const rows = options(render({ items: [joy, laughing], activeIndex: 1 }));
+    expect(rows[1].attrs.id).toBe("mention-list-option-1");
+    expect(rows[1].attrs["aria-selected"]).toBe("true");
+    expect(rows[1].attrs["data-highlighted"]).toBe("");
+  });
+
+  it("speaks Turkish while keeping standard shortcodes unchanged", () => {
+    const html = render({ items: [joy] }, "tr");
+    expect(byRole(html, "listbox", "Emoji \u00f6nerileri")).not.toBeNull();
+    expect(textContent(part(options(html)[0], "item-text"))).toContain(":joy:");
+    expect(textContent(part(options(html)[0], "item-emoji-name"))).toBe(joy.tr);
   });
 });

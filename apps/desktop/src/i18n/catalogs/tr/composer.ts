@@ -27,6 +27,8 @@ export const composerMessages: MessageCatalog["composer"] = {
   mentionListLabel: "Bahsedebileceğin kişiler",
   mentionOnline: "Çevrimiçi",
 
+  emojiSuggestionLabel: "Emoji \u00f6nerileri",
+
   // Files that are pasted or dropped (X4, B4).
   filesBusy: "Başka bir dosya işlemi hâlâ sürüyor. Birazdan yeniden dene.",
   filesNotWhileEditing: "Bir mesajı düzenlerken dosya eklenemez.",
