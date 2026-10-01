@@ -18,6 +18,7 @@ hub-net.workspace = true
 hub-room.workspace = true
 hub-store.workspace = true
 hub-viewbase.workspace = true
+image.workspace = true
 iroh.workspace = true
 iroh-blobs.workspace = true
 postcard.workspace = true
@@ -35,5 +36,4 @@ zeroize.workspace = true
 # ADR 0055 plan slice S46h: tests compare the content index and the subject
 # model against the joint fold, which only this feature compiles.
 hub-room = { workspace = true, features = ["fold-oracle"] }
-image.workspace = true
 tracing-subscriber.workspace = true

@@ -62,6 +62,8 @@ export interface SharedFileItemProps {
   save: SharedSaveAction | null;
   show: SharedShowAction;
   jumpNote: SharedJumpNote | null;
+  /** A bounded media thumbnail inside the glyph's reserved box. */
+  thumbnail?: ReactNode;
 }
 
 /** The glyph laid over a file's icon for the states that need one. */
@@ -135,6 +137,7 @@ export function SharedFileItem({
   save,
   show,
   jumpNote,
+  thumbnail,
 }: SharedFileItemProps) {
   const { icon } = detectFileKind(fileName, mediaType);
   // Nothing to press while a fetch runs, while the file is still coming, or when it cannot come.
@@ -157,7 +160,7 @@ export function SharedFileItem({
         aria-disabled={inert || undefined}
       >
         <span data-scope="shared-item" data-part="icon" aria-hidden="true">
-          <FileTypeIcon icon={icon} />
+          {thumbnail ?? <FileTypeIcon icon={icon} />}
           <span data-scope="shared-item" data-part="state-glyph">
             <StateGlyph state={state} />
           </span>

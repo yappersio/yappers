@@ -4,8 +4,8 @@
 // spinner or an error note never moves its neighbours). Each card shows the
 // file's type glyph (from its name: the picker hands the UI only names and
 // sizes), the name shortened in the middle, the size, a remove button and,
-// for a file that cannot be sent, the reason in place of the size. Image
-// thumbnails come later.
+// for a file that cannot be sent, the reason in place of the size. A bounded
+// native image thumbnail replaces the glyph inside the same box.
 
 import { X } from "lucide-react";
 import { useEffect, useRef, type RefObject } from "react";
@@ -18,6 +18,7 @@ import { HubSpinner } from "../primitive/HubSpinner";
 import { FileNameText } from "./FileNameText";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { ATTACHMENT_MAX_FILE_BYTES, trayProblem } from "./trayModel";
+import { AttachmentThumbnail } from "./AttachmentThumbnail";
 
 export interface TrayFile {
   fileName: string;
@@ -34,6 +35,7 @@ export interface AttachmentTrayProps {
   clearing: boolean;
   onRemove(index: number): void;
   onClear(): void;
+  thumbnail?: { identity: string; load(index: number): Promise<string | null> };
 }
 
 /** A vertical wheel over an overflowing row scrolls it sideways. */
@@ -61,6 +63,7 @@ export function AttachmentTray({
   clearing,
   onRemove,
   onClear,
+  thumbnail,
 }: AttachmentTrayProps) {
   const { localeTag, messages } = useI18n();
   const text = messages.viewer;
@@ -94,7 +97,12 @@ export function AttachmentTray({
               data-removing={removing ? "" : undefined}
             >
               <span data-scope="attachment-tray" data-part="icon" aria-hidden="true">
-                <FileTypeIcon icon={info.icon} />
+                {thumbnail === undefined ? <FileTypeIcon icon={info.icon} /> : (
+                  <AttachmentThumbnail identity={`${thumbnail.identity}:${index}`} fileName={file.fileName}
+                    mediaType="" sizeBytes={file.sizeBytes} load={() => thumbnail.load(index)}>
+                    <FileTypeIcon icon={info.icon} />
+                  </AttachmentThumbnail>
+                )}
               </span>
               <span data-scope="attachment-tray" data-part="text">
                 <span data-scope="attachment-tray" data-part="name" data-type="body">

@@ -43,6 +43,10 @@ export interface MediaPlayerProps {
   filled: boolean;
   /** Fill or restore the viewer's window, where the Fullscreen API is not available. */
   onFill(filled: boolean): void;
+  /** Inline media leaves the reader's focus in the conversation. */
+  focusOnMount?: boolean;
+  /** Only set after the reader explicitly presses Play. */
+  startPlaying?: boolean;
 }
 
 interface Snapshot {
@@ -117,6 +121,7 @@ function useSnapshot(media: RefObject<HTMLMediaElement | null>, onFailed: () => 
     element.addEventListener("error", fail);
     sync();
     return () => {
+      element.pause();
       for (const name of MEDIA_EVENTS) element.removeEventListener(name, sync);
       element.removeEventListener("volumechange", remember);
       element.removeEventListener("error", fail);
@@ -131,19 +136,24 @@ const VOLUME_ICONS: Readonly<Record<VolumeGlyph, ReactElement>> = {
   high: <Volume2 aria-hidden="true" />,
 };
 
-export function MediaPlayer({ kind, url, fileName, onFailed, filled, onFill }: MediaPlayerProps) {
+export function MediaPlayer({ kind, url, fileName, onFailed, filled, onFill, focusOnMount = true,
+  startPlaying = false }: MediaPlayerProps) {
   const { messages } = useI18n();
   const text = messages.viewer.player;
   const stageRef = useRef<HTMLDivElement | null>(null);
   const mediaRef = useRef<HTMLMediaElement | null>(null);
   const snapshot = useSnapshot(mediaRef, onFailed);
-  useFocusWhenIdle(stageRef);
+  useFocusWhenIdle(stageRef, focusOnMount);
   const [fullscreen, setFullscreen] = useState(false);
   const [idle, setIdle] = useState(false);
   const idleTimer = useRef<number | null>(null);
   const { playing, time, duration, volume, muted } = snapshot;
   const video = kind === "video";
   const expanded = fullscreen || filled;
+
+  useEffect(() => {
+    if (startPlaying) void mediaRef.current?.play().catch(() => undefined);
+  }, [startPlaying]);
 
   useEffect(() => {
     const onChange = () => setFullscreen(document.fullscreenElement === stageRef.current);

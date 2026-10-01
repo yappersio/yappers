@@ -8,9 +8,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { dmSharedContent } from "../../../bridge/dmAttachmentsBridge";
+import { storedAttachmentThumbnail } from "../../../bridge/attachmentThumbnailsBridge";
 import { formatBytes } from "../../../i18n/format";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { AttachmentViewer } from "../../../shared/ui/viewer/AttachmentViewer";
+import { AttachmentThumbnail } from "../../../shared/ui/viewer/AttachmentThumbnail";
+import { detectFileKind } from "../../../shared/files/fileKind";
+import { FileTypeIcon } from "../../../shared/ui/viewer/FileTypeIcon";
 import { toast } from "../../../shared/ui/overlay/toast";
 import { useLinkOpener } from "../../messageBody/linkOpen";
 import { scopedFileKind } from "../../scopedSpaces/ScopedMessageAttachmentView";
@@ -222,6 +226,21 @@ function DmSharedFile({
   return (
     <SharedFileItem
       layout={layout}
+      thumbnail={layout !== "tile" ? undefined : (
+        <AttachmentThumbnail identity={`${accountId}:${peerAccountId}:${row.key}`} fileName={row.fileName}
+          mediaType={row.mediaType} sizeBytes={row.sizeBytes} enabled={state === "available" || state === "downloadable"}
+          available={state === "available"}
+          load={async (live) => {
+            if (state !== "available" && (await dmTransfers.download(target)).kind !== "done") {
+              throw new Error("attachment_thumbnail_download_failed");
+            }
+            if (!live()) return null;
+            return (await storedAttachmentThumbnail({ kind: "directMessage", peerAccountId,
+              deliveryId: row.origin.deliveryId, contentId: attachment.contentId }))?.url ?? null;
+          }}>
+          <FileTypeIcon icon={detectFileKind(row.fileName, row.mediaType).icon} />
+        </AttachmentThumbnail>
+      )}
       fileName={row.fileName}
       mediaType={row.mediaType}
       meta={[

@@ -2,6 +2,7 @@ import { Download } from "lucide-react";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 
 import { previewScopedAttachment } from "../../bridge/scopedAttachmentsBridge";
+import { storedAttachmentThumbnail } from "../../bridge/attachmentThumbnailsBridge";
 import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
 import { formatBytes } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -13,6 +14,7 @@ import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { AttachmentViewer, type ViewerSaveResult } from "../../shared/ui/viewer/AttachmentViewer";
 import type { ViewerSource } from "../../shared/ui/viewer/previewContent";
+import { InlineAttachmentMedia } from "../../shared/ui/viewer/InlineAttachmentMedia";
 
 import { downloadScopedAttachment, saveScopedAttachment } from "./scopedAttachmentReceiveActions";
 import { scopedAttachmentCardState } from "./scopedTimelineAdapter";
@@ -46,8 +48,8 @@ export function scopedAttachmentViewerSource(
 
 /**
  * One received attachment as P1E's fixed-size card (design-system 6.49,
- * Appendix B: the DTO carries no dimensions or bytes, so the card itself
- * never previews): the meta line gives the file's type, its size and, for a
+ * Appendix B): eligible images and user-requested audio get a reserved
+ * inline preview; the card's meta line gives the file's type, its size and, for a
  * file already on this device, "Saved offline"; the action is an icon button
  * -- `available` saves to a folder the user picks, `not_downloaded` fetches
  * its ciphertext (the channel's invalidation then refetches the page and
@@ -71,11 +73,13 @@ export function scopedAttachmentViewerSource(
  * never changes while the attachment does not. Other looks draw neither.
  */
 export function ScopedMessageAttachmentView({
+  accountId,
   spaceId,
   channelId,
   createOperationId,
   attachment,
 }: {
+  accountId: string;
   spaceId: string;
   channelId: string;
   createOperationId: string;
@@ -95,8 +99,8 @@ export function ScopedMessageAttachmentView({
     [spaceId, channelId, createOperationId, attachment],
   );
 
-  async function run(kind: Exclude<Busy, "idle">) {
-    if (busy !== "idle") return;
+  async function run(kind: Exclude<Busy, "idle">): Promise<boolean> {
+    if (busy !== "idle") return false;
     generation.current += 1;
     const mine = generation.current;
     setBusy(kind);
@@ -108,16 +112,17 @@ export function ScopedMessageAttachmentView({
         createOperationId,
         attachment.originOperationId,
       );
-      if (mine !== generation.current) return;
+      if (mine !== generation.current) return false;
       setBusy("idle");
       if (!result.ok) setNote({ tone: "danger", text: text.errorMessage(result.errorCode) });
-      return;
+      return result.ok;
     }
     const result = await saveScopedAttachment(spaceId, channelId, createOperationId, attachment.originOperationId);
-    if (mine !== generation.current) return;
+    if (mine !== generation.current) return false;
     setBusy("idle");
     if (!result.ok) setNote({ tone: "danger", text: text.errorMessage(result.errorCode) });
     else if (result.destination !== null) setNote({ tone: "positive", text: text.attachmentSaved(result.destination) });
+    return result.ok;
   }
 
   async function saveFromViewer(): Promise<ViewerSaveResult> {
@@ -173,6 +178,11 @@ export function ScopedMessageAttachmentView({
     .join(" \u00b7 ");
 
   return (
+    <InlineAttachmentMedia identity={`${accountId}:${spaceId}:${channelId}:${createOperationId}:${attachment.originOperationId}`}
+      source={viewerSource} available={attachment.state === "available"} downloadable={attachment.state === "not_downloaded"}
+      download={() => run("downloading")} onOpen={() => setViewer("open")}
+      thumbnail={async () => (await storedAttachmentThumbnail({ kind: "spaceChannel", spaceId, channelId,
+        createOperationId, originOperationId: attachment.originOperationId }))?.url ?? null}>
     <div
       data-scope="space-attachment"
       data-part="root"
@@ -216,5 +226,6 @@ export function ScopedMessageAttachmentView({
         />
       )}
     </div>
+    </InlineAttachmentMedia>
   );
 }

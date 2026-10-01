@@ -1,0 +1,82 @@
+import { invoke } from "@tauri-apps/api/core";
+
+import { assertSpaceAttachmentSelectionToken } from "./backend";
+import { assertSafeCount, assertScopedId, exactKeys, record, U32_MAX } from "./scopedValidation";
+
+export type AttachmentThumbnailTarget =
+  | { kind: "spaceChannel"; spaceId: string; channelId: string }
+  | { kind: "directMessage"; peerAccountId: string };
+
+export type StoredAttachmentThumbnailTarget =
+  | { kind: "spaceChannel"; spaceId: string; channelId: string; createOperationId: string; originOperationId: string }
+  | { kind: "directMessage"; peerAccountId: string; deliveryId: string; contentId: string };
+
+export interface AttachmentSelectionThumbnail {
+  url: string;
+  width: number;
+  height: number;
+}
+
+const MAX_PNG_BYTES = 320 * 1_024;
+
+/** Native selection bytes remain native; only a bounded, metadata-free PNG reaches the tray. */
+export async function attachmentSelectionThumbnail(
+  target: AttachmentThumbnailTarget,
+  selection: { selectionToken: string; generation: number },
+  attachmentIndex: number,
+): Promise<AttachmentSelectionThumbnail | null> {
+  if (target.kind === "spaceChannel") {
+    exactKeys(record(target, "Attachment thumbnail target"), ["kind", "spaceId", "channelId"], "Attachment thumbnail target");
+    assertScopedId(target.spaceId, "spaceId");
+    assertScopedId(target.channelId, "channelId");
+  } else if (target.kind === "directMessage") {
+    exactKeys(record(target, "Attachment thumbnail target"), ["kind", "peerAccountId"], "Attachment thumbnail target");
+    assertScopedId(target.peerAccountId, "peerAccountId");
+  } else {
+    throw new Error("Attachment thumbnail target is invalid");
+  }
+  assertSpaceAttachmentSelectionToken(selection.selectionToken);
+  assertSafeCount(selection.generation, "generation", U32_MAX);
+  assertSafeCount(attachmentIndex, "attachmentIndex", U32_MAX);
+  const value = await invoke<unknown>("attachment_selection_thumbnail", {
+    target, selectionToken: selection.selectionToken, generation: selection.generation, attachmentIndex,
+  });
+  return parseThumbnail(value);
+}
+
+/** Same authorization as manual previews, with native dimension/allocation limits before decode. */
+export async function storedAttachmentThumbnail(target: StoredAttachmentThumbnailTarget): Promise<AttachmentSelectionThumbnail | null> {
+  if (target.kind === "spaceChannel") {
+    exactKeys(record(target, "Stored thumbnail target"),
+      ["kind", "spaceId", "channelId", "createOperationId", "originOperationId"], "Stored thumbnail target");
+    for (const key of ["spaceId", "channelId", "createOperationId", "originOperationId"] as const) {
+      assertScopedId(target[key], key);
+    }
+  } else if (target.kind === "directMessage") {
+    exactKeys(record(target, "Stored thumbnail target"), ["kind", "peerAccountId", "deliveryId", "contentId"], "Stored thumbnail target");
+    assertScopedId(target.peerAccountId, "peerAccountId");
+    assertScopedId(target.contentId, "contentId");
+    if (typeof target.deliveryId !== "string" || !/^[0-9a-f]{32}$/u.test(target.deliveryId)) throw new Error("deliveryId is invalid");
+  } else {
+    throw new Error("Stored thumbnail target is invalid");
+  }
+  return parseThumbnail(await invoke<unknown>("attachment_stored_thumbnail", { target }));
+}
+
+function parseThumbnail(value: unknown): AttachmentSelectionThumbnail | null {
+  if (value === null) return null;
+  const response = record(value, "Attachment thumbnail");
+  exactKeys(response, ["bytesBase64", "mimeType", "width", "height"], "Attachment thumbnail");
+  assertSafeCount(response.width, "width", 256);
+  assertSafeCount(response.height, "height", 256);
+  if (response.width === 0 || response.height === 0 || response.mimeType !== "image/png" ||
+    typeof response.bytesBase64 !== "string" || response.bytesBase64.length > Math.ceil(MAX_PNG_BYTES / 3) * 4 ||
+    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(response.bytesBase64)) {
+    throw new Error("Attachment thumbnail is invalid");
+  }
+  const bytes = atob(response.bytesBase64);
+  if (bytes.length > MAX_PNG_BYTES || !bytes.startsWith("\x89PNG\r\n\x1a\n")) {
+    throw new Error("Attachment thumbnail is invalid");
+  }
+  return { url: `data:image/png;base64,${response.bytesBase64}`, width: response.width, height: response.height };
+}

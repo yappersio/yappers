@@ -19,6 +19,7 @@ mod account_sync_runtime;
 mod account_view_publication;
 mod activity;
 mod app_password;
+mod attachment_thumbnail;
 mod audio_control_authoring;
 mod audio_runtime;
 mod content_cancel;
@@ -101,6 +102,10 @@ mod stream_progress;
 mod stream_runtime;
 mod supported_friend_content;
 pub mod sync;
+
+pub use attachment_thumbnail::{
+    ATTACHMENT_THUMBNAIL_INPUT_MAX_BYTES, AttachmentThumbnail, attachment_thumbnail,
+};
 
 use std::{
     collections::BTreeMap,

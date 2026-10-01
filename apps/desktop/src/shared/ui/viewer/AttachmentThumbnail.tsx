@@ -1,0 +1,72 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+
+import { inlineAttachmentKind } from "./inlineAttachmentPreview";
+import { useVisibleAttachment } from "./useVisibleAttachment";
+
+/** The glyph's existing box is also the picture's box; an unsupported or failed image keeps its glyph. */
+export function AttachmentThumbnail({ identity, fileName, mediaType, sizeBytes, enabled = true, available = true, load, children }: {
+  identity: string;
+  fileName: string;
+  mediaType: string;
+  sizeBytes: number;
+  enabled?: boolean;
+  /** Stored media availability; a fresh manual Download can recover a failed request. */
+  available?: boolean;
+  /** Already bounded by the native decoder; never raw sender-controlled source bytes. */
+  load(live: () => boolean): Promise<string | null>;
+  children: ReactNode;
+}) {
+  const root = useRef<HTMLSpanElement>(null);
+  const observed = useRef(false);
+  const visible = useVisibleAttachment(root, observed, identity);
+  const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const eligible = inlineAttachmentKind({ fileName, mediaType, sizeBytes }) === "image";
+  const attempt = useRef({ identity, started: false, terminal: false, result: null as Promise<string | null> | null });
+  const lastAvailable = useRef(available);
+  const availabilityLost = useRef(false);
+  const [seen, setSeen] = useState(identity);
+  if (seen !== identity) {
+    setSeen(identity);
+    setUrl(null);
+    setFailed(false);
+    attempt.current = { identity, started: false, terminal: false, result: null };
+    lastAvailable.current = available;
+    availabilityLost.current = false;
+  } else if (lastAvailable.current !== available) {
+    lastAvailable.current = available;
+    availabilityLost.current = !available;
+    setUrl(null);
+    if (available && !failed && !attempt.current.terminal) {
+      attempt.current = { identity, started: false, terminal: false, result: null };
+    }
+  }
+  useEffect(() => {
+    if (!visible || !observed.current || !enabled || !eligible || (availabilityLost.current && !available)) return undefined;
+    let live = true;
+    let settled = false;
+    const mine = attempt.current;
+    if (!attempt.current.started) {
+      attempt.current.started = true;
+      attempt.current.result = loadRef.current(() => live).then((result) => {
+        if (result === null && live) mine.terminal = true;
+        return result;
+      }).catch(() => null);
+    }
+    void attempt.current.result?.then((result) => {
+      settled = true;
+      if (live) setUrl(result);
+    });
+    return () => {
+      live = false;
+      if (!settled && attempt.current === mine) attempt.current = { identity, started: false, terminal: false, result: null };
+    };
+  }, [visible, enabled, eligible, identity, available]);
+  return (
+    <span ref={root} data-scope="attachment-thumbnail" data-part="root" aria-hidden="true">
+      {url !== null && !failed ? <img src={url} alt="" onError={() => setFailed(true)} /> : children}
+    </span>
+  );
+}

@@ -343,12 +343,15 @@
 }
 
 [data-scope="shared-item"][data-layout="tile"] [data-part="text"] {
-  justify-items: center;
+  justify-items: start;
   inline-size: 100%;
 }
 
 [data-scope="shared-item"][data-layout="tile"] [data-part="name"] {
-  justify-content: center;
+  justify-content: flex-start;
+  inline-size: 100%;
+  min-inline-size: 0;
+  text-align: start;
   font-size: 12px;
 }
 

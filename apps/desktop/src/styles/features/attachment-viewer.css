@@ -562,6 +562,74 @@
 }
 
 /* ------------------------------------------------------------------------------------------ */
+/* Inline images/audio keep their box through loading, decoding and fallback. */
+[data-scope="inline-attachment"][data-part="root"] {
+  inline-size: min(360px, 100%);
+  block-size: 248px;
+  overflow: hidden;
+  border-radius: var(--hub-viewer-well-radius, var(--hub-radius-lg));
+}
+[data-scope="inline-attachment"][data-part="root"][data-kind="audio"] { block-size: 156px; }
+[data-scope="inline-attachment"][data-part="body"] {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: var(--hub-space-2);
+  block-size: 100%;
+}
+[data-scope="inline-attachment"][data-part="placeholder"] {
+  display: grid;
+  flex: 1;
+  min-block-size: 0;
+  place-items: center;
+  border-radius: inherit;
+  background: var(--hub-viewer-well-bg, var(--hub-surface-reading-solid));
+  color: var(--hub-text-tertiary);
+}
+[data-scope="inline-attachment"][data-part="placeholder"] > svg { inline-size: 32px; block-size: 32px; }
+[data-scope="inline-attachment"][data-part="image-open"] {
+  display: grid;
+  flex: 1;
+  min-block-size: 0;
+  inline-size: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  background: var(--hub-viewer-well-bg, var(--hub-surface-reading-solid));
+  cursor: pointer;
+}
+[data-scope="inline-attachment"][data-part="image-open"] img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+}
+[data-scope="inline-attachment"][data-part="file"] { flex: none; }
+[data-scope="inline-attachment"] [data-scope="viewer-player"][data-part="root"] {
+  flex: 1;
+  min-block-size: 0;
+}
+[data-scope="inline-attachment"] [data-scope="viewer-player"][data-kind="audio"] [data-part="stage"] {
+  grid-template-rows: minmax(0, 1fr);
+  padding: var(--hub-space-2);
+  gap: 0;
+}
+[data-scope="inline-attachment"] [data-scope="viewer-player"][data-part="cover"] { display: none; }
+[data-scope="inline-attachment"] [data-scope="viewer-player"][data-part="volume"] { flex-basis: 48px; }
+[data-scope="attachment-thumbnail"][data-part="root"] {
+  display: grid;
+  inline-size: 100%;
+  block-size: 100%;
+  place-items: center;
+  border-radius: inherit;
+  overflow: hidden;
+}
+[data-scope="attachment-thumbnail"][data-part="root"] > :is(img, svg) {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
 /* The composer's tray: a row of fixed-size cards that scrolls sideways. It grows the composer  */
 /* upward (the slot sits above the input); the cards arrive with opacity and a short rise.      */
 

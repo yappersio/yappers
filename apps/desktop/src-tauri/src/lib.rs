@@ -1,4 +1,5 @@
 mod app_lock_commands;
+mod attachment_thumbnail_commands;
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 pub mod audio;
 mod commands;
@@ -234,6 +235,8 @@ pub fn run() {
             scoped_attachment_commands::scoped_fetch_attachment,
             scoped_attachment_commands::scoped_export_attachment,
             scoped_attachment_commands::scoped_preview_attachment,
+            attachment_thumbnail_commands::attachment_selection_thumbnail,
+            attachment_thumbnail_commands::attachment_stored_thumbnail,
             scoped_moderation_commands::scoped_kick_member,
             scoped_moderation_commands::scoped_ban_member,
             scoped_moderation_commands::scoped_unban_member,

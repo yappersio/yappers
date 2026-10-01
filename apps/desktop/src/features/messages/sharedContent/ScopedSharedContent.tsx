@@ -5,13 +5,17 @@
 // (a card in the timeline learns through the channel's invalidation). A link asks before it opens,
 // and "Show in chat" hands the message to the channel, which loads older pages until it is there.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { scopedSharedContent } from "../../../bridge/dmAttachmentsBridge";
+import { storedAttachmentThumbnail } from "../../../bridge/attachmentThumbnailsBridge";
 import { formatBytes } from "../../../i18n/format";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { toast } from "../../../shared/ui/overlay/toast";
 import { AttachmentViewer } from "../../../shared/ui/viewer/AttachmentViewer";
+import { AttachmentThumbnail } from "../../../shared/ui/viewer/AttachmentThumbnail";
+import { detectFileKind } from "../../../shared/files/fileKind";
+import { FileTypeIcon } from "../../../shared/ui/viewer/FileTypeIcon";
 import { useLinkOpener } from "../../messageBody/linkOpen";
 import {
   scopedAttachmentViewerSource,
@@ -141,14 +145,15 @@ export function ScopedSharedContent({
   function remember(originOperationId: string, entry: Local): void {
     setLocal((held) => new Map(held).set(originOperationId, entry));
   }
-  async function download(row: ScopedSharedFileRow): Promise<void> {
+  async function download(row: ScopedSharedFileRow): Promise<boolean> {
     const id = row.origin.attachment.originOperationId;
-    if (running.current.has(id)) return;
+    if (running.current.has(id)) return false;
     running.current.add(id);
     remember(id, { kind: "downloading" });
     const result = await downloadScopedAttachment(spaceId, channelId, row.origin.createOperationId, id);
     running.current.delete(id);
     remember(id, result.ok ? { kind: "available" } : { kind: "failed", code: result.errorCode });
+    return result.ok;
   }
   async function save(
     row: ScopedSharedFileRow,
@@ -193,6 +198,27 @@ export function ScopedSharedContent({
               jumpNote={showInChat.note(row.key, text)}
               onOpen={() => setViewing({ row, open: true })}
               onDownload={() => void download(row)}
+              thumbnail={layout !== "tile" ? undefined : (
+                <AttachmentThumbnail identity={`${naming.localAccountId}:${spaceId}:${channelId}:${row.key}`}
+                  fileName={row.fileName} mediaType={row.mediaType} sizeBytes={row.sizeBytes}
+                  enabled={local.get(row.origin.attachment.originOperationId)?.kind === "available" ||
+                    row.origin.attachment.state === "available" ||
+                    (!local.has(row.origin.attachment.originOperationId) && row.origin.attachment.state === "not_downloaded")}
+                  available={local.get(row.origin.attachment.originOperationId)?.kind === "available" ||
+                    row.origin.attachment.state === "available"}
+                  load={async (live) => {
+                    if (row.origin.attachment.state !== "available" &&
+                      local.get(row.origin.attachment.originOperationId)?.kind !== "available" && !(await download(row))) {
+                      throw new Error("attachment_thumbnail_download_failed");
+                    }
+                    if (!live()) return null;
+                    return (await storedAttachmentThumbnail({ kind: "spaceChannel", spaceId, channelId,
+                      createOperationId: row.origin.createOperationId,
+                      originOperationId: row.origin.attachment.originOperationId }))?.url ?? null;
+                  }}>
+                  <FileTypeIcon icon={detectFileKind(row.fileName, row.mediaType).icon} />
+                </AttachmentThumbnail>
+              )}
               onSave={async () => {
                 const result = await save(row);
                 if (!result.ok) {
@@ -245,6 +271,7 @@ function ScopedSharedFile({
   onOpen,
   onDownload,
   onSave,
+  thumbnail,
 }: {
   row: ScopedSharedFileRow;
   layout: "tile" | "row";
@@ -255,6 +282,7 @@ function ScopedSharedFile({
   onOpen(): void;
   onDownload(): void;
   onSave(): Promise<void>;
+  thumbnail?: ReactNode;
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.sharedContent;
@@ -283,6 +311,7 @@ function ScopedSharedFile({
   return (
     <SharedFileItem
       layout={layout}
+      thumbnail={thumbnail}
       fileName={row.fileName}
       mediaType={row.mediaType}
       meta={[

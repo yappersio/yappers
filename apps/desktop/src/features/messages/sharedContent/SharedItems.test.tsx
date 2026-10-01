@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "../../../i18n/I18nProvider";
-import { byRole } from "../../../test/markup";
+import { byRole, hasPart } from "../../../test/markup";
 
 import {
   SharedFileItem,
@@ -37,6 +37,16 @@ function file(overrides: Partial<SharedFileItemProps> = {}): string {
 }
 
 describe("SharedFileItem (test round 1, T23)", () => {
+  it("keeps the media thumbnail in the glyph slot and retains the isolated full file name", () => {
+    const name = "a-very-long-file-name-that-needs-room-for-its-extension.png";
+    const html = file({ layout: "tile", fileName: name, mediaType: "image/png", primaryLabel: `Open ${name}`,
+      thumbnail: <span data-scope="attachment-thumbnail" data-part="root">picture</span> });
+    expect(html).toContain('data-scope="attachment-thumbnail"');
+    expect(hasPart(html, "file-name", "start")).toBe(true);
+    expect(hasPart(html, "file-name", "end")).toBe(true);
+    expect(html).toContain(".png");
+    expect(byRole(html, "button", `Open ${name}`)).not.toBeNull();
+  });
   it("is one main button beside its own actions, never inside it", () => {
     const html = file({ save: { label: "Save report.pdf", busy: false, onSave: () => undefined } });
     expect(byRole(html, "button", "Open report.pdf")).not.toBeNull();

@@ -801,16 +801,18 @@ impl DesktopState {
             delivery_id,
             content_id,
             SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES,
+            false,
         )
         .await
     }
 
-    async fn dm_preview_attachment_within(
+    pub(super) async fn dm_preview_attachment_within(
         &self,
         peer_account_id: String,
         delivery_id: String,
         content_id: String,
         max_bytes: u64,
+        validate_only: bool,
     ) -> Result<Vec<u8>, DesktopStateError> {
         let _content_operation = self
             .app
@@ -833,6 +835,23 @@ impl DesktopState {
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
             return Err(DesktopStateError::StateUnavailable);
+        }
+        if validate_only {
+            let result = direct_message_attachment(
+                &self.app,
+                device.signing_device(),
+                device.identity().account_id(),
+                peer_account,
+                delivery_id,
+                content_id,
+            )
+            .map_err(|error| dm_error(dm_attachment_error_kind(&error)));
+            device.lock();
+            let attachment = result?;
+            if !attachment.available {
+                return Err(dm_error(DmAttachmentErrorKind::NotDownloaded));
+            }
+            return Ok(Vec::new());
         }
         let result = preview_direct_message_attachment(
             &self.app,
@@ -1315,6 +1334,7 @@ mod tests {
                         delivery_id.clone(),
                         content_id.to_owned(),
                         max_bytes,
+                        false,
                     )
                 };
                 assert!(matches!(
@@ -1323,6 +1343,11 @@ mod tests {
                         DmAttachmentErrorKind::NotDownloaded
                     ))
                 ));
+                let thumbnail_target = super::super::super::attachment_thumbnails::StoredAttachmentThumbnailTarget::DirectMessage {
+                    peer_account_id: account_a.clone(), delivery_id: delivery_id.clone(), content_id: picture_id.clone(),
+                };
+                assert!(matches!(state_b.attachment_stored_thumbnail(thumbnail_target.clone()).await,
+                    Err(DesktopStateError::DmAttachment(DmAttachmentErrorKind::NotDownloaded))));
 
                 for _ in 0..2 {
                     let fetched = state_b
@@ -1339,6 +1364,8 @@ mod tests {
                     preview(&picture_id, 1024).await.unwrap(),
                     b"not really a picture"
                 );
+                assert!(state_b.attachment_stored_thumbnail(thumbnail_target).await.unwrap().is_none(),
+                    "a downloaded file falsely labelled PNG falls back without raw image IPC");
                 assert!(matches!(
                     preview(&picture_id, 4).await,
                     Err(DesktopStateError::DmAttachment(

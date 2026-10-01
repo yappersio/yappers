@@ -886,6 +886,27 @@ impl DesktopState {
         create_operation_id: String,
         origin_operation_id: String,
     ) -> Result<Vec<u8>, DesktopStateError> {
+        self.scoped_preview_attachment_within(
+            space_id,
+            channel_id,
+            create_operation_id,
+            origin_operation_id,
+            SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES,
+            false,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn scoped_preview_attachment_within(
+        &self,
+        space_id: String,
+        channel_id: String,
+        create_operation_id: String,
+        origin_operation_id: String,
+        max_bytes: u64,
+        validate_only: bool,
+    ) -> Result<Vec<u8>, DesktopStateError> {
         // Lease first, as `scoped_export_attachment` does -- input parsing
         // comes after, not before.
         let _content_operation = self
@@ -919,6 +940,8 @@ impl DesktopState {
                 channel_id,
                 create_operation_id,
                 origin_operation_id,
+                max_bytes,
+                validate_only,
             )
             .await;
         device.lock();
@@ -929,6 +952,7 @@ impl DesktopState {
     /// split out for the same reason as
     /// [`Self::resolve_and_export_scoped_attachment`]: the device-unlock and
     /// operations-lock dance stays visible at a glance in the method above.
+    #[allow(clippy::too_many_arguments)]
     async fn resolve_and_preview_scoped_attachment(
         &self,
         device: &DeviceKeyBundle,
@@ -937,6 +961,8 @@ impl DesktopState {
         channel_id: RoomChannelId,
         create_operation_id: RoomOperationId,
         origin_operation_id: RoomOperationId,
+        max_bytes: u64,
+        validate_only: bool,
     ) -> Result<Vec<u8>, DesktopStateError> {
         let scoped = self.app.scoped_rooms();
         let view = scoped
@@ -944,6 +970,9 @@ impl DesktopState {
             .map_err(map_scoped_projection_error)?
             .ok_or(DesktopStateError::Scoped(ScopedErrorKind::NotFound))?;
         require_scoped_previewable_attachment(view.content, origin_operation_id)?;
+        if validate_only {
+            return Ok(Vec::new());
+        }
         scoped
             .preview_scoped_attachment(
                 device,
@@ -951,7 +980,7 @@ impl DesktopState {
                 room_id,
                 channel_id,
                 origin_operation_id,
-                SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES,
+                max_bytes,
             )
             .await
             .map_err(map_scoped_room_error)
@@ -1240,6 +1269,80 @@ mod tests {
             create_operation_id,
             origin_operation_id,
         )
+    }
+
+    #[tokio::test]
+    async fn stored_thumbnail_is_bounded_and_rechecks_message_tombstone_and_reference() {
+        use super::super::attachment_thumbnails::StoredAttachmentThumbnailTarget;
+
+        let (_directory, state) = ready_state().await;
+        let (space_id, channel_id, create_operation_id, origin_operation_id) =
+            send_attachment_note(&state, include_bytes!("../../icons/icon.png")).await;
+        let target = StoredAttachmentThumbnailTarget::SpaceChannel {
+            space_id: space_id.clone(),
+            channel_id: channel_id.clone(),
+            create_operation_id: create_operation_id.clone(),
+            origin_operation_id: origin_operation_id.clone(),
+        };
+        let thumbnail = state
+            .attachment_stored_thumbnail(target.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        let json = serde_json::to_value(thumbnail).unwrap();
+        assert_eq!(json["mimeType"], "image/png");
+        assert!(json["width"].as_u64().unwrap() <= 256 && json["height"].as_u64().unwrap() <= 256);
+        assert!(
+            data_encoding::BASE64
+                .decode(json["bytesBase64"].as_str().unwrap().as_bytes())
+                .unwrap()
+                .len()
+                <= 320 * 1024
+        );
+        let foreign = StoredAttachmentThumbnailTarget::SpaceChannel {
+            space_id: space_id.clone(),
+            channel_id: channel_id.clone(),
+            create_operation_id: create_operation_id.clone(),
+            origin_operation_id: "ff".repeat(32),
+        };
+        assert!(matches!(
+            state.attachment_stored_thumbnail(foreign).await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::NotFound))
+        ));
+        state
+            .scoped_delete_message(space_id, channel_id, create_operation_id)
+            .await
+            .unwrap();
+        assert!(matches!(
+            state.attachment_stored_thumbnail(target).await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected))
+        ));
+    }
+
+    #[tokio::test]
+    async fn stored_thumbnail_plaintext_over_the_small_cap_returns_no_original_bytes() {
+        use super::super::attachment_thumbnails::StoredAttachmentThumbnailTarget;
+
+        let (_directory, state) = ready_state().await;
+        let (space_id, channel_id, create_operation_id, origin_operation_id) =
+            send_attachment_note(
+                &state,
+                &vec![0; hub_app::ATTACHMENT_THUMBNAIL_INPUT_MAX_BYTES + 1],
+            )
+            .await;
+        let target = StoredAttachmentThumbnailTarget::SpaceChannel {
+            space_id,
+            channel_id,
+            create_operation_id,
+            origin_operation_id,
+        };
+        assert!(
+            state
+                .attachment_stored_thumbnail(target)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// Plan slice T4: a downloaded attachment previews to exactly its

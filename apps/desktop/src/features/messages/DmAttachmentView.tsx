@@ -2,6 +2,7 @@ import { Download, RotateCcw } from "lucide-react";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 
 import { previewDmAttachment, type DmAttachmentSnapshot } from "../../bridge/dmAttachmentsBridge";
+import { storedAttachmentThumbnail } from "../../bridge/attachmentThumbnailsBridge";
 import { formatBytes } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import { displayFileName } from "../../shared/files/fileKind";
@@ -12,6 +13,7 @@ import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { AttachmentViewer, type ViewerSaveResult } from "../../shared/ui/viewer/AttachmentViewer";
 import type { ViewerSource } from "../../shared/ui/viewer/previewContent";
+import { InlineAttachmentMedia } from "../../shared/ui/viewer/InlineAttachmentMedia";
 import { scopedFileKind } from "../scopedSpaces/ScopedMessageAttachmentView";
 
 import { dmAttachmentCardState, dmFetchRetryable } from "./dmAttachmentModel";
@@ -48,7 +50,7 @@ export function dmAttachmentNote(
 
 /**
  * One file of a direct message as P1E's fixed-size card (design-system 6.49), the DM twin of a
- * channel message's (`ScopedMessageAttachmentView`, whose anatomy hooks it shares, so every look
+ * channel message's (`ScopedMessageAttachmentView`, whose card and bounded inline-media anatomy it shares, so every look
  * draws both alike). The action is an icon button: `available` saves to a folder the user picks,
  * `not_downloaded` downloads from the sender's device, `downloading` shows a spinner in the same
  * box, and `failed` offers another try with the reason in the card's line ("The sender's device is
@@ -173,6 +175,11 @@ export function DmAttachmentView({
     .join(" \u{b7} ");
 
   return (
+    <InlineAttachmentMedia identity={`${accountId}:${peerAccountId}:${deliveryId}:${attachment.contentId}`}
+      source={viewerSource} available={shown.state === "available"} downloadable={shown.state === "not_downloaded"}
+      download={async () => (await dmTransfers.download(target)).kind === "done"} onOpen={() => setViewer("open")}
+      thumbnail={async () => (await storedAttachmentThumbnail({ kind: "directMessage", peerAccountId,
+        deliveryId, contentId: attachment.contentId }))?.url ?? null}>
     <div
       data-scope="space-attachment"
       data-part="root"
@@ -216,5 +223,6 @@ export function DmAttachmentView({
         />
       )}
     </div>
+    </InlineAttachmentMedia>
   );
 }

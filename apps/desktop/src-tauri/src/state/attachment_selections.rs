@@ -553,6 +553,45 @@ impl AttachmentSelectionRegistry {
         }))
     }
 
+    /// Reads one selected file without acquiring or consuming the selection.
+    /// In particular, inspecting an expired token never deletes staged files.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn thumbnail_file(
+        &self,
+        token: &str,
+        account_id: AccountId,
+        session_id: u64,
+        target: SelectionTarget,
+        expected_generation: u32,
+        attachment_index: u32,
+        now_ms: u64,
+    ) -> Result<SelectedAttachment, AttachmentSelectionError> {
+        validate_selection_token(token)?;
+        let binding = SelectionBinding {
+            account_id,
+            session_id,
+            target,
+        };
+        let entry = self
+            .entries
+            .get(token)
+            .ok_or(AttachmentSelectionError::Invalid)?;
+        if entry.binding != binding || entry.generation != expected_generation {
+            return Err(AttachmentSelectionError::Invalid);
+        }
+        if entry.expires_at_ms <= now_ms {
+            return Err(AttachmentSelectionError::Expired);
+        }
+        if entry.state != SelectionState::Ready {
+            return Err(AttachmentSelectionError::InUse);
+        }
+        entry
+            .files
+            .get(attachment_index as usize)
+            .cloned()
+            .ok_or(AttachmentSelectionError::Invalid)
+    }
+
     pub(crate) fn acquire(
         &mut self,
         token: &str,

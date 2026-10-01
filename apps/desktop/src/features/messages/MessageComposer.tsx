@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { DM_ATTACHMENTS_TEXT_BYTES } from "../../bridge/dmAttachmentsBridge";
+import { attachmentSelectionThumbnail } from "../../bridge/attachmentThumbnailsBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { COMPOSER_GLYPHS } from "../scopedSpaces/ScopedComposer";
 import { ChatSecurityNote, type ChatSecurityWording } from "../scopedSpaces/ChatSecurityNote";
@@ -241,6 +242,12 @@ export function MessageComposer({
                 fileName: file.fileName,
                 sizeBytes: Number(file.sizeBytes),
               }))}
+              thumbnail={{
+                identity: `${tray.selection.selectionToken}:${tray.selection.generation}`,
+                load: async (index) => (await attachmentSelectionThumbnail(
+                  { kind: "directMessage", peerAccountId }, tray.selection!, index,
+                ))?.url ?? null,
+              }}
               disabled={tray.work !== null}
               removingIndex={tray.work?.kind === "removing" ? tray.work.index : null}
               clearing={tray.work?.kind === "clearing"}

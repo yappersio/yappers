@@ -38,6 +38,7 @@ function render(state: ScopedAttachmentState) {
     <I18nProvider initialPreference="en" systemLanguages={["en"]}>
       <ul>
         <ScopedMessageAttachmentView
+          accountId={"9".repeat(64)}
           spaceId={SPACE_ID}
           channelId={CHANNEL_ID}
           createOperationId={CREATE_OPERATION_ID}
@@ -108,6 +109,7 @@ describe("ScopedMessageAttachmentView opens the viewer (test round 1, T4)", () =
     const html = renderToStaticMarkup(
       <I18nProvider initialPreference="tr" systemLanguages={["tr"]}>
         <ScopedMessageAttachmentView
+          accountId={"9".repeat(64)}
           spaceId={SPACE_ID}
           channelId={CHANNEL_ID}
           createOperationId={CREATE_OPERATION_ID}

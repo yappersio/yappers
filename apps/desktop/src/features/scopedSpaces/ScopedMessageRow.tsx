@@ -374,6 +374,7 @@ export function ScopedMessageRow({
     (attachment) => (
       <ScopedMessageAttachmentView
         key={attachment.originOperationId}
+        accountId={localAccountId}
         spaceId={spaceId}
         channelId={channelId}
         createOperationId={message.createOperationId}

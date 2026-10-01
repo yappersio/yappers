@@ -81,6 +81,7 @@ pub(crate) use deadhand::DeadhandTick;
 use deadhand::DesktopDeadhand;
 pub use deadhand::{DeadhandProofInput, DeadhandStatusResponse};
 mod attachment_selections;
+pub(crate) mod attachment_thumbnails;
 use attachment_selections::AttachmentSelectionRegistry;
 pub use attachment_selections::{
     DiscardSpaceAttachmentSelectionResponse, PickSpaceAttachmentsResponse,
