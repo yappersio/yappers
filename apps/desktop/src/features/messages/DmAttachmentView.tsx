@@ -3,14 +3,20 @@ import { useMemo, useRef, useState, type ReactNode } from "react";
 
 import { previewDmAttachment, type DmAttachmentSnapshot } from "../../bridge/dmAttachmentsBridge";
 import { storedAttachmentThumbnail } from "../../bridge/attachmentThumbnailsBridge";
+import { attachmentSafetyKey, cachedAttachmentSafety, invalidateAttachmentSafety } from "../../bridge/attachmentSafetyBridge";
 import { formatBytes } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import { displayFileName } from "../../shared/files/fileKind";
+import { attachmentMetadataSnapshot, type ExpectedAttachmentMetadata } from "../../shared/files/attachmentSafety";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { HubAttachmentCard } from "../../shared/ui/composite/HubAttachmentCard";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { attachmentSaveError, saveAttachmentSafely, type AttachmentActionTarget } from "../../shared/ui/viewer/attachmentActions";
+import { useAttachmentActionTarget, useAttachmentSafety } from "../../shared/ui/viewer/useAttachmentSafety";
+import { AttachmentSafetyNotice } from "../../shared/ui/viewer/AttachmentSafetyNotice";
 import { AttachmentViewer, type ViewerSaveResult } from "../../shared/ui/viewer/AttachmentViewer";
 import type { ViewerSource } from "../../shared/ui/viewer/previewContent";
 import { InlineAttachmentMedia } from "../../shared/ui/viewer/InlineAttachmentMedia";
@@ -24,12 +30,18 @@ export function dmAttachmentViewerSource(
   peerAccountId: string,
   deliveryId: string,
   attachment: Pick<DmAttachmentSnapshot, "contentId" | "fileName" | "mediaType" | "plaintextBytes">,
+  context?: { accountId: string; senderName: string; actionTarget: AttachmentActionTarget },
 ): ViewerSource {
+  const target = { kind: "directMessage" as const, peerAccountId, deliveryId, contentId: attachment.contentId };
+  const expected = attachmentMetadataSnapshot(attachment);
   return {
-    fileName: attachment.fileName,
-    mediaType: attachment.mediaType,
-    sizeBytes: attachment.plaintextBytes,
-    load: () => previewDmAttachment(peerAccountId, deliveryId, attachment.contentId),
+    fileName: expected.fileName,
+    mediaType: expected.mediaType,
+    sizeBytes: expected.plaintextBytes,
+    ...(context === undefined ? {} : { senderName: context.senderName, actionTarget: context.actionTarget }),
+    inspectSafety: () => context === undefined ? Promise.reject(new Error("attachment_context_unavailable")) : cachedAttachmentSafety(context.accountId, target, expected),
+    invalidateSafety: () => { if (context !== undefined) invalidateAttachmentSafety(context.accountId, target); },
+    load: () => previewDmAttachment(peerAccountId, deliveryId, target.contentId),
   };
 }
 
@@ -67,14 +79,17 @@ export function DmAttachmentView({
   peerAccountId,
   deliveryId,
   attachment,
+  senderName,
 }: {
   accountId: string;
   peerAccountId: string;
   deliveryId: string;
   attachment: DmAttachmentSnapshot;
+  senderName?: string;
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.dmFiles;
+  const confirm = useConfirm();
   const { effective } = useAppearance();
   const Texture = useDecor("Texture");
   const shown = effectiveDmAttachment(attachment, useDmTransfer(attachment.contentId));
@@ -83,11 +98,14 @@ export function DmAttachmentView({
   const [viewer, setViewer] = useState<"never" | "open" | "closed">("never");
   const openRef = useRef<HTMLButtonElement | null>(null);
   const generation = useRef(0);
+  const root = useRef<HTMLDivElement | null>(null);
   const target: DmFileTarget = { accountId, peerAccountId, deliveryId, contentId: attachment.contentId };
+  const actionTarget = useAttachmentActionTarget(accountId, attachmentSafetyKey(accountId, { kind: "directMessage", peerAccountId, deliveryId, contentId: attachment.contentId }, attachmentMetadataSnapshot(attachment)));
   const viewerSource = useMemo(
-    () => dmAttachmentViewerSource(peerAccountId, deliveryId, attachment),
-    [peerAccountId, deliveryId, attachment],
+    () => dmAttachmentViewerSource(peerAccountId, deliveryId, attachment, { accountId, senderName: senderName ?? messages.viewer.safety.sender, actionTarget }),
+    [accountId, peerAccountId, deliveryId, attachment, senderName, messages.viewer.safety.sender, actionTarget],
   );
+  const safety = useAttachmentSafety(viewerSource, shown.state === "available", root);
   const retryable = shown.failure === null || dmFetchRetryable(shown.failure);
 
   async function save() {
@@ -96,16 +114,16 @@ export function DmAttachmentView({
     const mine = generation.current;
     setSaving(true);
     setNote(null);
-    const outcome = await dmTransfers.save(target);
+    const outcome = await saveAttachmentSafely({ source: viewerSource, confirm, text: messages.viewer.safety, save: saveFromViewer });
     if (mine !== generation.current) return;
     setSaving(false);
-    if (outcome.kind === "failed") setNote({ tone: "danger", text: text.errorMessage(outcome.code) });
-    else if (outcome.kind === "saved") setNote({ tone: "positive", text: text.saved(outcome.destination) });
+    if (!outcome.ok) setNote({ tone: "danger", text: outcome.message });
+    else if (outcome.destination !== null) setNote({ tone: "positive", text: text.saved(outcome.destination) });
   }
 
-  async function saveFromViewer(): Promise<ViewerSaveResult> {
-    const outcome = await dmTransfers.save(target);
-    if (outcome.kind === "failed") return { ok: false, message: text.errorMessage(outcome.code) };
+  async function saveFromViewer(expected: ExpectedAttachmentMetadata): Promise<ViewerSaveResult> {
+    const outcome = await dmTransfers.save(target, expected);
+    if (outcome.kind === "failed") return { ok: false, message: attachmentSaveError(outcome.code, text.errorMessage(outcome.code), messages.viewer.safety) };
     return { ok: true, destination: outcome.kind === "saved" ? outcome.destination : null };
   }
 
@@ -181,6 +199,7 @@ export function DmAttachmentView({
       thumbnail={async () => (await storedAttachmentThumbnail({ kind: "directMessage", peerAccountId,
         deliveryId, contentId: attachment.contentId }))?.url ?? null}>
     <div
+      ref={root}
       data-scope="space-attachment"
       data-part="root"
       data-attachment-state={shown.state}
@@ -197,12 +216,14 @@ export function DmAttachmentView({
         />
       )}
       <HubAttachmentCard
+        fullName
         name={attachment.fileName}
         mediaType={attachment.mediaType}
         size={meta}
         state={dmAttachmentCardState(shown.state, retryable)}
         action={action}
         message={note ?? dmAttachmentNote(shown, text)}
+        messageContent={<AttachmentSafetyNotice fileName={attachment.fileName} safety={safety} compact />}
       />
       {/* Relay's kind tag on the icon's corner and its seeded barcode before the download rail. */}
       {effective.experience === "relay" && kind.length > 0 && (

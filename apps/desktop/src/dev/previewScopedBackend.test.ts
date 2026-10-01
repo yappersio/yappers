@@ -468,6 +468,7 @@ describe("preview scoped backend messages", () => {
       TOKYO_GENERAL,
       withItinerary.createOperationId,
       attachment.originOperationId,
+      { fileName: attachment.fileName, mediaType: attachment.mediaType, plaintextBytes: attachment.plaintextBytes },
     );
     expect(exported?.fileBytes).toBe(attachment.plaintextBytes);
   });

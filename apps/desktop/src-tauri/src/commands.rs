@@ -155,6 +155,8 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceAttachmentSourceUnavailable => {
                 "space_attachment_source_unavailable"
             }
+            DesktopStateError::AttachmentProtectionFailed => "attachment_protection_failed",
+            DesktopStateError::AttachmentSaveIntentChanged => "attachment_save_intent_changed",
             DesktopStateError::SpaceAttachmentSelectionFull => "space_attachment_selection_full",
             DesktopStateError::SpaceAttachmentPasteTooLarge => "space_attachment_paste_too_large",
             DesktopStateError::SpaceAttachmentPasteInvalid => "space_attachment_paste_invalid",

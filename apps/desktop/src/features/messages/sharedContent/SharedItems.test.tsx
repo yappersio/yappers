@@ -42,8 +42,8 @@ describe("SharedFileItem (test round 1, T23)", () => {
     const html = file({ layout: "tile", fileName: name, mediaType: "image/png", primaryLabel: `Open ${name}`,
       thumbnail: <span data-scope="attachment-thumbnail" data-part="root">picture</span> });
     expect(html).toContain('data-scope="attachment-thumbnail"');
-    expect(hasPart(html, "file-name", "start")).toBe(true);
-    expect(hasPart(html, "file-name", "end")).toBe(true);
+    expect(hasPart(html, "file-name", "full")).toBe(true);
+    expect(html).toContain('dir="ltr"');
     expect(html).toContain(".png");
     expect(byRole(html, "button", `Open ${name}`)).not.toBeNull();
   });

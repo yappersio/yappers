@@ -1,4 +1,5 @@
 import { splitFileName } from "../composite/HubAttachmentCard";
+import { visibleAttachmentName } from "../../files/attachmentSafety";
 
 /**
  * A file name that shortens in the middle: the start gives way with an
@@ -7,7 +8,8 @@ import { splitFileName } from "../composite/HubAttachmentCard";
  * plain text in its own direction without bidi controls
  * (`splitFileName`, as the attachment card does).
  */
-export function FileNameText({ name }: { name: string }) {
+export function FileNameText({ name, full = false }: { name: string; full?: boolean }) {
+  if (full) return <span data-scope="file-name" data-part="full" dir="ltr" data-selectable="">{visibleAttachmentName(name)}</span>;
   const { start, end } = splitFileName(name);
   return (
     <span data-scope="file-name" data-part="root" dir="auto" data-selectable="">

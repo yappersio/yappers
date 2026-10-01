@@ -7,11 +7,13 @@
 // host element that moves between the two, so it never remounts. A route
 // without a ContextSlot releases the column.
 
-import { useId, useRef } from "react";
+import { useCallback, useId, useLayoutEffect, useRef } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubSheet } from "../../shared/ui/overlay/HubSheet";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
+import { layerStack } from "../../shared/ui/overlay/layerStack";
+import { createContextInertRestore, type ContextInertRestore } from "./contextHostInert";
 import { mountHost } from "./NavColumn";
 import type { ContextColumnMode } from "./RegionSlots";
 import { useContextSwap } from "./routeTransition";
@@ -35,19 +37,30 @@ export function ContextColumn({ mode, title, host, shown, onShownChange, regionR
   const text = messages.shell.context;
   const label = title ?? text.fallback;
   const content = useRef<HTMLDivElement | null>(null);
+  const inertRestore = useRef<ContextInertRestore | null>(null);
   useContextSwap(title, content);
+  useLayoutEffect(() => {
+    const restore = createContextInertRestore(layerStack);
+    inertRestore.current = restore;
+    restore.attach(content.current);
+    return () => {
+      restore.dispose();
+      if (inertRestore.current === restore) inertRestore.current = null;
+    };
+  }, []);
   const heading = (
     <HubVisuallyHidden id={titleId} as="h2">
       {label}
     </HubVisuallyHidden>
   );
-  const mount = mountHost(host);
+  const mount = useCallback((element: HTMLDivElement | null) => {
+    content.current = element;
+    mountHost(host)(element);
+    inertRestore.current?.attach(element);
+  }, [host]);
   const body = (
     <div
-      ref={(element) => {
-        content.current = element;
-        mount(element);
-      }}
+      ref={mount}
       data-scope="shell"
       data-part="context-content"
     />

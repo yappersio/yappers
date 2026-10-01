@@ -302,7 +302,7 @@ mod writer;
 pub use attachment_authoring::{
     SCOPED_ATTACHMENT_MAX_FILE_BYTES, ScopedOutgoingAttachment, ScopedStagedAttachments,
 };
-pub use attachment_export::ScopedAttachmentExportOutcome;
+pub use attachment_export::{ScopedAttachmentExportOutcome, ScopedAttachmentInspection};
 pub use endpoint_hint::{ScopedEndpointHint, ScopedEndpointHintError};
 pub use join::{
     SCOPED_JOIN_FRAME_READ_TIMEOUT, SCOPED_JOIN_FRAME_WRITE_TIMEOUT, ScopedJoinError,

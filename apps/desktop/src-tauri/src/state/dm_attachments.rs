@@ -36,7 +36,7 @@ use hub_app::{
     DirectMessageOutgoingAttachment, DirectMessageSharedContentPage, DirectMessageSharedItem,
     MessageHistoryError, ScopedAttachmentState, ScopedSharedContentPage, ScopedSharedItem,
     SharedContentError, SharedContentKind, direct_message_attachment,
-    export_direct_message_attachment, preview_direct_message_attachment,
+    export_direct_message_attachment_with_protection, preview_direct_message_attachment,
     release_direct_message_attachments, scoped_channel_shared_content,
     stage_direct_message_attachments,
 };
@@ -86,6 +86,7 @@ pub(crate) enum DmAttachmentErrorKind {
     NotDownloaded,
     /// The file is larger than a preview reads.
     PreviewTooLarge,
+    PreviewUnsupported,
     /// The caption is longer than a DM with files may carry.
     TextTooLong,
     /// The friend is no accepted contact any more: unfriended or blocked.
@@ -113,6 +114,7 @@ impl DmAttachmentErrorKind {
             Self::NotFound => "dm_attachment_not_found",
             Self::NotDownloaded => "dm_attachment_not_downloaded",
             Self::PreviewTooLarge => "dm_attachment_preview_too_large",
+            Self::PreviewUnsupported => "dm_attachment_preview_unsupported",
             Self::TextTooLong => "dm_attachment_text_too_long",
             Self::ContactUnavailable => "dm_attachment_contact_unavailable",
             Self::SenderUnreachable => "dm_attachment_sender_unreachable",
@@ -718,6 +720,7 @@ impl DesktopState {
     /// `destination_parent`, the DM twin of `scoped_export_attachment`: under
     /// the sender's file name made safe, never replacing a file (`name (n).ext`
     /// when the name is taken). `dm_attachment_not_downloaded` until fetched.
+    #[cfg(test)]
     pub async fn dm_export_attachment(
         &self,
         peer_account_id: String,
@@ -725,6 +728,34 @@ impl DesktopState {
         content_id: String,
         destination_parent: PathBuf,
     ) -> Result<DmExportAttachmentResponse, DesktopStateError> {
+        self.dm_export_attachment_with_context(
+            peer_account_id,
+            delivery_id,
+            content_id,
+            destination_parent,
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn dm_export_attachment_with_context(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+        content_id: String,
+        destination_parent: PathBuf,
+        expected_context: Option<super::attachment_safety::ReceivedAttachmentExportContext>,
+    ) -> Result<DmExportAttachmentResponse, DesktopStateError> {
+        let target = super::attachment_thumbnails::StoredAttachmentThumbnailTarget::DirectMessage {
+            peer_account_id: peer_account_id.clone(),
+            delivery_id: delivery_id.clone(),
+            content_id: content_id.clone(),
+        };
+        if let Some(context) = &expected_context {
+            self.validate_received_attachment_export_context(context)
+                .await?;
+            self.require_received_attachment_export_target(context, &target)?;
+        }
         let _content_operation = self
             .app
             .begin_content_operation()
@@ -743,7 +774,11 @@ impl DesktopState {
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
         let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
+        if !self.device_binding_is_current(&binding, &device)
+            || expected_context
+                .as_ref()
+                .is_some_and(|context| !self.received_attachment_export_context_is_current(context))
+        {
             device.lock();
             return Err(DesktopStateError::StateUnavailable);
         }
@@ -761,10 +796,27 @@ impl DesktopState {
             if !attachment.available {
                 return Err(dm_error(DmAttachmentErrorKind::NotDownloaded));
             }
-            let file_name = sanitize_export_file_name(&attachment.file_name);
+            let metadata = if let Some(context) = &expected_context {
+                self.require_received_attachment_export_descriptor(
+                    context,
+                    &target,
+                    &super::attachment_safety::ReceivedAttachmentExportDescriptor::DirectMessage(
+                        attachment.clone(),
+                    ),
+                )?
+            } else {
+                super::attachment_safety::ReceivedAttachmentExpectedMetadata {
+                    file_name: attachment.file_name.clone(),
+                    media_type: attachment.media_type.clone(),
+                    plaintext_bytes: attachment.plaintext_bytes,
+                }
+            };
+            let file_name = sanitize_export_file_name(&metadata.file_name);
             let destination = unused_export_destination(&destination_parent, &file_name)
                 .map_err(|_| dm_error(DmAttachmentErrorKind::InvalidInput))?;
-            export_direct_message_attachment(
+            let (protect, protection_failed) =
+                crate::received_file_safety::export_protection_hook();
+            export_direct_message_attachment_with_protection(
                 &self.app,
                 device.signing_device(),
                 &blobs,
@@ -773,17 +825,67 @@ impl DesktopState {
                 delivery_id,
                 content_id,
                 &destination,
+                protect,
             )
             .await
-            .map_err(|error| dm_error(dm_attachment_error_kind(&error)))
+            .map_err(|error| {
+                crate::received_file_safety::export_error(
+                    &protection_failed,
+                    dm_error(dm_attachment_error_kind(&error)),
+                )
+            })
         }
         .await;
         device.lock();
         let outcome = result?;
+        crate::received_file_safety::record_saved_attachment(local_account, &outcome.destination)?;
         Ok(DmExportAttachmentResponse {
             destination: outcome.destination.to_string_lossy().into_owned(),
             file_bytes: outcome.file_bytes,
         })
+    }
+
+    pub(super) async fn dm_received_attachment_export_descriptor(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+        content_id: String,
+        expected_binding: &super::device_unlock::DeviceUnlockBinding,
+    ) -> Result<super::attachment_safety::ReceivedAttachmentExportDescriptor, DesktopStateError>
+    {
+        let _lease = self
+            .app
+            .begin_content_operation()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let peer = parse_account_id(&peer_account_id)?;
+        let delivery = parse_delivery_id(&delivery_id)?;
+        let content = parse_content_id(&content_id)?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        let result = (|| {
+            if !self.device_binding_is_current(&binding, &device)
+                || !self.device_unlock_binding_is_current(expected_binding)
+            {
+                return Err(DesktopStateError::StateUnavailable);
+            }
+            let file = direct_message_attachment(
+                &self.app,
+                device.signing_device(),
+                device.identity().account_id(),
+                peer,
+                delivery,
+                content,
+            )
+            .map_err(|error| dm_error(dm_attachment_error_kind(&error)))?;
+            if !file.available {
+                return Err(dm_error(DmAttachmentErrorKind::NotDownloaded));
+            }
+            Ok(super::attachment_safety::ReceivedAttachmentExportDescriptor::DirectMessage(file))
+        })();
+        device.lock();
+        result
     }
 
     /// Reads `content_id` of the DM delivered as `delivery_id` into memory
@@ -796,14 +898,136 @@ impl DesktopState {
         delivery_id: String,
         content_id: String,
     ) -> Result<Vec<u8>, DesktopStateError> {
-        self.dm_preview_attachment_within(
-            peer_account_id,
-            delivery_id,
-            content_id,
-            SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES,
-            false,
-        )
-        .await
+        let _permit = super::attachment_safety::ATTACHMENT_SAFETY_WORKERS
+            .acquire()
+            .await
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let account = self
+            .event_account_id()
+            .ok_or(DesktopStateError::StateUnavailable)?;
+        let bytes = self
+            .dm_preview_attachment_within(
+                peer_account_id.clone(),
+                delivery_id.clone(),
+                content_id.clone(),
+                SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES,
+                false,
+            )
+            .await?;
+        let report = self
+            .dm_attachment_safety(peer_account_id, delivery_id, content_id, Some(&bytes))
+            .await?;
+        if report.preview_limit_exceeded
+            || (report.detected_type == "svg" && bytes.len() > 1024 * 1024)
+        {
+            return Err(dm_error(DmAttachmentErrorKind::PreviewTooLarge));
+        }
+        if !report.preview_allowed {
+            return Err(dm_error(DmAttachmentErrorKind::PreviewUnsupported));
+        }
+        if matches!(report.detected_type, "png" | "jpeg" | "gif" | "webp")
+            && !hub_app::attachment_preview_image_is_bounded(&bytes)
+        {
+            return Err(dm_error(DmAttachmentErrorKind::PreviewUnsupported));
+        }
+        if self.event_account_id() != Some(account) {
+            return Err(DesktopStateError::StateUnavailable);
+        }
+        Ok(bytes)
+    }
+
+    pub(super) async fn dm_attachment_safety(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+        content_id: String,
+        prefix: Option<&[u8]>,
+    ) -> Result<hub_app::AttachmentSafety, DesktopStateError> {
+        let _content_operation = self
+            .app
+            .begin_content_operation()
+            .map_err(|_| dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
+        let peer = parse_account_id(&peer_account_id)?;
+        let delivery = parse_delivery_id(&delivery_id)?;
+        let content = parse_content_id(&content_id)?;
+        let blobs = self
+            .content_blobs
+            .lock()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(DesktopStateError::StateUnavailable);
+        }
+        let local = device.identity().account_id();
+        let result = async {
+            let attachment = direct_message_attachment(
+                &self.app,
+                device.signing_device(),
+                local,
+                peer,
+                delivery,
+                content,
+            )
+            .map_err(|error| dm_error(dm_attachment_error_kind(&error)))?;
+            if !attachment.available {
+                return Err(dm_error(DmAttachmentErrorKind::NotDownloaded));
+            }
+            let captured;
+            let bytes = if let Some(prefix) = prefix {
+                prefix
+            } else {
+                captured = hub_app::inspect_direct_message_attachment_prefix(
+                    &self.app,
+                    device.signing_device(),
+                    &blobs,
+                    local,
+                    peer,
+                    delivery,
+                    content,
+                )
+                .await
+                .map_err(|error| dm_error(dm_attachment_error_kind(&error)))?;
+                &captured
+            };
+            let current = direct_message_attachment(
+                &self.app,
+                device.signing_device(),
+                local,
+                peer,
+                delivery,
+                content,
+            )
+            .map_err(|error| dm_error(dm_attachment_error_kind(&error)))?;
+            if !self.device_binding_is_current(&binding, &device)
+                || !current.available
+                || current.file_name != attachment.file_name
+                || current.media_type != attachment.media_type
+            {
+                return Err(DesktopStateError::StateUnavailable);
+            }
+            let mut safety = hub_app::attachment_safety(
+                &bytes[..bytes.len().min(hub_app::ATTACHMENT_SAFETY_PREFIX_BYTES)],
+                &attachment.file_name,
+                &attachment.media_type,
+            );
+            if attachment.plaintext_bytes > SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES
+                || (safety.detected_type == "svg" && attachment.plaintext_bytes > 1024 * 1024)
+            {
+                safety.preview_allowed = false;
+                safety.preview_limit_exceeded = true;
+            }
+            Ok(safety)
+        }
+        .await;
+        device.lock();
+        result
     }
 
     pub(super) async fn dm_preview_attachment_within(
@@ -1364,6 +1588,12 @@ mod tests {
                     preview(&picture_id, 1024).await.unwrap(),
                     b"not really a picture"
                 );
+                let safety = json(state_b.attachment_content_safety(thumbnail_target.clone()).await.unwrap());
+                assert_eq!(safety["detectedType"], "text");
+                assert_eq!(safety["mismatch"], true);
+                assert_eq!(safety["previewAllowed"], false);
+                assert!(matches!(state_b.dm_preview_attachment(account_a.clone(), delivery_id.clone(),
+                    picture_id.clone()).await, Err(DesktopStateError::DmAttachment(DmAttachmentErrorKind::PreviewUnsupported))));
                 assert!(state_b.attachment_stored_thumbnail(thumbnail_target).await.unwrap().is_none(),
                     "a downloaded file falsely labelled PNG falls back without raw image IPC");
                 assert!(matches!(

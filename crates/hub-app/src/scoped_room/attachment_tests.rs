@@ -164,7 +164,7 @@ async fn message_with_text_and_two_attachments_round_trips() {
     // Deliberately different sizes and content, including one spanning
     // several kilobytes, so a byte-for-byte export mismatch could not slip
     // through by coincidence.
-    let first_bytes: Vec<u8> = (0..5_000_u32).map(|index| (index % 250) as u8).collect();
+    let first_bytes: Vec<u8> = (0..90_000_u32).map(|index| (index % 250) as u8).collect();
     let second_bytes = b"a short second attachment".to_vec();
     let first = outgoing_attachment(
         source_dir.path(),
@@ -221,6 +221,25 @@ async fn message_with_text_and_two_attachments_round_trips() {
 
     let export_dir = tempfile::tempdir().unwrap();
     for (reference, expected_bytes) in attachments.iter().zip([&first_bytes, &second_bytes]) {
+        let prefix = owner
+            .app
+            .scoped_rooms()
+            .inspect_scoped_attachment_prefix(
+                owner.device(),
+                &owner.blobs,
+                room_id,
+                channel_id,
+                reference.origin_operation_id,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            prefix.prefix,
+            expected_bytes[..expected_bytes
+                .len()
+                .min(crate::ATTACHMENT_SAFETY_PREFIX_BYTES)]
+        );
+        assert_eq!(prefix.file_bytes, expected_bytes.len() as u64);
         let destination = export_dir.path().join(&reference.file_name);
         let outcome = owner
             .app
@@ -238,6 +257,25 @@ async fn message_with_text_and_two_attachments_round_trips() {
         assert_eq!(outcome.file_bytes, expected_bytes.len() as u64);
         let exported = std::fs::read(&destination).unwrap();
         assert_eq!(&exported, expected_bytes);
+        let expected = expected_bytes.to_vec();
+        let protected = owner
+            .app
+            .scoped_rooms()
+            .export_scoped_attachment_with_protection(
+                owner.device(),
+                &owner.blobs,
+                room_id,
+                channel_id,
+                reference.origin_operation_id,
+                &destination,
+                Box::new(move |staged, _intended| {
+                    assert_eq!(std::fs::read(staged).unwrap(), expected);
+                    Err(std::io::Error::other("simulated attachment policy refusal"))
+                }),
+            )
+            .await;
+        assert!(protected.is_err());
+        assert_eq!(std::fs::read(&destination).unwrap(), *expected_bytes);
     }
 }
 
@@ -1008,6 +1046,24 @@ fn build_message_with_attachment_reference(
     foreign_reference: &ScopedMessageAttachmentReference,
     now_ms: u64,
 ) -> (SignedRoomScopedOperation, RoomScopedAdmissionObject) {
+    build_message_revision_with_attachment_reference(
+        owner,
+        room_id,
+        channel_id,
+        foreign_reference,
+        None,
+        now_ms,
+    )
+}
+
+fn build_message_revision_with_attachment_reference(
+    owner: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    foreign_reference: &ScopedMessageAttachmentReference,
+    original_create_operation_id: Option<RoomOperationId>,
+    now_ms: u64,
+) -> (SignedRoomScopedOperation, RoomScopedAdmissionObject) {
     let local_authority = owner
         .app
         .scoped_rooms()
@@ -1048,12 +1104,22 @@ fn build_message_with_attachment_reference(
     OsEntropy.fill(&mut object_nonce).unwrap();
     let mut message_nonce = [0_u8; 32];
     OsEntropy.fill(&mut message_nonce).unwrap();
-    let message_id_body = RoomScopedMessageIdBody {
-        version: WireVersion::new(),
-        room_id,
-        channel_id,
-        author_account_id: account_id,
-        nonce: message_nonce,
+    let message_id_body = if let Some(create) = original_create_operation_id {
+        owner
+            .app
+            .scoped_rooms()
+            .indexed_message(room_id, channel_id, create)
+            .unwrap()
+            .expect("original message is admitted")
+            .identity
+    } else {
+        RoomScopedMessageIdBody {
+            version: WireVersion::new(),
+            room_id,
+            channel_id,
+            author_account_id: account_id,
+            nonce: message_nonce,
+        }
     };
     let identity = ChannelObjectIdentity {
         version: WireVersion::new(),
@@ -1092,9 +1158,13 @@ fn build_message_with_attachment_reference(
 
     let publication = ChannelObjectPublication {
         version: WireVersion::new(),
-        kind: ChannelPublicationKind::MESSAGE_CREATED,
+        kind: if original_create_operation_id.is_some() {
+            ChannelPublicationKind::MESSAGE_EDITED
+        } else {
+            ChannelPublicationKind::MESSAGE_CREATED
+        },
         commitment: encrypted.commitment.clone(),
-        original_create_operation_id: None,
+        original_create_operation_id,
         epoch_id,
     };
     let authority = authoring::writer_authority(room_id, channel_id, membership).unwrap();
@@ -1148,6 +1218,272 @@ fn owner_writer_scope(
         .channel_lane_basis(channel_id, account_id)
         .expect("owner holds channel access");
     authoring::writer_scope(room_id, channel_id, account_id, membership)
+}
+
+#[tokio::test]
+async fn a_signed_message_edit_can_change_attachment_save_metadata_without_changing_origin() {
+    let owner = TestAccount::create("received-export-metadata-edit").await;
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1000);
+    let sources = tempfile::tempdir().unwrap();
+    let bytes = b"console.log('review');\n";
+    let attachment = outgoing_attachment(sources.path(), "notes.txt", "text/plain", bytes);
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            "source file",
+            vec![attachment],
+            owner.staging_dir(),
+            1100,
+        )
+        .await
+        .unwrap();
+    let original_view = owner
+        .app
+        .scoped_rooms()
+        .scoped_message_view(owner.device(), room_id, channel_id, sent.operation_id)
+        .unwrap()
+        .unwrap();
+    let ScopedMessageContent::Available { attachments, .. } = original_view.content else {
+        panic!("original message content unavailable");
+    };
+    let original = attachments[0].clone();
+    assert_eq!(original.file_name, "notes.txt");
+    assert!(!crate::attachment_safety(bytes, &original.file_name, &original.media_type).dangerous);
+    let mut changed = original.clone();
+    changed.file_name = "notes.js".to_owned();
+    changed.media_type = "application/javascript".to_owned();
+    let (edit, object) = build_message_revision_with_attachment_reference(
+        &owner,
+        room_id,
+        channel_id,
+        &changed,
+        Some(sent.operation_id),
+        1200,
+    );
+    let edit_id = edit.unsigned.operation_id;
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![edit], vec![object])
+        .unwrap();
+    assert!(report.admitted.contains(&edit_id), "{report:?}");
+    let view = owner
+        .app
+        .scoped_rooms()
+        .scoped_message_view(owner.device(), room_id, channel_id, sent.operation_id)
+        .unwrap()
+        .unwrap();
+    assert!(view.edited);
+    let ScopedMessageContent::Available { attachments, .. } = view.content else {
+        panic!("edited message content unavailable");
+    };
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(
+        attachments[0].origin_operation_id,
+        original.origin_operation_id
+    );
+    assert_eq!(attachments[0].content_id, original.content_id);
+    assert_eq!(
+        attachments[0].ciphertext_blob_hash,
+        original.ciphertext_blob_hash
+    );
+    assert_eq!(attachments[0].plaintext_bytes, original.plaintext_bytes);
+    assert_eq!(attachments[0].file_name, "notes.js");
+    assert_eq!(attachments[0].media_type, "application/javascript");
+    assert!(
+        crate::attachment_safety(bytes, &attachments[0].file_name, &attachments[0].media_type)
+            .dangerous
+    );
+    let destination = tempfile::tempdir().unwrap();
+    let output = destination.path().join("notes.js");
+    owner
+        .app
+        .scoped_rooms()
+        .export_scoped_attachment(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            original.origin_operation_id,
+            &output,
+        )
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(output).unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn a_signed_message_edit_can_underreport_reference_sizes_but_not_the_immutable_origin() {
+    let owner = TestAccount::create("received-reference-size-edit").await;
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1000);
+    let sources = tempfile::tempdir().unwrap();
+    let bytes = vec![b'a'; 90_000];
+    let file = outgoing_attachment(sources.path(), "notes.txt", "text/plain", &bytes);
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            "file",
+            vec![file],
+            owner.staging_dir(),
+            1100,
+        )
+        .await
+        .unwrap();
+    let view = owner
+        .app
+        .scoped_rooms()
+        .scoped_message_view(owner.device(), room_id, channel_id, sent.operation_id)
+        .unwrap()
+        .unwrap();
+    let ScopedMessageContent::Available { attachments, .. } = view.content else {
+        panic!("original unavailable");
+    };
+    let original = attachments[0].clone();
+    let inconsistent = ChannelMessageAttachmentReference {
+        version: WireVersion::new(),
+        origin_operation_id: original.origin_operation_id,
+        content_id: original.content_id,
+        ciphertext_blob_hash: original.ciphertext_blob_hash,
+        ciphertext_bytes: original.ciphertext_bytes,
+        plaintext_bytes: 1,
+        file_name: ContentFileName::new(original.file_name.clone()).unwrap(),
+        media_type: ContentType::new(original.media_type.clone()).unwrap(),
+    };
+    assert!(
+        inconsistent.validate_shape().is_err(),
+        "one size alone cannot violate container arithmetic"
+    );
+    let mut changed = original.clone();
+    changed.plaintext_bytes = 1;
+    changed.ciphertext_bytes =
+        hub_core::content::ContentContainerHeader::new(original.content_id, [0; 16], 1)
+            .unwrap()
+            .ciphertext_bytes()
+            .unwrap();
+    let (edit, object) = build_message_revision_with_attachment_reference(
+        &owner,
+        room_id,
+        channel_id,
+        &changed,
+        Some(sent.operation_id),
+        1200,
+    );
+    let edit_id = edit.unsigned.operation_id;
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![edit], vec![object])
+        .unwrap();
+    assert!(report.admitted.contains(&edit_id), "{report:?}");
+    let view = owner
+        .app
+        .scoped_rooms()
+        .scoped_message_view(owner.device(), room_id, channel_id, sent.operation_id)
+        .unwrap()
+        .unwrap();
+    assert!(view.edited);
+    let ScopedMessageContent::Available { attachments, .. } = view.content else {
+        panic!("edited unavailable");
+    };
+    assert_eq!(attachments[0].plaintext_bytes, 1);
+    assert_eq!(attachments[0].ciphertext_bytes, changed.ciphertext_bytes);
+    assert_eq!(
+        attachments[0].origin_operation_id,
+        original.origin_operation_id
+    );
+    assert_eq!(
+        attachments[0].ciphertext_blob_hash,
+        original.ciphertext_blob_hash
+    );
+    assert_eq!(attachments[0].state, ScopedAttachmentState::Available);
+    let inspected = owner
+        .app
+        .scoped_rooms()
+        .inspect_scoped_attachment_prefix(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            original.origin_operation_id,
+        )
+        .await
+        .unwrap();
+    assert_eq!(inspected.file_bytes, bytes.len() as u64);
+    assert_eq!(
+        inspected.prefix.len(),
+        crate::ATTACHMENT_SAFETY_PREFIX_BYTES
+    );
+    assert!(inspected.file_bytes > attachments[0].plaintext_bytes);
+    let operation = authoring::find_scope_operation(
+        owner.app.store(),
+        owner_writer_scope(&owner, room_id, channel_id),
+        original.origin_operation_id,
+    )
+    .unwrap()
+    .unwrap();
+    let origin =
+        hub_core::channel_publication::decode_scoped_channel_publication(&operation).unwrap();
+    assert_eq!(
+        origin.commitment.binding.ciphertext_bytes,
+        original.ciphertext_bytes
+    );
+    assert_ne!(
+        origin.commitment.binding.ciphertext_bytes,
+        changed.ciphertext_bytes
+    );
+    assert_eq!(
+        owner
+            .app
+            .scoped_rooms()
+            .scoped_attachment_origin_binding(room_id, channel_id, original.origin_operation_id)
+            .unwrap(),
+        origin.commitment.binding
+    );
+    let destination = tempfile::tempdir().unwrap();
+    let output = destination.path().join("notes.txt");
+    let exported = owner
+        .app
+        .scoped_rooms()
+        .export_scoped_attachment(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            original.origin_operation_id,
+            &output,
+        )
+        .await
+        .unwrap();
+    assert_eq!(exported.file_bytes, bytes.len() as u64);
+    assert_eq!(std::fs::read(output).unwrap(), bytes);
+    assert!(
+        matches!(
+            owner
+                .app
+                .scoped_rooms()
+                .preview_scoped_attachment(
+                    owner.device(),
+                    &owner.blobs,
+                    room_id,
+                    channel_id,
+                    original.origin_operation_id,
+                    1
+                )
+                .await,
+            Err(ScopedRoomError::AttachmentPreviewTooLarge { .. })
+        ),
+        "actual plaintext read still obeys its cap"
+    );
 }
 
 /// Announces a new epoch for `channel_id` as `owner` -- a

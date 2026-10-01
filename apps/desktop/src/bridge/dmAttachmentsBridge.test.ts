@@ -150,10 +150,10 @@ describe("a DM file", () => {
 
     vi.mocked(invoke).mockResolvedValue({ destination: "C:\\saved\\photo.png", fileBytes: 20 });
     await expect(
-      dmExportAttachment(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID),
+      dmExportAttachment(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID, { fileName: "photo.png", mediaType: "image/png", plaintextBytes: 20 }),
     ).resolves.toEqual({ destination: "C:\\saved\\photo.png", fileBytes: 20 });
     vi.mocked(invoke).mockResolvedValue(null);
-    await expect(dmExportAttachment(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID)).resolves.toBeNull();
+    await expect(dmExportAttachment(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID, { fileName: "photo.png", mediaType: "image/png", plaintextBytes: 20 })).resolves.toBeNull();
 
     const bytes = new Uint8Array([1, 2, 3]).buffer;
     vi.mocked(invoke).mockResolvedValue(bytes);
@@ -164,6 +164,17 @@ describe("a DM file", () => {
     await expect(
       previewDmAttachment(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID),
     ).rejects.toThrow();
+  });
+  it("exports only with an exact raw press-time descriptor and rejects missing intent before IPC", async () => {
+    const expectedMetadata = { fileName: "notes\u061c.js", mediaType: "application/javascript", plaintextBytes: 12 };
+    vi.mocked(invoke).mockResolvedValue({ destination: "C:\\saved\\notes.js", fileBytes: 12 });
+    await dmExportAttachment(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID, expectedMetadata);
+    expect(invoke).toHaveBeenCalledWith("dm_export_attachment", { peerAccountId: PEER_ACCOUNT_ID,
+      deliveryId: DELIVERY_ID, contentId: CONTENT_ID, expectedMetadata });
+    vi.mocked(invoke).mockClear();
+    await expect(dmExportAttachment(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID, undefined as never)).rejects.toThrow();
+    await expect(dmExportAttachment(PEER_ACCOUNT_ID, DELIVERY_ID, CONTENT_ID, { ...expectedMetadata, path: "C:\\file" } as typeof expectedMetadata)).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it("refuses malformed ids before invoking and passes the backend code through", async () => {

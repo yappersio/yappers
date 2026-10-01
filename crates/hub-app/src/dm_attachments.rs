@@ -54,7 +54,7 @@
 use std::{
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::atomic::AtomicBool,
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -518,6 +518,34 @@ pub async fn export_direct_message_attachment(
     content_id: ContentId,
     destination: &Path,
 ) -> Result<DirectMessageAttachmentExportOutcome, DirectMessageAttachmentError> {
+    export_direct_message_attachment_with_protection(
+        app,
+        device,
+        blobs,
+        local_account,
+        peer_account_id,
+        delivery_id,
+        content_id,
+        destination,
+        Box::new(|_, _| Ok(())),
+    )
+    .await
+}
+
+/// Desktop received-file export: protection runs on authenticated staging,
+/// before its non-overwriting publication. Existing core callers keep their API.
+#[allow(clippy::too_many_arguments)]
+pub async fn export_direct_message_attachment_with_protection(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    blobs: &FilesystemBlobStore,
+    local_account: AccountId,
+    peer_account_id: AccountId,
+    delivery_id: DeliveryId,
+    content_id: ContentId,
+    destination: &Path,
+    protect: crate::AttachmentExportProtection,
+) -> Result<DirectMessageAttachmentExportOutcome, DirectMessageAttachmentError> {
     let parent = destination
         .parent()
         .ok_or(DirectMessageAttachmentError::ExportDestinationInvalid)?
@@ -535,13 +563,54 @@ pub async fn export_direct_message_attachment(
     let task_destination = destination.to_path_buf();
     let task: BlockingContentTask<u64, DirectMessageAttachmentError> =
         BlockingContentTask::spawn(move |cancelled| {
-            decrypt_and_publish(opened, &parent, &task_destination, &cancelled)
+            decrypt_and_publish(opened, &parent, &task_destination, &cancelled, protect)
         });
     let file_bytes = task.wait().await??;
     Ok(DirectMessageAttachmentExportOutcome {
         destination: destination.to_path_buf(),
         file_bytes,
     })
+}
+
+/// Retains at most 64 KiB while authenticating the complete local container.
+#[allow(clippy::too_many_arguments)]
+pub async fn inspect_direct_message_attachment_prefix(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    blobs: &FilesystemBlobStore,
+    local_account: AccountId,
+    peer_account_id: AccountId,
+    delivery_id: DeliveryId,
+    content_id: ContentId,
+) -> Result<Vec<u8>, DirectMessageAttachmentError> {
+    let opened = open_local_attachment(
+        app,
+        device,
+        blobs,
+        local_account,
+        peer_account_id,
+        delivery_id,
+        content_id,
+    )
+    .await?;
+    let task: BlockingContentTask<Vec<u8>, DirectMessageAttachmentError> =
+        BlockingContentTask::spawn(move |cancelled| {
+            let OpenedAttachment {
+                attachment,
+                mut ciphertext,
+            } = opened;
+            let mut sink =
+                crate::attachment_safety::AttachmentPrefixSink::new(Arc::clone(&cancelled));
+            let verified = decrypt_content_container_to_staging_cancellable(
+                &mut ciphertext,
+                &mut sink,
+                &content_key(&attachment),
+                &cancelled,
+            )?;
+            require_named_content(&attachment, &verified)?;
+            Ok(sink.bytes)
+        });
+    task.wait().await?
 }
 
 /// One file resolved from its archived DM.
@@ -657,6 +726,7 @@ fn decrypt_and_publish(
     parent: &Path,
     destination: &Path,
     cancelled: &AtomicBool,
+    protect: crate::AttachmentExportProtection,
 ) -> Result<u64, DirectMessageAttachmentError> {
     let OpenedAttachment {
         attachment,
@@ -670,10 +740,7 @@ fn decrypt_and_publish(
         cancelled,
     )?;
     require_named_content(&attachment, &verified)?;
-    staging.as_file().sync_all()?;
-    staging
-        .persist_noclobber(destination)
-        .map_err(|error| error.error)?;
+    crate::attachment_safety::publish_attachment(staging, destination, protect, cancelled)?;
     Ok(verified.plaintext_bytes())
 }
 

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { attachmentMetadataKey, type AttachmentSafety } from "../../files/attachmentSafety";
 
 import {
   loadPreview,
@@ -10,8 +11,8 @@ import {
 
 export type PreviewState =
   | { status: "loading" }
-  | { status: "failed"; failure: PreviewFailure }
-  | { status: "ready"; content: PreviewContent };
+  | { status: "failed"; failure: PreviewFailure; safety?: AttachmentSafety }
+  | { status: "ready"; content: PreviewContent; safety?: AttachmentSafety };
 
 /**
  * A media view's object URL is freed this long after the viewer closes, so
@@ -36,9 +37,10 @@ export function useAttachmentPreview(
 
   // A new opening or a retry starts from "loading" in the same render, so the
   // previous result (whose object URL may be freed by now) is never painted.
-  const [seen, setSeen] = useState({ open, attempt });
-  if (seen.open !== open || seen.attempt !== attempt) {
-    setSeen({ open, attempt });
+  const identity = `${source.actionTarget?.key ?? "attachment"}:${attachmentMetadataKey(source)}`;
+  const [seen, setSeen] = useState({ open, attempt, identity });
+  if (seen.open !== open || seen.attempt !== attempt || seen.identity !== identity) {
+    setSeen({ open, attempt, identity });
     if (open) setState({ status: "loading" });
   }
 
@@ -48,7 +50,7 @@ export function useAttachmentPreview(
     let held: PreviewContent | null = null;
     void loadPreview(sourceRef.current).then((result) => {
       if (!result.ok) {
-        if (current) setState({ status: "failed", failure: result.failure });
+        if (current) setState({ status: "failed", failure: result.failure, ...(result.safety === undefined ? {} : { safety: result.safety }) });
         return;
       }
       if (!current) {
@@ -56,14 +58,14 @@ export function useAttachmentPreview(
         return;
       }
       held = result.content;
-      setState({ status: "ready", content: result.content });
+      setState({ status: "ready", content: result.content, ...(result.safety === undefined ? {} : { safety: result.safety }) });
     });
     return () => {
       current = false;
       const content = held;
       if (content !== null) window.setTimeout(() => revokePreview(content), REVOKE_DELAY_MS);
     };
-  }, [open, attempt]);
+  }, [open, attempt, identity]);
 
   return state;
 }

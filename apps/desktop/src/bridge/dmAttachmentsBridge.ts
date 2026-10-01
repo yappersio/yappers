@@ -22,6 +22,8 @@
 // `dm_attachment_not_downloaded` and `dm_attachment_preview_too_large`.
 
 import { invoke } from "@tauri-apps/api/core";
+import { validateExpectedAttachmentMetadata } from "./attachmentSafetyBridge";
+import type { ExpectedAttachmentMetadata } from "../shared/files/attachmentSafety";
 
 import {
   assertSpaceAttachmentSelectionToken,
@@ -386,9 +388,11 @@ export async function dmExportAttachment(
   peerAccountId: string,
   deliveryId: string,
   contentId: string,
+  expected: ExpectedAttachmentMetadata,
 ): Promise<DmExportAttachmentResponse | null> {
   assertFileArguments(peerAccountId, deliveryId, contentId);
-  return invoke<unknown>("dm_export_attachment", { peerAccountId, deliveryId, contentId }).then(
+  return invoke<unknown>("dm_export_attachment", { peerAccountId, deliveryId, contentId,
+    expectedMetadata: validateExpectedAttachmentMetadata(expected) }).then(
     (value) => (value === null ? null : parseDmExportAttachmentResponse(value)),
   );
 }

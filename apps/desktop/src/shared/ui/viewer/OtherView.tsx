@@ -13,6 +13,7 @@ export interface OtherViewProps {
   /** Why there is no preview, or what went wrong. */
   message: string;
   tone: "neutral" | "danger";
+  safetyWarning?: string;
   /** Save is offered (not while the file is off this device, nor where nothing can save it). */
   canSave: boolean;
   saving: boolean;
@@ -32,6 +33,7 @@ export function OtherView({
   size,
   message,
   tone,
+  safetyWarning,
   canSave,
   saving,
   onSave,
@@ -58,6 +60,7 @@ export function OtherView({
       >
         {message}
       </p>
+      {safetyWarning !== undefined && <p data-scope="viewer-other" data-part="trust" data-tone={tone} data-type="caption">{safetyWarning}</p>}
       <span data-scope="viewer-other" data-part="actions">
         {canSave && (
           <HubButton

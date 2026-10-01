@@ -70,6 +70,7 @@ pub async fn scoped_export_attachment(
     channel_id: String,
     create_operation_id: String,
     origin_operation_id: String,
+    expected_metadata: crate::state::attachment_safety::ReceivedAttachmentExpectedMetadata,
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<Option<ScopedExportAttachmentResponse>, CommandError> {
@@ -77,25 +78,36 @@ pub async fn scoped_export_attachment(
     {
         use tauri_plugin_dialog::DialogExt;
 
-        let selected =
-            tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
-                .await
-                .map_err(|_| {
-                    CommandError::from(DesktopStateError::SpaceAttachmentPickerUnavailable)
-                })?;
-        let Some(selected) = selected else {
+        let picked = state
+            .pick_received_attachment_destination(
+                crate::state::attachment_thumbnails::StoredAttachmentThumbnailTarget::SpaceChannel {
+                    space_id: space_id.clone(), channel_id: channel_id.clone(),
+                    create_operation_id: create_operation_id.clone(), origin_operation_id: origin_operation_id.clone(),
+                }, expected_metadata, async move {
+                let selected =
+                    tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
+                        .await
+                        .map_err(|_| DesktopStateError::SpaceAttachmentPickerUnavailable)?;
+                selected
+                    .map(|selected| {
+                        selected
+                            .into_path()
+                            .map_err(|_| DesktopStateError::SpaceAttachmentSourceUnavailable)
+                    })
+                    .transpose()
+            })
+            .await?;
+        let Some((context, destination_parent)) = picked else {
             return Ok(None);
         };
-        let destination_parent = selected
-            .into_path()
-            .map_err(|_| CommandError::from(DesktopStateError::SpaceAttachmentSourceUnavailable))?;
         return state
-            .scoped_export_attachment(
+            .scoped_export_attachment_with_context(
                 space_id,
                 channel_id,
                 create_operation_id,
                 origin_operation_id,
                 destination_parent,
+                Some(context),
             )
             .await
             .map(Some)
@@ -109,6 +121,7 @@ pub async fn scoped_export_attachment(
             channel_id,
             create_operation_id,
             origin_operation_id,
+            expected_metadata,
             app,
             state,
         );

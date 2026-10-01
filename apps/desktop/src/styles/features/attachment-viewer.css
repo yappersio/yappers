@@ -28,6 +28,59 @@
   unicode-bidi: isolate;
 }
 
+/* Security names wrap in full; only the compact composer keeps middle truncation. */
+[data-scope="file-name"][data-part="full"],
+[data-scope="attachment-card"][data-part="name"][data-full] {
+  display: block;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  white-space: break-spaces;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  unicode-bidi: isolate;
+}
+
+[data-scope="attachment-card"][data-part="root"][data-full] > [data-part="message"],
+[data-scope="shared-item"][data-part="safety"] {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  block-size: 26px;
+  min-block-size: 26px;
+  overflow: hidden;
+}
+
+[data-scope="attachment-safety"][data-part="compact"] {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  flex: none;
+  white-space: nowrap;
+}
+
+[data-scope="attachment-safety"][data-part="compact"] [data-part="mismatch"],
+[data-scope="attachment-safety"][data-part="root"] [data-part="mismatch"] {
+  color: var(--hub-warning-ink);
+}
+
+[data-scope="attachment-safety"][data-part="root"] {
+  display: grid;
+  gap: var(--hub-space-1);
+  margin-block-start: var(--hub-space-1);
+}
+
+[data-scope="attachment-safety"][data-part="root"] p,
+[data-scope="viewer-other"][data-part="trust"] {
+  margin: 0;
+  max-inline-size: 42ch;
+  overflow-wrap: anywhere;
+}
+
+[data-scope="viewer-other"][data-part="trust"][data-tone="danger"] {
+  color: var(--hub-danger-ink);
+}
+
 /* ------------------------------------------------------------------------------------------ */
 /* The message card's open layer: a downloaded file's card opens the viewer when pressed. The   */
 /* layer comes first in the tab order and the card's own Save button stays above it.            */

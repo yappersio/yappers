@@ -70,27 +70,29 @@ describe("downloadScopedAttachment", () => {
 });
 
 describe("saveScopedAttachment", () => {
+  const expectedMetadata = { fileName: "file.txt", mediaType: "text/plain", plaintextBytes: 12 };
   it("calls scopedExportAttachment with the exact ids and reports the destination", async () => {
     vi.mocked(scopedExportAttachment).mockResolvedValue({ destination: "C:\\exports\\file.txt", fileBytes: 12 });
-    const result = await saveScopedAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID);
+    const result = await saveScopedAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID, expectedMetadata);
     expect(scopedExportAttachment).toHaveBeenCalledWith(
       SPACE_ID,
       CHANNEL_ID,
       CREATE_OPERATION_ID,
       ORIGIN_OPERATION_ID,
+      expectedMetadata,
     );
     expect(result).toEqual({ ok: true, destination: "C:\\exports\\file.txt" });
   });
 
   it("reports a null destination when the user cancels the folder picker", async () => {
     vi.mocked(scopedExportAttachment).mockResolvedValue(null);
-    const result = await saveScopedAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID);
+    const result = await saveScopedAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID, expectedMetadata);
     expect(result).toEqual({ ok: true, destination: null });
   });
 
   it("surfaces an export failure's error code", async () => {
     vi.mocked(scopedExportAttachment).mockRejectedValue({ code: "scoped_storage_unavailable" });
-    const result = await saveScopedAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID);
+    const result = await saveScopedAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID, expectedMetadata);
     expect(result).toEqual({ ok: false, errorCode: "scoped_storage_unavailable" });
   });
 });

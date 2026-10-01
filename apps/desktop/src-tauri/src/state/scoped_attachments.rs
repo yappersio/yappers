@@ -478,6 +478,30 @@ fn require_scoped_previewable_attachment(
     }
 }
 
+fn scoped_safety_from_verified_prefix(
+    bytes: &[u8],
+    reference: &ScopedMessageAttachmentReference,
+    actual_file_bytes: u64,
+    max_preview_bytes: u64,
+) -> hub_app::AttachmentSafety {
+    let mut safety = hub_app::attachment_safety(
+        &bytes[..bytes.len().min(hub_app::ATTACHMENT_SAFETY_PREFIX_BYTES)],
+        &reference.file_name,
+        &reference.media_type,
+    );
+    if reference.plaintext_bytes < actual_file_bytes {
+        safety.mismatch = true;
+        safety.preview_allowed = false;
+    }
+    if actual_file_bytes > max_preview_bytes
+        || (safety.detected_type == "svg" && actual_file_bytes > 1024 * 1024)
+    {
+        safety.preview_allowed = false;
+        safety.preview_limit_exceeded = true;
+    }
+    safety
+}
+
 impl DesktopState {
     /// Sends a message with the files a previous `pick_space_attachments`
     /// call selected (ADR 0055 plan slice S7b1c): acquires the selection
@@ -774,6 +798,7 @@ impl DesktopState {
     /// ([`unused_export_destination`]), and
     /// `hub_app::ScopedRoomUseCases::export_scoped_attachment` publishes with
     /// a hard link that fails rather than replace anything created since.
+    #[cfg(test)]
     pub async fn scoped_export_attachment(
         &self,
         space_id: String,
@@ -782,6 +807,38 @@ impl DesktopState {
         origin_operation_id: String,
         destination_parent: PathBuf,
     ) -> Result<ScopedExportAttachmentResponse, DesktopStateError> {
+        self.scoped_export_attachment_with_context(
+            space_id,
+            channel_id,
+            create_operation_id,
+            origin_operation_id,
+            destination_parent,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn scoped_export_attachment_with_context(
+        &self,
+        space_id: String,
+        channel_id: String,
+        create_operation_id: String,
+        origin_operation_id: String,
+        destination_parent: PathBuf,
+        expected_context: Option<super::attachment_safety::ReceivedAttachmentExportContext>,
+    ) -> Result<ScopedExportAttachmentResponse, DesktopStateError> {
+        let target = super::attachment_thumbnails::StoredAttachmentThumbnailTarget::SpaceChannel {
+            space_id: space_id.clone(),
+            channel_id: channel_id.clone(),
+            create_operation_id: create_operation_id.clone(),
+            origin_operation_id: origin_operation_id.clone(),
+        };
+        if let Some(context) = &expected_context {
+            self.validate_received_attachment_export_context(context)
+                .await?;
+            self.require_received_attachment_export_target(context, &target)?;
+        }
         // Lease first, matching `scoped_set_space_avatar`'s own order
         // exactly (see this method's own doc) -- input parsing comes after,
         // not before.
@@ -804,7 +861,11 @@ impl DesktopState {
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
         let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
+        if !self.device_binding_is_current(&binding, &device)
+            || expected_context
+                .as_ref()
+                .is_some_and(|context| !self.received_attachment_export_context_is_current(context))
+        {
             device.lock();
             return Err(scoped_stale_binding());
         }
@@ -817,10 +878,13 @@ impl DesktopState {
                 create_operation_id,
                 origin_operation_id,
                 &destination_parent,
+                expected_context.as_ref(),
             )
             .await;
+        let account = device.identity().account_id();
         device.lock();
         let outcome = result?;
+        crate::received_file_safety::record_saved_attachment(account, &outcome.destination)?;
         Ok(ScopedExportAttachmentResponse {
             destination: outcome.destination.to_string_lossy().into_owned(),
             file_bytes: outcome.file_bytes,
@@ -842,6 +906,7 @@ impl DesktopState {
         create_operation_id: RoomOperationId,
         origin_operation_id: RoomOperationId,
         destination_parent: &Path,
+        expected_context: Option<&super::attachment_safety::ReceivedAttachmentExportContext>,
     ) -> Result<ScopedAttachmentExportOutcome, DesktopStateError> {
         let scoped = self.app.scoped_rooms();
         let view = scoped
@@ -849,19 +914,111 @@ impl DesktopState {
             .map_err(map_scoped_projection_error)?
             .ok_or(DesktopStateError::Scoped(ScopedErrorKind::NotFound))?;
         let reference = scoped_available_attachment_reference(view.content, origin_operation_id)?;
-        let file_name = sanitize_export_file_name(&reference.file_name);
+        self.require_scoped_attachment_origin_reference(room_id, channel_id, &reference)?;
+        let metadata = if let Some(context) = expected_context {
+            let target =
+                super::attachment_thumbnails::StoredAttachmentThumbnailTarget::SpaceChannel {
+                    space_id: encode_id(room_id.as_bytes()),
+                    channel_id: encode_id(channel_id.as_bytes()),
+                    create_operation_id: encode_id(create_operation_id.as_bytes()),
+                    origin_operation_id: encode_id(origin_operation_id.as_bytes()),
+                };
+            self.require_received_attachment_export_descriptor(
+                context,
+                &target,
+                &super::attachment_safety::ReceivedAttachmentExportDescriptor::SpaceChannel(
+                    reference.clone(),
+                ),
+            )?
+        } else {
+            super::attachment_safety::ReceivedAttachmentExpectedMetadata {
+                file_name: reference.file_name.clone(),
+                media_type: reference.media_type.clone(),
+                plaintext_bytes: reference.plaintext_bytes,
+            }
+        };
+        let file_name = sanitize_export_file_name(&metadata.file_name);
         let destination = unused_export_destination(destination_parent, &file_name)?;
+        let (protect, protection_failed) = crate::received_file_safety::export_protection_hook();
         scoped
-            .export_scoped_attachment(
+            .export_scoped_attachment_with_protection(
                 device,
                 blobs,
                 room_id,
                 channel_id,
                 origin_operation_id,
                 &destination,
+                protect,
             )
             .await
-            .map_err(map_scoped_room_error)
+            .map_err(|error| {
+                crate::received_file_safety::export_error(
+                    &protection_failed,
+                    map_scoped_room_error(error),
+                )
+            })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn scoped_received_attachment_export_descriptor(
+        &self,
+        space_id: String,
+        channel_id: String,
+        create_operation_id: String,
+        origin_operation_id: String,
+        expected_binding: &super::device_unlock::DeviceUnlockBinding,
+    ) -> Result<super::attachment_safety::ReceivedAttachmentExportDescriptor, DesktopStateError>
+    {
+        let _lease = self
+            .app
+            .begin_content_operation()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let room = parse_scoped_room_id(&space_id)?;
+        let channel = parse_scoped_channel_id(&channel_id)?;
+        let create = parse_scoped_operation_id(&create_operation_id)?;
+        let origin = parse_scoped_operation_id(&origin_operation_id)?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        let result = (|| {
+            if !self.device_binding_is_current(&binding, &device)
+                || !self.device_unlock_binding_is_current(expected_binding)
+            {
+                return Err(DesktopStateError::StateUnavailable);
+            }
+            let view = self
+                .app
+                .scoped_rooms()
+                .scoped_message_view(device.signing_device(), room, channel, create)
+                .map_err(map_scoped_projection_error)?
+                .ok_or(DesktopStateError::Scoped(ScopedErrorKind::NotFound))?;
+            let file = scoped_available_attachment_reference(view.content, origin)?;
+            self.require_scoped_attachment_origin_reference(room, channel, &file)?;
+            Ok(super::attachment_safety::ReceivedAttachmentExportDescriptor::SpaceChannel(file))
+        })();
+        device.lock();
+        result
+    }
+
+    fn require_scoped_attachment_origin_reference(
+        &self,
+        room: RoomId,
+        channel: RoomChannelId,
+        reference: &ScopedMessageAttachmentReference,
+    ) -> Result<(), DesktopStateError> {
+        let binding = self
+            .app
+            .scoped_rooms()
+            .scoped_attachment_origin_binding(room, channel, reference.origin_operation_id)
+            .map_err(map_scoped_room_error)?;
+        if binding.content_id != reference.content_id
+            || binding.ciphertext_blob_hash != reference.ciphertext_blob_hash
+            || binding.ciphertext_bytes != reference.ciphertext_bytes
+        {
+            return Err(DesktopStateError::AttachmentSaveIntentChanged);
+        }
+        Ok(())
     }
 
     /// Reads `create_operation_id`'s attachment into memory and returns its
@@ -886,15 +1043,142 @@ impl DesktopState {
         create_operation_id: String,
         origin_operation_id: String,
     ) -> Result<Vec<u8>, DesktopStateError> {
-        self.scoped_preview_attachment_within(
-            space_id,
-            channel_id,
-            create_operation_id,
-            origin_operation_id,
-            SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES,
-            false,
-        )
-        .await
+        let _permit = super::attachment_safety::ATTACHMENT_SAFETY_WORKERS
+            .acquire()
+            .await
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let account = self
+            .event_account_id()
+            .ok_or(DesktopStateError::StateUnavailable)?;
+        let bytes = self
+            .scoped_preview_attachment_within(
+                space_id.clone(),
+                channel_id.clone(),
+                create_operation_id.clone(),
+                origin_operation_id.clone(),
+                SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES,
+                false,
+            )
+            .await?;
+        let report = self
+            .scoped_attachment_safety(
+                space_id,
+                channel_id,
+                create_operation_id,
+                origin_operation_id,
+                Some(&bytes),
+            )
+            .await?;
+        if report.preview_limit_exceeded
+            || (report.detected_type == "svg" && bytes.len() > 1024 * 1024)
+        {
+            return Err(DesktopStateError::Scoped(
+                ScopedErrorKind::AttachmentPreviewTooLarge,
+            ));
+        }
+        if !report.preview_allowed {
+            return Err(DesktopStateError::Scoped(
+                ScopedErrorKind::AttachmentPreviewUnsupported,
+            ));
+        }
+        if matches!(report.detected_type, "png" | "jpeg" | "gif" | "webp")
+            && !hub_app::attachment_preview_image_is_bounded(&bytes)
+        {
+            return Err(DesktopStateError::Scoped(
+                ScopedErrorKind::AttachmentPreviewUnsupported,
+            ));
+        }
+        if self.event_account_id() != Some(account) {
+            return Err(DesktopStateError::StateUnavailable);
+        }
+        Ok(bytes)
+    }
+
+    pub(super) async fn scoped_attachment_safety(
+        &self,
+        space_id: String,
+        channel_id: String,
+        create_operation_id: String,
+        origin_operation_id: String,
+        prefix: Option<&[u8]>,
+    ) -> Result<hub_app::AttachmentSafety, DesktopStateError> {
+        let _content_operation = self
+            .app
+            .begin_content_operation()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let room = parse_scoped_room_id(&space_id)?;
+        let channel = parse_scoped_channel_id(&channel_id)?;
+        let create = parse_scoped_operation_id(&create_operation_id)?;
+        let origin = parse_scoped_operation_id(&origin_operation_id)?;
+        let blobs =
+            self.content_blobs
+                .lock()
+                .await
+                .as_ref()
+                .cloned()
+                .ok_or(DesktopStateError::Scoped(
+                    ScopedErrorKind::StorageUnavailable,
+                ))?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = async {
+            let scoped = self.app.scoped_rooms();
+            let resolve = || {
+                let view = scoped
+                    .scoped_message_view(device.signing_device(), room, channel, create)
+                    .map_err(map_scoped_projection_error)?
+                    .ok_or(DesktopStateError::Scoped(ScopedErrorKind::NotFound))?;
+                require_scoped_previewable_attachment(view.content.clone(), origin)?;
+                scoped_available_attachment_reference(view.content, origin)
+            };
+            let reference = resolve()?;
+            let captured;
+            let (bytes, actual_file_bytes) = if let Some(prefix) = prefix {
+                (prefix, prefix.len() as u64)
+            } else {
+                let inspected = scoped
+                    .inspect_scoped_attachment_prefix(
+                        device.signing_device(),
+                        &blobs,
+                        room,
+                        channel,
+                        origin,
+                    )
+                    .await
+                    .map_err(map_scoped_room_error)?;
+                let file_bytes = inspected.file_bytes;
+                captured = inspected.prefix;
+                (captured.as_slice(), file_bytes)
+            };
+            let current = resolve()?;
+            if !self.device_binding_is_current(&binding, &device) || current != reference {
+                return Err(scoped_stale_binding());
+            }
+            let mut safety = scoped_safety_from_verified_prefix(
+                bytes,
+                &reference,
+                actual_file_bytes,
+                SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES,
+            );
+            match self.require_scoped_attachment_origin_reference(room, channel, &reference) {
+                Ok(()) => {}
+                Err(DesktopStateError::AttachmentSaveIntentChanged) => {
+                    safety.mismatch = true;
+                    safety.preview_allowed = false;
+                }
+                Err(error) => return Err(error),
+            }
+            Ok(safety)
+        }
+        .await;
+        device.lock();
+        result
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -990,6 +1274,77 @@ impl DesktopState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_inspection_limits_use_verified_file_count_not_the_claimed_reference() {
+        use hub_core::ids::{CiphertextBlobHash, ContentId};
+        let mut reference = ScopedMessageAttachmentReference {
+            origin_operation_id: RoomOperationId::from_bytes([1; 32]),
+            content_id: ContentId::from_bytes([2; 32]),
+            ciphertext_blob_hash: CiphertextBlobHash::from_bytes([3; 32]),
+            ciphertext_bytes: 100_100,
+            plaintext_bytes: 1,
+            file_name: "notes.txt".into(),
+            media_type: "text/plain".into(),
+            origin_account_id: None,
+            state: ScopedAttachmentState::Available,
+        };
+        let safety = scoped_safety_from_verified_prefix(b"safe text", &reference, 90_000, 100_000);
+        assert!(safety.mismatch && !safety.preview_allowed && !safety.preview_limit_exceeded);
+        reference.plaintext_bytes = 90_300;
+        let safety = scoped_safety_from_verified_prefix(b"safe text", &reference, 90_000, 90_000);
+        assert!(safety.preview_allowed && !safety.mismatch);
+        let safety = scoped_safety_from_verified_prefix(b"safe text", &reference, 90_000, 89_999);
+        assert!(safety.preview_limit_exceeded && !safety.preview_allowed);
+        reference.file_name = "icon.svg".into();
+        reference.media_type = "image/svg+xml".into();
+        reference.plaintext_bytes = 2 * 1024 * 1024;
+        let safety = scoped_safety_from_verified_prefix(
+            b"<svg xmlns='http://www.w3.org/2000/svg'/>",
+            &reference,
+            1024 * 1024 + 1,
+            SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES,
+        );
+        assert!(safety.preview_limit_exceeded && !safety.preview_allowed);
+    }
+
+    #[tokio::test]
+    async fn save_preflight_rejects_hints_that_do_not_match_the_admitted_origin() {
+        let (_directory, state) = ready_state().await;
+        let (space, channel, create, origin) =
+            send_attachment_note(&state, b"known attachment").await;
+        let room = parse_scoped_room_id(&space).unwrap();
+        let channel = parse_scoped_channel_id(&channel).unwrap();
+        let create = parse_scoped_operation_id(&create).unwrap();
+        let origin = parse_scoped_operation_id(&origin).unwrap();
+        let device = state.app.unlock_local_device_platform_user().await.unwrap();
+        let view = state
+            .app
+            .scoped_rooms()
+            .scoped_message_view(device.signing_device(), room, channel, create)
+            .unwrap()
+            .unwrap();
+        device.lock();
+        let reference = scoped_available_attachment_reference(view.content, origin).unwrap();
+        state
+            .require_scoped_attachment_origin_reference(room, channel, &reference)
+            .unwrap();
+        for field in 0..3 {
+            let mut wrong = reference.clone();
+            match field {
+                0 => wrong.ciphertext_bytes = 1,
+                1 => wrong.content_id = hub_core::ids::ContentId::from_bytes([0x77; 32]),
+                _ => {
+                    wrong.ciphertext_blob_hash =
+                        hub_core::ids::CiphertextBlobHash::from_bytes([0x78; 32])
+                }
+            }
+            assert!(matches!(
+                state.require_scoped_attachment_origin_reference(room, channel, &wrong),
+                Err(DesktopStateError::AttachmentSaveIntentChanged)
+            ));
+        }
+    }
 
     #[test]
     fn attachment_fetch_failures_have_distinct_actionable_codes() {
@@ -1183,6 +1538,12 @@ mod tests {
         );
         let destination_path = std::path::PathBuf::from(&destination);
         assert_eq!(std::fs::read(&destination_path).unwrap(), original_bytes);
+        #[cfg(target_os = "windows")]
+        assert!(
+            std::fs::read_to_string(format!("{}:Zone.Identifier", destination_path.display()))
+                .unwrap()
+                .contains("ZoneId=3")
+        );
 
         // A second export into the same folder never overwrites the first:
         // it lands beside it as `note (1).txt`, and the first is untouched.
@@ -1218,6 +1579,14 @@ mod tests {
         state: &DesktopState,
         bytes: &[u8],
     ) -> (String, String, String, String) {
+        send_attachment_named(state, bytes, "note.txt").await
+    }
+
+    async fn send_attachment_named(
+        state: &DesktopState,
+        bytes: &[u8],
+        name: &str,
+    ) -> (String, String, String, String) {
         let created = state
             .scoped_create_space("Preview Space".to_owned())
             .await
@@ -1237,7 +1606,7 @@ mod tests {
         let channel_id = created_channel["channelId"].as_str().unwrap().to_owned();
 
         let source_directory = tempfile::tempdir().unwrap();
-        let source_path = source_directory.path().join("note.txt");
+        let source_path = source_directory.path().join(name);
         std::fs::write(&source_path, bytes).unwrap();
         let attachment_selection = register_selection(state, &space_id, &channel_id, source_path);
         let sent = state
@@ -1351,7 +1720,7 @@ mod tests {
     #[tokio::test]
     async fn preview_returns_exactly_the_downloaded_plaintext() {
         let (_directory, state) = ready_state().await;
-        let original_bytes: Vec<u8> = (0..5_000_u32).map(|index| (index % 250) as u8).collect();
+        let original_bytes = b"safe text preview\n".repeat(500);
         let (space_id, channel_id, create_operation_id, origin_operation_id) =
             send_attachment_note(&state, &original_bytes).await;
 
@@ -1376,6 +1745,86 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(again, original_bytes);
+    }
+
+    #[tokio::test]
+    async fn content_safety_and_full_preview_refuse_disguised_binary_and_deleted_messages() {
+        use super::super::attachment_thumbnails::StoredAttachmentThumbnailTarget;
+        let (_directory, state) = ready_state().await;
+        let (space_id, channel_id, create_operation_id, origin_operation_id) =
+            send_attachment_named(&state, b"MZ\0\0 disguised executable", "photo.png").await;
+        let target = StoredAttachmentThumbnailTarget::SpaceChannel {
+            space_id: space_id.clone(),
+            channel_id: channel_id.clone(),
+            create_operation_id: create_operation_id.clone(),
+            origin_operation_id: origin_operation_id.clone(),
+        };
+        let report = serde_json::to_value(
+            state
+                .attachment_content_safety(target.clone())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(report["detectedType"], "executable");
+        assert_eq!(report["dangerous"], true);
+        assert_eq!(report["mismatch"], true);
+        assert_eq!(report["previewAllowed"], false);
+        assert!(matches!(
+            state
+                .scoped_preview_attachment(
+                    space_id.clone(),
+                    channel_id.clone(),
+                    create_operation_id.clone(),
+                    origin_operation_id
+                )
+                .await,
+            Err(DesktopStateError::Scoped(
+                ScopedErrorKind::AttachmentPreviewUnsupported
+            ))
+        ));
+        state
+            .scoped_delete_message(space_id, channel_id, create_operation_id)
+            .await
+            .unwrap();
+        assert!(matches!(
+            state.attachment_content_safety(target).await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected))
+        ));
+    }
+
+    #[tokio::test]
+    async fn content_safety_authenticates_large_files_with_a_small_prefix_and_allows_bounded_png() {
+        use super::super::attachment_thumbnails::StoredAttachmentThumbnailTarget;
+        let (_directory, state) = ready_state().await;
+        let bytes = b"safe text\n".repeat(10000);
+        let (space_id, channel_id, create_operation_id, origin_operation_id) =
+            send_attachment_note(&state, &bytes).await;
+        let target = StoredAttachmentThumbnailTarget::SpaceChannel {
+            space_id,
+            channel_id,
+            create_operation_id,
+            origin_operation_id,
+        };
+        let report =
+            serde_json::to_value(state.attachment_content_safety(target).await.unwrap()).unwrap();
+        assert_eq!(report["detectedType"], "text");
+        assert_eq!(report["previewAllowed"], true);
+        let png = include_bytes!("../../icons/icon.png");
+        let (space_id, channel_id, create_operation_id, origin_operation_id) =
+            send_attachment_named(&state, png, "photo.png").await;
+        assert_eq!(
+            state
+                .scoped_preview_attachment(
+                    space_id,
+                    channel_id,
+                    create_operation_id,
+                    origin_operation_id
+                )
+                .await
+                .unwrap(),
+            png
+        );
     }
 
     /// Plan slice T4: a preview is refused while the attachment is not

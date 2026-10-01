@@ -9,12 +9,18 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { scopedSharedContent } from "../../../bridge/dmAttachmentsBridge";
 import { storedAttachmentThumbnail } from "../../../bridge/attachmentThumbnailsBridge";
+import { attachmentSafetyKey } from "../../../bridge/attachmentSafetyBridge";
 import { formatBytes } from "../../../i18n/format";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { toast } from "../../../shared/ui/overlay/toast";
+import { useConfirm } from "../../../shared/ui/overlay/useConfirm";
+import { attachmentSaveError, saveAttachmentSafely, type AttachmentSaveResult } from "../../../shared/ui/viewer/attachmentActions";
+import { useAttachmentActionTarget, useAttachmentSafety } from "../../../shared/ui/viewer/useAttachmentSafety";
+import type { ViewerSource } from "../../../shared/ui/viewer/previewContent";
 import { AttachmentViewer } from "../../../shared/ui/viewer/AttachmentViewer";
 import { AttachmentThumbnail } from "../../../shared/ui/viewer/AttachmentThumbnail";
 import { detectFileKind } from "../../../shared/files/fileKind";
+import { attachmentMetadataSnapshot, type ExpectedAttachmentMetadata } from "../../../shared/files/attachmentSafety";
 import { FileTypeIcon } from "../../../shared/ui/viewer/FileTypeIcon";
 import { useLinkOpener } from "../../messageBody/linkOpen";
 import {
@@ -89,6 +95,8 @@ export function ScopedSharedContent({
   const { localeTag, messages } = useI18n();
   const text = messages.sharedContent;
   const files = messages.dmFiles;
+  const confirm = useConfirm();
+  const panelTarget = useAttachmentActionTarget(naming.localAccountId, `${naming.localAccountId}:${spaceId}:${channelId}`);
   // A blocked author's files and links stay out of the panel, as the timeline collapses their
   // messages. Who is blocked comes from the contacts, current after a Block or an Unblock; the
   // rows stay read, so an unblock brings them back at once.
@@ -119,7 +127,9 @@ export function ScopedSharedContent({
   const showInChat = useShowInChat();
   const openLink = useLinkOpener(naming.localAccountId);
   const root = useRef<HTMLDivElement>(null);
+  const sourceVersions = useRef(new Map<string, string>());
   const [viewing, setViewing] = useState<{ row: ScopedSharedFileRow; open: boolean } | null>(null);
+  const viewingTarget = useAttachmentActionTarget(naming.localAccountId, viewing === null ? `${spaceId}:${channelId}:none` : attachmentSafetyKey(naming.localAccountId, { kind: "spaceChannel", spaceId, channelId, createOperationId: viewing.row.origin.createOperationId, originOperationId: viewing.row.origin.attachment.originOperationId }, attachmentMetadataSnapshot(viewing.row.origin.attachment)));
   // Another channel brings no file of the last one's to the viewer, and neither does an author
   // blocked (here or on another device) since it opened.
   useEffect(() => setViewing(null), [content]);
@@ -135,8 +145,10 @@ export function ScopedSharedContent({
             channelId,
             viewing.row.origin.createOperationId,
             viewing.row.origin.attachment,
+            { accountId: naming.localAccountId, senderName: scopedAuthor(viewing.row.origin.authorAccountId, naming).name,
+              actionTarget: { key: viewingTarget.key, isCurrent: () => viewingTarget.isCurrent() && sourceVersions.current.get(viewing.row.key) === viewingTarget.key } },
           ),
-    [spaceId, channelId, viewing?.row],
+    [spaceId, channelId, viewing?.row, naming, viewingTarget],
   );
 
   // What the panel fetched itself, by file; a fetch running is never started twice.
@@ -157,14 +169,24 @@ export function ScopedSharedContent({
   }
   async function save(
     row: ScopedSharedFileRow,
-  ): Promise<{ ok: true; destination: string | null } | { ok: false; code: string }> {
+    expected: ExpectedAttachmentMetadata,
+  ): Promise<AttachmentSaveResult> {
     const result = await saveScopedAttachment(
       spaceId,
       channelId,
       row.origin.createOperationId,
       row.origin.attachment.originOperationId,
+      expected,
     );
-    return result.ok ? result : { ok: false, code: result.errorCode };
+    return result.ok ? result : { ok: false, message: attachmentSaveError(result.errorCode, messages.scopedSpaces.errorMessage(result.errorCode), messages.viewer.safety) };
+  }
+
+  function sourceFor(row: ScopedSharedFileRow): ViewerSource {
+    const key = attachmentSafetyKey(naming.localAccountId, { kind: "spaceChannel", spaceId, channelId, createOperationId: row.origin.createOperationId, originOperationId: row.origin.attachment.originOperationId }, attachmentMetadataSnapshot(row.origin.attachment));
+    sourceVersions.current.set(row.key, key);
+    return scopedAttachmentViewerSource(spaceId, channelId, row.origin.createOperationId, row.origin.attachment,
+      { accountId: naming.localAccountId, senderName: scopedAuthor(row.origin.authorAccountId, naming).name,
+        actionTarget: { key, isCurrent: () => panelTarget.isCurrent() && !hiddenNow.current(row) && sourceVersions.current.get(row.key) === key } });
   }
 
   const detail = (row: ScopedSharedRow): SharedDetail => ({
@@ -190,6 +212,7 @@ export function ScopedSharedContent({
         renderRow={(row, layout) =>
           row.kind === "file" ? (
             <ScopedSharedFile
+              source={sourceFor(row)}
               row={row}
               layout={layout}
               detail={detail(row)}
@@ -220,9 +243,9 @@ export function ScopedSharedContent({
                 </AttachmentThumbnail>
               )}
               onSave={async () => {
-                const result = await save(row);
+                const result = await saveAttachmentSafely({ source: sourceFor(row), confirm, text: messages.viewer.safety, save: (expected) => save(row, expected) });
                 if (!result.ok) {
-                  toast.show({ tone: "danger", title: messages.scopedSpaces.errorMessage(result.code) });
+                  toast.show({ tone: "danger", title: result.message });
                 } else if (result.destination !== null) {
                   toast.show({ tone: "positive", title: files.saved(result.destination) });
                 }
@@ -245,11 +268,9 @@ export function ScopedSharedContent({
           open={viewing.open}
           onClose={() => setViewing({ ...viewing, open: false })}
           source={viewerSource}
-          onSave={async () => {
-            const result = await save(viewing.row);
-            return result.ok
-              ? { ok: true, destination: result.destination }
-              : { ok: false, message: messages.scopedSpaces.errorMessage(result.code) };
+          onSave={async (expected) => {
+            const result = await save(viewing.row, expected);
+            return result;
           }}
           focusFallback={() =>
             root.current?.querySelector<HTMLElement>('[data-scope="shared-item"][data-part="primary"]') ?? null
@@ -262,6 +283,7 @@ export function ScopedSharedContent({
 
 /** One shared file of the channel: its state on the channel's message, unless the panel fetched it. */
 function ScopedSharedFile({
+  source,
   row,
   layout,
   detail,
@@ -273,6 +295,7 @@ function ScopedSharedFile({
   onSave,
   thumbnail,
 }: {
+  source: ViewerSource;
   row: ScopedSharedFileRow;
   layout: "tile" | "row";
   detail: SharedDetail;
@@ -308,8 +331,12 @@ function ScopedSharedFile({
     waiting: text.waiting,
     unavailable: messages.scopedSpaces.attachmentUnavailable,
   };
+  const safetyRoot = useRef<HTMLDivElement | null>(null);
+  const safety = useAttachmentSafety(source, state === "available", safetyRoot);
   return (
     <SharedFileItem
+      safety={safety}
+      rootRef={safetyRoot}
       layout={layout}
       thumbnail={thumbnail}
       fileName={row.fileName}

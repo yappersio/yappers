@@ -13,6 +13,7 @@
 import { scopedExportAttachment, scopedFetchAttachment } from "../../bridge/scopedAttachmentsBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { uiSound } from "../../app/sounds/uiSounds";
+import type { ExpectedAttachmentMetadata } from "../../shared/files/attachmentSafety";
 
 export type ScopedAttachmentDownloadResult = { ok: true } | { ok: false; errorCode: string };
 
@@ -41,9 +42,10 @@ export async function saveScopedAttachment(
   channelId: string,
   createOperationId: string,
   originOperationId: string,
+  expected: ExpectedAttachmentMetadata,
 ): Promise<ScopedAttachmentSaveResult> {
   try {
-    const response = await scopedExportAttachment(spaceId, channelId, createOperationId, originOperationId);
+    const response = await scopedExportAttachment(spaceId, channelId, createOperationId, originOperationId, expected);
     return { ok: true, destination: response === null ? null : response.destination };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };

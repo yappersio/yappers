@@ -136,6 +136,7 @@ pub async fn dm_export_attachment(
     peer_account_id: String,
     delivery_id: String,
     content_id: String,
+    expected_metadata: crate::state::attachment_safety::ReceivedAttachmentExpectedMetadata,
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<Option<DmExportAttachmentResponse>, CommandError> {
@@ -143,20 +144,35 @@ pub async fn dm_export_attachment(
     {
         use tauri_plugin_dialog::DialogExt;
 
-        let selected =
-            tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
-                .await
-                .map_err(|_| {
-                    CommandError::from(DesktopStateError::SpaceAttachmentPickerUnavailable)
-                })?;
-        let Some(selected) = selected else {
+        let picked = state
+            .pick_received_attachment_destination(
+                crate::state::attachment_thumbnails::StoredAttachmentThumbnailTarget::DirectMessage {
+                    peer_account_id: peer_account_id.clone(), delivery_id: delivery_id.clone(), content_id: content_id.clone(),
+                }, expected_metadata, async move {
+                let selected =
+                    tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
+                        .await
+                        .map_err(|_| DesktopStateError::SpaceAttachmentPickerUnavailable)?;
+                selected
+                    .map(|selected| {
+                        selected
+                            .into_path()
+                            .map_err(|_| DesktopStateError::SpaceAttachmentSourceUnavailable)
+                    })
+                    .transpose()
+            })
+            .await?;
+        let Some((context, destination_parent)) = picked else {
             return Ok(None);
         };
-        let destination_parent = selected
-            .into_path()
-            .map_err(|_| CommandError::from(DesktopStateError::SpaceAttachmentSourceUnavailable))?;
         return state
-            .dm_export_attachment(peer_account_id, delivery_id, content_id, destination_parent)
+            .dm_export_attachment_with_context(
+                peer_account_id,
+                delivery_id,
+                content_id,
+                destination_parent,
+                Some(context),
+            )
             .await
             .map(Some)
             .map_err(Into::into);
@@ -164,7 +180,14 @@ pub async fn dm_export_attachment(
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        let _ = (peer_account_id, delivery_id, content_id, app, state);
+        let _ = (
+            peer_account_id,
+            delivery_id,
+            content_id,
+            expected_metadata,
+            app,
+            state,
+        );
         Err(DesktopStateError::SpaceAttachmentPickerUnavailable.into())
     }
 }

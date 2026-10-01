@@ -7,7 +7,7 @@ import type { Locale } from "../../../i18n/types";
 import { detectFileKind } from "../../files/fileKind";
 import { byRole, hasPart } from "../../../test/markup";
 
-import { ViewerBody, viewerNote, type ViewerBodyProps } from "./AttachmentViewer";
+import { ViewerBody, viewerFileInfo, viewerNote, type ViewerBodyProps } from "./AttachmentViewer";
 import type { PreviewContent, ViewerSource } from "./previewContent";
 import type { PreviewState } from "./useAttachmentPreview";
 
@@ -29,7 +29,7 @@ function body(
     <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
       <ViewerBody
         source={source}
-        info={detectFileKind(fileName, mediaType)}
+        info={viewerFileInfo(source, state)}
         state={state}
         undecodable={false}
         filled={false}
@@ -49,6 +49,21 @@ function ready(content: PreviewContent): PreviewState {
 }
 
 describe("ViewerBody, by kind (the preview bridge mocked away: the content is handed in)", () => {
+  it("labels inspected SVG as Image and disputed executable or size claims as generic File", () => {
+    const svg: PreviewState = { status: "ready", content: { kind: "image", url: "blob:svg" },
+      safety: { detectedType: "svg", dangerous: false, mismatch: false, previewAllowed: true } };
+    expect(viewerFileInfo(sourceOf("bounded-vector.svg", "image/svg+xml"), svg)).toEqual({ kind: "image", icon: "image", language: null });
+    for (const detectedType of ["executable", "unknown", "png"] as const) {
+      const disputed: PreviewState = { status: "ready", content: { kind: "other", reason: "mismatch" },
+        safety: { detectedType, dangerous: detectedType === "executable", mismatch: true, previewAllowed: false } };
+      const info = viewerFileInfo(sourceOf("photo.jpg.exe", "image/png"), disputed);
+      expect(info).toEqual({ kind: "other", icon: "file", language: null });
+      const html = body("photo.jpg.exe", "image/png", disputed);
+      expect(html).toContain("File \u{b7} 2 KB");
+      expect(html).not.toContain("Image \u{b7} 2 KB");
+      expect(html).toContain("type or size does not match");
+    }
+  });
   it("shows a spinner with its name while the preview opens", () => {
     const html = body("a.txt", "text/plain", { status: "loading" });
     expect(byRole(html, "status", "Opening the preview\u{2026}")).not.toBeNull();

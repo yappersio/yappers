@@ -56,12 +56,13 @@
 use std::{
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::AtomicBool},
 };
 
 use hub_core::{
     channel_object::ChannelObjectCommitment,
-    channel_publication::decode_scoped_channel_publication,
+    channel_publication::{ChannelObjectPublication, decode_scoped_channel_publication},
+    content::ContentDescriptorBinding,
     ids::{RoomChannelId, RoomId, RoomOperationId},
 };
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle};
@@ -80,6 +81,13 @@ use crate::content_finalize::supervisor::BlockingContentTask;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedAttachmentExportOutcome {
     pub destination: PathBuf,
+    pub file_bytes: u64,
+}
+
+/// A bounded prefix and the actual file count, returned only after complete
+/// authentication against the immutable admitted attachment origin.
+pub struct ScopedAttachmentInspection {
+    pub prefix: Vec<u8>,
     pub file_bytes: u64,
 }
 
@@ -128,6 +136,31 @@ impl ScopedRoomUseCases {
         origin_operation_id: RoomOperationId,
         destination: &Path,
     ) -> Result<ScopedAttachmentExportOutcome, ScopedRoomError> {
+        self.export_scoped_attachment_with_protection(
+            device,
+            blobs,
+            room_id,
+            channel_id,
+            origin_operation_id,
+            destination,
+            Box::new(|_, _| Ok(())),
+        )
+        .await
+    }
+
+    /// Protects authenticated staging before publication; a failed policy
+    /// check drops it without exposing or replacing the intended destination.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn export_scoped_attachment_with_protection(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        origin_operation_id: RoomOperationId,
+        destination: &Path,
+        protect: crate::AttachmentExportProtection,
+    ) -> Result<ScopedAttachmentExportOutcome, ScopedRoomError> {
         let destination_parent =
             destination
                 .parent()
@@ -148,13 +181,15 @@ impl ScopedRoomUseCases {
         let destination = destination.to_path_buf();
         let task_destination = destination.clone();
         let task: BlockingContentTask<u64, ScopedRoomError> =
-            BlockingContentTask::spawn(move |_cancelled| {
+            BlockingContentTask::spawn(move |cancelled| {
                 decrypt_and_publish_attachment(
                     &epoch_key,
                     &commitment,
                     ciphertext,
                     &destination_parent,
                     &task_destination,
+                    protect,
+                    &cancelled,
                 )
             });
         let file_bytes = task.wait().await.map_err(ScopedRoomError::from)??;
@@ -163,6 +198,40 @@ impl ScopedRoomUseCases {
             destination,
             file_bytes,
         })
+    }
+
+    /// Authenticates the full container without retaining more than 64 KiB.
+    pub async fn inspect_scoped_attachment_prefix(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        origin_operation_id: RoomOperationId,
+    ) -> Result<ScopedAttachmentInspection, ScopedRoomError> {
+        let OpenedAttachment {
+            epoch_key,
+            commitment,
+            mut ciphertext,
+            ..
+        } = self
+            .open_attachment(device, blobs, room_id, channel_id, origin_operation_id)
+            .await?;
+        let task: BlockingContentTask<ScopedAttachmentInspection, ScopedRoomError> =
+            BlockingContentTask::spawn(move |cancelled| {
+                let mut sink = crate::attachment_safety::AttachmentPrefixSink::new(cancelled);
+                let verified = hub_crypto::open_channel_attachment_with_epoch(
+                    &epoch_key,
+                    &commitment,
+                    &mut ciphertext,
+                    &mut sink,
+                )?;
+                Ok(ScopedAttachmentInspection {
+                    prefix: sink.bytes,
+                    file_bytes: verified.file_bytes(),
+                })
+            });
+        task.wait().await.map_err(ScopedRoomError::from)?
     }
 
     /// Reads `origin_operation_id`'s attachment -- an admitted `ATTACHMENT`
@@ -227,6 +296,53 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         origin_operation_id: RoomOperationId,
     ) -> Result<OpenedAttachment, ScopedRoomError> {
+        let publication =
+            self.resolve_attachment_origin_publication(room_id, channel_id, origin_operation_id)?;
+        let commitment = publication.commitment;
+
+        let epoch_id = publication.epoch_id;
+        let epoch_key = self
+            .resolve_channel_epoch_key(room_id, channel_id, device, epoch_id)?
+            .ok_or(ScopedRoomError::ChannelEpochKeyUnavailable {
+                room_id,
+                channel_id,
+                epoch_id,
+            })?;
+        let (stored, reader) = blobs
+            .open_verified_ciphertext(commitment.binding.ciphertext_blob_hash)
+            .await?;
+        crate::content_resource_policy::note_content_use(
+            &self.app,
+            commitment.binding.ciphertext_blob_hash,
+        );
+        Ok(OpenedAttachment {
+            epoch_key,
+            commitment,
+            ciphertext: SyncIoBridge::new(reader),
+            ciphertext_size: stored.ciphertext_size,
+        })
+    }
+
+    /// Callers first authorize the current message reference. This point
+    /// lookup resolves its admitted immutable origin without opening a blob.
+    pub fn scoped_attachment_origin_binding(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        origin_operation_id: RoomOperationId,
+    ) -> Result<ContentDescriptorBinding, ScopedRoomError> {
+        Ok(self
+            .resolve_attachment_origin_publication(room_id, channel_id, origin_operation_id)?
+            .commitment
+            .binding)
+    }
+
+    fn resolve_attachment_origin_publication(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        origin_operation_id: RoomOperationId,
+    ) -> Result<ChannelObjectPublication, ScopedRoomError> {
         // ADR 0055 plan slice S46f: one point read of the origin's content
         // row, never a fold of the channel's content.
         let store = self.app.store();
@@ -249,36 +365,7 @@ impl ScopedRoomUseCases {
                 channel_id,
                 origin_operation_id,
             })?;
-        let publication = decode_scoped_channel_publication(&operation)?;
-        let commitment = publication.commitment;
-
-        // ADR 0055 plan slice S32: the epoch the origin was encrypted under,
-        // which a rotation since has not changed.
-        let epoch_id = publication.epoch_id;
-        let epoch_key = self
-            .resolve_channel_epoch_key(room_id, channel_id, device, epoch_id)?
-            .ok_or(ScopedRoomError::ChannelEpochKeyUnavailable {
-                room_id,
-                channel_id,
-                epoch_id,
-            })?;
-
-        let (stored, reader) = blobs
-            .open_verified_ciphertext(commitment.binding.ciphertext_blob_hash)
-            .await?;
-        // Test round 1, T38: opening a copy is a use, the recency the
-        // contribution settings release copies by.
-        crate::content_resource_policy::note_content_use(
-            &self.app,
-            commitment.binding.ciphertext_blob_hash,
-        );
-
-        Ok(OpenedAttachment {
-            epoch_key,
-            commitment,
-            ciphertext: SyncIoBridge::new(reader),
-            ciphertext_size: stored.ciphertext_size,
-        })
+        decode_scoped_channel_publication(&operation).map_err(ScopedRoomError::from)
     }
 }
 
@@ -300,6 +387,8 @@ fn decrypt_and_publish_attachment(
     mut bridge: SyncIoBridge<CiphertextBlobReader>,
     destination_parent: &Path,
     destination: &Path,
+    protect: crate::AttachmentExportProtection,
+    cancelled: &AtomicBool,
 ) -> Result<u64, ScopedRoomError> {
     let mut staging = tempfile::NamedTempFile::new_in(destination_parent)?;
     let verified = hub_crypto::open_channel_attachment_with_epoch(
@@ -308,14 +397,11 @@ fn decrypt_and_publish_attachment(
         &mut bridge,
         staging.as_file_mut(),
     )?;
-    staging.as_file().sync_all()?;
     // A no-replace rename in the same directory (MoveFileExW without
     // REPLACE_EXISTING on Windows, renamex_np/renameat2 NOREPLACE elsewhere),
     // not a hard link: exFAT and FAT32 -- USB sticks and external disks the
     // folder picker reaches -- have no hard links, so every save there failed.
-    staging
-        .persist_noclobber(destination)
-        .map_err(|error| error.error)?;
+    crate::attachment_safety::publish_attachment(staging, destination, protect, cancelled)?;
     Ok(verified.file_bytes())
 }
 

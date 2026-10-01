@@ -19,6 +19,7 @@ mod account_sync_runtime;
 mod account_view_publication;
 mod activity;
 mod app_password;
+mod attachment_safety;
 mod attachment_thumbnail;
 mod audio_control_authoring;
 mod audio_runtime;
@@ -103,6 +104,11 @@ mod stream_runtime;
 mod supported_friend_content;
 pub mod sync;
 
+pub use attachment_safety::{
+    ATTACHMENT_IMAGE_PREVIEW_MAX_PIXELS, ATTACHMENT_SAFETY_PREFIX_BYTES,
+    AttachmentExportProtection, AttachmentSafety, DANGEROUS_ATTACHMENT_EXTENSIONS,
+    attachment_preview_image_is_bounded, attachment_safety,
+};
 pub use attachment_thumbnail::{
     ATTACHMENT_THUMBNAIL_INPUT_MAX_BYTES, AttachmentThumbnail, attachment_thumbnail,
 };
@@ -270,6 +276,7 @@ pub use dm_attachments::{
     DirectMessageAttachmentError, DirectMessageAttachmentExportOutcome,
     DirectMessageAttachmentFetchError, DirectMessageAttachmentFetchOutcome,
     DirectMessageOutgoingAttachment, direct_message_attachment, export_direct_message_attachment,
+    export_direct_message_attachment_with_protection, inspect_direct_message_attachment_prefix,
     preview_direct_message_attachment, release_direct_message_attachments,
     stage_direct_message_attachments,
 };
@@ -434,23 +441,24 @@ pub use scoped_room::{
     SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT, SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT,
     SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT, SCOPED_SYNC_ANTI_ENTROPY_INTERVAL,
     SCOPED_SYNC_BUSY_RETRY_AFTER_MS, SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS,
-    ScopedAttachmentExportOutcome, ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError,
-    ScopedAttachmentState, ScopedCategorySummary, ScopedChannelNeighbors, ScopedChannelSummary,
-    ScopedEndpointHint, ScopedEndpointHintError, ScopedImportRejection, ScopedImportReport,
-    ScopedInviteRedemptionError, ScopedInviteTicket, ScopedJoinError, ScopedJoinLinkCreateError,
-    ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError, ScopedJoinRequestError,
-    ScopedJoinRequestRecorded, ScopedJoinRequestSummary, ScopedMemberPresence,
-    ScopedMessageAroundPage, ScopedMessageAttachmentReference, ScopedMessageContent,
-    ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePage, ScopedMessagePageRequest,
-    ScopedMessageReply, ScopedMessageSearchCursor, ScopedMessageSearchError,
-    ScopedMessageSearchPage, ScopedMessageSent, ScopedMessageView, ScopedOutgoingAttachment,
-    ScopedPeerLink, ScopedProjectionError, ScopedReactionSummary, ScopedReadMarkerError,
-    ScopedReplyState, ScopedRoleLook, ScopedRoleSummary, ScopedRoomError, ScopedRoomUseCases,
-    ScopedSessionError, ScopedSessionVisibility, ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary,
-    ScopedSpaceBan, ScopedSpaceCreated, ScopedSpaceMember, ScopedSpaceModeration,
-    ScopedSpaceSummary, ScopedStagedAttachments, ScopedSyncError, ScopedSyncHandle,
-    ScopedSyncingSpace, ScopedSyncingState, ScopedTypingChange, ScopedVoiceLinkRetry,
-    ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant,
+    ScopedAttachmentExportOutcome, ScopedAttachmentInspection, ScopedAttachmentPermitGrant,
+    ScopedAttachmentPermitRequestError, ScopedAttachmentState, ScopedCategorySummary,
+    ScopedChannelNeighbors, ScopedChannelSummary, ScopedEndpointHint, ScopedEndpointHintError,
+    ScopedImportRejection, ScopedImportReport, ScopedInviteRedemptionError, ScopedInviteTicket,
+    ScopedJoinError, ScopedJoinLinkCreateError, ScopedJoinLinkRedemption,
+    ScopedJoinLinkRedemptionError, ScopedJoinRequestError, ScopedJoinRequestRecorded,
+    ScopedJoinRequestSummary, ScopedMemberPresence, ScopedMessageAroundPage,
+    ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageCursor,
+    ScopedMessageDelivery, ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageReply,
+    ScopedMessageSearchCursor, ScopedMessageSearchError, ScopedMessageSearchPage,
+    ScopedMessageSent, ScopedMessageView, ScopedOutgoingAttachment, ScopedPeerLink,
+    ScopedProjectionError, ScopedReactionSummary, ScopedReadMarkerError, ScopedReplyState,
+    ScopedRoleLook, ScopedRoleSummary, ScopedRoomError, ScopedRoomUseCases, ScopedSessionError,
+    ScopedSessionVisibility, ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan,
+    ScopedSpaceCreated, ScopedSpaceMember, ScopedSpaceModeration, ScopedSpaceSummary,
+    ScopedStagedAttachments, ScopedSyncError, ScopedSyncHandle, ScopedSyncingSpace,
+    ScopedSyncingState, ScopedTypingChange, ScopedVoiceLinkRetry, ScopedVoiceLinkState,
+    ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant,
     establish_and_join_scoped_session, scoped_session_accept, scoped_session_initiate,
     spawn_scoped_sync,
 };

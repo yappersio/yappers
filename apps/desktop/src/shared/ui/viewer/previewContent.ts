@@ -10,6 +10,9 @@ import {
   type CodeLanguage,
   type FileKindInfo,
 } from "../../files/fileKind";
+import { attachmentPreviewInfo, type AttachmentSafety } from "../../files/attachmentSafety";
+import type { AttachmentActionTarget } from "./attachmentActions";
+import { safeSvgPreview } from "./svgPreview";
 
 /** Never request an attachment over this many bytes: the Save card shows instead (100 MiB). */
 export const PREVIEW_MAX_BYTES = 100 * 1_048_576;
@@ -25,12 +28,17 @@ export interface ViewerSource {
   mediaType: string;
   /** The plaintext size in bytes. */
   sizeBytes: number;
+  senderName?: string;
+  actionTarget?: AttachmentActionTarget;
+  /** Authenticated, bounded local inspection. Received files always supply it. */
+  inspectSafety?(): Promise<AttachmentSafety>;
+  invalidateSafety?(): void;
   /** Reads the downloaded plaintext; rejects when it cannot (see `previewFailure`). */
   load(): Promise<ArrayBuffer>;
 }
 
 /** Why an attachment is not shown as a preview. */
-export type PreviewFailure = "not_downloaded" | "too_large" | "failed";
+export type PreviewFailure = "not_downloaded" | "too_large" | "unsupported" | "failed";
 
 /** What the viewer shows, once the bytes are in. */
 export type PreviewContent =
@@ -38,11 +46,11 @@ export type PreviewContent =
   | { kind: "code"; text: string; truncated: boolean; language: CodeLanguage | null }
   | { kind: "image" | "audio" | "video"; url: string }
   /** No preview for this file; its card offers Save. */
-  | { kind: "other"; reason: "unsupported" | "too_large" };
+  | { kind: "other"; reason: "unsupported" | "too_large" | "mismatch" };
 
 export type PreviewResult =
-  | { ok: true; content: PreviewContent }
-  | { ok: false; failure: PreviewFailure };
+  | { ok: true; content: PreviewContent; safety?: AttachmentSafety }
+  | { ok: false; failure: PreviewFailure; safety?: AttachmentSafety };
 
 /**
  * Reads the failure out of a rejected `load()`. A command error carries a
@@ -57,6 +65,7 @@ export function previewFailure(error: unknown): PreviewFailure {
       : "";
   if (code.endsWith("_attachment_not_downloaded")) return "not_downloaded";
   if (code.endsWith("_attachment_preview_too_large")) return "too_large";
+  if (code.endsWith("_attachment_preview_unsupported")) return "unsupported";
   return "failed";
 }
 
@@ -94,25 +103,37 @@ export function decodeText(bytes: Uint8Array): { text: string; truncated: boolea
  * (`revokePreview`) when the view closes.
  */
 export async function loadPreview(source: ViewerSource): Promise<PreviewResult> {
-  const info: FileKindInfo = detectFileKind(source.fileName, source.mediaType);
-  if (source.sizeBytes > PREVIEW_MAX_BYTES) {
-    return { ok: true, content: { kind: "other", reason: "too_large" } };
+  if (source.actionTarget?.isCurrent() === false) return { ok: false, failure: "not_downloaded" };
+  if (source.sizeBytes > PREVIEW_MAX_BYTES) return { ok: true, content: { kind: "other", reason: "too_large" } };
+  let safety: AttachmentSafety | undefined;
+  if (source.inspectSafety !== undefined) {
+    try { safety = await source.inspectSafety(); }
+    catch { return { ok: true, content: { kind: "other", reason: "unsupported" } }; }
+    if (source.actionTarget?.isCurrent() === false) return { ok: false, failure: "not_downloaded" };
   }
-  if (info.kind === "other") return { ok: true, content: { kind: "other", reason: "unsupported" } };
+  const inspected = safety === undefined ? {} : { safety };
+  const info: FileKindInfo = safety === undefined ? detectFileKind(source.fileName, source.mediaType) : attachmentPreviewInfo(source.fileName, source.mediaType, safety);
+  if (safety?.mismatch) return { ok: true, content: { kind: "other", reason: "mismatch" }, ...inspected };
+  if (info.kind === "other") return { ok: true, content: { kind: "other", reason: "unsupported" }, ...inspected };
   let buffer: ArrayBuffer;
   try {
     buffer = await source.load();
   } catch (error) {
-    return { ok: false, failure: previewFailure(error) };
+    const failure = previewFailure(error);
+    return failure === "unsupported" ? { ok: true, content: { kind: "other", reason: "unsupported" }, ...inspected } : { ok: false, failure, ...inspected };
   }
+  if (source.actionTarget?.isCurrent() === false) return { ok: false, failure: "not_downloaded" };
+  if (buffer.byteLength > PREVIEW_MAX_BYTES) return { ok: true, content: { kind: "other", reason: "too_large" }, ...inspected };
+  if (safety?.detectedType === "svg" && !safeSvgPreview(new Uint8Array(buffer))) return { ok: true, content: { kind: "other", reason: "unsupported" }, ...inspected };
   switch (info.kind) {
     case "text":
     case "code": {
       const bytes = new Uint8Array(buffer);
-      if (looksBinary(bytes)) return { ok: true, content: { kind: "other", reason: "unsupported" } };
+      if (looksBinary(bytes)) return { ok: true, content: { kind: "other", reason: "unsupported" }, ...inspected };
       const { text, truncated } = decodeText(bytes);
       return {
         ok: true,
+        ...inspected,
         content:
           info.kind === "text"
             ? { kind: "text", text, truncated }
@@ -120,9 +141,10 @@ export async function loadPreview(source: ViewerSource): Promise<PreviewResult> 
       };
     }
     default: {
-      const type = previewBlobType(source.fileName, source.mediaType, info.kind);
+      const realMime: Partial<Record<AttachmentSafety["detectedType"], string>> = { png: "image/png", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml" };
+      const type = (safety === undefined ? undefined : realMime[safety.detectedType]) ?? previewBlobType(source.fileName, source.mediaType, info.kind);
       const url = URL.createObjectURL(new Blob([buffer], { type }));
-      return { ok: true, content: { kind: info.kind, url } };
+      return { ok: true, content: { kind: info.kind, url }, ...inspected };
     }
   }
 }

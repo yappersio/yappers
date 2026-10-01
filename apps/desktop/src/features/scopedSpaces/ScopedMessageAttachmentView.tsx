@@ -3,15 +3,21 @@ import { useMemo, useRef, useState, type ReactNode } from "react";
 
 import { previewScopedAttachment } from "../../bridge/scopedAttachmentsBridge";
 import { storedAttachmentThumbnail } from "../../bridge/attachmentThumbnailsBridge";
+import { attachmentSafetyKey, cachedAttachmentSafety, invalidateAttachmentSafety } from "../../bridge/attachmentSafetyBridge";
 import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
 import { formatBytes } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import { displayFileName } from "../../shared/files/fileKind";
+import { attachmentMetadataSnapshot, type ExpectedAttachmentMetadata } from "../../shared/files/attachmentSafety";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { HubAttachmentCard } from "../../shared/ui/composite/HubAttachmentCard";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { attachmentSaveError, saveAttachmentSafely, type AttachmentActionTarget } from "../../shared/ui/viewer/attachmentActions";
+import { useAttachmentActionTarget, useAttachmentSafety } from "../../shared/ui/viewer/useAttachmentSafety";
+import { AttachmentSafetyNotice } from "../../shared/ui/viewer/AttachmentSafetyNotice";
 import { AttachmentViewer, type ViewerSaveResult } from "../../shared/ui/viewer/AttachmentViewer";
 import type { ViewerSource } from "../../shared/ui/viewer/previewContent";
 import { InlineAttachmentMedia } from "../../shared/ui/viewer/InlineAttachmentMedia";
@@ -36,13 +42,19 @@ export function scopedAttachmentViewerSource(
   channelId: string,
   createOperationId: string,
   attachment: ScopedMessageAttachment,
+  context?: { accountId: string; senderName: string; actionTarget: AttachmentActionTarget },
 ): ViewerSource {
+  const target = { kind: "spaceChannel" as const, spaceId, channelId, createOperationId, originOperationId: attachment.originOperationId };
+  const expected = attachmentMetadataSnapshot(attachment);
   return {
-    fileName: attachment.fileName,
-    mediaType: attachment.mediaType,
-    sizeBytes: attachment.plaintextBytes,
+    fileName: expected.fileName,
+    mediaType: expected.mediaType,
+    sizeBytes: expected.plaintextBytes,
+    ...(context === undefined ? {} : { senderName: context.senderName, actionTarget: context.actionTarget }),
+    inspectSafety: () => context === undefined ? Promise.reject(new Error("attachment_context_unavailable")) : cachedAttachmentSafety(context.accountId, target, expected),
+    invalidateSafety: () => { if (context !== undefined) invalidateAttachmentSafety(context.accountId, target); },
     load: () =>
-      previewScopedAttachment(spaceId, channelId, createOperationId, attachment.originOperationId),
+      previewScopedAttachment(spaceId, channelId, createOperationId, target.originOperationId),
   };
 }
 
@@ -78,15 +90,18 @@ export function ScopedMessageAttachmentView({
   channelId,
   createOperationId,
   attachment,
+  senderName,
 }: {
   accountId: string;
   spaceId: string;
   channelId: string;
   createOperationId: string;
   attachment: ScopedMessageAttachment;
+  senderName?: string;
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.scopedSpaces;
+  const confirm = useConfirm();
   const { effective } = useAppearance();
   const Texture = useDecor("Texture");
   const [busy, setBusy] = useState<Busy>("idle");
@@ -94,10 +109,13 @@ export function ScopedMessageAttachmentView({
   const [viewer, setViewer] = useState<"never" | "open" | "closed">("never");
   const openRef = useRef<HTMLButtonElement | null>(null);
   const generation = useRef(0);
+  const root = useRef<HTMLDivElement | null>(null);
+  const actionTarget = useAttachmentActionTarget(accountId, attachmentSafetyKey(accountId, { kind: "spaceChannel", spaceId, channelId, createOperationId, originOperationId: attachment.originOperationId }, attachmentMetadataSnapshot(attachment)));
   const viewerSource = useMemo(
-    () => scopedAttachmentViewerSource(spaceId, channelId, createOperationId, attachment),
-    [spaceId, channelId, createOperationId, attachment],
+    () => scopedAttachmentViewerSource(spaceId, channelId, createOperationId, attachment, { accountId, senderName: senderName ?? messages.viewer.safety.sender, actionTarget }),
+    [accountId, spaceId, channelId, createOperationId, attachment, senderName, messages.viewer.safety.sender, actionTarget],
   );
+  const safety = useAttachmentSafety(viewerSource, attachment.state === "available", root);
 
   async function run(kind: Exclude<Busy, "idle">): Promise<boolean> {
     if (busy !== "idle") return false;
@@ -117,19 +135,19 @@ export function ScopedMessageAttachmentView({
       if (!result.ok) setNote({ tone: "danger", text: text.errorMessage(result.errorCode) });
       return result.ok;
     }
-    const result = await saveScopedAttachment(spaceId, channelId, createOperationId, attachment.originOperationId);
+    const result = await saveAttachmentSafely({ source: viewerSource, confirm, text: messages.viewer.safety, save: saveFromViewer });
     if (mine !== generation.current) return false;
     setBusy("idle");
-    if (!result.ok) setNote({ tone: "danger", text: text.errorMessage(result.errorCode) });
+    if (!result.ok) setNote({ tone: "danger", text: result.message });
     else if (result.destination !== null) setNote({ tone: "positive", text: text.attachmentSaved(result.destination) });
     return result.ok;
   }
 
-  async function saveFromViewer(): Promise<ViewerSaveResult> {
-    const result = await saveScopedAttachment(spaceId, channelId, createOperationId, attachment.originOperationId);
+  async function saveFromViewer(expected: ExpectedAttachmentMetadata): Promise<ViewerSaveResult> {
+    const result = await saveScopedAttachment(spaceId, channelId, createOperationId, attachment.originOperationId, expected);
     return result.ok
       ? { ok: true, destination: result.destination }
-      : { ok: false, message: text.errorMessage(result.errorCode) };
+      : { ok: false, message: attachmentSaveError(result.errorCode, text.errorMessage(result.errorCode), messages.viewer.safety) };
   }
 
   let action: ReactNode;
@@ -184,6 +202,7 @@ export function ScopedMessageAttachmentView({
       thumbnail={async () => (await storedAttachmentThumbnail({ kind: "spaceChannel", spaceId, channelId,
         createOperationId, originOperationId: attachment.originOperationId }))?.url ?? null}>
     <div
+      ref={root}
       data-scope="space-attachment"
       data-part="root"
       data-attachment-state={attachment.state}
@@ -200,12 +219,14 @@ export function ScopedMessageAttachmentView({
         />
       )}
       <HubAttachmentCard
+        fullName
         name={attachment.fileName}
         mediaType={attachment.mediaType}
         size={meta}
         state={scopedAttachmentCardState(attachment.state)}
         action={action}
         message={note}
+        messageContent={<AttachmentSafetyNotice fileName={attachment.fileName} safety={safety} compact />}
       />
       {/* Relay's kind tag on the icon's corner and its seeded barcode before the download rail. */}
       {effective.experience === "relay" && kind.length > 0 && (

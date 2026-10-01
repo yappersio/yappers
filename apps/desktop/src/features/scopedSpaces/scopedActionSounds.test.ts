@@ -249,7 +249,7 @@ describe("files", () => {
     vi.mocked(scopedExportAttachment).mockResolvedValue({ destination: "C:/Downloads" } as never);
     await sendScopedAttachmentsAction(createScopedSpaceQueryStore(), SPACE_ID, CHANNEL_ID, "hi", selection);
     await downloadScopedAttachment(SPACE_ID, CHANNEL_ID, MESSAGE_ID, MESSAGE_ID);
-    await saveScopedAttachment(SPACE_ID, CHANNEL_ID, MESSAGE_ID, MESSAGE_ID);
+    await saveScopedAttachment(SPACE_ID, CHANNEL_ID, MESSAGE_ID, MESSAGE_ID, { fileName: "file.txt", mediaType: "text/plain", plaintextBytes: 12 });
     expect(heard()).toEqual([]);
   });
 });

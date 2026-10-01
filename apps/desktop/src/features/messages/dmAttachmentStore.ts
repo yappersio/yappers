@@ -13,6 +13,7 @@ import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
 import { uiSound } from "../../app/sounds/uiSounds";
+import type { ExpectedAttachmentMetadata } from "../../shared/files/attachmentSafety";
 import { commandErrorCode } from "../../bridge/backend";
 import {
   dmExportAttachment,
@@ -56,7 +57,7 @@ export type DmSaveOutcome =
 
 export interface DmTransferDependencies {
   fetch(peerAccountId: string, deliveryId: string, contentId: string): Promise<unknown>;
-  export(peerAccountId: string, deliveryId: string, contentId: string): Promise<{ destination: string } | null>;
+  export(peerAccountId: string, deliveryId: string, contentId: string, expected: ExpectedAttachmentMetadata): Promise<{ destination: string } | null>;
   /** A download ended: the conversation reads its files again. */
   settled(accountId: string, peerAccountId: string): void;
 }
@@ -65,7 +66,7 @@ export interface DmTransfers {
   store: StoreApi<DmTransfersState>;
   download(target: DmFileTarget): Promise<DmDownloadOutcome>;
   /** Saves a downloaded file into a folder the user picks. */
-  save(target: DmFileTarget): Promise<DmSaveOutcome>;
+  save(target: DmFileTarget, expected: ExpectedAttachmentMetadata): Promise<DmSaveOutcome>;
   /** Drops what the session knows of a file, so the page's own state speaks again. */
   forget(contentId: string): void;
 }
@@ -111,9 +112,9 @@ export function createDmTransfers(dependencies: DmTransferDependencies): DmTrans
       dependencies.settled(target.accountId, target.peerAccountId);
       return outcome;
     },
-    async save(target) {
+    async save(target, expected) {
       try {
-        const saved = await dependencies.export(target.peerAccountId, target.deliveryId, target.contentId);
+        const saved = await dependencies.export(target.peerAccountId, target.deliveryId, target.contentId, expected);
         return saved === null ? { kind: "cancelled" } : { kind: "saved", destination: saved.destination };
       } catch (error) {
         const code = commandErrorCode(error);

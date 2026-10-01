@@ -11,6 +11,7 @@
 import type { ReactNode } from "react";
 
 import { detectFileKind } from "../../files/fileKind";
+import { visibleAttachmentName } from "../../files/attachmentSafety";
 import { FileTypeIcon } from "../viewer/FileTypeIcon";
 
 /**
@@ -25,6 +26,8 @@ export interface HubAttachmentCardProps {
   /** The file name as the sender wrote it. */
   name: string;
   mediaType: string;
+  /** Received files disclose the whole original name, including invisible controls. */
+  fullName?: boolean;
   /** The formatted size ("4.2 MB"). */
   size: string;
   state: AttachmentCardState;
@@ -34,28 +37,33 @@ export interface HubAttachmentCardProps {
   progress?: number | null;
   /** A note in the reserved line: saved, or an error. */
   message?: { tone: "neutral" | "positive" | "danger"; text: string } | null;
+  /** Uses the existing reserved feedback line; late inspection must not resize the card. */
+  messageContent?: ReactNode;
 }
 
 export function HubAttachmentCard({
   name,
   mediaType,
+  fullName = false,
   size,
   state,
   action,
   progress,
   message,
+  messageContent,
 }: HubAttachmentCardProps) {
   const { icon } = detectFileKind(name, mediaType);
   const { start, end } = splitFileName(name);
   const determinate = progress !== undefined && progress !== null;
   return (
-    <div data-scope="attachment-card" data-part="root" data-state={state} aria-label={start + end} role="group">
+    <div data-scope="attachment-card" data-part="root" data-state={state} data-full={fullName ? "" : undefined} aria-label={fullName ? visibleAttachmentName(name) : start + end} role="group">
       <span data-scope="attachment-card" data-part="icon" aria-hidden="true">
         <FileTypeIcon icon={icon} />
         {determinate && <AttachmentProgress value={progress} />}
       </span>
       <span data-scope="attachment-card" data-part="text">
-        <span data-scope="attachment-card" data-part="name" data-type="body" dir="auto" data-selectable="">
+        <span data-scope="attachment-card" data-part="name" data-type="body" dir={fullName ? "ltr" : "auto"} data-selectable="" data-full={fullName ? "" : undefined}>
+          {fullName ? visibleAttachmentName(name) : <>
           <span data-scope="attachment-card" data-part="name-start">
             {start}
           </span>
@@ -64,6 +72,7 @@ export function HubAttachmentCard({
               {end}
             </span>
           )}
+          </>}
         </span>
         <span data-scope="attachment-card" data-part="size" data-type="meta" data-numeric="">
           {size}
@@ -79,7 +88,7 @@ export function HubAttachmentCard({
         data-tone={message?.tone}
         role="status"
       >
-        {message?.text}
+        {messageContent}{message?.text !== undefined && <span>{message.text}</span>}
       </span>
     </div>
   );

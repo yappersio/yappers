@@ -3006,6 +3006,7 @@ dependencies = [
  "hub-net",
  "hub-store",
  "hub-viewbase",
+ "libc",
  "redb",
  "reqwest",
  "serde",

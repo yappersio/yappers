@@ -9,13 +9,18 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { dmSharedContent } from "../../../bridge/dmAttachmentsBridge";
 import { storedAttachmentThumbnail } from "../../../bridge/attachmentThumbnailsBridge";
+import { attachmentSafetyKey } from "../../../bridge/attachmentSafetyBridge";
 import { formatBytes } from "../../../i18n/format";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { AttachmentViewer } from "../../../shared/ui/viewer/AttachmentViewer";
 import { AttachmentThumbnail } from "../../../shared/ui/viewer/AttachmentThumbnail";
 import { detectFileKind } from "../../../shared/files/fileKind";
+import { attachmentMetadataSnapshot } from "../../../shared/files/attachmentSafety";
 import { FileTypeIcon } from "../../../shared/ui/viewer/FileTypeIcon";
 import { toast } from "../../../shared/ui/overlay/toast";
+import { useConfirm } from "../../../shared/ui/overlay/useConfirm";
+import { attachmentSaveError, saveAttachmentSafely } from "../../../shared/ui/viewer/attachmentActions";
+import { useAttachmentActionTarget, useAttachmentSafety } from "../../../shared/ui/viewer/useAttachmentSafety";
 import { useLinkOpener } from "../../messageBody/linkOpen";
 import { scopedFileKind } from "../../scopedSpaces/ScopedMessageAttachmentView";
 import { dmFetchRetryable } from "../dmAttachmentModel";
@@ -83,15 +88,19 @@ export function DmSharedContent({
   const showInChat = useShowInChat();
   const openLink = useLinkOpener(accountId);
   const root = useRef<HTMLDivElement>(null);
+  const sourceVersions = useRef(new Map<string, string>());
   const [viewing, setViewing] = useState<{ row: DmSharedFileRow; open: boolean } | null>(null);
+  const viewingTarget = useAttachmentActionTarget(accountId, viewing === null ? `${conversation}:none` : attachmentSafetyKey(accountId, { kind: "directMessage", peerAccountId, deliveryId: viewing.row.origin.deliveryId, contentId: viewing.row.origin.attachment.contentId }, attachmentMetadataSnapshot(viewing.row.origin.attachment)));
   // Another conversation, or an emptied one, brings no file of the last one's to the viewer.
   useEffect(() => setViewing(null), [content]);
   const viewerSource = useMemo(
     () =>
       viewing === null
         ? null
-        : dmAttachmentViewerSource(peerAccountId, viewing.row.origin.deliveryId, viewing.row.origin.attachment),
-    [peerAccountId, viewing?.row],
+        : dmAttachmentViewerSource(peerAccountId, viewing.row.origin.deliveryId, viewing.row.origin.attachment,
+            { accountId, senderName: viewing.row.origin.direction === "outgoing" ? text.fromYou : peerName,
+              actionTarget: { key: viewingTarget.key, isCurrent: () => viewingTarget.isCurrent() && sourceVersions.current.get(viewing.row.key) === viewingTarget.key } }),
+    [accountId, peerAccountId, viewing?.row, text.fromYou, peerName, viewingTarget],
   );
 
   const detail = (row: DmSharedRow): SharedDetail => ({
@@ -121,6 +130,7 @@ export function DmSharedContent({
               accountId={accountId}
               peerAccountId={peerAccountId}
               detail={detail(row)}
+              versions={sourceVersions.current}
               show={show(row, row.fileName)}
               showInChat={showInChat}
               onOpen={() => setViewing({ row, open: true })}
@@ -142,15 +152,15 @@ export function DmSharedContent({
           open={viewing.open}
           onClose={() => setViewing({ ...viewing, open: false })}
           source={viewerSource}
-          onSave={async () => {
+          onSave={async (expected) => {
             const outcome = await dmTransfers.save({
               accountId,
               peerAccountId,
               deliveryId: viewing.row.origin.deliveryId,
               contentId: viewing.row.origin.attachment.contentId,
-            });
+            }, expected);
             if (outcome.kind === "failed") {
-              return { ok: false, message: messages.dmFiles.errorMessage(outcome.code) };
+              return { ok: false, message: attachmentSaveError(outcome.code, messages.dmFiles.errorMessage(outcome.code), messages.viewer.safety) };
             }
             return { ok: true, destination: outcome.kind === "saved" ? outcome.destination : null };
           }}
@@ -170,6 +180,7 @@ function DmSharedFile({
   accountId,
   peerAccountId,
   detail,
+  versions,
   show,
   showInChat,
   onOpen,
@@ -179,6 +190,7 @@ function DmSharedFile({
   accountId: string;
   peerAccountId: string;
   detail: SharedDetail;
+  versions: Map<string, string>;
   show: SharedShowAction;
   showInChat: ShowInChat;
   onOpen(): void;
@@ -186,6 +198,7 @@ function DmSharedFile({
   const { localeTag, messages } = useI18n();
   const text = messages.sharedContent;
   const files = messages.dmFiles;
+  const confirm = useConfirm();
   const attachment = row.origin.attachment;
   const [saving, setSaving] = useState(false);
   const shown = effectiveDmAttachment(attachment, useDmTransfer(attachment.contentId));
@@ -206,13 +219,23 @@ function DmSharedFile({
     deliveryId: row.origin.deliveryId,
     contentId: shown.contentId,
   };
+  const safetyRoot = useRef<HTMLDivElement | null>(null);
+  const actionTarget = useAttachmentActionTarget(accountId, attachmentSafetyKey(accountId, { kind: "directMessage", peerAccountId, deliveryId: row.origin.deliveryId, contentId: shown.contentId }, attachmentMetadataSnapshot(attachment)));
+  versions.set(row.key, actionTarget.key);
+  const source = useMemo(() => dmAttachmentViewerSource(peerAccountId, row.origin.deliveryId, attachment,
+    { accountId, senderName: detail.who, actionTarget }), [accountId, peerAccountId, row.origin.deliveryId, attachment, detail.who, actionTarget]);
+  const safety = useAttachmentSafety(source, state === "available", safetyRoot);
 
   async function save() {
     setSaving(true);
-    const outcome = await dmTransfers.save(target);
+    const outcome = await saveAttachmentSafely({ source, confirm, text: messages.viewer.safety, save: async (expected) => {
+      const result = await dmTransfers.save(target, expected);
+      return result.kind === "failed" ? { ok: false, message: attachmentSaveError(result.code, files.errorMessage(result.code), messages.viewer.safety) }
+        : { ok: true, destination: result.kind === "saved" ? result.destination : null };
+    } });
     setSaving(false);
-    if (outcome.kind === "saved") toast.show({ tone: "positive", title: files.saved(outcome.destination) });
-    else if (outcome.kind === "failed") toast.show({ tone: "danger", title: files.errorMessage(outcome.code) });
+    if (outcome.ok && outcome.destination !== null) toast.show({ tone: "positive", title: files.saved(outcome.destination) });
+    else if (!outcome.ok) toast.show({ tone: "danger", title: outcome.message });
   }
 
   const stateLabels: Record<SharedFileState, string> = {
@@ -225,6 +248,8 @@ function DmSharedFile({
   };
   return (
     <SharedFileItem
+      safety={safety}
+      rootRef={safetyRoot}
       layout={layout}
       thumbnail={layout !== "tile" ? undefined : (
         <AttachmentThumbnail identity={`${accountId}:${peerAccountId}:${row.key}`} fileName={row.fileName}

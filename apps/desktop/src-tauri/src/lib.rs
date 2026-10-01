@@ -1,4 +1,5 @@
 mod app_lock_commands;
+mod attachment_safety_commands;
 mod attachment_thumbnail_commands;
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 pub mod audio;
@@ -18,6 +19,7 @@ mod log_redaction;
 mod mailbox_commands;
 mod network;
 mod projection;
+mod received_file_safety;
 mod relay_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod save_file_commands;
@@ -237,6 +239,8 @@ pub fn run() {
             scoped_attachment_commands::scoped_preview_attachment,
             attachment_thumbnail_commands::attachment_selection_thumbnail,
             attachment_thumbnail_commands::attachment_stored_thumbnail,
+            attachment_safety_commands::attachment_content_safety,
+            attachment_safety_commands::attachment_reveal_saved,
             scoped_moderation_commands::scoped_kick_member,
             scoped_moderation_commands::scoped_ban_member,
             scoped_moderation_commands::scoped_unban_member,

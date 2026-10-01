@@ -80,6 +80,7 @@ mod deadhand;
 pub(crate) use deadhand::DeadhandTick;
 use deadhand::DesktopDeadhand;
 pub use deadhand::{DeadhandProofInput, DeadhandStatusResponse};
+pub(crate) mod attachment_safety;
 mod attachment_selections;
 pub(crate) mod attachment_thumbnails;
 use attachment_selections::AttachmentSelectionRegistry;
@@ -678,6 +679,10 @@ pub enum DesktopStateError {
     SpaceAttachmentSelectionEntropyUnavailable,
     SpaceAttachmentPickerUnavailable,
     SpaceAttachmentSourceUnavailable,
+    /// The operating system refused to protect a received file before publication.
+    AttachmentProtectionFailed,
+    /// The selected received file no longer matches the reviewed save intent.
+    AttachmentSaveIntentChanged,
     /// Test round 1, wave 4: a message carries no more files than its selection holds, so a
     /// pasted or dropped file found the tray full.
     SpaceAttachmentSelectionFull,

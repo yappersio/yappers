@@ -169,7 +169,8 @@ describe("the preview's files in direct messages (test round 1, T29h)", () => {
     const target = held.find(({ file }) => file.state === "not_downloaded")!;
     const args = [KENJI, target.message.deliveryId, target.file.contentId] as const;
     await expect(previewDmAttachment(...args)).rejects.toMatchObject({ code: "dm_attachment_not_downloaded" });
-    await expect(dmExportAttachment(...args)).rejects.toMatchObject({ code: "dm_attachment_not_downloaded" });
+    const expectedMetadata = { fileName: target.file.fileName, mediaType: target.file.mediaType, plaintextBytes: target.file.plaintextBytes };
+    await expect(dmExportAttachment(...args, expectedMetadata)).rejects.toMatchObject({ code: "dm_attachment_not_downloaded" });
     const fetching = dmFetchAttachment(...args);
     runScheduled();
     await expect(fetching).resolves.toEqual({ fetched: true });
@@ -178,7 +179,7 @@ describe("the preview's files in direct messages (test round 1, T29h)", () => {
       .find((file) => file.contentId === target.file.contentId);
     expect(after?.state).toBe("available");
     await expect(previewDmAttachment(...args)).resolves.toBeInstanceOf(ArrayBuffer);
-    await expect(dmExportAttachment(...args)).resolves.toMatchObject({ fileBytes: target.file.plaintextBytes });
+    await expect(dmExportAttachment(...args, expectedMetadata)).resolves.toMatchObject({ fileBytes: target.file.plaintextBytes });
     // A second fetch of a file held is no work.
     await expect(dmFetchAttachment(...args)).resolves.toEqual({ fetched: true });
   });

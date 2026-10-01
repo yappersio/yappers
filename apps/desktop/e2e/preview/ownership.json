@@ -728,6 +728,8 @@
       "app/router/router.tsx",
       "app/router/routes.tsx",
       "app/shell/ContextColumn.tsx",
+      "app/shell/contextHostInert.ts",
+      "app/shell/contextHostInert.test.ts",
       "app/shell/DesktopShell.tsx",
       "app/shell/GlobalStatusEdge.test.ts",
       "app/shell/GlobalStatusEdge.tsx",

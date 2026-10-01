@@ -159,20 +159,21 @@ describe("DM file downloads", () => {
 });
 
 describe("saving a DM file", () => {
+  const expectedMetadata = { fileName: "notes.txt", mediaType: "text/plain", plaintextBytes: 12 };
   it("reports where the file went", async () => {
     const { store, exported } = transfers();
     exported.mockResolvedValue({ destination: "C:\\Users\\Deniz\\Downloads\\notes.txt" });
-    await expect(store.save(TARGET)).resolves.toEqual({
+    await expect(store.save(TARGET, expectedMetadata)).resolves.toEqual({
       kind: "saved",
       destination: "C:\\Users\\Deniz\\Downloads\\notes.txt",
     });
-    expect(exported).toHaveBeenCalledWith(TARGET.peerAccountId, TARGET.deliveryId, TARGET.contentId);
+    expect(exported).toHaveBeenCalledWith(TARGET.peerAccountId, TARGET.deliveryId, TARGET.contentId, expectedMetadata);
   });
 
   it("is no failure when the reader closes the folder picker", async () => {
     const { store, exported } = transfers();
     exported.mockResolvedValue(null);
-    await expect(store.save(TARGET)).resolves.toEqual({ kind: "cancelled" });
+    await expect(store.save(TARGET, expectedMetadata)).resolves.toEqual({ kind: "cancelled" });
   });
 
   it("reports a failure with its code, and forgets the entry of a file the device no longer holds", async () => {
@@ -183,11 +184,11 @@ describe("saving a DM file", () => {
     expect(entry(store)).toEqual({ kind: "available" });
 
     exported.mockRejectedValue({ code: "dm_attachment_not_downloaded" });
-    await expect(store.save(TARGET)).resolves.toEqual({ kind: "failed", code: "dm_attachment_not_downloaded" });
+    await expect(store.save(TARGET, expectedMetadata)).resolves.toEqual({ kind: "failed", code: "dm_attachment_not_downloaded" });
     expect(entry(store)).toBeUndefined();
 
     exported.mockRejectedValue({ code: "dm_attachment_storage_unavailable" });
-    await expect(store.save(TARGET)).resolves.toEqual({
+    await expect(store.save(TARGET, expectedMetadata)).resolves.toEqual({
       kind: "failed",
       code: "dm_attachment_storage_unavailable",
     });
@@ -245,7 +246,7 @@ describe("the interface sound of a downloaded file", () => {
   it("is silent for a save to disk, which has its own toast", async () => {
     const { store, exported } = transfers();
     exported.mockResolvedValue({ destination: "C:/Downloads" });
-    await store.save(TARGET);
+    await store.save(TARGET, { fileName: "notes.txt", mediaType: "text/plain", plaintextBytes: 12 });
     expect(uiSound).not.toHaveBeenCalled();
   });
 });

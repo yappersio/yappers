@@ -6,7 +6,9 @@
 // text, the name shortened in the middle so the extension stays.
 
 import { ArrowDownToLine, CircleAlert, Link2, MessageSquareShare } from "lucide-react";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
+import type { AttachmentSafety } from "../../../shared/files/attachmentSafety";
+import { AttachmentSafetyNotice } from "../../../shared/ui/viewer/AttachmentSafetyNotice";
 
 import { detectFileKind } from "../../../shared/files/fileKind";
 import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton";
@@ -64,6 +66,8 @@ export interface SharedFileItemProps {
   jumpNote: SharedJumpNote | null;
   /** A bounded media thumbnail inside the glyph's reserved box. */
   thumbnail?: ReactNode;
+  safety?: AttachmentSafety | null;
+  rootRef?: RefObject<HTMLDivElement | null>;
 }
 
 /** The glyph laid over a file's icon for the states that need one. */
@@ -138,12 +142,15 @@ export function SharedFileItem({
   show,
   jumpNote,
   thumbnail,
+  safety = null,
+  rootRef,
 }: SharedFileItemProps) {
   const { icon } = detectFileKind(fileName, mediaType);
   // Nothing to press while a fetch runs, while the file is still coming, or when it cannot come.
   const inert = state === "downloading" || state === "waiting" || state === "unavailable";
   return (
     <div
+      ref={rootRef}
       data-scope="shared-item"
       data-part="root"
       data-layout={layout}
@@ -167,7 +174,7 @@ export function SharedFileItem({
         </span>
         <span data-scope="shared-item" data-part="text">
           <span data-scope="shared-item" data-part="name" data-type="body">
-            <FileNameText name={fileName} />
+            <FileNameText name={fileName} full />
           </span>
           <span data-scope="shared-item" data-part="facts" data-type="meta">
             <span data-scope="shared-item" data-part="meta" data-numeric="">
@@ -178,6 +185,7 @@ export function SharedFileItem({
             </span>
           </span>
           <Detail detail={detail} />
+          <span data-scope="shared-item" data-part="safety" role="status"><AttachmentSafetyNotice fileName={fileName} safety={safety} compact /></span>
         </span>
       </button>
       <span data-scope="shared-item" data-part="actions">

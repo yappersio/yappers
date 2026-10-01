@@ -160,6 +160,16 @@ describe("scopedFetchAttachment", () => {
 });
 
 describe("scopedExportAttachment", () => {
+  const expectedMetadata = { fileName: "note.txt", mediaType: "text/plain", plaintextBytes: 42 };
+  it("forwards raw expected metadata and rejects a missing intent before invoking the picker", async () => {
+    vi.mocked(invoke).mockResolvedValue(null);
+    await scopedExportAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID, expectedMetadata);
+    expect(invoke).toHaveBeenCalledWith("scoped_export_attachment", { spaceId: SPACE_ID, channelId: CHANNEL_ID,
+      createOperationId: CREATE_OPERATION_ID, originOperationId: ORIGIN_OPERATION_ID, expectedMetadata });
+    vi.mocked(invoke).mockClear();
+    await expect(scopedExportAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID, undefined as never)).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+  });
   it("returns the destination and byte count on a completed export", async () => {
     vi.mocked(invoke).mockResolvedValue({ destination: "C:\\exports\\note.txt", fileBytes: 42 });
     const response = await scopedExportAttachment(
@@ -167,12 +177,14 @@ describe("scopedExportAttachment", () => {
       CHANNEL_ID,
       CREATE_OPERATION_ID,
       ORIGIN_OPERATION_ID,
+      expectedMetadata,
     );
     expect(invoke).toHaveBeenCalledWith("scoped_export_attachment", {
       spaceId: SPACE_ID,
       channelId: CHANNEL_ID,
       createOperationId: CREATE_OPERATION_ID,
       originOperationId: ORIGIN_OPERATION_ID,
+      expectedMetadata,
     });
     expect(response).toEqual({ destination: "C:\\exports\\note.txt", fileBytes: 42 });
   });
@@ -184,6 +196,7 @@ describe("scopedExportAttachment", () => {
       CHANNEL_ID,
       CREATE_OPERATION_ID,
       ORIGIN_OPERATION_ID,
+      expectedMetadata,
     );
     expect(response).toBeNull();
   });
@@ -191,7 +204,7 @@ describe("scopedExportAttachment", () => {
   it("rejects an empty destination or a missing fileBytes", async () => {
     vi.mocked(invoke).mockResolvedValue({ destination: "", fileBytes: 1 });
     await expect(
-      scopedExportAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID),
+      scopedExportAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID, expectedMetadata),
     ).rejects.toThrow();
   });
 });

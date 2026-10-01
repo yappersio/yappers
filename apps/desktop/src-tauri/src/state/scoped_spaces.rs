@@ -59,6 +59,7 @@ pub(crate) enum ScopedErrorKind {
     /// A preview was asked of an attachment longer than the preview cap (plan
     /// slice T4): the viewer offers a save instead.
     AttachmentPreviewTooLarge,
+    AttachmentPreviewUnsupported,
     AttachmentContentUnavailable,
     AttachmentNoConnectedPeer,
     AttachmentPeersRefused,
@@ -85,6 +86,7 @@ impl ScopedErrorKind {
             Self::AudioUnavailable => "scoped_audio_unavailable",
             Self::AttachmentNotDownloaded => "scoped_attachment_not_downloaded",
             Self::AttachmentPreviewTooLarge => "scoped_attachment_preview_too_large",
+            Self::AttachmentPreviewUnsupported => "scoped_attachment_preview_unsupported",
             Self::AttachmentContentUnavailable => "scoped_attachment_content_unavailable",
             Self::AttachmentNoConnectedPeer => "scoped_attachment_no_connected_peer",
             Self::AttachmentPeersRefused => "scoped_attachment_peers_refused",

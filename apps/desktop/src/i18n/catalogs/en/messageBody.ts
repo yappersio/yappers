@@ -15,7 +15,7 @@ export const messageBodyMessages = {
   // The question a link asks before it opens.
   link: {
     confirmTitle: "Open this link?",
-    confirmDescription: "It opens in your default browser. Hub can't check where it leads.",
+    confirmDescription: "It opens in your default browser. Hub can't check where it leads. Only open links to sites you trust.",
     confirmLabel: "Open link",
     openFailed: "The link couldn't be opened.",
     asciiForm: (host: string) =>
