@@ -1,6 +1,7 @@
 use hub_core::ids::{AccountId, DeviceId};
 use iroh::{EndpointAddr, SecretKey};
 
+use super::{AccountBackoffs, select_due_routes};
 use super::{RefreshCompletion, finish_completion, initial_route_map, select_routes};
 use crate::{
     MAX_MANIFEST_REFRESH_RETRY_ROUTES, ManifestRefreshRetryReport, ManifestRefreshRetryRoute,
@@ -62,6 +63,8 @@ fn success_retires_every_pending_route_for_the_refreshed_account() {
     finish_completion(
         &mut routes,
         &mut revisions,
+        &mut AccountBackoffs::default(),
+        std::time::Duration::from_secs(60),
         &snapshots,
         RefreshCompletion {
             trigger: ManifestRefreshRetryTrigger::Interval,
@@ -70,6 +73,7 @@ fn success_retires_every_pending_route_for_the_refreshed_account() {
                 ..ManifestRefreshRetryReport::default()
             },
             successful_account: Some((account, 1)),
+            failed_routes: Vec::new(),
             reply: None,
         },
     );
@@ -90,6 +94,8 @@ fn in_flight_success_cannot_retire_a_newer_upsert() {
     finish_completion(
         &mut routes,
         &mut revisions,
+        &mut AccountBackoffs::default(),
+        std::time::Duration::from_secs(60),
         &snapshots,
         RefreshCompletion {
             trigger: ManifestRefreshRetryTrigger::Interval,
@@ -98,10 +104,96 @@ fn in_flight_success_cannot_retire_a_newer_upsert() {
                 ..ManifestRefreshRetryReport::default()
             },
             successful_account: Some((account, 1)),
+            failed_routes: Vec::new(),
             reply: None,
         },
     );
 
     assert_eq!(routes.len(), 1);
     assert_eq!(revisions.get(&account), Some(&2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn account_refresh_backoff_survives_equal_rearms_and_does_not_block_other_accounts() {
+    let failed = route(1);
+    let mut other = route(2);
+    other.account_id = AccountId::from_bytes([9; 32]);
+    other.local_account = other.account_id;
+    let mut routes = initial_route_map(vec![failed.clone(), other.clone()]).unwrap();
+    let mut revisions = [(failed.account_id, 2), (other.account_id, 1)]
+        .into_iter()
+        .collect();
+    let (snapshots, _) = tokio::sync::watch::channel(None);
+    let mut backoffs = AccountBackoffs::default();
+    let failure = || RefreshCompletion {
+        trigger: ManifestRefreshRetryTrigger::Interval,
+        report: ManifestRefreshRetryReport {
+            failed: 1,
+            ..Default::default()
+        },
+        successful_account: None,
+        failed_routes: vec![failed.clone()],
+        reply: None,
+    };
+    finish_completion(
+        &mut routes,
+        &mut revisions,
+        &mut backoffs,
+        std::time::Duration::from_secs(60),
+        &snapshots,
+        failure(),
+    );
+    let mut cursor = 0;
+    assert_eq!(
+        select_due_routes(&routes, &mut cursor, &backoffs),
+        vec![other.clone()]
+    );
+    tokio::time::advance(std::time::Duration::from_secs(60)).await;
+    assert!(select_due_routes(&routes, &mut cursor, &backoffs).contains(&failed));
+    finish_completion(
+        &mut routes,
+        &mut revisions,
+        &mut backoffs,
+        std::time::Duration::from_secs(60),
+        &snapshots,
+        failure(),
+    );
+    tokio::time::advance(std::time::Duration::from_secs(119)).await;
+    assert_eq!(
+        select_due_routes(&routes, &mut cursor, &backoffs),
+        vec![other]
+    );
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    assert!(select_due_routes(&routes, &mut cursor, &backoffs).contains(&failed));
+}
+
+#[tokio::test(start_paused = true)]
+async fn failure_of_an_old_locator_cannot_delay_a_changed_locator() {
+    let old = route(1);
+    let mut moved = old.clone();
+    moved.destination = moved
+        .destination
+        .with_ip_addr("127.0.0.1:4488".parse::<std::net::SocketAddr>().unwrap());
+    let mut routes = initial_route_map(vec![moved.clone()]).unwrap();
+    let mut revisions = [(old.account_id, 2)].into_iter().collect();
+    let (snapshots, _) = tokio::sync::watch::channel(None);
+    let mut backoffs = AccountBackoffs::default();
+    finish_completion(
+        &mut routes,
+        &mut revisions,
+        &mut backoffs,
+        std::time::Duration::from_secs(60),
+        &snapshots,
+        RefreshCompletion {
+            trigger: ManifestRefreshRetryTrigger::Interval,
+            report: ManifestRefreshRetryReport {
+                failed: 1,
+                ..Default::default()
+            },
+            successful_account: None,
+            failed_routes: vec![old],
+            reply: None,
+        },
+    );
+    assert_eq!(select_due_routes(&routes, &mut 0, &backoffs), vec![moved]);
 }

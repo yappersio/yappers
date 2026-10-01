@@ -112,6 +112,16 @@ impl ManifestRefreshIngress {
         }
 
         let same_account = unsigned.requester_account == unsigned.responder_account;
+        let contact_authority = if !same_account {
+            require_accepted_contact(
+                &self.app,
+                unsigned.responder_account,
+                unsigned.requester_account,
+            )?;
+            Some(self.catch_up_cached_requester_authority(request)?)
+        } else {
+            None
+        };
         let accepted_view = if same_account {
             None
         } else {
@@ -128,12 +138,10 @@ impl ManifestRefreshIngress {
                 .get_trusted(unsigned.requester_account, unsigned.requester_manifest_id)?
                 .ok_or(ManifestRefreshNetworkError::Unauthorized)?
         } else {
-            self.app
-                .store()
-                .hub_cards()
-                .current(unsigned.requester_account)?
-                .ok_or(ManifestRefreshNetworkError::Unauthorized)?
-                .manifest()
+            contact_authority
+                .as_ref()
+                .expect("cross-account authority was checked")
+                .1
                 .clone()
         };
         if historical_manifest.manifest_id != unsigned.requester_manifest_id {
@@ -151,7 +159,9 @@ impl ManifestRefreshIngress {
             historical_requester.signing_public_key,
             request,
         )?;
-        let _account_guard = ManifestRefreshAccountGuard::acquire(unsigned.requester_account)?;
+        let _account_guard = same_account
+            .then(|| ManifestRefreshAccountGuard::acquire(unsigned.requester_account))
+            .transpose()?;
         if !same_account {
             let snapshot = self
                 .app
@@ -269,6 +279,157 @@ impl ManifestRefreshIngress {
         Ok(response)
     }
 
+    fn catch_up_cached_requester_authority(
+        &self,
+        request: &ManifestRefreshRequest,
+    ) -> Result<(ManifestRefreshAccountGuard, DeviceManifest), ManifestRefreshNetworkError> {
+        let unsigned = &request.unsigned;
+        let peer = self
+            .app
+            .store()
+            .peer_governance()
+            .snapshot(unsigned.responder_account, unsigned.requester_account)?;
+        let card_snapshot = self
+            .app
+            .store()
+            .hub_cards()
+            .current(unsigned.requester_account)?;
+        if let Some(peer) = peer.as_ref() {
+            let complete =
+                validate_complete_governance(unsigned.requester_account, &peer.operations)?;
+            let current = complete.authority_snapshot()?.manifest().clone();
+            if !peer.frontier.refresh_required
+                && current.manifest_id == unsigned.requester_manifest_id
+            {
+                if let Some(card) = card_snapshot.as_ref() {
+                    if card.manifest_id() != current.manifest_id {
+                        let known = peer
+                            .operations
+                            .iter()
+                            .map(|operation| operation.unsigned.governance_op_id)
+                            .collect::<BTreeSet<_>>();
+                        if !card
+                            .manifest()
+                            .id_body
+                            .governance_heads
+                            .as_slice()
+                            .iter()
+                            .all(|head| known.contains(head))
+                        {
+                            return Err(
+                                ManifestRefreshNetworkError::RequesterAuthorityUnavailable {
+                                    requested: unsigned.requester_manifest_id,
+                                    cached: Some(card.manifest_id()),
+                                },
+                            );
+                        }
+                        validate_manifest_lineage(card.manifest(), &current, &peer.operations)
+                            .map_err(|_| {
+                                hub_store::HubCardStoreError::Corrupt(
+                                    "cached card is not a valid ancestor of current peer authority",
+                                )
+                            })?;
+                    } else if card.manifest() != &current {
+                        return Err(hub_store::HubCardStoreError::Corrupt(
+                            "cached card manifest conflicts with current peer authority",
+                        )
+                        .into());
+                    }
+                }
+                authenticate_requester(request, &current)?;
+                let guard = ManifestRefreshAccountGuard::acquire(unsigned.requester_account)?;
+                if let Some(card) = card_snapshot.as_ref()
+                    && card.manifest_id() == current.manifest_id
+                    && card
+                        .cards()
+                        .iter()
+                        .all(|card| card.unsigned.inline_manifest_proof.is_none())
+                    && self
+                        .app
+                        .store()
+                        .hub_cards()
+                        .cached_detached_governance_closure(card.cards().first().ok_or(
+                            hub_store::HubCardStoreError::Corrupt("current card has no signer"),
+                        )?)?
+                        .is_none()
+                {
+                    return Err(ManifestRefreshNetworkError::RequesterAuthorityUnavailable {
+                        requested: unsigned.requester_manifest_id,
+                        cached: Some(card.manifest_id()),
+                    });
+                }
+                return Ok((guard, current));
+            }
+            if let Some(card) = card_snapshot.as_ref()
+                && card.manifest_id() == unsigned.requester_manifest_id
+                && current.manifest_id != unsigned.requester_manifest_id
+                && card
+                    .manifest()
+                    .id_body
+                    .governance_heads
+                    .as_slice()
+                    .iter()
+                    .all(|head| {
+                        peer.operations
+                            .iter()
+                            .any(|operation| operation.unsigned.governance_op_id == *head)
+                    })
+            {
+                // An old claimed manifest must not import historical authority
+                // and temporarily authorize a device the current closure revoked.
+                return Err(ManifestRefreshNetworkError::RequesterAuthorityUnavailable {
+                    requested: unsigned.requester_manifest_id,
+                    cached: Some(card.manifest_id()),
+                });
+            }
+        }
+        let card_snapshot =
+            card_snapshot.ok_or(ManifestRefreshNetworkError::RequesterAuthorityUnavailable {
+                requested: unsigned.requester_manifest_id,
+                cached: None,
+            })?;
+        if card_snapshot.manifest_id() != unsigned.requester_manifest_id {
+            return Err(ManifestRefreshNetworkError::RequesterAuthorityUnavailable {
+                requested: unsigned.requester_manifest_id,
+                cached: Some(card_snapshot.manifest_id()),
+            });
+        }
+        authenticate_requester(request, card_snapshot.manifest())?;
+        let guard = ManifestRefreshAccountGuard::acquire(unsigned.requester_account)?;
+        let card = card_snapshot
+            .cards()
+            .iter()
+            .find(|card| card.unsigned.inline_manifest_proof.is_some())
+            .or_else(|| card_snapshot.cards().first())
+            .ok_or(ManifestRefreshNetworkError::RequesterAuthorityUnavailable {
+                requested: unsigned.requester_manifest_id,
+                cached: Some(card_snapshot.manifest_id()),
+            })?;
+        if card.unsigned.inline_manifest_proof.is_some() {
+            self.app
+                .import_inline_contact_hub_card(unsigned.responder_account, card)?;
+        } else {
+            let closure = self
+                .app
+                .store()
+                .hub_cards()
+                .cached_detached_governance_closure(card)?
+                .ok_or(ManifestRefreshNetworkError::RequesterAuthorityUnavailable {
+                    requested: unsigned.requester_manifest_id,
+                    cached: Some(card_snapshot.manifest_id()),
+                })?;
+            let verified = hub_crypto::verify_hub_card(card, closure.manifest())?;
+            self.app
+                .store()
+                .hub_cards()
+                .put_bootstrap_contact_validated(unsigned.responder_account, &closure, &verified)?;
+        }
+        self.app.rebuild_account_view(unsigned.responder_account)?;
+        self.app
+            .notify_account_state_changed(unsigned.responder_account);
+        Ok((guard, card_snapshot.manifest().clone()))
+    }
+
     fn route_card(
         &self,
         manifest: &DeviceManifest,
@@ -296,6 +457,24 @@ impl ManifestRefreshIngress {
     }
 }
 
+fn authenticate_requester(
+    request: &ManifestRefreshRequest,
+    manifest: &DeviceManifest,
+) -> Result<(), ManifestRefreshNetworkError> {
+    let requester = active_device(
+        manifest,
+        request.unsigned.requester_device_id,
+        request.unsigned.requester_device_generation,
+    )?;
+    if manifest.manifest_id != request.unsigned.requester_manifest_id
+        || requester.iroh_endpoint_id != request.unsigned.initiator_endpoint_id
+    {
+        return Err(ManifestRefreshNetworkError::Unauthorized);
+    }
+    verify_manifest_refresh_request_signature(requester.signing_public_key, request)?;
+    Ok(())
+}
+
 fn system_now_ms() -> Result<u64, ManifestRefreshNetworkError> {
     let millis = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -309,12 +488,14 @@ fn require_accepted_contact(
     local_account: hub_core::ids::AccountId,
     peer_account: hub_core::ids::AccountId,
 ) -> Result<ContactView, ManifestRefreshNetworkError> {
-    let checkpoint = app
+    let checkpoint = match app
         .store()
         .account_views()
-        .load_current_checkpoint(local_account)
-        .map_err(|_| ManifestRefreshNetworkError::Unavailable)?
-        .ok_or(ManifestRefreshNetworkError::Unauthorized)?;
+        .load_current_checkpoint(local_account)?
+    {
+        Some(checkpoint) => checkpoint,
+        None => app.rebuild_account_view(local_account)?,
+    };
     let contact = checkpoint
         .snapshot
         .id_body
@@ -344,6 +525,8 @@ impl ManifestRefreshService for ManifestRefreshIngress {
         peer: AuthenticatedTransportPeer,
         request: ManifestRefreshRequest,
     ) -> Result<PreparedManifestRefreshResponse, ManifestRefreshServiceError> {
+        let requester_account = request.unsigned.requester_account;
+        let requester_manifest = request.unsigned.requester_manifest_id;
         let peer_guard = ManifestRefreshPeerGuard::acquire(peer.endpoint_id())
             .map_err(|_| ManifestRefreshServiceError::Rejected)?;
         let permit = try_acquire_manifest_refresh_blocking_permit()
@@ -360,9 +543,17 @@ impl ManifestRefreshService for ManifestRefreshIngress {
         })
         .await
         .map_err(|_| ManifestRefreshServiceError::Rejected)?
-        .map_err(|error| match error {
-            ManifestRefreshNetworkError::Service(source) => source,
-            _ => ManifestRefreshServiceError::Rejected,
+        .map_err(|error| {
+            tracing::warn!(
+                ?requester_account,
+                ?requester_manifest,
+                ?error,
+                "manifest refresh requester authority rejected"
+            );
+            match error {
+                ManifestRefreshNetworkError::Service(source) => source,
+                _ => ManifestRefreshServiceError::Rejected,
+            }
         })
     }
 
@@ -639,6 +830,13 @@ fn active_device(
 
 #[derive(Debug, thiserror::Error)]
 pub enum ManifestRefreshNetworkError {
+    #[error(
+        "requester root authority is unavailable: requested {requested:?}, cached card {cached:?}"
+    )]
+    RequesterAuthorityUnavailable {
+        requested: hub_core::ids::ManifestId,
+        cached: Option<hub_core::ids::ManifestId>,
+    },
     #[error("manifest-refresh peer is not authorized by the requested and current manifests")]
     Unauthorized,
     #[error("manifest-refresh governance or route evidence is unavailable")]
@@ -694,6 +892,10 @@ pub enum ManifestRefreshNetworkError {
     #[error(transparent)]
     HubCardStore(#[from] hub_store::HubCardStoreError),
     #[error(transparent)]
+    PeerGovernanceStore(#[from] hub_store::PeerGovernanceStoreError),
+    #[error(transparent)]
+    HubCardImport(#[from] crate::ImportHubCardError),
+    #[error(transparent)]
     AccountView(#[from] hub_store::AccountViewCheckpointStoreError),
     #[error("friend packet refresh failed: {0}")]
     FriendPacket(Box<crate::FriendPacketAuthoringError>),
@@ -702,6 +904,499 @@ pub enum ManifestRefreshNetworkError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct RequesterFixture {
+        app: Arc<HubApp>,
+        _directory: tempfile::TempDir,
+        device: DeviceKeyBundle,
+        revoked: DeviceKeyBundle,
+        request: ManifestRefreshRequest,
+        closure: hub_viewbase::ValidatedGovernanceClosure,
+        card: HubCard,
+    }
+
+    impl RequesterFixture {
+        fn new() -> Self {
+            Self::with_cached_new_authority(true)
+        }
+
+        fn with_cached_new_authority(cached_new: bool) -> Self {
+            use hub_core::{
+                governance::GovernanceRefs,
+                ids::MailboxInboxId,
+                manifest::{
+                    GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
+                },
+            };
+            let directory = tempfile::tempdir().unwrap();
+            let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+            let password = hub_crypto::VaultPassword::new("requester-proof-fixture");
+            app.create_account(crate::InitialVaultProtector::Password(&password))
+                .unwrap();
+            let root = hub_crypto::AccountMnemonic::import("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").unwrap().derive_root_signing_key().unwrap();
+            let revoked = DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
+            let device = DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
+            let mailbox = MailboxInboxId::from_bytes([170; 32]);
+            let old_endpoint = IrohEndpointId::from_bytes(
+                *iroh::SecretKey::from_bytes(&[171; 32]).public().as_bytes(),
+            );
+            let endpoint = IrohEndpointId::from_bytes(
+                *iroh::SecretKey::from_bytes(&[172; 32]).public().as_bytes(),
+            );
+            let old = root
+                .authorize_device(
+                    &revoked,
+                    old_endpoint,
+                    mailbox,
+                    GovernanceRefs::new(Vec::new()).unwrap(),
+                    0,
+                )
+                .unwrap();
+            let revoke = root
+                .revoke_device(
+                    revoked.device_id(),
+                    revoked.generation(),
+                    0,
+                    None,
+                    GovernanceRefs::new(vec![old.unsigned.governance_op_id]).unwrap(),
+                    1,
+                )
+                .unwrap();
+            let new = root
+                .authorize_device(
+                    &device,
+                    endpoint,
+                    mailbox,
+                    GovernanceRefs::new(vec![revoke.unsigned.governance_op_id]).unwrap(),
+                    2,
+                )
+                .unwrap();
+            let closure = hub_viewbase::ValidatedGovernanceClosure::validate(
+                root.account_id(),
+                vec![old.clone(), revoke, new],
+            )
+            .unwrap();
+            let proof = ManifestGovernanceProof {
+                version: WireVersion::new(),
+                manifest: closure.manifest().clone(),
+                governance_operations: GovernanceProofOperations::new(
+                    closure.operations().to_vec(),
+                )
+                .unwrap(),
+                checkpoint: None,
+            };
+            let card = device
+                .sign_hub_card(HubCardUnsigned {
+                    version: WireVersion::new(),
+                    account_id: root.account_id(),
+                    rotation_epoch: 1,
+                    signer_device_id: device.device_id(),
+                    signer_device_generation: device.generation(),
+                    signer_public_key: device.signing_key().public_key(),
+                    iroh_endpoint_id: endpoint,
+                    route: None,
+                    manifest_id: closure.manifest().manifest_id,
+                    manifest_generation: closure.manifest().id_body.generation,
+                    inline_manifest_proof: Some(
+                        ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
+                    ),
+                    mailbox_service_endpoint_id: old_endpoint,
+                    mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                    mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+                    mailbox_inbox_id: mailbox,
+                    friend_submission_secret: FriendSubmissionSecret::from_bytes([173; 16]),
+                })
+                .unwrap();
+            let local = app.store().local_identity().unwrap().unwrap().account_id();
+            app.store()
+                .peer_governance()
+                .merge_verified_closure(local, root.account_id(), &[old])
+                .unwrap();
+            let (cached_card, cached_closure) = if cached_new {
+                (card.clone(), closure.clone())
+            } else {
+                let snapshot = app
+                    .store()
+                    .peer_governance()
+                    .snapshot(local, root.account_id())
+                    .unwrap()
+                    .unwrap();
+                let historical = hub_viewbase::ValidatedGovernanceClosure::validate(
+                    root.account_id(),
+                    snapshot.operations,
+                )
+                .unwrap();
+                let historical_proof = ManifestGovernanceProof {
+                    version: WireVersion::new(),
+                    manifest: historical.manifest().clone(),
+                    governance_operations: GovernanceProofOperations::new(
+                        historical.operations().to_vec(),
+                    )
+                    .unwrap(),
+                    checkpoint: None,
+                };
+                let mut historical_card = card.unsigned.clone();
+                historical_card.signer_device_id = revoked.device_id();
+                historical_card.signer_device_generation = revoked.generation();
+                historical_card.signer_public_key = revoked.signing_key().public_key();
+                historical_card.iroh_endpoint_id = old_endpoint;
+                historical_card.manifest_id = historical.manifest().manifest_id;
+                historical_card.manifest_generation = historical.manifest().id_body.generation;
+                historical_card.inline_manifest_proof = Some(
+                    ManifestProofBytes::new(encode_canonical_body(&historical_proof).unwrap())
+                        .unwrap(),
+                );
+                (revoked.sign_hub_card(historical_card).unwrap(), historical)
+            };
+            let mut catalog = ManifestCatalog::new();
+            catalog
+                .validate_and_insert(cached_closure.manifest(), cached_closure.operations())
+                .unwrap();
+            let verified =
+                hub_crypto::verify_hub_card(&cached_card, cached_closure.manifest()).unwrap();
+            app.store()
+                .hub_cards()
+                .put(
+                    &catalog
+                        .validated_manifest(cached_closure.manifest().manifest_id)
+                        .unwrap(),
+                    &verified,
+                )
+                .unwrap();
+            let request = device
+                .sign_manifest_refresh_request(
+                    hub_core::manifest_refresh::ManifestRefreshRequestUnsigned {
+                        version: WireVersion::new(),
+                        requester_account: root.account_id(),
+                        requester_device_id: device.device_id(),
+                        requester_device_generation: device.generation(),
+                        requester_manifest_id: closure.manifest().manifest_id,
+                        initiator_endpoint_id: endpoint,
+                        responder_account: local,
+                        responder_device_id: device.device_id(),
+                        responder_device_generation: device.generation(),
+                        responder_endpoint_id: old_endpoint,
+                        request_nonce: hub_core::wire::ManifestRefreshRequestNonce::from_bytes(
+                            [175; 32],
+                        ),
+                        limit: 512,
+                    },
+                )
+                .unwrap();
+            Self {
+                app,
+                _directory: directory,
+                device,
+                revoked,
+                request,
+                closure,
+                card,
+            }
+        }
+
+        fn ingress(&self) -> ManifestRefreshIngress {
+            ManifestRefreshIngress::new(
+                Arc::clone(&self.app),
+                Arc::new(DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap()),
+                ManifestRefreshRoute::new(
+                    1,
+                    self.card.unsigned.mailbox_service_endpoint_id,
+                    DirectAddresses::new(Vec::new()).unwrap(),
+                    RelayUrls::new(Vec::new()).unwrap(),
+                    self.card.unsigned.friend_submission_secret,
+                ),
+            )
+        }
+
+        fn assert_old_governance_kept(&self) {
+            let peer = self
+                .app
+                .store()
+                .peer_governance()
+                .snapshot(
+                    self.request.unsigned.responder_account,
+                    self.request.unsigned.requester_account,
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(peer.operations.len(), 1);
+            assert!(!peer.frontier.refresh_required);
+        }
+    }
+
+    #[test]
+    fn cached_requester_authority_rejects_wrong_endpoint_and_signature_before_mutation() {
+        let fixture = RequesterFixture::new();
+        let mut unsigned = fixture.request.unsigned.clone();
+        unsigned.initiator_endpoint_id = IrohEndpointId::from_bytes(
+            *iroh::SecretKey::from_bytes(&[179; 32]).public().as_bytes(),
+        );
+        let wrong_endpoint = fixture
+            .device
+            .sign_manifest_refresh_request(unsigned)
+            .unwrap();
+        assert!(matches!(
+            fixture
+                .ingress()
+                .catch_up_cached_requester_authority(&wrong_endpoint),
+            Err(ManifestRefreshNetworkError::Unauthorized)
+        ));
+        let mut wrong_signature = fixture.request.clone();
+        let mut signature = wrong_signature.requester_signature.into_bytes();
+        signature[0] ^= 1;
+        wrong_signature.requester_signature =
+            hub_core::wire::Ed25519Signature::from_bytes(signature);
+        assert!(matches!(
+            fixture
+                .ingress()
+                .catch_up_cached_requester_authority(&wrong_signature),
+            Err(ManifestRefreshNetworkError::Crypto(
+                hub_crypto::CryptoError::InvalidSignature
+            ))
+        ));
+        fixture.assert_old_governance_kept();
+    }
+
+    #[test]
+    fn cached_requester_authority_never_reauthorizes_a_revoked_device() {
+        let fixture = RequesterFixture::new();
+        let mut unsigned = fixture.request.unsigned.clone();
+        unsigned.requester_device_id = fixture.revoked.device_id();
+        unsigned.requester_device_generation = fixture.revoked.generation();
+        let revoked = fixture
+            .revoked
+            .sign_manifest_refresh_request(unsigned)
+            .unwrap();
+        assert!(matches!(
+            fixture
+                .ingress()
+                .catch_up_cached_requester_authority(&revoked),
+            Err(ManifestRefreshNetworkError::Unauthorized)
+        ));
+        fixture.assert_old_governance_kept();
+    }
+
+    #[test]
+    fn a_revoked_requester_cannot_claim_an_old_manifest_to_bypass_current_authority() {
+        for cached_new in [true, false] {
+            let fixture = RequesterFixture::with_cached_new_authority(cached_new);
+            let local = fixture.request.unsigned.responder_account;
+            let peer = fixture.request.unsigned.requester_account;
+            let old = fixture
+                .app
+                .store()
+                .peer_governance()
+                .snapshot(local, peer)
+                .unwrap()
+                .unwrap();
+            let historical =
+                hub_viewbase::ValidatedGovernanceClosure::validate(peer, old.operations).unwrap();
+            let mut unsigned = fixture.request.unsigned.clone();
+            unsigned.requester_device_id = fixture.revoked.device_id();
+            unsigned.requester_device_generation = fixture.revoked.generation();
+            unsigned.requester_manifest_id = historical.manifest().manifest_id;
+            unsigned.initiator_endpoint_id = active_device(
+                historical.manifest(),
+                fixture.revoked.device_id(),
+                fixture.revoked.generation(),
+            )
+            .unwrap()
+            .iroh_endpoint_id;
+            unsigned.responder_endpoint_id = IrohEndpointId::from_bytes(
+                *iroh::SecretKey::from_bytes(&[181; 32]).public().as_bytes(),
+            );
+            let request = fixture
+                .revoked
+                .sign_manifest_refresh_request(unsigned)
+                .unwrap();
+            if !cached_new {
+                fixture
+                    .app
+                    .store()
+                    .peer_governance()
+                    .merge_verified_closure(local, peer, fixture.closure.operations())
+                    .unwrap();
+            }
+            let before = fixture
+                .app
+                .store()
+                .peer_governance()
+                .snapshot(local, peer)
+                .unwrap();
+            assert!(matches!(
+                fixture
+                    .ingress()
+                    .catch_up_cached_requester_authority(&request),
+                Err(ManifestRefreshNetworkError::RequesterAuthorityUnavailable { .. })
+            ));
+            assert_eq!(
+                fixture
+                    .app
+                    .store()
+                    .peer_governance()
+                    .snapshot(local, peer)
+                    .unwrap(),
+                before
+            );
+        }
+    }
+
+    #[test]
+    fn current_active_requester_can_use_a_proven_older_cached_card() {
+        let fixture = RequesterFixture::with_cached_new_authority(false);
+        let local = fixture.request.unsigned.responder_account;
+        let peer = fixture.request.unsigned.requester_account;
+        let cached = fixture
+            .app
+            .store()
+            .hub_cards()
+            .current(peer)
+            .unwrap()
+            .unwrap();
+        assert_ne!(
+            cached.manifest_id(),
+            fixture.request.unsigned.requester_manifest_id
+        );
+        fixture
+            .app
+            .store()
+            .peer_governance()
+            .merge_verified_closure(local, peer, fixture.closure.operations())
+            .unwrap();
+        let before = fixture
+            .app
+            .store()
+            .peer_governance()
+            .snapshot(local, peer)
+            .unwrap();
+        let (_guard, manifest) = fixture
+            .ingress()
+            .catch_up_cached_requester_authority(&fixture.request)
+            .unwrap();
+        assert_eq!(manifest, *fixture.closure.manifest());
+        assert_eq!(
+            fixture
+                .app
+                .store()
+                .hub_cards()
+                .current(peer)
+                .unwrap()
+                .unwrap()
+                .manifest_id(),
+            cached.manifest_id()
+        );
+        assert_eq!(
+            fixture
+                .app
+                .store()
+                .peer_governance()
+                .snapshot(local, peer)
+                .unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn cached_detached_requester_proof_recovers_the_accepted_account_tuple() {
+        let fixture = RequesterFixture::new();
+        let mut unsigned = fixture.card.unsigned.clone();
+        unsigned.rotation_epoch = 2;
+        unsigned.inline_manifest_proof = None;
+        let proofless = fixture.device.sign_hub_card(unsigned).unwrap();
+        let verified = hub_crypto::verify_hub_card(&proofless, fixture.closure.manifest()).unwrap();
+        fixture
+            .app
+            .store()
+            .hub_cards()
+            .put_bootstrap_contact_validated(
+                hub_core::ids::AccountId::from_bytes([176; 32]),
+                &fixture.closure,
+                &verified,
+            )
+            .unwrap();
+        let (_guard, manifest) = fixture
+            .ingress()
+            .catch_up_cached_requester_authority(&fixture.request)
+            .unwrap();
+        assert_eq!(manifest, *fixture.closure.manifest());
+        let peer = fixture
+            .app
+            .store()
+            .peer_governance()
+            .snapshot(
+                fixture.request.unsigned.responder_account,
+                fixture.request.unsigned.requester_account,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(peer.operations.as_slice(), fixture.closure.operations());
+        assert!(!peer.frontier.refresh_required);
+        assert!(
+            fixture
+                .app
+                .store()
+                .account_views()
+                .load_current_checkpoint(fixture.request.unsigned.responder_account)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_new_requester_manifest_without_cached_root_evidence_is_unavailable() {
+        let fixture = RequesterFixture::new();
+        let root = hub_crypto::AccountMnemonic::import("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").unwrap().derive_root_signing_key().unwrap();
+        let extra = DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
+        let authorization = root
+            .authorize_device(
+                &extra,
+                IrohEndpointId::from_bytes(
+                    *iroh::SecretKey::from_bytes(&[180; 32]).public().as_bytes(),
+                ),
+                fixture.closure.manifest().id_body.mailbox_inbox_id,
+                hub_core::governance::GovernanceRefs::new(
+                    fixture
+                        .closure
+                        .manifest()
+                        .id_body
+                        .governance_heads
+                        .as_slice()
+                        .to_vec(),
+                )
+                .unwrap(),
+                3,
+            )
+            .unwrap();
+        let mut operations = fixture.closure.operations().to_vec();
+        operations.push(authorization);
+        // This valid newer proof is never written to a manifest, HubCard,
+        // bootstrap, room authority or another peer-governance tuple.
+        let absent =
+            hub_viewbase::ValidatedGovernanceClosure::validate(root.account_id(), operations)
+                .unwrap();
+        let mut unsigned = fixture.request.unsigned.clone();
+        unsigned.requester_manifest_id = absent.manifest().manifest_id;
+        let request = fixture
+            .device
+            .sign_manifest_refresh_request(unsigned)
+            .unwrap();
+        assert!(
+            fixture
+                .app
+                .store()
+                .manifests()
+                .get_trusted(root.account_id(), absent.manifest().manifest_id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            fixture
+                .ingress()
+                .catch_up_cached_requester_authority(&request),
+            Err(ManifestRefreshNetworkError::RequesterAuthorityUnavailable { .. })
+        ));
+        fixture.assert_old_governance_kept();
+    }
 
     #[test]
     fn one_authenticated_peer_cannot_queue_duplicate_refresh_work() {

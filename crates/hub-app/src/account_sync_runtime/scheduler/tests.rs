@@ -112,6 +112,49 @@ fn one_completed_owner_refills_one_slot_without_waiting_for_others() {
     assert!(active.contains(&route(1).key()));
 }
 
+#[tokio::test(start_paused = true)]
+async fn failing_route_upserts_coalesce_without_bypassing_exponential_backoff() {
+    let routes = initial_route_map(vec![route(1), route(2)]).unwrap();
+    let key = route(1).key();
+    let mut pending = PendingRoutes::default();
+    pending.failed(key, Duration::from_secs(30));
+    for _ in 0..100 {
+        pending.queue([key]);
+    }
+    pending.queue([route(2).key()]);
+    let active = std::collections::BTreeSet::new();
+    assert_eq!(pending.take_available(&routes, &active), vec![route(2)]);
+    tokio::time::advance(Duration::from_secs(29)).await;
+    assert!(pending.take_available(&routes, &active).is_empty());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(pending.take_available(&routes, &active), vec![route(1)]);
+    pending.failed(key, Duration::from_secs(30));
+    pending.queue([key]);
+    tokio::time::advance(Duration::from_secs(59)).await;
+    assert!(pending.take_available(&routes, &active).is_empty());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(pending.take_available(&routes, &active), vec![route(1)]);
+    pending.succeeded(key);
+    pending.queue([key]);
+    assert_eq!(pending.take_available(&routes, &active), vec![route(1)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_route_backoff_is_capped_and_a_changed_destination_can_retry() {
+    let routes = initial_route_map(vec![route(1)]).unwrap();
+    let key = route(1).key();
+    let mut pending = PendingRoutes::default();
+    for _ in 0..20 {
+        pending.failed(key, Duration::from_secs(30));
+    }
+    pending.queue([key]);
+    let active = std::collections::BTreeSet::new();
+    tokio::time::advance(Duration::from_secs(299)).await;
+    assert!(pending.take_available(&routes, &active).is_empty());
+    pending.succeeded(key);
+    assert_eq!(pending.take_available(&routes, &active), vec![route(1)]);
+}
+
 #[test]
 fn sync_failures_have_fixed_redacted_classes() {
     assert_eq!(

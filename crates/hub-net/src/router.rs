@@ -260,6 +260,17 @@ struct BoundedProtocolHandler<H> {
     authority_transfer_resources: AuthorityTransferResources,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "Hub {protocol:?} TLS acceptance at {local_endpoint_id} failed before application dispatch: {source}"
+)]
+struct ProtocolAcceptFailure {
+    protocol: HubProtocol,
+    local_endpoint_id: iroh::EndpointId,
+    #[source]
+    source: iroh::protocol::AcceptError,
+}
+
 impl<H> BoundedProtocolHandler<H> {
     fn new(
         protocol: HubProtocol,
@@ -284,13 +295,19 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
         &self,
         accepting: Accepting,
     ) -> Result<Connection, iroh::protocol::AcceptError> {
-        Ok(
-            timeout(self.runtime.limits().post_alpn_accept_timeout, accepting)
-                .await
-                .map_err(|_| {
-                    iroh::protocol::AcceptError::from_err(ProtocolResourceError::AcceptTimeout)
-                })??,
-        )
+        let result = timeout(self.runtime.limits().post_alpn_accept_timeout, accepting)
+            .await
+            .map_err(|_| {
+                iroh::protocol::AcceptError::from_err(ProtocolResourceError::AcceptTimeout)
+            })
+            .and_then(|result| result.map_err(iroh::protocol::AcceptError::from_err));
+        result.map_err(|source| {
+            iroh::protocol::AcceptError::from_err(ProtocolAcceptFailure {
+                protocol: self.protocol,
+                local_endpoint_id: self.local_endpoint_id,
+                source,
+            })
+        })
     }
 
     async fn accept(&self, connection: Connection) -> Result<(), iroh::protocol::AcceptError> {

@@ -71,6 +71,7 @@ fn initial_route_map(
 struct PendingRoutes {
     queue: VecDeque<RouteKey>,
     membership: BTreeSet<RouteKey>,
+    failures: BTreeMap<RouteKey, (u8, Instant)>,
 }
 
 impl PendingRoutes {
@@ -84,6 +85,34 @@ impl PendingRoutes {
 
     fn remove(&mut self, key: RouteKey) {
         self.membership.remove(&key);
+        self.failures.remove(&key);
+    }
+
+    fn succeeded(&mut self, key: RouteKey) {
+        self.failures.remove(&key);
+    }
+
+    fn failed(&mut self, key: RouteKey, base: Duration) {
+        let attempts = self
+            .failures
+            .get(&key)
+            .map_or(1, |(attempts, _)| attempts.saturating_add(1));
+        let delay = base
+            .max(Duration::from_secs(1))
+            .saturating_mul(1_u32 << u32::from(attempts.saturating_sub(1)).min(8))
+            .min(Duration::from_secs(300));
+        self.failures
+            .insert(key, (attempts, Instant::now() + delay));
+    }
+
+    fn retry_deadline(&self) -> Option<Instant> {
+        self.failures
+            .iter()
+            .filter(|(key, (_, deadline))| {
+                self.membership.contains(*key) && *deadline > Instant::now()
+            })
+            .map(|(_, (_, deadline))| *deadline)
+            .min()
     }
 
     fn take_available(
@@ -100,6 +129,14 @@ impl PendingRoutes {
                 break;
             };
             if active.contains(&key) {
+                self.queue.push_back(key);
+                continue;
+            }
+            if self
+                .failures
+                .get(&key)
+                .is_some_and(|(_, deadline)| *deadline > Instant::now())
+            {
                 self.queue.push_back(key);
                 continue;
             }
@@ -164,6 +201,7 @@ async fn run_runtime(
     );
 
     loop {
+        let retry_deadline = pending.retry_deadline();
         tokio::select! {
             command = command_rx.recv() => match command {
                 Some(RuntimeCommand::Upsert { route, reply }) => {
@@ -172,6 +210,9 @@ async fn run_runtime(
                         let _ = reply.send(Err(AccountSyncRuntimeError::RouteCapacityExceeded));
                     } else {
                         let changed = routes.get(&key) != Some(route.as_ref());
+                        if changed {
+                            pending.succeeded(key);
+                        }
                         routes.insert(key, *route);
                         // Reconcile doubles as the local-mutation nudge. A no-op sync emits no
                         // account-state notification, so the reciprocal reconciliation stops.
@@ -290,6 +331,22 @@ async fn run_runtime(
                     AccountSyncTrigger::Interval,
                 );
             },
+            _ = wait_retry_deadline(retry_deadline) => {
+                spawn_available_routes(
+                    &mut syncs,
+                    &mut task_owners,
+                    &mut cancellations,
+                    &app,
+                    &endpoint,
+                    identity,
+                    &local_device,
+                    &routes,
+                    &mut pending,
+                    &mut active_routes,
+                    config.attempt_timeout,
+                    AccountSyncTrigger::RecoveryCoalesced,
+                );
+            },
             completion = syncs.join_next_with_id(), if !syncs.is_empty() => {
                 match completion {
                     Some(Ok((task_id, completion))) => {
@@ -299,6 +356,11 @@ async fn run_runtime(
                         active_routes.remove(&completion.key);
                         let cancelled = cancelled_routes.remove(&completion.key);
                         if !cancelled {
+                            if completion.report.failed != 0 {
+                                pending.failed(completion.key, config.interval);
+                            } else {
+                                pending.succeeded(completion.key);
+                            }
                             snapshots.send_replace(Some(AccountSyncRuntimeSnapshot {
                                 trigger: completion.trigger,
                                 report: completion.report,
@@ -316,6 +378,7 @@ async fn run_runtime(
                             active_routes.remove(&key);
                             let cancelled = cancelled_routes.remove(&key);
                             if !cancelled {
+                                pending.failed(key, config.interval);
                                 snapshots.send_replace(Some(AccountSyncRuntimeSnapshot {
                                     trigger,
                                     report: runtime_task_failure_report(1),
@@ -368,6 +431,13 @@ async fn run_runtime(
                 );
             },
         }
+    }
+}
+
+async fn wait_retry_deadline(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending::<()>().await,
     }
 }
 

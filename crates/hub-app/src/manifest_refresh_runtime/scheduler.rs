@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Weak},
+    time::Duration,
 };
 
 use hub_core::{ids::ManifestId, wire::ContactState};
@@ -20,6 +21,30 @@ use super::{
 };
 
 const MAX_ROUTES_PER_TRIGGER: usize = 4;
+
+#[derive(Default)]
+struct AccountBackoffs(BTreeMap<hub_core::ids::AccountId, (u8, tokio::time::Instant)>);
+
+impl AccountBackoffs {
+    fn failed(&mut self, account: hub_core::ids::AccountId, base: Duration) {
+        let attempts = self
+            .0
+            .get(&account)
+            .map_or(1, |(attempts, _)| attempts.saturating_add(1));
+        let delay = base
+            .max(Duration::from_secs(1))
+            .saturating_mul(1_u32 << u32::from(attempts.saturating_sub(1)).min(8))
+            .min(Duration::from_secs(300));
+        self.0
+            .insert(account, (attempts, tokio::time::Instant::now() + delay));
+    }
+
+    fn ready(&self, account: hub_core::ids::AccountId) -> bool {
+        self.0
+            .get(&account)
+            .is_none_or(|(_, deadline)| *deadline <= tokio::time::Instant::now())
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_runtime(
@@ -91,6 +116,7 @@ async fn run_runtime(
         .map(|route| (route.account_id, 1_u64))
         .collect::<BTreeMap<_, _>>();
     let mut cursor = 0_usize;
+    let mut backoffs = AccountBackoffs::default();
     let mut refreshes = JoinSet::<RefreshCompletion>::new();
     let mut active_accounts = BTreeSet::new();
     let mut interval_pending = false;
@@ -105,7 +131,7 @@ async fn run_runtime(
         app.clone(),
         endpoint.clone(),
         Arc::clone(&local_device),
-        select_routes(&routes, &mut cursor),
+        select_due_routes(&routes, &mut cursor, &backoffs),
         &account_revisions,
         ManifestRefreshRetryTrigger::Startup,
         Some(startup_reply),
@@ -120,6 +146,9 @@ async fn run_runtime(
                     {
                         Err(ManifestRefreshRetryRuntimeError::RouteCapacityExceeded)
                     } else {
+                        if routes.get(&route.key()) != Some(route.as_ref()) {
+                            backoffs.0.remove(&route.account_id);
+                        }
                         account_revisions
                             .get(&route.account_id)
                             .copied()
@@ -140,6 +169,7 @@ async fn run_runtime(
                         && !routes.keys().any(|(account_id, _, _)| *account_id == key.0)
                     {
                         account_revisions.remove(&key.0);
+                        backoffs.0.remove(&key.0);
                     }
                     let _ = reply.send(removed);
                 }
@@ -151,7 +181,7 @@ async fn run_runtime(
                             app.clone(),
                             endpoint.clone(),
                             Arc::clone(&local_device),
-                            select_routes(&routes, &mut cursor),
+                            select_due_routes(&routes, &mut cursor, &backoffs),
                             &account_revisions,
                             ManifestRefreshRetryTrigger::Manual,
                             Some(reply),
@@ -166,6 +196,8 @@ async fn run_runtime(
                             finish_completion(
                                 &mut routes,
                                 &mut account_revisions,
+                                &mut backoffs,
+                                config.interval,
                                 &snapshots,
                                 completion,
                             );
@@ -187,6 +219,7 @@ async fn run_runtime(
                     &local_device,
                     &routes,
                     &account_revisions,
+                    &backoffs,
                     &mut cursor,
                     &mut interval_pending,
                 );
@@ -197,6 +230,8 @@ async fn run_runtime(
                     finish_completion(
                         &mut routes,
                         &mut account_revisions,
+                        &mut backoffs,
+                        config.interval,
                         &snapshots,
                         completion,
                     );
@@ -209,6 +244,7 @@ async fn run_runtime(
                     &local_device,
                     &routes,
                     &account_revisions,
+                    &backoffs,
                     &mut cursor,
                     &mut interval_pending,
                 );
@@ -239,6 +275,19 @@ fn select_routes(
     selected
 }
 
+fn select_due_routes(
+    routes: &BTreeMap<RouteKey, ManifestRefreshRetryRoute>,
+    cursor: &mut usize,
+    backoffs: &AccountBackoffs,
+) -> Vec<ManifestRefreshRetryRoute> {
+    let due = routes
+        .iter()
+        .filter(|(_, route)| backoffs.ready(route.account_id))
+        .map(|(key, route)| (*key, route.clone()))
+        .collect();
+    select_routes(&due, cursor)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_pending_if_idle(
     refreshes: &mut JoinSet<RefreshCompletion>,
@@ -248,6 +297,7 @@ fn spawn_pending_if_idle(
     local_device: &Arc<DeviceKeyBundle>,
     routes: &BTreeMap<RouteKey, ManifestRefreshRetryRoute>,
     account_revisions: &BTreeMap<hub_core::ids::AccountId, u64>,
+    backoffs: &AccountBackoffs,
     cursor: &mut usize,
     interval_pending: &mut bool,
 ) {
@@ -255,7 +305,7 @@ fn spawn_pending_if_idle(
         return;
     }
     if std::mem::take(interval_pending) {
-        let interval_routes = select_routes(routes, cursor);
+        let interval_routes = select_due_routes(routes, cursor, backoffs);
         if !interval_routes.is_empty() {
             spawn_refresh(
                 refreshes,
@@ -298,11 +348,12 @@ fn spawn_refresh(
         })
         .collect::<BTreeMap<_, _>>();
     refreshes.spawn(async move {
-        let (report, successful_account) =
+        let (report, successful_account, failed_routes) =
             refresh_routes(app, endpoint, local_device, routes).await;
         RefreshCompletion {
             trigger,
             report,
+            failed_routes,
             successful_account: successful_account.and_then(|account_id| {
                 observed_revisions
                     .get(&account_id)
@@ -317,6 +368,7 @@ struct RefreshCompletion {
     trigger: ManifestRefreshRetryTrigger,
     report: ManifestRefreshRetryReport,
     successful_account: Option<(hub_core::ids::AccountId, u64)>,
+    failed_routes: Vec<ManifestRefreshRetryRoute>,
     reply: Option<
         oneshot::Sender<Result<ManifestRefreshRetryReport, ManifestRefreshRetryRuntimeError>>,
     >,
@@ -325,9 +377,23 @@ struct RefreshCompletion {
 fn finish_completion(
     routes: &mut BTreeMap<RouteKey, ManifestRefreshRetryRoute>,
     account_revisions: &mut BTreeMap<hub_core::ids::AccountId, u64>,
+    backoffs: &mut AccountBackoffs,
+    base: Duration,
     snapshots: &watch::Sender<Option<ManifestRefreshRetrySnapshot>>,
     completion: RefreshCompletion,
 ) {
+    let failed_accounts = completion
+        .failed_routes
+        .iter()
+        .filter(|route| routes.get(&route.key()) == Some(*route))
+        .map(|route| route.account_id)
+        .collect::<BTreeSet<_>>();
+    for account in failed_accounts {
+        backoffs.failed(account, base);
+    }
+    if let Some((account, _)) = completion.successful_account {
+        backoffs.0.remove(&account);
+    }
     if let Some((account_id, observed_revision)) = completion.successful_account
         && account_revisions.get(&account_id) == Some(&observed_revision)
     {
@@ -338,6 +404,9 @@ fn finish_completion(
             .keys()
             .any(|(route_account, _, _)| route_account == account_id)
     });
+    backoffs
+        .0
+        .retain(|account, _| routes.keys().any(|(target, _, _)| target == account));
     snapshots.send_replace(Some(ManifestRefreshRetrySnapshot {
         trigger: completion.trigger,
         report: completion.report,
@@ -352,14 +421,19 @@ async fn refresh_routes(
     endpoint: IrohEndpoint,
     local_device: Arc<DeviceKeyBundle>,
     routes: Vec<ManifestRefreshRetryRoute>,
-) -> (ManifestRefreshRetryReport, Option<hub_core::ids::AccountId>) {
+) -> (
+    ManifestRefreshRetryReport,
+    Option<hub_core::ids::AccountId>,
+    Vec<ManifestRefreshRetryRoute>,
+) {
     let mut report = ManifestRefreshRetryReport::default();
     let Some(app) = app.upgrade() else {
         report.routes_considered = u32::try_from(routes.len()).unwrap_or(u32::MAX);
         report.failed = report.routes_considered;
-        return (report, None);
+        return (report, None, routes);
     };
     let mut successful_account = None;
+    let mut failed_routes = Vec::new();
     for route in routes {
         report.routes_considered = report.routes_considered.saturating_add(1);
         let mut entropy = OsEntropy;
@@ -373,11 +447,12 @@ async fn refresh_routes(
             Err(error) => {
                 tracing::warn!(peer = ?route.account_id, ?error, "manifest authority refresh failed");
                 report.failed = report.failed.saturating_add(1);
+                failed_routes.push(route);
             }
         }
     }
     drop(app);
-    (report, successful_account)
+    (report, successful_account, failed_routes)
 }
 
 #[derive(Debug, thiserror::Error)]

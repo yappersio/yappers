@@ -406,6 +406,9 @@ impl<'store> HubCardRepository<'store> {
                 governance,
             )
             .map_err(map_contact_governance_prepare_error)?;
+        refresh_cleanup
+            .require_covered_governance(prepared_governance.proposed_governance())
+            .map_err(map_contact_refresh_cleanup_error)?;
         let prepared_card = prepare_bootstrap_contact_validated_in_read(
             &read,
             local_account,
@@ -652,6 +655,74 @@ impl<'store> HubCardRepository<'store> {
             snapshot.device_routes = canonical;
         }
         Ok(snapshot)
+    }
+
+    /// Reconstitutes the exact root proof retained for a cached proofless card.
+    /// Detached metadata points at immutable peer-governance rows in its source
+    /// tuple; it is never authority by itself. A historical or refreshing source
+    /// does not supply current requester authority.
+    pub fn cached_detached_governance_closure(
+        &self,
+        card: &HubCard,
+    ) -> Result<Option<ValidatedGovernanceClosure>, HubCardStoreError> {
+        let canonical = encode_canonical_body(card)?;
+        let key = card_key(card, &canonical);
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let cards = read
+            .open_table(schema::HUB_CARDS)
+            .map_err(StoreError::from)?;
+        let Some(encoded) = cards.get(key.as_slice()).map_err(StoreError::from)? else {
+            return Ok(None);
+        };
+        let (stored, authority) = decode_entry(&key, encoded.value())?;
+        if stored != *card {
+            return Err(HubCardStoreError::Corrupt("cached card binding mismatches"));
+        }
+        let Some(local_account) = authority.local_account else {
+            return Ok(None);
+        };
+        let peer_account = stored.unsigned.account_id;
+        let mut operations = Vec::with_capacity(authority.reachable.len());
+        for operation_id in &authority.reachable {
+            operations.push(
+                crate::peer_governance::get_in_read(
+                    &read,
+                    local_account,
+                    peer_account,
+                    *operation_id,
+                )?
+                .ok_or(HubCardStoreError::Corrupt(
+                    "detached card root evidence is missing",
+                ))?,
+            );
+        }
+        let closure = ValidatedGovernanceClosure::validate(peer_account, operations)
+            .map_err(|_| HubCardStoreError::Corrupt("detached card root closure is invalid"))?;
+        if detached_authority_from_validated_closure(local_account, &closure)
+            .map_err(|_| HubCardStoreError::Corrupt("detached card metadata is invalid"))?
+            != authority
+        {
+            return Err(HubCardStoreError::Corrupt(
+                "detached card root binding mismatches",
+            ));
+        }
+        verify_hub_card(&stored, closure.manifest())
+            .map_err(|_| HubCardStoreError::Corrupt("detached card signature is invalid"))?;
+        let source =
+            crate::peer_governance::pair_snapshot_in_read(&read, local_account, peer_account)?
+                .ok_or(HubCardStoreError::Corrupt(
+                    "detached card source authority is missing",
+                ))?;
+        let complete = ValidatedGovernanceClosure::validate(peer_account, source.operations)
+            .map_err(|_| HubCardStoreError::Corrupt("detached card source authority is invalid"))?;
+        if source.frontier.refresh_required || complete.manifest() != closure.manifest() {
+            return Ok(None);
+        }
+        Ok(Some(closure))
     }
 
     pub(crate) fn current_with_descriptor(
@@ -2868,6 +2939,7 @@ fn map_contact_refresh_cleanup_error(
         PeerGovernanceRefreshStoreError::ConflictingEvidence => {
             HubCardStoreError::PreparedStateChanged
         }
+        PeerGovernanceRefreshStoreError::InvalidEvidence => HubCardStoreError::AuthorityMismatch,
         PeerGovernanceRefreshStoreError::QuotaExceeded => {
             PeerGovernanceStoreError::QuotaExceeded.into()
         }
@@ -3221,6 +3293,69 @@ mod tests {
             authority,
         };
         (root.account_id(), stored)
+    }
+
+    #[test]
+    fn cached_detached_root_closure_is_exact_after_reopen_and_not_current_after_revocation() {
+        let temp = tempfile::tempdir().unwrap();
+        let fixture = LocalInstallFixture::new();
+        let local = AccountId::from_bytes([205; 32]);
+        let closure =
+            ValidatedGovernanceClosure::validate(fixture.account_id, fixture.governance.clone())
+                .unwrap();
+        let card = fixture.card(
+            LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 1),
+            1,
+            87,
+        );
+        let store = Store::open(Some(temp.path())).unwrap();
+        store
+            .hub_cards()
+            .put_bootstrap_contact_validated(local, &closure, &card)
+            .unwrap();
+        let swapped = fixture.card(
+            LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 1),
+            1,
+            88,
+        );
+        assert!(
+            store
+                .hub_cards()
+                .cached_detached_governance_closure(swapped.card())
+                .unwrap()
+                .is_none()
+        );
+        drop(store);
+        let reopened = Store::open(Some(temp.path())).unwrap();
+        let cached = reopened
+            .hub_cards()
+            .cached_detached_governance_closure(card.card())
+            .unwrap()
+            .unwrap();
+        assert_eq!(cached.operations(), closure.operations());
+        assert_eq!(cached.manifest(), closure.manifest());
+        let mut revoked = fixture.governance.clone();
+        revoked.push(fixture.revoke_device_a());
+        reopened
+            .peer_governance()
+            .merge_verified_closure(local, fixture.account_id, &revoked)
+            .unwrap();
+        assert!(
+            reopened
+                .hub_cards()
+                .cached_detached_governance_closure(card.card())
+                .unwrap()
+                .is_none()
+        );
+        drop(reopened);
+        let reopened = Store::open(Some(temp.path())).unwrap();
+        assert!(
+            reopened
+                .hub_cards()
+                .cached_detached_governance_closure(card.card())
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

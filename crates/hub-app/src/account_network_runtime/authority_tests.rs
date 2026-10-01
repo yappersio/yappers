@@ -180,6 +180,429 @@ async fn running_network_rearms_contact_after_interrupted_peer_refresh() {
     recover_offline_contact_authority(false, true).await;
 }
 
+#[derive(Debug)]
+struct MutualRefreshIngress {
+    inner: crate::ManifestRefreshIngress,
+    served: Arc<tokio::sync::Barrier>,
+}
+
+impl hub_net::ManifestRefreshService for MutualRefreshIngress {
+    async fn handle(
+        &self,
+        peer: hub_net::AuthenticatedTransportPeer,
+        request: hub_core::manifest_refresh::ManifestRefreshRequest,
+    ) -> Result<hub_net::PreparedManifestRefreshResponse, hub_net::ManifestRefreshServiceError>
+    {
+        let result = hub_net::ManifestRefreshService::handle(&self.inner, peer, request).await;
+        self.served.wait().await;
+        result
+    }
+}
+
+fn authorize_secondary(account: &TestAccount, device: &DeviceKeyBundle, endpoint: IrohEndpointId) {
+    let local = account
+        .app
+        .store()
+        .local_identity()
+        .unwrap()
+        .unwrap()
+        .account_id();
+    let root = account.app.unlock_local_root_windows().unwrap();
+    let mailbox = account
+        .app
+        .current_manifest_authority(local)
+        .unwrap()
+        .manifest()
+        .id_body
+        .mailbox_inbox_id;
+    let (parents, height) = next_governance(&account.app, local);
+    append_governance(
+        &account.app,
+        local,
+        root.root()
+            .authorize_device(device, endpoint, mailbox, parents, height)
+            .unwrap(),
+    );
+    root.lock();
+}
+
+fn revoke_secondary(account: &TestAccount, device: &DeviceKeyBundle) {
+    let local = account
+        .app
+        .store()
+        .local_identity()
+        .unwrap()
+        .unwrap()
+        .account_id();
+    let root = account.app.unlock_local_root_windows().unwrap();
+    let (parents, height) = next_governance(&account.app, local);
+    append_governance(
+        &account.app,
+        local,
+        root.root()
+            .revoke_device(
+                device.device_id(),
+                device.generation(),
+                0,
+                None,
+                parents,
+                height,
+            )
+            .unwrap(),
+    );
+    root.lock();
+}
+
+fn cache_card_without_peer_governance(target: &TestAccount, source: &TestAccount) {
+    let account = source
+        .app
+        .store()
+        .local_identity()
+        .unwrap()
+        .unwrap()
+        .account_id();
+    let authority = source.app.current_manifest_authority(account).unwrap();
+    let governance = load_governance(source.app.store(), account).unwrap();
+    let card = source
+        .app
+        .prepared_local_hub_card(now_ms().unwrap())
+        .unwrap()
+        .unwrap();
+    let mut catalog = ManifestCatalog::new();
+    catalog
+        .validate_and_insert(authority.manifest(), &governance.operations)
+        .unwrap();
+    let verified = verify_hub_card(card.card(), authority.manifest()).unwrap();
+    target
+        .app
+        .store()
+        .hub_cards()
+        .put(
+            &catalog
+                .validated_manifest(authority.manifest().manifest_id)
+                .unwrap(),
+            &verified,
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn mutually_stale_contacts_admit_a_new_requester_and_resume_delivery() {
+    use hub_net::{FriendPacketHandler, HubProtocol, HubRouterBuilder, ManifestRefreshHandler};
+    let a = TestAccount::new();
+    let b = TestAccount::new();
+    let old_a = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+    let old_b = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+    authorize_secondary(
+        &a,
+        &old_a,
+        IrohEndpointId::from_bytes(*SecretKey::from_bytes(&[232; 32]).public().as_bytes()),
+    );
+    authorize_secondary(
+        &b,
+        &old_b,
+        IrohEndpointId::from_bytes(*SecretKey::from_bytes(&[233; 32]).public().as_bytes()),
+    );
+    let mailbox = EndpointConfig::new(SecretKey::from_bytes(&[234; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
+    let old_a_server = AccountProtocolServer::start_with_mailbox_route(
+        Arc::clone(&a.app),
+        EndpointMode::LocalOnly,
+        &mailbox_route,
+    )
+    .await
+    .unwrap();
+    let old_b_server = AccountProtocolServer::start_with_mailbox_route(
+        Arc::clone(&b.app),
+        EndpointMode::LocalOnly,
+        &mailbox_route,
+    )
+    .await
+    .unwrap();
+    let a_id = old_a_server.identity().account_id();
+    let b_id = old_b_server.identity().account_id();
+    let request = send_friend_request_on_endpoint(
+        &a.app,
+        old_a_server.endpoint(),
+        &old_a_server.signing_device(),
+        b.app
+            .prepared_local_hub_card(now_ms().unwrap())
+            .unwrap()
+            .unwrap()
+            .card(),
+        hub_core::friend::FriendDisplayName::new("Mutual".to_owned()).unwrap(),
+        now_ms().unwrap(),
+    )
+    .await
+    .unwrap();
+    send_friend_accept_on_endpoint(
+        &b.app,
+        old_b_server.identity(),
+        old_b_server.endpoint(),
+        &old_b_server.signing_device(),
+        request.request_id,
+        now_ms().unwrap(),
+    )
+    .await
+    .unwrap();
+    a.app.rebuild_account_view(a_id).unwrap();
+    let queued = a
+        .app
+        .friend_packet_authoring()
+        .enqueue(
+            old_a_server.signing_device(),
+            a.app.current_manifest_proof(a_id).unwrap(),
+            b_id,
+            ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+            b"mutual stale authority",
+            now_ms().unwrap(),
+            &mut OsEntropy,
+        )
+        .unwrap();
+    old_a_server.shutdown().await.unwrap();
+    old_b_server.shutdown().await.unwrap();
+    revoke_secondary(&a, &old_a);
+    revoke_secondary(&b, &old_b);
+    let new_a = Arc::new(DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap());
+    let new_b = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+    let requester = EndpointConfig::new(SecretKey::from_bytes(&[235; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    authorize_secondary(
+        &a,
+        &new_a,
+        IrohEndpointId::from_bytes(*requester.id().as_bytes()),
+    );
+    authorize_secondary(
+        &b,
+        &new_b,
+        IrohEndpointId::from_bytes(*SecretKey::from_bytes(&[236; 32]).public().as_bytes()),
+    );
+    let a_node = a
+        .app
+        .unlock_local_device_windows()
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let b_node = b
+        .app
+        .unlock_local_device_windows()
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let a_card = a_node
+        .prepare_local_hub_card(&a.app, &mailbox_route, now_ms().unwrap())
+        .unwrap();
+    let b_card = b_node
+        .prepare_local_hub_card(&b.app, &mailbox_route, now_ms().unwrap())
+        .unwrap();
+    cache_card_without_peer_governance(&a, &b);
+    cache_card_without_peer_governance(&b, &a);
+    for (local, peer) in [(&a, b_id), (&b, a_id)] {
+        let own = local
+            .app
+            .store()
+            .local_identity()
+            .unwrap()
+            .unwrap()
+            .account_id();
+        assert!(matches!(
+            local
+                .app
+                .store()
+                .peer_destinations()
+                .prepare_current(own, peer, None),
+            Err(hub_store::PeerDestinationStoreError::AuthorityMismatch)
+        ));
+    }
+    let old_peer = b
+        .app
+        .store()
+        .peer_governance()
+        .snapshot(b_id, a_id)
+        .unwrap()
+        .unwrap();
+    let old_authority = validate_complete_governance(a_id, &old_peer.operations)
+        .unwrap()
+        .authority_snapshot()
+        .unwrap();
+    assert!(
+        !old_authority
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| entry.device_id == new_a.device_id())
+    );
+    let served = Arc::new(tokio::sync::Barrier::new(2));
+    let route = |card: &hub_core::hub_card::HubCard| {
+        crate::ManifestRefreshRoute::new(
+            card.unsigned.rotation_epoch,
+            card.unsigned.mailbox_service_endpoint_id,
+            card.unsigned.mailbox_service_direct_addresses.clone(),
+            card.unsigned.mailbox_service_relay_urls.clone(),
+            card.unsigned.friend_submission_secret,
+        )
+    };
+    let a_router = HubRouterBuilder::new(a_node.endpoint().clone())
+        .accept_handler(
+            HubProtocol::ManifestRefresh,
+            ManifestRefreshHandler::new(MutualRefreshIngress {
+                inner: crate::ManifestRefreshIngress::new(
+                    Arc::clone(&a.app),
+                    a_node.shared_signing_device(),
+                    route(a_card.card()),
+                ),
+                served: Arc::clone(&served),
+            }),
+        )
+        .unwrap()
+        .accept_handler(
+            HubProtocol::FriendPacket,
+            FriendPacketHandler::new(
+                crate::FriendPacketIngress::new_with_authority(
+                    Arc::clone(&a.app),
+                    a_node.shared_signing_device(),
+                    a.app.current_manifest_authority(a_id).unwrap(),
+                )
+                .unwrap(),
+            ),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let b_router = HubRouterBuilder::new(b_node.endpoint().clone())
+        .accept_handler(
+            HubProtocol::ManifestRefresh,
+            ManifestRefreshHandler::new(MutualRefreshIngress {
+                inner: crate::ManifestRefreshIngress::new(
+                    Arc::clone(&b.app),
+                    b_node.shared_signing_device(),
+                    route(b_card.card()),
+                ),
+                served: Arc::clone(&served),
+            }),
+        )
+        .unwrap()
+        .accept_handler(
+            HubProtocol::FriendPacket,
+            FriendPacketHandler::new(
+                crate::FriendPacketIngress::new_with_authority(
+                    Arc::clone(&b.app),
+                    b_node.shared_signing_device(),
+                    b.app.current_manifest_authority(b_id).unwrap(),
+                )
+                .unwrap(),
+            ),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let a_refresh = a.app.manifest_refresh();
+    let b_refresh = b.app.manifest_refresh();
+    let b_device = b_node.shared_signing_device();
+    let mut a_entropy = OsEntropy;
+    let mut b_entropy = OsEntropy;
+    for attempt in 0..8 {
+        let (a_result, b_result) = tokio::join!(
+            a_refresh.refresh_accepted_contact(
+                &requester,
+                b_router.endpoint().addr(),
+                a_id,
+                &new_a,
+                b_id,
+                b_device.device_id(),
+                b_device.generation(),
+                &mut a_entropy
+            ),
+            b_refresh.refresh_accepted_contact(
+                b_node.endpoint(),
+                a_router.endpoint().addr(),
+                b_id,
+                &b_device,
+                a_id,
+                a_node.identity().device_id(),
+                a_node.identity().device_generation(),
+                &mut b_entropy
+            ),
+        );
+        if a_result.is_ok() && b_result.is_ok() {
+            break;
+        }
+        assert!(
+            attempt < 7,
+            "mutual refresh did not recover: {a_result:?}, {b_result:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let route = DeliveryRetryRoute::new(
+        &a.app,
+        a_node.shared_signing_device(),
+        a_id,
+        b_id,
+        now_ms().unwrap(),
+    )
+    .unwrap()
+    .with_manifest_refresh(
+        Arc::clone(&a.app),
+        a_node.shared_signing_device(),
+        b_device.device_id(),
+        b_device.generation(),
+    )
+    .unwrap();
+    let mut delivery = DeliveryRetryRuntime::spawn(
+        Arc::clone(&a.app),
+        a_node.endpoint().clone(),
+        vec![route],
+        DeliveryRetryRuntimeConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(delivery.wait_startup().await.unwrap().delivered, 1);
+    assert_eq!(
+        a.app
+            .store()
+            .outbox()
+            .status(queued.envelope.delivery_id)
+            .unwrap()
+            .unwrap()
+            .state,
+        OutboxState::Delivered
+    );
+    assert!(
+        a.app
+            .store()
+            .outbox()
+            .archived_received_receipt_identity(queued.envelope.delivery_id)
+            .unwrap()
+            .unwrap()
+            .delivery_revision
+            > queued.envelope.delivery_revision
+    );
+    assert_eq!(
+        b.app
+            .store()
+            .peer_destinations()
+            .prepare_current(b_id, a_id, None)
+            .unwrap()
+            .manifest(),
+        a.app.current_manifest_authority(a_id).unwrap().manifest()
+    );
+    delivery.shutdown().await.unwrap();
+    a_router.shutdown().await.unwrap();
+    b_router.shutdown().await.unwrap();
+    requester.close().await;
+    a_node.shutdown().await;
+    b_node.shutdown().await;
+    mailbox.close().await;
+}
+
 async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refresh: bool) {
     let observer = TestAccount::new();
     let peer = TestAccount::new();

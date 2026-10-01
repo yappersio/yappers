@@ -394,6 +394,9 @@ fn prepare_accepted_contact_adoption_inner(
         .peer_governance()
         .prepare_contact_refresh_merge_in_read(&read, local_account, peer_account, governance)
         .map_err(map_governance_prepare_error)?;
+    refresh_cleanup
+        .require_covered_governance(prepared_governance.proposed_governance())
+        .map_err(map_refresh_cleanup_error)?;
     let route_authority = validate_complete_governance(peer_account, governance)
         .map_err(|_| AcceptedContactManifestAdoptionError::InvalidGovernance)?
         .authority_snapshot()
@@ -809,6 +812,9 @@ fn map_refresh_cleanup_error(
         PeerGovernanceRefreshStoreError::ManifestStore(error) => error.into(),
         PeerGovernanceRefreshStoreError::ConflictingEvidence => {
             AcceptedContactManifestAdoptionError::PreparedStateChanged
+        }
+        PeerGovernanceRefreshStoreError::InvalidEvidence => {
+            AcceptedContactManifestAdoptionError::InvalidGovernance
         }
         PeerGovernanceRefreshStoreError::QuotaExceeded => {
             PeerGovernanceStoreError::QuotaExceeded.into()
@@ -1430,6 +1436,22 @@ mod tests {
         peer: &PeerFixture,
         nonce: u8,
     ) -> crate::PeerGovernanceRefresh {
+        interrupted_refresh_with_envelope(
+            store,
+            local,
+            peer,
+            nonce,
+            peer.governance.last().unwrap().clone(),
+        )
+    }
+
+    fn interrupted_refresh_with_envelope(
+        store: &Store,
+        local: AccountId,
+        peer: &PeerFixture,
+        nonce: u8,
+        envelope: RootGovernanceEnvelope,
+    ) -> crate::PeerGovernanceRefresh {
         use hub_core::peer_governance_exchange::{
             PeerGovernancePageUnsigned, PeerGovernanceRequestUnsigned,
         };
@@ -1462,7 +1484,6 @@ mod tests {
             .peer_governance_refresh()
             .begin(request.clone())
             .unwrap();
-        let envelope = peer.governance.last().unwrap().clone();
         let page = peer
             .current_device
             .sign_peer_governance_page(PeerGovernancePageUnsigned {
@@ -1628,6 +1649,61 @@ mod tests {
         .unwrap();
         checkpoint.validate_integrity().unwrap();
         account_view::put_trusted_checkpoint_for_test(store, &checkpoint);
+    }
+
+    #[test]
+    fn contact_refresh_cannot_discard_a_staged_revocation_missing_from_its_closure() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local = AccountId::from_bytes([230; 32]);
+        let peer = PeerFixture::new();
+        store
+            .peer_governance()
+            .merge_verified_closure(local, peer.account, &peer.governance[..1])
+            .unwrap();
+        let root = AccountMnemonic::import(PEER_MNEMONIC)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let revocation = root
+            .revoke_device(
+                peer.current_device.device_id(),
+                peer.current_device.generation(),
+                0,
+                None,
+                GovernanceRefs::new(vec![peer.governance[2].unsigned.governance_op_id]).unwrap(),
+                3,
+            )
+            .unwrap();
+        let marker = interrupted_refresh_with_envelope(&store, local, &peer, 231, revocation);
+        install_interrupted_refresh_checkpoint(&store, local, &peer);
+        assert!(matches!(
+            store.adopt_accepted_contact_manifest(
+                local,
+                peer.account,
+                &peer.governance,
+                &peer.manifest,
+                &peer.card,
+                2
+            ),
+            Err(AcceptedContactManifestAdoptionError::InvalidGovernance)
+        ));
+        assert_eq!(
+            store
+                .peer_governance_refresh()
+                .marker(local, peer.account)
+                .unwrap(),
+            Some(marker)
+        );
+        assert!(
+            store
+                .peer_governance()
+                .snapshot(local, peer.account)
+                .unwrap()
+                .unwrap()
+                .frontier
+                .refresh_required
+        );
     }
 
     #[test]

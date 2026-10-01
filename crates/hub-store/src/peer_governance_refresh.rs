@@ -78,6 +78,43 @@ impl PreparedContactRefreshCleanup {
     pub(crate) const fn digest(&self) -> &[u8; 32] {
         &self.digest
     }
+
+    pub(crate) fn require_covered_governance(
+        &self,
+        governance: &hub_viewbase::ValidatedGovernanceClosure,
+    ) -> Result<(), PeerGovernanceRefreshStoreError> {
+        if let Some(marker) = &self.refresh {
+            let operations = governance
+                .operations()
+                .iter()
+                .map(|operation| (operation.unsigned.governance_op_id, operation))
+                .collect::<std::collections::BTreeMap<_, _>>();
+            if marker
+                .request
+                .unsigned
+                .target_governance_op_ids
+                .as_slice()
+                .iter()
+                .any(|target| !operations.contains_key(target))
+            {
+                return Err(PeerGovernanceRefreshStoreError::InvalidEvidence);
+            }
+            for guard in &self.staged {
+                let raw = guard
+                    .expected
+                    .as_deref()
+                    .ok_or(PeerGovernanceRefreshStoreError::Corrupt)?;
+                let staged: RootGovernanceEnvelope = decode_exact(raw)?;
+                let Some(operation) = operations.get(&staged.unsigned.governance_op_id) else {
+                    return Err(PeerGovernanceRefreshStoreError::InvalidEvidence);
+                };
+                if encode_exact(*operation)? != raw {
+                    return Err(PeerGovernanceRefreshStoreError::InvalidEvidence);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn prepare_contact_refresh_cleanup_in_read(

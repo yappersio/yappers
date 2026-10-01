@@ -348,7 +348,7 @@ impl AccountSyncUseCases {
                 disposition: AccountSyncDisposition::DeferredToPeer,
             });
         }
-        let refreshed_peer_governance = self
+        let (refreshed_peer_governance, peer_refresh_failed) = self
             .refresh_peer_governance(node, destination.clone(), &authority, &fetched, entropy)
             .await?;
         let mut entries = self.union_entries(identity.account_id(), &fetched)?;
@@ -468,6 +468,9 @@ impl AccountSyncUseCases {
                 .notify_legacy_account_state_changed(identity.account_id());
         }
         let manifest_id = authority.manifest().manifest_id;
+        if peer_refresh_failed {
+            return Err(AccountSyncError::PeerGovernanceTargetUnavailable);
+        }
         Ok(AccountSyncReport {
             account_id: identity.account_id(),
             manifest_id,
@@ -674,8 +677,9 @@ impl AccountSyncUseCases {
         authority: &crate::CurrentManifestAuthority,
         fetched: &FetchedDeviceCatalog,
         entropy: &mut E,
-    ) -> Result<u32, AccountSyncError> {
+    ) -> Result<(u32, bool), AccountSyncError> {
         let mut refreshed = 0_u32;
+        let mut failed = false;
         for requirement in fetched.refresh_requirements() {
             let Some(remote) = requirement.remote.as_ref() else {
                 continue;
@@ -702,6 +706,7 @@ impl AccountSyncUseCases {
             let result = match result {
                 Ok(result) => result,
                 Err(error) if is_remote_peer_governance_failure(&error) => {
+                    failed = true;
                     tracing::warn!(
                         peer = ?requirement.peer_account,
                         ?error,
@@ -726,7 +731,7 @@ impl AccountSyncUseCases {
                 .checked_add(1)
                 .ok_or(AccountSyncError::ReportOverflow)?;
         }
-        Ok(refreshed)
+        Ok((refreshed, failed))
     }
 
     async fn sync_entry(
