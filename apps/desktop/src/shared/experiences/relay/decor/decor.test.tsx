@@ -137,7 +137,7 @@ describe("Relay door column", () => {
     },
   ];
 
-  it("renders the doors and the squares after the last door, then create and join pinned under them", () => {
+  it("renders Space and folder tiles as full doors, then create and join pinned under them", () => {
     const html = render(<SpaceSwitcher {...switcherProps(items, "space:tokyo")} />);
     const root = parseMarkup(html);
     const entries = findAll(root, { "data-scope": "switcher", "data-part": "entry" });
@@ -156,8 +156,11 @@ describe("Relay door column", () => {
     }
     expect(byRole(html, "button", "Tokyo Crew")?.attrs["aria-current"]).toBe("page");
     // Unread counts only where known and above zero (the skin hides the current door's).
-    const badges = findAll(root, { "data-scope": "relay-door", "data-part": "badge" }).map(textContent);
+    const badges = findAll(root, { "data-scope": "relay-door", "data-part": "badge" })
+      .filter((badge) => badge.attrs["data-kind"] !== "count").map(textContent);
     expect(badges).toEqual(["3", "12"]);
+    const folders = entries.filter((entry) => entry.attrs["data-kind"] === "group");
+    expect(folders.every((entry) => findAll(entry, { "data-door": "space" }).length === 1)).toBe(true);
   });
 
   it("names each button in full and writes its word beside a glyph of its own, in both languages", () => {

@@ -19,7 +19,7 @@
 // it goes on, and the current station scrolls into view. Each Space's world
 // bakes at idle, so a travel never waits for it.
 
-import { Folder, Link2, Plus, RotateCcw } from "lucide-react";
+import { Link2, Plus, RotateCcw } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type CSSProperties, type RefObject } from "react";
 import { useStore } from "zustand";
 
@@ -28,6 +28,7 @@ import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
 import { switcherSections, useSwitcherScroller } from "../../../../app/shell/useSwitcherScroller";
 import { SpaceImageLayer } from "../../../../features/scopedSpaces/SpaceImageLayer";
 import { useI18n } from "../../../../i18n/I18nProvider";
+import { FolderArtGlyph } from "../../../../features/dock/FolderArt";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
 import { userTextLang } from "../../../theme/userTextLang";
@@ -124,7 +125,7 @@ function Station({ props, index }: { props: SpaceSwitcherProps; index: number })
         >
           <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
             <span data-scope="switcher" data-part="thumb" data-glyph="">
-              <Folder size={15} />
+              <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={15} />
             </span>
           </span>
           <span data-scope="switcher" data-part="label" data-truncate="" lang={userTextLang(item.label)}>

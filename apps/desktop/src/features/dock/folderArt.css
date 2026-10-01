@@ -1,0 +1,40 @@
+@layer hub.features {
+  [data-scope="switcher"][data-part="root"]:has([data-scope="switcher-folder-frame"]) { position: relative; }
+  [data-scope="switcher-folder-frame"][data-part="root"] {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  [data-scope="switcher-folder-frame"][data-part="frame"] {
+    position: absolute;
+    border: var(--hub-line-width) solid var(--hub-line-strong);
+    border-radius: var(--hub-radius-lg);
+    pointer-events: none;
+  }
+  [data-scope="folder-art"][data-part="root"] {
+    display: grid;
+    inline-size: 100%;
+    block-size: 100%;
+    place-items: center;
+    border-radius: inherit;
+    overflow: hidden;
+  }
+  [data-scope="folder-art"][data-part="root"] img {
+    inline-size: 100%;
+    block-size: 100%;
+    object-fit: cover;
+  }
+  [data-scope="folder-art-editor"][data-part="photo"] {
+    display: flex;
+    align-items: center;
+    gap: var(--hub-space-3);
+    margin-block-end: var(--hub-space-3);
+  }
+  [data-scope="folder-art-editor"][data-part="preview"] {
+    flex: none;
+    inline-size: 56px;
+    block-size: 56px;
+    border-radius: var(--hub-radius-md);
+    background: var(--hub-surface-sunken);
+  }
+}

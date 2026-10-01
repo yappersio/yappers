@@ -19,7 +19,7 @@
 // to" (the mockup's new-Space pill), pinned off the arc. Behaviour is the
 // host's: every item spreads `useSwitcherItem` on its one button.
 
-import { AudioLines, Folder, Link2, Plus, RotateCcw } from "lucide-react";
+import { AudioLines, Link2, Plus, RotateCcw } from "lucide-react";
 import {
   useEffect,
   useLayoutEffect,
@@ -34,6 +34,7 @@ import type { SwitcherItem, SwitcherSpaceItem } from "../../../../app/shell/swit
 import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
 import { useSpaceIconUrl } from "../../../../features/scopedSpaces/spaceImages";
 import { useI18n } from "../../../../i18n/I18nProvider";
+import { FolderArtGlyph } from "../../../../features/dock/FolderArt";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
 import { userTextLang } from "../../../theme/userTextLang";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
@@ -153,7 +154,7 @@ function BeaconEntry({
         <SpaceLens item={item} />
       ) : (
         <span data-scope="horizon-beacon" data-part="lens" data-glyph="">
-          <Folder size={22} aria-hidden="true" />
+          <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={22} />
         </span>
       )}
       <span ref={sonar} data-scope="horizon-beacon" data-part="sonar" aria-hidden="true" />

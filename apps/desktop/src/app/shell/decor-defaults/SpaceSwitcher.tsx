@@ -13,10 +13,11 @@
 // fade where there is more, the current Space scrolls into view), and
 // `create` and `join` sit after it, pinned, so they never scroll away.
 
-import { Folder, Link2, Plus, RotateCcw } from "lucide-react";
+import { Link2, Plus, RotateCcw } from "lucide-react";
 import { useMemo, useRef } from "react";
 
 import { ScopedSpaceAvatar } from "../../../features/scopedSpaces/ScopedSpaceAvatar";
+import { FolderArtGlyph } from "../../../features/dock/FolderArt";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { useDecor, type SpaceSwitcherProps } from "../../../shared/theme/decorSlots";
 import { userTextLang } from "../../../shared/theme/userTextLang";
@@ -88,7 +89,7 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
           <button type="button" data-scope="switcher" data-part="item" {...bindings}>
             <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
               <span data-scope="switcher" data-part="thumb" data-glyph="">
-                <Folder size={16} />
+              <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={16} />
               </span>
               <span data-scope="switcher" data-part="badge" data-kind="group">
                 <HubBadge kind="count" emphasis="solid" size="xs" value={item.children.length} format={formatCount} />

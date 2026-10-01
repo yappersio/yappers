@@ -8,8 +8,8 @@
 // to the target door while a jump runs (the door column stays live through
 // the portal; the door you leave drops its current look at once). Inactive
 // doors in view glitch once every 7 s, phase-shifted per Space (ambient).
-// Groups ride as 24 px squares with a folder glyph and their Space count,
-// between the doors where they are docked, else after them. Under the doors,
+// Groups are the same full door tiles, with local artwork and their Space count,
+// between the doors where they are docked. Under the doors,
 // pinned, stand two dashed buttons of their own, "+ New Space" and "Join":
 // each has its own box, glyph, word and states, so neither reads as a label
 // of the other (owner 2026-09-30).
@@ -23,7 +23,7 @@
 // model of the column's rows, `doorLayout.ts`). The column's head, marker and
 // foot are decoration (`aria-hidden`).
 
-import { Folder, Link2, Plus, RotateCcw } from "lucide-react";
+import { Link2, Plus, RotateCcw } from "lucide-react";
 import { createRef, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { BUILD_VERSION } from "../../../../app/shell/buildInfo";
@@ -32,6 +32,7 @@ import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
 import { useShownInSwitcher, useSwitcherScroller } from "../../../../app/shell/useSwitcherScroller";
 import { useSpaceIconUrl } from "../../../../features/scopedSpaces/spaceImages";
 import { useI18n } from "../../../../i18n/I18nProvider";
+import { FolderArtGlyph } from "../../../../features/dock/FolderArt";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
 import { userTextLang } from "../../../theme/userTextLang";
 import { fnv1a32 } from "../../../ui/art/seed";
@@ -170,17 +171,22 @@ function SpaceDoor({
   );
 }
 
-function CompactDoor({ props, index }: { props: SpaceSwitcherProps; index: number }) {
+function FolderDoor({ props, index }: { props: SpaceSwitcherProps; index: number }) {
   const bindings = useSwitcherItem(props, index);
   const item = props.items[index];
   if (item.kind !== "group") return null;
   return (
     <HubTooltip content={bindings["aria-label"]}>
-      <button type="button" data-scope="switcher" data-part="item" data-door="compact" {...bindings}>
-        <span data-scope="relay-door" data-part="glyph" aria-hidden="true">
-          <Folder size={14} aria-hidden="true" />
+      <button type="button" data-scope="switcher" data-part="item" data-door="space" {...bindings}>
+        <span data-scope="relay-door" data-part="head" aria-hidden="true">
+          <span data-scope="relay-door" data-part="plate" />
+          <span data-scope="relay-door" data-part="code">{Array.from(item.label).slice(0, 3).join("").toUpperCase()}</span>
         </span>
-        <span data-scope="relay-door" data-part="count" aria-hidden="true">
+        <span data-scope="relay-door" data-part="art" aria-hidden="true">
+          <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={32} />
+        </span>
+        <span data-scope="relay-door" data-part="name" aria-hidden="true" lang={userTextLang(item.label)}>{item.label}</span>
+        <span data-scope="relay-door" data-part="badge" data-kind="count" aria-hidden="true">
           {formatCount(item.children.length)}
         </span>
       </button>
@@ -277,13 +283,12 @@ function EntityEntry({ props, entity, position }: { props: SpaceSwitcherProps; e
       data-part="entry"
       data-kind={item.kind}
       data-index={index}
-      data-door-entry={item.kind === "space" ? "" : undefined}
-      data-row={item.kind === "space" ? undefined : ""}
+      data-door-entry=""
     >
       {item.kind === "space" ? (
         <SpaceDoor props={props} index={index} item={item} position={position} />
       ) : (
-        <CompactDoor props={props} index={index} />
+        <FolderDoor props={props} index={index} />
       )}
     </li>
   );
@@ -301,7 +306,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const spaces = items.filter((item): item is SwitcherSpaceItem => item.kind === "space");
   const entities: Entity[] = items.map((item, index) => ({ item, index })).filter(({ item }) => !isAction(item));
   const actions = items.map((item, index) => ({ item, index })).filter(({ item }) => isAction(item));
-  const kinds = entities.map(({ item }): DoorColumnEntry => (item.kind === "space" ? "door" : "square"));
+  const kinds = entities.map((): DoorColumnEntry => "door");
   const contentKey = useMemo(() => ({ items, status }), [items, status]);
   useSwitcherScroller(doors, { orientation: "vertical", currentId, contentKey });
 

@@ -21,7 +21,6 @@
 // scrolls it, and the current landmark scrolls into view. The crane and the
 // door stay pinned after the street.
 
-import { Folder } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type RefObject } from "react";
 import { useStore } from "zustand";
 
@@ -30,6 +29,7 @@ import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
 import { switcherSections, useSwitcherScroller } from "../../../../app/shell/useSwitcherScroller";
 import { useSpaceIconUrl } from "../../../../features/scopedSpaces/spaceImages";
 import { useI18n } from "../../../../i18n/I18nProvider";
+import { FolderArtGlyph } from "../../../../features/dock/FolderArt";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
 import { userTextLang } from "../../../theme/userTextLang";
@@ -279,7 +279,7 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
           <button type="button" data-scope="switcher" data-part="item" {...bindings}>
             <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
               <span data-scope="switcher" data-part="thumb" data-glyph="">
-                <Folder size={18} />
+                <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={18} />
               </span>
             </span>
             <span data-scope="switcher" data-part="label" aria-hidden="true" lang={userTextLang(item.label)}>

@@ -16,11 +16,12 @@
 // into the sky where there is more, the current window scrolls into view,
 // and `+` and the link window stay pinned after the row.
 
-import { Folder, Link2, Plus, RotateCcw } from "lucide-react";
+import { Link2, Plus, RotateCcw } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 
 import { useI18n } from "../../../../i18n/I18nProvider";
+import { FolderArtGlyph } from "../../../../features/dock/FolderArt";
 import { SpaceImageLayer } from "../../../../features/scopedSpaces/SpaceImageLayer";
 import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
 import { switcherSections, useShownInSwitcher, useSwitcherScroller } from "../../../../app/shell/useSwitcherScroller";
@@ -310,7 +311,7 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
           <button type="button" data-scope="switcher" data-part="item" {...bindings}>
             <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
               <span data-scope="switcher" data-part="thumb" data-glyph="">
-                <Folder size={18} />
+                <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={18} />
               </span>
               <span data-scope="switcher" data-part="badge" data-kind="count" data-quiet="" data-type="badge">
                 {formatCount(item.children.length)}

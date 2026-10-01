@@ -33,6 +33,9 @@ export interface SwitcherItemBindings {
   "aria-current"?: "page";
   "aria-haspopup"?: "dialog";
   "aria-expanded"?: boolean;
+  id?: string;
+  "aria-describedby"?: string;
+  "data-folder-frame"?: string;
   "data-switcher-item": string;
   "data-kind": SwitcherItem["kind"];
   "data-current"?: "";

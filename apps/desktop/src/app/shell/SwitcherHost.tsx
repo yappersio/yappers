@@ -3,7 +3,7 @@
 // what the stores know, and hands the active skin (`SpaceSwitcher` slot)
 // everything it renders -- items, roving focus and per-item bindings -- so
 // skins only draw. It owns what the items do: Spaces travel with their
-// portal (prepared on intent), groups open their popover, and `create` and
+// portal (prepared on intent), groups expand in place, and `create` and
 // `join` go to the Spaces route with an intent.
 // Its context menu (and Shift+F10) pins, moves, groups, mutes and leaves,
 // through the Dock document's existing actions, the device's notification
@@ -13,7 +13,7 @@
 // scroll (useSwitcherScroller; owner 2026-09-29).
 
 import { ArrowDown, ArrowUp, FolderInput, FolderMinus, FolderPlus, LogOut, Pin, PinOff } from "lucide-react";
-import { useCallback, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { useStore } from "zustand";
 
@@ -25,6 +25,9 @@ import {
   withCallLines,
 } from "../../features/calls/callImpact";
 import { createDockFolderAndMove } from "../../features/dock/dockCommitWorkflow";
+import { folderArtStore } from "../../features/dock/folderArtStore";
+import { createFolderArtLayoutSync } from "../../features/dock/folderArtLifecycle";
+import { FolderArtDialog } from "../../features/dock/FolderArtDialog";
 import { leaveScopedSpaceAction } from "../../features/scopedSpaces/scopedModerationActions";
 import { fetchScopedSpaceList } from "../../features/scopedSpaces/scopedSpaceQueries";
 import { scopedRefreshVisible } from "../../features/scopedSpaces/scopedRefreshPolicy";
@@ -51,11 +54,11 @@ import { spaceMuteMenuItem } from "../notifications/spaceMuteMenuItem";
 import { productRoutePaths } from "../router/routeDescriptors";
 import { spaceIntentLocationState } from "./spaceIntents";
 import { placeOfSpace, spaceIdOfPath, useSpaceTravel } from "./spaceTravel";
-import { SwitcherFolderPopover } from "./SwitcherFolderPopover";
+import { folderControlId, SwitcherFolderFrames } from "./SwitcherFolderFrames";
+import { expandSwitcherFolders, visibleFolderOf } from "./switcherFolderView";
 import {
   buildSwitcherItems,
   type SpaceFacts,
-  type SwitcherGroupItem,
   type SwitcherItem,
   type SwitcherSpaceItem,
 } from "./switcherModel";
@@ -117,6 +120,7 @@ export function useSwitcherItems({
 }
 
 const NO_SYNCING: readonly ScopedSyncingSpace[] = [];
+const NO_OPEN_FOLDERS: ReadonlySet<string> = new Set();
 
 function itemName(item: SwitcherItem): string {
   switch (item.kind) {
@@ -164,16 +168,30 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
   const openModal = useUtilityStore((state) => state.openModal);
   const folders = useUiLayoutStore((state) => state.document?.dock.folders ?? null);
   const [menu, setMenu] = useState<MenuSession | null>(null);
-  const [group, setGroup] = useState<{ item: SwitcherGroupItem; anchor: HTMLElement } | null>(null);
+  const [expanded, setExpanded] = useState({ accountId, ids: new Set<string>() });
+  const openFolders = expanded.accountId === accountId ? expanded.ids : NO_OPEN_FOLDERS;
+  const [artTarget, setArtTarget] = useState<{ accountId: string; folderId: string } | null>(null);
+  const root = useRef<HTMLElement>(null);
   const drag = useRef<DragState | null>(null);
   const suppressClick = useRef(false);
 
-  const { items, status } = data;
+  const { status } = data;
+  const items = useMemo(() => expandSwitcherFolders(data.items, openFolders), [data.items, openFolders]);
   const currentSpaceId = spaceIdOfPath(pathname);
-  const currentId = currentSpaceId === null ? null : `space:${currentSpaceId}`;
+  const spaceCurrentId = currentSpaceId === null ? null : `space:${currentSpaceId}`;
+  const containingFolder = data.items.find((item) => item.kind === "group" && !openFolders.has(item.folderId) &&
+    item.children.some((child) => child.id === spaceCurrentId));
+  const currentId = containingFolder?.id ?? spaceCurrentId;
   const names = useMemo(() => items.map((item) => itemName(item)), [items]);
   const currentIndex = items.findIndex((item) => item.id === currentId);
   const keyboard = useSwitcherKeyboard(names, Math.max(currentIndex, 0), locale);
+
+  useEffect(() => {
+    const lifecycle = createFolderArtLayoutSync(accountId, folderArtStore);
+    lifecycle.sync(uiLayoutStore.getState());
+    const unsubscribe = uiLayoutStore.subscribe((state) => lifecycle.sync(state));
+    return () => { unsubscribe(); lifecycle.release(); };
+  }, [accountId]);
 
   const commit = useCallback(
     async (action: Promise<UiLayoutCommitResult>) => {
@@ -191,7 +209,12 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
           if (item.syncing === null) travel({ spaceId: item.spaceId, origin, keyboard: viaKeyboard });
           return;
         case "group":
-          if (element !== null) setGroup((open) => (open?.item.id === item.id ? null : { item, anchor: element }));
+          setExpanded((previous) => {
+            const ids = new Set(previous.accountId === accountId ? previous.ids : []);
+            if (ids.has(item.folderId)) ids.delete(item.folderId);
+            else ids.add(item.folderId);
+            return { accountId, ids };
+          });
           return;
         case "create":
         case "join":
@@ -205,6 +228,8 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
   function menuEntries(item: SwitcherItem): HubMenuEntry[] {
     if (item.kind === "group") {
       return [
+        { id: "art", label: messages.dock.folderArt,
+          onSelect: () => setArtTarget({ accountId, folderId: item.folderId }) },
         {
           id: "rename",
           label: text.renameGroup,
@@ -390,8 +415,11 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
       tabIndex: index === keyboard.focusIndex ? 0 : -1,
       "aria-label": label,
       "aria-current": item.id === currentId ? "page" : undefined,
-      "aria-haspopup": item.kind === "group" ? "dialog" : undefined,
-      "aria-expanded": item.kind === "group" ? group?.item.id === item.id : undefined,
+      "aria-expanded": item.kind === "group" ? openFolders.has(item.folderId) : undefined,
+      id: item.kind === "group" ? folderControlId(accountId, item.folderId) : undefined,
+      "aria-describedby": item.kind === "space" && visibleFolderOf(item, openFolders) !== null
+        ? folderControlId(accountId, item.folderId!) : undefined,
+      "data-folder-frame": visibleFolderOf(item, openFolders) ?? undefined,
       "data-switcher-item": item.id,
       "data-kind": item.kind,
       "data-current": item.id === currentId ? "" : undefined,
@@ -404,6 +432,13 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
         activate(item, event.currentTarget.getBoundingClientRect(), event.detail === 0, event.currentTarget);
       },
       onKeyDown(event: KeyboardEvent<HTMLElement>) {
+        const folderId = visibleFolderOf(item, openFolders);
+        if (event.key === "Escape" && folderId !== null) {
+          event.preventDefault();
+          setExpanded((previous) => ({ accountId, ids: new Set([...previous.ids].filter((id) => id !== folderId)) }));
+          requestAnimationFrame(() => document.getElementById(folderControlId(accountId, folderId))?.focus({ preventScroll: true }));
+          return;
+        }
         const action = keyboard.keyDown(index, event);
         if (action === "activate") activate(item, event.currentTarget.getBoundingClientRect(), true, event.currentTarget);
         else if (action === "menu") openMenu(event.currentTarget);
@@ -464,8 +499,9 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
   };
 
   return (
-    <nav data-scope="switcher" data-part="root" data-region="switcher" aria-label={messages.shell.regions.switcher}>
+    <nav ref={root} data-scope="switcher" data-part="root" data-region="switcher" aria-label={messages.shell.regions.switcher}>
       <Switcher {...props} />
+      <SwitcherFolderFrames root={root} items={items} open={openFolders} currentId={currentId} />
       {menu !== null && (
         <HubContextMenuLayer
           label={text.itemMenu(itemName(menu.item))}
@@ -475,26 +511,9 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
           onClose={() => setMenu(null)}
         />
       )}
-      {group !== null && (
-        <SwitcherFolderPopover
-          group={group.item}
-          anchor={group.anchor}
-          orientation={orientation}
-          onActivate={(child, origin, viaKeyboard) => {
-            setGroup(null);
-            activate(child, origin, viaKeyboard, null);
-          }}
-          onRename={() => {
-            const folderId = group.item.folderId;
-            setGroup(null);
-            void openModal({
-              kind: "dock-folder-rename",
-              target: { accountId, folderId },
-              origin: "dock-folder-actions-trigger",
-            });
-          }}
-          onClose={() => setGroup(null)}
-        />
+      {artTarget !== null && artTarget.accountId === accountId && (
+        <FolderArtDialog key={`${accountId}:${artTarget.folderId}`} accountId={accountId} folderId={artTarget.folderId}
+          onClose={() => setArtTarget(null)} />
       )}
     </nav>
   );

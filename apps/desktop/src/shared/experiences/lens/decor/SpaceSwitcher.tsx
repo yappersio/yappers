@@ -19,7 +19,7 @@
 // where there is more, the current lens scrolls into view, and `+` and the
 // link stay pinned after the row.
 
-import { Folder, Link2, Plus, RotateCcw } from "lucide-react";
+import { Link2, Plus, RotateCcw } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 
@@ -27,6 +27,7 @@ import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
 import { switcherSections, useShownInSwitcher, useSwitcherScroller } from "../../../../app/shell/useSwitcherScroller";
 import { SpaceImageLayer } from "../../../../features/scopedSpaces/SpaceImageLayer";
 import { useI18n } from "../../../../i18n/I18nProvider";
+import { FolderArtGlyph } from "../../../../features/dock/FolderArt";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
 import { userTextLang } from "../../../theme/userTextLang";
@@ -133,7 +134,7 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
           <button type="button" data-scope="switcher" data-part="item" {...bindings}>
             <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
               <span data-scope="switcher" data-part="glass" data-glyph="">
-                <Folder size={15} />
+                <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={15} />
               </span>
               {item.unread !== null && item.unread > 0 && (
                 <span data-scope="switcher" data-part="badge" data-kind="dot" />
