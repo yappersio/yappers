@@ -3977,7 +3977,7 @@ fn full_jitter(ceiling: Duration) -> Duration {
 /// device's endpoint; `hint` is the endpoint a directory record names for a
 /// Space being fetched, dialed as it is -- the handshake still has to
 /// authenticate the peer the attempt names.
-async fn run_outbound_attempt(
+pub(super) async fn run_outbound_attempt(
     app: Arc<HubApp>,
     dialer: Arc<dyn ScopedDialer>,
     device: Arc<DeviceKeyBundle>,
@@ -4031,7 +4031,18 @@ async fn run_outbound_attempt(
     let dial_each = async {
         let last = endpoint_ids.len().saturating_sub(1);
         for (index, endpoint_id) in endpoint_ids.into_iter().enumerate() {
-            let remote = match endpoint_addr_from_device_route(endpoint_id, None) {
+            let remote = match (hint, peer) {
+                (None, SessionPeer::Member(peer_account_id)) => ordinary_member_destination(
+                    &app,
+                    local_account_id,
+                    room_id,
+                    peer_account_id,
+                    endpoint_id,
+                ),
+                _ => endpoint_addr_from_device_route(endpoint_id, None)
+                    .map_err(OrdinaryMemberDestinationError::from),
+            };
+            let remote = match remote {
                 Ok(remote) => remote,
                 Err(error) => {
                     tracing::debug!(
@@ -4084,6 +4095,78 @@ async fn run_outbound_attempt(
             None
         }
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum OrdinaryMemberDestinationError {
+    #[error(transparent)]
+    Scoped(#[from] ScopedRoomError),
+    #[error(transparent)]
+    HubCard(#[from] hub_store::HubCardStoreError),
+    #[error(transparent)]
+    PeerDestination(#[from] hub_store::PeerDestinationStoreError),
+    #[error(transparent)]
+    Endpoint(#[from] EndpointHintError),
+    #[error("the scoped peer endpoint is no longer active")]
+    EndpointNotActive,
+    #[error("the current time is unavailable")]
+    ClockUnavailable,
+}
+
+/// Recover fresh signed hints independently of Iroh's transient address cache.
+/// A Space member without a current card keeps endpoint-only discovery; once a
+/// matching card exists, any authority or route rejection prevents that dial.
+fn ordinary_member_destination(
+    app: &Arc<HubApp>,
+    local_account_id: AccountId,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    endpoint_id: IrohEndpointId,
+) -> Result<IrohEndpointAddr, OrdinaryMemberDestinationError> {
+    // Recheck the scoped authority immediately before resolving the mutable
+    // hints: the endpoint list may have been read before a peer revocation.
+    if !app
+        .scoped_rooms()
+        .peer_active_endpoint_ids(room_id, peer_account_id)?
+        .contains(&endpoint_id)
+    {
+        return Err(OrdinaryMemberDestinationError::EndpointNotActive);
+    }
+    let Some(current) = app.store().hub_cards().current(peer_account_id)? else {
+        return Ok(endpoint_addr_from_device_route(endpoint_id, None)?);
+    };
+    let Some(card) = current
+        .cards()
+        .iter()
+        .find(|card| card.unsigned.iroh_endpoint_id == endpoint_id)
+    else {
+        return Ok(endpoint_addr_from_device_route(endpoint_id, None)?);
+    };
+    let prepared = app.store().peer_destinations().prepare_current(
+        local_account_id,
+        peer_account_id,
+        Some(card),
+    )?;
+    if prepared.stable_endpoint() != endpoint_id {
+        return Err(OrdinaryMemberDestinationError::EndpointNotActive);
+    }
+    let selected = app.store().device_routes().resolve_peer_failover_for_dial(
+        &prepared,
+        current_time_ms().ok_or(OrdinaryMemberDestinationError::ClockUnavailable)?,
+    )?;
+    // Authority may have changed while the current card and route were read.
+    // Check the resolver's actual endpoint before handing any hints to Iroh.
+    if !app
+        .scoped_rooms()
+        .peer_active_endpoint_ids(room_id, peer_account_id)?
+        .contains(&selected.endpoint())
+    {
+        return Err(OrdinaryMemberDestinationError::EndpointNotActive);
+    }
+    Ok(endpoint_addr_from_device_route(
+        selected.endpoint(),
+        selected.route(),
+    )?)
 }
 
 /// Dials `remote` and runs the S11a handshake for `key`'s room. Defensive:
