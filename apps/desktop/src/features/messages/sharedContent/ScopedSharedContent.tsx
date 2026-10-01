@@ -266,7 +266,8 @@ export function ScopedSharedContent({
                 if (!result.ok) {
                   toast.show({ tone: "danger", title: result.message });
                 } else if (result.destination !== null) {
-                  toast.show({ tone: "positive", title: files.saved(result.destination) });
+                  toast.show({ tone: "positive", title: files.saved(result.destination),
+                    description: row.origin.authorAccountId !== naming.localAccountId ? messages.viewer.safety.trust : undefined });
                 }
               }}
             />
@@ -287,6 +288,7 @@ export function ScopedSharedContent({
           open={viewing.open}
           onClose={() => setViewing({ ...viewing, open: false })}
           source={viewerSource}
+          received={viewing.row.origin.authorAccountId !== naming.localAccountId}
           onSave={async (expected) => {
             const result = await save(viewing.row, expected);
             return result;

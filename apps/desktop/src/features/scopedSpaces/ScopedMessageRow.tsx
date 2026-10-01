@@ -379,6 +379,7 @@ export function ScopedMessageRow({
         channelId={channelId}
         createOperationId={message.createOperationId}
         attachment={attachment}
+        received={!own}
         senderName={scopedAuthor(message.authorAccountId, naming).name}
       />
     ),

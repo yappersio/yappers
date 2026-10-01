@@ -152,6 +152,7 @@ export function DmSharedContent({
           open={viewing.open}
           onClose={() => setViewing({ ...viewing, open: false })}
           source={viewerSource}
+          received={viewing.row.origin.direction === "incoming"}
           onSave={async (expected) => {
             const outcome = await dmTransfers.save({
               accountId,
@@ -232,7 +233,8 @@ function DmSharedFile({
     } });
     if (source.actionTarget?.isCurrent() === false) return;
     setSaving(false);
-    if (outcome.ok && outcome.destination !== null) toast.show({ tone: "positive", title: files.saved(outcome.destination) });
+    if (outcome.ok && outcome.destination !== null) toast.show({ tone: "positive", title: files.saved(outcome.destination),
+      description: row.origin.direction === "incoming" ? messages.viewer.safety.trust : undefined });
     else if (!outcome.ok) toast.show({ tone: "danger", title: outcome.message });
   }
 

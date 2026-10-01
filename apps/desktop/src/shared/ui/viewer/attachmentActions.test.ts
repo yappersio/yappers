@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { enCatalog } from "../../../i18n/catalogs/en";
 import { trCatalog } from "../../../i18n/catalogs/tr";
 import type { Confirm, ConfirmRequest } from "../overlay/useConfirm";
-import { attachmentSaveError, revealAttachmentSafely, saveAttachmentSafely } from "./attachmentActions";
+import { attachmentSavedNotice, attachmentSaveError, revealAttachmentSafely, saveAttachmentSafely } from "./attachmentActions";
 import { PREVIEW_MAX_BYTES, type ViewerSource } from "./previewContent";
 const source: ViewerSource = { fileName: "report.pdf", mediaType: "application/pdf", sizeBytes: 5, senderName: "Sam", load: async () => new ArrayBuffer(0) };
 function confirmer(accept: boolean, before: () => void = () => {}): { confirm: Confirm; requests: ConfirmRequest<unknown>[] } {
@@ -15,6 +15,30 @@ function confirmer(accept: boolean, before: () => void = () => {}): { confirm: C
   }) as Confirm };
 }
 describe("received attachment confirmation boundary", () => {
+  it.each([enCatalog, trCatalog])("keeps the received-source reminder after a validated PNG, JPEG or text save skips confirmation", async (messages) => {
+    for (const file of [
+      { fileName: "photo.png", mediaType: "image/png", detectedType: "png" as const },
+      { fileName: "photo.jpg", mediaType: "image/jpeg", detectedType: "jpeg" as const },
+      { fileName: "notes.txt", mediaType: "text/plain", detectedType: "text" as const },
+    ]) {
+      const asked = confirmer(true);
+      const result = await saveAttachmentSafely({ source: { ...source, ...file,
+        inspectSafety: async () => ({ detectedType: file.detectedType, dangerous: false, mismatch: false, previewAllowed: true }) },
+        confirm: asked.confirm, text: messages.viewer.safety,
+        save: async () => ({ ok: true, destination: `/saved/${file.fileName}` }) });
+      expect(asked.requests).toHaveLength(0);
+      expect(result).toEqual({ ok: true, destination: `/saved/${file.fileName}` });
+      if (result.ok && result.destination !== null) {
+        const saved = messages.viewer.saved(result.destination);
+        expect(attachmentSavedNotice(saved, messages.viewer.safety.trust, true)).toContain(saved);
+        expect(attachmentSavedNotice(saved, messages.viewer.safety.trust, true)).toContain(messages.viewer.safety.trust);
+      }
+    }
+  });
+  it.each([enCatalog, trCatalog])("leaves own-upload successful save feedback free of the received-source reminder", (messages) => {
+    const saved = messages.viewer.saved("/saved/my-photo.png");
+    expect(attachmentSavedNotice(saved, messages.viewer.safety.trust, false)).toBe(saved);
+  });
   it.each([enCatalog, trCatalog])("names sender and full unsupported filename and asks before save", async (messages) => {
     const asked = confirmer(false); const save = vi.fn(async () => ({ ok: true as const, destination: "/tmp/a" }));
     await saveAttachmentSafely({ source, confirm: asked.confirm, text: messages.viewer.safety, save });

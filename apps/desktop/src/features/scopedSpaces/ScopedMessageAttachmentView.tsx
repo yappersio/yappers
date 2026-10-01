@@ -15,6 +15,7 @@ import { HubAttachmentCard } from "../../shared/ui/composite/HubAttachmentCard";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { toast } from "../../shared/ui/overlay/toast";
 import { attachmentSaveError, saveAttachmentSafely, type AttachmentActionTarget } from "../../shared/ui/viewer/attachmentActions";
 import { useAttachmentActionTarget, useAttachmentSafety } from "../../shared/ui/viewer/useAttachmentSafety";
 import { AttachmentSafetyNotice } from "../../shared/ui/viewer/AttachmentSafetyNotice";
@@ -91,6 +92,7 @@ export function ScopedMessageAttachmentView({
   createOperationId,
   attachment,
   senderName,
+  received = true,
 }: {
   accountId: string;
   spaceId: string;
@@ -98,6 +100,8 @@ export function ScopedMessageAttachmentView({
   createOperationId: string;
   attachment: ScopedMessageAttachment;
   senderName?: string;
+  /** An author account different from the reader identifies a received file. */
+  received?: boolean;
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.scopedSpaces;
@@ -148,7 +152,10 @@ export function ScopedMessageAttachmentView({
     if (mine !== generation.current || !actionTarget.isCurrent()) return false;
     setBusy("idle");
     if (!result.ok) setNote({ tone: "danger", text: result.message });
-    else if (result.destination !== null) setNote({ tone: "positive", text: text.attachmentSaved(result.destination) });
+    else if (result.destination !== null) {
+      setNote({ tone: "positive", text: text.attachmentSaved(result.destination) });
+      if (received) toast.show({ tone: "positive", title: text.attachmentSaved(result.destination), description: messages.viewer.safety.trust });
+    }
     return result.ok;
   }
 
@@ -251,6 +258,7 @@ export function ScopedMessageAttachmentView({
           open={viewer === "open"}
           onClose={() => setViewer("closed")}
           source={viewerSource}
+          received={received}
           onSave={saveFromViewer}
           focusFallback={() => openRef.current}
         />

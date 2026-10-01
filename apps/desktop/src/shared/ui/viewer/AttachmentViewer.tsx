@@ -28,7 +28,7 @@ import { OtherView } from "./OtherView";
 import { TextView } from "./TextView";
 import { TEXT_PREVIEW_MAX_BYTES, type PreviewContent, type ViewerSource } from "./previewContent";
 import { useAttachmentPreview, type PreviewState } from "./useAttachmentPreview";
-import { revealAttachmentSafely, saveAttachmentSafely, type AttachmentSaveResult } from "./attachmentActions";
+import { attachmentSavedNotice, revealAttachmentSafely, saveAttachmentSafely, type AttachmentSaveResult } from "./attachmentActions";
 import { AttachmentSafetyNotice } from "./AttachmentSafetyNotice";
 import { useAppearance } from "../../theme/useAppearance";
 
@@ -39,6 +39,8 @@ export interface AttachmentViewerProps {
   open: boolean;
   onClose(): void;
   source: ViewerSource;
+  /** Another account supplied this attachment; own uploads need no received-source reminder. */
+  received?: boolean;
   /**
    * Saves the file outside the app (the owner's export); the window shows how it went. Without
    * it the window offers no Save: a picture fetched for a link's embed has no file to export.
@@ -200,6 +202,7 @@ export function AttachmentViewer({
   source,
   onSave,
   focusFallback,
+  received = true,
 }: AttachmentViewerProps) {
   const { localeTag, messages } = useI18n();
   const confirm = useConfirm();
@@ -254,7 +257,7 @@ export function AttachmentViewer({
     busy.current = false;
     if (!result.ok) setNote({ tone: "danger", text: result.message });
     else if (result.destination !== null) {
-      setNote({ tone: "positive", text: text.saved(result.destination) });
+      setNote({ tone: "positive", text: attachmentSavedNotice(text.saved(result.destination), text.safety.trust, received) });
       setSavedDestination(result.destination);
     }
   }

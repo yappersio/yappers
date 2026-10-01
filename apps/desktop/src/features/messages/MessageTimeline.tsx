@@ -576,6 +576,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
               peerAccountId={message.peerAccountId}
               deliveryId={message.deliveryId}
               attachment={file}
+              received={message.direction === "incoming"}
               senderName={message.direction === "outgoing" ? selfName : peerName}
             />
           ))}

@@ -83,6 +83,8 @@ windows = { workspace = true, features = [
     "Win32_System_Power",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
+    "Win32_System_SystemServices",
+    "Win32_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_UI_Shell",
 ] }

@@ -14,6 +14,7 @@ import { HubAttachmentCard } from "../../shared/ui/composite/HubAttachmentCard";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { toast } from "../../shared/ui/overlay/toast";
 import { attachmentSaveError, saveAttachmentSafely, type AttachmentActionTarget } from "../../shared/ui/viewer/attachmentActions";
 import { useAttachmentActionTarget, useAttachmentSafety } from "../../shared/ui/viewer/useAttachmentSafety";
 import { AttachmentSafetyNotice } from "../../shared/ui/viewer/AttachmentSafetyNotice";
@@ -80,12 +81,15 @@ export function DmAttachmentView({
   deliveryId,
   attachment,
   senderName,
+  received = true,
 }: {
   accountId: string;
   peerAccountId: string;
   deliveryId: string;
   attachment: DmAttachmentSnapshot;
   senderName?: string;
+  /** Message direction distinguishes another account's file from our own upload. */
+  received?: boolean;
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.dmFiles;
@@ -125,7 +129,10 @@ export function DmAttachmentView({
     if (mine !== generation.current || !actionTarget.isCurrent()) return;
     setSaving(false);
     if (!outcome.ok) setNote({ tone: "danger", text: outcome.message });
-    else if (outcome.destination !== null) setNote({ tone: "positive", text: text.saved(outcome.destination) });
+    else if (outcome.destination !== null) {
+      setNote({ tone: "positive", text: text.saved(outcome.destination) });
+      if (received) toast.show({ tone: "positive", title: text.saved(outcome.destination), description: messages.viewer.safety.trust });
+    }
   }
 
   async function saveFromViewer(expected: ExpectedAttachmentMetadata): Promise<ViewerSaveResult> {
@@ -246,6 +253,7 @@ export function DmAttachmentView({
           open={viewer === "open"}
           onClose={() => setViewer("closed")}
           source={viewerSource}
+          received={received}
           onSave={saveFromViewer}
           focusFallback={() => openRef.current}
         />

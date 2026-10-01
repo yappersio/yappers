@@ -91,10 +91,110 @@ fn protect_platform(staging: &Path, destination: &Path) -> io::Result<()> {
     // already be MTA and cannot switch apartments; never reuse that context.
     std::thread::scope(|scope| {
         scope
-            .spawn(move || protect_windows_in_sta(staging, destination))
+            .spawn(move || {
+                protect_windows_file_with(
+                    staging,
+                    destination,
+                    windows_named_streams_supported,
+                    windows_write_origin_zone,
+                    protect_windows_in_sta,
+                )
+            })
             .join()
             .map_err(|_| io::Error::other("attachment protection thread failed"))?
     })
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn protect_windows_file_with(
+    staging: &Path,
+    destination: &Path,
+    named_streams: impl FnOnce(&Path) -> io::Result<bool>,
+    mut stamp: impl FnMut(&Path) -> io::Result<()>,
+    scan: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    require_regular_staging(staging)?;
+    let supports_named_streams = named_streams(staging)?;
+    if supports_named_streams {
+        // Explicitly mark internet origin before the policy/scan even though
+        // Hub's scheme has no guaranteed URL-zone mapping.
+        stamp(staging)?;
+    }
+    // FAT/exFAT cannot retain a Mark of the Web, but policy and antivirus
+    // still run. No scanner/permission failure is treated as a volume fallback.
+    scan(staging, destination)?;
+    // Attachment trust services can delete or alter a file, even when the
+    // call succeeds. Never re-create a deleted base through an ADS write.
+    require_regular_staging(staging)?;
+    if supports_named_streams {
+        stamp(staging)?;
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn require_regular_staging(staging: &Path) -> io::Result<()> {
+    let metadata = std::fs::symlink_metadata(staging)?;
+    if metadata.is_file() {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "received staging is no longer a regular file",
+        ))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_named_streams_supported(staging: &Path) -> io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{
+        Foundation::HANDLE, Storage::FileSystem::GetVolumeInformationByHandleW,
+        System::SystemServices::FILE_NAMED_STREAMS,
+    };
+    let file = std::fs::File::open(staging)?;
+    let mut flags = 0;
+    // Query the volume of this exact staging file, including mount points.
+    // The borrowed handle stays alive throughout the synchronous query and
+    // is closed before Attachment Services may delete or alter its file.
+    unsafe {
+        GetVolumeInformationByHandleW(
+            HANDLE(file.as_raw_handle()),
+            None,
+            None,
+            None,
+            Some(&mut flags),
+            None,
+        )
+    }
+    .map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(flags & FILE_NAMED_STREAMS != 0)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_write_origin_zone(staging: &Path) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+    // Open an existing base without delete sharing before creating its stream.
+    // If a scanner removed it, this open fails; a later deletion cannot make
+    // the stream write accidentally create an empty replacement base file.
+    let base = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+        .open(staging)?;
+    if !base.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "received staging is no longer a regular file",
+        ));
+    }
+    let mut zone_path = staging.as_os_str().to_os_string();
+    zone_path.push(":Zone.Identifier");
+    std::fs::write(
+        zone_path,
+        format!("[ZoneTransfer]\r\nZoneId=3\r\nHostUrl={RECEIVED_SOURCE}\r\n"),
+    )
 }
 
 #[cfg(target_os = "windows")]
@@ -140,12 +240,6 @@ fn protect_windows_in_sta(staging: &Path, destination: &Path) -> io::Result<()> 
     })?)?;
     let source = wide(std::ffi::OsStr::new(RECEIVED_SOURCE))?;
     let title = wide(std::ffi::OsStr::new("Hub"))?;
-    let mut zone_path = staging.as_os_str().to_os_string();
-    zone_path.push(":Zone.Identifier");
-    let zone = format!("[ZoneTransfer]\r\nZoneId=3\r\nHostUrl={RECEIVED_SOURCE}\r\n");
-    // Submit an explicitly internet-marked staging file even though Hub's
-    // custom origin scheme may have no configured URL-zone mapping.
-    std::fs::write(&zone_path, &zone)?;
     let os_error = |error: windows::core::Error| io::Error::other(error.to_string());
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
         .ok()
@@ -183,10 +277,7 @@ fn protect_windows_in_sta(staging: &Path, destination: &Path) -> io::Result<()> 
             .map_err(os_error)?;
         attachment.Save().map_err(os_error)?;
     }
-    // An unfamiliar peer-to-peer scheme must never weaken the internet zone.
-    // Save above still performs the registered policy/scan. Stamp a conservative
-    // zone after it succeeds, including when Windows chooses not to persist one.
-    std::fs::write(zone_path, zone)
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -312,6 +403,228 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod volume_tests {
+    use super::*;
+    use std::{io::Write, sync::Arc};
+
+    fn staging(directory: &Path) -> tempfile::NamedTempFile {
+        let mut file = tempfile::NamedTempFile::new_in(directory).unwrap();
+        file.write_all(b"verified received bytes\n").unwrap();
+        file.as_file().sync_all().unwrap();
+        file
+    }
+
+    fn publish(
+        staging: tempfile::NamedTempFile,
+        destination: &Path,
+        protect: impl FnOnce(&Path, &Path) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<()> {
+        let (protect, _) = export_protection_hook_with(protect);
+        protect(staging.path(), destination)?;
+        staging
+            .persist_noclobber(destination)
+            .map_err(|error| error.error)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_volume_without_named_streams_still_scans_and_publishes_exact_bytes() {
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("received.txt");
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let trace = Arc::clone(&calls);
+        publish(
+            staging(directory.path()),
+            &destination,
+            move |staged, intended| {
+                protect_windows_file_with(
+                    staged,
+                    intended,
+                    |_| {
+                        trace.lock().unwrap().push("volume");
+                        Ok(false)
+                    },
+                    |_| panic!("a no-stream volume must not attempt an ADS write"),
+                    |path, intended| {
+                        trace.lock().unwrap().push("scan");
+                        assert_eq!(intended.file_name().unwrap(), "received.txt");
+                        assert_eq!(std::fs::read(path).unwrap(), b"verified received bytes\n");
+                        Ok(())
+                    },
+                )
+            },
+        )
+        .unwrap();
+        assert_eq!(*calls.lock().unwrap(), ["volume", "scan"]);
+        assert_eq!(
+            std::fs::read(&destination).unwrap(),
+            b"verified received bytes\n"
+        );
+        let mut stream = destination.as_os_str().to_os_string();
+        stream.push(":Zone.Identifier");
+        assert!(!Path::new(&stream).exists());
+    }
+
+    #[test]
+    fn a_named_stream_volume_is_stamped_before_and_after_the_scanner() {
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("received.txt");
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let trace = Arc::clone(&calls);
+        publish(
+            staging(directory.path()),
+            &destination,
+            move |staged, intended| {
+                protect_windows_file_with(
+                    staged,
+                    intended,
+                    |_| {
+                        trace.lock().unwrap().push("volume");
+                        Ok(true)
+                    },
+                    |_| {
+                        trace.lock().unwrap().push("stamp");
+                        Ok(())
+                    },
+                    |_, _| {
+                        trace.lock().unwrap().push("scan");
+                        Ok(())
+                    },
+                )
+            },
+        )
+        .unwrap();
+        assert_eq!(*calls.lock().unwrap(), ["volume", "stamp", "scan", "stamp"]);
+        assert_eq!(
+            std::fs::read(destination).unwrap(),
+            b"verified received bytes\n"
+        );
+    }
+
+    #[test]
+    fn marking_errors_on_a_capable_volume_keep_existing_destination_and_drop_staging() {
+        for fail_stamp in [1, 2] {
+            let directory = tempfile::tempdir().unwrap();
+            let destination = directory.path().join("received.txt");
+            std::fs::write(&destination, b"previous").unwrap();
+            let file = staging(directory.path());
+            let staged_path = file.path().to_path_buf();
+            let scanned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let from_scan = Arc::clone(&scanned);
+            let result = publish(file, &destination, move |staged, intended| {
+                let mut stamps = 0;
+                protect_windows_file_with(
+                    staged,
+                    intended,
+                    |_| Ok(true),
+                    |_| {
+                        stamps += 1;
+                        if stamps == fail_stamp {
+                            Err(io::Error::new(
+                                io::ErrorKind::PermissionDenied,
+                                "mark refused",
+                            ))
+                        } else {
+                            Ok(())
+                        }
+                    },
+                    |_, _| {
+                        from_scan.store(true, std::sync::atomic::Ordering::Release);
+                        Ok(())
+                    },
+                )
+            });
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(
+                scanned.load(std::sync::atomic::Ordering::Acquire),
+                fail_stamp == 2
+            );
+            assert!(!staged_path.exists());
+            assert_eq!(std::fs::read(destination).unwrap(), b"previous");
+        }
+    }
+
+    #[test]
+    fn scanner_refusal_is_preserved_on_both_volume_capabilities() {
+        for supported in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let destination = directory.path().join("received.txt");
+            let file = staging(directory.path());
+            let staged_path = file.path().to_path_buf();
+            let result = publish(file, &destination, move |staged, intended| {
+                protect_windows_file_with(
+                    staged,
+                    intended,
+                    |_| Ok(supported),
+                    |_| Ok(()),
+                    |_, _| {
+                        Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "scanner refused",
+                        ))
+                    },
+                )
+            });
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+            assert!(!destination.exists());
+            assert!(!staged_path.exists());
+        }
+    }
+
+    #[test]
+    fn a_successful_scanner_that_deletes_staging_cannot_recreate_or_publish_it() {
+        for supported in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let destination = directory.path().join("received.txt");
+            let file = staging(directory.path());
+            let staged_path = file.path().to_path_buf();
+            let stamps = Arc::new(Mutex::new(0));
+            let from_stamp = Arc::clone(&stamps);
+            let result = publish(file, &destination, move |staged, intended| {
+                protect_windows_file_with(
+                    staged,
+                    intended,
+                    |_| Ok(supported),
+                    |_| {
+                        *from_stamp.lock().unwrap() += 1;
+                        Ok(())
+                    },
+                    |path, _| {
+                        std::fs::remove_file(path)?;
+                        Ok(())
+                    },
+                )
+            });
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
+            assert_eq!(*stamps.lock().unwrap(), usize::from(supported));
+            assert!(!staged_path.exists());
+            assert!(!destination.exists());
+        }
+    }
+
+    #[test]
+    fn unknown_volume_capability_does_not_bypass_protection() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = staging(directory.path());
+        let destination = directory.path().join("received.txt");
+        let result = protect_windows_file_with(
+            file.path(),
+            &destination,
+            |_| {
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "volume query refused",
+                ))
+            },
+            |_| panic!("volume query failure must stop marking"),
+            |_, _| panic!("volume query failure must stop scanning"),
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(!destination.exists());
     }
 }
 
