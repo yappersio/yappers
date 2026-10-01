@@ -118,11 +118,12 @@ describe("ScopedMessageRow attachments: a peer file name is hostile, untrusted t
     expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;");
   });
 
-  it("drops the bidi override so the real extension shows, in its own direction", () => {
+  it("discloses the bidi override and keeps the full real extension in an isolated LTR name", () => {
     const html = renderWithHostileAttachment();
     expect(html).not.toContain(RIGHT_TO_LEFT_OVERRIDE);
     expect(hasPart(html, "attachment-card", "name")).toBe(true);
-    expect(html).toContain('dir="auto"');
+    expect(html).toContain("[U+202E]gnp.exe");
+    expect(html).toContain('dir="ltr"');
   });
 
   it("offers Save for an available attachment in its fixed card", () => {

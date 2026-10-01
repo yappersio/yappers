@@ -102,13 +102,18 @@ fn protect_windows_in_sta(staging: &Path, destination: &Path) -> io::Result<()> 
     use std::os::windows::ffi::OsStrExt;
     use windows::{
         Win32::{
+            Foundation::HMODULE,
             System::Com::{
                 CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
                 CoUninitialize,
             },
+            System::LibraryLoader::{
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN,
+                GetModuleHandleExW,
+            },
             UI::Shell::{AttachmentServices, IAttachmentExecute},
         },
-        core::{GUID, PCWSTR},
+        core::{GUID, Interface, PCWSTR},
     };
 
     struct Apartment;
@@ -151,6 +156,16 @@ fn protect_windows_in_sta(staging: &Path, destination: &Path) -> io::Result<()> 
     unsafe {
         let attachment: IAttachmentExecute =
             CoCreateInstance(&AttachmentServices, None, CLSCTX_INPROC_SERVER).map_err(os_error)?;
+        // Shell work may outlive this STA. Pin the actual server code before
+        // releasing it; FROM_ADDRESS treats this pointer as code, not a string.
+        let server_method = Interface::vtable(&attachment).Save;
+        let mut module = HMODULE::default();
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+            PCWSTR(server_method as *const () as *const u16),
+            &mut module,
+        )
+        .map_err(os_error)?;
         attachment
             .SetClientGuid(&GUID::from_u128(0x30f0b240_a6e0_41ef_99fb_c8a4fc2f2f69))
             .map_err(os_error)?;
@@ -216,6 +231,32 @@ fn protect_platform(_staging: &Path, _destination: &Path) -> io::Result<()> {
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protected_files_keep_their_mark_when_the_process_outlives_the_sta_calls() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut saved = Vec::new();
+        for index in 0..2 {
+            let staged = directory.path().join(format!(".delayed-{index}.tmp"));
+            let destination = directory.path().join(format!("received-{index}.txt"));
+            let contents = format!("received attachment lifetime fixture {index}\n");
+            std::fs::write(&staged, contents.as_bytes()).unwrap();
+            protect_received_file(&staged, &destination).unwrap();
+            std::fs::rename(&staged, &destination).unwrap();
+            saved.push((destination, contents));
+        }
+        // Keep this process alive after both short STA apartments tear down.
+        // A delayed shell callback must not jump into an unloaded module.
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        for (destination, contents) in saved {
+            assert_eq!(std::fs::read(&destination).unwrap(), contents.as_bytes());
+            let zone =
+                std::fs::read_to_string(format!("{}:Zone.Identifier", destination.display()))
+                    .unwrap();
+            assert!(zone.contains("ZoneId=3"));
+            assert!(zone.contains(RECEIVED_SOURCE));
+        }
+    }
 
     #[test]
     fn submitted_to_attachment_services_and_has_internet_zone_before_publication() {
