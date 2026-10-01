@@ -6,7 +6,13 @@
 //! `scoped_room::tests` (only what this file needs), per that module's own
 //! doc comment.
 
-use std::sync::Arc;
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
 
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
@@ -27,12 +33,14 @@ use hub_crypto::{
     VaultRecordKind, sign_room_scoped_proof,
 };
 use hub_net::{
-    MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener, read_frame_generic,
-    write_frame_generic,
+    AuthenticatedTransportPeer, MemoryNetwork, ScopedDialer, ScopedLink, ScopedLinkClosed,
+    ScopedLinkError, ScopedLinkFuture, ScopedListener, ScopedRecvStream, ScopedSendStream,
+    read_frame_generic, write_frame_generic,
 };
 use hub_room::AcceptedRoomAccountAuthority;
 use hub_store::{LocalIdentity, VaultKey};
 use hub_viewbase::{ExternalContactEvidenceCatalog, ManifestCatalog, validate_complete_governance};
+use tokio::io::AsyncRead;
 
 use crate::{
     HubApp, InitialVaultProtector, UnlockedLocalDevice,
@@ -46,6 +54,65 @@ use super::{
 };
 
 const TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+struct DelayedFirstRead {
+    inner: ScopedRecvStream,
+    delay: Pin<Box<tokio::time::Sleep>>,
+}
+
+impl AsyncRead for DelayedFirstRead {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        std::task::ready!(self.delay.as_mut().poll(cx));
+        self.inner.as_mut().poll_read(cx, buffer)
+    }
+}
+
+struct DelayedAcceptReadLink {
+    inner: Arc<dyn ScopedLink>,
+    read_delay: Duration,
+}
+
+impl ScopedLink for DelayedAcceptReadLink {
+    fn remote(&self) -> AuthenticatedTransportPeer {
+        self.inner.remote()
+    }
+
+    fn export_secret(&self, label: &[u8], context: &[u8]) -> Result<[u8; 32], ScopedLinkError> {
+        self.inner.export_secret(label, context)
+    }
+
+    fn open_bi(
+        &self,
+    ) -> ScopedLinkFuture<'_, Result<(ScopedSendStream, ScopedRecvStream), ScopedLinkError>> {
+        self.inner.open_bi()
+    }
+
+    fn accept_bi(
+        &self,
+    ) -> ScopedLinkFuture<'_, Result<(ScopedSendStream, ScopedRecvStream), ScopedLinkError>> {
+        Box::pin(async move {
+            let (send, recv) = self.inner.accept_bi().await?;
+            // The first stream is accepted now; only reading its bytes waits afterward.
+            let recv: ScopedRecvStream = Box::pin(DelayedFirstRead {
+                inner: recv,
+                delay: Box::pin(tokio::time::sleep(self.read_delay)),
+            });
+            Ok((send, recv))
+        })
+    }
+
+    fn close(&self, code: u32, reason: &[u8]) {
+        self.inner.close(code, reason);
+    }
+
+    fn closed(&self) -> ScopedLinkFuture<'_, ScopedLinkClosed> {
+        self.inner.closed()
+    }
+}
 
 /// One locally created account plus its data directory, closed over its own
 /// `HubApp`. `restart` closes and reopens it from the same directory to
@@ -467,6 +534,110 @@ async fn inbound_without_stream_is_closed_by_whole_handshake_deadline() {
         .await
         .unwrap();
     assert_eq!(closed.code, u32::from(RoomScopedCloseCode::PROTOCOL.code()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn unknown_inbound_without_stream_closes_at_the_five_second_first_stream_deadline() {
+    let owner = TestAccount::create("batch-a3-short-first-stream");
+    let network = MemoryNetwork::new();
+    let (dialer, accepted) = dial_pair(&network, 101, 102).await;
+    let started = tokio::time::Instant::now();
+    let result = super::session::scoped_session_accept_with_first_stream_deadline(
+        &owner.app,
+        accepted,
+        owner.device(),
+        super::session_runtime::current_time_ms().unwrap(),
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(ScopedSessionError::Frame(
+            hub_net::GenericFrameIoError::ReadTimeout
+        ))
+    ));
+    assert_eq!(started.elapsed(), Duration::from_secs(5));
+    assert_eq!(
+        dialer.closed().await.code,
+        u32::from(RoomScopedCloseCode::PROTOCOL.code())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_stream_before_five_seconds_keeps_the_ordinary_remaining_handshake_budget() {
+    let owner = TestAccount::create("batch-a3-late-hello-owner");
+    let member = TestAccount::create("batch-a3-late-hello-member");
+    let base = super::session_runtime::current_time_ms().unwrap();
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "First-stream budget", base)
+        .unwrap()
+        .room_id;
+    member.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    owner.app.scoped_rooms().register_account_authority(
+        member
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room_id, member.account_id(), base + 10)
+        .unwrap();
+    member
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, space_ops(&owner.app, room_id), Vec::new())
+        .unwrap();
+    let request = member
+        .app
+        .scoped_rooms()
+        .request_join(member.device(), &ticket, base + 20)
+        .unwrap();
+    let accepted = member
+        .app
+        .scoped_rooms()
+        .accept_join(member.device(), &ticket, request, base + 30)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![accepted], Vec::new())
+        .unwrap();
+    let network = MemoryNetwork::new();
+    let (dialer, accepted) = dial_pair(&network, 103, 104).await;
+    let delayed: Arc<dyn ScopedLink> = Arc::new(DelayedAcceptReadLink {
+        inner: accepted,
+        read_delay: Duration::from_secs(6),
+    });
+    let started = tokio::time::Instant::now();
+    let initiate = async {
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        scoped_session_initiate(&member.app, dialer, room_id, member.device(), base + 100).await
+    };
+    let accept = super::session::scoped_session_accept_with_first_stream_deadline(
+        &owner.app,
+        delayed,
+        owner.device(),
+        base + 100,
+        Duration::from_secs(5),
+    );
+    let (initiated, accepted) = tokio::join!(initiate, accept);
+    initiated.expect("the member completes the genuine signed authority handshake");
+    let accepted =
+        accepted.expect("accepting the first stream does not shorten later frame budgets");
+    assert_eq!(accepted.visibility, ScopedSessionVisibility::Member);
+    assert_eq!(accepted.peer_account_id, member.account_id());
+    assert_eq!(started.elapsed(), Duration::from_secs(10));
 }
 
 #[tokio::test(start_paused = true)]

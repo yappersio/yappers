@@ -73,9 +73,11 @@
 //!   device, is refused a typed `BUSY` close instead -- see
 //!   [`run_inbound_accept`]/[`sync::refuse_inbound_member_busy`], and
 //!   [`RoomSessionSlots`] for exactly what that count holds. Since ADR 0055
-//!   plan slice S27c this cap is the only admission limit on a member
-//!   session. An `Invitee` join or a join-link `Requester` exchange is never
-//!   refused by it.
+//!   plan slice S27c an `Invitee` join or a join-link `Requester` exchange
+//!   is never refused by this authenticated room cap. Before authentication,
+//!   pending accepts are bounded to two per transport endpoint and 32 per
+//!   node. Unknown endpoints share eight places and must open their first
+//!   stream within five seconds; known members keep the usual deadline.
 //! - A session whose handle reports finished (checked once per reconcile
 //!   pass -- cheap, and bounds "notice a dead session" to one
 //!   [`RECONCILE_TICK`], never tighter than the poll cadence this whole
@@ -337,12 +339,38 @@ use super::{
         ScopedJoinLinkAnswer, ScopedJoinLinkRequesterOutcome, establish_and_answer_join_link,
         establish_and_redeem_join_link, serve_removal_notice,
     },
-    scoped_session_accept, scoped_session_initiate,
+    scoped_session_initiate,
     space_directory::{self, DirectoryRecordKey},
     spawn_scoped_sync,
     sweep::ScopedSweeps,
     sync,
 };
+
+mod inbound_admission;
+
+use inbound_admission::{InboundAcceptPool, KnownInboundEndpoints, PendingInboundAccept};
+
+impl HubApp {
+    /// Pure contact imports may not publish an account projection. Wake room
+    /// admission only when their successful commit changed peer authority.
+    pub(crate) fn notify_scoped_peer_authority_changed(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        before: Option<RoomAccountAuthorityStamp>,
+    ) {
+        if let Some(before) = before
+            && let Ok(after) = self
+                .store()
+                .peer_account_authority_stamp(local_account, peer_account)
+            && before != after
+        {
+            self.scoped_room_runtime
+                .authority_changes()
+                .publish(peer_account);
+        }
+    }
+}
 
 /// How often the reconciliation pass re-lists known rooms/members and
 /// re-checks every tracked session's own `is_finished` state. Short enough
@@ -357,6 +385,9 @@ const RECONCILE_TICK: Duration = Duration::from_secs(1);
 const INBOUND_LINK_CHANNEL_CAPACITY: usize = 1;
 /// Node-wide bound before the peer's room or account has been authenticated.
 pub(super) const MAX_INBOUND_ACCEPTS: usize = 32;
+pub(super) const MAX_INBOUND_ACCEPTS_PER_ENDPOINT: usize = 2;
+pub(super) const MAX_UNKNOWN_INBOUND_ACCEPTS: usize = 8;
+pub(super) const UNKNOWN_INBOUND_FIRST_STREAM_DEADLINE: Duration = Duration::from_secs(5);
 /// Bound on the [`RuntimeCommand`] channel [`ScopedRoomSessionRuntime::redeem_invite`]
 /// sends into. Generous relative to `INBOUND_LINK_CHANNEL_CAPACITY`'s own
 /// single slot: unlike an inbound link (a continuous stream this process
@@ -1855,6 +1886,8 @@ async fn run(
     let mut dial_started: HashMap<tokio::task::Id, Instant> = HashMap::new();
     let mut outbound_attempts: JoinSet<OutboundAttemptOutcome> = JoinSet::new();
     let mut inbound_accepts: JoinSet<Option<InboundEstablished>> = JoinSet::new();
+    let inbound_pool = InboundAcceptPool::default();
+    let mut inbound_endpoints = KnownInboundEndpoints::default();
     // ADR 0055 plan slice S23c2a: forwarded `RequestAttachmentPermit`
     // commands, each spawned so the up-to-`SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT`
     // wait for a session's own answer never blocks this loop's own
@@ -1922,6 +1955,7 @@ async fn run(
             reconcile_needed = false;
             if directory_due {
                 directory_due = false;
+                inbound_endpoints.invalidate();
                 reconcile_directory(
                     &app,
                     &device,
@@ -1937,6 +1971,9 @@ async fn run(
                 .clone();
             let local_changed =
                 note_local_authority_change(&app, local_account_id, &mut local_stamp);
+            if local_changed {
+                inbound_endpoints.invalidate_authority(local_account_id);
+            }
             reap_finished_sessions(
                 local_account_id,
                 device.device_id(),
@@ -2105,196 +2142,140 @@ async fn run(
             );
         }
 
+        inbound_endpoints.refresh(&app, local_account_id, &directory);
+
         tokio::select! {
             biased;
             _ = cancel.cancelled() => break,
-            maybe_command = commands.recv(), if !commands_closed => {
-                match maybe_command {
-                    Some(RuntimeCommand::RedeemInvite { ticket, reply }) => {
-                        let issuer = invite_issuer_account_id(&ticket);
-                        // Plan slice S40: a blocked issuer is never dialed.
-                        if blocks::is_blocked(&app, issuer) {
-                            let _ = reply.send(Err(ScopedInviteRedemptionError::IssuerBlocked));
-                            continue;
-                        }
-                        let key = (ticket.room_id, SessionPeer::Member(issuer));
-                        let abort_handle = outbound_attempts.spawn(redemption_attempt_outcome(
-                            Arc::clone(&app),
-                            Arc::clone(&dialer),
-                            Arc::clone(&device),
-                            ticket,
-                        ));
-                        in_flight.insert(abort_handle.id(), key);
-                        dial_started.insert(abort_handle.id(), Instant::now());
-                        redemption_replies.insert(abort_handle.id(), reply);
-                        refresh_session_slots(&sessions, &in_flight, &session_slots);
-                        #[cfg(test)]
-                        super::metrics::record_session_event(
-                            super::metrics::SessionEvent::Dialed,
-                        );
+            // ADR 0055 plan slices S37c and S37d: the local account's own
+            // membership changed -- the directory is due on the next pass.
+            // A closed counter only disables this arm, which would otherwise
+            // be ready on every pass.
+            changed = membership.changed(), if !membership_closed => {
+                match changed {
+                    Ok(()) => {
+                        directory_due = true;
+                        inbound_endpoints.invalidate();
+                        reconcile_needed = true;
                     }
-                    Some(RuntimeCommand::RedeemJoinLink {
-                        join_link,
-                        display_name,
-                        reply,
-                    }) => {
-                        let abort_handle =
-                            outbound_attempts.spawn(join_link_redemption_attempt_outcome(
-                                Arc::clone(&app),
-                                Arc::clone(&dialer),
-                                Arc::clone(&device),
-                                join_link,
-                                display_name,
-                            ));
-                        join_link_replies.insert(abort_handle.id(), reply);
-                    }
-                    Some(RuntimeCommand::RequestAttachmentPermit {
-                        room_id,
-                        peer_account_id,
-                        origin_operation_id,
-                        chunk_ranges,
-                        reply,
-                    }) => {
-                        let key = (room_id, SessionPeer::Member(peer_account_id));
-                        match live_session(&sessions, key) {
-                            Some(entry) => {
-                                let requester = entry.handle.attachment_permit_requester();
-                                permit_request_tasks.spawn(async move {
-                                    let result = requester
-                                        .request(origin_operation_id, chunk_ranges)
-                                        .await;
-                                    let _ = reply.send(result);
-                                });
-                            }
-                            None => {
-                                let _ = reply.send(Err(
-                                    ScopedAttachmentPermitRequestError::NoLiveSession,
-                                ));
-                            }
-                        }
-                    }
-                    Some(RuntimeCommand::ConnectedPeers { room_id, reply }) => {
-                        let peers: BTreeSet<AccountId> = sessions
-                            .iter()
-                            .filter(|((session_room_id, _, _), entry)| {
-                                *session_room_id == room_id && !entry.handle.is_finished()
-                            })
-                            .filter_map(|((_, peer, _), _)| peer.member())
-                            .collect();
-                        let _ = reply.send(peers.into_iter().collect());
-                    }
-                    // ADR 0055 plan slice S27: see
-                    // `ScopedRoomSessionRuntime::ensure_session_with`'s own
-                    // doc. A live, non-finished session answers `true`
-                    // immediately, with no new dial. A pair already being
-                    // dialed (an ordinary reconcile attempt, a redemption,
-                    // or another concurrent `EnsureSession`) is never dialed
-                    // a second time in parallel -- this waits on that
-                    // attempt instead. Otherwise this reuses
-                    // `run_outbound_attempt` completely unchanged (see the
-                    // module doc's "Targeted dial for fetches"), sharing the
-                    // exact same `in_flight`/`outbound_attempts` bookkeeping
-                    // an ordinary attempt does, so its completion is handled
-                    // by the exact same arm below. The local account itself
-                    // is no member to fetch from, and a blocked account's
-                    // devices are dialed for nothing (plan slice S40).
-                    Some(RuntimeCommand::EnsureSession {
-                        room_id,
-                        peer_account_id,
-                        reply,
-                    }) => {
-                        let key = (room_id, SessionPeer::Member(peer_account_id));
-                        let already_live = live_session(&sessions, key).is_some();
-                        let in_flight_task = in_flight
-                            .iter()
-                            .find(|(_, in_flight_key)| **in_flight_key == key)
-                            .map(|(task_id, _)| *task_id);
-                        if peer_account_id == local_account_id
-                            || blocks::is_blocked(&app, peer_account_id)
-                        {
-                            let _ = reply.send(false);
-                        } else if already_live {
-                            let _ = reply.send(true);
-                        } else if let Some(task_id) = in_flight_task {
-                            ensure_session_replies.entry(task_id).or_default().push(reply);
-                        } else {
-                            let abort_handle = outbound_attempts.spawn(ordinary_attempt_outcome(
-                                Arc::clone(&app),
-                                Arc::clone(&dialer),
-                                Arc::clone(&device),
-                                local_account_id,
-                                key,
-                                None,
-                            ));
-                            in_flight.insert(abort_handle.id(), key);
-                            dial_started.insert(abort_handle.id(), Instant::now());
-                            ensure_session_replies.insert(abort_handle.id(), vec![reply]);
-                            refresh_session_slots(&sessions, &in_flight, &session_slots);
-                            #[cfg(test)]
-                            super::metrics::record_session_event(
-                                super::metrics::SessionEvent::Dialed,
-                            );
-                        }
-                    }
-                    // Test-only (ADR 0055 plan slice S27): see
-                    // `ScopedRoomSessionRuntime::outbound_session_count`'s
-                    // own doc.
-                    #[cfg(test)]
-                    Some(RuntimeCommand::OutboundSessionCount { room_id, reply }) => {
-                        let count = sessions
-                            .iter()
-                            .filter(|((session_room_id, peer, _), entry)| {
-                                *session_room_id == room_id
-                                    && !peer.is_sibling()
-                                    && entry.outbound
-                                    && !entry.handle.is_finished()
-                            })
-                            .count();
-                        let _ = reply.send(count);
-                    }
-                    // Test-only (ADR 0055 plan slice S37d): see
-                    // `ScopedRoomSessionRuntime::sibling_peers`'s own doc.
-                    #[cfg(test)]
-                    Some(RuntimeCommand::SiblingPeers { room_id, reply }) => {
-                        let siblings = sessions
-                            .iter()
-                            .filter(|((session_room_id, _, _), entry)| {
-                                *session_room_id == room_id && !entry.handle.is_finished()
-                            })
-                            .filter_map(|((_, peer, _), _)| match peer {
-                                SessionPeer::Sibling(device_id) => Some(*device_id),
-                                SessionPeer::Member(_) => None,
-                            })
-                            .collect();
-                        let _ = reply.send(siblings);
-                    }
-                    // Every `ScopedRoomSessionRuntime` handle (hence every
-                    // sender for this channel) was dropped without calling
-                    // `shutdown` -- see that type's own doc on what
-                    // dropping it leaves running. There is nothing left to
-                    // ever send a command again, so this branch is simply
-                    // disabled from here on, exactly `listener_closed`'s
-                    // own treatment of `accept_rx` running dry.
-                    None => commands_closed = true,
+                    Err(_) => membership_closed = true,
                 }
             }
-            maybe_link = accept_rx.recv(), if !listener_closed => {
-                match maybe_link {
-                    Some(link) => {
-                        if !inbound_accept_has_capacity(&mut inbound_accepts, &link) {
-                            continue;
+            // ADR 0055 plan slices S37c and S37d: the local account's
+            // account view changed -- a directory record synced from a
+            // sibling among what may have -- so the directory is due on the
+            // next pass. A burst takes one pass; a lagging receiver cannot
+            // tell what it missed, so it marks the directory due too; a
+            // closed one only disables this arm. Plan slice S40: the same
+            // change may be a block, whose sessions end here and now.
+            received = invalidations.recv(), if !invalidations_closed => {
+                let mut blocks_changed = false;
+                let mut received = Some(received);
+                while let Some(next) = received.take() {
+                    match next {
+                        Ok(event) => {
+                            let relevant = blocks::changes_blocks(&event, local_account_id);
+                            directory_due |= relevant;
+                            blocks_changed |= relevant;
+                            if event.account_id == local_account_id
+                                && (relevant || event.scopes.as_slice().iter().any(|scope| {
+                                    matches!(scope,
+                                        StateInvalidationScope::SpaceList
+                                            | StateInvalidationScope::Space { .. }
+                                            | StateInvalidationScope::NetworkRoutes)
+                                }))
+                            {
+                                let routes_changed = event.scopes.as_slice()
+                                    .contains(&StateInvalidationScope::NetworkRoutes);
+                                if routes_changed {
+                                    // Contact/bootstrap refreshes announce root-authority changes
+                                    // through the account routes as well as the room broadcast.
+                                    inbound_endpoints.invalidate_all();
+                                } else {
+                                    inbound_endpoints.invalidate();
+                                }
+                                // Message/unread/profile Space invalidations refresh only the
+                                // admission cache; normal session planning keeps its 1 Hz cadence.
+                                reconcile_needed |= relevant || routes_changed;
+                            }
                         }
-                        inbound_accepts.spawn(run_inbound_accept(
-                            Arc::clone(&app),
-                            Arc::clone(&device),
-                            local_account_id,
-                            link,
-                            Arc::clone(&session_slots),
-                            fanout.inbound_limit_per_room,
-                            Arc::clone(&directory),
-                        ));
+                        Err(RecvError::Lagged(_)) => {
+                            directory_due = true;
+                            blocks_changed = true;
+                            inbound_endpoints.invalidate_all();
+                            reconcile_needed = true;
+                        }
+                        Err(RecvError::Closed) => {
+                            invalidations_closed = true;
+                            break;
+                        }
                     }
-                    None => listener_closed = true,
+                    received = match invalidations.try_recv() {
+                        Ok(event) => Some(Ok(event)),
+                        Err(TryRecvError::Empty) => None,
+                        Err(TryRecvError::Lagged(skipped)) => Some(Err(RecvError::Lagged(skipped))),
+                        Err(TryRecvError::Closed) => Some(Err(RecvError::Closed)),
+                    };
+                }
+                if blocks_changed {
+                    let blocked = blocks::blocked_accounts(&app);
+                    stop_blocked_member_sessions(
+                        local_account_id,
+                        &blocked,
+                        &mut sessions,
+                        &mut recent,
+                    )
+                    .await;
+                    refresh_session_slots(&sessions, &in_flight, &session_slots);
+                }
+            }
+            // ADR 0055 plan slice S37d: an account's authority changed; the
+            // next pass checks its sessions' devices. A lagging receiver
+            // checks every session's; a closed one only disables this arm.
+            changed = authority_changes.recv(), if !authority_changes_closed => {
+                match changed {
+                    Ok(account_id) => {
+                        inbound_endpoints.invalidate_authority(account_id);
+                        reconcile_needed = true;
+                        if let Some(accounts) = changed_authorities.as_mut() {
+                            accounts.insert(account_id);
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => {
+                        changed_authorities = None;
+                        inbound_endpoints.invalidate_all();
+                        reconcile_needed = true;
+                    }
+                    Err(RecvError::Closed) => authority_changes_closed = true,
+                }
+            }
+            completed = inbound_accepts.join_next(), if !inbound_accepts.is_empty() => {
+                if let Some(Ok(Some(established))) = completed {
+                    let InboundEstablished {
+                        room_id,
+                        peer_account_id,
+                        handle,
+                        slot,
+                    } = established;
+                    let peer =
+                        SessionPeer::of(peer_account_id, handle.peer_device_id(), local_account_id);
+                    let key = (room_id, peer);
+                    install_session(
+                        &mut sessions,
+                        &mut recent,
+                        local_account_id,
+                        device.device_id(),
+                        key,
+                        handle,
+                        false,
+                    )
+                    .await;
+                    bootstrap_failures.remove(&room_id);
+                    // `tracked` counts the session from this refresh on, so
+                    // only now may its admission slot go: releasing it first
+                    // would leave a moment where neither counts it.
+                    refresh_session_slots(&sessions, &in_flight, &session_slots);
+                    drop(slot);
                 }
             }
             completed = outbound_attempts.join_next_with_id(), if !outbound_attempts.is_empty() => {
@@ -2480,102 +2461,202 @@ async fn run(
                     refresh_session_slots(&sessions, &in_flight, &session_slots);
                 }
             }
-            completed = inbound_accepts.join_next(), if !inbound_accepts.is_empty() => {
-                if let Some(Ok(Some(established))) = completed {
-                    let InboundEstablished {
+            _ = tick.tick() => {
+                reconcile_needed = true;
+            }
+            maybe_command = commands.recv(), if !commands_closed => {
+                match maybe_command {
+                    Some(RuntimeCommand::RedeemInvite { ticket, reply }) => {
+                        let issuer = invite_issuer_account_id(&ticket);
+                        // Plan slice S40: a blocked issuer is never dialed.
+                        if blocks::is_blocked(&app, issuer) {
+                            let _ = reply.send(Err(ScopedInviteRedemptionError::IssuerBlocked));
+                            continue;
+                        }
+                        let key = (ticket.room_id, SessionPeer::Member(issuer));
+                        let abort_handle = outbound_attempts.spawn(redemption_attempt_outcome(
+                            Arc::clone(&app),
+                            Arc::clone(&dialer),
+                            Arc::clone(&device),
+                            ticket,
+                        ));
+                        in_flight.insert(abort_handle.id(), key);
+                        dial_started.insert(abort_handle.id(), Instant::now());
+                        redemption_replies.insert(abort_handle.id(), reply);
+                        refresh_session_slots(&sessions, &in_flight, &session_slots);
+                        #[cfg(test)]
+                        super::metrics::record_session_event(
+                            super::metrics::SessionEvent::Dialed,
+                        );
+                    }
+                    Some(RuntimeCommand::RedeemJoinLink {
+                        join_link,
+                        display_name,
+                        reply,
+                    }) => {
+                        let abort_handle =
+                            outbound_attempts.spawn(join_link_redemption_attempt_outcome(
+                                Arc::clone(&app),
+                                Arc::clone(&dialer),
+                                Arc::clone(&device),
+                                join_link,
+                                display_name,
+                            ));
+                        join_link_replies.insert(abort_handle.id(), reply);
+                    }
+                    Some(RuntimeCommand::RequestAttachmentPermit {
                         room_id,
                         peer_account_id,
-                        handle,
-                        slot,
-                    } = established;
-                    let peer =
-                        SessionPeer::of(peer_account_id, handle.peer_device_id(), local_account_id);
-                    let key = (room_id, peer);
-                    install_session(
-                        &mut sessions,
-                        &mut recent,
-                        local_account_id,
-                        device.device_id(),
-                        key,
-                        handle,
-                        false,
-                    )
-                    .await;
-                    bootstrap_failures.remove(&room_id);
-                    // `tracked` counts the session from this refresh on, so
-                    // only now may its admission slot go: releasing it first
-                    // would leave a moment where neither counts it.
-                    refresh_session_slots(&sessions, &in_flight, &session_slots);
-                    drop(slot);
-                }
-            }
-            // ADR 0055 plan slices S37c and S37d: the local account's own
-            // membership changed -- the directory is due on the next pass.
-            // A closed counter only disables this arm, which would otherwise
-            // be ready on every pass.
-            changed = membership.changed(), if !membership_closed => {
-                match changed {
-                    Ok(()) => directory_due = true,
-                    Err(_) => membership_closed = true,
-                }
-            }
-            // ADR 0055 plan slices S37c and S37d: the local account's
-            // account view changed -- a directory record synced from a
-            // sibling among what may have -- so the directory is due on the
-            // next pass. A burst takes one pass; a lagging receiver cannot
-            // tell what it missed, so it marks the directory due too; a
-            // closed one only disables this arm. Plan slice S40: the same
-            // change may be a block, whose sessions end here and now.
-            received = invalidations.recv(), if !invalidations_closed => {
-                let mut blocks_changed = false;
-                let mut received = Some(received);
-                while let Some(next) = received.take() {
-                    match next {
-                        Ok(event) => {
-                            let relevant = blocks::changes_blocks(&event, local_account_id);
-                            directory_due |= relevant;
-                            blocks_changed |= relevant;
-                        }
-                        Err(RecvError::Lagged(_)) => {
-                            directory_due = true;
-                            blocks_changed = true;
-                        }
-                        Err(RecvError::Closed) => {
-                            invalidations_closed = true;
-                            break;
+                        origin_operation_id,
+                        chunk_ranges,
+                        reply,
+                    }) => {
+                        let key = (room_id, SessionPeer::Member(peer_account_id));
+                        match live_session(&sessions, key) {
+                            Some(entry) => {
+                                let requester = entry.handle.attachment_permit_requester();
+                                permit_request_tasks.spawn(async move {
+                                    let result = requester
+                                        .request(origin_operation_id, chunk_ranges)
+                                        .await;
+                                    let _ = reply.send(result);
+                                });
+                            }
+                            None => {
+                                let _ = reply.send(Err(
+                                    ScopedAttachmentPermitRequestError::NoLiveSession,
+                                ));
+                            }
                         }
                     }
-                    received = match invalidations.try_recv() {
-                        Ok(event) => Some(Ok(event)),
-                        Err(TryRecvError::Empty) => None,
-                        Err(TryRecvError::Lagged(skipped)) => Some(Err(RecvError::Lagged(skipped))),
-                        Err(TryRecvError::Closed) => Some(Err(RecvError::Closed)),
-                    };
-                }
-                if blocks_changed {
-                    let blocked = blocks::blocked_accounts(&app);
-                    stop_blocked_member_sessions(
-                        local_account_id,
-                        &blocked,
-                        &mut sessions,
-                        &mut recent,
-                    )
-                    .await;
-                    refresh_session_slots(&sessions, &in_flight, &session_slots);
-                }
-            }
-            // ADR 0055 plan slice S37d: an account's authority changed; the
-            // next pass checks its sessions' devices. A lagging receiver
-            // checks every session's; a closed one only disables this arm.
-            changed = authority_changes.recv(), if !authority_changes_closed => {
-                match changed {
-                    Ok(account_id) => {
-                        if let Some(accounts) = changed_authorities.as_mut() {
-                            accounts.insert(account_id);
+                    Some(RuntimeCommand::ConnectedPeers { room_id, reply }) => {
+                        let peers: BTreeSet<AccountId> = sessions
+                            .iter()
+                            .filter(|((session_room_id, _, _), entry)| {
+                                *session_room_id == room_id && !entry.handle.is_finished()
+                            })
+                            .filter_map(|((_, peer, _), _)| peer.member())
+                            .collect();
+                        let _ = reply.send(peers.into_iter().collect());
+                    }
+                    // ADR 0055 plan slice S27: see
+                    // `ScopedRoomSessionRuntime::ensure_session_with`'s own
+                    // doc. A live, non-finished session answers `true`
+                    // immediately, with no new dial. A pair already being
+                    // dialed (an ordinary reconcile attempt, a redemption,
+                    // or another concurrent `EnsureSession`) is never dialed
+                    // a second time in parallel -- this waits on that
+                    // attempt instead. Otherwise this reuses
+                    // `run_outbound_attempt` completely unchanged (see the
+                    // module doc's "Targeted dial for fetches"), sharing the
+                    // exact same `in_flight`/`outbound_attempts` bookkeeping
+                    // an ordinary attempt does, so its completion is handled
+                    // by the exact same arm below. The local account itself
+                    // is no member to fetch from, and a blocked account's
+                    // devices are dialed for nothing (plan slice S40).
+                    Some(RuntimeCommand::EnsureSession {
+                        room_id,
+                        peer_account_id,
+                        reply,
+                    }) => {
+                        let key = (room_id, SessionPeer::Member(peer_account_id));
+                        let already_live = live_session(&sessions, key).is_some();
+                        let in_flight_task = in_flight
+                            .iter()
+                            .find(|(_, in_flight_key)| **in_flight_key == key)
+                            .map(|(task_id, _)| *task_id);
+                        if peer_account_id == local_account_id
+                            || blocks::is_blocked(&app, peer_account_id)
+                        {
+                            let _ = reply.send(false);
+                        } else if already_live {
+                            let _ = reply.send(true);
+                        } else if let Some(task_id) = in_flight_task {
+                            ensure_session_replies.entry(task_id).or_default().push(reply);
+                        } else {
+                            let abort_handle = outbound_attempts.spawn(ordinary_attempt_outcome(
+                                Arc::clone(&app),
+                                Arc::clone(&dialer),
+                                Arc::clone(&device),
+                                local_account_id,
+                                key,
+                                None,
+                            ));
+                            in_flight.insert(abort_handle.id(), key);
+                            dial_started.insert(abort_handle.id(), Instant::now());
+                            ensure_session_replies.insert(abort_handle.id(), vec![reply]);
+                            refresh_session_slots(&sessions, &in_flight, &session_slots);
+                            #[cfg(test)]
+                            super::metrics::record_session_event(
+                                super::metrics::SessionEvent::Dialed,
+                            );
                         }
                     }
-                    Err(RecvError::Lagged(_)) => changed_authorities = None,
-                    Err(RecvError::Closed) => authority_changes_closed = true,
+                    // Test-only (ADR 0055 plan slice S27): see
+                    // `ScopedRoomSessionRuntime::outbound_session_count`'s
+                    // own doc.
+                    #[cfg(test)]
+                    Some(RuntimeCommand::OutboundSessionCount { room_id, reply }) => {
+                        let count = sessions
+                            .iter()
+                            .filter(|((session_room_id, peer, _), entry)| {
+                                *session_room_id == room_id
+                                    && !peer.is_sibling()
+                                    && entry.outbound
+                                    && !entry.handle.is_finished()
+                            })
+                            .count();
+                        let _ = reply.send(count);
+                    }
+                    // Test-only (ADR 0055 plan slice S37d): see
+                    // `ScopedRoomSessionRuntime::sibling_peers`'s own doc.
+                    #[cfg(test)]
+                    Some(RuntimeCommand::SiblingPeers { room_id, reply }) => {
+                        let siblings = sessions
+                            .iter()
+                            .filter(|((session_room_id, _, _), entry)| {
+                                *session_room_id == room_id && !entry.handle.is_finished()
+                            })
+                            .filter_map(|((_, peer, _), _)| match peer {
+                                SessionPeer::Sibling(device_id) => Some(*device_id),
+                                SessionPeer::Member(_) => None,
+                            })
+                            .collect();
+                        let _ = reply.send(siblings);
+                    }
+                    // Every `ScopedRoomSessionRuntime` handle (hence every
+                    // sender for this channel) was dropped without calling
+                    // `shutdown` -- see that type's own doc on what
+                    // dropping it leaves running. There is nothing left to
+                    // ever send a command again, so this branch is simply
+                    // disabled from here on, exactly `listener_closed`'s
+                    // own treatment of `accept_rx` running dry.
+                    None => commands_closed = true,
+                }
+            }
+            maybe_link = accept_rx.recv(), if !listener_closed => {
+                match maybe_link {
+                    Some(link) => {
+                        let known = inbound_endpoints.contains(
+                            &app,
+                            local_account_id,
+                            &directory,
+                            link.remote().endpoint_id(),
+                        );
+                        let Some(pending) = inbound_pool.admit(link, known) else {
+                            continue;
+                        };
+                        inbound_accepts.spawn(run_inbound_accept(
+                            Arc::clone(&app),
+                            Arc::clone(&device),
+                            local_account_id,
+                            pending,
+                            Arc::clone(&session_slots),
+                            fanout.inbound_limit_per_room,
+                            Arc::clone(&directory),
+                        ));
+                    }
+                    None => listener_closed = true,
                 }
             }
             // ADR 0055 plan slice S23c2a: reaps a finished
@@ -2596,9 +2677,6 @@ async fn run(
                 rotation_due = true;
                 reconcile_needed = true;
                 rotate_at = Instant::now() + rotation_delay();
-            }
-            _ = tick.tick() => {
-                reconcile_needed = true;
             }
         }
     }
@@ -4262,12 +4340,13 @@ async fn run_inbound_accept(
     app: Arc<HubApp>,
     device: Arc<DeviceKeyBundle>,
     local_account_id: AccountId,
-    link: Arc<dyn ScopedLink>,
+    mut pending: PendingInboundAccept,
     session_slots: Arc<Mutex<RoomSessionSlots>>,
     inbound_limit_per_room: usize,
     directory: SharedDirectory,
 ) -> Option<InboundEstablished> {
-    let mut pending = super::session::PendingScopedLink::new(Arc::clone(&link));
+    let link = pending.link();
+    let first_stream_deadline = pending.first_stream_deadline();
     let result = tokio::time::timeout(
         SCOPED_SESSION_ESTABLISH_DEADLINE,
         run_inbound_accept_inner(
@@ -4278,6 +4357,7 @@ async fn run_inbound_accept(
             session_slots,
             inbound_limit_per_room,
             directory,
+            first_stream_deadline,
         ),
     )
     .await
@@ -4289,20 +4369,7 @@ async fn run_inbound_accept(
     result
 }
 
-fn inbound_accept_has_capacity(
-    accepts: &mut JoinSet<Option<InboundEstablished>>,
-    link: &Arc<dyn ScopedLink>,
-) -> bool {
-    if accepts.len() < MAX_INBOUND_ACCEPTS {
-        return true;
-    }
-    link.close(
-        u32::from(RoomScopedCloseCode::BUSY.code()),
-        b"inbound accepts busy",
-    );
-    false
-}
-
+#[allow(clippy::too_many_arguments)]
 async fn run_inbound_accept_inner(
     app: Arc<HubApp>,
     device: Arc<DeviceKeyBundle>,
@@ -4311,11 +4378,20 @@ async fn run_inbound_accept_inner(
     session_slots: Arc<Mutex<RoomSessionSlots>>,
     inbound_limit_per_room: usize,
     directory: SharedDirectory,
+    first_stream_deadline: Duration,
 ) -> Option<InboundEstablished> {
     let Some(now_ms) = current_time_ms() else {
         return None;
     };
-    let session = match scoped_session_accept(&app, Arc::clone(&link), &device, now_ms).await {
+    let session = match super::session::scoped_session_accept_with_first_stream_deadline(
+        &app,
+        Arc::clone(&link),
+        &device,
+        now_ms,
+        first_stream_deadline,
+    )
+    .await
+    {
         Ok(session) => session,
         Err(error) => {
             tracing::debug!(

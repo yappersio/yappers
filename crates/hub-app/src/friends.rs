@@ -65,6 +65,11 @@ impl HubApp {
             .store
             .local_identity()
             .map_err(HubCardStoreError::from)?;
+        let before = identity.and_then(|identity| {
+            self.store
+                .peer_account_authority_stamp(identity.account_id(), card.unsigned.account_id)
+                .ok()
+        });
         let put_outcome = match identity {
             Some(identity) => self.store.hub_cards().put_bootstrap_contact(
                 identity.account_id(),
@@ -74,6 +79,13 @@ impl HubApp {
             )?,
             None => self.store.hub_cards().put(&validated, &verified)?,
         };
+        if let Some(identity) = identity {
+            self.notify_scoped_peer_authority_changed(
+                identity.account_id(),
+                card.unsigned.account_id,
+                before,
+            );
+        }
 
         Ok(ImportedHubCard::new(verified, put_outcome))
     }
@@ -88,12 +100,17 @@ impl HubApp {
         if !local_frontier.is_empty() {
             return Err(ImportHubCardError::LocalRouteRequiresExplicitInstall);
         }
+        let before = self
+            .store
+            .peer_account_authority_stamp(local_account, card.unsigned.account_id)
+            .ok();
         let put_outcome = self.store.hub_cards().put_bootstrap_contact(
             local_account,
             &validated,
             &verified,
             &governance,
         )?;
+        self.notify_scoped_peer_authority_changed(local_account, card.unsigned.account_id, before);
 
         Ok(ImportedHubCard::new(verified, put_outcome))
     }

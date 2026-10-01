@@ -477,11 +477,16 @@ fn persist_verified_bootstrap(
         return Err(HubCardBootstrapImportError::AuthorityMismatch);
     }
     let (verified, validated) = validate_verified_bootstrap(card, manifest, governance)?;
+    let before = app
+        .store()
+        .peer_account_authority_stamp(local_account, card.unsigned.account_id)
+        .ok();
     let put_outcome = app
         .store()
         .hub_cards()
         .put_bootstrap_contact(local_account, &validated, &verified, governance)
         .map_err(HubCardBootstrapImportError::hub_card_store)?;
+    app.notify_scoped_peer_authority_changed(local_account, card.unsigned.account_id, before);
     Ok(ImportedHubCard::new(verified, put_outcome))
 }
 
