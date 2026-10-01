@@ -18,6 +18,7 @@ use hub_net::{
 };
 use hub_store::{AccountViewCheckpointStoreError, LocalIdentity, OutboxMailboxCopyState};
 
+use crate::friend_code_resolution::retry_mailbox_transport;
 use crate::{AcceptFriendRequestError, HubApp, LocalDeviceNode, LocalHubCardError, RetryPolicy};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,17 +279,27 @@ async fn deliver_friend_control(
         },
         requested_copy_expires_at_ms,
     };
-    let mailbox_accepted = MailboxClient::new()
-        .submit(
-            endpoint,
-            mailbox.clone(),
-            MailboxRequestId::from_bytes(request_id),
-            &request,
-            &MailboxItemFrame::Packet(envelope.clone()),
-            authority_plan,
-        )
-        .await
-        .is_ok_and(|response| response.outcome == MailboxOutcome::ACCEPTED);
+    let request_id = MailboxRequestId::from_bytes(request_id);
+    let item = MailboxItemFrame::Packet(envelope.clone());
+    let request = &request;
+    let item = &item;
+    let mailbox_accepted = retry_mailbox_transport(|| {
+        let destination = mailbox.clone();
+        async move {
+            MailboxClient::new()
+                .submit(
+                    endpoint,
+                    destination,
+                    request_id,
+                    request,
+                    item,
+                    authority_plan,
+                )
+                .await
+        }
+    })
+    .await
+    .is_ok_and(|response| response.outcome == MailboxOutcome::ACCEPTED);
     let acknowledgement_failed = mailbox_accepted
         && app
             .deliveries()

@@ -673,6 +673,7 @@ async fn a_short_code_request_reaches_an_offline_recipient() {
             panic!("a friend code stands for a friend invite");
         };
         assert_eq!(invite.card().unsigned.account_id, account_b);
+        assert!(invite.card().unsigned.inline_manifest_proof.is_some());
         let requested = network_a
             .request_friend_invite(invite, display_name("Account A"), current_time_ms())
             .await
