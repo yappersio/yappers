@@ -513,6 +513,21 @@
   gap: var(--hub-space-2);
 }
 
+/* Without text the delivery mark shares the file-card row. */
+[data-scope="message-row"][data-part="attachments"][data-inline-meta] {
+  align-items: flex-end;
+  flex-wrap: nowrap;
+}
+[data-scope="message-row"][data-part="attachment-cards"] {
+  display: flex;
+  flex-wrap: wrap;
+  min-inline-size: 0;
+  gap: var(--hub-space-2);
+}
+[data-scope="message-row"][data-part="attachments"][data-inline-meta] > :is([data-part="meta"], [data-part="edited"]) {
+  flex: none;
+}
+
 [data-scope="message-row"][data-part="meta"] {
   display: flex;
   justify-content: center;

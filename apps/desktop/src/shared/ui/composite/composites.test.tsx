@@ -221,6 +221,28 @@ describe.each(LOCALES)("HubMessageRow (%s)", (locale) => {
     expect(part(html, "message-row", "row").attrs["data-mentioned"]).toBeUndefined();
   });
 
+  it("keeps the attachment-only edited marker and inline delivery tick with the cards", () => {
+    const html = render(
+      <HubMessageRow messageKey="m1" own metaPlacement="inline" edited={copy.edited}
+        content={{ kind: "available", text: null, attachments: <i data-scope="probe" data-part="file" /> }}
+        tick={<HubDeliveryTick state="delivered" label={copy.delivered} />} />,
+    );
+    const attachments = part(html, "message-row", "attachments");
+    expect(attachments.children.map((child) => child.attrs["data-part"])).toEqual(["attachment-cards", "edited", "meta"]);
+    expect(part(html, "message-row", "meta").parent?.attrs["data-part"]).toBe("attachments");
+    expect(hasPart(html, "message-row", "body")).toBe(false);
+  });
+
+  it("keeps a text message's inline delivery tick on the text even with attachments", () => {
+    const html = render(
+      <HubMessageRow messageKey="m1" own metaPlacement="inline"
+        content={{ kind: "available", text: "hello", attachments: <i data-scope="probe" data-part="file" /> }}
+        tick={<HubDeliveryTick state="delivered" label={copy.delivered} />} />,
+    );
+    expect(part(html, "message-row", "meta").parent?.attrs["data-part"]).toBe("paragraph");
+    expect(part(html, "message-row", "attachments").attrs["data-inline-meta"]).toBeUndefined();
+  });
+
   it("marks own, editing and highlighted rows and shows the edited marker", () => {
     const html = render(
       <HubMessageRow

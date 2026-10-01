@@ -1386,6 +1386,8 @@ div[data-scope="divider"][data-part="root"]::after {
 [data-scope="callout"][data-part="title"] { grid-column: 2; color: inherit; }
 [data-scope="callout"][data-part="body"] { grid-column: 2; }
 [data-scope="callout"][data-part="actions"] { grid-column: 2; display: flex; gap: var(--hub-space-2); }
+[data-scope="callout"][data-part="root"][data-header-action] { grid-template-columns: auto minmax(0, 1fr) auto; }
+[data-scope="callout"][data-part="header-action"] { grid-column: 3; grid-row: 1; }
 
 /* Status (6.39): the label is a stack sized by the widest label of its set;
    the active one crossfades in. */

@@ -173,6 +173,7 @@ function MessageRowBody({
   switch (content.kind) {
     case "available": {
       const hasText = content.text !== null && content.text.length > 0;
+      const attachmentMeta = !hasText && content.attachments !== undefined && inlineMeta !== null;
       // What follows the last line of text, on that line. A real space before each part, so the
       // text and the marker never run together when read out.
       const trailing =
@@ -204,8 +205,12 @@ function MessageRowBody({
             </div>
           )}
           {content.attachments !== undefined && (
-            <div data-scope="message-row" data-part="attachments">
-              {content.attachments}
+            <div data-scope="message-row" data-part="attachments" data-inline-meta={attachmentMeta ? "" : undefined}>
+              {attachmentMeta ? (
+                <div data-scope="message-row" data-part="attachment-cards">{content.attachments}</div>
+              ) : content.attachments}
+              {attachmentMeta && editedMarker}
+              {attachmentMeta && inlineMeta}
             </div>
           )}
           {!hasText &&
@@ -216,8 +221,8 @@ function MessageRowBody({
                 {content.emptyLabel}
               </p>
             )}
-          {!hasText && editedMarker}
-          {!hasText && inlineMeta}
+          {!hasText && !attachmentMeta && editedMarker}
+          {!hasText && !attachmentMeta && inlineMeta}
         </>
       );
     }
