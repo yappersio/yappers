@@ -372,9 +372,15 @@ export function memberListItems(sections: readonly MemberSection[], headings = t
   return items;
 }
 
+/** One fixed chip line; shared by markup and windowed-list geometry. */
+export const MEMBER_ROLE_CHIP_HEIGHT = 20;
+
 /** One item's height. */
 export function memberItemSize(item: MemberListItem, metrics: MemberMetrics): number {
-  if (item.kind === "row") return metrics.row;
+  if (item.kind === "row") {
+    const chips = item.view.isOwner || item.view.isAdmin || item.view.roles.length > 0;
+    return metrics.row + (chips ? MEMBER_ROLE_CHIP_HEIGHT : 0);
+  }
   return metrics.head + (item.first ? 0 : metrics.gap);
 }
 

@@ -594,6 +594,32 @@ describe("preview scoped backend writes", () => {
     await scopedRemoveAdmin(ISTANBUL, mert);
   });
 
+  it("keeps preview role assignments aligned with the owner and Admin hierarchy", async () => {
+    installScenario("default");
+    const { roleId } = await scopedDefineRole(TOKYO, "Crew badge", ["view_channel"], {
+      color: null, badge: null, hoist: false,
+    });
+    await scopedAssignRole(TOKYO, roleId, LOCAL);
+    expect((await scopedSpaceMembers(TOKYO)).members.find((member) => member.isLocal)?.roleIds).toContain(roleId);
+    const owner = (await scopedSpaceMembers(TOKYO)).members.find((member) => member.isOwner);
+    if (owner === undefined) throw new Error("missing owner");
+    await expect(scopedAssignRole(TOKYO, roleId, owner.accountId)).rejects.toEqual({ code: "scoped_rejected" });
+    await scopedUnassignRole(TOKYO, roleId, LOCAL);
+
+    const ownRole = await scopedDefineRole(ISTANBUL, "Local badge", ["view_channel"], {
+      color: null, badge: null, hoist: false,
+    });
+    await scopedAssignRole(ISTANBUL, ownRole.roleId, LOCAL);
+    const mert = previewIds.account("mert");
+    await scopedAppointAdmin(ISTANBUL, mert);
+    await scopedAssignRole(ISTANBUL, ownRole.roleId, mert);
+    await scopedRemoveAdmin(ISTANBUL, mert);
+    const formerAdmin = (await scopedSpaceMembers(ISTANBUL)).members.find((member) => member.accountId === mert);
+    expect(formerAdmin?.isAdmin).toBe(false);
+    expect(formerAdmin?.roleIds).toContain(ownRole.roleId);
+    await scopedUnassignRole(ISTANBUL, ownRole.roleId, LOCAL);
+  });
+
   it("grants and revokes channel access, and moderates members", async () => {
     installScenario("default");
     const noah = (await scopedSpaceMembers(TOKYO)).members.find(

@@ -8583,13 +8583,14 @@ fn deleting_a_role_ends_its_assignments_and_beats_a_concurrent_one() {
 }
 
 /// An issuer puts into a role, and hands out a role carrying, only bits it
-/// holds, and never touches its own roles to raise its own permissions (ADR
+/// holds, including self assignment and held-role updates (ADR
 /// 0055 plan slice S33a, owner decision 30): MEMBER, whose role gives it
 /// manage_roles and kick, defines and hands out a kick role, while every
-/// operation of its granting ban, assigning itself a role or adding a bit to
-/// its own role has no effect; THIRD, without manage_roles, is refused.
+/// operation granting an unheld ban bit has no effect; it may assign itself
+/// a held mask or add an already-held view bit. THIRD, without manage_roles,
+/// is refused.
 #[test]
-fn issuers_grant_only_bits_they_hold_and_never_raise_their_own() {
+fn issuers_grant_only_bits_they_hold_including_their_own_roles() {
     let space = build_small_space(member_permissions(0));
     let member_accept_id = space.member_accept_op.unsigned.operation_id;
     let third_accept_id = space.third_accept_op.unsigned.operation_id;
@@ -8636,18 +8637,19 @@ fn issuers_grant_only_bits_they_hold_and_never_raise_their_own() {
             role_assigned_control(banners_id, THIRD, third_accept_id),
             ScopedRejectReason::RoleGrantExceedsAuthor,
         ),
-        (
-            role_assigned_control(managers_id, MEMBER, member_accept_id),
-            ScopedRejectReason::RoleSelfEscalation,
-        ),
-        (
-            role_updated_control(managers_id, "Managers", with_view),
-            ScopedRejectReason::RoleSelfEscalation,
-        ),
     ] {
         assert_eq!(
             authorize_scoped_operation(&state, &member_op(&control)),
             ScopedAuthorization::NoEffect(reason)
+        );
+    }
+    for control in [
+        role_assigned_control(managers_id, MEMBER, member_accept_id),
+        role_updated_control(managers_id, "Managers", with_view),
+    ] {
+        assert_eq!(
+            authorize_scoped_operation(&state, &member_op(&control)),
+            ScopedAuthorization::Admit
         );
     }
     // Renaming its own role adds no bit.

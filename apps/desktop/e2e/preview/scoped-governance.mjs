@@ -34,6 +34,15 @@ export function governanceHandlers(context) {
     return member;
   }
 
+  function assertRoleSubjectEditable(space, member) {
+    const local = context.localAccountId();
+    const owner = space.ownerAccountId === local;
+    if (member.accountId === space.ownerAccountId && !owner) refuse("scoped_rejected");
+    if (member.isAdmin && !owner && findMember(space, local)?.isAdmin !== true) {
+      refuse("scoped_rejected");
+    }
+  }
+
   /** A role's permissions as sent: known names the local account itself holds, none twice. */
   function assertGrantablePermissions(space, permissions) {
     const held = permissionsOf(space, context.localAccountId());
@@ -146,13 +155,9 @@ export function governanceHandlers(context) {
       context.requirePermission(space, "manage_roles");
       const assigned = role(space, args.roleId);
       const member = subject(space, args.accountId);
-      if (
-        member.accountId === space.ownerAccountId ||
-        member.isAdmin ||
-        member.roleIds.includes(assigned.roleId)
-      ) {
-        refuse("scoped_rejected");
-      }
+      assertRoleSubjectEditable(space, member);
+      assertGrantablePermissions(space, assigned.permissions);
+      if (member.roleIds.includes(assigned.roleId)) refuse("scoped_rejected");
       member.roleIds.push(assigned.roleId);
       return spaceOperation(space, "assignment");
     },
@@ -161,6 +166,7 @@ export function governanceHandlers(context) {
       context.requirePermission(space, "manage_roles");
       const unassigned = role(space, args.roleId);
       const member = subject(space, args.accountId);
+      assertRoleSubjectEditable(space, member);
       if (!member.roleIds.includes(unassigned.roleId)) refuse("scoped_not_found");
       member.roleIds = member.roleIds.filter((roleId) => roleId !== unassigned.roleId);
       context.invalidate(scope.space(space.spaceId));

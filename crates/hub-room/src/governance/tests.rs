@@ -38,7 +38,7 @@ use hub_core::{
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{
-        DecodedRoomScopedControlAction as Action, RoomAdminAppointedAction,
+        DecodedRoomScopedControlAction as Action, RoomAdminAppointedAction, RoomAdminRemovedAction,
         RoomChannelAccessGrantedAction, RoomChannelAccessGrantee, RoomChannelAccessMode,
         RoomChannelCreatedAction, RoomChannelCreatedKind, RoomChannelType,
         RoomChannelUpdatedAction, RoomDeviceRevokedAction, RoomIconId,
@@ -2411,6 +2411,21 @@ impl<'a> Story<'a> {
         self.space_record(author, &control, parents)
     }
 
+    fn remove_admin(
+        &mut self,
+        author: usize,
+        appointment: RoomOperationId,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let action = RoomAdminRemovedAction {
+            version: WireVersion::new(),
+            appointment_operation_id: appointment,
+        };
+        let control = RoomScopedControlAction::admin_removed(&action).unwrap();
+        self.space_record(author, &control, parents)
+    }
+
     /// `author`'s transfer of the Space to `subject` under its incarnation
     /// `membership` (plan slice S38).
     fn transfer(
@@ -3303,6 +3318,336 @@ fn device_loss_does_not_rest_on_the_acceptance_it_cuts() {
         let shuffled = outcome(&evaluate_shuffled(&inputs, &mut rng));
         let differing = outcome_differences(&records, &expected, &shuffled);
         assert!(differing.is_empty(), "{}", differing.join("\n"));
+    }
+}
+
+/// T54: compare the production judgment with the independent fold oracle.
+fn assert_t54_verdict(
+    evaluator: &GovernanceEvaluator,
+    state: &ScopedSpaceState,
+    operation: RoomOperationId,
+    expected: GovernanceVerdict,
+) {
+    assert_eq!(verdict(evaluator, operation), expected);
+    match expected {
+        GovernanceVerdict::Effective => assert!(state.is_effective(operation)),
+        GovernanceVerdict::NoEffect(reason) => {
+            assert_eq!(state.ineffective_reason(operation), Some(&reason));
+        }
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(reason)) => {
+            assert_eq!(state.rejection_reason(operation), Some(&reason));
+        }
+        _ => panic!("unexpected T54 fixture verdict"),
+    }
+}
+
+#[test]
+fn t54_owner_and_admin_roles_survive_admin_demotion() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 540, member_bits());
+    let (member, third) = join_both(&mut story);
+    let look = Look {
+        color: Some(RoomRoleColor::new(0xE74C3C).unwrap()),
+        badge: Some(RoomIconId::new("crown".to_string()).unwrap()),
+        hoist: true,
+    };
+    let role = story.define_role_with(0, RoomPermissions::BAN, look.clone(), vec![third]);
+    let owner_role = story.assign(0, role, OWNER, story.genesis, vec![role]);
+    let appointment = story.appoint(0, MEMBER, member, vec![owner_role]);
+    let admin_role = story.assign(2, role, MEMBER, member, vec![appointment, role]);
+    let removal = story.remove_admin(0, appointment, vec![admin_role]);
+    let evaluator = assert_order_independent(&story, 540);
+    let state = fold(&story);
+    for operation in [role, owner_role, appointment, admin_role, removal] {
+        assert_t54_verdict(&evaluator, &state, operation, GovernanceVerdict::Effective);
+    }
+    assert_eq!(
+        evaluator.state().member_roles(OWNER),
+        BTreeSet::from([role])
+    );
+    assert_eq!(
+        evaluator.state().member_roles(MEMBER),
+        BTreeSet::from([role])
+    );
+    assert!(!evaluator.state().is_admin(MEMBER));
+    assert_eq!(
+        evaluator.permission_of(OWNER),
+        Some(RoomPermissions::ALL_ASSIGNABLE)
+    );
+    assert_eq!(
+        evaluator.permission_of(MEMBER),
+        Some(member_bits().union(RoomPermissions::BAN))
+    );
+    assert_eq!(Look::of(&evaluator, role), look);
+    assert_eq!(state.member_roles(MEMBER), BTreeSet::from([role]));
+    assert_eq!(state.permission_of(MEMBER), evaluator.permission_of(MEMBER));
+}
+
+#[test]
+fn t54_role_subject_hierarchy_uses_admin_class_not_a_full_mask() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 541, member_bits());
+    let (member, third) = join_both(&mut story);
+    let all = story.define_role(0, RoomPermissions::ALL_ASSIGNABLE, vec![third]);
+    let full_mask = story.assign(0, all, MEMBER, member, vec![all]);
+    let role = story.define_role(0, RoomPermissions::BAN, vec![full_mask]);
+    let owner_role = story.assign(0, role, OWNER, story.genesis, vec![role]);
+    let target_admin = story.appoint(0, THIRD, third, vec![owner_role]);
+    let target_role = story.assign(0, role, THIRD, third, vec![target_admin]);
+    let member_assigns_admin = story.assign(2, role, THIRD, third, vec![target_role, full_mask]);
+    let member_removes_admin = story.unassign(2, target_role, vec![member_assigns_admin]);
+    let member_assigns_owner =
+        story.assign(2, role, OWNER, story.genesis, vec![member_removes_admin]);
+    let member_removes_owner = story.unassign(2, owner_role, vec![member_assigns_owner]);
+    let issuer_admin = story.appoint(0, MEMBER, member, vec![member_removes_owner]);
+    let admin_assigns_admin = story.assign(2, role, THIRD, third, vec![issuer_admin]);
+    let admin_assigns_owner =
+        story.assign(2, role, OWNER, story.genesis, vec![admin_assigns_admin]);
+    let admin_removes_admin = story.unassign(2, target_role, vec![admin_assigns_owner]);
+    let admin_removes_owner = story.unassign(2, owner_role, vec![admin_removes_admin]);
+    let owner_removes_owner = story.unassign(0, owner_role, vec![admin_removes_owner]);
+    let evaluator = assert_order_independent(&story, 541);
+    let state = fold(&story);
+    for operation in [
+        member_assigns_admin,
+        member_removes_admin,
+        member_assigns_owner,
+        member_removes_owner,
+        admin_assigns_owner,
+        admin_removes_owner,
+    ] {
+        assert_t54_verdict(
+            &evaluator,
+            &state,
+            operation,
+            no_effect(ScopedRejectReason::PrivilegedSubject),
+        );
+    }
+    for operation in [
+        admin_assigns_admin,
+        admin_removes_admin,
+        owner_removes_owner,
+    ] {
+        assert_t54_verdict(&evaluator, &state, operation, GovernanceVerdict::Effective);
+    }
+    // A malicious full-mask manager cannot hide the target's known Admin
+    // class by dropping an optional read from an otherwise valid header.
+    let mut inputs = story.inputs();
+    for operation in [member_assigns_admin, member_removes_admin] {
+        let input = inputs
+            .iter_mut()
+            .find(|input| input.operation.unsigned.operation_id == operation)
+            .unwrap();
+        input.header.reads = BoundedVec::new(
+            input
+                .header
+                .reads
+                .as_slice()
+                .iter()
+                .filter(|read| !matches!(read.subject, SubjectKey::Admin(_)))
+                .cloned()
+                .collect(),
+        )
+        .unwrap();
+    }
+    for reversed in [false, true] {
+        if reversed {
+            inputs.reverse();
+        }
+        let evaluator = evaluate(&inputs);
+        for operation in [member_assigns_admin, member_removes_admin] {
+            assert_eq!(
+                verdict(&evaluator, operation),
+                no_effect(ScopedRejectReason::PrivilegedSubject)
+            );
+        }
+    }
+}
+
+#[test]
+fn t54_self_assignment_and_held_role_update_use_only_current_held_bits() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 542, member_bits());
+    let (member, third) = join_both(&mut story);
+    let manager_bits = RoomPermissions::MANAGE_ROLES.union(RoomPermissions::KICK);
+    let managers = story.define_role(0, manager_bits, vec![third]);
+    let management = story.assign(0, managers, MEMBER, member, vec![managers]);
+    let bans = story.define_role(0, RoomPermissions::BAN, vec![management]);
+    let source = story.assign(0, bans, MEMBER, member, vec![bans]);
+    let target = story.define_role(0, RoomPermissions::BAN, vec![source]);
+    let beyond_role = story.define_role(0, RoomPermissions::MANAGE_SPACE, vec![target]);
+    let self_assignment = story.assign(2, target, MEMBER, member, vec![beyond_role, source]);
+    let within_update = story.update_role(
+        2,
+        managers,
+        manager_bits.union(RoomPermissions::BAN),
+        vec![self_assignment],
+    );
+    let beyond_update = story.update_role(
+        2,
+        managers,
+        manager_bits.union(RoomPermissions::MANAGE_SPACE),
+        vec![within_update],
+    );
+    // A second member device uses the last effective role version, without
+    // naming the ineffective beyond-bit update as its authority.
+    let beyond_assignment = story.assign(
+        3,
+        beyond_role,
+        MEMBER,
+        member,
+        vec![beyond_role, within_update],
+    );
+    let no_management = story.assign(4, target, THIRD, third, vec![target, beyond_assignment]);
+    let evaluator = assert_order_independent(&story, 542);
+    let state = fold(&story);
+    for operation in [self_assignment, within_update] {
+        assert_t54_verdict(&evaluator, &state, operation, GovernanceVerdict::Effective);
+    }
+    for (operation, label) in [
+        (beyond_update, "beyond update"),
+        (beyond_assignment, "beyond assignment"),
+    ] {
+        assert_eq!(
+            verdict(&evaluator, operation),
+            no_effect(ScopedRejectReason::RoleGrantExceedsAuthor),
+            "{label}"
+        );
+        assert_t54_verdict(
+            &evaluator,
+            &state,
+            operation,
+            no_effect(ScopedRejectReason::RoleGrantExceedsAuthor),
+        );
+    }
+    assert_t54_verdict(
+        &evaluator,
+        &state,
+        no_management,
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::RolePermissionDenied,
+        )),
+    );
+}
+
+#[test]
+fn t54_concurrent_revocation_cuts_self_assignment_and_held_role_update() {
+    let cast = cast();
+    for update in [false, true] {
+        let seed = 543 + u64::from(update);
+        let mut story = Story::new(&cast, seed, member_bits());
+        let (member, third) = join_both(&mut story);
+        let manager_bits = RoomPermissions::MANAGE_ROLES.union(RoomPermissions::KICK);
+        let managers = story.define_role(0, manager_bits, vec![third]);
+        let management = story.assign(0, managers, MEMBER, member, vec![managers]);
+        let bans = story.define_role(0, RoomPermissions::BAN, vec![management]);
+        let source = story.assign(0, bans, MEMBER, member, vec![bans]);
+        let target = story.define_role(0, RoomPermissions::BAN, vec![source]);
+        let use_of_bit = if update {
+            story.update_role(
+                2,
+                managers,
+                manager_bits.union(RoomPermissions::BAN),
+                vec![target],
+            )
+        } else {
+            story.assign(2, target, MEMBER, member, vec![target])
+        };
+        // Another owner device revokes the only source of BAN without seeing
+        // the self assignment/update; neither operation can keep the bit.
+        let removal = story.unassign(1, source, vec![target]);
+        let evaluator = assert_order_independent(&story, seed);
+        let state = fold(&story);
+        assert_t54_verdict(&evaluator, &state, removal, GovernanceVerdict::Effective);
+        assert_t54_verdict(
+            &evaluator,
+            &state,
+            use_of_bit,
+            // Management still stands; only the requested BAN bit was taken.
+            no_effect(ScopedRejectReason::RoleGrantExceedsAuthor),
+        );
+        assert!(
+            evaluator
+                .permission_of(MEMBER)
+                .unwrap()
+                .contains(RoomPermissions::MANAGE_ROLES)
+        );
+        assert!(
+            !evaluator
+                .permission_of(MEMBER)
+                .unwrap()
+                .contains(RoomPermissions::BAN)
+        );
+    }
+}
+
+#[test]
+fn t54_concurrent_admin_removal_cuts_class_even_when_role_keeps_every_bit() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 545, member_bits());
+    let (member, third) = join_both(&mut story);
+    let all = story.define_role(0, RoomPermissions::ALL_ASSIGNABLE, vec![third]);
+    let full_mask = story.assign(0, all, MEMBER, member, vec![all]);
+    let target_admin = story.appoint(0, THIRD, third, vec![full_mask]);
+    let issuer_admin = story.appoint(0, MEMBER, member, vec![target_admin]);
+    let role = story.define_role(0, RoomPermissions::BAN, vec![issuer_admin]);
+    let assignment = story.assign(2, role, THIRD, third, vec![role]);
+    let removal = story.remove_admin(1, issuer_admin, vec![role]);
+    let evaluator = assert_order_independent(&story, 545);
+    let state = fold(&story);
+    assert_t54_verdict(&evaluator, &state, removal, GovernanceVerdict::Effective);
+    assert_t54_verdict(
+        &evaluator,
+        &state,
+        assignment,
+        no_effect(ScopedRejectReason::PrivilegedSubject),
+    );
+    assert_eq!(
+        evaluator.permission_of(MEMBER),
+        Some(RoomPermissions::ALL_ASSIGNABLE)
+    );
+    assert!(!evaluator.state().is_admin(MEMBER));
+}
+
+#[test]
+fn t54_legacy_unassignment_without_owner_read_is_valid_and_protects_transferred_owner() {
+    let cast = cast();
+    for transferred in [false, true] {
+        let seed = 546 + u64::from(transferred);
+        let mut story = Story::new(&cast, seed, member_bits());
+        let (member, third) = join_both(&mut story);
+        let managers = story.define_role(0, RoomPermissions::MANAGE_ROLES, vec![third]);
+        let manager = story.assign(0, managers, THIRD, third, vec![managers]);
+        let role = story.define_role(0, RoomPermissions::BAN, vec![manager]);
+        let target = story.assign(0, role, MEMBER, member, vec![role]);
+        let parent = if transferred {
+            story.transfer(0, MEMBER, member, vec![target])
+        } else {
+            target
+        };
+        let unassignment = story.unassign(4, target, vec![parent]);
+        let mut inputs = story.inputs();
+        let old = inputs
+            .iter()
+            .find(|input| input.operation.unsigned.operation_id == unassignment)
+            .unwrap();
+        assert!(
+            old.header
+                .reads
+                .as_slice()
+                .iter()
+                .all(|read| read.subject != SubjectKey::SpaceField(SpaceField::Owner))
+        );
+        let expected = if transferred {
+            no_effect(ScopedRejectReason::PrivilegedSubject)
+        } else {
+            GovernanceVerdict::Effective
+        };
+        let evaluator = evaluate(&inputs);
+        assert_eq!(verdict(&evaluator, unassignment), expected);
+        inputs.reverse();
+        assert_eq!(verdict(&evaluate(&inputs), unassignment), expected);
+        assert_t54_verdict(&evaluator, &fold(&story), unassignment, expected);
     }
 }
 

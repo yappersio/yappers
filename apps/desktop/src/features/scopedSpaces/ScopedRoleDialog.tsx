@@ -2,6 +2,7 @@ import { TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState, type RefObject } from "react";
 
 import type { ScopedPermission, ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
+import { SCOPED_PERMISSIONS } from "../../bridge/scopedValidation";
 import { useI18n } from "../../i18n/I18nProvider";
 import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubFormDialog } from "../../shared/ui/overlay/HubFormDialog";
@@ -17,6 +18,7 @@ import { ScopedRoleColorField } from "./ScopedRoleColorField";
 import { readRoleColorDraft, roleColorCss } from "./roleColor";
 import {
   EMPTY_ROLE_FORM,
+  roleFormAllPermissions,
   roleFormDirty,
   roleFormLook,
   roleFormPermissions,
@@ -176,6 +178,12 @@ export function ScopedRoleDialog({
         chosen={permissions}
         initial={baseline.permissions}
         held={held}
+        onAllPermissionsChange={(checked) =>
+          setValues((current) => ({
+            ...current,
+            permissions: roleFormAllPermissions(current.permissions, held, baseline.permissions, checked),
+          }))
+        }
         onToggle={(permission, checked) =>
           setValues((current) => {
             const ticked = roleFormPermissions(current.permissions, held, baseline.permissions);
@@ -239,6 +247,7 @@ export function ScopedRoleFields({
   chosen,
   initial,
   held,
+  onAllPermissionsChange,
   onToggle,
 }: {
   name: string;
@@ -258,12 +267,14 @@ export function ScopedRoleFields({
   chosen: readonly ScopedPermission[];
   initial: readonly ScopedPermission[];
   held: readonly ScopedPermission[];
+  onAllPermissionsChange(checked: boolean): void;
   onToggle(permission: ScopedPermission, checked: boolean): void;
 }) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
   const looks = messages.roleLooks;
   const colorInvalid = readRoleColorDraft(colorText).kind === "invalid";
+  const canSelectAll = SCOPED_PERMISSIONS.every((permission) => held.includes(permission));
   return (
     <div data-scope="space-role-form" data-part="fields">
       <HubField label={text.roleNameLabel} error={nameError} required>
@@ -305,6 +316,17 @@ export function ScopedRoleFields({
         description={looks.hoistDescription}
       />
       <ScopedRolePreview name={name} colorText={colorText} badge={badge} />
+      <HubSwitch
+        checked={SCOPED_PERMISSIONS.every((permission) => chosen.includes(permission))}
+        disabled={!canSelectAll}
+        onCheckedChange={onAllPermissionsChange}
+        label={text.roleAllPermissions}
+        description={
+          canSelectAll
+            ? text.roleAllPermissionsDetail
+            : text.roleAllPermissionsNotHeld
+        }
+      />
       {SCOPED_PERMISSION_GROUPS.map((group) => (
         <HubCheckboxGroup key={group.id} legend={text.permissionGroupLabel(group.id)}>
           {group.permissions.map((permission) => {

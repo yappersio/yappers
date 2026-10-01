@@ -82,11 +82,12 @@
 //! without `manage_roles` (`RolePermissionDenied`), an Admin appointed or
 //! removed by anyone but the owner (`AdminPermissionDenied`), a role or an
 //! assignment carrying a bit its author does not hold
-//! (`RoleGrantExceedsAuthor`), assigning oneself a role or adding bits to a
-//! role one holds (`RoleSelfEscalation`), and a role assigned to the owner or
-//! an Admin, the owner appointed, or an Admin's role taken by anyone but the
-//! owner (`PrivilegedSubject`). What the reducer would admit but that would
-//! change nothing is refused too: [`ScopedRoomError::RoleAlreadyAssigned`],
+//! (`RoleGrantExceedsAuthor`), or a role assignment changed above the author's
+//! class: only the owner changes the owner's roles, and only the owner or an
+//! Admin changes an Admin's roles (`PrivilegedSubject`). Self-assignment and
+//! a held role's update are allowed within the author's current bits. What the
+//! reducer would admit but that would change nothing is refused too:
+//! [`ScopedRoomError::RoleAlreadyAssigned`],
 //! [`ScopedRoomError::RoleNotAssigned`], [`ScopedRoomError::AlreadyAdmin`]
 //! and [`ScopedRoomError::NotAdmin`]. A transfer is refused, with the
 //! reducer's own reason, to anyone but the owner
@@ -173,8 +174,8 @@ impl ScopedRoomUseCases {
     /// Replaces role `role_id`'s name, mask and look with `name`,
     /// `permissions` and `look` (`ROLE_UPDATED`); one dropping a bit of the
     /// mask is committed with its channel records (see the module doc).
-    /// Needs `manage_roles` and every bit of `permissions`, and adds no bit
-    /// to a role the local account holds itself -- see the module doc's
+    /// Needs `manage_roles` and every bit of `permissions`, including when
+    /// the local account holds the role itself -- see the module doc's
     /// refusals. Returns the update's own operation id.
     #[allow(clippy::too_many_arguments)]
     pub fn update_role(
@@ -194,12 +195,6 @@ impl ScopedRoomUseCases {
         let author_account_id = author.account_id();
         let role = standing_role(&state, room_id, role_id)?;
         require_grantable(&state, author_account_id, permissions)?;
-        let adds_bits = !role.permissions.contains(permissions);
-        if adds_bits && state.member_roles(author_account_id).contains(&role_id) {
-            return Err(ScopedRoomError::Rejected(
-                ScopedRejectReason::RoleSelfEscalation,
-            ));
-        }
         let action = RoomRoleUpdatedAction {
             version: WireVersion::new(),
             role_id,
@@ -245,8 +240,9 @@ impl ScopedRoomUseCases {
     /// Assigns role `role_id` to `subject_account_id` (`ROLE_ASSIGNED`),
     /// naming the subject's current membership incarnation, with which the
     /// assignment ends: a rejoin needs a new one. Needs `manage_roles` and
-    /// every bit of the role's mask; the subject may be neither the local
-    /// account, the owner nor an Admin, and must not hold the role already
+    /// every bit of the role's mask. Only the owner changes the owner's roles;
+    /// the owner or an Admin changes an Admin's. The subject must not hold
+    /// the role already
     /// -- see the module doc's refusals. Committed with the current epoch
     /// key of every channel this device reads that the role opens to the
     /// subject (see the module doc). Returns the assignment's own operation
@@ -266,18 +262,7 @@ impl ScopedRoomUseCases {
         let role = standing_role(&state, room_id, role_id)?;
         let membership = current_membership(&state, room_id, subject_account_id)?;
         require_grantable(&state, author.account_id(), role.permissions)?;
-        let privileged = state.owner_account_id() == Some(subject_account_id)
-            || state.is_admin(subject_account_id);
-        if privileged {
-            return Err(ScopedRoomError::Rejected(
-                ScopedRejectReason::PrivilegedSubject,
-            ));
-        }
-        if subject_account_id == author.account_id() {
-            return Err(ScopedRoomError::Rejected(
-                ScopedRejectReason::RoleSelfEscalation,
-            ));
-        }
+        require_role_subject(&state, author.account_id(), subject_account_id)?;
         if state.member_roles(subject_account_id).contains(&role_id) {
             return Err(ScopedRoomError::RoleAlreadyAssigned {
                 room_id,
@@ -306,7 +291,7 @@ impl ScopedRoomUseCases {
     /// Takes role `role_id` from `subject_account_id`: one `ROLE_UNASSIGNED`
     /// naming each of the subject's assignments of the role in force here,
     /// in one batch with their channel records (see the module doc). Needs
-    /// `manage_roles`, and only the owner takes a role from an Admin;
+    /// `manage_roles`, with the same subject hierarchy as assignment;
     /// refused with [`ScopedRoomError::RoleNotAssigned`] when the subject
     /// holds the role through no assignment. Returns the unassignments' own
     /// operation ids, in the order they were authored.
@@ -327,12 +312,7 @@ impl ScopedRoomUseCases {
         current_membership(&state, room_id, subject_account_id)?;
         require_grantable(&state, author_account_id, RoomPermissions::NONE)?;
         let rotate = manages_channels(&state, author_account_id);
-        let by_owner = state.owner_account_id() == Some(author_account_id);
-        if !by_owner && state.is_admin(subject_account_id) {
-            return Err(ScopedRoomError::Rejected(
-                ScopedRejectReason::PrivilegedSubject,
-            ));
-        }
+        require_role_subject(&state, author_account_id, subject_account_id)?;
         let assignments = state.role_assignments(subject_account_id, role_id);
         if assignments.is_empty() {
             return Err(ScopedRoomError::RoleNotAssigned {
@@ -875,6 +855,25 @@ fn current_membership(
             room_id,
             account_id: subject_account_id,
         })
+}
+
+/// Protects the Owner and Admin classes independently of permission masks.
+fn require_role_subject(
+    state: &GovernanceState,
+    author_account_id: AccountId,
+    subject_account_id: AccountId,
+) -> Result<(), ScopedRoomError> {
+    let owner = state.owner_account_id();
+    let by_owner = owner == Some(author_account_id);
+    let protected = owner == Some(subject_account_id) && !by_owner
+        || state.is_admin(subject_account_id) && !by_owner && !state.is_admin(author_account_id);
+    if protected {
+        Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::PrivilegedSubject,
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 /// Refuses, with the reducer's own reason, an author without `manage_roles`

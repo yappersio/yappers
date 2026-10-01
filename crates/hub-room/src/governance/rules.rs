@@ -186,6 +186,8 @@ pub(super) struct Standing {
     /// Whether the Space's ownership stands for the author here (plan slice
     /// S38).
     owner: bool,
+    /// A kept Admin appointment, independent of the permission mask.
+    admin: bool,
 }
 
 impl Standing {
@@ -196,6 +198,7 @@ impl Standing {
         lost: ScopedRejectReason::AfterDenialCutoff,
         access: Access::NONE,
         owner: false,
+        admin: false,
     };
 
     const OWNER: Self = Self {
@@ -205,6 +208,7 @@ impl Standing {
         lost: ScopedRejectReason::AfterDenialCutoff,
         access: Access::OWNER,
         owner: true,
+        admin: false,
     };
 
     fn settled(
@@ -219,6 +223,7 @@ impl Standing {
             lost,
             access: Access::NONE,
             owner: false,
+            admin: false,
         }
     }
 
@@ -1132,6 +1137,7 @@ impl<'a> Ctx<'a> {
             .into_iter()
             .any(|denial| self.takes_at(node, at, denial));
         let (mut kept, mut had) = (default, default);
+        let mut admin = false;
         for grant in &named.grants {
             if !self.verdict(grant.node).is_effective() {
                 continue;
@@ -1144,6 +1150,7 @@ impl<'a> Ctx<'a> {
                 had = RoomPermissions::ALL_ASSIGNABLE;
                 if !removed {
                     kept = RoomPermissions::ALL_ASSIGNABLE;
+                    admin = true;
                 }
                 continue;
             };
@@ -1166,7 +1173,10 @@ impl<'a> Ctx<'a> {
         if lost {
             Standing::settled(None, Some(had), ScopedRejectReason::AfterDenialCutoff)
         } else {
-            Standing::settled(Some(kept), Some(had), ScopedRejectReason::PermissionRevoked)
+            Standing {
+                admin,
+                ..Standing::settled(Some(kept), Some(had), ScopedRejectReason::PermissionRevoked)
+            }
         }
     }
 
@@ -1339,6 +1349,7 @@ impl<'a> Ctx<'a> {
             lost: ScopedRejectReason::PermissionRevoked,
             access: held,
             owner: false,
+            admin: false,
         }
     }
 
@@ -2436,6 +2447,36 @@ impl<'a> Ctx<'a> {
         })
     }
 
+    /// A role target's Admin class cannot be hidden by omitting its optional
+    /// ADMIN read. Existing causal parents/frontiers prove its position too;
+    /// no additional header subject is required from legacy records.
+    fn role_subject_is_admin(
+        &self,
+        node: NodeId,
+        account: AccountId,
+        membership: RoomOperationId,
+    ) -> bool {
+        let subject = SubjectId::Admin(membership);
+        let seen = |other| {
+            self.dominates(node, subject, other)
+                || self.frontier_contains(node, other)
+                || self.graph.in_past(node, other)
+        };
+        if self
+            .lookup(membership)
+            .is_some_and(|incarnation| self.ended_by(account, incarnation).into_iter().any(seen))
+        {
+            return false;
+        }
+        self.effective_of(subject).any(|appointment| {
+            matches!(
+                &self.record(appointment).action,
+                Action::AdminAppointed(action) if action.subject_account_id == account
+            ) && seen(appointment)
+                && !self.removals(appointment).into_iter().any(seen)
+        })
+    }
+
     /// A kick, ban or leave (today's `authorize_denial`). One of an owner it
     /// faces has no effect (plan slice S38; see [`Ctx::owner_facing`]).
     fn denial(
@@ -2712,42 +2753,6 @@ impl<'a> Ctx<'a> {
         Ok(GovernanceVerdict::Effective)
     }
 
-    /// Whether a role update's author held the role as the update had seen
-    /// it (today's `grant_seen_at`), through its read of the author's
-    /// assignment subject.
-    fn holds_role_seen(&self, node: NodeId, role: RoomOperationId) -> bool {
-        let record = self.record(node);
-        let author = record.author();
-        record.header.reads.as_slice().iter().any(|read| {
-            let SubjectId::Assign(membership, read_role) = SubjectId::of(&read.subject) else {
-                return false;
-            };
-            if read_role != role {
-                return false;
-            }
-            let subject = SubjectId::Assign(membership, role);
-            self.effective_of(subject).any(|assignment| {
-                let ours = matches!(
-                    &self.record(assignment).action,
-                    Action::RoleAssigned(action) if action.subject_account_id == author
-                );
-                if !ours || !self.dominates(node, subject, assignment) {
-                    return false;
-                }
-                let removed_seen = self
-                    .removals(assignment)
-                    .into_iter()
-                    .any(|removal| self.dominates(node, subject, removal));
-                let ended_seen = self.lookup(membership).is_some_and(|incarnation| {
-                    self.ended_by(author, incarnation)
-                        .into_iter()
-                        .any(|denial| self.frontier_contains(node, denial))
-                });
-                !removed_seen && !ended_seen
-            })
-        })
-    }
-
     /// The role's mask as a record reads it (today's `RoleView::role_mask`):
     /// its effective writes that had not seen the record, their heads
     /// intersected.
@@ -2781,15 +2786,7 @@ impl<'a> Ctx<'a> {
         permissions: RoomPermissions,
     ) -> Judged<GovernanceVerdict> {
         self.role_standing(node, role)?;
-        let verdict = self.require_grant(node, permissions)?;
-        if !verdict.is_effective() {
-            return Ok(verdict);
-        }
-        let adds = !self.mask_at(node, role).contains(permissions);
-        if adds && self.holds_role_seen(node, role) {
-            return Ok(no_effect(ScopedRejectReason::RoleSelfEscalation));
-        }
-        Ok(GovernanceVerdict::Effective)
+        self.require_grant(node, permissions)
     }
 
     /// A role assignment (today's `authorize_role_assigned`).
@@ -2820,11 +2817,15 @@ impl<'a> Ctx<'a> {
         if deleted_concurrently || removed_concurrently {
             return Ok(no_effect(Reason::ConcurrentRemoval));
         }
-        if self.owner_seen_by(node) == Some(account) || self.admin_seen(node, account) {
+        let standing = self.standing(node)?;
+        if !standing.owner && self.owner_facing(node, account) {
             return Ok(no_effect(Reason::PrivilegedSubject));
         }
-        if account == self.record(node).author() {
-            return Ok(no_effect(Reason::RoleSelfEscalation));
+        if !standing.owner
+            && !standing.admin
+            && self.role_subject_is_admin(node, account, membership)
+        {
+            return Ok(no_effect(Reason::PrivilegedSubject));
         }
         Ok(GovernanceVerdict::Effective)
     }
@@ -2870,7 +2871,13 @@ impl<'a> Ctx<'a> {
         };
         if verdict.is_effective()
             && !standing.owner
-            && self.admin_seen(node, action.subject_account_id)
+            && (self.owner_facing(node, action.subject_account_id)
+                || (!standing.admin
+                    && self.role_subject_is_admin(
+                        node,
+                        action.subject_account_id,
+                        action.subject_membership_operation_id,
+                    )))
         {
             return Ok(no_effect(ScopedRejectReason::PrivilegedSubject));
         }

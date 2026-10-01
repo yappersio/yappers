@@ -90,6 +90,7 @@ function render(
         chosen={permissions}
         initial={permissions}
         held={held}
+        onAllPermissionsChange={() => {}}
         onToggle={() => {}}
       />
     </I18nProvider>,
@@ -110,6 +111,30 @@ function count(html: string, text: string): number {
 }
 
 describe("ScopedRoleFields", () => {
+  it.each(["sky-light", "night-dark", "lens-light", "horizon-dark", "pixel-light", "relay-dark"] as const)(
+    "offers the full-mask shortcut only to an issuer holding every bit in %s",
+    (look) => {
+      stub.look = look;
+      const partial = render(null);
+      expect(byRole(partial, "switch", "All permissions")?.attrs.disabled).toBe("");
+      expect(describedBy(partial, "switch", "All permissions")).toBe(
+        "You need every permission to use this shortcut.",
+      );
+      const full = render(null, SCOPED_PERMISSIONS);
+      expect(byRole(full, "switch", "All permissions")?.attrs.disabled).toBeUndefined();
+      expect(isChecked(full, "All permissions")).toBe(false);
+      expect(isChecked(render({ ...MODERATORS, permissions: [...SCOPED_PERMISSIONS] }, SCOPED_PERMISSIONS), "All permissions")).toBe(true);
+    },
+  );
+
+  it("names the full-mask shortcut and its missing-authority reason in Turkish", () => {
+    const html = render(null, HELD, {}, "tr");
+    expect(byRole(html, "switch", "Tüm izinler")?.attrs.disabled).toBe("");
+    expect(describedBy(html, "switch", "Tüm izinler")).toBe(
+      "Bu kısayolu kullanmak için tüm izinlere sahip olmalısın.",
+    );
+  });
+
   it("asks for a name and the fourteen permissions grouped four ways, none checked for a new role", () => {
     const html = render(null);
     expect(html).toContain("Role name");

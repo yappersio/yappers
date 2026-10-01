@@ -190,7 +190,11 @@ export function ScopedMemberPanel({
 
   // Presence changes re-render with a fresh clock for "last seen".
   const nowMs = useMemo(() => Date.now(), [presence]);
-  const standing = useMemo<ScopedLocalStanding>(() => ({ isOwner, permissions }), [isOwner, permissions]);
+  const localAdmin = members.some((member) => member.isLocal && member.isAdmin);
+  const standing = useMemo<ScopedLocalStanding>(
+    () => ({ isOwner, isAdmin: localAdmin, permissions }),
+    [isOwner, localAdmin, permissions],
+  );
   // Every reader's person actions on a member follow the contact state.
   const relations = useMemo(() => new Map(contacts.map((contact) => [contact.accountId, contact.state])), [contacts]);
   const relationOf = useCallback((id: string): MemberRelation => relations.get(id) ?? null, [relations]);

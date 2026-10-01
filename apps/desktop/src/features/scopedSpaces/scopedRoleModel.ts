@@ -9,8 +9,8 @@
 // The rules are owner decision 30's, which hub-app's own use cases refuse
 // before signing (`crates/hub-app/src/scoped_room/roles.rs`): an issuer puts
 // into a role, and assigns a role carrying, only bits it holds; raising one's
-// own permission, and assigning to or altering the owner or an Admin, has no
-// effect; only the owner appoints and removes Admins, and only the owner kicks
+// own permission has no effect. The owner changes its own roles; the owner
+// and Admins change an Admin's roles. Only the owner appoints and removes Admins, and only the owner kicks
 // or bans one. Taking a permission away -- out of a role, or a role off a
 // member -- needs `manage_roles` and nothing more. A control is offered only
 // where those rules can let it succeed; the backend still decides, and its
@@ -103,19 +103,20 @@ export function scopedRoleToggleEnabled(
 /** The local account's own standing in one Space, from its Space summary. */
 export interface ScopedLocalStanding {
   isOwner: boolean;
+  /** The Admin class, distinct from a regular member holding every permission. */
+  isAdmin?: boolean;
   permissions: readonly ScopedPermission[];
 }
 
-/** Whether a member row offers the local account "Manage roles": it holds `manage_roles`, and the row is neither its own, the owner's nor an Admin's. */
+/** A role manager may edit its own roles within its held bits. Only the owner edits the owner's roles, and only the owner or an Admin edits an Admin's. */
 export function canManageScopedMemberRoles(
   standing: ScopedLocalStanding,
   member: ScopedSpaceMember,
 ): boolean {
   return (
     standing.permissions.includes("manage_roles") &&
-    !member.isLocal &&
-    !member.isOwner &&
-    !member.isAdmin
+    (!member.isOwner || standing.isOwner) &&
+    (!member.isAdmin || standing.isOwner || standing.isAdmin === true)
   );
 }
 

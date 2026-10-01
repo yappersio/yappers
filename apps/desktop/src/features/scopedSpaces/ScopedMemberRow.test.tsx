@@ -73,6 +73,27 @@ function labels(items: readonly HubMenuEntry[]): string[] {
 }
 
 describe("a member row's menu (More and the context menu)", () => {
+  it("lets every reader view all held roles, including owner, Admin and its own roles", async () => {
+    if (MERT_VIEW === undefined) throw new Error("no view");
+    const role = {
+      roleId: "f".repeat(64), name: "Helpers", permissions: ["kick" as const],
+      color: null, badge: null, hoist: false, memberCount: 1,
+    };
+    const onViewRoles = vi.fn();
+    for (const flags of [{ isOwner: true }, { isAdmin: true }, { isLocal: true }]) {
+      const view = { ...MERT_VIEW, member: { ...MERT_MEMBER, ...flags }, roles: [role] };
+      const item = memberMenuItems(view, context(false), TEXT, onViewRoles).find(
+        (entry) => entry.id === "viewRoles",
+      );
+      expect(item).toMatchObject({ label: TEXT.memberRolesLabel(view.name) });
+      if (item !== undefined && "onSelect" in item) await item.onSelect?.();
+    }
+    expect(onViewRoles).toHaveBeenCalledTimes(3);
+    expect(memberMenuItems(MERT_VIEW, context(false), TEXT, onViewRoles).some(
+      (entry) => entry.id === "viewRoles",
+    )).toBe(false);
+  });
+
   it("opens from the Menu key and Shift+F10 only", () => {
     expect(opensContextMenu("ContextMenu", false)).toBe(true);
     expect(opensContextMenu("F10", true)).toBe(true);

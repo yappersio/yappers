@@ -6,6 +6,7 @@ import {
   MoreHorizontal,
   ShieldMinus,
   ShieldPlus,
+  Tags,
   TriangleAlert,
   Undo2,
   UserMinus,
@@ -17,6 +18,7 @@ import type { ScopedSpaceModeration } from "../../bridge/scopedModerationBridge"
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { userTextLang } from "../../shared/theme/userTextLang";
+import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import {
   HubContextMenuLayer,
@@ -25,10 +27,10 @@ import {
   type HubMenuEntry,
 } from "../../shared/ui/primitive/HubMenu";
 
-import { ScopedMemberRolesControl } from "./ScopedMemberRolesControl";
+import { ScopedMemberHeldRoles, ScopedMemberRolesControl } from "./ScopedMemberRolesControl";
 import { ScopedRoleBadge, roleNameStyle, useRoleColor } from "./ScopedRoleName";
 import { memberRelationActions, type MemberRelation, type MemberRelationAction } from "./memberRelation";
-import { lastSeenAgo, type MemberView } from "./memberSections";
+import { lastSeenAgo, MEMBER_ROLE_CHIP_HEIGHT, type MemberView } from "./memberSections";
 import type { ScopedModerationTarget } from "./scopedModerationActions";
 import {
   canManageScopedMemberRoles,
@@ -125,16 +127,15 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
     position: ContextMenuPosition;
     anchor: HTMLElement | null;
   } | null>(null);
-  const items = memberMenuItems(view, context, text);
+  const [rolesShown, setRolesShown] = useState(false);
+  const items = memberMenuItems(view, context, text, () => setRolesShown(true));
   // An offline member's name is dimmed like the rest of the row, so it wears no role colour.
   const nameColor = useRoleColor(view.presence === "offline" ? null : view.look.color);
   const tag = view.isOwner
     ? { kind: "owner", label: text.ownerBadge }
     : view.isAdmin
       ? { kind: "admin", label: text.adminBadge }
-      : view.roles[0] !== undefined
-        ? { kind: "role", label: view.roles[0].name }
-        : null;
+      : null;
 
   let status = "";
   if (view.isLocal) {
@@ -179,6 +180,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
         data-presence={view.presence}
         data-path={path ?? undefined}
         data-self={view.isLocal ? "" : undefined}
+        data-has-role-chips={tag !== null || view.roles.length > 0 ? "" : undefined}
         onContextMenu={openMenuFromPointer}
         onKeyDown={openMenuFromKeyboard}
         style={
@@ -221,17 +223,40 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
                 {admin.youTag}
               </span>
             )}
-            {tag !== null && (
-              <span
-                data-scope="space-members"
-                data-part="role"
-                data-role={tag.kind}
-                lang={tag.kind === "role" ? userTextLang(tag.label) : undefined}
-              >
-                {tag.label}
-              </span>
-            )}
           </span>
+          {(tag !== null || view.roles.length > 0) && (
+            <span data-scope="space-members" data-part="role-chips" style={{ height: MEMBER_ROLE_CHIP_HEIGHT }}>
+              {tag !== null && (
+                <span data-scope="space-members" data-part="role-chip" data-role={tag.kind}>
+                  {tag.label}
+                </span>
+              )}
+              {view.roles.slice(0, 2).map((role) => (
+                <span
+                  key={role.roleId}
+                  data-scope="space-members"
+                  data-part="role-chip"
+                  data-role="role"
+                  lang={userTextLang(role.name)}
+                  title={role.name}
+                >
+                  {role.name}
+                </span>
+              ))}
+              {view.roles.length > 2 && (
+                <button
+                  type="button"
+                  data-scope="space-members"
+                  data-part="role-more"
+                  aria-label={text.memberRolesLabel(view.name)}
+                  tabIndex={tabIndex}
+                  onClick={() => setRolesShown(true)}
+                >
+                  +{view.roles.length - 2}
+                </button>
+              )}
+            </span>
+          )}
           {status !== "" && (
             <span data-scope="space-members" data-part="sub">
               <span data-scope="space-members" data-part="sub-status">
@@ -268,6 +293,17 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
         </span>
         <MemberTools view={view} items={items} tabIndex={tabIndex} context={context} />
       </div>
+      <HubDialog
+        open={rolesShown}
+        onClose={() => setRolesShown(false)}
+        title={text.memberRolesLabel(view.name)}
+        closeLabel={messages.common.close}
+        size="sm"
+        initialFocus="close"
+        focusFallback={() => memberRowOf(view.accountId)}
+      >
+        <ScopedMemberHeldRoles roles={view.roles} />
+      </HubDialog>
       {menu !== null && (
         <HubContextMenuLayer
           label={text.memberActions(view.name)}
@@ -293,7 +329,12 @@ function memberRowOf(accountId: string): HTMLElement | null {
  * own row, else `scopedMemberMenuActions` for this member, each behind its
  * confirmation. Nothing before the reader's standing is known.
  */
-export function memberMenuItems(view: MemberView, context: MemberRowContext, text: SpacesText): HubMenuEntry[] {
+export function memberMenuItems(
+  view: MemberView,
+  context: MemberRowContext,
+  text: SpacesText,
+  onViewRoles?: () => void,
+): HubMenuEntry[] {
   const { moderation, standing, onModerate, onTransfer } = context;
   const member = view.member;
   const items: HubMenuEntry[] = [];
@@ -304,6 +345,14 @@ export function memberMenuItems(view: MemberView, context: MemberRowContext, tex
     for (const action of memberRelationActions(context.relationOf(accountId))) {
       items.push(relationItem(action, () => context.onRelation(action, accountId, view.name), text, sending));
     }
+  }
+  if (view.roles.length > 0 && onViewRoles !== undefined) {
+    items.push({
+      id: "viewRoles",
+      label: text.memberRolesLabel(view.name),
+      icon: <Tags aria-hidden="true" size={15} />,
+      onSelect: onViewRoles,
+    });
   }
   const gatedFrom = items.length;
   if (moderation !== null && member.isLocal && !member.isOwner && moderation.canLeave) {

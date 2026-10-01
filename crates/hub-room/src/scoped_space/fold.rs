@@ -193,9 +193,11 @@
 //! seen another is read off the highest position of each Space-scope chain in
 //! its causal past, the measure a denial's cutoffs state explicitly.
 //!
-//! An operation that would grant a bit its author lacks at its position,
-//! that assigns a role to its own author or adds bits to a role its author
-//! holds, or that assigns to or alters an Admin or the owner, has no effect.
+//! An operation that would grant a bit its author lacks at its position has
+//! no effect. Within held bits, an issuer may assign itself a role or update
+//! a held role. Only the owner changes the owner's roles; the owner or a
+//! standing Admin changes an Admin's roles. Holding every assignable bit
+//! through roles does not make an issuer an Admin.
 //! Each governance pass enforces from its start the role updates, deletions
 //! and removals the previous pass admitted, as it does denials.
 //!
@@ -5801,6 +5803,24 @@ fn admin_seen_at(state: &ScopedSpaceState, place: &ScopedSpacePlace, account: Ac
     grant_seen_at(state, place, None, account)
 }
 
+/// An issuer's Admin class at its position, kept against concurrent removals.
+/// The class comes from an appointment, never from a role's permission mask.
+fn author_is_admin(state: &ScopedSpaceState, operation: &SignedRoomScopedOperation) -> bool {
+    let MembershipAt::Member(ended) = membership_at(state, operation) else {
+        return false;
+    };
+    let author = operation.unsigned.id_body.author_account_id;
+    let place = ScopedSpacePlace::of(state, operation);
+    let view = RoleView::new(state, operation);
+    state.role_grants.values().any(|grant| {
+        grant.role_id.is_none()
+            && grant.account_id == author
+            && !ended.contains(&grant.membership_operation_id)
+            && place.has_seen(&grant.place)
+            && !view.removed(grant)
+    })
+}
+
 /// Whether an unassignment of `role_id` (an Admin removal for `None`) from
 /// `account` the fold knows of is concurrent with the addition at `place`:
 /// neither had seen the other, and removal beats a concurrent addition (ADR
@@ -6307,33 +6327,20 @@ fn authorize_role_defined(
 /// Replaces a role's name and mask (ADR 0055 plan slice S33a, owner
 /// decision 30). The role must stand for the update (see
 /// [`role_standing`]); it needs `manage_roles`, and has no effect when its
-/// author does not hold every bit of the new mask at its position, nor when
-/// it adds bits to a role its author holds as it had seen it -- which would
-/// keep those bits for the author through the loss of whatever else gave
-/// them. A concurrent deletion leaves an update standing: the role is gone
-/// either way.
+/// author does not hold every bit of the new mask at its position. This
+/// applies to a held role too: concurrent revocation of a source providing
+/// a new bit takes it from the update. A concurrent deletion leaves an
+/// update standing: the role is gone either way.
 fn authorize_role_updated(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
     action: &RoomRoleUpdatedAction,
 ) -> ScopedAuthorization {
     let place = ScopedSpacePlace::of(state, operation);
-    let role = match role_standing(state, operation, action.role_id, &place) {
-        Ok(role) => role,
-        Err(verdict) => return verdict,
-    };
-    let verdict = require_grant(state, operation, action.permissions);
-    if verdict != ScopedAuthorization::Admit {
+    if let Err(verdict) = role_standing(state, operation, action.role_id, &place) {
         return verdict;
     }
-    let author = operation.unsigned.id_body.author_account_id;
-    let current = RoleView::new(state, operation).role_mask(&role);
-    let adds = !current.contains(action.permissions);
-    let holds = grant_seen_at(state, &place, Some(action.role_id), author);
-    if adds && holds {
-        return ScopedAuthorization::NoEffect(ScopedRejectReason::RoleSelfEscalation);
-    }
-    ScopedAuthorization::Admit
+    require_grant(state, operation, action.permissions)
 }
 
 /// Deletes a role (ADR 0055 plan slice S33a, owner decision 30): the role
@@ -6364,10 +6371,9 @@ fn authorize_role_deleted(
 /// effect when its author does not hold every bit of the role's mask at its
 /// position; when a deletion of the role, or an unassignment of it from the
 /// subject, is concurrent with it, since removal beats a concurrent
-/// addition; when it assigns to the owner or to an Admin its author had
-/// seen (plan slice S38: the owner its author had seen own the Space); and
-/// when it assigns to its own author, which could keep bits for the author
-/// through the loss of whatever else gave them.
+/// addition; or when its issuer lacks the class needed to act on the subject.
+/// An Owner subject requires the owner; an Admin subject requires the owner
+/// or a standing Admin. Self assignment follows the same held-bit rule.
 fn authorize_role_assigned(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -6395,11 +6401,12 @@ fn authorize_role_assigned(
     if deleted_concurrently || removed_concurrently(state, &place, Some(action.role_id), subject) {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::ConcurrentRemoval);
     }
-    if state.owner_seen_at(&place) == Some(subject) || admin_seen_at(state, &place, subject) {
+    let by_owner = state.owned_link(operation).is_ok();
+    if !by_owner && state.owner_facing(&place, subject) {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
     }
-    if subject == operation.unsigned.id_body.author_account_id {
-        return ScopedAuthorization::NoEffect(ScopedRejectReason::RoleSelfEscalation);
+    if !by_owner && !author_is_admin(state, operation) && admin_seen_at(state, &place, subject) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
     }
     ScopedAuthorization::Admit
 }
@@ -6408,8 +6415,8 @@ fn authorize_role_assigned(
 /// the assignment it had seen: `Pending` until that is admitted, rejected
 /// when it is no assignment of this room or the unassignment had not seen
 /// it, and without effect when the assignment has none. It needs
-/// `manage_roles`, and has no effect when its subject is an Admin its author
-/// had seen, unless the owner authored it. It ends every assignment of that
+/// `manage_roles`, and requires the same Owner/Admin subject hierarchy as
+/// assignment. It ends every assignment of that
 /// role to that subject it does not causally precede (see
 /// [`ScopedRoleRemoval::ends`]).
 fn authorize_role_unassigned(
@@ -6439,7 +6446,9 @@ fn authorize_role_unassigned(
     let by_owner = state.owned_link(operation).is_ok();
     if verdict == ScopedAuthorization::Admit
         && !by_owner
-        && admin_seen_at(state, &place, grant.account_id)
+        && (state.owner_facing(&place, grant.account_id)
+            || (!author_is_admin(state, operation)
+                && admin_seen_at(state, &place, grant.account_id)))
     {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
     }

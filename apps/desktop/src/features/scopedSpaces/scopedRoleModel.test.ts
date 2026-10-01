@@ -123,12 +123,18 @@ describe("granting permissions", () => {
 });
 
 describe("member row controls", () => {
-  it("offers Manage roles to a manage_roles holder on every row but its own, the owner's and an Admin's", () => {
+  it("allows role managers to manage themselves and reserves privileged roles for the right class", () => {
     expect(canManageScopedMemberRoles(ROLE_MANAGER, member())).toBe(true);
     expect(canManageScopedMemberRoles(OWNER, member())).toBe(true);
-    expect(canManageScopedMemberRoles(ROLE_MANAGER, member({ isLocal: true }))).toBe(false);
+    expect(canManageScopedMemberRoles(ROLE_MANAGER, member({ isLocal: true }))).toBe(true);
     expect(canManageScopedMemberRoles(ROLE_MANAGER, member({ isOwner: true }))).toBe(false);
-    expect(canManageScopedMemberRoles(OWNER, member({ isAdmin: true }))).toBe(false);
+    expect(canManageScopedMemberRoles(OWNER, member({ isAdmin: true }))).toBe(true);
+    expect(canManageScopedMemberRoles(OWNER, member({ isLocal: true, isOwner: true }))).toBe(true);
+    expect(canManageScopedMemberRoles(ROLE_MANAGER, member({ isAdmin: true }))).toBe(false);
+    const admin = { isOwner: false, isAdmin: true, permissions: SCOPED_PERMISSIONS };
+    expect(canManageScopedMemberRoles(admin, member({ isAdmin: true }))).toBe(true);
+    expect(canManageScopedMemberRoles(admin, member({ isOwner: true }))).toBe(false);
+    expect(canManageScopedMemberRoles({ ...admin, isAdmin: false }, member({ isAdmin: true }))).toBe(false);
     expect(canManageScopedMemberRoles(MEMBER, member())).toBe(false);
   });
 

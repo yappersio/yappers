@@ -7,6 +7,7 @@ import type {
   ScopedRoleLook,
   ScopedRoleSummary,
 } from "../../bridge/scopedRolesBridge";
+import { SCOPED_PERMISSIONS } from "../../bridge/scopedValidation";
 
 import { readRoleColorDraft, roleColorText } from "./roleColor";
 
@@ -81,6 +82,19 @@ export function roleFormPermissions(
   carried: readonly ScopedPermission[],
 ): ScopedPermission[] {
   return ticked.filter((permission) => held.includes(permission) || carried.includes(permission));
+}
+
+/** The full-mask shortcut is available only while every bit is still held. */
+export function roleFormAllPermissions(
+  ticked: readonly ScopedPermission[],
+  held: readonly ScopedPermission[],
+  carried: readonly ScopedPermission[],
+  checked: boolean,
+): ScopedPermission[] {
+  if (!SCOPED_PERMISSIONS.every((permission) => held.includes(permission))) {
+    return roleFormPermissions(ticked, held, carried);
+  }
+  return checked ? [...SCOPED_PERMISSIONS] : [];
 }
 
 /** What the colour text says about the look a save would send. */

@@ -5,7 +5,7 @@ import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
 
-import { ScopedMemberRolesControl, ScopedMemberRolesList } from "./ScopedMemberRolesControl";
+import { ScopedMemberHeldRoles, ScopedMemberRolesControl, ScopedMemberRolesList } from "./ScopedMemberRolesControl";
 import type { ScopedQueryEntry, ScopedSpaceRolesEntry } from "./scopedSpaceQueryStore";
 
 const SPACE_ID = "a".repeat(64);
@@ -71,6 +71,18 @@ const ROLES: ScopedSpaceRolesEntry = {
     },
   ],
 };
+
+it("shows every held role in rank order without offering assignments", () => {
+  const html = renderToStaticMarkup(
+    <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+      <ScopedMemberHeldRoles roles={ROLES.roles} />
+    </I18nProvider>,
+  );
+  expect(html.indexOf(">Moderators<")).toBeLessThan(html.indexOf(">Helpers<"));
+  expect(html.indexOf(">Helpers<")).toBeLessThan(html.indexOf(">Keepers<"));
+  expect(html).not.toContain("<input");
+  expect(html).not.toContain("<button");
+});
 
 function renderList({
   member = MEMBER,

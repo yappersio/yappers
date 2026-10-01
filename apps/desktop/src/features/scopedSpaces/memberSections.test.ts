@@ -430,7 +430,7 @@ describe("the list geometry", () => {
   it("places headings and rows at the concept's fixed heights, with the gap above later headings", () => {
     const items = memberListItems(sections);
     expect(items.map((item) => item.kind)).toEqual(["head", "row", "row", "row", "row", "head", "row"]);
-    expect(memberItemOffsets(items, sky)).toEqual([0, 24, 68, 112, 156, 200, 238]);
+    expect(memberItemOffsets(items, sky)).toEqual([0, 24, 88, 152, 216, 260, 298]);
   });
 
   it("drops the headings when asked", () => {
@@ -530,8 +530,8 @@ describe("the list geometry", () => {
     const places = new Map(before.items.map((item, index) => [item.key, before.offsets[index] ?? 0]));
     const shifts = memberRowShifts(places, after.items, after.offsets);
     // One row more above: the Offline heading and the row under it both glide down that row's height.
-    expect(shifts.get("head:offline")).toBe(-sky.row);
-    expect(shifts.get(`row:${STRANGER}`)).toBe(-sky.row);
+    expect(shifts.get("head:offline")).toBe(-(sky.row + 20));
+    expect(shifts.get(`row:${STRANGER}`)).toBe(-(sky.row + 20));
     expect(shifts.has("head:online")).toBe(false);
     expect(shifts.has(`row:${OWNER}`)).toBe(false);
     // Strictly increasing after the change, so nothing the glide starts from overlaps.

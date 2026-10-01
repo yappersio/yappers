@@ -13,6 +13,19 @@ import { scopedRoleToggleEnabled } from "./scopedRoleModel";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
 
+/** Every held role in live rank order, without assignment controls. */
+export function ScopedMemberHeldRoles({ roles }: { roles: readonly ScopedRoleSummary[] }) {
+  return (
+    <ul data-scope="space-member-roles" data-part="list">
+      {roles.map((role) => (
+        <li key={role.roleId} data-scope="space-member-roles" data-part="item">
+          <ScopedRoleLabel role={role} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /**
  * "Manage roles" on one member's row (design-system 10.4, ADR 0055 plan
  * slice S36b): a popover of the Space's roles as checkboxes, each checked

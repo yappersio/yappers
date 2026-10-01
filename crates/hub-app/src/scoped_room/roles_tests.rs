@@ -1045,10 +1045,9 @@ fn role_refusals_are_typed_and_author_nothing() {
 
 /// Escalation is refused before anything is signed (ADR 0055 owner decision
 /// 30): a manager whose role gives it `manage_roles` and `kick` defines and
-/// hands out roles within those bits and renames its own role, but may not
-/// put or hand out a bit it lacks, raise its own role, assign itself, touch
-/// the owner, or assign to, unassign from or kick an Admin -- which the
-/// owner may still clear of a role.
+/// hands out roles within those bits and renames its own role. It can
+/// self-assign or update a held role within its current bits, but cannot
+/// grant a bit it lacks, touch the owner or change an Admin's roles.
 #[test]
 fn escalation_is_refused_before_signing() {
     let owner = TestAccount::create("s33b-escalate-owner");
@@ -1101,6 +1100,21 @@ fn escalation_is_refused_before_signing() {
     manager_rooms
         .assign_role(device, room_id, kick_crew, bob_account, 2_120)
         .expect("the manager hands out a role within its bits");
+    let raised = manager_bits.union(RoomPermissions::VIEW_CHANNEL);
+    manager_rooms
+        .update_role(
+            device,
+            room_id,
+            managers,
+            "Leads",
+            raised,
+            Default::default(),
+            2_130,
+        )
+        .expect("the manager adds a default bit it already holds to its own role");
+    manager_rooms
+        .assign_role(device, room_id, kick_crew, manager_account, 2_140)
+        .expect("self assignment within the current held bits is allowed");
     let before = space_operation_count(&manager, room_id);
 
     let exceeds = ScopedRejectReason::RoleGrantExceedsAuthor;
@@ -1132,23 +1146,21 @@ fn escalation_is_refused_before_signing() {
         manager_rooms.assign_role(device, room_id, banners, bob_account, 2_220),
         exceeds
     ));
-    let escalation = ScopedRejectReason::RoleSelfEscalation;
-    let raised = manager_bits.union(RoomPermissions::VIEW_CHANNEL);
     assert!(is_rejected(
         manager_rooms.update_role(
             device,
             room_id,
             managers,
             "Leads",
-            raised,
+            raised.union(ban),
             Default::default(),
             2_230,
         ),
-        escalation
+        exceeds
     ));
     assert!(is_rejected(
-        manager_rooms.assign_role(device, room_id, kick_crew, manager_account, 2_240),
-        escalation
+        manager_rooms.assign_role(device, room_id, banners, manager_account, 2_240),
+        exceeds
     ));
     let privileged = ScopedRejectReason::PrivilegedSubject;
     assert!(is_rejected(
@@ -1191,6 +1203,315 @@ fn escalation_is_refused_before_signing() {
         .unassign_role(owner_device, room_id, kick_crew, bob_account, 2_500)
         .expect("the owner clears an Admin's role");
     assert!(member_of(&owner, room_id, bob_account).role_ids.is_empty());
+}
+
+#[test]
+fn owner_and_admin_roles_survive_admin_demotion_in_app_queries() {
+    let owner = TestAccount::create("t54-owner-roles");
+    let admin = TestAccount::create("t54-admin-roles");
+    let (room_id, _) = room_with_members(&owner, &[&admin], 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let role = rooms
+        .define_role(
+            owner.device(),
+            room_id,
+            "Crew",
+            RoomPermissions::KICK,
+            Default::default(),
+            2_000,
+        )
+        .unwrap();
+    rooms
+        .assign_role(owner.device(), room_id, role, owner.account_id(), 2_010)
+        .expect("owner may hold a role");
+    rooms
+        .appoint_admin(owner.device(), room_id, admin.account_id(), 2_020)
+        .unwrap();
+    rooms
+        .assign_role(owner.device(), room_id, role, admin.account_id(), 2_030)
+        .expect("Admin may hold a role");
+    assert_eq!(
+        member_of(&owner, room_id, owner.account_id()).role_ids,
+        vec![role]
+    );
+    assert_eq!(
+        member_of(&owner, room_id, admin.account_id()).role_ids,
+        vec![role]
+    );
+    assert_eq!(
+        roles_of(&owner, room_id)
+            .iter()
+            .find(|summary| summary.role_id == role)
+            .unwrap()
+            .member_count,
+        2
+    );
+    rooms
+        .remove_admin(owner.device(), room_id, admin.account_id(), 2_040)
+        .unwrap();
+    let member = member_of(&owner, room_id, admin.account_id());
+    assert!(!member.is_admin);
+    assert_eq!(member.role_ids, vec![role]);
+    import_space(&owner, &admin, room_id);
+    assert_eq!(
+        summary_of(&admin, room_id).permissions,
+        authoring::DEFAULT_MEMBER_PERMISSIONS.union(RoomPermissions::KICK)
+    );
+    assert_eq!(
+        member_of(&admin, room_id, admin.account_id()).role_ids,
+        vec![role]
+    );
+}
+
+#[test]
+fn legacy_role_unassignment_without_owner_read_survives_reopen_and_owner_transfer() {
+    use hub_core::room_scoped_governance::{SpaceField, SubjectKey, decode_governance_record};
+
+    let owner = TestAccount::create("t54-reopen-owner");
+    let manager = TestAccount::create("t54-reopen-manager");
+    let target = TestAccount::create("t54-reopen-target");
+    let (room_id, _) = room_with_members(&owner, &[&manager, &target], 1_000);
+    for peer in [&manager, &target] {
+        let authority = peer
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap();
+        owner
+            .app
+            .scoped_rooms()
+            .persist_peer_account_authority(&authority)
+            .unwrap();
+    }
+    make_manager(&owner, &manager, &[&manager], room_id, 2_000);
+    let role = owner
+        .app
+        .scoped_rooms()
+        .define_role(
+            owner.device(),
+            room_id,
+            "Badge",
+            RoomPermissions::BAN,
+            Default::default(),
+            2_020,
+        )
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .assign_role(owner.device(), room_id, role, target.account_id(), 2_030)
+        .unwrap();
+    import_space(&owner, &manager, room_id);
+    let removed = manager
+        .app
+        .scoped_rooms()
+        .unassign_role(manager.device(), room_id, role, target.account_id(), 2_040)
+        .unwrap()[0];
+    let scope = authoring::space_scope(room_id);
+    let saved = authoring::find_scope_operation(manager.app.store(), scope, removed)
+        .unwrap()
+        .unwrap();
+    let record = decode_governance_record(&saved).unwrap();
+    assert!(
+        record
+            .header
+            .reads
+            .as_slice()
+            .iter()
+            .all(|read| read.subject != SubjectKey::SpaceField(SpaceField::Owner))
+    );
+    import_space(&manager, &owner, room_id);
+    assert!(
+        member_of(&owner, room_id, target.account_id())
+            .role_ids
+            .is_empty()
+    );
+    let reassigned = owner
+        .app
+        .scoped_rooms()
+        .assign_role(owner.device(), room_id, role, target.account_id(), 2_050)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .transfer_ownership(owner.device(), room_id, target.account_id(), 2_060)
+        .unwrap();
+    let TestAccount {
+        _dir: directory,
+        app,
+        unlocked,
+        identity,
+    } = owner;
+    drop(unlocked);
+    drop(app);
+    let reopened = Arc::new(
+        HubApp::open(Some(directory.path()))
+            .expect("legacy signed header opens without a format migration"),
+    );
+    assert_eq!(
+        reopened
+            .store()
+            .local_identity()
+            .unwrap()
+            .unwrap()
+            .account_id(),
+        identity.account_id()
+    );
+    let loaded = authoring::find_scope_operation(reopened.store(), scope, removed)
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded, saved, "the stored signed operation is unchanged");
+    let state = governance::state(&reopened, room_id).unwrap();
+    assert_eq!(state.owner_account_id(), Some(target.account_id()));
+    assert_eq!(
+        state.role_assignments(target.account_id(), role),
+        BTreeSet::from([reassigned])
+    );
+    let operations = authoring::fetch_scope_operations(reopened.store(), scope).unwrap();
+    let report = manager
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, operations, Vec::new())
+        .unwrap();
+    assert!(report.rejected.is_empty());
+    let before = space_operation_count(&manager, room_id);
+    assert!(is_rejected(
+        manager.app.scoped_rooms().unassign_role(
+            manager.device(),
+            room_id,
+            role,
+            target.account_id(),
+            2_070
+        ),
+        ScopedRejectReason::PrivilegedSubject
+    ));
+    assert_eq!(space_operation_count(&manager, room_id), before);
+}
+
+#[test]
+fn app_role_subject_hierarchy_uses_classes_not_a_full_permission_mask() {
+    let owner = TestAccount::create("t54-hierarchy-owner");
+    let admin = TestAccount::create("t54-hierarchy-admin");
+    let other_admin = TestAccount::create("t54-hierarchy-other-admin");
+    let manager = TestAccount::create("t54-hierarchy-full-manager");
+    let (room_id, _) = room_with_members(&owner, &[&admin, &other_admin, &manager], 1_000);
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .appoint_admin(owner.device(), room_id, admin.account_id(), 2_000)
+        .unwrap();
+    rooms
+        .appoint_admin(owner.device(), room_id, other_admin.account_id(), 2_010)
+        .unwrap();
+    let badge = rooms
+        .define_role(
+            owner.device(),
+            room_id,
+            "Badge",
+            RoomPermissions::KICK,
+            Default::default(),
+            2_020,
+        )
+        .unwrap();
+    let all = rooms
+        .define_role(
+            owner.device(),
+            room_id,
+            "All regular bits",
+            RoomPermissions::ALL_ASSIGNABLE,
+            Default::default(),
+            2_030,
+        )
+        .unwrap();
+    rooms
+        .assign_role(owner.device(), room_id, all, manager.account_id(), 2_040)
+        .unwrap();
+    rooms
+        .assign_role(owner.device(), room_id, badge, owner.account_id(), 2_050)
+        .unwrap();
+    rooms
+        .assign_role(
+            owner.device(),
+            room_id,
+            badge,
+            other_admin.account_id(),
+            2_060,
+        )
+        .unwrap();
+    let second = rooms
+        .define_role(
+            owner.device(),
+            room_id,
+            "Second badge",
+            RoomPermissions::BAN,
+            Default::default(),
+            2_070,
+        )
+        .unwrap();
+    for target in [&admin, &other_admin, &manager] {
+        import_space(&owner, target, room_id);
+    }
+    assert!(!member_of(&manager, room_id, manager.account_id()).is_admin);
+    assert_eq!(
+        summary_of(&manager, room_id).permissions,
+        RoomPermissions::ALL_ASSIGNABLE
+    );
+    let manager_rooms = manager.app.scoped_rooms();
+    let before = space_operation_count(&manager, room_id);
+    for subject in [
+        owner.account_id(),
+        admin.account_id(),
+        other_admin.account_id(),
+    ] {
+        assert!(is_rejected(
+            manager_rooms.assign_role(manager.device(), room_id, second, subject, 2_080),
+            ScopedRejectReason::PrivilegedSubject
+        ));
+        assert!(is_rejected(
+            manager_rooms.unassign_role(manager.device(), room_id, badge, subject, 2_090),
+            ScopedRejectReason::PrivilegedSubject
+        ));
+    }
+    assert_eq!(space_operation_count(&manager, room_id), before);
+    let admin_rooms = admin.app.scoped_rooms();
+    admin_rooms
+        .assign_role(admin.device(), room_id, badge, admin.account_id(), 2_100)
+        .expect("Admin self assignment within held bits");
+    admin_rooms
+        .assign_role(
+            admin.device(),
+            room_id,
+            second,
+            other_admin.account_id(),
+            2_110,
+        )
+        .expect("an Admin can edit another Admin's roles");
+    admin_rooms
+        .unassign_role(
+            admin.device(),
+            room_id,
+            badge,
+            other_admin.account_id(),
+            2_120,
+        )
+        .expect("an Admin can remove another Admin's role");
+    let before = space_operation_count(&admin, room_id);
+    assert!(is_rejected(
+        admin_rooms.assign_role(admin.device(), room_id, second, owner.account_id(), 2_130),
+        ScopedRejectReason::PrivilegedSubject
+    ));
+    assert!(is_rejected(
+        admin_rooms.unassign_role(admin.device(), room_id, badge, owner.account_id(), 2_140),
+        ScopedRejectReason::PrivilegedSubject
+    ));
+    assert_eq!(space_operation_count(&admin, room_id), before);
+    assert_eq!(
+        member_of(&admin, room_id, owner.account_id()).role_ids,
+        vec![badge]
+    );
+    assert_eq!(
+        member_of(&admin, room_id, other_admin.account_id()).role_ids,
+        vec![second]
+    );
 }
 
 /// A moderator whose role gives it `kick` alone kicks a member (ADR 0055

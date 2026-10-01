@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
+import { SCOPED_PERMISSIONS } from "../../bridge/scopedValidation";
 
 import {
   EMPTY_ROLE_FORM,
+  roleFormAllPermissions,
   roleFormDirty,
   roleFormLook,
   roleFormPermissions,
@@ -107,6 +109,25 @@ describe("roleFormPermissions", () => {
   it("unticks a permission ticked while it was held and lost since, which the box can no longer take back", () => {
     expect(roleFormPermissions(["kick", "unban"], ["kick", "manage_roles"], ["kick"])).toEqual(["kick"]);
     expect(roleFormPermissions(["kick", "unban"], ["manage_roles"], ["kick"])).toEqual(["kick"]);
+  });
+});
+
+describe("roleFormAllPermissions", () => {
+  it("selects and clears the full mask without changing the Admin class", () => {
+    expect(roleFormAllPermissions(["kick"], SCOPED_PERMISSIONS, [], true)).toEqual(SCOPED_PERMISSIONS);
+    expect(roleFormAllPermissions(SCOPED_PERMISSIONS, SCOPED_PERMISSIONS, [], false)).toEqual([]);
+  });
+
+  it("cannot add missing bits or bulk-clear carried bits after the issuer loses permission", () => {
+    for (const checked of [true, false]) {
+      expect(roleFormAllPermissions(["kick", "ban", "unban"], ["kick"], ["ban"], checked)).toEqual([
+        "kick", "ban",
+      ]);
+    }
+    const all = roleFormAllPermissions([], SCOPED_PERMISSIONS, [], true);
+    expect(roleFormPermissions(all, ["view_channel", "manage_roles"], [])).toEqual([
+      "manage_roles", "view_channel",
+    ]);
   });
 });
 

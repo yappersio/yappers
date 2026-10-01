@@ -284,9 +284,18 @@
   display: none;
 }
 
-[data-scope="space-members"][data-part="role"] {
-  flex: none;
-  max-width: 96px;
+[data-scope="space-members"][data-part="role-chips"] {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+[data-scope="space-members"][data-part="role-chip"],
+[data-scope="space-members"][data-part="role-more"] {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 88px;
   overflow: hidden;
   padding: 2px 5px;
   border-radius: var(--hub-radius-badge);
@@ -297,6 +306,30 @@
   letter-spacing: var(--hub-type-badge-tracking);
   text-overflow: ellipsis;
   text-transform: var(--hub-type-badge-case);
+  white-space: nowrap;
+}
+
+[data-scope="space-members"][data-part="role-chip"]:is([data-role="owner"], [data-role="admin"]),
+[data-scope="space-members"][data-part="role-more"] {
+  flex: none;
+}
+
+[data-scope="space-members"][data-part="role-more"] {
+  border: 0;
+  cursor: pointer;
+}
+
+[data-scope="space-members"][data-part="role-more"]:focus-visible {
+  outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
+  outline-offset: var(--hub-focus-offset);
+}
+
+/* Reserve the action column so hover controls cannot cover role chips. */
+[data-scope="space-members"][data-part="row"][data-has-role-chips]
+  [data-scope="space-members"][data-part="tools"] {
+  position: static;
+  flex: none;
+  transform: none;
 }
 
 [data-scope="space-members"][data-part="sub"] {
@@ -969,7 +1002,8 @@
     box-shadow: inset 0 0 0 2px GrayText, 0 0 0 1px CanvasText;
   }
 
-  [data-scope="space-members"][data-part="role"],
+  [data-scope="space-members"][data-part="role-chip"],
+  [data-scope="space-members"][data-part="role-more"],
   [data-scope="space-members"][data-part="you-tag"] {
     border: 1px solid CanvasText;
   }

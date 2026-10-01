@@ -428,7 +428,7 @@ describe("ScopedMemberPanel roles and Admins", () => {
     expect(html).toContain(">Admin<");
   });
 
-  it("offers a manage_roles holder Manage roles on every row but its own, the owner's and an Admin's", () => {
+  it("offers a manage_roles holder Manage roles on its own and other regular rows", () => {
     const html = render(
       false,
       membersSeenBy(LOCAL_ACCOUNT_ID),
@@ -437,12 +437,12 @@ describe("ScopedMemberPanel roles and Admins", () => {
       rolesEntry,
     );
     expect(html).toContain(manageRolesLabel(OTHER_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
-    expect(html).not.toContain(manageRolesLabel(LOCAL_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
+    expect(html).toContain(manageRolesLabel(LOCAL_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
     expect(html).not.toContain(manageRolesLabel(OWNER_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
     expect(html).not.toContain(manageRolesLabel(ADMIN_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
   });
 
-  it("offers the owner Manage roles on every row but its own and an Admin's", () => {
+  it("offers the owner Manage roles on its own and Admin rows too", () => {
     const html = render(
       true,
       membersSeenBy(OWNER_ACCOUNT_ID),
@@ -452,8 +452,21 @@ describe("ScopedMemberPanel roles and Admins", () => {
     );
     expect(html).toContain(manageRolesLabel(LOCAL_ACCOUNT_ID, OWNER_ACCOUNT_ID));
     expect(html).toContain(manageRolesLabel(OTHER_ACCOUNT_ID, OWNER_ACCOUNT_ID));
-    expect(html).not.toContain(manageRolesLabel(OWNER_ACCOUNT_ID, OWNER_ACCOUNT_ID));
-    expect(html).not.toContain(manageRolesLabel(ADMIN_ACCOUNT_ID, OWNER_ACCOUNT_ID));
+    expect(html).toContain(manageRolesLabel(OWNER_ACCOUNT_ID, OWNER_ACCOUNT_ID));
+    expect(html).toContain(manageRolesLabel(ADMIN_ACCOUNT_ID, OWNER_ACCOUNT_ID));
+  });
+
+  it("offers an Admin roles on Admin rows while keeping the owner protected", () => {
+    const html = render(
+      false,
+      membersSeenBy(ADMIN_ACCOUNT_ID),
+      moderationEntry(moderatorStanding),
+      SCOPED_PERMISSIONS,
+      rolesEntry,
+    );
+    expect(html).toContain(manageRolesLabel(ADMIN_ACCOUNT_ID, ADMIN_ACCOUNT_ID));
+    expect(html).toContain(manageRolesLabel(OTHER_ACCOUNT_ID, ADMIN_ACCOUNT_ID));
+    expect(html).not.toContain(manageRolesLabel(OWNER_ACCOUNT_ID, ADMIN_ACCOUNT_ID));
   });
 
   it("offers no role control to a member without manage_roles", () => {
@@ -718,7 +731,7 @@ describe("ScopedMemberSections windowing", () => {
     const { items, html } = renderWindowed(null);
     expect(items).toHaveLength(201);
     expect(html).toContain("data-windowed");
-    expect(html).toContain(`height:${metrics.head + 200 * metrics.row}px`);
+    expect(html).toContain(`height:${metrics.head + 200 * metrics.row + 20}px`);
     const rows = html.split('data-part="row"').length - 1;
     expect(rows).toBeGreaterThan(10);
     expect(rows).toBeLessThan(40);
