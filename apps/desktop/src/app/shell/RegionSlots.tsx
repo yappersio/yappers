@@ -173,12 +173,16 @@ export interface ShellMetrics extends ShellOptIns {
   drawer: boolean;
 }
 
-/** The context column may dock while the stage keeps at least this much (design-system 9.8, px). */
+/**
+ * The context column may dock while the stage keeps at least this much (design-system 9.8, px),
+ * unless the experience names its own floor (`--hub-context-stage-min`, as Horizon does: its
+ * ornament track would otherwise keep the column from docking anywhere below 1440 px).
+ */
 export const STAGE_MIN_WITH_CONTEXT = 640;
 
 /**
  * Whether the context column docks: always from 1440 px, never below 1280,
- * and in between only while the stage keeps 640 px. `stage` is the stage's
+ * and in between only while the stage keeps `stageMin` px. `stage` is the stage's
  * measured width, which already leaves out the nav column, gutters, gaps and
  * any track a pack's layout adds; while the column is not docked, the width
  * it would take (`context`: its last docked width, the user's resize
@@ -190,10 +194,11 @@ export function shouldDockContext(
   docked: boolean,
   context: number,
   gap: number,
+  stageMin: number,
 ): boolean {
   if (size === "full" || size === "ultra") return true;
   if (size !== "wide") return false;
-  return (docked ? stage : stage - context - gap) >= STAGE_MIN_WITH_CONTEXT;
+  return (docked ? stage : stage - context - gap) >= stageMin;
 }
 
 const WIDE_METRICS: ShellMetrics = {

@@ -27,6 +27,7 @@ import {
   StageHeaderSlot,
   StageNoticeSlot,
   shouldDockContext,
+  STAGE_MIN_WITH_CONTEXT,
   type ShellMetrics,
 } from "./RegionSlots";
 import { shellRouteLabel, shellRouteOf } from "./shellRoute";
@@ -411,14 +412,23 @@ describe("stage frame", () => {
 
 describe("context column docking", () => {
   it("docks from 1440 px, never below 1280, and in between only while the stage keeps 640 px", () => {
-    expect(shouldDockContext("full", 500, false, 290, 12)).toBe(true);
-    expect(shouldDockContext("standard", 2000, false, 290, 12)).toBe(false);
-    // Horizon at 1280 px: a 918 px stage would keep 616 px beside a 290 px column.
-    expect(shouldDockContext("wide", 918, false, 290, 12)).toBe(false);
-    expect(shouldDockContext("wide", 960, false, 290, 12)).toBe(true);
+    const min = STAGE_MIN_WITH_CONTEXT;
+    expect(shouldDockContext("full", 500, false, 290, 12, min)).toBe(true);
+    expect(shouldDockContext("standard", 2000, false, 290, 12, min)).toBe(false);
+    // A 918 px stage would keep 616 px beside a 290 px column.
+    expect(shouldDockContext("wide", 918, false, 290, 12, min)).toBe(false);
+    expect(shouldDockContext("wide", 960, false, 290, 12, min)).toBe(true);
     // Docked, the measured stage already leaves the column out; a wide resize undocks.
-    expect(shouldDockContext("wide", 660, true, 290, 12)).toBe(true);
-    expect(shouldDockContext("wide", 336, true, 640, 12)).toBe(false);
+    expect(shouldDockContext("wide", 660, true, 290, 12, min)).toBe(true);
+    expect(shouldDockContext("wide", 336, true, 640, 12, min)).toBe(false);
+  });
+
+  it("docks Horizon's column through the wide band on its own 600 px floor, as the other looks dock", () => {
+    // Horizon at 1280 px: its ornament track leaves a 918 px stage, 616 px beside the column (T66).
+    expect(shouldDockContext("wide", 918, false, 290, 12, 600)).toBe(true);
+    expect(shouldDockContext("wide", 616, true, 290, 12, 600)).toBe(true);
+    expect(shouldDockContext("wide", 880, false, 290, 12, 600)).toBe(false);
+    expect(shouldDockContext("standard", 2000, false, 290, 12, 600)).toBe(false);
   });
 });
 

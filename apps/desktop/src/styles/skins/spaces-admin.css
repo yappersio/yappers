@@ -235,6 +235,11 @@
     padding: 0 10px 0 18px;
   }
 
+  /* Under the overlay sheet's own "Members" title the header keeps only the count and invite. */
+  #hub-shell-context-overlay [data-scope="space-members"][data-part="header"]:has([data-echo]) {
+    min-height: 44px;
+  }
+
   [data-scope="space-members"][data-part="heading"] {
     flex-direction: column;
     flex-wrap: nowrap;
@@ -339,23 +344,31 @@
     display: none;
   }
 
-  /* .sync: 12 from the edges, radius 20, 14 14 12, gap 12 */
+  /* .sync: 12 from the edges, radius 20. The owner's T66 folds it to one row that opens the
+     mesh card, so the member list keeps the height. */
   [data-scope="space-members"][data-part="foot"] {
     padding: 0 12px 12px;
   }
 
-  [data-scope="space-members"][data-part="sync-card"] {
-    min-height: 128px;
-    box-sizing: border-box;
-    padding: 14px 14px 12px;
+  [data-scope="space-members"]:is([data-part="mesh-summary"], [data-part="sync-card"]) {
     border-radius: 20px;
     background: var(--horizon-sync-bg, var(--hub-surface-raised));
     box-shadow: var(--horizon-sync-rim, inset 0 0 0 1px var(--hub-line-subtle));
   }
 
-  [data-scope="space-members"][data-part="sync-title"] {
-    margin: 1px 0 6px;
-    font: 650 13px/18px var(--hub-font-ui);
+  [data-scope="space-members"][data-part="mesh-summary"]:hover {
+    background:
+      linear-gradient(var(--hub-surface-hover), var(--hub-surface-hover)),
+      var(--horizon-sync-bg, var(--hub-surface-raised));
+  }
+
+  [data-scope="space-members"][data-part="mesh-title"] {
+    font-weight: 650;
+  }
+
+  [data-scope="space-members"][data-part="sync-card"] {
+    align-items: center;
+    padding: 12px 14px;
   }
 
   [data-scope="space-members"][data-part="sync-line"] {

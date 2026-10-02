@@ -67,6 +67,7 @@ import {
   ShellDrawerContext,
   ShellMetricsContext,
   shouldDockContext,
+  STAGE_MIN_WITH_CONTEXT,
   useContextColumnSuspended,
   useSlotLabel,
   type ContextColumnControl,
@@ -366,6 +367,7 @@ function useMeasuredMetrics(
         docked,
         dockedWidth ?? cssLength(style, "--hub-layout-aside-w"),
         cssLength(style, "--hub-layout-gap"),
+        cssLength(style, "--hub-context-stage-min") || STAGE_MIN_WITH_CONTEXT,
       );
       const optIns = readShellOptIns((property) => style.getPropertyValue(property).trim());
       const next = metricsFor(element.clientWidth, element.clientHeight, dock, optIns);

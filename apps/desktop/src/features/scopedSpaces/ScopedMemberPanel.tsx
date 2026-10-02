@@ -1,5 +1,5 @@
-import { RefreshCw, Search, ShieldCheck, TriangleAlert, UserPlus, X, Zap } from "lucide-react";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { ChevronDown, RefreshCw, Search, ShieldCheck, TriangleAlert, UserPlus, X, Zap } from "lucide-react";
+import { useCallback, useId, useMemo, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
 
 import { useSpacePresence } from "../../app/shell/spacePresence";
@@ -144,6 +144,7 @@ export function ScopedMemberPanel({
   const moderate = useScopedModeration(spaceId);
   const transfer = useScopedOwnershipTransfer(spaceId, spaceName);
   const [expanded, setExpanded] = useState(false);
+  const [meshOpen, setMeshOpen] = useState(false);
   const [finding, setFinding] = useState(false);
   const [query, setQuery] = useState("");
 
@@ -248,7 +249,12 @@ export function ScopedMemberPanel({
       <header data-scope="space-members" data-part="header">
         <div data-scope="space-members" data-part="heading">
           {experience === "relay" && spaceName !== "" && <SpaceKicker name={spaceName} />}
-          <h2 data-scope="space-members" data-part="title">
+          {/* The overlay sheet already titles itself "Members": the echo steps aside there. */}
+          <h2
+            data-scope="space-members"
+            data-part="title"
+            data-echo={title === text.memberPanelTitle ? "" : undefined}
+          >
             {title}
           </h2>
           {phase === "ready" && <MembersCount experience={experience} tally={tally} />}
@@ -257,7 +263,6 @@ export function ScopedMemberPanel({
           <InviteButton
             spaceId={spaceId}
             spaceName={spaceName}
-            canManageJoinPolicy={scopedSpaceCapabilities({ isOwner, permissions }).manageSpace}
             contacts={contacts}
           />
         )}
@@ -406,6 +411,8 @@ export function ScopedMemberPanel({
           tally={tally}
           collapsed={collapsed}
           onToggle={dialect.collapsible && tally.online !== null ? () => setExpanded((open) => !open) : null}
+          meshOpen={meshOpen}
+          onMeshToggle={() => setMeshOpen((open) => !open)}
         />
       )}
       {transfer.dialog}
@@ -561,6 +568,8 @@ function MembersFoot({
   tally,
   collapsed,
   onToggle,
+  meshOpen,
+  onMeshToggle,
 }: {
   dialect: MembersDialect;
   spaceId: string;
@@ -569,6 +578,9 @@ function MembersFoot({
   tally: MemberTally;
   collapsed: boolean;
   onToggle: (() => void) | null;
+  /** Horizon's sync foot shows its full mesh card. */
+  meshOpen: boolean;
+  onMeshToggle(): void;
 }) {
   const { messages } = useI18n();
   const admin = messages.spaceAdmin;
@@ -617,31 +629,7 @@ function MembersFoot({
     case "mesh":
       if (tally.online === null) return null;
       return (
-        <footer data-scope="space-members" data-part="foot" data-foot="mesh">
-          <section data-scope="space-members" data-part="sync-card" aria-label={admin.linkedPeers(linked)}>
-            <MeshArt direct={tally.direct} relayed={tally.relayed} />
-            <div data-scope="space-members" data-part="sync-body">
-              <p data-scope="space-members" data-part="sync-title">
-                {admin.linkedPeers(linked)}
-              </p>
-              <p data-scope="space-members" data-part="sync-line">
-                <Zap aria-hidden="true" size={12} />
-                {admin.directCount(tally.direct)}
-              </p>
-              {tally.relayed > 0 ? (
-                <p data-scope="space-members" data-part="sync-line" data-tone="relay">
-                  <TriangleAlert aria-hidden="true" size={12} />
-                  {admin.relayedCount(tally.relayed)}
-                </p>
-              ) : (
-                <p data-scope="space-members" data-part="sync-line">
-                  <ShieldCheck aria-hidden="true" size={12} />
-                  {admin.endToEnd}
-                </p>
-              )}
-            </div>
-          </section>
-        </footer>
+        <MeshFoot direct={tally.direct} relayed={tally.relayed} open={meshOpen} onToggle={onMeshToggle} />
       );
     case "shelf":
       if (tally.online === null) return null;
@@ -742,6 +730,99 @@ function NodeFoot({ spaceId, spaces }: { spaceId: string; spaces: readonly Scope
   );
 }
 
+/**
+ * Horizon's sync foot (test round 1, T66): one compact row -- a small mesh, "Linked with N peers"
+ * over the direct count (while anything is linked), then the relayed count or E2EE -- that opens
+ * the full mesh card below it on a press (a disclosure button, so Enter and Space work too). Closed by default, so the member list
+ * keeps the column's height and ends above the row.
+ */
+export function MeshFoot({
+  direct,
+  relayed,
+  open,
+  onToggle,
+}: {
+  direct: number;
+  relayed: number;
+  open: boolean;
+  onToggle(): void;
+}) {
+  const { messages } = useI18n();
+  const admin = messages.spaceAdmin;
+  const cardId = useId();
+  const linked = direct + relayed;
+  return (
+    <footer
+      data-scope="space-members"
+      data-part="foot"
+      data-foot="mesh"
+      data-open={open ? "" : undefined}
+    >
+      <button
+        type="button"
+        data-scope="space-members"
+        data-part="mesh-summary"
+        aria-expanded={open}
+        aria-controls={open ? cardId : undefined}
+        onClick={onToggle}
+      >
+        <MeshArt direct={direct} relayed={relayed} glyph />
+        <span data-scope="space-members" data-part="mesh-text">
+          <span data-scope="space-members" data-part="mesh-title">
+            {admin.linkedPeers(linked)}
+          </span>
+          {linked > 0 && (
+            <span data-scope="space-members" data-part="mesh-fact">
+              {admin.directCount(direct)}
+            </span>
+          )}
+          {relayed > 0 ? (
+            <span data-scope="space-members" data-part="mesh-fact" data-tone="relay">
+              {admin.relayedCount(relayed)}
+            </span>
+          ) : (
+            <abbr data-scope="space-members" data-part="mesh-fact" title={admin.endToEnd}>
+              {messages.scopedSpaces.e2eeAbbreviation}
+            </abbr>
+          )}
+        </span>
+        <ChevronDown
+          aria-hidden="true"
+          size={14}
+          data-scope="space-members"
+          data-part="mesh-chevron"
+        />
+      </button>
+      {open && (
+        <section
+          id={cardId}
+          data-scope="space-members"
+          data-part="sync-card"
+          aria-label={admin.linkedPeers(linked)}
+        >
+          <MeshArt direct={direct} relayed={relayed} />
+          <div data-scope="space-members" data-part="sync-body">
+            <p data-scope="space-members" data-part="sync-line">
+              <Zap aria-hidden="true" size={12} />
+              {admin.directCount(direct)}
+            </p>
+            {relayed > 0 && (
+              <p data-scope="space-members" data-part="sync-line" data-tone="relay">
+                <TriangleAlert aria-hidden="true" size={12} />
+                {admin.relayedCount(relayed)}
+              </p>
+            )}
+            <p data-scope="space-members" data-part="sync-line">
+              <ShieldCheck aria-hidden="true" size={12} />
+              {admin.endToEnd}
+            </p>
+          </div>
+        </section>
+      )}
+    </footer>
+  );
+}
+
 /** The most sessions Horizon's mesh draws; a "+N" says how many more the card counts. */
 const MESH_MAX_NODES = 12;
 
@@ -749,9 +830,18 @@ const MESH_MAX_NODES = 12;
  * Horizon's sync mesh (the mockup's `meshSVG`, still): you at the centre and
  * one node per live session around you (at most `MESH_MAX_NODES`, the relayed
  * ones in their share, a relayed one dashed in the relay colour). Decorative;
- * the card's text says the same, with every session counted.
+ * the card's text says the same, with every session counted. As the foot row's
+ * `glyph` it draws small and leaves the "+N" to the open card.
  */
-function MeshArt({ direct, relayed }: { direct: number; relayed: number }) {
+function MeshArt({
+  direct,
+  relayed,
+  glyph = false,
+}: {
+  direct: number;
+  relayed: number;
+  glyph?: boolean;
+}) {
   const linked = direct + relayed;
   const count = Math.min(linked, MESH_MAX_NODES);
   const relayCount = relayed === 0 ? 0 : Math.max(1, Math.round((count * relayed) / linked));
@@ -764,7 +854,14 @@ function MeshArt({ direct, relayed }: { direct: number; relayed: number }) {
     };
   });
   return (
-    <svg data-scope="space-members" data-part="mesh" viewBox="0 0 100 104" aria-hidden="true" focusable="false">
+    <svg
+      data-scope="space-members"
+      data-part="mesh"
+      data-size={glyph ? "glyph" : undefined}
+      viewBox="0 0 100 104"
+      aria-hidden="true"
+      focusable="false"
+    >
       {nodes.map((node, index) => (
         <path
           key={`edge-${index}`}
@@ -786,7 +883,7 @@ function MeshArt({ direct, relayed }: { direct: number; relayed: number }) {
       <circle cx={50} cy={52} r={11} data-part="mesh-halo" />
       <circle cx={50} cy={52} r={6.5} data-part="mesh-you" />
       <circle cx={50} cy={52} r={2.6} data-part="mesh-core" />
-      {linked > count && (
+      {!glyph && linked > count && (
         <text x={98} y={102} textAnchor="end" data-part="mesh-more">
           {`+${linked - count}`}
         </text>
@@ -799,12 +896,10 @@ function MeshArt({ direct, relayed }: { direct: number; relayed: number }) {
 function InviteButton({
   spaceId,
   spaceName,
-  canManageJoinPolicy,
   contacts,
 }: {
   spaceId: string;
   spaceName: string;
-  canManageJoinPolicy: boolean;
   contacts: readonly ContactSnapshot[];
 }) {
   const { messages } = useI18n();
@@ -832,7 +927,6 @@ function InviteButton({
         spaceName={spaceName}
         open={open}
         onClose={() => setOpen(false)}
-        canManageJoinPolicy={canManageJoinPolicy}
         contacts={contacts}
       />
     </>

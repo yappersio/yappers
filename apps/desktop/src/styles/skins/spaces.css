@@ -168,6 +168,19 @@
     animation: none;
   }
 
+  /* The open field keeps the resting field's text: its size, placeholder and typed alike, and its
+     start, the icon and padding as at rest (T66). */
+  [data-scope="space-search-field"][data-part="field"]
+    [data-scope="search-field"][data-part="control"] {
+    padding-inline-start: 10px;
+  }
+
+  [data-scope="space-search-field"][data-part="field"]
+    [data-scope="search-field"][data-part="input"] {
+    padding-inline: 0;
+    font-size: 13px;
+  }
+
   /* .msgs: rows 2 px 64 px 2 px 76 px, the avatar at 22, the status at the row's end */
   [data-chat-surface] {
     /* The loading skeleton sits where the messages will: avatar at 22, 38 px, the text 16 after it */
@@ -1430,6 +1443,25 @@
     animation: none;
   }
 
+  /* The open field keeps the resting field's text: its size, placeholder and typed alike, and its
+     start, the icon and padding as at rest (T66). */
+  [data-scope="space-search-field"][data-part="field"]
+    [data-scope="search-field"][data-part="control"] {
+    padding-inline-start: 12px;
+  }
+
+  [data-scope="space-search-field"][data-part="field"]
+    [data-scope="search-field"][data-part="leading"] svg {
+    inline-size: 15px;
+    block-size: 15px;
+  }
+
+  [data-scope="space-search-field"][data-part="field"]
+    [data-scope="search-field"][data-part="input"] {
+    padding-inline: 0;
+    font-size: 13px;
+  }
+
   :is([data-scope="channel-header"][data-part="tool"], [data-scope="space-nav"][data-part="actions"])
     [data-scope="icon-button"][data-part="root"] {
     inline-size: 32px;
@@ -1990,6 +2022,25 @@
     inline-size: auto;
     translate: none;
     animation: none;
+  }
+
+  /* The open field keeps the resting field's text: its size, placeholder and typed alike, and its
+     start, the icon and padding as at rest (T66). */
+  [data-scope="space-search-field"][data-part="field"]
+    [data-scope="search-field"][data-part="control"] {
+    padding-inline-start: 10px;
+  }
+
+  [data-scope="space-search-field"][data-part="field"]
+    [data-scope="search-field"][data-part="leading"] svg {
+    inline-size: 14px;
+    block-size: 14px;
+  }
+
+  [data-scope="space-search-field"][data-part="field"]
+    [data-scope="search-field"][data-part="input"] {
+    padding-inline: 0;
+    font-size: 13px;
   }
 
   /* .place-actions: framed cream plates at the place's top end */

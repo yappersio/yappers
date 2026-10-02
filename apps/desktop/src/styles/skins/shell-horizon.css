@@ -283,6 +283,9 @@
     --_dock-w: var(--hub-layout-ornament-w);
     --hub-search-copy: jump;
     --hub-context-toggle: overlay;
+    /* The ornament track costs the stage ~90 px: a 600 px floor docks the column from 1280 px, as
+       the other looks dock it, instead of floating it over the conversation (T66). */
+    --hub-context-stage-min: 600px;
     background: var(--hub-bg-window);
   }
 
@@ -655,10 +658,11 @@
     display: none;
   }
 
-  /* .netpill: the status pill at the right, 152 px in */
+  /* .netpill: the status pill at the right, 162 px in: 24 px clear of the 138 px caption buttons
+     (the concept's 152 left it against them, T66) */
   [data-scope="shell"][data-part="status"] {
     position: absolute;
-    right: 152px;
+    right: 162px;
     top: 13px;
     z-index: 2;
     height: 32px;

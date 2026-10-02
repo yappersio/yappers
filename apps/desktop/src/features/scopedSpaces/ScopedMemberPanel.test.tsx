@@ -10,7 +10,7 @@ import { SCOPED_PERMISSIONS } from "../../bridge/scopedValidation";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import type { ExperienceId } from "../../shared/theme/experiences";
 
-import { ScopedMemberPanel } from "./ScopedMemberPanel";
+import { MeshFoot, ScopedMemberPanel } from "./ScopedMemberPanel";
 import { ScopedMemberSections } from "./ScopedMemberSections";
 import {
   MEMBER_DIALECTS,
@@ -184,6 +184,14 @@ function render(
         />
       </I18nProvider>
     </MemoryRouter>,
+  );
+}
+
+function renderMeshFoot(direct: number, relayed: number, open: boolean) {
+  return renderToStaticMarkup(
+    <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+      <MeshFoot direct={direct} relayed={relayed} open={open} onToggle={() => {}} />
+    </I18nProvider>,
   );
 }
 
@@ -555,7 +563,20 @@ describe("ScopedMemberPanel in each concept", () => {
     expect(html).toContain("Linked with 2 peers");
   });
 
-  it("draws at most twelve sessions on Horizon's mesh and counts the rest as +N, the card saying them all", () => {
+  it("draws at most twelve sessions on Horizon's open mesh card and counts the rest as +N", () => {
+    const card = (direct: number, relayed: number) =>
+      renderMeshFoot(direct, relayed, true).split('data-part="sync-card"')[1] ?? "";
+    const html = card(12, 3);
+    expect(html.split('data-part="mesh-node"').length - 1).toBe(12);
+    expect(html).toMatch(/data-part="mesh-more"[^>]*>\+3</);
+    // A few sessions draw them all and no +N; the row's glyph never counts past its drawing.
+    const few = card(1, 1);
+    expect(few.split('data-part="mesh-node"').length - 1).toBe(2);
+    expect(few).not.toContain('data-part="mesh-more"');
+    expect(renderMeshFoot(12, 3, false)).not.toContain('data-part="mesh-more"');
+  });
+
+  it("folds Horizon's sync foot to one closed row that says every session, the card left out", () => {
     stub.experience = "horizon";
     const others = Array.from({ length: 15 }, (_unused, index) => (index + 1).toString(16).padStart(64, "5"));
     const entry: ScopedSpaceMembersEntry = {
@@ -578,14 +599,47 @@ describe("ScopedMemberPanel in each concept", () => {
       ],
     };
     const html = render(false, entry);
-    expect(html).toContain("Linked with 15 peers");
-    expect(html.split('data-part="mesh-node"').length - 1).toBe(12);
-    expect(html).toMatch(/data-part="mesh-more"[^>]*>\+3</);
-    // A few sessions draw them all and no +N.
+    const foot = html.split('data-foot="mesh"')[1] ?? "";
+    expect(foot).toMatch(/<button type="button"[^>]*data-part="mesh-summary"[^>]*aria-expanded="false"/);
+    expect(foot).not.toContain("aria-controls");
+    expect(foot).toContain(">Linked with 15 peers<");
+    expect(foot).toContain(">12 direct<");
+    expect(foot).toContain(">3 through a relay<");
+    expect(foot).not.toContain('data-part="sync-card"');
+    // The row's glyph draws the same capped mesh, small.
+    expect(foot).toContain('data-size="glyph"');
+    expect(foot.split('data-part="mesh-node"').length - 1).toBe(12);
+  });
+
+  it("says E2EE in the row while no session is relayed, and opens the card it controls", () => {
+    const closed = renderMeshFoot(1, 0, false);
+    expect(closed).toContain(">Linked with 1 peer<");
+    expect(closed).toContain(">1 direct<");
+    expect(closed).toMatch(/<abbr[^>]*title="End-to-end encrypted"[^>]*>E2EE<\/abbr>/);
+    expect(closed).not.toContain("data-open");
+    // With nothing linked the row says so, without a "0 direct".
+    const alone = renderMeshFoot(0, 0, false);
+    expect(alone).toContain(">No live links right now<");
+    expect(alone).not.toContain("0 direct");
+    expect(alone).toContain(">E2EE</abbr>");
+    const open = renderMeshFoot(1, 0, true);
+    expect(open).toContain("data-open");
+    const controls = open.match(/aria-expanded="true" aria-controls="([^"]+)"/)?.[1];
+    expect(controls).toBeDefined();
+    expect(open).toContain(`<section id="${controls}" data-scope="space-members" data-part="sync-card"`);
+    expect(open).toContain(">End-to-end encrypted<");
+  });
+
+  it("marks only a panel titled Members as the overlay sheet's echo", () => {
     stub.presence = presence;
-    const few = render(false);
-    expect(few.split('data-part="mesh-node"').length - 1).toBe(2);
-    expect(few).not.toContain('data-part="mesh-more"');
+    for (const experience of ["horizon", "lens", "pixel"] as const) {
+      stub.experience = experience;
+      expect(render(false), experience).toMatch(/data-part="title" data-echo="">Members</);
+    }
+    stub.experience = "night";
+    expect(render(false)).toMatch(/data-part="title">Peers</);
+    stub.experience = "sky";
+    expect(render(false)).toMatch(/data-part="title">Here now</);
   });
 
   it("collapses Open Sky's card to who is here once presence answers, with Show all", () => {
