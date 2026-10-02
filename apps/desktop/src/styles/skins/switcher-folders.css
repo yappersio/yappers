@@ -1,0 +1,143 @@
+/*
+ * The switcher's folders and drag and drop in every look (owner 2026-10-03, Discord's
+ * conventions; no concept mockup draws a folder): a closed folder is the look's own item shape
+ * holding a 2 x 2 grid of its Spaces in the folder's colour; an open folder is a soft pill of
+ * that colour behind its head and its Spaces, its ends the items' own radius, no outline. While
+ * the strip scrolls, what stands outside the moving items (the current-Space ring, the folder
+ * backdrops) fades and comes back once it has settled. A drag marks where it will drop.
+ */
+
+/* ------------------------------------------------------------------------------------------ */
+/* Scrolling: the ring and the backdrops wait for the strip to settle (reduced motion: no fade) */
+
+[data-scope="switcher"][data-part="root"][data-scrolling] :is(
+    [data-scope="switcher-folder-frame"][data-part="frame"],
+    [data-scope="horizon-beacon"]:is([data-part="orbit"], [data-part="halo"])
+  ) {
+  opacity: 0;
+}
+
+[data-scope="switcher"][data-part="root"] [data-scope="horizon-beacon"]:is([data-part="orbit"], [data-part="halo"]) {
+  transition: opacity var(--hub-motion-control) var(--hub-ease-standard);
+}
+
+.hub-exp-sky [data-scope="switcher"][data-part="item"][aria-current="page"]::after,
+[data-layout="lens"] [data-scope="switcher"][data-part="item"][aria-current="page"]::after {
+  transition: opacity var(--hub-motion-control) var(--hub-ease-standard);
+}
+
+.hub-exp-sky [data-scope="switcher"][data-part="root"][data-scrolling] [data-scope="switcher"][data-part="item"][aria-current="page"]::after,
+[data-layout="lens"] [data-scope="switcher"][data-part="root"][data-scrolling] [data-scope="switcher"][data-part="item"][aria-current="page"]::after {
+  opacity: 0;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Drag and drop: the dragged item's target says before, onto (folder) or after                */
+
+[data-scope="switcher"][data-part="root"][data-dragging] {
+  cursor: grabbing;
+}
+
+[data-scope="switcher"][data-part="root"][data-dragging] [data-scope="switcher"][data-part="item"] {
+  cursor: grabbing;
+}
+
+[data-scope="switcher"][data-part="item"][data-drop="onto"] {
+  outline: 2px solid var(--hub-accent);
+  outline-offset: 3px;
+}
+
+/* Before or after: a bar of the accent on that edge of the target (the item keeps its own
+   pseudo-elements, which several looks draw with). */
+[data-scope="switcher"][data-part="item"][data-drop="before"] {
+  box-shadow: inset 3px 0 0 var(--hub-accent);
+}
+
+[data-scope="switcher"][data-part="item"][data-drop="after"] {
+  box-shadow: inset -3px 0 0 var(--hub-accent);
+}
+
+[data-scope="switcher"][data-part="list"][data-orientation="vertical"] [data-scope="switcher"][data-part="item"][data-drop="before"] {
+  box-shadow: inset 0 3px 0 var(--hub-accent);
+}
+
+[data-scope="switcher"][data-part="list"][data-orientation="vertical"] [data-scope="switcher"][data-part="item"][data-drop="after"] {
+  box-shadow: inset 0 -3px 0 var(--hub-accent);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Each look's folder: its own item shape, cells and backdrop                                  */
+
+/* Horizon: round lenses on the arc. The folder is a lens of the same size and ring, its grid of
+   round cells; the backdrop is a pill whose ends are the lens's own radius, captions inside. */
+.hub-exp-horizon [data-scope="horizon-beacon"][data-part="lens"][data-glyph] [data-scope="folder-art"][data-part="root"] {
+  border-radius: 50%;
+  --_folder-cell-radius: 50%;
+  --_folder-grid-pad: 20%;
+}
+
+.hub-exp-horizon [data-scope="switcher-folder-frame"][data-part="frame"] {
+  --_frame-pad: 6px;
+  background: hsl(var(--folder-hue, 210) 50% 60% / 0.16);
+  backdrop-filter: none;
+}
+
+/* Lens: round lenses too; the grid sits in the glass. */
+.hub-exp-lens [data-scope="folder-art"][data-part="root"][data-grid] {
+  --_folder-cell-radius: 50%;
+  --_folder-grid-pad: 20%;
+  border-radius: 50%;
+}
+
+/* Sky: rounded windows; cells are small rounded windows, the backdrop the window's radius. */
+.hub-exp-sky [data-scope="folder-art"][data-part="root"][data-grid] {
+  --_folder-cell-radius: 28%;
+}
+
+.hub-exp-sky [data-scope="switcher-folder-frame"][data-part="frame"] {
+  border-radius: calc(var(--hub-radius-lg) + var(--_frame-pad));
+}
+
+/* Night: the tiles are pills on the line; round cells. */
+.hub-exp-night [data-scope="folder-art"][data-part="root"][data-grid] {
+  --_folder-cell-radius: 50%;
+  --_folder-grid-pad: 20%;
+  border-radius: 50%;
+}
+
+/* Pixel City: square pixel cells in a square tile; the backdrop is a stepped pixel plate. */
+.hub-exp-pixel [data-scope="folder-art"][data-part="root"][data-grid] {
+  --_folder-cell-radius: 0;
+  border-radius: 0;
+}
+
+.hub-exp-pixel [data-scope="folder-art"][data-part="grid"] {
+  gap: var(--hub-px, 2px);
+  padding: calc(2 * var(--hub-px, 2px));
+}
+
+/* The landmarks stand in the sky; the folder's colour runs under their signs only. */
+.hub-exp-pixel [data-scope="switcher-folder-frame"][data-part="frame"] {
+  border-radius: 0;
+  clip-path: inset(calc(100% - 30px) 0 0 0);
+  background: hsl(var(--folder-hue, 210) 55% 55% / 0.24);
+  box-shadow: 0 calc(-1 * var(--hub-px, 2px)) 0 hsl(var(--folder-hue, 210) 55% 55% / 0.24),
+    0 var(--hub-px, 2px) 0 hsl(var(--folder-hue, 210) 55% 55% / 0.24);
+}
+
+/* Relay: square doors; square cells on the door's art, a square backdrop. */
+.hub-exp-relay [data-scope="folder-art"][data-part="root"][data-grid] {
+  --_folder-cell-radius: 0;
+  /* The door's name is printed over the art's lower part: the grid keeps above it. */
+  --_folder-grid-pad: 10px 16px 32px;
+  border-radius: 0;
+}
+
+.hub-exp-relay [data-scope="switcher-folder-frame"][data-part="frame"] {
+  border-radius: 0;
+}
+
+/* A beacon's count stays on one line ("17", "99+"), never stacked digit over digit. */
+.hub-exp-horizon [data-scope="horizon-beacon"][data-part="badge"] {
+  white-space: nowrap;
+}

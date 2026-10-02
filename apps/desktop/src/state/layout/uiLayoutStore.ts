@@ -5,7 +5,6 @@ import type { PersistedEntityRef } from "../../shared/entities/EntityRef";
 import {
   createDockFolder,
   moveDockEntity,
-  reorderDockEntity,
   moveDockEntityToFolder,
   pinDockEntity,
   removeDockEntityFromFolder,
@@ -13,6 +12,7 @@ import {
   unpinDockEntity,
   type DockMoveDirection,
 } from "./dockMutations";
+import { dropDockEntity, type DockDragSource, type DockDrop } from "./dockDrop";
 import { migrateUiLayout } from "./migrations";
 import {
   commitMessagesAppearance,
@@ -78,10 +78,8 @@ export interface UiLayoutState {
     ref: PersistedEntityRef,
     direction: DockMoveDirection,
   ): Promise<UiLayoutCommitResult>;
-  reorder(
-    source: PersistedEntityRef,
-    target: PersistedEntityRef,
-  ): Promise<UiLayoutCommitResult>;
+  /** Drops a dragged Dock item where the switcher's drag ended (`dockDrop.ts`). */
+  drop(source: DockDragSource, drop: DockDrop): Promise<UiLayoutCommitResult>;
   createFolder(
     folderId: string,
     label: string,
@@ -305,8 +303,8 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
       unpin: (ref) => commit((document) => unpinDockEntity(document, ref)),
       move: (ref, direction) =>
         commit((document) => moveDockEntity(document, ref, direction)),
-      reorder: (source, target) =>
-        commit((document) => reorderDockEntity(document, source, target)),
+      drop: (source, drop) =>
+        commit((document) => dropDockEntity(document, source, drop)),
       createFolder: (folderId, label) =>
         commit((document) => createDockFolder(document, folderId, label)),
       renameFolder: (folderId, label) =>

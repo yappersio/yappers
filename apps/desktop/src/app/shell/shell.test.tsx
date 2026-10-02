@@ -112,6 +112,7 @@ function switcherProps(
         onPointerUp: noop,
         onPointerCancel: noop,
         onLostPointerCapture: noop,
+        onDragStart: noop,
       };
     },
   };

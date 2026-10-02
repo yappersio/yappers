@@ -7,13 +7,14 @@
 // `join` go to the Spaces route with an intent.
 // Its context menu (and Shift+F10) pins, moves, groups, mutes and leaves,
 // through the Dock document's existing actions, the device's notification
-// preferences and the moderation confirmation; a pointer drag reorders
-// docked items with a preview in the drag layer. A skin with more Spaces
+// preferences and the moderation confirmation; a pointer drag moves docked
+// Spaces and folders (switcherDrag.ts: beside an item, into a folder, onto a
+// Space to make a folder, or to the end), marking the drop target as it goes. A skin with more Spaces
 // than it can show scrolls them, with `create` and `join` pinned after the
 // scroll (useSwitcherScroller; owner 2026-09-29).
 
 import { ArrowDown, ArrowUp, FolderInput, FolderMinus, FolderPlus, LogOut, Pin, PinOff } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { useStore } from "zustand";
 
@@ -56,12 +57,8 @@ import { spaceIntentLocationState } from "./spaceIntents";
 import { placeOfSpace, spaceIdOfPath, useSpaceTravel } from "./spaceTravel";
 import { folderControlId, SwitcherFolderFrames } from "./SwitcherFolderFrames";
 import { expandSwitcherFolders, visibleFolderOf } from "./switcherFolderView";
-import {
-  buildSwitcherItems,
-  type SpaceFacts,
-  type SwitcherItem,
-  type SwitcherSpaceItem,
-} from "./switcherModel";
+import { dragSourceOf, dropZoneAt, switcherDrop } from "./switcherDrag";
+import { buildSwitcherItems, type SpaceFacts, type SwitcherItem } from "./switcherModel";
 import type { SwitcherItemBindings, SwitcherProps, SwitcherStatus } from "./useSwitcherItem";
 import { useSwitcherKeyboard, type SwitcherOrientation } from "./useSwitcherKeyboard";
 import { usePrepareSpace } from "./usePortalPrepare";
@@ -141,13 +138,38 @@ interface MenuSession {
 }
 
 interface DragState {
-  item: SwitcherSpaceItem;
+  item: SwitcherItem;
   pointerId: number;
   x: number;
   y: number;
   preview: HTMLElement | null;
   release: (() => void) | null;
+  /** The element marked as the drop target, with `data-drop`. */
+  marked: HTMLElement | null;
 }
+
+/** The item element under a point, found by its box, so decor layered over an item never hides it. */
+function itemElementAt(root: HTMLElement, x: number, y: number): HTMLElement | null {
+  let best: HTMLElement | null = null;
+  let bestArea = Infinity;
+  for (const element of root.querySelectorAll<HTMLElement>("[data-switcher-item]")) {
+    const rect = element.getBoundingClientRect();
+    if (rect.width === 0 || x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue;
+    if (element.closest("[data-far]") !== null || getComputedStyle(element).visibility === "hidden") continue;
+    // A Space scrolled out of its strip is not under the pointer, whatever its box says.
+    const clip = element.closest("[data-scroller]")?.getBoundingClientRect();
+    if (clip !== undefined && (x < clip.left || x > clip.right || y < clip.top || y > clip.bottom)) continue;
+    const area = rect.width * rect.height;
+    if (area < bestArea) {
+      best = element;
+      bestArea = area;
+    }
+  }
+  return best;
+}
+
+/** Room at a scroller's edge where a drag scrolls it (px). */
+const DRAG_EDGE_PX = 20;
 
 /** Where an item's menu opens: below it on a row, beside it on a column. */
 function menuPoint(anchor: HTMLElement, orientation: SwitcherOrientation): { x: number; y: number } {
@@ -342,7 +364,43 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
     return entries;
   }
 
-  // -- reorder by pointer drag ------------------------------------------------
+  // -- move by pointer drag ---------------------------------------------------
+
+  /** Where a release at `point` would drop the dragged item; `null` outside the switcher. */
+  function dropAt(state: DragState, point: { x: number; y: number }) {
+    const element = root.current;
+    const layout = uiLayoutStore.getState().document;
+    if (element === null || layout === null) return null;
+    const band = element.getBoundingClientRect();
+    if (point.x < band.left || point.x > band.right || point.y < band.top || point.y > band.bottom) return null;
+    const target = itemElementAt(element, point.x, point.y);
+    const targetItem = target === null ? null : (items.find((candidate) => candidate.id === target.dataset.switcherItem) ?? null);
+    const zone = target === null ? "after" : dropZoneAt(target.getBoundingClientRect(), point, orientation === "vertical");
+    const drop = switcherDrop(state.item, targetItem, zone, { folderId: nextDockFolderId(layout), label: messages.dock.newGroup });
+    if (drop === null) return null;
+    return { drop, target, zone: drop.kind === "group" || drop.kind === "into" ? "onto" : zone };
+  }
+
+  /** Marks the item the drag would drop on (`data-drop`: before, onto or after). */
+  function markDrop(state: DragState, point: { x: number; y: number }) {
+    const next = dropAt(state, point);
+    const element = next?.target ?? null;
+    if (state.marked !== element) state.marked?.removeAttribute("data-drop");
+    state.marked = element;
+    if (element !== null && next !== null) element.setAttribute("data-drop", next.zone);
+  }
+
+  /** Near a scroller's edge a drag scrolls it, so a far Space can be reached. */
+  function scrollNearEdge(point: { x: number; y: number }) {
+    const scroller = root.current?.querySelector<HTMLElement>("[data-scroller]");
+    if (scroller == null) return;
+    const box = scroller.getBoundingClientRect();
+    if (orientation === "vertical") {
+      if (point.y < box.top + DRAG_EDGE_PX) scroller.scrollTop -= 8;
+      else if (point.y > box.bottom - DRAG_EDGE_PX) scroller.scrollTop += 8;
+    } else if (point.x < box.left + DRAG_EDGE_PX) scroller.scrollLeft -= 8;
+    else if (point.x > box.right - DRAG_EDGE_PX) scroller.scrollLeft += 8;
+  }
 
   function endDrag(commitDrop: { x: number; y: number } | null) {
     const state = drag.current;
@@ -350,16 +408,19 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
     if (state === null) return;
     state.release?.();
     state.preview?.remove();
+    state.marked?.removeAttribute("data-drop");
+    root.current?.removeAttribute("data-dragging");
     if (state.preview === null || commitDrop === null) return;
+    // The click that ends a drag is swallowed; when the release lands elsewhere no click comes,
+    // so the next real click must not be.
     suppressClick.current = true;
-    const target = document
-      .elementsFromPoint(commitDrop.x, commitDrop.y)
-      .map((element) => element.closest<HTMLElement>("[data-switcher-item]"))
-      .find((element): element is HTMLElement => element !== null);
-    const targetItem = items.find((candidate) => candidate.id === target?.dataset.switcherItem);
-    if (targetItem === undefined || targetItem.id === state.item.id) return;
-    if (targetItem.kind !== "space" || !targetItem.docked) return;
-    void commit(uiLayoutStore.getState().reorder(state.item.ref, targetItem.ref));
+    window.setTimeout(() => {
+      suppressClick.current = false;
+    }, 0);
+    const source = dragSourceOf(state.item);
+    const next = dropAt(state, commitDrop);
+    if (source === null || next === null) return;
+    void commit(uiLayoutStore.getState().drop(source, next.drop));
   }
 
   function startPreview(state: DragState, element: HTMLElement) {
@@ -372,6 +433,7 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
     layer.append(preview);
     state.preview = preview;
     state.release = promoteForGesture(preview);
+    root.current?.setAttribute("data-dragging", "");
     element.setPointerCapture(state.pointerId);
   }
 
@@ -451,9 +513,10 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
       onPointerEnter: () => undefined,
       onPointerLeave: () => undefined,
       onPointerDown(event: PointerEvent<HTMLElement>) {
-        // Groups open on click; only docked Spaces reorder.
-        if (event.button !== 0 || item.kind !== "space" || !item.docked) return;
-        drag.current = { item, pointerId: event.pointerId, x: event.clientX, y: event.clientY, preview: null, release: null };
+        // Docked Spaces and folders move; a click still opens a folder or travels.
+        if (event.button !== 0 || dragSourceOf(item) === null) return;
+        drag.current = { item, pointerId: event.pointerId, x: event.clientX, y: event.clientY,
+          preview: null, release: null, marked: null };
       },
       onPointerMove(event: PointerEvent<HTMLElement>) {
         const state = drag.current;
@@ -462,8 +525,13 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
           if (Math.hypot(event.clientX - state.x, event.clientY - state.y) < DRAG_THRESHOLD_PX) return;
           startPreview(state, event.currentTarget);
         }
-        state.preview?.style.setProperty("transform", `translate(${event.clientX}px, ${event.clientY}px)`);
+        const point = { x: event.clientX, y: event.clientY };
+        state.preview?.style.setProperty("transform", `translate(${point.x + 12}px, ${point.y + 12}px)`);
+        scrollNearEdge(point);
+        markDrop(state, point);
       },
+      // A native drag (an image, a selection) would cancel the pointer drag.
+      onDragStart: (event: DragEvent<HTMLElement>) => event.preventDefault(),
       onPointerUp(event: PointerEvent<HTMLElement>) {
         if (drag.current?.pointerId !== event.pointerId) return;
         endDrag({ x: event.clientX, y: event.clientY });

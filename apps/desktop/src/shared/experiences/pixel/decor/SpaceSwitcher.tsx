@@ -29,7 +29,7 @@ import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
 import { switcherSections, useSwitcherScroller } from "../../../../app/shell/useSwitcherScroller";
 import { useSpaceIconUrl } from "../../../../features/scopedSpaces/spaceImages";
 import { useI18n } from "../../../../i18n/I18nProvider";
-import { FolderArtGlyph } from "../../../../features/dock/FolderArt";
+import { FolderArtGlyph, folderTintStyle } from "../../../../features/dock/FolderArt";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
 import { userTextLang } from "../../../theme/userTextLang";
@@ -276,20 +276,22 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
     case "group":
       return (
         <HubTooltip content={<span lang={userTextLang(item.label)}>{item.label}</span>}>
-          <button type="button" data-scope="switcher" data-part="item" {...bindings}>
+          <button type="button" data-scope="switcher" data-part="item" data-folder=""
+            style={folderTintStyle(item.folderId)} {...bindings}>
             <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
               <span data-scope="switcher" data-part="thumb" data-glyph="">
-                <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={18} />
+                <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={18} spaces={item.children} />
               </span>
             </span>
             <span data-scope="switcher" data-part="label" aria-hidden="true" lang={userTextLang(item.label)}>
-              {item.unread !== null && item.unread > 0 && <i data-scope="switcher" data-part="dot" />}
               <span data-scope="switcher" data-part="name">
                 {item.label}
               </span>
-              <b data-scope="switcher" data-part="count" data-numeric="">
-                {formatCount(item.children.length)}
-              </b>
+              {item.unread !== null && item.unread > 0 && (
+                <b data-scope="switcher" data-part="count" data-numeric="">
+                  {formatCount(item.unread)}
+                </b>
+              )}
             </span>
           </button>
         </HubTooltip>

@@ -27,14 +27,14 @@ import {
   useState,
   type CSSProperties,
   type FocusEvent,
-  type WheelEvent,
 } from "react";
 
 import type { SwitcherItem, SwitcherSpaceItem } from "../../../../app/shell/switcherModel";
 import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
+import { createScrollingMark, listenBandWheel } from "../../../../app/shell/useSwitcherScroller";
 import { useSpaceIconUrl } from "../../../../features/scopedSpaces/spaceImages";
 import { useI18n } from "../../../../i18n/I18nProvider";
-import { FolderArtGlyph } from "../../../../features/dock/FolderArt";
+import { FolderArtGlyph, folderTintStyle } from "../../../../features/dock/FolderArt";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
 import { userTextLang } from "../../../theme/userTextLang";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
@@ -56,6 +56,25 @@ function formatCount(value: number): string {
 /** A beacon's pose as its inline style. */
 function poseStyle(pose: BeaconPose): CSSProperties {
   return { ...poseProperties(pose), zIndex: pose.z } as CSSProperties;
+}
+
+/**
+ * The arc's band: the box around its beacons and their labels, up to the window's top edge (the
+ * list itself spans the window, and the labels hang below their beacons' boxes).
+ */
+function arcBand(list: HTMLElement) {
+  let band: { left: number; right: number; top: number; bottom: number } | null = null;
+  const parts = list.querySelectorAll<HTMLElement>(
+    '[data-part="entry"][data-arc]:not([data-far]) :is([data-part="item"], [data-part="label"])');
+  for (const entry of parts) {
+    const rect = entry.getBoundingClientRect();
+    if (rect.width === 0) continue;
+    band = band === null ? { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom } : {
+      left: Math.min(band.left, rect.left), right: Math.max(band.right, rect.right),
+      top: Math.min(band.top, rect.top), bottom: Math.max(band.bottom, rect.bottom),
+    };
+  }
+  return band === null ? null : { ...band, top: 0 };
 }
 
 function isArcItem(item: SwitcherItem): boolean {
@@ -154,7 +173,7 @@ function BeaconEntry({
         <SpaceLens item={item} />
       ) : (
         <span data-scope="horizon-beacon" data-part="lens" data-glyph="">
-          <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={22} />
+          <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={22} spaces={item.children} />
         </span>
       )}
       <span ref={sonar} data-scope="horizon-beacon" data-part="sonar" aria-hidden="true" />
@@ -168,7 +187,7 @@ function BeaconEntry({
       data-index={index}
       data-far={pose.reachable ? undefined : ""}
       data-arc=""
-      style={poseStyle(pose)}
+      style={item.kind === "group" ? { ...poseStyle(pose), ...folderTintStyle(item.folderId) } : poseStyle(pose)}
     >
       <span data-scope="horizon-beacon" data-part="halo" aria-hidden="true" />
       {pose.act > 0 && <Orbit />}
@@ -187,11 +206,6 @@ function BeaconEntry({
       {unread !== null && unread > 0 && (
         <span data-scope="horizon-beacon" data-part="badge" aria-hidden="true">
           {formatCount(unread)}
-        </span>
-      )}
-      {item.kind === "group" && (unread === null || unread === 0) && (
-        <span data-scope="horizon-beacon" data-part="badge" data-kind="count" aria-hidden="true">
-          {formatCount(item.children.length)}
         </span>
       )}
       {item.kind === "space" && item.voiceLive === true && (
@@ -270,15 +284,33 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const center = Math.min(last, moved ?? rest);
   useEffect(() => setMoved(null), [currentId]);
 
+  // The wheel (or a touchpad's sideways swipe) anywhere over the arc's band steps the focus:
+  // over a beacon, between beacons, over the labels. At either end it lets the page have it.
   const wheel = useRef(0);
-  const onWheel = (event: WheelEvent<HTMLUListElement>) => {
-    if (arc.length === 0) return;
-    wheel.current += event.deltaY;
-    if (Math.abs(wheel.current) < WHEEL_STEP) return;
-    const step = wheel.current > 0 ? 1 : -1;
-    wheel.current = 0;
-    setMoved(Math.max(0, Math.min(arc.length - 1, center + step)));
-  };
+  const step = useRef({ center, count: arc.length });
+  step.current = { center, count: arc.length };
+  useEffect(() => {
+    const element = list.current;
+    if (element === null) return undefined;
+    const scrolling = createScrollingMark(element);
+    const stop = listenBandWheel(element, () => arcBand(element), (event) => {
+      const { center: at, count } = step.current;
+      if (count === 0 || event.ctrlKey) return;
+      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      const direction = delta > 0 ? 1 : -1;
+      if (at + direction < 0 || at + direction > count - 1) return;
+      event.preventDefault();
+      wheel.current += delta;
+      if (Math.abs(wheel.current) < WHEEL_STEP) return;
+      wheel.current = 0;
+      scrolling.mark();
+      setMoved(at + direction);
+    });
+    return () => {
+      stop();
+      scrolling.dispose();
+    };
+  }, []);
   const onBlur = (event: FocusEvent<HTMLUListElement>) => {
     const next = event.relatedTarget;
     if (!(next instanceof Node) || !event.currentTarget.contains(next)) setMoved(null);
@@ -291,7 +323,6 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
       data-part="list"
       data-orientation={props.orientation}
       data-status={status}
-      onWheel={onWheel}
       onBlur={onBlur}
     >
       {status === "loading" &&

@@ -17,7 +17,7 @@ import { Link2, Plus, RotateCcw } from "lucide-react";
 import { useMemo, useRef } from "react";
 
 import { ScopedSpaceAvatar } from "../../../features/scopedSpaces/ScopedSpaceAvatar";
-import { FolderArtGlyph } from "../../../features/dock/FolderArt";
+import { FolderArtGlyph, folderTintStyle } from "../../../features/dock/FolderArt";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { useDecor, type SpaceSwitcherProps } from "../../../shared/theme/decorSlots";
 import { userTextLang } from "../../../shared/theme/userTextLang";
@@ -86,14 +86,17 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
     case "group":
       return (
         <HubTooltip content={item.label}>
-          <button type="button" data-scope="switcher" data-part="item" {...bindings}>
+          <button type="button" data-scope="switcher" data-part="item" data-folder=""
+            style={folderTintStyle(item.folderId)} {...bindings}>
             <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
               <span data-scope="switcher" data-part="thumb" data-glyph="">
-              <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={16} />
+                <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={16} spaces={item.children} />
               </span>
-              <span data-scope="switcher" data-part="badge" data-kind="group">
-                <HubBadge kind="count" emphasis="solid" size="xs" value={item.children.length} format={formatCount} />
-              </span>
+              {item.unread !== null && item.unread > 0 && (
+                <span data-scope="switcher" data-part="badge" data-kind="group">
+                  <HubBadge kind="count" emphasis="solid" size="xs" value={item.unread} format={formatCount} />
+                </span>
+              )}
             </span>
             <span data-scope="switcher" data-part="label" data-type="nav-item" data-truncate="" lang={userTextLang(item.label)}>
               {item.label}

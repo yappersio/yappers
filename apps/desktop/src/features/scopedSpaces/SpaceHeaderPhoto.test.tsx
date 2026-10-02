@@ -125,7 +125,7 @@ describe("Missing-local photo surfaces", () => {
     label: "Spaces", status: "ready", onRetry: noop, onActivate: noop, onPrepare: noop, onContextMenu: noop,
     itemProps: () => ({ ref: noop, tabIndex: 0, "aria-label": "Family", "data-switcher-item": item.id, "data-kind": "space",
       onClick: noop, onKeyDown: noop, onFocus: noop, onContextMenu: noop, onPointerEnter: noop, onPointerLeave: noop,
-      onPointerDown: noop, onPointerMove: noop, onPointerUp: noop, onPointerCancel: noop, onLostPointerCapture: noop }) };
+      onPointerDown: noop, onPointerMove: noop, onPointerUp: noop, onPointerCancel: noop, onLostPointerCapture: noop, onDragStart: noop }) };
   it("mounts the default switcher's shared avatar view despite missing local ciphertext", () => {
     list(avatar);
     const html = render(<DefaultSwitcher {...props} />);

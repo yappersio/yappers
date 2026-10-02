@@ -5,11 +5,56 @@
     inset: 0;
     pointer-events: none;
   }
+  /* An open folder's backdrop: the folder's colour behind its tiles, no outline (see
+     SwitcherFolderFrames.tsx). It stands behind the items; each look sets its pad and shape. */
+  [data-scope="switcher"][data-part="root"]:has([data-scope="switcher-folder-frame"]) { isolation: isolate; }
+  [data-scope="switcher-folder-frame"][data-part="root"] { z-index: -1; }
   [data-scope="switcher-folder-frame"][data-part="frame"] {
+    --_frame-pad: 4px;
     position: absolute;
-    border: var(--hub-line-width) solid var(--hub-line-strong);
-    border-radius: var(--hub-radius-lg);
+    box-sizing: content-box;
+    margin: calc(-1 * var(--_frame-pad));
+    padding: var(--_frame-pad);
+    border-radius: calc(var(--_tile-radius, 12px) + var(--_frame-pad));
+    background: hsl(var(--folder-hue, 210) 55% 55% / 0.2);
     pointer-events: none;
+    transition: opacity var(--hub-motion-control) var(--hub-ease-standard);
+  }
+  /* A closed folder: its colour under a 2 x 2 grid of its first Spaces (Discord's convention). */
+  [data-scope="folder-art"][data-part="root"][data-grid] {
+    background: hsl(var(--folder-hue, 210) 55% 50% / 0.34);
+  }
+  [data-scope="folder-art"][data-part="grid"] {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+    gap: 8%;
+    box-sizing: border-box;
+    aspect-ratio: 1;
+    block-size: 100%;
+    max-inline-size: 100%;
+    padding: var(--_folder-grid-pad, 15%);
+  }
+  [data-scope="folder-art"][data-part="cell"] {
+    display: grid;
+    place-items: center;
+    min-inline-size: 0;
+    min-block-size: 0;
+    overflow: hidden;
+    border-radius: var(--_folder-cell-radius, 30%);
+    background: var(--hub-surface-raised);
+    color: var(--hub-text-primary);
+  }
+  [data-scope="folder-art"][data-part="cell"] img {
+    inline-size: 100%;
+    block-size: 100%;
+    object-fit: cover;
+  }
+  [data-scope="folder-art"][data-part="initial"] {
+    font: 700 7px/1 var(--hub-font-ui);
+    letter-spacing: 0;
+    text-transform: uppercase;
+    white-space: nowrap;
   }
   [data-scope="folder-art"][data-part="root"] {
     display: grid;

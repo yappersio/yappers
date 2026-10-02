@@ -6,7 +6,9 @@
 //   - the list carries `data-scroll-before` / `data-scroll-after` while there is more to see
 //     that way, so each look fades that edge (styles/skins/theme2.css);
 //   - the current Space scrolls into view whenever it changes, and when the list first fills;
-//   - the arrow keys need nothing more: moving the roving focus onto an item scrolls it in.
+//   - keyboard focus on an item scrolls it wholly into view;
+//   - the wheel or a touchpad over any part of the band (gaps, labels, padding) scrolls the strip,
+//     and the switcher carries `data-scrolling` until it settles (the looks hide their ring).
 // `create` and `join` are not in the scroller: every skin renders them after it, pinned.
 
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
@@ -50,25 +52,57 @@ export function useSwitcherScroller(ref: RefObject<HTMLElement | null>, options:
       scroller.toggleAttribute("data-scroll-after", room > 1 && position < room - 1);
       onScrollRef.current?.(scroller);
     };
-    const wheel = (event: WheelEvent) => {
-      // A column scrolls itself; Shift and a sideways swipe already scroll a row sideways.
-      if (vertical || event.ctrlKey || event.shiftKey) return;
-      if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
-      if (scroller.scrollWidth - scroller.clientWidth <= 1) return;
-      const unit = event.deltaMode === 1 ? LINE_PX : event.deltaMode === 2 ? scroller.clientWidth : 1;
-      const before = scroller.scrollLeft;
-      scroller.scrollLeft = before + event.deltaY * unit;
-      if (scroller.scrollLeft !== before) event.preventDefault();
+    const wheel = (event: WheelEvent, over: "list" | "band") => {
+      if (event.ctrlKey) return;
+      // Over its own items a list scrolls itself the native way (a column, a sideways swipe, Shift).
+      const native = over === "list" && (vertical || event.shiftKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY));
+      if (native) return;
+      const room = vertical ? scroller.scrollHeight - scroller.clientHeight : scroller.scrollWidth - scroller.clientWidth;
+      if (room <= 1) return;
+      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      const span = vertical ? scroller.clientHeight : scroller.clientWidth;
+      const unit = event.deltaMode === 1 ? LINE_PX : event.deltaMode === 2 ? span : 1;
+      const before = vertical ? scroller.scrollTop : scroller.scrollLeft;
+      if (vertical) scroller.scrollTop = before + delta * unit;
+      else scroller.scrollLeft = before + delta * unit;
+      // At its end the strip lets the wheel go on to the page.
+      if ((vertical ? scroller.scrollTop : scroller.scrollLeft) !== before) event.preventDefault();
+    };
+    const scrolling = createScrollingMark(scroller);
+    const onScrollEvent = () => {
+      update();
+      scrolling.mark();
+    };
+    // Keyboard focus brings the focused item wholly into view, clear of the faded edges, at once:
+    // a glide per key press would be cut short by the next one and leave the focus outside.
+    const onFocus = (event: FocusEvent) => {
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      if (target === null || !target.matches(":focus-visible")) return;
+      reveal(scroller, target.closest<HTMLElement>('[data-part="entry"]') ?? target, vertical, true);
+    };
+    // A look whose items change size with the focus (Night shows the focused name) keeps the
+    // focused item in view once they have.
+    const keepFocus = () => {
+      const focused = document.activeElement;
+      if (!(focused instanceof HTMLElement) || !scroller.contains(focused) || !focused.matches(":focus-visible")) return;
+      reveal(scroller, focused.closest<HTMLElement>('[data-part="entry"]') ?? focused, vertical, true);
     };
     update();
-    scroller.addEventListener("scroll", update, { passive: true });
-    scroller.addEventListener("wheel", wheel, { passive: false });
-    const observer = new ResizeObserver(update);
+    scroller.addEventListener("focusin", onFocus);
+
+    scroller.addEventListener("scroll", onScrollEvent, { passive: true });
+    const stopWheel = listenBandWheel(scroller, () => bandOf(scroller, vertical), wheel);
+    const observer = new ResizeObserver(() => {
+      update();
+      keepFocus();
+    });
     observer.observe(scroller);
     for (const child of scroller.children) observer.observe(child);
     return () => {
-      scroller.removeEventListener("scroll", update);
-      scroller.removeEventListener("wheel", wheel);
+      scroller.removeEventListener("scroll", onScrollEvent);
+      scroller.removeEventListener("focusin", onFocus);
+      scrolling.dispose();
+      stopWheel();
       observer.disconnect();
     };
   }, [ref, vertical, contentKey]);
@@ -80,6 +114,84 @@ export function useSwitcherScroller(ref: RefObject<HTMLElement | null>, options:
     if (item === null) return;
     reveal(scroller, item.closest<HTMLElement>('[data-part="entry"]') ?? item, vertical, reducedMotion);
   }, [ref, currentId, vertical, contentKey, reducedMotion]);
+}
+
+/** How long after its last move the strip counts as settled (ms). */
+export const SCROLL_SETTLE_MS = 150;
+
+/**
+ * Marks the switcher (`data-scrolling` on its landmark) while its strip moves and until
+ * `SCROLL_SETTLE_MS` after the last move: the looks fade their current-Space ring and the open
+ * folders' backdrops meanwhile (owner 2026-10-03), so nothing stands detached from its item.
+ */
+export function createScrollingMark(element: HTMLElement): { mark(): void; dispose(): void } {
+  const nav = element.closest<HTMLElement>('nav[data-scope="switcher"]') ?? element;
+  return {
+    mark() {
+      nav.setAttribute("data-scrolling", "");
+      const previous = settleTimers.get(nav);
+      if (previous !== undefined) window.clearTimeout(previous);
+      settleTimers.set(nav, window.setTimeout(() => {
+        settleTimers.delete(nav);
+        nav.removeAttribute("data-scrolling");
+      }, SCROLL_SETTLE_MS));
+    },
+    // A pending settle still ends the mark: the effects re-subscribe on new content mid-scroll.
+    dispose() {
+      if (!settleTimers.has(nav)) nav.removeAttribute("data-scrolling");
+    },
+  };
+}
+
+/** One settle timer per switcher, shared by every subscription that marks it. */
+const settleTimers = new WeakMap<HTMLElement, number>();
+
+interface Band {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+/**
+ * The band a switcher's list sits in: the list's own span along the strip, across the whole
+ * strip it stands in (the titlebar or the window strip), so its gaps, labels and padding count.
+ */
+function bandOf(list: HTMLElement, vertical: boolean): Band {
+  const own = list.getBoundingClientRect();
+  const strip = vertical ? null : list.closest('[data-scope="shell"]:is([data-part="titlebar"], [data-part="window-strip"])');
+  const across = strip?.getBoundingClientRect() ?? own;
+  return { left: own.left, right: own.right, top: Math.min(own.top, across.top), bottom: Math.max(own.bottom, across.bottom) };
+}
+
+/**
+ * Calls `onWheel` for a wheel turned anywhere over a switcher's band (`bounds`), not only over
+ * its items: the shell's titlebar keeps presses on its gaps for the window drag, so the items'
+ * list sees none of them there (owner 2026-10-03). `over` says whether the wheel was over the
+ * list's own items or elsewhere in the band. A control of another region over the band (the
+ * search pill, the window controls) keeps its wheel.
+ */
+export function listenBandWheel(
+  list: HTMLElement,
+  bounds: () => Band | null,
+  onWheel: (event: WheelEvent, over: "list" | "band") => void,
+): () => void {
+  const nav = list.closest('nav[data-scope="switcher"]') ?? list;
+  const listener = (event: WheelEvent) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (target !== null && list.contains(target)) {
+      onWheel(event, "list");
+      return;
+    }
+    if (target !== null && !nav.contains(target) &&
+      target.closest('a[href], button, input, select, textarea, [role="button"], [role="dialog"], [role="menu"]') !== null) return;
+    const band = bounds();
+    if (band === null || event.clientX < band.left || event.clientX > band.right ||
+      event.clientY < band.top || event.clientY > band.bottom) return;
+    onWheel(event, "band");
+  };
+  window.addEventListener("wheel", listener, { passive: false });
+  return () => window.removeEventListener("wheel", listener);
 }
 
 /**

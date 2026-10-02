@@ -96,6 +96,7 @@ function switcherProps(items: SwitcherItem[], currentId: string | null): Switche
         onPointerUp: noop,
         onPointerCancel: noop,
         onLostPointerCapture: noop,
+        onDragStart: noop,
       };
     },
   };

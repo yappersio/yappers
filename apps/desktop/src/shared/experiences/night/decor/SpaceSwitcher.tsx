@@ -28,7 +28,7 @@ import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
 import { switcherSections, useSwitcherScroller } from "../../../../app/shell/useSwitcherScroller";
 import { SpaceImageLayer } from "../../../../features/scopedSpaces/SpaceImageLayer";
 import { useI18n } from "../../../../i18n/I18nProvider";
-import { FolderArtGlyph } from "../../../../features/dock/FolderArt";
+import { FolderArtGlyph, folderTintStyle } from "../../../../features/dock/FolderArt";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
 import { userTextLang } from "../../../theme/userTextLang";
@@ -121,19 +121,23 @@ function Station({ props, index }: { props: SpaceSwitcherProps; index: number })
           data-scope="switcher"
           data-part="item"
           data-expanded={bindings["aria-expanded"] === true ? "" : undefined}
+          data-folder=""
+          style={folderTintStyle(item.folderId)}
           {...bindings}
         >
           <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
             <span data-scope="switcher" data-part="thumb" data-glyph="">
-              <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={15} />
+              <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={15} spaces={item.children} />
             </span>
           </span>
           <span data-scope="switcher" data-part="label" data-truncate="" lang={userTextLang(item.label)}>
             {item.label}
           </span>
-          <span data-scope="switcher" data-part="badge" data-kind="group" aria-hidden="true">
-            {formatCount(item.children.length)}
-          </span>
+          {item.unread !== null && item.unread > 0 && (
+            <span data-scope="switcher" data-part="badge" data-kind="group" aria-hidden="true">
+              {formatCount(item.unread)}
+            </span>
+          )}
         </button>
       );
     case "create":

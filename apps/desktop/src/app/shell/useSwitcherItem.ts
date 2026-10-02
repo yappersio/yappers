@@ -12,6 +12,7 @@
 
 import {
   useEffect,
+  type DragEvent,
   useMemo,
   useRef,
   type KeyboardEvent,
@@ -53,6 +54,7 @@ export interface SwitcherItemBindings {
   onPointerUp(event: PointerEvent<HTMLElement>): void;
   onPointerCancel(event: PointerEvent<HTMLElement>): void;
   onLostPointerCapture(event: PointerEvent<HTMLElement>): void;
+  onDragStart(event: DragEvent<HTMLElement>): void;
 }
 
 /** The `SpaceSwitcher` slot's props (design-system 9.5, plan 5.6). */

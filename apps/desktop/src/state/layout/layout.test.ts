@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { PersistedEntityRef } from "../../shared/entities/EntityRef";
 import { createDefaultAppearance } from "./appearanceSchema";
 import { migrateUiLayout } from "./migrations";
-import { reorderDockEntity } from "./dockMutations";
+import { dropDockEntity } from "./dockDrop";
 import {
   commitMessagesCanvas,
   createMessagesCanvas,
@@ -32,10 +32,10 @@ describe("Dock committed reorder", () => {
     const document = createDefaultUiLayout("account-a");
     document.dock.pinned = [ayse, deniz];
     document.dock.order = [device];
-    const reordered = reorderDockEntity(document, deniz, ayse);
+    const reordered = dropDockEntity(document, deniz, { kind: "beside", target: ayse, side: "before" });
     expect(reordered.dock.pinned).toEqual([deniz, ayse]);
     expect(reordered.layoutRevision).toBe(1);
-    expect(reorderDockEntity(reordered, deniz, device)).toBe(reordered);
+    expect(dropDockEntity(reordered, deniz, { kind: "beside", target: device, side: "before" })).toBe(reordered);
   });
 });
 

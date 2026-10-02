@@ -67,36 +67,6 @@ export function moveDockEntity(
     : commitDock(document, { ...document.dock, order });
 }
 
-export function reorderDockEntity(
-  document: UiLayoutDocument,
-  source: PersistedEntityRef,
-  target: PersistedEntityRef,
-): UiLayoutDocument {
-  if (sameEntityRef(source, target)) return document;
-  const pinned = reorderBefore(document.dock.pinned, source, target);
-  if (pinned !== null) {
-    return commitDock(document, { ...document.dock, pinned });
-  }
-  const sourceIndex = document.dock.order.findIndex(
-    (candidate) =>
-      candidate.kind !== "folder" && sameEntityRef(candidate, source),
-  );
-  const targetIndex = document.dock.order.findIndex(
-    (candidate) =>
-      candidate.kind !== "folder" && sameEntityRef(candidate, target),
-  );
-  if (sourceIndex < 0 || targetIndex < 0) return document;
-  const order = [...document.dock.order];
-  const [item] = order.splice(sourceIndex, 1);
-  const insertion = order.findIndex(
-    (candidate) =>
-      candidate.kind !== "folder" && sameEntityRef(candidate, target),
-  );
-  if (item === undefined || insertion < 0) return document;
-  order.splice(insertion, 0, item);
-  return commitDock(document, { ...document.dock, order });
-}
-
 export function createDockFolder(
   document: UiLayoutDocument,
   folderId: string,
@@ -179,7 +149,8 @@ export function nextDockFolderId(document: UiLayoutDocument): string {
   return `folder-${sequence}`;
 }
 
-function removeEntity(
+/** The dock without `ref` anywhere; a folder it leaves empty goes too, unless it is `preservedFolderId`. */
+export function removeEntity(
   document: UiLayoutDocument,
   ref: PersistedEntityRef,
   preservedFolderId?: string,
@@ -225,23 +196,8 @@ function swap<T>(
   return next;
 }
 
-function reorderBefore(
-  items: readonly PersistedEntityRef[],
-  source: PersistedEntityRef,
-  target: PersistedEntityRef,
-): PersistedEntityRef[] | null {
-  const sourceIndex = items.findIndex((item) => sameEntityRef(item, source));
-  const targetIndex = items.findIndex((item) => sameEntityRef(item, target));
-  if (sourceIndex < 0 || targetIndex < 0) return null;
-  const next = [...items];
-  const [item] = next.splice(sourceIndex, 1);
-  const insertion = next.findIndex((candidate) => sameEntityRef(candidate, target));
-  if (item === undefined || insertion < 0) return null;
-  next.splice(insertion, 0, item);
-  return next;
-}
-
-function commitDock(
+/** The document with `dock`, its revision bumped, or the same document when nothing changed. */
+export function commitDock(
   document: UiLayoutDocument,
   dock: UiLayoutDocument["dock"],
 ): UiLayoutDocument {

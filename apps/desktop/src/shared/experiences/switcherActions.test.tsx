@@ -118,6 +118,7 @@ function switcherProps(locale: Locale): SwitcherProps {
         onPointerUp: noop,
         onPointerCancel: noop,
         onLostPointerCapture: noop,
+        onDragStart: noop,
       };
     },
   };
