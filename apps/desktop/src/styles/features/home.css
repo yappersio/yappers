@@ -241,6 +241,12 @@
 /* Your devices (design-system 10.10): rows, the static LinkMap beside them when there are     */
 /* others, the way to add one when this device is alone                                        */
 
+/* The card's own width decides, not the stage's: each look sizes and places its panels its own
+   way. The map stands above the rows until the card fits it beside a list of readable rows. */
+[data-scope="home-panel"][data-panel="devices"] > [data-scope="home-panel"][data-part="body"] {
+  container: home-devices / inline-size;
+}
+
 [data-scope="home-devices"][data-part="root"] {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -248,13 +254,9 @@
   gap: var(--hub-space-4);
 }
 
-[data-scope="home-devices"][data-part="root"]:not([data-alone]) {
-  grid-template-columns: 264px minmax(0, 1fr);
-}
-
-@container hub-stage (min-width: 1080px) {
+@container home-devices (min-width: 540px) {
   [data-scope="home-devices"][data-part="root"]:not([data-alone]) {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: 264px minmax(0, 1fr);
   }
 }
 
