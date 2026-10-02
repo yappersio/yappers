@@ -1,8 +1,10 @@
 //! The G4 real-network kit (`docs/operations/g4-real-network-kit.md`): a
 //! headless node running the product's own account network runtime on a
 //! fresh account and data directory, which hosts or joins one Space, runs
-//! one scenario for a fixed time and writes what it measured; and a local
-//! relay for the controllable cases. The per-OS scripts under
+//! one scenario for a fixed time and writes what it measured; a local relay
+//! for the controllable cases; and the swarm watch, headless bots that
+//! watch or share a screen in an existing Space's voice channel, with the
+//! report that sums their results up. The per-OS scripts under
 //! `scripts/g4/` drive it.
 
 mod node;
@@ -11,6 +13,10 @@ mod relay;
 mod report;
 mod scenario;
 mod stats;
+mod swarm;
+mod swarm_report;
+mod swarm_share;
+mod swarm_watch;
 mod text;
 mod voice;
 
@@ -45,6 +51,8 @@ use self::{
         check_addresses,
     },
     stats::{Outage, PathTimeline, PeerState, RttSummary, StateSeconds, Transition},
+    swarm_share::ShareArgs,
+    swarm_watch::WatchArgs,
     text::{G4Space, HostText, JoinerText, QUIESCENCE_TIMEOUT},
     voice::{VoiceOutcome, VoiceRole},
 };
@@ -103,6 +111,18 @@ pub enum G4Command {
         #[arg(long, default_value_t = MAX_RELAY_SECS)]
         duration: u64,
     },
+    /// Join an existing Space's voice channel as a muted bot on a fresh
+    /// account, watch a screen share and measure what arrives.
+    Watch(WatchArgs),
+    /// Join an existing Space's voice channel as a muted bot on a fresh
+    /// account and share a synthetic screen stream.
+    Share(ShareArgs),
+    /// Sum up every swarm bot's result under a results root.
+    SwarmReport {
+        /// The results root the bots wrote into, or a folder holding the
+        /// roots copied from several machines.
+        results_root: PathBuf,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -160,6 +180,9 @@ pub async fn run(command: G4Command) -> Result<(), G4Error> {
         G4Command::Relay { bind, duration } => {
             relay::run_relay(bind, Duration::from_secs(duration.clamp(1, MAX_RELAY_SECS))).await
         }
+        G4Command::Watch(args) => Box::pin(swarm_watch::run_watch(args)).await,
+        G4Command::Share(args) => Box::pin(swarm_share::run_share(args)).await,
+        G4Command::SwarmReport { results_root } => swarm_report::run_swarm_report(&results_root),
     }
 }
 
@@ -1120,6 +1143,69 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn g4_cli_parses_the_swarm_commands() {
+        let watch = TestCli::try_parse_from([
+            "g4",
+            "watch",
+            "--code",
+            "ABCD-EFGH",
+            "--label",
+            "bot-01",
+            "--help-relay",
+            "false",
+            "--upload-mbps",
+            "2.5",
+            "--trace",
+        ])
+        .unwrap();
+        let G4Command::Watch(args) = watch.command else {
+            panic!("watch parses as watch");
+        };
+        assert!(args.trace);
+        assert_eq!(args.swarm.network, NetworkArg::Public);
+        let relay = args.swarm.relay_settings();
+        assert!(!relay.help_relay && !relay.privacy_mode);
+        assert_eq!(relay.upload_estimate_bps, 2_500_000);
+        assert!(args.swarm.plan().is_ok());
+
+        let share = TestCli::try_parse_from([
+            "g4",
+            "share",
+            "--join-link",
+            "hubjoin1:x",
+            "--label",
+            "sharer",
+            "--quality",
+            "720p30",
+        ])
+        .unwrap();
+        let G4Command::Share(args) = share.command else {
+            panic!("share parses as share");
+        };
+        assert!(args.swarm.help_relay, "relaying is on by default");
+
+        let both = TestCli::try_parse_from([
+            "g4",
+            "watch",
+            "--code",
+            "x",
+            "--join-link",
+            "y",
+            "--label",
+            "bot",
+        ]);
+        assert!(both.is_err());
+        let neither = TestCli::try_parse_from(["g4", "watch", "--label", "bot"]).unwrap();
+        let G4Command::Watch(args) = neither.command else {
+            panic!("watch parses as watch");
+        };
+        assert!(args.swarm.plan().is_err(), "a bot needs a link or a code");
+
+        let report = TestCli::try_parse_from(["g4", "swarm-report", "results"]).unwrap();
+        assert!(matches!(report.command, G4Command::SwarmReport { .. }));
     }
 
     #[test]

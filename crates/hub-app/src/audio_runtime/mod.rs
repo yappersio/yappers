@@ -43,7 +43,8 @@ pub use screen_share::{
     PushOutcome, RelaySettings, ScreenShareError, ScreenShareState, ScreenShareUseCases, ShareEnd,
     ShareFrameRate, ShareQuality, ShareResolution, ShareSession, ShareSettings, SharerEvent,
     SharerNotice, StreamAudioFrame, StreamInfo, StreamPeer, StreamSettings, VideoDecoders,
-    ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchSession,
+    ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchParent, WatchSession, WatchStatus,
+    WatchTotals,
 };
 pub(crate) use screen_share::{ScreenShareRuntime, ShareScope, ShareScopeKey, VoiceLinkCarrier};
 pub(crate) use space_link::{SpaceLinkEnded, SpaceLinkSetup};

@@ -28,7 +28,7 @@ use tokio::{
 use super::{
     AnnouncedStream, EncodedVideoFrame, LiveShare, LiveViewer, PushOutcome, RelaySettings,
     ScreenShareError, ScreenShareState, ShareEnd, ShareScope, ShareScopeKey, ShareSettings,
-    SharerEvent, ViewerEvent, WatchEnd,
+    SharerEvent, ViewerEvent, WatchEnd, WatchStatus,
     audio::{StreamAudioFrame, StreamAudioOutput},
     carrier::{CarrierPeer, StreamCarrier, StreamInbox},
     keys::{LinkKeys, VideoOpeners, VideoSealer},
@@ -86,6 +86,9 @@ pub(super) enum HubCommand {
     Unwatch {
         end: WatchEnd,
         reply: oneshot::Sender<Result<(), ScreenShareError>>,
+    },
+    WatchStatus {
+        reply: oneshot::Sender<Result<WatchStatus, ScreenShareError>>,
     },
 }
 
@@ -406,6 +409,9 @@ impl ShareHub {
             }
             HubCommand::Unwatch { end, reply } => {
                 let _ = reply.send(self.stop_watch(end));
+            }
+            HubCommand::WatchStatus { reply } => {
+                let _ = reply.send(self.watch_status());
             }
         }
     }

@@ -71,6 +71,7 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use hub_audio::PeerVolume;
@@ -82,6 +83,7 @@ use hub_core::{
     wire::AudioCodecProfile,
 };
 use hub_crypto::DeviceKeyBundle;
+use hub_net::HubTransportPath;
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub use audio::StreamAudioFrame;
@@ -264,6 +266,62 @@ pub struct ShareSession {
 pub struct WatchSession {
     pub sharer: StreamPeer,
     pub events: mpsc::Receiver<ViewerEvent>,
+}
+
+/// Where the stream this device watches comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatchParent {
+    /// The sharer feeds this device itself.
+    Sharer,
+    /// A relaying viewer feeds it.
+    Relay(StreamPeer),
+}
+
+/// What a watch counted since it started, video only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WatchTotals {
+    /// Frames whose sharer signature held, and their bytes.
+    pub received_frames: u64,
+    pub received_bytes: u64,
+    /// Frames skipped on the way to a keyframe, and frames that came after
+    /// their place in the order had passed.
+    pub skipped_frames: u64,
+    pub late_frames: u64,
+    /// How often the sharer placed this device under another parent after
+    /// its first placement.
+    pub reparents: u32,
+    /// Frames handed to a child's link to relay.
+    pub relayed_frames: u64,
+    /// Frames a child's link did not take: paused, or waiting for a
+    /// keyframe.
+    pub relay_dropped: u64,
+    /// How often a child's link fell behind and skipped to a keyframe.
+    pub relay_skips: u64,
+}
+
+/// The stream this device watches, as this device sees it now
+/// ([`ScreenShareUseCases::watch_status`]): read from the hub's own state,
+/// never sent anywhere or stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchStatus {
+    pub sharer: StreamPeer,
+    /// The share's generation, once its stream info arrived.
+    pub generation: Option<u64>,
+    /// `None` until the sharer placed this device, and while it repairs.
+    pub parent: Option<WatchParent>,
+    /// Hops from the sharer, as its placement said.
+    pub depth: Option<u8>,
+    /// The children this device relays the stream to, in (account id,
+    /// device id) order.
+    pub children: Vec<StreamPeer>,
+    /// The stream's bitrate as received: the busiest of the last whole
+    /// seconds.
+    pub measured_bps: Option<u64>,
+    pub totals: WatchTotals,
+    /// The path of the link to the parent and its round-trip time, read
+    /// now.
+    pub parent_path: Option<HubTransportPath>,
+    pub parent_rtt: Option<Duration>,
 }
 
 /// This device's share, as its sharer sees it.
@@ -659,6 +717,10 @@ impl ScreenShareRuntime {
         self.ask(|reply| HubCommand::Unwatch { end, reply }).await
     }
 
+    async fn watch_status(&self) -> Result<WatchStatus, ScreenShareError> {
+        self.ask(|reply| HubCommand::WatchStatus { reply }).await
+    }
+
     fn set_relay_settings(&self, settings: RelaySettings) {
         *lock(&self.relay) = settings;
         let current = lock(&self.current);
@@ -752,6 +814,13 @@ impl ScreenShareUseCases {
     /// Stops watching.
     pub async fn unwatch(&self) -> Result<(), ScreenShareError> {
         self.runtime().unwatch(WatchEnd::Stopped).await
+    }
+
+    /// The stream this device watches, as it sees it now: where it comes
+    /// from, whom this device relays it to and what it counted. `None`
+    /// while this device watches nothing. For diagnostics and load tests.
+    pub async fn watch_status(&self) -> Option<WatchStatus> {
+        self.runtime().watch_status().await.ok()
     }
 
     /// Takes `settings` from now on, in this call and the next.

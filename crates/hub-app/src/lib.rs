@@ -191,7 +191,8 @@ pub use audio_runtime::{
     PushOutcome, RelaySettings, ScreenShareError, ScreenShareState, ScreenShareUseCases, ShareEnd,
     ShareFrameRate, ShareQuality, ShareResolution, ShareSession, ShareSettings, SharerEvent,
     SharerNotice, StreamAudioFrame, StreamInfo, StreamPeer, StreamSettings, VideoDecoders,
-    ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchSession,
+    ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchParent, WatchSession, WatchStatus,
+    WatchTotals,
 };
 pub use audio_runtime::{
     AudioAuthorityError, AudioCaptureFrame, AudioCaptureFrameError, AudioMediaCipherError,

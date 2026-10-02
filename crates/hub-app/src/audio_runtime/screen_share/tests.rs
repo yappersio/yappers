@@ -49,7 +49,7 @@ use super::{
     EncodedVideoFrame, EncoderTargets, LiveViewer, PushOutcome, RelaySettings, ScreenShareError,
     ScreenShareRuntime, ScreenShareState, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution,
     ShareScope, ShareScopeKey, ShareSettings, SharerEvent, SharerNotice, StreamAudioFrame,
-    StreamSettings, ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchSession,
+    StreamSettings, ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchParent, WatchSession,
     carrier::{CarrierError, CarrierFuture, CarrierPeer, StreamCarrier, StreamInbox},
     frame::ShareFrame,
     keys::{LinkKeys, VideoSealer},
@@ -796,6 +796,110 @@ async fn a_relaying_viewer_leaving_reparents_its_children_with_one_keyframe() {
         "one keyframe serves both"
     );
     assert!(resumed.sequence > last);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_relaying_viewers_status_names_its_parent_and_child_and_its_counters_move() {
+    let sharer = Node::new(0, relay(NARROW_UPLOAD));
+    let relayer = Node::new(1, relay(WIDE_UPLOAD));
+    let child = Node::new(2, relay(WIDE_UPLOAD));
+    mesh(&[&sharer, &relayer, &child]);
+    assert_eq!(
+        child.runtime.watch_status().await,
+        Err(ScreenShareError::NotWatching),
+        "a device that watches nothing has no status"
+    );
+    let (generation, _encoder) = go_live(&sharer, 1_000).await;
+    let mut relayer_watch = keeping_up(relayer.watch(&sharer).await);
+    next_frame(&mut relayer_watch).await;
+    sleep(Duration::from_secs(3)).await;
+    let mut child_watch = keeping_up(child.watch(&sharer).await);
+    next_frame(&mut child_watch).await;
+    until_state(&sharer, |state| placed_in(state, &child, Some(&relayer), 2)).await;
+    sleep(Duration::from_secs(2)).await;
+
+    let relaying = relayer
+        .runtime
+        .watch_status()
+        .await
+        .expect("the relayer watches");
+    assert_eq!(relaying.sharer, sharer.peer);
+    assert_eq!(relaying.generation, Some(generation));
+    assert_eq!(relaying.parent, Some(WatchParent::Sharer));
+    assert_eq!(relaying.depth, Some(1));
+    assert_eq!(relaying.children, [child.peer]);
+    assert!(relaying.measured_bps.is_some_and(|bps| bps > 0));
+    assert!(relaying.totals.received_frames > 0);
+    assert!(relaying.totals.relayed_frames > 0, "it passes frames on");
+    assert_eq!(relaying.parent_path, Some(HubTransportPath::Direct));
+    assert_eq!(relaying.parent_rtt, Some(Duration::from_millis(20)));
+
+    let relayed = child
+        .runtime
+        .watch_status()
+        .await
+        .expect("the child watches");
+    assert_eq!(relayed.parent, Some(WatchParent::Relay(relayer.peer)));
+    assert_eq!(relayed.depth, Some(2));
+    assert!(relayed.children.is_empty());
+    assert_eq!(relayed.totals.reparents, 0);
+    assert_eq!(relayed.totals.relayed_frames, 0);
+    sleep(Duration::from_secs(1)).await;
+    let later = child
+        .runtime
+        .watch_status()
+        .await
+        .expect("the child watches");
+    assert!(later.totals.received_frames > relayed.totals.received_frames);
+    assert!(later.totals.received_bytes > relayed.totals.received_bytes);
+
+    child
+        .runtime
+        .unwatch(WatchEnd::Stopped)
+        .await
+        .expect("it stops");
+    assert_eq!(
+        child.runtime.watch_status().await,
+        Err(ScreenShareError::NotWatching)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_viewer_placed_anew_counts_the_move_in_its_status() {
+    let sharer = Node::new(0, relay(NARROW_UPLOAD));
+    let relayer = Node::new(1, relay(WIDE_UPLOAD));
+    let child = Node::new(2, relay(WIDE_UPLOAD));
+    let everyone = [&sharer, &relayer, &child];
+    mesh(&everyone);
+    let (_, _encoder) = go_live(&sharer, 1_000).await;
+    let mut relayer_watch = keeping_up(relayer.watch(&sharer).await);
+    next_frame(&mut relayer_watch).await;
+    sleep(Duration::from_secs(3)).await;
+    let mut child_watch = keeping_up(child.watch(&sharer).await);
+    let last = next_frame(&mut child_watch).await.sequence;
+    until_state(&sharer, |state| placed_in(state, &child, Some(&relayer), 2)).await;
+
+    leave(&relayer, &everyone);
+    until_state(&sharer, |state| placed_in(state, &child, None, 1)).await;
+    keyframe_after(&mut child_watch, last).await;
+    // The placement reaches the child on its own control stream.
+    let status = timeout(BOUND, async {
+        loop {
+            let status = child
+                .runtime
+                .watch_status()
+                .await
+                .expect("the child watches");
+            if status.parent == Some(WatchParent::Sharer) {
+                return status;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("placed under the sharer in time");
+    assert_eq!(status.depth, Some(1));
+    assert_eq!(status.totals.reparents, 1);
 }
 
 #[tokio::test(start_paused = true)]

@@ -22,7 +22,8 @@ use hub_core::{
 use tokio::{sync::mpsc, time::Instant};
 
 use super::{
-    ScreenShareError, ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd,
+    ScreenShareError, ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchParent, WatchStatus,
+    WatchTotals,
     frame::ShareFrame,
     hub::ShareHub,
     rate::{children_for, relayed_children_for},
@@ -59,6 +60,11 @@ pub(super) struct Viewer {
     /// Where frames come from once placed: `Some(None)` the sharer,
     /// `Some(Some(_))` a relaying viewer.
     parent: Option<Option<StreamPeer>>,
+    /// Hops from the sharer, as the placement said.
+    depth: Option<u8>,
+    /// The parent the last placement named, kept through a repair, to
+    /// count the moves.
+    last_placement: Option<Option<StreamPeer>>,
     pub(super) reorder: ReorderBuffer,
     /// The children this device relays the stream to.
     children: BTreeSet<StreamPeer>,
@@ -75,6 +81,8 @@ pub(super) struct Viewer {
     received_bytes: u32,
     /// Bytes received in each of the last seconds, the newest last.
     seconds: VecDeque<u64>,
+    /// What the watch counted since it started, for its status.
+    totals: WatchTotals,
     capacity_sent: Option<Capacity>,
     last_keyframe_bytes: usize,
     /// The application stopped taking frames: the viewer skips to a
@@ -92,6 +100,8 @@ impl Viewer {
             events,
             info: None,
             parent: None,
+            depth: None,
+            last_placement: None,
             reorder: ReorderBuffer::new(),
             children: BTreeSet::new(),
             last_frame: None,
@@ -105,6 +115,7 @@ impl Viewer {
             late_frames: 0,
             received_bytes: 0,
             seconds: VecDeque::new(),
+            totals: WatchTotals::default(),
             capacity_sent: None,
             last_keyframe_bytes: 0,
             app_behind: false,
@@ -151,6 +162,11 @@ impl Viewer {
     fn count_skipped(&mut self, step: &Reordered) {
         self.skipped_frames = self.skipped_frames.saturating_add(step.skipped);
         self.late_frames = self.late_frames.saturating_add(step.late);
+        let totals = &mut self.totals;
+        totals.skipped_frames = totals
+            .skipped_frames
+            .saturating_add(u64::from(step.skipped));
+        totals.late_frames = totals.late_frames.saturating_add(u64::from(step.late));
     }
 }
 
@@ -216,6 +232,29 @@ impl ShareHub {
     pub(super) fn watched_stream(&self) -> Option<(StreamPeer, u64)> {
         let viewer = self.viewer.as_ref()?;
         Some((viewer.sharer, viewer.generation()?))
+    }
+
+    /// The watch as this device sees it now (see [`WatchStatus`]).
+    pub(super) fn watch_status(&self) -> Result<WatchStatus, ScreenShareError> {
+        let viewer = self.viewer.as_ref().ok_or(ScreenShareError::NotWatching)?;
+        let stats = viewer
+            .parent
+            .and_then(|parent| self.link_of(parent.unwrap_or(viewer.sharer)))
+            .map(|link| link.carrier.stats());
+        Ok(WatchStatus {
+            sharer: viewer.sharer,
+            generation: viewer.generation(),
+            parent: viewer.parent.map(|parent| match parent {
+                None => WatchParent::Sharer,
+                Some(relay) => WatchParent::Relay(relay),
+            }),
+            depth: viewer.depth,
+            children: viewer.children.iter().copied().collect(),
+            measured_bps: viewer.measured_bps(),
+            totals: viewer.totals,
+            parent_path: stats.map(|stats| stats.path),
+            parent_rtt: stats.and_then(|stats| stats.rtt),
+        })
     }
 
     pub(super) fn viewer_wants_keyframe(&mut self) -> Result<(), ScreenShareError> {
@@ -295,19 +334,24 @@ impl ShareHub {
         let bound = viewer.bound();
         let sharer = viewer.sharer;
         let children: Vec<StreamPeer> = viewer.children.iter().copied().collect();
-        let mut lagging = false;
+        let (mut relayed, mut dropped, mut skips) = (0_u64, 0_u64, 0_u64);
         for child in children {
             let Some(link) = self.link_of(child) else {
                 continue;
             };
-            if let Some(sender) = &link.relay_sender
-                && sender.push(&frame, bound) == Pushed::StartedSkipping
-            {
-                link.send(StreamControl::CatchingUp { generation });
-                lagging = true;
+            let Some(sender) = &link.relay_sender else {
+                continue;
+            };
+            match sender.push(&frame, bound) {
+                Pushed::Queued => relayed += 1,
+                Pushed::Dropped => dropped += 1,
+                Pushed::StartedSkipping => {
+                    link.send(StreamControl::CatchingUp { generation });
+                    skips += 1;
+                }
             }
         }
-        if lagging {
+        if skips > 0 {
             self.send_to(sharer, StreamControl::KeyframeRequest { generation });
         }
 
@@ -320,6 +364,12 @@ impl ShareHub {
         viewer.received_frames = viewer.received_frames.saturating_add(1);
         let bytes = u32::try_from(frame.len()).unwrap_or(u32::MAX);
         viewer.received_bytes = viewer.received_bytes.saturating_add(bytes);
+        let totals = &mut viewer.totals;
+        totals.received_frames = totals.received_frames.saturating_add(1);
+        totals.received_bytes = totals.received_bytes.saturating_add(u64::from(bytes));
+        totals.relayed_frames = totals.relayed_frames.saturating_add(relayed);
+        totals.relay_dropped = totals.relay_dropped.saturating_add(dropped);
+        totals.relay_skips = totals.relay_skips.saturating_add(skips);
         if let Some(second) = viewer.seconds.back_mut() {
             *second = second.saturating_add(u64::from(bytes));
         } else {
@@ -427,6 +477,7 @@ impl ShareHub {
         }
         if viewer.parent == Some(Some(peer)) {
             viewer.parent = None;
+            viewer.depth = None;
             self.ask_reparent(peer, ReparentReason::PARENT_GONE);
         }
     }
@@ -568,7 +619,15 @@ impl ShareHub {
         let Some(viewer) = self.viewer.as_mut() else {
             return;
         };
+        if viewer
+            .last_placement
+            .is_some_and(|placed| placed != parent.parent)
+        {
+            viewer.totals.reparents = viewer.totals.reparents.saturating_add(1);
+        }
+        viewer.last_placement = Some(parent.parent);
         viewer.parent = Some(parent.parent);
+        viewer.depth = Some(parent.depth);
         viewer.reparent_asked = None;
         viewer.last_frame = Some(Instant::now());
     }
