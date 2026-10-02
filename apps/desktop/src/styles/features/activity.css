@@ -20,8 +20,11 @@
   padding: var(--hub-inset-panel-top) var(--hub-inset-panel) var(--hub-inset-panel);
 }
 
+/* The title gives way first, word by word; "Clear filters" keeps its whole label and moves under
+   the title only when even one word of it leaves no room (a wide label face, a narrow column). */
 [data-scope="activity-filters"][data-part="header"] {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--hub-space-2);
@@ -30,8 +33,14 @@
 }
 
 [data-scope="activity-filters"][data-part="title"] {
+  flex: 1 1 0;
   margin: 0;
   color: var(--hub-text-tertiary);
+}
+
+[data-scope="activity-filters"][data-part="header"] > [data-scope="button"][data-part="root"] {
+  flex: none;
+  margin-inline-start: auto;
 }
 
 [data-scope="activity-filters"][data-part="fields"] {
