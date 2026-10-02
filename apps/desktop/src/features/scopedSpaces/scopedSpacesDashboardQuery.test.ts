@@ -3,7 +3,7 @@ import { scopedSpacesDashboard, type ScopedSpaceDashboard } from "../../bridge/s
 import { applyScopedInvalidation } from "./scopedSpaceInvalidation";
 import { SCOPED_SPACES_DASHBOARD_KEY } from "./scopedSpaceQueryRuntime";
 import { createScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
-import { fetchScopedSpacesDashboard } from "./scopedSpacesDashboardQuery";
+import { fetchScopedSpacesDashboard, leaseScopedSpacesDashboard } from "./scopedSpacesDashboardQuery";
 
 vi.mock("../../bridge/scopedSpacesDashboardBridge", () => ({ scopedSpacesDashboard: vi.fn() }));
 const account = "a".repeat(64);
@@ -54,13 +54,23 @@ describe("account-bound dashboard refresh", () => {
     first.resolve(rows()); await flight;
     expect(store.getState().entries[SCOPED_SPACES_DASHBOARD_KEY]).toBeUndefined();
   });
-  it("refreshes a retained dashboard on presence, read and channel events without allocating a new resource", async () => {
-    const store = createScopedSpaceQueryStore(); store.getState().activateAccount(account);
-    vi.mocked(scopedSpacesDashboard).mockResolvedValue(rows());
-    await fetchScopedSpacesDashboard(store);
-    applyScopedInvalidation(store, [{ kind: "spacePresence", spaceId: "b".repeat(64) }]);
-    await fetchScopedSpacesDashboard(store);
-    expect(scopedSpacesDashboard).toHaveBeenCalledTimes(3);
-    expect(Object.keys(store.getState().entries)).toEqual([SCOPED_SPACES_DASHBOARD_KEY]);
+  it("refreshes a shown dashboard on presence and channel events without allocating a new resource", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createScopedSpaceQueryStore(); store.getState().activateAccount(account);
+      vi.mocked(scopedSpacesDashboard).mockResolvedValue(rows());
+      const release = leaseScopedSpacesDashboard(store);
+      await vi.runAllTimersAsync();
+      for (const scope of [{ kind: "spacePresence", spaceId: "b".repeat(64) },
+        { kind: "spaceChannel", spaceId: "b".repeat(64), channelId: "d".repeat(64) }] as const) {
+        applyScopedInvalidation(store, [scope]);
+        await vi.runAllTimersAsync();
+      }
+      expect(scopedSpacesDashboard).toHaveBeenCalledTimes(3);
+      expect(Object.keys(store.getState().entries)).toEqual([SCOPED_SPACES_DASHBOARD_KEY]);
+      release();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

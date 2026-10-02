@@ -14,7 +14,7 @@ import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { ScopedSpacesEmpty, type ScopedSpacesEdge } from "./ScopedSpacesEmpty";
 import { ScopedSpacesDashboard } from "./ScopedSpacesDashboard";
 import { joinScopedDashboardSpaces } from "./scopedSpacesDashboardModel";
-import { fetchScopedSpacesDashboard } from "./scopedSpacesDashboardQuery";
+import { fetchScopedSpacesDashboard, leaseScopedSpacesDashboard } from "./scopedSpacesDashboardQuery";
 import { SceneParkingContext, SpaceScene, landingChannel, rememberedChannel } from "./SpaceScene";
 import { SpacesDialogsHost, useSpacesDialogs } from "./SpacesDialogsHost";
 import { resolveScopedRouteSelection } from "./scopedRouteSelection";
@@ -216,8 +216,10 @@ export function ScopedSpacesRoute({
       showDashboard = true;
     }
   }
+  // The dashboard reads its summary only while shown; scoped events refresh it meanwhile.
   useEffect(() => {
-    if (showDashboard) void fetchScopedSpacesDashboard(scopedSpaceQueryStore);
+    if (!showDashboard) return undefined;
+    return leaseScopedSpacesDashboard(scopedSpaceQueryStore);
   }, [accountId, showDashboard]);
 
   return (

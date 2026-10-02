@@ -25,7 +25,7 @@ import {
   fetchScopedSpaceRoles,
 } from "./scopedSpaceQueries";
 import { fetchScopedVoiceParticipants } from "./scopedVoiceParticipantsQuery";
-import { fetchScopedSpacesDashboard } from "./scopedSpacesDashboardQuery";
+import { scheduleScopedSpacesDashboardRefresh } from "./scopedSpacesDashboardQuery";
 import {
   scopedChannelAccessKey,
   scopedChannelMessagesKey,
@@ -36,7 +36,6 @@ import {
   scopedRolesKey,
   scopedVoiceParticipantsKey,
   SCOPED_SPACE_LIST_KEY,
-  SCOPED_SPACES_DASHBOARD_KEY,
 } from "./scopedSpaceQueryRuntime";
 import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
@@ -49,7 +48,7 @@ function refetchCachedEntry(store: ScopedSpaceQueryStore, key: string): void {
   if (entry === undefined) return;
   switch (entry.kind) {
     case "spacesDashboard":
-      void fetchScopedSpacesDashboard(store);
+      scheduleScopedSpacesDashboardRefresh(store);
       return;
     case "spaceList":
       void fetchScopedSpaceList(store);
@@ -125,11 +124,6 @@ export function applyScopedInvalidation(
     return;
   }
   const keys = new Set<string>();
-  // It is local-only and can change on text/read, membership, presence or voice events.
-  // Keep it lazy: nothing reads it until the dashboard has mounted once.
-  if (scopes.some((scope) => ["spaceList", "space", "spaceChannel", "spacePresence"].includes(scope.kind))) {
-    keys.add(SCOPED_SPACES_DASHBOARD_KEY);
-  }
   for (const scope of scopes) {
     if (scope.kind !== "spaceChannel") continue;
     streamers.refreshCached(scope.spaceId, scope.channelId);
@@ -155,4 +149,10 @@ export function applyScopedInvalidation(
     }
   }
   for (const key of keys) refetchCachedEntry(store, key);
+  // The dashboard summary is local-only and changes with text/read, membership, presence or
+  // voice events. It is recomputed only while a dashboard is shown, once per burst and after the
+  // loads above (R3-02).
+  if (scopes.some((scope) => ["spaceList", "space", "spaceChannel", "spacePresence"].includes(scope.kind))) {
+    scheduleScopedSpacesDashboardRefresh(store);
+  }
 }
