@@ -8,16 +8,15 @@ export type FolderArt = { kind: "icon"; iconId: string } | { kind: "photo"; url:
 export const FOLDER_ART_STORAGE_PREFIX = "hub.dock-folder-art.v1:";
 export const FOLDER_ART_MAX_SERIALIZED_LENGTH = 8 * 1_048_576;
 
-/** Local cropped photos never enter the strict synced layout or the background bank's GC. */
-export function parseFolderArt(value: unknown): FolderArt | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-  const row = value as Record<string, unknown>;
-  if (Object.keys(row).length !== 2) return null;
-  if (row.kind === "icon" && typeof row.iconId === "string" && row.iconId.length <= 100 &&
-    /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(row.iconId)) return { kind: "icon", iconId: row.iconId };
-  if (row.kind !== "photo" || typeof row.url !== "string" ||
-    row.url.length > Math.ceil(SPACE_ICON_TARGET_BYTES / 3) * 4 + 64) return null;
-  const encoded = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/]+={0,2})$/u.exec(row.url);
+/**
+ * The bytes of a stored photo, or `null` when the value is not one this device keeps: canonical
+ * base64 of a PNG or JPEG whose bytes say the same kind, square, at most 512 px a side and
+ * `SPACE_ICON_TARGET_BYTES` long. The stored value stays a `data:` URL; it is shown through a
+ * `blob:` URL (`folderArtPhotoLease.ts`), which the app's `img-src` allows.
+ */
+export function decodeFolderArtPhoto(url: string): Blob | null {
+  if (url.length > Math.ceil(SPACE_ICON_TARGET_BYTES / 3) * 4 + 64) return null;
+  const encoded = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/]+={0,2})$/u.exec(url);
   if (encoded === null) return null;
   try {
     const raw = atob(encoded[2]);
@@ -27,10 +26,23 @@ export function parseFolderArt(value: unknown): FolderArt | null {
     if (kind !== encoded[1]) return null;
     const size = readPhotoSize(bytes, kind);
     if (size === null || size.width < 1 || size.width !== size.height || size.width > 512) return null;
-    return { kind: "photo", url: row.url };
+    return new Blob([bytes], { type: `image/${kind}` });
   } catch {
     return null;
   }
+}
+
+/** Local cropped photos never enter the strict synced layout or the background bank's GC. */
+export function parseFolderArt(value: unknown): FolderArt | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  if (Object.keys(row).length !== 2) return null;
+  if (row.kind === "icon" && typeof row.iconId === "string" && row.iconId.length <= 100 &&
+    /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(row.iconId)) return { kind: "icon", iconId: row.iconId };
+  if (row.kind !== "photo" || typeof row.url !== "string" || decodeFolderArtPhoto(row.url) === null) {
+    return null;
+  }
+  return { kind: "photo", url: row.url };
 }
 
 export interface FolderArtState {
