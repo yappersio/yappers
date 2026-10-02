@@ -73,6 +73,19 @@ export const activityMessages = {
   noManualAction: "No manual delivery action recorded in this session.",
   targetChanged: "This delivery or its account changed. Open its latest details to continue.",
   failureStage: "Attempt failure stage",
+  /** A retry's failure stage in words; a stage this build does not know is named as it came. */
+  failureStageLabel: (stage: string): string => {
+    switch (stage) {
+      case "route_authority": return "Checking the contact's device route";
+      case "connect": return "Connecting";
+      case "stream": return "Opening the stream";
+      case "frame": return "Sending the data";
+      case "resource": return "Local resources";
+      case "timeout": return "Timed out";
+      case "receipt_settlement": return "Confirming the receipt";
+      default: return `Unrecognised stage (${stage})`;
+    }
+  },
   failureCode: "Attempt diagnostic code",
   retryOutcome: (outcome: DeliveryRetryOutcome["outcome"] | null): string => {
     switch (outcome) {

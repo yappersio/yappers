@@ -1,7 +1,9 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { MemoryRouter } from "react-router";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ActivityItemSnapshot } from "../../bridge/backend";
 import { I18nProvider } from "../../i18n/I18nProvider";
+import { canonicalStore, type CanonicalState } from "../../state/canonical/canonicalStore";
 import { activityMessages as en } from "../../i18n/catalogs/en/activity";
 import { activityMessages as tr } from "../../i18n/catalogs/tr/activity";
 import { byRole, parseMarkup, textContent, type MarkupNode } from "../../test/markup";
@@ -33,6 +35,46 @@ function rowAndDetails(value: ActivityItemSnapshot, locale: "en" | "tr") {
 function nodes(node: MarkupNode): MarkupNode[] {
   return [node, ...node.children.flatMap(nodes)];
 }
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("Activity details' reads and words (review R3-07)", () => {
+  it("takes the conversation link's account from a store subscription, not a read during render", () => {
+    const ready = { kind: "ready", snapshot: { account: { state: "ready", accountId: "me".padEnd(64, "0"),
+      deviceId: "d".repeat(64), deviceGeneration: 1, backupPending: false } } } as unknown as
+      CanonicalState["loadState"];
+    // A server render sees each store's subscription snapshot (its initial state here), never a
+    // value read straight from the store while rendering.
+    vi.spyOn(canonicalStore, "getInitialState").mockReturnValue({ ...canonicalStore.getState(), loadState: ready });
+    const html = renderToStaticMarkup(<I18nProvider initialPreference="en" systemLanguages={["en"]}>
+      <MemoryRouter>
+        <ActivityDetails item={{ ...item, direction: "incoming", state: "unavailable", localDelivery: null,
+          issue: { reason: "local_receipt_missing", source: "local_state", retryAvailable: false,
+            cancelAvailable: false, needsUserAction: false, recovery: "check_other_device" } }}
+          peerName="sam" onChanged={() => {}} />
+      </MemoryRouter>
+    </I18nProvider>);
+    expect(byRole(html, "link", en.openConversation)).not.toBeNull();
+  });
+
+  it("names every attempt failure stage in words, in both languages, with an honest fallback", () => {
+    const stages = ["route_authority", "connect", "stream", "frame", "resource", "timeout",
+      "receipt_settlement"] as const;
+    for (const text of [en, tr]) {
+      const labels = stages.map((stage) => text.failureStageLabel(stage));
+      expect(new Set(labels).size).toBe(stages.length);
+      for (const [index, label] of labels.entries()) {
+        expect(label).not.toBe(stages[index]);
+        expect(label).not.toContain("_");
+      }
+      expect(text.failureStageLabel("warp_drive")).toContain("warp_drive");
+    }
+    expect(en.failureStageLabel("receipt_settlement")).toBe("Confirming the receipt");
+    expect(en.failureStageLabel("warp_drive")).toBe("Unrecognised stage (warp_drive)");
+  });
+});
 
 describe("Activity status and capabilities", () => {
   it("explains confirmation waiting, local source and last attempt before technical ids", () => {

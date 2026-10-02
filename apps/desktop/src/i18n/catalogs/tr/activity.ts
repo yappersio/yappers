@@ -74,6 +74,18 @@ export const activityMessages: MessageCatalog["activity"] = {
   noManualAction: "Bu oturumda elle yapılan bir iletim işlemi kaydedilmedi.",
   targetChanged: "Bu iletim veya hesabı değişti. Devam etmek için güncel ayrıntılarını açın.",
   failureStage: "Denemenin hata aşaması",
+  failureStageLabel: (stage: string): string => {
+    switch (stage) {
+      case "route_authority": return "Ki\u015finin cihaz yolunu do\u011frulama";
+      case "connect": return "Ba\u011flanma";
+      case "stream": return "Ak\u0131\u015f\u0131 a\u00e7ma";
+      case "frame": return "Veriyi g\u00f6nderme";
+      case "resource": return "Yerel kaynaklar";
+      case "timeout": return "Zaman a\u015f\u0131m\u0131";
+      case "receipt_settlement": return "Al\u0131nd\u0131y\u0131 do\u011frulama";
+      default: return `Tan\u0131nmayan a\u015fama (${stage})`;
+    }
+  },
   failureCode: "Denemenin tanı kodu",
   retryOutcome: (outcome: DeliveryRetryOutcome["outcome"] | null): string => {
     switch (outcome) {

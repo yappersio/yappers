@@ -1,5 +1,5 @@
 import { ArrowDownLeft, ArrowUpRight, Trash2, RefreshCw } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Link } from "react-router";
 
 import {
@@ -18,9 +18,15 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { buildConversationRoute, productLocationState } from "../../app/router/routeDescriptors";
 import { useContextColumn } from "../../app/shell/RegionSlots";
-import { canonicalStore } from "../../state/canonical/canonicalStore";
+import { canonicalStore, useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { appLockCovers, appLockStore } from "../lock/appLockStore";
-import { activityDeliveryIssue, activityDeliveryTone, activityDisplayState, createActivityActionScope, type ActivityActionResult } from "./activityDeliveryModel";
+import {
+  activityDeliveryIssue,
+  activityDeliveryTone,
+  activityDisplayState,
+  createActivityActionScope,
+  type ActivityActionResult,
+} from "./activityDeliveryModel";
 import { activityStore, useActivityStore } from "./activityStore";
 import { activityTimestampIso } from "./ActivityItems";
 
@@ -52,7 +58,12 @@ export function ActivityDetails({
   const mounted = useRef(false);
   const latest = useRef({ item, open: true });
   latest.current = { item, open: context.mode === "none" || context.shown };
-  const accountKey = readActivityAccount();
+  // Subscribed, so an account switch or a lock re-renders and re-keys the result (review R3-07).
+  const accountKey = useSyncExternalStore(
+    subscribeActivityAccount,
+    readActivityAccount,
+    readActivityAccount,
+  );
   const resultKey = JSON.stringify([accountKey, item.peerAccountId, item.deliveryId]);
   const result = useActivityStore((state) => state.actionResults[resultKey] ?? null);
   const issue = activityDeliveryIssue(item);
@@ -64,7 +75,10 @@ export function ActivityDetails({
     operationOwner.current = null;
     setPending(false);
     return () => {
-      mounted.current = false; generation.current += 1; busy.current = false; operationOwner.current = null;
+      mounted.current = false;
+      generation.current += 1;
+      busy.current = false;
+      operationOwner.current = null;
       for (const scope of scopes.current) scope.dispose();
       scopes.current.clear();
     };
@@ -81,7 +95,8 @@ export function ActivityDetails({
     const run = generation.current;
     const scope = createActivityActionScope(readActivityAccount, subscribeActivityAccount, () =>
       mounted.current && latest.current.open && generation.current === run &&
-      latest.current.item.deliveryId === item.deliveryId && latest.current.item.peerAccountId === item.peerAccountId,
+      latest.current.item.deliveryId === item.deliveryId &&
+      latest.current.item.peerAccountId === item.peerAccountId,
       () => releaseOperation(owner));
     scopes.current.add(scope);
     return scope;
@@ -91,12 +106,21 @@ export function ActivityDetails({
     activityStore.getState().rememberAction(resultKey, value);
   }
 
+  function abandon(owner: object, scope: ReturnType<typeof actionScope>) {
+    releaseOperation(owner);
+    scope.dispose();
+    scopes.current.delete(scope);
+  }
+
   async function retry() {
     if (busy.current || !activityDeliveryIssue(latest.current.item).retryAvailable) return;
     const owner = {};
     operationOwner.current = owner;
     const scope = actionScope(owner);
-    if (!scope.isCurrent()) { releaseOperation(owner); scope.dispose(); scopes.current.delete(scope); return; }
+    if (!scope.isCurrent()) {
+      abandon(owner, scope);
+      return;
+    }
     busy.current = true;
     setPending(true);
     try {
@@ -109,9 +133,7 @@ export function ActivityDetails({
       if (!scope.isCurrent()) return;
       remember({ kind: "error", code: commandErrorCode(error), completedAtMs: Date.now() });
     } finally {
-      releaseOperation(owner);
-      scope.dispose();
-      scopes.current.delete(scope);
+      abandon(owner, scope);
     }
   }
 
@@ -123,7 +145,10 @@ export function ActivityDetails({
     const revision = item.deliveryRevision;
     const freshTarget = () => scope.isCurrent() && latest.current.item.deliveryRevision === revision &&
       activityDeliveryIssue(latest.current.item).cancelAvailable;
-    if (!freshTarget()) { releaseOperation(owner); scope.dispose(); scopes.current.delete(scope); return; }
+    if (!freshTarget()) {
+      abandon(owner, scope);
+      return;
+    }
     busy.current = true;
     setPending(true);
     try {
@@ -136,32 +161,35 @@ export function ActivityDetails({
       target: { key: `cancel-delivery:${resultKey}:${revision}`, isCurrent: freshTarget,
         invalidatedMessage: messages.activity.targetChanged },
       action: async (signal) => {
-        if (signal.aborted || !freshTarget()) return { ok: false, message: messages.activity.targetChanged };
+        const changed = { ok: false, message: messages.activity.targetChanged } as const;
+        if (signal.aborted || !freshTarget()) return changed;
         try {
           const value = await cancelDelivery(item.peerAccountId, item.deliveryId);
-          if (signal.aborted || !scope.isCurrent()) return { ok: false, message: messages.activity.targetChanged };
+          if (signal.aborted || !scope.isCurrent()) return changed;
           return { ok: true, value };
         } catch (error) {
-          if (signal.aborted || !scope.isCurrent()) return { ok: false, message: messages.activity.targetChanged };
+          if (signal.aborted || !scope.isCurrent()) return changed;
           return { ok: false, message: messages.activity.actionError(commandErrorCode(error)) };
         }
       },
     });
-      if (confirmed.status !== "confirmed" || confirmed.value === undefined || !scope.isCurrent()) return;
+      if (confirmed.status !== "confirmed" || confirmed.value === undefined || !scope.isCurrent()) {
+        return;
+      }
       remember({ kind: "cancel", state: confirmed.value.state,
         mailboxDelete: confirmed.value.mailboxDelete, completedAtMs: Date.now() });
       onChanged();
     } finally {
-      releaseOperation(owner);
-      scope.dispose();
-      scopes.current.delete(scope);
+      abandon(owner, scope);
     }
   }
 
   const feedback = result === null ? null : activityActionFeedback(result, messages.activity);
-  const account = canonicalStore.getState().loadState;
-  const conversationAccountId = account.kind === "ready" && account.snapshot.account.state === "ready"
-    ? account.snapshot.account.accountId : null;
+  const conversationAccountId = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      ? state.loadState.snapshot.account.accountId
+      : null,
+  );
 
   return (
     <SheetPanel>
@@ -179,25 +207,36 @@ export function ActivityDetails({
             {" \u00b7 "}
             {messages.activity.direction(item.direction)}
           </span>
-          <span data-type="caption" data-state={activityDisplayState(item)} data-tone={activityDeliveryTone(item)}
-            data-attention={issue.needsUserAction ? "" : undefined} className="activity-details-state">
+          <span data-type="caption" data-state={activityDisplayState(item)}
+            data-tone={activityDeliveryTone(item)} data-attention={issue.needsUserAction ? "" : undefined}
+            className="activity-details-state">
             {messages.activity.state(activityDisplayState(item))}
             {" \u00b7 "}
             {formatDateTime(item.createdAtMs, localeTag)}
           </span>
         </span>
       </header>
-      <section className="activity-delivery-explanation" aria-label={messages.activity.deliveryExplanation}>
-        {(issue.reason !== "none" || issue.source === "unknown") && <p>{messages.activity.deliveryReason(issue.reason)}</p>}
+      <section className="activity-delivery-explanation"
+        aria-label={messages.activity.deliveryExplanation}>
+        {(issue.reason !== "none" || issue.source === "unknown") &&
+          <p>{messages.activity.deliveryReason(issue.reason)}</p>}
         <p data-type="caption">{messages.activity.deliveryRecovery(issue.recovery)}</p>
-        <p data-type="caption">{messages.activity.lastAttempt}: {formatDateTime(item.localDelivery?.lastAttemptAtMs ?? null, localeTag)}</p>
-        <p data-type="caption" className="activity-delivery-source">{messages.activity.deliverySource(issue.source)}</p>
-        {conversationAccountId !== null && (issue.recovery === "open_conversation" || issue.recovery === "check_other_device") &&
-          <Link to={buildConversationRoute(item.peerAccountId)} state={productLocationState(conversationAccountId)}>
+        <p data-type="caption">
+          {messages.activity.lastAttempt}:{" "}
+          {formatDateTime(item.localDelivery?.lastAttemptAtMs ?? null, localeTag)}
+        </p>
+        <p data-type="caption" className="activity-delivery-source">
+          {messages.activity.deliverySource(issue.source)}
+        </p>
+        {conversationAccountId !== null &&
+          (issue.recovery === "open_conversation" || issue.recovery === "check_other_device") &&
+          <Link to={buildConversationRoute(item.peerAccountId)}
+            state={productLocationState(conversationAccountId)}>
             {messages.activity.openConversation}
           </Link>}
       </section>
-      <div className="activity-action-feedback" aria-live="polite" aria-atomic="true" aria-busy={pending}>
+      <div className="activity-action-feedback" aria-live="polite" aria-atomic="true"
+        aria-busy={pending}>
         <HubCallout title={messages.activity.lastManualAction}
           tone={pending || feedback === null || feedback.tone === "pending" ? "neutral" :
             feedback.tone === "success" ? "positive" : feedback.tone === "error" ? "danger" : "warning"}
@@ -206,18 +245,28 @@ export function ActivityDetails({
             <p>{feedback.message}</p>
             {result.kind === "retry" && result.outcome !== null &&
               <>
-                {result.outcome.reason !== "none" && <p>{messages.activity.deliveryReason(result.outcome.reason)}</p>}
-                <p data-type="caption">{messages.activity.lastAttempt}: {formatDateTime(result.outcome.attemptedAtMs, localeTag)}</p>
+                {result.outcome.reason !== "none" &&
+                  <p>{messages.activity.deliveryReason(result.outcome.reason)}</p>}
+                <p data-type="caption">
+                  {messages.activity.lastAttempt}:{" "}
+                  {formatDateTime(result.outcome.attemptedAtMs, localeTag)}
+                </p>
               </>}
-            <time dateTime={activityTimestampIso(result.completedAtMs)}>{formatDateTime(result.completedAtMs, localeTag)}</time>
+            <time dateTime={activityTimestampIso(result.completedAtMs)}>
+              {formatDateTime(result.completedAtMs, localeTag)}
+            </time>
           </> : <p>{messages.activity.noManualAction}</p>}
         </HubCallout>
       </div>
       {(issue.retryAvailable || issue.cancelAvailable) && <div className="activity-details-actions">
         {issue.retryAvailable && <HubButton type="button" busy={pending} disabled={pending}
-          icon={<RefreshCw aria-hidden="true" size={15} />} onClick={() => void retry()}>{messages.activity.retry}</HubButton>}
+          icon={<RefreshCw aria-hidden="true" size={15} />} onClick={() => void retry()}>
+          {messages.activity.retry}
+        </HubButton>}
         {issue.cancelAvailable && <HubButton type="button" variant="danger" disabled={pending}
-          icon={<Trash2 aria-hidden="true" size={15} />} onClick={() => void cancel()}>{messages.activity.cancelDelivery}</HubButton>}
+          icon={<Trash2 aria-hidden="true" size={15} />} onClick={() => void cancel()}>
+          {messages.activity.cancelDelivery}
+        </HubButton>}
       </div>}
       <h3 className="activity-details-heading" data-type="section-label">
         {messages.activity.technicalDetails}
@@ -232,9 +281,14 @@ export function ActivityDetails({
         />
         <MetaRow
           label={messages.activity.localRecordDevice}
-          value={`${item.localDeviceId} \u00b7 ${messages.common.generation(item.localDeviceGeneration)}`}
+          value={
+            `${item.localDeviceId} \u00b7 ${messages.common.generation(item.localDeviceGeneration)}`
+          }
         />
-        <MetaRow label={messages.activity.attempt} value={String(item.localDelivery?.attemptCount ?? "-")} />
+        <MetaRow
+          label={messages.activity.attempt}
+          value={String(item.localDelivery?.attemptCount ?? "-")}
+        />
         <MetaRow
           label={messages.activity.lastAttempt}
           value={formatDateTime(item.localDelivery?.lastAttemptAtMs ?? null, localeTag)}
@@ -248,7 +302,10 @@ export function ActivityDetails({
           value={formatDateTime(item.localDelivery?.terminalAtMs ?? null, localeTag)}
         />
         {result?.kind === "retry" && result.outcome?.failureStage != null &&
-          <MetaRow label={messages.activity.failureStage} value={result.outcome.failureStage} />}
+          <MetaRow
+            label={messages.activity.failureStage}
+            value={messages.activity.failureStageLabel(result.outcome.failureStage)}
+          />}
         {result?.kind === "retry" && result.outcome?.failureCode != null &&
           <MetaRow label={messages.activity.failureCode} value={String(result.outcome.failureCode)} />}
       </dl>
@@ -258,7 +315,8 @@ export function ActivityDetails({
 
 function readActivityAccount(): string | null {
   const state = canonicalStore.getState().loadState;
-  if (appLockCovers() || state.kind !== "ready" || state.snapshot.account.state !== "ready" || state.snapshot.account.backupPending) return null;
+  if (appLockCovers() || state.kind !== "ready" || state.snapshot.account.state !== "ready" ||
+    state.snapshot.account.backupPending) return null;
   const account = state.snapshot.account;
   return JSON.stringify([account.accountId, account.deviceId, account.deviceGeneration]);
 }
