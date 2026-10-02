@@ -93,7 +93,7 @@ export function ScopedSharedContent({
   naming,
   signal,
   onShow,
-  onClose,
+  onBack,
 }: {
   spaceId: string;
   channelId: string;
@@ -103,7 +103,8 @@ export function ScopedSharedContent({
   signal: string | null;
   /** Loads the message with this create operation into the channel and highlights it. */
   onShow(createOperationId: string): Promise<ScopedJumpOutcome>;
-  onClose(): void;
+  /** Back to the column's own view. */
+  onBack(): void;
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.sharedContent;
@@ -230,7 +231,7 @@ export function ScopedSharedContent({
         title={text.titleChannel(channelName)}
         content={content}
         hidden={hidden}
-        onClose={onClose}
+        onBack={onBack}
         renderRow={(row, layout) =>
           row.kind === "file" ? (
             <ScopedSharedFile

@@ -9,10 +9,11 @@
 // for the next page when the end nears; a list that has stopped asking by itself says so and
 // offers "Keep looking", and a failed page offers Try again -- nothing repeats by itself.
 
-import { RotateCcw, X } from "lucide-react";
+import { ArrowLeft, RotateCcw } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useStore } from "zustand";
 
+import { useContextEscape } from "../../../app/shell/contextEscape";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../../shared/ui/primitive/HubEmptyState";
@@ -49,7 +50,8 @@ export interface SharedContentPanelProps<Row extends SharedRow<unknown, unknown>
   renderRow(row: Row, layout: "tile" | "row"): ReactNode;
   /** Rows the panel never shows (`SharedContentOptions.hidden`: the same predicate). */
   hidden?(row: Row): boolean;
-  onClose(): void;
+  /** Back to the column's own view (a DM's profile, a channel's members); Escape does the same. */
+  onBack(): void;
 }
 
 export function SharedContentPanel<Row extends SharedRow<unknown, unknown>>({
@@ -58,13 +60,17 @@ export function SharedContentPanel<Row extends SharedRow<unknown, unknown>>({
   content,
   renderRow,
   hidden,
-  onClose,
+  onBack,
 }: SharedContentPanelProps<Row>) {
   const { messages } = useI18n();
   const text = messages.sharedContent;
   const titleId = useId();
   const active = useStore(content.store, (state) => state.active);
   const query = useStore(content.store, (state) => state.query);
+  useContextEscape(() => {
+    onBack();
+    return true;
+  });
 
   // The first tab reads its first page as the panel opens.
   useEffect(() => {
@@ -75,11 +81,19 @@ export function SharedContentPanel<Row extends SharedRow<unknown, unknown>>({
 
   return (
     <section data-scope="shared-content" data-part="root" data-shared-scope={scope} aria-labelledby={titleId}>
+      {/* One header: Back, then the title, which the overlay sheet's own title echoes (there the
+          sheet keeps the one control that closes it, and this title steps aside). */}
       <header data-scope="space-search" data-part="header">
-        <h2 id={titleId} data-scope="space-search" data-part="title" data-type="panel-title">
+        <HubIconButton
+          label={scope === "dm" ? text.backToProfile : text.backToMembers}
+          size="sm"
+          icon={<ArrowLeft aria-hidden="true" />}
+          data-shared-part="back"
+          onClick={onBack}
+        />
+        <h2 id={titleId} data-scope="space-search" data-part="title" data-type="panel-title" data-echo="">
           {title}
         </h2>
-        <HubIconButton label={text.close} size="sm" icon={<X aria-hidden="true" />} onClick={onClose} />
       </header>
       <div data-scope="shared-content" data-part="search">
         <HubSearchField

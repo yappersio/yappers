@@ -22,6 +22,22 @@
   min-height: 0;
 }
 
+/* One header: Back, then the title. Back sits at the column's start edge. */
+[data-scope="shared-content"] > [data-scope="space-search"][data-part="header"] {
+  padding-inline-start: var(--hub-space-2);
+}
+
+/* The overlay sheet already titles itself and holds the one control that closes it: the panel's
+   echo of the title steps aside there, and Back keeps a short row of its own. */
+#hub-shell-context-overlay [data-scope="shared-content"] [data-part="title"][data-echo] {
+  display: none;
+}
+
+#hub-shell-context-overlay [data-scope="shared-content"] > [data-scope="space-search"][data-part="header"] {
+  block-size: auto;
+  padding-block: 0 var(--hub-space-2);
+}
+
 [data-scope="shared-content"][data-part="search"] {
   padding: 0 var(--hub-space-2-5) var(--hub-space-2);
 }

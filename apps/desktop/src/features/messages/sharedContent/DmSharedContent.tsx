@@ -46,12 +46,13 @@ export function DmSharedContent({
   accountId,
   peerAccountId,
   peerName,
-  onClose,
+  onBack,
 }: {
   accountId: string;
   peerAccountId: string;
   peerName: string;
-  onClose(): void;
+  /** Back to the column's own view. */
+  onBack(): void;
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.sharedContent;
@@ -121,7 +122,7 @@ export function DmSharedContent({
         scope="dm"
         title={text.titleDm(peerName)}
         content={content}
-        onClose={onClose}
+        onBack={onBack}
         renderRow={(row, layout) =>
           row.kind === "file" ? (
             <DmSharedFile

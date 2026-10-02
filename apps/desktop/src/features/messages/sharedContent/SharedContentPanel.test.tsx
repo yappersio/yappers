@@ -82,23 +82,41 @@ function render(
             {entry.key}
           </span>
         )}
-        onClose={() => undefined}
+        onBack={() => undefined}
       />
     </I18nProvider>,
   );
 }
 
 describe("SharedContentPanel (test round 1, T23)", () => {
-  it("has a title, a close button, a search field and the three tabs, the active one selected", () => {
+  it("has a title, a Back button, a search field and the three tabs, the active one selected", () => {
     const html = render(scripted("files", { status: "ready", rows: [row("a")] }));
     expect(html).toContain("Shared with Kenji");
-    expect(byRole(html, "button", "Close shared content")).not.toBeNull();
+    expect(byRole(html, "button", "Back to profile")).not.toBeNull();
     const search = byRole(html, "searchbox", "Search file names");
     expect(search ?? byRole(html, "textbox", "Search file names")).not.toBeNull();
     expect(countRole(html, "tab")).toBe(3);
     expect(byRole(html, "tab", "Files")?.attrs["aria-selected"]).toBe("true");
     expect(byRole(html, "tab", "Media")?.attrs["aria-selected"]).toBe("false");
     expect(byRole(html, "tab", "Links")?.attrs["aria-selected"]).toBe("false");
+  });
+
+  it("heads itself once: the title, marked as the overlay sheet's echo, and Back, never a close", () => {
+    const content = scripted("media", { status: "ready", rows: [] });
+    for (const [scope, locale, back] of [
+      ["dm", "en", "Back to profile"],
+      ["channel", "en", "Back to members"],
+      ["dm", "tr", "Profile d\u{f6}n"],
+      ["channel", "tr", "\u{dc}yelere d\u{f6}n"],
+    ] as const) {
+      const html = render(content, scope, locale);
+      expect(byRole(html, "button", back)).not.toBeNull();
+      expect(countRole(html, "button")).toBe(1);
+      expect(html.match(/Shared with Kenji/g)).toHaveLength(1);
+      expect(html).toMatch(/data-part="title"[^>]*data-echo=""/);
+      expect(html).not.toContain("Close shared content");
+      expect(html).not.toContain("Payla\u{15f}\u{131}lan i\u{e7}eri\u{11f}i kapat");
+    }
   });
 
   it("names the search by the tab: names for media and files, links for links", () => {
@@ -241,6 +259,6 @@ describe("SharedContentPanel (test round 1, T23)", () => {
     const html = render(scripted("files", { status: "ready" }), "dm", "tr");
     expect(html).toContain("Hen\u{fc}z dosya yok");
     expect(byRole(html, "tab", "Dosyalar")).not.toBeNull();
-    expect(byRole(html, "button", "Payla\u{15f}\u{131}lan i\u{e7}eri\u{11f}i kapat")).not.toBeNull();
+    expect(byRole(html, "button", "Profile d\u{f6}n")).not.toBeNull();
   });
 });

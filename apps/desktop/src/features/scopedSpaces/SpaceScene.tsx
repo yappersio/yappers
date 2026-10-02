@@ -909,7 +909,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
               naming={naming}
               signal={sharedSignal}
               onShow={jumpToOperation}
-              onClose={() => setPanel({ kind: "auto" })}
+              onBack={() => setPanel({ kind: "auto" })}
             />
           ),
         };

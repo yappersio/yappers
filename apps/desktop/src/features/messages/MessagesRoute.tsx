@@ -16,7 +16,7 @@ import {
   productLocationState,
   productRoutePaths,
 } from "../../app/router/routeDescriptors";
-import { ContextSlot, StageHeaderSlot } from "../../app/shell/RegionSlots";
+import { ContextSlot, StageHeaderSlot, useContextColumn } from "../../app/shell/RegionSlots";
 import { registerShortcut } from "../../app/shell/shortcuts";
 import { usePeerTravel } from "../../app/shell/spaceTravel";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
@@ -43,6 +43,7 @@ import {
   type CanvasFocusReport,
 } from "./canvas/canvasSharedTarget";
 import { DmSharedContent } from "./sharedContent/DmSharedContent";
+import { sharedPanelOpen, toggleSharedPanel } from "./sharedContextModel";
 import { conversationEligibility } from "./messagesModel";
 import { resolveAppearance } from "./appearance/appearanceResolver";
 import {
@@ -139,6 +140,18 @@ export function MessagesRoute({
     setContext(PROFILE);
   }
 
+  // The shared panel is open only while the column shows it. Closed under it (the overlay
+  // sheet's own close, a hidden docked column), the column returns to the profile, so the
+  // header toggle never reads pressed with the panel out of sight.
+  const contextColumn = useContextColumn();
+  const sharedOpen = sharedPanelOpen({
+    shared: context.kind === "shared",
+    columnShown: contextColumn.shown,
+  });
+  if (context.kind === "shared" && !sharedOpen) {
+    setContext(PROFILE);
+  }
+
   // A keyboard navigation lands on the stage heading (8.3); a click leaves focus where it was.
   useEffect(() => {
     if (keyboard.current) headingRef.current?.focus({ preventScroll: true });
@@ -170,13 +183,27 @@ export function MessagesRoute({
 
   // The shared-content panel: the header's button and Ctrl+Shift+F open and close it, in a
   // conversation or for a Canvas's focused person only.
+  const columnRef = useRef(contextColumn);
+  columnRef.current = contextColumn;
   const toggleShared = useCallback(() => {
-    if (contextRef.current.kind === "shared") {
-      setContext(PROFILE);
-      return;
-    }
-    setContext({ kind: "shared" });
-    revealContextColumn();
+    const next = toggleSharedPanel({
+      shared: contextRef.current.kind === "shared",
+      columnShown: columnRef.current.shown,
+    });
+    setContext(next.shared ? { kind: "shared" } : PROFILE);
+    if (next.reveal) columnRef.current.reveal();
+  }, []);
+  // Back (or Escape) in the panel returns the column to the profile. The Back button leaves with
+  // the panel, so focus that fell to the page returns to the header toggle.
+  const backFromShared = useCallback(() => {
+    setContext(PROFILE);
+    window.requestAnimationFrame(() => {
+      const active = window.document.activeElement;
+      if (active !== null && active !== window.document.body) return;
+      window.document
+        .querySelector<HTMLElement>('[data-tool="shared"] button')
+        ?.focus({ preventScroll: true });
+    });
   }, []);
   const inConversation = view === "classic" && peerAccountId !== undefined && acceptedIds.has(peerAccountId);
   const sharedAvailable = inConversation || canvasShared !== undefined;
@@ -309,7 +336,7 @@ export function MessagesRoute({
               )
             }
             shared={{
-              open: context.kind === "shared",
+              open: sharedOpen,
               available: canvasShared !== undefined,
               onToggle: toggleShared,
             }}
@@ -322,7 +349,7 @@ export function MessagesRoute({
               key={`${accountId}:${canvasShared.accountId}`}
               accountId={accountId}
               contact={canvasShared}
-              onClose={() => setContext(PROFILE)}
+              onBack={backFromShared}
             />
           ) : (
             focusedContact !== undefined && (
@@ -418,7 +445,7 @@ export function MessagesRoute({
           contact={contact}
           headingRef={headingRef}
           appearanceOpen={appearanceKey === "classic"}
-          sharedOpen={context.kind === "shared"}
+          sharedOpen={sharedOpen}
           onShowProfile={() => {
             setContext(PROFILE);
             revealContextColumn();
@@ -439,7 +466,7 @@ export function MessagesRoute({
       )}
       {inspector ??
         (context.kind === "shared" ? (
-          <SharedContext accountId={accountId} contact={contact} onClose={() => setContext(PROFILE)} />
+          <SharedContext accountId={accountId} contact={contact} onBack={backFromShared} />
         ) : (
           <ProfileContext accountId={accountId} contact={contact} onSnapshot={onSnapshot} />
         ))}
@@ -451,17 +478,17 @@ export function MessagesRoute({
 function SharedContext({
   accountId,
   contact,
-  onClose,
+  onBack,
 }: {
   accountId: string;
   contact: ContactSnapshot;
-  onClose(): void;
+  onBack(): void;
 }) {
   const { messages } = useI18n();
   const name = contact.profile?.displayName ?? shortId(contact.accountId);
   return (
     <ContextSlot title={messages.sharedContent.titleDm(name)}>
-      <DmSharedContent accountId={accountId} peerAccountId={contact.accountId} peerName={name} onClose={onClose} />
+      <DmSharedContent accountId={accountId} peerAccountId={contact.accountId} peerName={name} onBack={onBack} />
     </ContextSlot>
   );
 }

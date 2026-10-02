@@ -13,6 +13,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { HubSheet } from "../../shared/ui/overlay/HubSheet";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { layerStack } from "../../shared/ui/overlay/layerStack";
+import { runContextEscape } from "./contextEscape";
 import { createContextInertRestore, type ContextInertRestore } from "./contextHostInert";
 import { mountHost } from "./NavColumn";
 import type { ContextColumnMode } from "./RegionSlots";
@@ -84,6 +85,7 @@ export function ContextColumn({ mode, title, host, shown, onShownChange, regionR
             labelledBy={titleId}
             resizable
             resizeLabel={text.resize}
+            onEscape={runContextEscape}
             onClose={() => onShownChange(false)}
           >
             {heading}
@@ -104,6 +106,11 @@ export function ContextColumn({ mode, title, host, shown, onShownChange, regionR
               '[data-shell-part="context-toggle"], [data-spanning] [data-scope="channel-header"]',
             ) !== null
           }
+          // The content's own step back comes first; then Escape closes the sheet.
+          onEscape={() => {
+            if (!runContextEscape()) onShownChange(false);
+            return true;
+          }}
           onClose={() => onShownChange(false)}
         >
           {body}

@@ -4,7 +4,8 @@ import type { MessageCatalog } from "../../types";
 export const sharedContentMessages: MessageCatalog["sharedContent"] = {
   // Opening and closing.
   open: "Paylaşılan medya, dosya ve bağlantılar",
-  close: "Paylaşılan içeriği kapat",
+  backToProfile: "Profile dön",
+  backToMembers: "Üyelere dön",
   titleDm: (name: string) => `${name} ile paylaşılanlar`,
   titleChannel: (name: string) => `#${name} kanalında paylaşılanlar`,
 

@@ -22,13 +22,13 @@ describe("the shared-content panel of a DM conversation (test round 1, T23)", ()
           accountId={ACCOUNT_ID}
           peerAccountId={PEER_ID}
           peerName="Kenji Sato"
-          onClose={() => undefined}
+          onBack={() => undefined}
         />
       </I18nProvider>,
     );
     expect(html).toContain("Shared with Kenji Sato");
     expect(countRole(html, "tab")).toBe(3);
-    expect(byRole(html, "button", "Close shared content")).not.toBeNull();
+    expect(byRole(html, "button", "Back to profile")).not.toBeNull();
     expect(html).toContain("Search file names");
   });
 
@@ -39,7 +39,7 @@ describe("the shared-content panel of a DM conversation (test round 1, T23)", ()
           accountId={ACCOUNT_ID}
           peerAccountId={PEER_ID}
           peerName="Kenji Sato"
-          onClose={() => undefined}
+          onBack={() => undefined}
         />
       </I18nProvider>,
     );
@@ -64,12 +64,13 @@ describe("the shared-content panel of a Space channel", () => {
           }}
           signal={null}
           onShow={() => Promise.resolve("loaded")}
-          onClose={() => undefined}
+          onBack={() => undefined}
         />
       </I18nProvider>,
     );
     expect(html).toContain("Shared in #general");
     expect(html).toContain('data-shared-scope="channel"');
+    expect(byRole(html, "button", "Back to members")).not.toBeNull();
     expect(countRole(html, "tab")).toBe(3);
   });
 });
