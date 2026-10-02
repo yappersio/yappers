@@ -24,8 +24,12 @@
 // before the slots swap (its panes' tint and rim wait, so the glass never
 // doubles). Panes follow their surfaces through a
 // ResizeObserver and the title strip's pills through a mutation observer,
-// measured in their callbacks, never in a commit. Nothing animates where
-// nothing shows (forced colours hide the world).
+// measured in their callbacks, never in a commit. A measure taken while an
+// animation moves a surface (a Space arrival scales and slides the stage)
+// reads the moving box, which no resize follows: the panes measure again
+// when that animation ends and when a portal settles, so the glass never
+// stays where the surface only passed through (owner, 2026-10-03). Nothing
+// animates where nothing shows (forced colours hide the world).
 
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import { useStore } from "zustand";
@@ -311,9 +315,24 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
     const shell = element?.closest('[data-scope="shell"][data-part="root"]');
     if (element === null || element === undefined || layout === null || layout === undefined) return undefined;
     let frame = 0;
+    const awaited = new WeakSet<Animation>();
     const measure = () => {
       panes.current = measurePanes(element, layout);
       repaintFrost.current();
+      followMovingSurfaces();
+    };
+    /** Measures again once each animation now moving a surface, or a box around one, ends. */
+    const followMovingSurfaces = () => {
+      const surfaces = GLASS_PANES.flatMap((pane) => [
+        ...layout.querySelectorAll(PANE_SURFACES[pane]),
+      ]);
+      for (const animation of document.getAnimations()) {
+        const target = animation.effect instanceof KeyframeEffect ? animation.effect.target : null;
+        if (target === null || awaited.has(animation) || animation.playState === "finished") continue;
+        if (!surfaces.some((surface) => target === surface || target.contains(surface))) continue;
+        awaited.add(animation);
+        void animation.finished.then(soon, soon);
+      }
     };
     const soon = () => {
       if (frame === 0) {
@@ -341,10 +360,14 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
     if (shell !== null && shell !== undefined) {
       changed.observe(shell, { attributes: true, attributeFilter: ["data-context", "data-drawer", "data-width"] });
     }
+    const settled = portalStore.subscribe((state, previous) => {
+      if (state.phase !== previous.phase) soon();
+    });
     return () => {
       cancelAnimationFrame(frame);
       resized.disconnect();
       changed.disconnect();
+      settled();
     };
   }, []);
 

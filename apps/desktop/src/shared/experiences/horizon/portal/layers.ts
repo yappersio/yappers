@@ -219,15 +219,24 @@ export function stillCopy(element: Element): HTMLElement {
   return copy;
 }
 
+/** The shell root's state the skin's rules key on (the rail's labels, the width class). */
+const SHELL_STATE = ["sysnav", "width"] as const;
+
 /**
- * A layer for still copies of live parts, carrying the shell's scope so the
- * skin's rules for those parts apply to the copies as they do to the parts.
+ * A layer for still copies of live parts, carrying the shell's scope and its
+ * state so the skin's rules for those parts apply to the copies as they do
+ * to the parts (a rail of icons stays a rail of icons, owner 2026-10-03).
  */
 export function copyLayer(doc: Document, part: string): HTMLDivElement {
   const layer = portalLayer(doc, part);
   const scope = doc.createElement("div");
   scope.dataset.scope = "shell";
   scope.dataset.part = "portal-copy";
+  const shell = doc.querySelector<HTMLElement>('[data-scope="shell"][data-part="root"]');
+  for (const key of SHELL_STATE) {
+    const value = shell?.dataset[key];
+    if (value !== undefined) scope.dataset[key] = value;
+  }
   layer.append(scope);
   return layer;
 }
