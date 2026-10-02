@@ -250,11 +250,13 @@ export function ScopedSharedContent({
                     row.origin.attachment.state === "available"}
                   available={local.get(localKey(row))?.kind === "available" ||
                     row.origin.attachment.state === "available"}
-                  load={async (live) => {
-                    if (!live()) return null;
+                  // The row's source guard: this account and channel, its author not blocked since.
+                  load={(live) => {
+                    const source = sourceFor(row);
                     return loadStoredAttachmentImage(row.origin.attachment, { kind: "spaceChannel", spaceId, channelId,
                       createOperationId: row.origin.createOperationId,
-                      originOperationId: row.origin.attachment.originOperationId }, live, true);
+                      originOperationId: row.origin.attachment.originOperationId },
+                      () => live() && source.actionTarget?.isCurrent() !== false, true);
                   }}>
                   <FileTypeIcon icon={detectFileKind(row.fileName, row.mediaType).icon} />
                 </AttachmentThumbnail>

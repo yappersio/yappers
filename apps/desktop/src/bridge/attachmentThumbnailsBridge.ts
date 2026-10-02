@@ -11,8 +11,12 @@ export type StoredAttachmentThumbnailTarget =
   | { kind: "spaceChannel"; spaceId: string; channelId: string; createOperationId: string; originOperationId: string }
   | { kind: "directMessage"; peerAccountId: string; deliveryId: string; contentId: string };
 
-export interface AttachmentSelectionThumbnail {
-  url: string;
+/**
+ * Validated native PNG bytes. The bridge allocates no URL: the image loader wraps the bytes in a
+ * Blob URL owned by the consumer that is still showing them (native img-src allows no data: URL).
+ */
+export interface AttachmentThumbnailBytes {
+  bytes: ArrayBuffer;
   width: number;
   height: number;
 }
@@ -24,7 +28,7 @@ export async function attachmentSelectionThumbnail(
   target: AttachmentThumbnailTarget,
   selection: { selectionToken: string; generation: number },
   attachmentIndex: number,
-): Promise<AttachmentSelectionThumbnail | null> {
+): Promise<AttachmentThumbnailBytes | null> {
   validateAttachmentThumbnailTarget(target);
   assertSpaceAttachmentSelectionToken(selection.selectionToken);
   assertSafeCount(selection.generation, "generation", U32_MAX);
@@ -49,7 +53,7 @@ export function validateAttachmentThumbnailTarget(target: AttachmentThumbnailTar
 }
 
 /** Same authorization as manual previews, with native dimension/allocation limits before decode. */
-export async function storedAttachmentThumbnail(target: StoredAttachmentThumbnailTarget): Promise<AttachmentSelectionThumbnail | null> {
+export async function storedAttachmentThumbnail(target: StoredAttachmentThumbnailTarget): Promise<AttachmentThumbnailBytes | null> {
   validateStoredAttachmentThumbnailTarget(target);
   return parseThumbnail(await invoke<unknown>("attachment_stored_thumbnail", { target }));
 }
@@ -71,7 +75,7 @@ export function validateStoredAttachmentThumbnailTarget(target: StoredAttachment
   }
 }
 
-function parseThumbnail(value: unknown): AttachmentSelectionThumbnail | null {
+function parseThumbnail(value: unknown): AttachmentThumbnailBytes | null {
   if (value === null) return null;
   const response = record(value, "Attachment thumbnail");
   exactKeys(response, ["bytesBase64", "mimeType", "width", "height"], "Attachment thumbnail");
@@ -82,9 +86,11 @@ function parseThumbnail(value: unknown): AttachmentSelectionThumbnail | null {
     !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(response.bytesBase64)) {
     throw new Error("Attachment thumbnail is invalid");
   }
-  const bytes = atob(response.bytesBase64);
-  if (bytes.length > MAX_PNG_BYTES || !bytes.startsWith("\x89PNG\r\n\x1a\n")) {
+  const decoded = atob(response.bytesBase64);
+  if (decoded.length > MAX_PNG_BYTES || !decoded.startsWith("\x89PNG\r\n\x1a\n")) {
     throw new Error("Attachment thumbnail is invalid");
   }
-  return { url: `data:image/png;base64,${response.bytesBase64}`, width: response.width, height: response.height };
+  const bytes = new Uint8Array(decoded.length);
+  for (let index = 0; index < decoded.length; index += 1) bytes[index] = decoded.charCodeAt(index);
+  return { bytes: bytes.buffer, width: response.width, height: response.height };
 }

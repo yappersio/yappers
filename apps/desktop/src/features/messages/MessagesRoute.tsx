@@ -37,6 +37,11 @@ import { ConversationPanel } from "./ConversationPanel";
 import { ConversationProfileDrawer } from "./ConversationProfileDrawer";
 import { MessagesNav } from "./MessagesNav";
 import { CanvasViewport } from "./canvas/CanvasViewport";
+import {
+  canvasFocusedPeer,
+  canvasSharedContact,
+  type CanvasFocusReport,
+} from "./canvas/canvasSharedTarget";
 import { DmSharedContent } from "./sharedContent/DmSharedContent";
 import { conversationEligibility } from "./messagesModel";
 import { resolveAppearance } from "./appearance/appearanceResolver";
@@ -101,6 +106,8 @@ export function MessagesRoute({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const keyboard = useKeyboardModality();
   const [context, setContext] = useState<ContextView>(PROFILE);
+  // Whose panel the Canvas presents in focus, as its viewport reports it.
+  const [canvasFocus, setCanvasFocus] = useState<CanvasFocusReport | null>(null);
   const acceptedIds = new Set(
     contacts
       .filter((contact) => contact.state === "accepted")
@@ -120,6 +127,15 @@ export function MessagesRoute({
   const [contextView, setContextView] = useState(viewKey);
   if (contextView !== viewKey) {
     setContextView(viewKey);
+    setContext(PROFILE);
+  }
+
+  // A Canvas's shared content is its focused person's: another focused person retargets the
+  // panel (keyed by account and person below), and none, or one no longer a friend, closes it.
+  const canvasPeer =
+    view === "canvas" ? canvasFocusedPeer(canvasFocus, accountId, canvasId) : null;
+  const canvasShared = canvasSharedContact(contacts, canvasPeer);
+  if (view === "canvas" && context.kind === "shared" && canvasShared === undefined) {
     setContext(PROFILE);
   }
 
@@ -152,7 +168,8 @@ export function MessagesRoute({
     }
   }, []);
 
-  // The shared-content panel: the header's button and Ctrl+Shift+F open and close it, in a conversation only.
+  // The shared-content panel: the header's button and Ctrl+Shift+F open and close it, in a
+  // conversation or for a Canvas's focused person only.
   const toggleShared = useCallback(() => {
     if (contextRef.current.kind === "shared") {
       setContext(PROFILE);
@@ -162,8 +179,9 @@ export function MessagesRoute({
     revealContextColumn();
   }, []);
   const inConversation = view === "classic" && peerAccountId !== undefined && acceptedIds.has(peerAccountId);
-  const inConversationRef = useRef(inConversation);
-  inConversationRef.current = inConversation;
+  const sharedAvailable = inConversation || canvasShared !== undefined;
+  const sharedAvailableRef = useRef(sharedAvailable);
+  sharedAvailableRef.current = sharedAvailable;
   useEffect(
     () =>
       registerShortcut({
@@ -172,7 +190,7 @@ export function MessagesRoute({
         keys: [{ key: "f", ctrl: true, shift: true }],
         editable: true,
         run: () => {
-          if (!inConversationRef.current) return false;
+          if (!sharedAvailableRef.current) return false;
           toggleShared();
           return true;
         },
@@ -253,12 +271,10 @@ export function MessagesRoute({
       );
     }
     const canvasTarget: MessagesAppearanceTarget = { scope: "canvas", accountId, canvasId };
-    const focused =
-      canvas.focusedPanelId === null ? undefined : canvas.panels[canvas.focusedPanelId];
     const focusedContact =
-      focused === undefined
+      canvasPeer === null
         ? undefined
-        : contacts.find((contact) => contact.accountId === focused.source.accountId);
+        : contacts.find((contact) => contact.accountId === canvasPeer);
     return (
       <>
         <MessagesNav accountId={accountId} document={document} contacts={contacts} active={{ type: "canvas", canvasId }} />
@@ -292,15 +308,30 @@ export function MessagesRoute({
                 trigger,
               )
             }
+            shared={{
+              open: context.kind === "shared",
+              available: canvasShared !== undefined,
+              onToggle: toggleShared,
+            }}
+            onFocusReport={setCanvasFocus}
           />
         </ViewSurface>
         {inspector ??
-          (focusedContact !== undefined && (
-            <ProfileContext
+          (context.kind === "shared" && canvasShared !== undefined ? (
+            <SharedContext
+              key={`${accountId}:${canvasShared.accountId}`}
               accountId={accountId}
-              contact={focusedContact}
-              onSnapshot={onSnapshot}
+              contact={canvasShared}
+              onClose={() => setContext(PROFILE)}
             />
+          ) : (
+            focusedContact !== undefined && (
+              <ProfileContext
+                accountId={accountId}
+                contact={focusedContact}
+                onSnapshot={onSnapshot}
+              />
+            )
           ))}
       </>
     );

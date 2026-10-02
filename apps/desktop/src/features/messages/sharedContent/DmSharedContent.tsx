@@ -255,11 +255,11 @@ function DmSharedFile({
         <AttachmentThumbnail identity={`${accountId}:${peerAccountId}:${row.key}`} fileName={row.fileName}
           mediaType={row.mediaType} sizeBytes={row.sizeBytes} enabled={state === "available"}
           available={state === "available"}
-          load={async (live) => {
-            if (!live()) return null;
-            return loadStoredAttachmentImage(attachment, { kind: "directMessage", peerAccountId,
-              deliveryId: row.origin.deliveryId, contentId: attachment.contentId }, live, true);
-          }}>
+          // The tile shows the file only while its row still names the current source and account.
+          load={(live) => loadStoredAttachmentImage(attachment,
+            { kind: "directMessage", peerAccountId, deliveryId: row.origin.deliveryId,
+              contentId: attachment.contentId },
+            () => live() && actionTarget.isCurrent(), true)}>
           <FileTypeIcon icon={detectFileKind(row.fileName, row.mediaType).icon} />
         </AttachmentThumbnail>
       )}
