@@ -207,16 +207,20 @@ fn linux_default_missing_or_relative_home_reopens_existing_account() {
     }
 }
 
+/// R04: a running build holds the legacy store (it could not be moved, or a
+/// move is in progress). A second launch resolves that same path, so the
+/// single-instance handoff finds the running window instead of failing with
+/// `DataDirLocked`; nothing is moved.
 #[test]
-fn linux_default_does_not_move_a_store_owned_by_a_running_build() {
+fn linux_default_running_build_resolves_its_store_in_place_for_handoff() {
     let cwd = tempfile::tempdir().unwrap();
     let xdg = tempfile::tempdir().unwrap();
     let legacy = cwd.path().join(".hub-data");
     let store = Store::open(Some(&legacy)).unwrap();
-    let error = resolve(Some(xdg.path()), None, cwd.path()).unwrap_err();
-    assert!(matches!(error, StoreError::DataDirLocked(path) if path == store.data_dir()));
+    assert_eq!(resolve(Some(xdg.path()), None, cwd.path()).unwrap(), legacy);
     assert!(legacy.join("hub.redb").exists());
     assert!(!xdg.path().join("iroh-hub").exists());
+    drop(store);
 }
 
 #[test]

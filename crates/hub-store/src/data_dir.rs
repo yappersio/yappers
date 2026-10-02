@@ -164,7 +164,19 @@ fn linux_default_data_dir_with_legacy(
     }
     // A running older build must keep its directory at the path it still writes through.
     let canonical = fs::canonicalize(&legacy).map_err(StoreError::DataDir)?;
-    let _migration_lock = DataDir(canonical).lock()?;
+    // Held by a running build (opened in place before) or a move in progress:
+    // resolve the path it holds, so a second launch hands off to that window.
+    let _migration_lock = match DataDir(canonical).lock() {
+        Ok(lock) => lock,
+        Err(StoreError::DataDirLocked(_)) => {
+            eprintln!(
+                "Warning: legacy Hub data is in use; opening it in place at {}",
+                legacy.display()
+            );
+            return Ok(legacy);
+        }
+        Err(error) => return Err(error),
+    };
     let moved = (|| {
         fs::create_dir_all(preferred.parent().ok_or_else(|| {
             std::io::Error::new(
