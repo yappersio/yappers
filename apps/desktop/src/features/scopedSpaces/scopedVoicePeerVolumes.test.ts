@@ -114,6 +114,17 @@ describe("loadScopedVoicePeerVolumes", () => {
     expect(store.getState().status).toBe("idle");
   });
 
+  it("lands nothing for an earlier activation of the same account (A, B, A; R2-07)", async () => {
+    const store = activeStore("acc-1");
+    const answer = deferred<ScopedVoicePeerVolume[]>();
+    const loading = loadScopedVoicePeerVolumes(store, () => answer.promise);
+    store.getState().activateAccount("acc-2");
+    store.getState().activateAccount("acc-1");
+    answer.reject(new Error("gone"));
+    await loading;
+    expect(store.getState().status).toBe("idle");
+  });
+
   it("marks no error for an account that is gone when the read fails", async () => {
     const store = activeStore("acc-1");
     const answer = deferred<ScopedVoicePeerVolume[]>();
@@ -310,6 +321,23 @@ describe("the volume sender", () => {
     expect(store.getState().failures).toEqual({});
 
     // The new account's change does not wait behind the old account's request.
+    volumes.set(MERT, { gainPercent: 60, muted: false }, true);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(store.getState().volumes[MERT]?.gainPercent).toBe(60);
+  });
+
+  it("lands no refusal of an earlier activation of the same account (A, B, A; R2-07)", async () => {
+    const store = activeStore("acc-1");
+    const { volumes, send, answers } = sender(store);
+    volumes.set(MERT, { gainPercent: 170, muted: false }, true);
+    store.getState().activateAccount("acc-2");
+    store.getState().activateAccount("acc-1");
+    answers[0]?.reject({ code: "scoped_rejected" });
+    await flush();
+    expect(store.getState().volumes).toEqual({});
+    expect(store.getState().failures).toEqual({});
+
+    // The new activation's change does not wait behind the old one's request.
     volumes.set(MERT, { gainPercent: 60, muted: false }, true);
     expect(send).toHaveBeenCalledTimes(2);
     expect(store.getState().volumes[MERT]?.gainPercent).toBe(60);

@@ -11,6 +11,10 @@
 // is always sent and always keeps the volume. A refusal puts the last volume
 // the backend accepted back; a volume that plays but could not be saved
 // (`scoped_storage_unavailable`) stays and says so.
+//
+// Every activation of an account gets its own number, as the voice store's do: an answer lands
+// only while the activation it began under is still the store's, so a read or a refusal of
+// account A cannot land after a switch A, B, A.
 
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
@@ -44,6 +48,8 @@ export type ScopedVoicePeerVolumesStatus = "idle" | "loading" | "ready" | "error
 
 export interface ScopedVoicePeerVolumesState {
   accountId: string | null;
+  /** Grows with every `activateAccount`, the same account again included. */
+  activation: number;
   status: ScopedVoicePeerVolumesStatus;
   /** The volumes that differ from the default, by the person's account id. */
   volumes: Readonly<Record<string, PeerVolume>>;
@@ -72,11 +78,18 @@ function withVolume(
 export function createScopedVoicePeerVolumesStore(): ScopedVoicePeerVolumesStore {
   return createStore<ScopedVoicePeerVolumesState>()((set) => ({
     accountId: null,
+    activation: 0,
     status: "idle",
     volumes: {},
     failures: {},
     activateAccount: (accountId) =>
-      set({ accountId, status: "idle", volumes: {}, failures: {} }),
+      set((state) => ({
+        accountId,
+        activation: state.activation + 1,
+        status: "idle",
+        volumes: {},
+        failures: {},
+      })),
     setStatus: (status) => set({ status }),
     replaceAll: (volumes) =>
       set({
@@ -116,21 +129,21 @@ export function usePeerVolume(peerAccountId: string): PeerVolume {
 }
 
 /**
- * Reads every volume for the active account; nothing lands for an account that is no longer
- * the active one.
+ * Reads every volume for the active account; nothing lands once another activation, of any
+ * account, has taken its place.
  */
 export async function loadScopedVoicePeerVolumes(
   store: ScopedVoicePeerVolumesStore = scopedVoicePeerVolumesStore,
   read: () => Promise<ScopedVoicePeerVolume[]> = scopedVoicePeerVolumes,
 ): Promise<void> {
-  const accountId = store.getState().accountId;
+  const activation = store.getState().activation;
   store.getState().setStatus("loading");
   try {
     const volumes = await read();
-    if (store.getState().accountId !== accountId) return;
+    if (store.getState().activation !== activation) return;
     store.getState().replaceAll(volumes);
   } catch {
-    if (store.getState().accountId !== accountId) return;
+    if (store.getState().activation !== activation) return;
     store.getState().setStatus("error");
   }
 }
@@ -141,9 +154,9 @@ interface Outgoing {
   commit: boolean;
 }
 
-/** What is going on for one person's volume, for the account that was active when it began. */
+/** What is going on for one person's volume, for the activation in place when it began. */
 interface Lane {
-  accountId: string | null;
+  activation: number;
   sending: boolean;
   waiting: Outgoing | null;
   /** The last volume the backend accepted. */
@@ -164,11 +177,11 @@ export function createPeerVolumeSender(
   const lanes = new Map<string, Lane>();
 
   function laneOf(peerAccountId: string): Lane {
-    const accountId = store.getState().accountId;
+    const activation = store.getState().activation;
     let lane = lanes.get(peerAccountId);
-    if (lane === undefined || lane.accountId !== accountId) {
+    if (lane === undefined || lane.activation !== activation) {
       lane = {
-        accountId,
+        activation,
         sending: false,
         waiting: null,
         accepted: store.getState().volumes[peerAccountId] ?? DEFAULT_PEER_VOLUME,
@@ -179,18 +192,18 @@ export function createPeerVolumeSender(
   }
 
   async function run(peerAccountId: string, lane: Lane, outgoing: Outgoing): Promise<void> {
-    const accountId = lane.accountId;
+    const current = () => store.getState().activation === lane.activation;
     lane.sending = true;
     try {
       const { volume, commit } = outgoing;
       await send(peerAccountId, volume.gainPercent, volume.muted, commit);
       lane.accepted = volume;
       // A volume that is kept leaves no reason to say an earlier change was not.
-      if (commit && store.getState().accountId === accountId) {
+      if (commit && current()) {
         store.getState().clearFailure(peerAccountId);
       }
     } catch (error) {
-      if (store.getState().accountId === accountId) {
+      if (current()) {
         const code = commandErrorCode(error);
         if (code === NOT_KEPT_CODE) {
           // It plays, and the person is told it will not last.
@@ -204,7 +217,7 @@ export function createPeerVolumeSender(
       lane.sending = false;
       const next = lane.waiting;
       lane.waiting = null;
-      if (next !== null && store.getState().accountId === accountId) {
+      if (next !== null && current()) {
         void run(peerAccountId, lane, next);
       }
     }
