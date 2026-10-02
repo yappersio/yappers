@@ -677,6 +677,8 @@
   box-shadow: inset 0 0 0 1px var(--hub-danger);
 }
 [data-scope="radio-group"][data-part="item-label"] { color: var(--hub-text-primary); grid-column: 2; }
+/* A badge beside the label text ("Recommended") keeps a gap from it. */
+[data-scope="radio-group"][data-part="item-label"] > [data-scope="badge"] { margin-inline-start: var(--hub-space-1-5); }
 [data-scope="radio-group"][data-part="item-description"] { grid-column: 2; color: var(--hub-text-tertiary); }
 [data-scope="radio-group"][data-part="message"] { color: var(--hub-danger-ink); }
 [data-scope="radio-group"][data-part="item"][data-disabled] { cursor: default; opacity: 0.6; }
@@ -1246,6 +1248,7 @@
 [data-scope="progress"][data-part="root"] { display: block; }
 [data-scope="progress"][data-part="track"] {
   position: relative;
+  display: block;
   block-size: 4px;
   border-radius: var(--hub-radius-pill);
   background: var(--hub-surface-sunken);

@@ -205,6 +205,11 @@
     color: var(--hub-warning-ink);
   }
 
+  /* .mem__sub.relay: "Online · via relay" in words; the warning glyph is the row's end mark. */
+  [data-scope="space-members"][data-part="sub-path"][data-path="relayed"] > svg {
+    display: none;
+  }
+
   /* .mem__end: the relay warning at the end */
   [data-scope="space-members"][data-part="link"][data-path="relayed"] {
     display: flex;

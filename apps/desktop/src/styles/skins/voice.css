@@ -2481,8 +2481,10 @@
   color: var(--hub-danger-fill-fg);
 }
 
+/* .vbadge.deaf: a dark ink plate under the white glyph in both looks (the text colour turns light
+   by night, which left the white glyph on a white plate). */
 .hub-exp-pixel [data-scope="voice-tile"][data-part="badge"][data-state="deafened"] {
-  background: var(--hub-text-primary);
+  background: var(--pixel-plate-ink);
 }
 
 .hub-exp-pixel [data-scope="voice-tile"][data-part="name"] {

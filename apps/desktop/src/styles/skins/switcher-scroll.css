@@ -95,6 +95,11 @@
     content: none;
   }
 
+  /* No places yet: no flight line to draw (two stray dots would sit between the separators). */
+  [data-scope="switcher"][data-part="list"][data-scroller]:empty {
+    background: none;
+  }
+
   [data-scope="switcher"][data-part="actions"] {
     gap: var(--hub-space-3);
     height: 100%;

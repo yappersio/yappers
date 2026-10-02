@@ -20,8 +20,8 @@
   padding: var(--hub-inset-panel-top) var(--hub-inset-panel) var(--hub-inset-panel);
 }
 
-/* The title gives way first, word by word; "Clear filters" keeps its whole label and moves under
-   the title only when even one word of it leaves no room (a wide label face, a narrow column). */
+/* The title stays on one line and "Clear filters" keeps its whole label: when both do not fit
+   (a wide label face, a narrow column), the button moves under the title. */
 [data-scope="activity-filters"][data-part="header"] {
   display: flex;
   flex-wrap: wrap;
@@ -33,8 +33,9 @@
 }
 
 [data-scope="activity-filters"][data-part="title"] {
-  flex: 1 1 0;
+  flex: 1 0 auto;
   margin: 0;
+  white-space: nowrap;
   color: var(--hub-text-tertiary);
 }
 

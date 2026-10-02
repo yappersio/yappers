@@ -352,6 +352,13 @@
   white-space: nowrap;
 }
 
+/* The parts never squeeze into each other: the rows have a fixed height, so in a narrow column
+   the line ends at the row's edge (the round trip goes first) instead of "via relay" running over
+   "Online". */
+[data-scope="space-members"][data-part="sub"] > * {
+  flex: none;
+}
+
 [data-scope="space-members"]:is([data-part="sub-path"], [data-part="sub-rtt"]) {
   display: inline-flex;
   align-items: center;
