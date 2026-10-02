@@ -1427,8 +1427,10 @@
     color: var(--hub-warning-ink);
   }
 
+  /* The facts wrap under each other before Retry or "E2EE" would be cut (a refresh error). */
   [data-scope="space-header"][data-part="meta"] {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
     min-height: 16.2px;
@@ -1456,10 +1458,16 @@
   }
 
   /* .e2e: the shield and "E2EE" at the meta line's end */
+  [data-scope="space-header"][data-part="meta"] > [data-scope="button"][data-part="root"] {
+    flex: none;
+  }
+
   [data-scope="space-header"][data-part="e2ee"] {
     display: flex;
+    flex: none;
     align-items: center;
     gap: 4px;
+    white-space: nowrap;
     margin-inline: auto 6px;
     color: var(--hub-text-tertiary);
     font: 400 11.5px/1.35 var(--hub-font-ui);

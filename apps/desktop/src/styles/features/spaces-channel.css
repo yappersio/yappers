@@ -1113,7 +1113,7 @@
   min-inline-size: 0;
   min-block-size: 100%;
   overflow: auto;
-  padding: var(--hub-space-3) var(--hub-space-5) var(--hub-space-6);
+  padding: var(--hub-space-3) var(--hub-inset-page) var(--hub-space-6);
 }
 
 [data-scope="spaces-dashboard"][data-part="header"] {
@@ -1289,7 +1289,14 @@
 }
 
 [data-scope="spaces-dashboard-nav"][data-part="space-link"] { display: block; border-radius: var(--hub-row-radius); color: var(--hub-text-primary); text-decoration: none; }
-[data-scope="spaces-dashboard-nav"][data-part="space-link"] [data-scope="list-row"][data-part="root"] { grid-template-columns: auto minmax(0, 1fr) auto; }
+/* Two lines (name, who is online) kept together in the middle of a padded row, not pushed to the
+   row's edges where they read as the neighbouring row's caption. */
+[data-scope="spaces-dashboard-nav"][data-part="space-link"] [data-scope="list-row"][data-part="root"] {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-content: center;
+  row-gap: 0;
+  padding-block: var(--hub-space-1-5);
+}
 [data-scope="spaces-dashboard-nav"][data-part="space-link"] [data-scope="list-row"][data-part="label"] { grid-column: 2; min-inline-size: 0; overflow-wrap: anywhere; }
 [data-scope="spaces-dashboard-nav"][data-part="space-link"] [data-scope="list-row"][data-part="meta"] { grid-column: 2; grid-row: 2; }
 [data-scope="spaces-dashboard-nav"][data-part="space-link"] [data-scope="list-row"][data-part="icon"] { grid-row: 1 / span 2; }

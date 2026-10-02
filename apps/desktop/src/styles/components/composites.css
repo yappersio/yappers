@@ -949,8 +949,13 @@
   user-select: text;
 }
 
+/* The placeholder stays on one line: in a narrow Canvas panel it ends in an ellipsis instead of
+   breaking mid-word over three lines. */
 [data-scope="composer"][data-part="control"] [data-scope="text-area"][data-part="input"]::placeholder {
+  overflow: hidden;
   color: var(--hub-text-placeholder);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 [data-scope="composer"][data-part="root"][data-readonly] [data-scope="text-area"][data-part="input"] {

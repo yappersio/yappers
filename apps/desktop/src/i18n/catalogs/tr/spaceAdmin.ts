@@ -106,7 +106,7 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   // Feet.
   offlineCount: (count: number) => `${count} çevrimdışı`,
   offlineReach: "Döndüklerinde mesajlar onlara ulaşır",
-  showAll: (total: number) => `${total} üyenin tümünü göster`,
+  showAll: (total: number) => (total === 1 ? "1 üyeyi göster" : `${total} üyenin tümünü göster`),
   showHereNow: "Burada olanları göster",
   endToEnd: "Uçtan uca şifreli",
   spaceIdLabel: "Space kimliği",

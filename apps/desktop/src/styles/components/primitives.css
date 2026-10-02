@@ -1178,7 +1178,14 @@
 [data-scope="empty-state"][data-part="art"] { color: var(--hub-text-tertiary); }
 [data-scope="empty-state"][data-part="title"] { color: var(--hub-text-primary); }
 [data-scope="empty-state"][data-part="description"] { max-inline-size: 48ch; }
-[data-scope="empty-state"][data-part="actions"] { display: flex; gap: var(--hub-space-2); }
+/* Actions wrap rather than shrink: in a narrow panel a long diagnostic code and Retry stack. */
+[data-scope="empty-state"][data-part="actions"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--hub-space-2);
+}
 [data-scope="empty-state"][data-part="root"][data-size="panel"] [data-part="art"] { inline-size: 96px; block-size: 96px; }
 [data-scope="empty-state"][data-part="root"][data-size="page"] [data-part="art"] { inline-size: 200px; block-size: 200px; }
 

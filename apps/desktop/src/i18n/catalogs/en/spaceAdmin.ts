@@ -107,7 +107,7 @@ export const spaceAdminMessages = {
   // Feet.
   offlineCount: (count: number) => `${count} offline`,
   offlineReach: "Messages reach them when they're back",
-  showAll: (total: number) => `Show all ${total} members`,
+  showAll: (total: number) => (total === 1 ? "Show the 1 member" : `Show all ${total} members`),
   showHereNow: "Show who's here",
   endToEnd: "End-to-end encrypted",
   spaceIdLabel: "Space ID",

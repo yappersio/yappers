@@ -154,9 +154,11 @@ html [data-scope="space-channel"] [data-scope="channel-start"][data-part="mark"]
 /* ------------------------------------------------------------------------------------------ */
 /* The spacing standard on page headers (owner 2026-09-28): People, Activity, Devices and the  */
 /* Messages chooser start their title where their content starts, at the page inset, on one    */
-/* header row of the look's header height; the context toggle keeps its own end padding.      */
+/* header row of the look's header height; the context toggle keeps its own end padding. The */
+/* Spaces dashboard (T18) follows the same row.                                              */
 
 html :is(
+    [data-scope="spaces-dashboard"][data-part="header"],
     [data-scope="people-stage"][data-part="header"],
     [data-scope="activity-header"][data-part="root"],
     [data-scope="devices-header"][data-part="root"],

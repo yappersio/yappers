@@ -2920,6 +2920,24 @@
 
     [data-scope="space-composer"][data-part="enter-hint"] {
       display: inline;
+      flex: none;
+    }
+
+    /* A narrow composer (a Canvas panel) ends the statement in an ellipsis rather than letting
+       it run under "ENTER TO SEND" and the counter. */
+    [data-scope="composer"][data-part="hint"]
+      > [data-scope="chat-security"][data-part="root"][data-placement="footer"] {
+      display: block;
+      min-inline-size: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    [data-scope="composer"][data-part="hint"]
+      > [data-scope="chat-security"][data-part="root"][data-placement="footer"]
+      > [data-part="icon"] {
+      display: inline-block;
+      vertical-align: -1px;
     }
   }
 }
