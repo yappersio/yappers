@@ -44,7 +44,7 @@ export function ConnectedPeers({ binding }: { binding: ConnectedPeerBinding }) {
     visible(); document.addEventListener("visibilitychange", visible);
     return () => { if (timer !== null) clearInterval(timer); document.removeEventListener("visibilitychange", visible); query.stop(); };
   }, [query]);
-  return <ConnectedPeersView state={state} onRefresh={() => void query.refresh()} />;
+  return <ConnectedPeersView state={state} onRefresh={() => void query.refresh(true)} />;
 }
 
 export function ConnectedPeersView({ state, onRefresh }: { state: ConnectedPeersQueryState; onRefresh(): void }) {
@@ -56,11 +56,12 @@ export function ConnectedPeersView({ state, onRefresh }: { state: ConnectedPeers
   return <section data-scope="connected-peers" data-part="root" aria-labelledby="connected-peers-heading">
     <div className="device-section-heading">
       <div><h2 id="connected-peers-heading">{text.connectedTitle}</h2><p>{text.connectedDescription}</p></div>
-      <HubButton variant="quiet" size="compact" disabled={state.pending} icon={<RefreshCw size={15} aria-hidden="true" />}
+      {/* Never disabled: a poll or a press in flight must not drop the keyboard focus on it. */}
+      <HubButton variant="quiet" size="compact" icon={<RefreshCw size={15} aria-hidden="true" />}
         onClick={onRefresh}>{text.connectedRefresh}</HubButton>
     </div>
     <p className="connected-peers-status" aria-live="polite" aria-atomic="true">
-      {state.pending ? text.connectedUpdating : snapshot === null ?
+      {state.refreshing ? text.connectedUpdating : snapshot === null ?
         (state.errorCode === null ? text.connectedLoading : text.connectedReadFailed) :
         snapshot.available ? text.connectedCount(snapshot.peers.length, snapshot.partial) : text.connectedUnavailable}
     </p>

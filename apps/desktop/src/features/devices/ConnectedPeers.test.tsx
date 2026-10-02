@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ConnectedPeer, ConnectedPeersSnapshot } from "../../bridge/connectedPeersBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
+import { byRole } from "../../test/markup";
 import { deviceMessages as en } from "../../i18n/catalogs/en/devices";
 import { deviceMessages as tr } from "../../i18n/catalogs/tr/devices";
 import { summariseLinkMap } from "../../shared/theme/linkMapModel";
@@ -18,10 +19,19 @@ const snapshot = (overrides: Partial<ConnectedPeersSnapshot> = {}): ConnectedPee
 function render(data: ConnectedPeersSnapshot | null, locale: "en" | "tr" = "en",
   overrides: Partial<ConnectedPeersQueryState> = {}) {
   return renderToStaticMarkup(<I18nProvider initialPreference={locale} systemLanguages={[locale]}>
-    <ConnectedPeersView state={{ status: "ready", snapshot: data, pending: false, errorCode: null, ...overrides }} onRefresh={() => {}} />
+    <ConnectedPeersView state={{ status: "ready", snapshot: data, refreshing: false, errorCode: null, ...overrides }} onRefresh={() => {}} />
   </I18nProvider>);
 }
 describe("Connected peers presentation", () => {
+  it("never disables Refresh, so focus stays on it; Updating only while a pressed read runs (R3-04)", () => {
+    const idle = byRole(render(snapshot()), "button", "Refresh connections");
+    expect(idle).not.toBeNull();
+    expect(idle?.attrs.disabled).toBeUndefined();
+    const pressed = render(snapshot(), "en", { refreshing: true });
+    expect(pressed).toContain(en.connectedUpdating);
+    expect(byRole(pressed, "button", "Refresh connections")?.attrs.disabled).toBeUndefined();
+    expect(render(snapshot())).not.toContain(en.connectedUpdating);
+  });
   it("distinguishes unavailable observation from an observed empty endpoint", () => {
     expect(render(snapshot({ available: false }))).toContain("aren&#x27;t available yet");
     expect(render(snapshot({ available: false }))).not.toContain("0 connected peers");

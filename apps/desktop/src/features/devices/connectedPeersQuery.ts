@@ -5,7 +5,11 @@ import { connectedBindingKey } from "./connectedPeersModel";
 export interface ConnectedPeersQueryState {
   status: "idle" | "loading" | "ready" | "error" | "degraded";
   snapshot: ConnectedPeersSnapshot | null;
-  pending: boolean;
+  /**
+   * A read the reader asked for (Refresh) is in flight. The background poll never sets it, so it
+   * neither announces itself nor clears a shown failure every few seconds (review R3-04).
+   */
+  refreshing: boolean;
   errorCode: string | null;
 }
 export interface ConnectedPeersQueryDependencies {
@@ -18,7 +22,7 @@ export interface ConnectedPeersQueryDependencies {
 /** Subscription epochs see even A→B→A transitions coalesced before React renders. */
 export function createConnectedPeersQuery(binding: ConnectedPeerBinding, deps: ConnectedPeersQueryDependencies) {
   const key = connectedBindingKey(binding);
-  let state: ConnectedPeersQueryState = { status: "idle", snapshot: null, pending: false, errorCode: null };
+  let state: ConnectedPeersQueryState = { status: "idle", snapshot: null, refreshing: false, errorCode: null };
   const listeners = new Set<() => void>();
   let started = false, active = false, epoch = 0, request = 0;
   let pending: { epoch: number; request: number } | null = null;
@@ -26,17 +30,23 @@ export function createConnectedPeersQuery(binding: ConnectedPeerBinding, deps: C
   const publish = (next: ConnectedPeersQueryState) => { state = next; for (const listener of listeners) listener(); };
   const current = (ticket: { epoch: number; request: number }) => started && active &&
     deps.identity() === key && pending === ticket && ticket.epoch === epoch;
-  async function refresh() {
-    if (!started || !active || deps.identity() !== key || pending !== null || deps.visible?.() === false) return;
+  /** A background poll by default; `manual` for the reader's Refresh, which joins a running read. */
+  async function refresh(manual = false) {
+    if (!started || !active || deps.identity() !== key || deps.visible?.() === false) return;
+    if (pending !== null) {
+      if (manual && !state.refreshing) publish({ ...state, refreshing: true, errorCode: null });
+      return;
+    }
     const ticket = { epoch, request: ++request }; pending = ticket;
-    publish({ ...state, status: state.snapshot === null ? "loading" : "ready", pending: true, errorCode: null });
+    publish({ ...state, status: state.snapshot === null ? "loading" : "ready", refreshing: manual,
+      errorCode: manual ? null : state.errorCode });
     try {
       const snapshot = await deps.read(binding);
       if (!current(ticket)) return;
-      publish({ status: "ready", snapshot, pending: false, errorCode: null });
+      publish({ status: "ready", snapshot, refreshing: false, errorCode: null });
     } catch (error) {
       if (!current(ticket)) return;
-      publish({ ...state, status: state.snapshot === null ? "error" : "degraded", pending: false,
+      publish({ ...state, status: state.snapshot === null ? "error" : "degraded", refreshing: false,
         errorCode: commandErrorCode(error) });
     } finally {
       if (pending === ticket) pending = null;
@@ -46,7 +56,7 @@ export function createConnectedPeersQuery(binding: ConnectedPeerBinding, deps: C
     const valid = deps.identity() === key;
     if (valid === active) return;
     active = valid; epoch += 1; pending = null;
-    publish({ status: "idle", snapshot: null, pending: false, errorCode: null });
+    publish({ status: "idle", snapshot: null, refreshing: false, errorCode: null });
     if (valid) void refresh();
   }
   return {
@@ -54,7 +64,7 @@ export function createConnectedPeersQuery(binding: ConnectedPeerBinding, deps: C
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     start() { if (started) return; started = true; unsubscribe = deps.subscribeIdentity(identityChanged); identityChanged(); },
     stop() { started = false; active = false; epoch += 1; pending = null; unsubscribe?.(); unsubscribe = null;
-      publish({ status: "idle", snapshot: null, pending: false, errorCode: null }); },
+      publish({ status: "idle", snapshot: null, refreshing: false, errorCode: null }); },
     refresh,
   };
 }
