@@ -4514,8 +4514,102 @@ impl ScopedRoomUseCases {
                 counted = counted.saturating_add(1);
             }
         }
-        let late = late_unread_count(&mut batch, store, local_account_id, room_id, channel_id)?;
+        let late = late_unread_count(
+            &mut batch,
+            store,
+            local_account_id,
+            room_id,
+            channel_id,
+            history,
+        )?;
         Ok(counted.saturating_add(late).min(cap))
+    }
+
+    /// The same unread entitlement/late-arrival window as the badge, for local dashboard
+    /// mention resolution. At most 1,024 timeline rows and the existing bounded late list
+    /// are examined; at most the badge cap's creates are opened. No history fold or new row.
+    pub(super) fn dashboard_unread_creates(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        local_account_id: AccountId,
+        history: ScopedChannelHistory,
+    ) -> Result<(Vec<RoomOperationId>, bool), ScopedRoomError> {
+        let store = self.app.store();
+        let topic = channel_topic(room_id, channel_id)?;
+        let marker = store.room_scoped_read_marker(local_account_id, room_id, channel_id)?;
+        let marker_floor = marker.map_or_else(
+            || timeline_key(topic, 0, RoomOperationId::from_bytes(ZERO_ID)).to_vec(),
+            |marker| {
+                after(&timeline_key(
+                    topic,
+                    marker.created_at_ms,
+                    marker.operation_id,
+                ))
+            },
+        );
+        let history_floor = match history {
+            ScopedChannelHistory::AllRetained => {
+                timeline_key(topic, 0, RoomOperationId::from_bytes(ZERO_ID)).to_vec()
+            }
+            ScopedChannelHistory::FromAnchor(anchor) => timeline_key(
+                topic,
+                anchor.created_at_ms,
+                RoomOperationId::from_bytes(ZERO_ID),
+            )
+            .to_vec(),
+        };
+        let rows = store.room_scoped_index_range_reverse(
+            Table::Timeline,
+            &marker_floor.max(history_floor),
+            &timeline_key(topic, u64::MAX, RoomOperationId::from_bytes(MAX_ID)),
+            UNREAD_BADGE_SCAN_ROWS,
+        )?;
+        let cap = projection::MAX_SCOPED_CHANNEL_UNREAD_COUNT as usize;
+        let scanned_to_limit = rows.len() == UNREAD_BADGE_SCAN_ROWS;
+        let mut creates = Vec::with_capacity(cap);
+        let mut batch = IndexBatch::new(&self.app, room_id);
+        for (key, _) in rows {
+            if creates.len() == cap {
+                break;
+            }
+            let (_, operation_id) = timeline_position(&key)?;
+            let Some(row) = batch.content(operation_id)? else {
+                continue;
+            };
+            let shown = batch.listing(operation_id, &row)?;
+            if shown.shown && !shown.deleted {
+                creates.push(operation_id);
+            }
+        }
+        let (start, end) = late_unread_range(local_account_id, room_id, channel_id);
+        let late_rows = store.room_scoped_index_range(
+            Table::LateUnread,
+            &start,
+            &end,
+            MAX_LATE_UNREAD_PER_CHANNEL,
+        )?;
+        let late_to_limit = late_rows.len() == MAX_LATE_UNREAD_PER_CHANNEL;
+        for (_, value) in late_rows {
+            if creates.len() == cap {
+                break;
+            }
+            let bytes: [u8; 32] = value.as_slice().try_into().map_err(|_| corrupt())?;
+            let operation_id = RoomOperationId::from_bytes(bytes);
+            let Some(row) = batch.content(operation_id)? else {
+                continue;
+            };
+            let shown = batch.listing(operation_id, &row)?;
+            if history.shows(row.created_at_ms)
+                && shown.shown
+                && !shown.deleted
+                && !creates.contains(&operation_id)
+            {
+                creates.push(operation_id);
+            }
+        }
+        let partial = scanned_to_limit || late_to_limit || creates.len() == cap;
+        Ok((creates, partial))
     }
 }
 
@@ -4564,6 +4658,7 @@ fn late_unread_count(
     account_id: AccountId,
     room_id: RoomId,
     channel_id: RoomChannelId,
+    history: ScopedChannelHistory,
 ) -> Result<u32, ScopedRoomError> {
     let (start, end) = late_unread_range(account_id, room_id, channel_id);
     let rows = store.room_scoped_index_range(
@@ -4580,7 +4675,7 @@ fn late_unread_count(
             continue;
         };
         let listed = batch.listing(operation_id, &create_row)?;
-        if listed.shown && !listed.deleted {
+        if history.shows(create_row.created_at_ms) && listed.shown && !listed.deleted {
             count = count.saturating_add(1);
         }
     }

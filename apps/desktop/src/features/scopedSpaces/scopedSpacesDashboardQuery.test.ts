@@ -1,0 +1,66 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { scopedSpacesDashboard, type ScopedSpaceDashboard } from "../../bridge/scopedSpacesDashboardBridge";
+import { applyScopedInvalidation } from "./scopedSpaceInvalidation";
+import { SCOPED_SPACES_DASHBOARD_KEY } from "./scopedSpaceQueryRuntime";
+import { createScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+import { fetchScopedSpacesDashboard } from "./scopedSpacesDashboardQuery";
+
+vi.mock("../../bridge/scopedSpacesDashboardBridge", () => ({ scopedSpacesDashboard: vi.fn() }));
+const account = "a".repeat(64);
+function rows(unreadCount = 3): ScopedSpaceDashboard[] {
+  return [{ spaceId: "b".repeat(64), memberCount: 2, onlineCount: null, unreadCount,
+    mentionCount: 0, mentionsPartial: true, lastActivityMs: null, channels: [] }];
+}
+function held<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((complete) => { resolve = complete; });
+  return { promise, resolve };
+}
+beforeEach(() => vi.mocked(scopedSpacesDashboard).mockReset());
+
+describe("account-bound dashboard refresh", () => {
+  it("does no dashboard read before activation or on unrelated uncached scoped invalidations", async () => {
+    const store = createScopedSpaceQueryStore();
+    await fetchScopedSpacesDashboard(store);
+    store.getState().activateAccount(account);
+    applyScopedInvalidation(store, [{ kind: "spacePresence", spaceId: "b".repeat(64) }]);
+    expect(scopedSpacesDashboard).not.toHaveBeenCalled();
+  });
+  it("coalesces a burst to one in-flight and one trailing current summary", async () => {
+    const store = createScopedSpaceQueryStore(); store.getState().activateAccount(account);
+    const first = held<ScopedSpaceDashboard[]>();
+    vi.mocked(scopedSpacesDashboard).mockReturnValueOnce(first.promise).mockResolvedValue(rows(5));
+    const flight = fetchScopedSpacesDashboard(store);
+    expect(fetchScopedSpacesDashboard(store)).toBe(flight);
+    expect(fetchScopedSpacesDashboard(store)).toBe(flight);
+    first.resolve(rows()); await flight;
+    expect(scopedSpacesDashboard).toHaveBeenCalledTimes(2);
+    expect(store.getState().entries[SCOPED_SPACES_DASHBOARD_KEY]).toMatchObject({ status: "ready", spaces: rows(5) });
+  });
+  it("keeps last readable facts and uncertainty on failure until explicit retry succeeds", async () => {
+    const store = createScopedSpaceQueryStore(); store.getState().activateAccount(account);
+    vi.mocked(scopedSpacesDashboard).mockResolvedValueOnce(rows()).mockRejectedValueOnce({ code: "scoped_storage_unavailable" }).mockResolvedValue(rows(6));
+    await fetchScopedSpacesDashboard(store); await fetchScopedSpacesDashboard(store);
+    expect(store.getState().entries[SCOPED_SPACES_DASHBOARD_KEY]).toMatchObject({ status: "error", spaces: rows(), errorCode: "scoped_storage_unavailable" });
+    await fetchScopedSpacesDashboard(store);
+    expect(store.getState().entries[SCOPED_SPACES_DASHBOARD_KEY]).toMatchObject({ status: "ready", spaces: rows(6), errorCode: null });
+  });
+  it("drops a delayed A response after A to B to A even when identity returns", async () => {
+    const store = createScopedSpaceQueryStore(); store.getState().activateAccount(account);
+    const first = held<ScopedSpaceDashboard[]>();
+    vi.mocked(scopedSpacesDashboard).mockReturnValue(first.promise);
+    const flight = fetchScopedSpacesDashboard(store);
+    store.getState().activateAccount("c".repeat(64)); store.getState().activateAccount(account);
+    first.resolve(rows()); await flight;
+    expect(store.getState().entries[SCOPED_SPACES_DASHBOARD_KEY]).toBeUndefined();
+  });
+  it("refreshes a retained dashboard on presence, read and channel events without allocating a new resource", async () => {
+    const store = createScopedSpaceQueryStore(); store.getState().activateAccount(account);
+    vi.mocked(scopedSpacesDashboard).mockResolvedValue(rows());
+    await fetchScopedSpacesDashboard(store);
+    applyScopedInvalidation(store, [{ kind: "spacePresence", spaceId: "b".repeat(64) }]);
+    await fetchScopedSpacesDashboard(store);
+    expect(scopedSpacesDashboard).toHaveBeenCalledTimes(3);
+    expect(Object.keys(store.getState().entries)).toEqual([SCOPED_SPACES_DASHBOARD_KEY]);
+  });
+});

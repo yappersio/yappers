@@ -1,0 +1,264 @@
+import { Link2, Plus, RotateCcw, Volume2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { Link } from "react-router";
+
+import { buildSpaceRoute, productLocationState } from "../../app/router/routeDescriptors";
+import { NavSlot, StageHeaderSlot } from "../../app/shell/RegionSlots";
+import { useSwitcherItems } from "../../app/shell/SwitcherHost";
+import { switcherSpaceOrder } from "../../app/shell/switcherModel";
+import { usePortalPrepare } from "../../app/shell/usePortalPrepare";
+import { useSpaceTravel } from "../../app/shell/spaceTravel";
+import type { ContactSnapshot } from "../../bridge/backend";
+import type { ScopedDashboardChannel, ScopedDashboardParticipant } from "../../bridge/scopedSpacesDashboardBridge";
+import { useI18n } from "../../i18n/I18nProvider";
+import { userTextLang } from "../../shared/theme/userTextLang";
+import { HubSelect } from "../../shared/ui/overlay/HubSelect";
+import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubCallout } from "../../shared/ui/primitive/HubCallout";
+import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
+import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
+import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
+import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
+
+import { ScopedSpaceAvatar } from "./ScopedSpaceAvatar";
+import { ScopedDashboardChannelLink, ScopedDashboardCounts, ScopedSpacesDashboardNav,
+  type ScopedDashboardVoiceActions } from "./ScopedSpacesDashboardNav";
+import { recentScopedDashboardChannels, sortScopedDashboardSpaces,
+  type ScopedDashboardSort, type ScopedDashboardSpace } from "./scopedSpacesDashboardModel";
+import { scopedAuthor, scopedMemberNames } from "./scopedTimelineAdapter";
+import { joinScopedVoiceChannel } from "./scopedVoiceActions";
+import { scopedVoiceStore, useScopedVoiceStore } from "./scopedVoiceStore";
+import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+
+const SORTS: readonly ScopedDashboardSort[] = ["activity", "name", "unread", "dock"];
+const SHOWN_PARTICIPANTS = 4;
+
+export interface ScopedSpacesDashboardProps {
+  accountId: string;
+  spaces: readonly ScopedDashboardSpace[];
+  contacts: readonly ContactSnapshot[];
+  localName: string | null;
+  loading: boolean;
+  errorCode: string | null;
+  onRetry(): void;
+  onCreate(): void;
+  onJoin(): void;
+  initialSort?: ScopedDashboardSort;
+}
+
+/** Open a joined room only while the requesting dashboard, account and target are still current. */
+export async function joinScopedDashboardVoice(accountId: string, spaceId: string, channelId: string,
+  isCurrent: () => boolean, onJoined: () => void): Promise<void> {
+  const before = scopedVoiceStore.getState();
+  if (!isCurrent() || before.accountId !== accountId) return;
+  const connected = before.voice?.channel?.spaceId === spaceId && before.voice.channel.channelId === channelId;
+  if (before.pending !== null && !connected) return;
+  await joinScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore, spaceId, channelId);
+  const after = scopedVoiceStore.getState();
+  if (!isCurrent() || after.accountId !== accountId || after.voice?.channel?.spaceId !== spaceId ||
+    after.voice.channel.channelId !== channelId) return;
+  onJoined();
+}
+
+/** The overview fills the existing stage and nav slots, leaving the voice footer mounted. */
+export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, loading, errorCode,
+  onRetry, onCreate, onJoin, initialSort = "activity" }: ScopedSpacesDashboardProps) {
+  const { messages, localeTag } = useI18n();
+  const text = messages.scopedSpaces;
+  const [sort, setSort] = useState<ScopedDashboardSort>(initialSort);
+  const eligible = useMemo(() => spaces.filter((space) => space.isMember && !space.archived), [spaces]);
+  const switcher = useSwitcherItems({ accountId, spaces: eligible, listStatus: "ready" });
+  const dockOrder = useMemo(() => switcherSpaceOrder(switcher.items).map((space) => space.spaceId), [switcher.items]);
+  const ordered = useMemo(() => sortScopedDashboardSpaces(eligible, sort, dockOrder, localeTag),
+    [dockOrder, eligible, localeTag, sort]);
+  const travel = useSpaceTravel();
+  const connected = useScopedVoiceStore((state) => state.accountId === accountId ? state.voice?.channel ?? null : null);
+  const pending = useScopedVoiceStore((state) => state.accountId === accountId ? state.pending : null);
+  const joiningChannelId = useScopedVoiceStore((state) =>
+    state.accountId === accountId ? state.joiningChannelId : null);
+  const voiceError = useScopedVoiceStore((state) => state.accountId === accountId ? state.errorCode : null);
+  const active = useRef(false);
+  const revision = useRef(0);
+  const latest = useRef({ accountId, spaces: eligible });
+  latest.current = { accountId, spaces: eligible };
+  useEffect(() => {
+    active.current = true; ++revision.current;
+    return () => { active.current = false; ++revision.current; };
+  }, [accountId]);
+
+  const voice: ScopedDashboardVoiceActions = {
+    connected, joiningChannelId, busy: pending !== null,
+    onJoin: (spaceId, channelId, event) => {
+      const generation = revision.current;
+      const origin = event.currentTarget.getBoundingClientRect();
+      const keyboard = event.detail === 0;
+      const isCurrent = () => active.current && revision.current === generation &&
+        latest.current.accountId === accountId &&
+        latest.current.spaces.some((space) => space.spaceId === spaceId &&
+          space.channels?.some((channel) => channel.channelId === channelId && channel.channelType === "voice"));
+      void joinScopedDashboardVoice(accountId, spaceId, channelId, isCurrent,
+        () => travel({ spaceId, channelId, origin, keyboard }));
+    },
+  };
+  const sortLabels = { activity: text.dashboardSortActivity, name: text.dashboardSortName,
+    unread: text.dashboardSortUnread, dock: text.dashboardSortDock };
+
+  return <>
+    <NavSlot label={text.railTitle}>
+      <ScopedSpacesDashboardNav accountId={accountId} spaces={eligible} voice={voice} loading={loading} />
+    </NavSlot>
+    <StageHeaderSlot>
+      <div data-scope="spaces-dashboard" data-part="header">
+        <h1 data-type="page-title" data-route-focus-fallback="" tabIndex={-1}>{text.dashboardTitle}</h1>
+        <HubSelect label={text.dashboardSort} value={sort} onValueChange={(value) => {
+          if (SORTS.includes(value as ScopedDashboardSort)) setSort(value as ScopedDashboardSort);
+        }} options={SORTS.map((value) => ({ value, label: sortLabels[value] }))}
+          placeholder={text.dashboardSortActivity} size="sm" />
+      </div>
+    </StageHeaderSlot>
+    <section data-scope="spaces-dashboard" data-part="root" aria-label={text.dashboardTitle}
+      aria-busy={loading || undefined}>
+      <div data-scope="spaces-dashboard" data-part="feedback" role="status">
+        {errorCode !== null ? <HubCallout tone="warning" title={text.dashboardRefreshFailed}
+          actions={<HubButton type="button" variant="link" size="sm" icon={<RotateCcw />} onClick={onRetry}>
+            {text.retry}
+          </HubButton>}>
+          {text.errorMessage(errorCode)}
+        </HubCallout> : loading ? <HubSpinner size={20} label={text.dashboardLoading} /> : null}
+      </div>
+      <ul data-scope="spaces-dashboard" data-part="grid" aria-label={text.railTitle}>
+        {ordered.map((space) => <DashboardSpaceCard key={space.spaceId} accountId={accountId} space={space}
+          contacts={contacts} localName={localName} voice={voice} loading={loading} />)}
+        <li data-scope="spaces-dashboard" data-part="action-card">
+          <HubButton type="button" variant="secondary" icon={<Plus />} onClick={onCreate}>{text.createSpace}</HubButton>
+          <p data-type="caption">{text.dashboardCreateDescription}</p>
+        </li>
+        <li data-scope="spaces-dashboard" data-part="action-card">
+          <HubButton type="button" variant="secondary" icon={<Link2 />} onClick={onJoin}>{text.joinWithLink}</HubButton>
+          <p data-type="caption">{text.dashboardJoinDescription}</p>
+        </li>
+      </ul>
+      <div data-scope="spaces-dashboard" data-part="voice-feedback" role="status">
+        {voiceError !== null && <span data-type="caption">{text.errorMessage(voiceError)}</span>}
+      </div>
+    </section>
+  </>;
+}
+
+function DashboardSpaceCard({ accountId, space, contacts, localName, voice, loading }: {
+  accountId: string; space: ScopedDashboardSpace; contacts: readonly ContactSnapshot[];
+  localName: string | null; voice: ScopedDashboardVoiceActions; loading: boolean;
+}) {
+  const { messages, localeTag } = useI18n();
+  const text = messages.scopedSpaces;
+  const numbers = new Intl.NumberFormat(localeTag);
+  const travel = useSpaceTravel();
+  const prepare = usePortalPrepare(space.spaceId);
+  const recent = recentScopedDashboardChannels(space.channels);
+  const channels = space.channels?.filter((channel) => channel.channelType === "voice") ?? [];
+  const at = space.lastActivityMs === null ? null : new Date(space.lastActivityMs);
+  const validActivity = at !== null && Number.isFinite(at.getTime());
+  const when = validActivity ? new Intl.DateTimeFormat(localeTag, {
+    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+  }).format(at) : null;
+
+  return <li data-scope="spaces-dashboard" data-part="card" data-space-id={space.spaceId}>
+    <article aria-labelledby={`dashboard-space-${space.spaceId}`}>
+      <Link to={buildSpaceRoute(space.spaceId)} state={productLocationState(accountId)} {...prepare}
+        data-scope="spaces-dashboard" data-part="space-link" onClick={(event) => {
+          if (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+          event.preventDefault(); travel({ spaceId: space.spaceId,
+            origin: event.currentTarget.getBoundingClientRect(), keyboard: event.detail === 0 });
+        }}>
+        <ScopedSpaceAvatar spaceId={space.spaceId} name={space.name} avatar={space.avatar} size="large" />
+        <h2 id={`dashboard-space-${space.spaceId}`} data-type="panel-title" lang={userTextLang(space.name)}>
+          {space.name}
+        </h2>
+        <ScopedDashboardCounts unread={space.unreadCount} mentions={space.mentionCount}
+          partial={space.mentionsPartial} />
+      </Link>
+      <div data-scope="spaces-dashboard" data-part="facts" data-type="caption">
+        <span>{space.memberCount === null ? text.dashboardUnknown :
+          text.dashboardMembers(numbers.format(space.memberCount))}</span>
+        <span>{space.onlineCount === null ? text.dashboardOnlineUnknown :
+          text.dashboardOnline(numbers.format(space.onlineCount))}</span>
+      </div>
+      <p data-scope="spaces-dashboard" data-part="activity" data-type="caption">
+        {space.channels === null ? text.dashboardUnknown : when === null ? text.dashboardNoActivity :
+          <time dateTime={at!.toISOString()}>{text.dashboardActivity(when)}</time>}
+      </p>
+      {space.mentionsPartial && <p data-scope="spaces-dashboard" data-part="mentions-note" data-type="caption">
+        {text.dashboardMentionsPartial}
+      </p>}
+      <section data-scope="spaces-dashboard" data-part="recent" aria-label={text.dashboardRecentTitle}>
+        <h3 data-type="section-label">{text.dashboardRecentTitle}</h3>
+        {space.channels === null ? (loading ? <HubSkeleton shape="line" width="long" /> :
+          <p data-type="caption">{text.dashboardUnknown}</p>) : recent.length === 0 ?
+          <p data-type="caption">{text.dashboardChannelsEmpty}</p> :
+          <ul>{recent.map((channel) => <li key={channel.channelId}>
+            <ScopedDashboardChannelLink accountId={accountId} spaceId={space.spaceId}
+              spaceName={space.name} channel={channel}>
+              <span data-scope="spaces-dashboard" data-part="channel-name" lang={userTextLang(channel.name)}>
+                {channel.name}
+              </span>
+              <ScopedDashboardCounts unread={channel.unreadCount} mentions={channel.mentionCount}
+                partial={channel.mentionsPartial} />
+            </ScopedDashboardChannelLink>
+          </li>)}</ul>}
+      </section>
+      {channels.length > 0 && <section data-scope="spaces-dashboard" data-part="voice-channels"
+        aria-label={messages.voice.kickerVoice}>
+        <h3 data-type="section-label">{messages.voice.kickerVoice}</h3>
+        <ul>{channels.map((channel) => <DashboardVoiceChannel key={channel.channelId} accountId={accountId}
+          spaceId={space.spaceId} channel={channel} contacts={contacts} localName={localName} voice={voice} />)}</ul>
+      </section>}
+    </article>
+  </li>;
+}
+
+function DashboardVoiceChannel({ accountId, spaceId, channel, contacts, localName, voice }: {
+  accountId: string; spaceId: string; channel: ScopedDashboardChannel; contacts: readonly ContactSnapshot[];
+  localName: string | null; voice: ScopedDashboardVoiceActions;
+}) {
+  const { messages, localeTag } = useI18n();
+  const [expanded, setExpanded] = useState(false);
+  const connected = voice.connected?.spaceId === spaceId && voice.connected.channelId === channel.channelId;
+  const joining = voice.busy && voice.joiningChannelId === channel.channelId;
+  const nameOf = (person: ScopedDashboardParticipant) => scopedAuthor(person.accountId, {
+    localAccountId: accountId, localName, youLabel: messages.scopedSpaces.authorYou, contacts,
+    memberNames: scopedMemberNames([person]),
+  }).name;
+  const people = (participants: readonly ScopedDashboardParticipant[]) => <ul
+    data-scope="spaces-dashboard" data-part="participants" aria-label={messages.voice.participantsLabel(channel.name)}>
+    {participants.map((person) => {
+      const name = nameOf(person);
+      return <li key={person.accountId}>
+        <HubAvatar seed={person.accountId} name={name} size="sm" standalone={false}
+          flags={{ muted: person.muted, deafened: person.deafened }} />
+        <span lang={userTextLang(name)}>{name}</span>
+        {(person.muted || person.deafened) && <HubVisuallyHidden>
+          {[person.muted ? messages.voice.muted : null, person.deafened ? messages.voice.deafened : null]
+            .filter(Boolean).join(", ")}
+        </HubVisuallyHidden>}
+        {person.blocked && <span data-type="caption">{messages.voice.blocked}</span>}
+      </li>;
+    })}
+  </ul>;
+  const more = channel.participants.slice(SHOWN_PARTICIPANTS);
+
+  return <li data-scope="spaces-dashboard" data-part="voice-channel">
+    <HubButton type="button" variant="quiet" size="sm" icon={<Volume2 />} busy={joining}
+      disabled={voice.busy && !connected} aria-label={connected ? messages.voice.connectedChannel(channel.name) :
+        messages.voice.joinChannel(channel.name)} onClick={(event) => voice.onJoin(spaceId, channel.channelId, event)}>
+      <span lang={userTextLang(channel.name)}>{channel.name}</span>
+      <span data-numeric="">{new Intl.NumberFormat(localeTag).format(channel.participants.length)}</span>
+    </HubButton>
+    {channel.participants.length === 0 ? <p data-type="caption">{messages.voice.emptyTitle}</p> :
+      people(channel.participants.slice(0, SHOWN_PARTICIPANTS))}
+    {more.length > 0 && <HubDisclosure open={expanded} onOpenChange={setExpanded}
+      trigger={messages.scopedSpaces.dashboardPeopleMore(new Intl.NumberFormat(localeTag).format(more.length))}>
+      {expanded && people(more)}
+    </HubDisclosure>}
+  </li>;
+}

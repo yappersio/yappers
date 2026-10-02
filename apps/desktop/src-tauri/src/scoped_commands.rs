@@ -7,6 +7,7 @@
 use tauri::State;
 
 use crate::commands::CommandError;
+use crate::state::ScopedSpacesDashboardResponse;
 use crate::state::{
     DesktopState, ScopedCancelInviteResponse, ScopedChannelAccessChoice, ScopedChannelType,
     ScopedCreateChannelResponse, ScopedCreateSpaceResponse, ScopedDeleteMessageResponse,
@@ -17,6 +18,13 @@ use crate::state::{
     ScopedSpaceMembersResponse,
 };
 use crate::state::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse};
+
+#[tauri::command]
+pub async fn scoped_spaces_dashboard(
+    state: State<'_, DesktopState>,
+) -> Result<ScopedSpacesDashboardResponse, CommandError> {
+    state.scoped_spaces_dashboard().await.map_err(Into::into)
+}
 
 #[tauri::command]
 pub async fn scoped_list_spaces(

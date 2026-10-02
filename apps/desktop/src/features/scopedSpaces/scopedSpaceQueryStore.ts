@@ -25,6 +25,7 @@ import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedSpaceModeration } from "../../bridge/scopedModerationBridge";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
+import type { ScopedSpaceDashboard } from "../../bridge/scopedSpacesDashboardBridge";
 import type {
   ScopedCategorySummary,
   ScopedChannelSummary,
@@ -64,6 +65,11 @@ export interface ScopedSpaceChannelsEntry extends ScopedEntryBase {
   spaceId: string;
   channels: ScopedChannelSummary[];
   categories: ScopedCategorySummary[];
+}
+
+export interface ScopedSpacesDashboardEntry extends ScopedEntryBase {
+  kind: "spacesDashboard";
+  spaces: ScopedSpaceDashboard[];
 }
 
 export interface ScopedSpaceMembersEntry extends ScopedEntryBase {
@@ -120,6 +126,7 @@ export interface ScopedChannelMessagesEntry extends ScopedEntryBase {
 
 export type ScopedQueryEntry =
   | ScopedSpaceListEntry
+  | ScopedSpacesDashboardEntry
   | ScopedSpaceChannelsEntry
   | ScopedSpaceMembersEntry
   | ScopedJoinRequestsEntry

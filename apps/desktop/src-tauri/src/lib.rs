@@ -190,6 +190,7 @@ pub fn run() {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::save_recovery_words,
             scoped_commands::scoped_list_spaces,
+            scoped_commands::scoped_spaces_dashboard,
             scoped_commands::scoped_create_space,
             scoped_commands::scoped_space_channels,
             scoped_commands::scoped_create_channel,

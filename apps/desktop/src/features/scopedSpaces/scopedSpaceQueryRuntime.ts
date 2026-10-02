@@ -82,6 +82,7 @@ export function loadInFlight(store: ScopedSpaceQueryStore, key: string): boolean
 }
 
 export const SCOPED_SPACE_LIST_KEY = "spaceList";
+export const SCOPED_SPACES_DASHBOARD_KEY = "spacesDashboard";
 
 export function scopedChannelsKey(spaceId: string): string {
   return `channels:${spaceId}`;

@@ -6,10 +6,11 @@
 // screens, the scene mounting without the shell), and the channel list from
 // hand-built entries shaped exactly like what the store holds once a fetch
 // completes.
+// The dashboard integration case scripts only the base-list hook; all other reads keep that snapshot.
 
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, hasPart } from "../../test/markup";
@@ -17,7 +18,15 @@ import { byRole, hasPart } from "../../test/markup";
 import { ScopedChannelSidebar, type ScopedChannelListActions } from "./ScopedChannelSidebar";
 import { ScopedSpacesEmpty, type ScopedSpacesEdge } from "./ScopedSpacesEmpty";
 import { ScopedSpacesRoute } from "./ScopedSpacesRoute";
-import type { ScopedSpaceChannelsEntry } from "./scopedSpaceQueryStore";
+import type { ScopedQueryEntry, ScopedSpaceChannelsEntry } from "./scopedSpaceQueryStore";
+
+const scripted = vi.hoisted(() => ({ entries: null as Record<string, ScopedQueryEntry> | null }));
+vi.mock("./scopedSpaceQueryStore", async (original) => {
+  const actual = await original<typeof import("./scopedSpaceQueryStore")>();
+  return { ...actual, useScopedSpaceQuery: (accountId: string, key: string) =>
+    scripted.entries?.[key] ?? actual.useScopedSpaceQuery(accountId, key) };
+});
+afterEach(() => { scripted.entries = null; });
 
 const SPACE_ID = "a".repeat(64);
 
@@ -54,6 +63,24 @@ describe("ScopedSpacesRoute", () => {
     expect(hasPart(html, "space-scene", "root")).toBe(false);
   });
 
+  it("opens the dashboard and populated Nav after the base Space list answers, preserving unknown activity", () => {
+    scripted.entries = {
+      spaceList: { kind: "spaceList", status: "ready", requestGeneration: 1, errorCode: null, syncing: [], spaces: [{
+        spaceId: SPACE_ID, name: "Tokyo Crew", ownerAccountId: null, isOwner: false, isMember: true,
+        permissions: [], isAdmin: false, channelCount: 2, avatar: null, archived: false,
+      }] },
+    };
+    const html = renderRouteAt("/spaces");
+    expect(html).toContain('data-edge="dashboard"');
+    expect(hasPart(html, "spaces-dashboard", "root")).toBe(true);
+    expect(hasPart(html, "spaces-dashboard-nav", "root")).toBe(true);
+    expect(byRole(html, "combobox", "Sort Spaces")).not.toBeNull();
+    expect(html).toContain("Tokyo Crew");
+    expect(html).toContain("Online count unavailable");
+    expect(html).not.toContain("Pick a Space");
+    expect(hasPart(html, "space-scene", "root")).toBe(false);
+  });
+
   it("a hostile spaceId resolves to the invalid-link screen instead of reaching the bridge", () => {
     const html = renderRouteAt("/spaces/%3Cscript%3E");
     expect(html).toContain('data-edge="invalid"');
@@ -83,31 +110,6 @@ describe("ScopedSpacesEmpty", () => {
     const html = render({ kind: "no-spaces", onCreate: () => {}, onJoin: () => {} });
     expect(byRole(html, "button", "Create Space")).not.toBeNull();
     expect(byRole(html, "button", "Join with a code or link")).not.toBeNull();
-  });
-
-  it("lists the Spaces as cards with their codes in Select a Space", () => {
-    const html = render({
-      kind: "pick-space",
-      spaces: [
-        {
-          spaceId: SPACE_ID,
-          name: "Tokyo Crew",
-          ownerAccountId: null,
-          isOwner: false,
-          isMember: true,
-          permissions: [],
-          isAdmin: false,
-          channelCount: 3,
-          avatar: null,
-          archived: false,
-        },
-      ],
-      codes: new Map([[SPACE_ID, "TKY"]]),
-    });
-    expect(html).toContain("Pick a Space");
-    expect(byRole(html, "list", "Spaces")).not.toBeNull();
-    expect(html).toContain(">Tokyo Crew<");
-    expect(html).toContain(">TKY<");
   });
 
   it("names the departed Space and leads back to Spaces", () => {

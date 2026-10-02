@@ -172,8 +172,10 @@ mod moderation;
 mod objects;
 // ADR 0055 plan slice S42c, owner decision 76: pinning, unpinning and listing
 // a channel's pinned messages.
+mod dashboard;
 mod pins;
 mod projection;
+pub use dashboard::{ScopedDashboardChannel, ScopedDashboardParticipant, ScopedSpaceDashboard};
 #[cfg(test)]
 mod projection_tests;
 // ADR 0055 plan slice S46g: topic pulls, `WantOps` per lane chain and the

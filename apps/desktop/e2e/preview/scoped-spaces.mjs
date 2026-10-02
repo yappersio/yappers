@@ -14,6 +14,7 @@ import {
   grantsForAccess,
   listedChannels,
   memberView,
+  spacePresenceMember,
   spaceSummary,
 } from "./scoped-state.mjs";
 
@@ -79,6 +80,54 @@ export function spaceHandlers(context) {
   }
 
   return {
+    // T18: labelled in-memory local summary, distinct from the frozen base Space list DTO.
+    scoped_spaces_dashboard() {
+      const local = context.localAccountId();
+      const fold = (value) => value.normalize("NFD").replace(/\p{M}/gu, "").replace(/ı/gu, "i").toLowerCase().replace(/\s+/gu, " ").trim();
+      const localName = fold(context.world.snapshot.account.profile?.displayName ?? "");
+      const mentions = (text) => {
+        if (localName.length < 2) return false;
+        const value = fold(text), needle = `@${localName}`;
+        let from = 0;
+        for (;;) {
+          const at = value.indexOf(needle, from);
+          if (at < 0) return false;
+          if (!/[\p{L}\p{N}_.]$/u.test(value.slice(0, at)) && !/^[\p{L}\p{N}_]/u.test(value.slice(at + needle.length))) return true;
+          from = at + 1;
+        }
+      };
+      const spaces = state.spaces.filter((space) => !space.archived && findMember(space, local) !== null).map((space) => {
+        const channels = listedChannels(space, local).map((channel) => {
+          const base = channelSummary(space, channel, local);
+          const unreadCount = Math.min(100, base.unreadCount);
+          const current = [...channel.messages].filter((message) => message.content.kind !== "deleted")
+            .sort((a, b) => b.createdAtMs - a.createdAtMs).slice(0, 100);
+          const unread = current.slice(0, unreadCount);
+          const mentionCount = unread.filter((message) => message.authorAccountId !== local &&
+            (message.replyTo?.mentionsReader === true || (message.content.kind === "available" && mentions(message.content.text ?? "")))).length;
+          const people = new Map();
+          for (const person of channel.participants ?? []) {
+            if (findMember(space, person.accountId) === null) continue;
+            const held = people.get(person.accountId);
+            if (held) { held.muted &&= person.muted; held.deafened &&= person.deafened; }
+            else people.set(person.accountId, { accountId: person.accountId, displayName: person.displayName ?? null,
+              blocked: person.blocked === true, muted: person.muted, deafened: person.deafened });
+          }
+          return { channelId: base.channelId, name: base.name, icon: base.icon, isPrivate: base.isPrivate,
+            mode: base.mode, channelType: base.channelType, unreadCount, mentionCount,
+            mentionsPartial: unreadCount >= 100 || unread.some((message) => ["key_pending", "content_pending"].includes(message.content.kind)),
+            lastActivityMs: current[0]?.createdAtMs ?? null, participants: base.channelType === "voice" ? [...people.values()] : [] };
+        });
+        const activity = channels.flatMap((channel) => channel.lastActivityMs === null ? [] : [channel.lastActivityMs]);
+        return { spaceId: space.spaceId, memberCount: space.members.length,
+          onlineCount: state.presence.shareStatus ? space.members.filter((member) => spacePresenceMember(space, member, local, state.voice).online).length : null,
+          unreadCount: channels.reduce((sum, channel) => sum + channel.unreadCount, 0),
+          mentionCount: channels.reduce((sum, channel) => sum + channel.mentionCount, 0),
+          mentionsPartial: channels.some((channel) => channel.mentionsPartial),
+          lastActivityMs: activity.length ? Math.max(...activity) : null, channels };
+      });
+      return { accountId: local, spaces };
+    },
     scoped_list_spaces() {
       const local = context.localAccountId();
       return {

@@ -1,26 +1,18 @@
 import { ArrowLeft, Link2, Plus, RotateCcw } from "lucide-react";
-import type { MouseEvent } from "react";
 import { useNavigate } from "react-router";
 
-import { usePortalPrepare } from "../../app/shell/usePortalPrepare";
-import { useSpaceTravel } from "../../app/shell/spaceTravel";
 import { productLocationState, productRoutePaths } from "../../app/router/routeDescriptors";
-import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { userTextLang } from "../../shared/theme/userTextLang";
-import { usePlaceArt } from "../../shared/ui/art/usePlaceArt";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkeleton";
-import { useSpaceArt } from "../../state/appearance/spaceArtStore";
 import { safeDiagnosticCode } from "../feedback/feedbackModel";
 
 import type { ScopedDepartureReason } from "./scopedSpaceDeparture";
 import { fetchScopedSpaceChannels, fetchScopedSpaceList } from "./scopedSpaceQueries";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
-const CARD_THUMB_PX = 96;
 const SKELETON_CARDS = 4;
 
 /** The Spaces route's edge screens in the stage (design-system 10.8). */
@@ -28,7 +20,6 @@ export type ScopedSpacesEdge =
   | { kind: "spaces-loading" }
   | { kind: "spaces-error"; errorCode: string | null }
   | { kind: "no-spaces"; onCreate(): void; onJoin(): void }
-  | { kind: "pick-space"; spaces: readonly ScopedSpaceSummary[]; codes: ReadonlyMap<string, string> }
   | { kind: "invalid" }
   /** `reason` words the notice; `onDismiss`: "Back to Spaces" drops the notice for the Space list. */
   | { kind: "departed"; name: string; reason: ScopedDepartureReason; onDismiss(): void };
@@ -36,8 +27,7 @@ export type ScopedSpacesEdge =
 /**
  * `/spaces` without a Space (design-system 10.8): the first load's card
  * skeletons, the list's error with Retry, No Spaces (Create Space and Join
- * with a link), Select a Space (its cards prepare their portals on pointer
- * intent and focus, and travel), an invalid link, and the departure notice
+ * with a link), an invalid link, and the departure notice
  * after this account left, was removed, or the Space was deleted.
  */
 export function ScopedSpacesEmpty({ edge, accountId }: { edge: ScopedSpacesEdge; accountId: string }) {
@@ -116,22 +106,6 @@ export function ScopedSpacesEmpty({ edge, accountId }: { edge: ScopedSpacesEdge;
           />
         </section>
       );
-    case "pick-space":
-      return (
-        <section data-scope="space-edge" data-part="root" data-kind="pick-space" aria-label={text.pickSpaceTitle}>
-          <HubEmptyState
-            kind="pick-space"
-            size="panel"
-            title={text.pickSpaceTitle}
-            description={text.selectSpacePrompt}
-          />
-          <ul data-scope="space-edge" data-part="cards" aria-label={text.railTitle}>
-            {edge.spaces.map((space) => (
-              <SpaceCard key={space.spaceId} space={space} code={edge.codes.get(space.spaceId) ?? ""} />
-            ))}
-          </ul>
-        </section>
-      );
     case "invalid":
       return (
         <section data-scope="space-edge" data-part="root" data-kind="invalid">
@@ -168,42 +142,6 @@ export function ScopedSpacesEmpty({ edge, accountId }: { edge: ScopedSpacesEdge;
       );
     }
   }
-}
-
-/** One Space in "Select a Space": its place, code and name; prepares its portal on intent. */
-function SpaceCard({ space, code }: { space: ScopedSpaceSummary; code: string }) {
-  const travel = useSpaceTravel();
-  const prepare = usePortalPrepare(space.spaceId);
-  const place = useSpaceArt(space.spaceId);
-  const art = usePlaceArt({ place, kind: "thumb", size: CARD_THUMB_PX });
-  const lang = userTextLang(space.name);
-  return (
-    <li data-scope="space-card" data-part="root">
-      <button
-        type="button"
-        data-scope="space-card"
-        data-part="button"
-        {...prepare}
-        onClick={(event: MouseEvent<HTMLButtonElement>) =>
-          travel({
-            spaceId: space.spaceId,
-            origin: event.currentTarget.getBoundingClientRect(),
-            keyboard: event.detail === 0,
-          })
-        }
-      >
-        <span data-scope="space-card" data-part="thumb" aria-hidden="true">
-          {art.status === "url" ? <img src={art.url} alt="" draggable={false} /> : null}
-          <span data-scope="space-card" data-part="code" data-type="badge">
-            {code}
-          </span>
-        </span>
-        <span data-scope="space-card" data-part="name" data-type="panel-title" data-truncate="" lang={lang}>
-          {space.name}
-        </span>
-      </button>
-    </li>
-  );
 }
 
 /** A Space scene's edge screens in the stage (design-system 10.8). */

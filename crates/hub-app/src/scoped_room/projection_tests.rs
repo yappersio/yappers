@@ -47,6 +47,8 @@ use super::{
     read_marker::ScopedReadMarkerError,
 };
 
+mod dashboard_tests;
+
 /// One locally created account plus its data directory, closed over its own
 /// `HubApp`. Trimmed to exactly what this file's tests use: unlike
 /// `super::tests::TestAccount`, no `restart` (nothing here exercises

@@ -12,6 +12,9 @@ import { portalStore } from "../../shared/ui/portal/portalStore";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 
 import { ScopedSpacesEmpty, type ScopedSpacesEdge } from "./ScopedSpacesEmpty";
+import { ScopedSpacesDashboard } from "./ScopedSpacesDashboard";
+import { joinScopedDashboardSpaces } from "./scopedSpacesDashboardModel";
+import { fetchScopedSpacesDashboard } from "./scopedSpacesDashboardQuery";
 import { SceneParkingContext, SpaceScene, landingChannel, rememberedChannel } from "./SpaceScene";
 import { SpacesDialogsHost, useSpacesDialogs } from "./SpacesDialogsHost";
 import { resolveScopedRouteSelection } from "./scopedRouteSelection";
@@ -24,7 +27,7 @@ import {
 } from "./scopedSpaceDeparture";
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
 import { fetchScopedSpaceChannels, fetchScopedSpaceList } from "./scopedSpaceQueries";
-import { SCOPED_SPACE_LIST_KEY, scopedChannelMessagesKey, scopedChannelsKey } from "./scopedSpaceQueryRuntime";
+import { SCOPED_SPACE_LIST_KEY, SCOPED_SPACES_DASHBOARD_KEY, scopedChannelMessagesKey, scopedChannelsKey } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
 
@@ -45,7 +48,7 @@ function useTravelTarget(): string | null {
 /**
  * The Spaces route (design-system 9.3, 10.2, 10.8; plan 7.9): the open
  * Space as a `SpaceScene` in the shell's regions, and `/spaces` itself as
- * its edge screens (loading, error, No Spaces, Select a Space, an invalid
+ * its dashboard and edge screens (loading, error, No Spaces, an invalid
  * link, the departure notice). The switcher (P2A) is the Space navigation;
  * its create and join items, deep links and direct-message cards reach the
  * create and join dialogs through `SpacesDialogsHost`.
@@ -93,7 +96,10 @@ export function ScopedSpacesRoute({
   }, [accountId]);
 
   const listEntry = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
+  const dashboardEntry = useScopedSpaceQuery(accountId, SCOPED_SPACES_DASHBOARD_KEY);
   const spaces = useMemo(() => (listEntry?.kind === "spaceList" ? listEntry.spaces : []), [listEntry]);
+  const dashboardSpaces = useMemo(() => joinScopedDashboardSpaces(spaces,
+    dashboardEntry?.kind === "spacesDashboard" ? dashboardEntry.spaces : []), [dashboardEntry, spaces]);
   const codes = useMemo(() => spaceCodes(spaces.map((space) => ({ id: space.spaceId, name: space.name }))), [spaces]);
   const activeSpaceId = selection.kind === "space" || selection.kind === "channel" ? selection.spaceId : null;
   const activeChannelId = selection.kind === "channel" ? selection.channelId : null;
@@ -193,6 +199,7 @@ export function ScopedSpacesRoute({
 
   // -- /spaces itself ----------------------------------------------------------------------
   let edge: ScopedSpacesEdge | null = null;
+  let showDashboard = false;
   if (selection.kind === "invalid") {
     edge = { kind: "invalid" };
   } else if (activeSpaceId === null) {
@@ -206,12 +213,21 @@ export function ScopedSpacesRoute({
     } else if (phase === "empty") {
       edge = { kind: "no-spaces", onCreate: () => dialogs.show("create"), onJoin: () => dialogs.show("join") };
     } else {
-      edge = { kind: "pick-space", spaces, codes };
+      showDashboard = true;
     }
   }
+  useEffect(() => {
+    if (showDashboard) void fetchScopedSpacesDashboard(scopedSpaceQueryStore);
+  }, [accountId, showDashboard]);
 
   return (
-    <div data-scope="spaces-route" data-part="root" data-edge={edge?.kind}>
+    <div data-scope="spaces-route" data-part="root" data-edge={showDashboard ? "dashboard" : edge?.kind}>
+      {showDashboard && <ScopedSpacesDashboard accountId={accountId} spaces={dashboardSpaces}
+        contacts={contacts} localName={localName}
+        loading={dashboardEntry === null || dashboardEntry.status === "loading" || dashboardEntry.status === "refreshing"}
+        errorCode={dashboardEntry?.errorCode ?? listEntry?.errorCode ?? null}
+        onRetry={() => { void fetchScopedSpaceList(scopedSpaceQueryStore); void fetchScopedSpacesDashboard(scopedSpaceQueryStore); }}
+        onCreate={() => dialogs.show("create")} onJoin={() => dialogs.show("join")} />}
       {edge !== null && (
         <>
           <NavSlot label={text.railTitle}>
