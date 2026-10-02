@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { reactionPickerMove } from "./ScopedReactionPicker";
 import {
   reactorNames,
   SCOPED_REACTION_CHIPS_MAX,
-  SCOPED_REACTION_PICKER,
   SCOPED_REACTORS_SHOWN,
   toggleScopedReaction,
 } from "./scopedReactionModel";
@@ -62,24 +60,5 @@ describe("reactorNames", () => {
     const result = reactorNames(ids, 20, { accountId: "me", reacted: false }, nameOf);
     expect(result.names).toHaveLength(SCOPED_REACTORS_SHOWN);
     expect(result.more).toBe(20 - SCOPED_REACTORS_SHOWN);
-  });
-});
-
-describe("reactionPickerMove", () => {
-  const count = SCOPED_REACTION_PICKER.length;
-
-  it("moves by one across and by a row up and down, staying inside the grid", () => {
-    expect(reactionPickerMove("ArrowRight", 0, count, 6)).toBe(1);
-    expect(reactionPickerMove("ArrowLeft", 0, count, 6)).toBe(0);
-    expect(reactionPickerMove("ArrowDown", 2, count, 6)).toBe(8);
-    expect(reactionPickerMove("ArrowUp", 2, count, 6)).toBe(2);
-    expect(reactionPickerMove("ArrowDown", count - 2, count, 6)).toBe(count - 2);
-    expect(reactionPickerMove("End", 0, count, 6)).toBe(count - 1);
-    expect(reactionPickerMove("Home", 9, count, 6)).toBe(0);
-    expect(reactionPickerMove("a", 3, count, 6)).toBeNull();
-  });
-
-  it("holds 24 distinct emoji", () => {
-    expect(new Set(SCOPED_REACTION_PICKER).size).toBe(24);
   });
 });

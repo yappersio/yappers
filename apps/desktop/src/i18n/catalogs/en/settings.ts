@@ -135,6 +135,10 @@ export const settingsMessages = {
   iconsCredit: (authors: string, site: string, license: string) =>
     `Icons by ${authors} from ${site} (${license})`,
   iconLicenseTrigger: "Icon licence (CC BY 3.0)",
+  emojiCreditTitle: "Emoji",
+  emojiGraphicsCredit: "Twemoji artwork by Twitter and contributors, maintained by jdecked/twemoji, under Creative Commons Attribution 4.0 (CC BY 4.0). Source: github.com/jdecked/twemoji. Licence: creativecommons.org/licenses/by/4.0/.",
+  emojiDataCredit: "Emoji data by Emojibase (MIT), with Unicode CLDR annotations under the Unicode License v3. Artwork and data are bundled locally.",
+  emojiLicenseTrigger: "Emoji sources and licences",
   noiseCreditTitle: "Noise suppression",
   noiseCredit:
     "AI noise suppression uses RNNoise, by Jean-Marc Valin, Mozilla and the Xiph.Org Foundation, through the nnnoiseless library by Joe Neeman (BSD-3-Clause).",

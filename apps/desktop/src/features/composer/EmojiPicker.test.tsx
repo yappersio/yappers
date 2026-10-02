@@ -1,101 +1,130 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, parseMarkup, textContent, type MarkupNode } from "../../test/markup";
+import { buildEmojiGraphics } from "../../shared/emoji/emojiGraphicsData";
+import { normalizedEmojiHex } from "../../shared/emoji/emojiUnicode";
+import { useEmojiCatalog } from "./emojiCatalog";
+import { buildEmojiCatalog } from "./emojiCatalogData";
+import { EmojiPicker, handleEmojiSearchKey, type EmojiPickerProps } from "./EmojiPicker";
 
-import { EmojiPicker, type EmojiPickerProps } from "./EmojiPicker";
-import { EMOJI } from "./emojiData";
-
-// The recents live in the device's storage, which a server render has not got: feed them here.
-const stored = vi.hoisted(() => ({ recents: [] as string[] }));
-vi.mock("./emojiModel", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./emojiModel")>()),
-  readRecentEmoji: () => stored.recents,
+const stored = vi.hoisted(() => ({ recents: [] as string[], phase: "ready" as "ready" | "loading" | "failed",
+  graphicsPhase: "ready" as "ready" | "loading" | "failed",
+  catalog: null as import("./emojiCatalog").EmojiCatalog | null,
+  graphics: null as ReadonlyMap<string, import("../../shared/emoji/emojiGraphics").EmojiGraphic> | null }));
+vi.mock("./emojiModel", async (original) => ({
+  ...(await original<typeof import("./emojiModel")>()), readRecentEmoji: () => stored.recents,
 }));
-
-const FIRE = "\u{1F525}";
-const HEART = "❤️";
+vi.mock("./emojiCatalog", async (original) => ({
+  ...(await original<typeof import("./emojiCatalog")>()),
+  useEmojiCatalog: vi.fn(() => ({ phase: stored.phase, catalog: stored.phase === "ready" ? stored.catalog : null, error: null })),
+}));
+vi.mock("../../shared/emoji/emojiGraphics", async (original) => ({
+  ...(await original<typeof import("../../shared/emoji/emojiGraphics")>()),
+  useEmojiGraphic: (char: string) => ({ phase: stored.graphicsPhase,
+    graphic: stored.graphicsPhase === "ready" ? stored.graphics?.get(normalizedEmojiHex(char)) ?? null : null }),
+}));
+beforeAll(() => { [stored.catalog, stored.graphics] = [buildEmojiCatalog(), buildEmojiGraphics()]; });
+beforeEach(() => { stored.recents = []; stored.phase = "ready"; stored.graphicsPhase = "ready"; vi.mocked(useEmojiCatalog).mockClear(); });
+afterEach(() => { vi.unstubAllGlobals(); });
 
 function render(props: Partial<EmojiPickerProps> = {}, locale: "en" | "tr" = "en"): string {
-  return renderToStaticMarkup(
-    <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
-      <EmojiPicker onPick={() => undefined} portal={false} defaultOpen {...props} />
-    </I18nProvider>,
-  );
+  return renderToStaticMarkup(<I18nProvider initialPreference={locale} systemLanguages={[locale]}>
+    <EmojiPicker onPick={() => {}} portal={false} defaultOpen {...props} />
+  </I18nProvider>);
 }
-
-/** Every picker part called `name` in `html` or under one node. */
-function parts(within: string | MarkupNode, name: string): MarkupNode[] {
+function cells(html: string): MarkupNode[] {
   const found: MarkupNode[] = [];
   const visit = (node: MarkupNode) => {
-    if (node.attrs["data-scope"] === "emoji-picker" && node.attrs["data-part"] === name) found.push(node);
-    for (const child of node.children) visit(child);
+    if (node.attrs["data-scope"] === "emoji-picker" && node.attrs["data-part"] === "emoji") found.push(node);
+    node.children.forEach(visit);
   };
-  visit(typeof within === "string" ? parseMarkup(within) : within);
-  return found;
+  visit(parseMarkup(html)); return found;
 }
 
-describe("the emoji picker", () => {
-  beforeEach(() => {
-    stored.recents = [];
-  });
-
-  it("is a button that opens a dialog, closed until pressed", () => {
+describe("the full emoji picker", () => {
+  it("opens the existing popover only after a press, without reading the catalog while closed", () => {
     const html = render({ portal: true, defaultOpen: false });
-    const trigger = byRole(html, "button", "Emoji");
-    expect(trigger).not.toBeNull();
-    expect(trigger?.attrs["aria-haspopup"]).toBe("dialog");
-    expect(trigger?.attrs["aria-expanded"]).toBe("false");
+    expect(byRole(html, "button", "Emoji")?.attrs["aria-expanded"]).toBe("false");
     expect(byRole(html, "dialog", "Emoji picker")).toBeNull();
+    expect(useEmojiCatalog).not.toHaveBeenCalled();
   });
-
-  it("cannot be opened while disabled", () => {
+  it("cannot open while disabled", () => {
     expect(byRole(render({ disabled: true }), "button", "Emoji")?.attrs.disabled).toBeDefined();
   });
-
-  it("opens on a search field over the whole set, every emoji a named button", () => {
+  it("shows a bounded grid from the full catalog, with categories and six session tone choices", () => {
     const html = render();
     expect(byRole(html, "dialog", "Emoji picker")).not.toBeNull();
     expect(byRole(html, "searchbox", "Search emoji")).not.toBeNull();
-    expect(parts(html, "emoji")).toHaveLength(EMOJI.length);
+    expect(stored.catalog!.stats.total).toBe(3953);
+    expect(cells(html).length).toBeGreaterThan(8);
+    expect(cells(html).length).toBeLessThanOrEqual(96);
     expect(byRole(html, "button", "Add grinning face")).not.toBeNull();
-    // With nothing used yet there is one list, and no heading over it.
-    expect(parts(html, "section")).toHaveLength(1);
-    expect(parts(html, "section-label")).toHaveLength(0);
+    expect(byRole(html, "toolbar", "Emoji categories")).not.toBeNull();
+    expect(byRole(html, "button", "Flags")).not.toBeNull();
+    expect(byRole(html, "radiogroup", "Skin tone")).not.toBeNull();
+    expect(byRole(html, "radio", "Dark skin tone")).not.toBeNull();
   });
-
-  it("is one stop for the Tab key: the first emoji, the others reached by the arrows", () => {
-    const cells = parts(render(), "emoji");
-    expect(cells[0].attrs.tabindex).toBe("0");
-    expect(cells.slice(1).every((cell) => cell.attrs.tabindex === "-1")).toBe(true);
+  it("keeps one grid Tab stop and recent raw glyphs first", () => {
+    stored.recents = ["\u{1F525}", "\u2764\ufe0f"];
+    const rows = cells(render());
+    expect(rows.filter((cell) => cell.attrs.tabindex === "0")).toHaveLength(1);
+    expect(rows.slice(0, 2).map(textContent)).toEqual(stored.recents);
   });
-
-  it("shows the recently used emoji first, then the whole set", () => {
-    stored.recents = [FIRE, HEART];
+  it("keeps isolated tone and hair components out of normal insertion even in recents", () => {
+    const components = stored.catalog!.entries.filter((entry) => entry.group === 2);
+    expect(components).toHaveLength(9);
+    stored.recents = components.map((entry) => entry.char);
     const html = render();
-    const sections = parts(html, "section");
-    expect(sections).toHaveLength(2);
-    expect(parts(html, "section-label").map((label) => textContent(label))).toEqual(["Recently used", "All emoji"]);
-    const recent = parts(sections[0], "emoji");
-    expect(recent.map((cell) => textContent(cell))).toEqual([FIRE, HEART]);
-    expect(recent[0].attrs["aria-label"]).toBe("Add fire");
-    // Still one Tab stop, in the first list.
-    expect(parts(html, "emoji").filter((cell) => cell.attrs.tabindex === "0")).toHaveLength(1);
-    expect(recent[0].attrs.tabindex).toBe("0");
+    const offered = cells(html).map((cell) => cell.attrs["data-emoji"]);
+    for (const component of components) expect(offered, component.shortcode).not.toContain(component.char);
+    expect(offered[0]).toBe(stored.catalog!.entries[0].char);
+    expect(byRole(html, "radio", "Dark skin tone")).not.toBeNull();
   });
-
-  it("passes over a recent emoji the set does not hold", () => {
-    stored.recents = ["\u{1F9EA}\u{1F9EA}", FIRE];
-    const sections = parts(render(), "section");
-    expect(sections).toHaveLength(2);
-    expect(parts(sections[0], "emoji").map((cell) => textContent(cell))).toEqual([FIRE]);
+  it("waits for both full metadata and artwork and offers Retry without a limited fallback", () => {
+    for (const field of ["phase", "graphicsPhase"] as const) {
+      stored[field] = "loading";
+      expect(cells(render())).toHaveLength(0);
+      expect(render()).toContain("Loading emoji");
+      stored[field] = "failed";
+      expect(cells(render())).toHaveLength(0);
+      expect(byRole(render(), "button", "Retry emoji")).not.toBeNull();
+      stored[field] = "ready";
+    }
   });
-
-  it("names the emoji in Turkish for a Turkish reader", () => {
+  it("uses Turkish labels for categories, tones and maintained emoji names", () => {
     const html = render({}, "tr");
-    expect(byRole(html, "dialog", "Emoji seçici")).not.toBeNull();
+    expect(byRole(html, "dialog", "Emoji se\u00e7ici")).not.toBeNull();
     expect(byRole(html, "searchbox", "Emoji ara")).not.toBeNull();
-    expect(byRole(html, "button", "kırmızı kalp ekle")).not.toBeNull();
+    expect(byRole(html, "button", "Bayraklar")).not.toBeNull();
+    expect(byRole(html, "radio", "Koyu ten rengi")).not.toBeNull();
+    const first = stored.catalog!.entries[0];
+    expect(byRole(html, "button", `${first.tr} ekle`)).not.toBeNull();
+  });
+});
+
+describe("emoji search keyboard ownership", () => {
+  class SearchInput extends EventTarget { type = "search"; }
+  const event = (target: EventTarget, key = "Enter") => ({ target, key, ctrlKey: false, altKey: false,
+    metaKey: false, nativeEvent: { isComposing: false }, preventDefault: vi.fn() });
+
+  it("does not consume Enter bubbling from the native Clear search button", () => {
+    vi.stubGlobal("HTMLInputElement", SearchInput);
+    const clear = event(new EventTarget());
+    const pick = vi.fn();
+    handleEmojiSearchKey(clear, stored.catalog!.entries[0], pick, vi.fn());
+    expect(pick).not.toHaveBeenCalled();
+    expect(clear.preventDefault).not.toHaveBeenCalled();
+  });
+  it("handles Enter and Down from the actual search input", () => {
+    vi.stubGlobal("HTMLInputElement", SearchInput);
+    const pick = vi.fn();
+    const focus = vi.fn();
+    const first = stored.catalog!.entries[0];
+    handleEmojiSearchKey(event(new SearchInput()), first, pick, focus);
+    handleEmojiSearchKey(event(new SearchInput(), "ArrowDown"), first, pick, focus);
+    expect(pick).toHaveBeenCalledExactlyOnceWith(first);
+    expect(focus).toHaveBeenCalledTimes(1);
   });
 });

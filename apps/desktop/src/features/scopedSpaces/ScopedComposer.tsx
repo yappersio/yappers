@@ -376,6 +376,7 @@ export function ScopedComposer({
     inputRef: input,
     candidates,
     edit,
+    contextKey: `${accountId}:${spaceId}:${channelId}`,
   });
   followRef.current = mention.follow;
 

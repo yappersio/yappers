@@ -12,6 +12,7 @@
 // block.
 
 import { Fragment, type ReactNode } from "react";
+import { EmojiText } from "../../EmojiGlyph";
 
 import type { BlockNode, InlineNode, MarkupDocument } from "./markupTypes";
 import { MarkupCodeBlock } from "./MarkupCodeBlock";
@@ -39,13 +40,13 @@ interface Environment {
 
 function renderText(text: string, environment: Environment, key: string): ReactNode {
   const { mentions } = environment;
-  if (mentions === null || !text.includes("@")) return text;
+  if (mentions === null || !text.includes("@")) return <EmojiText text={text} />;
   const spans = findMentions(text, mentions);
-  if (spans.length === 0) return text;
+  if (spans.length === 0) return <EmojiText text={text} />;
   const parts: ReactNode[] = [];
   let cursor = 0;
   spans.forEach((span, index) => {
-    if (span.start > cursor) parts.push(text.slice(cursor, span.start));
+    if (span.start > cursor) parts.push(<EmojiText key={`${key}:text:${index}`} text={text.slice(cursor, span.start)} />);
     parts.push(
       <span
         key={`${key}:${index}`}
@@ -53,12 +54,12 @@ function renderText(text: string, environment: Environment, key: string): ReactN
         data-part="mention"
         data-self={span.self ? "" : undefined}
       >
-        {text.slice(span.start, span.end)}
+        <EmojiText text={text.slice(span.start, span.end)} />
       </span>,
     );
     cursor = span.end;
   });
-  if (cursor < text.length) parts.push(text.slice(cursor));
+  if (cursor < text.length) parts.push(<EmojiText key={`${key}:text:last`} text={text.slice(cursor)} />);
   return parts;
 }
 

@@ -3,13 +3,10 @@ import {
   parseOpenIntent,
   type ScopedSpaceLinkKind,
 } from "../../app/open-intents/parseOpenIntent";
-
-const EMOJI_ONLY =
-  /^(?:\p{Extended_Pictographic}|\p{Emoji_Presentation}|\p{Emoji_Modifier}|\p{Regional_Indicator}|\u200d|\ufe0f)+$/u;
+import { emojiOnlyCount } from "../../shared/emoji/emojiUnicode";
 
 export function isEmojiOnlyMessage(text: string): boolean {
-  const compact = text.replace(/\s+/gu, "");
-  return compact.length > 0 && EMOJI_ONLY.test(compact);
+  return emojiOnlyCount(text) !== null;
 }
 
 export interface SpaceInviteLinkMessage {

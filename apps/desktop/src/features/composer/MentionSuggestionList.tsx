@@ -15,6 +15,9 @@ import { matchRange } from "../../shared/ui/primitive/HubCombobox";
 import { useLayer } from "../../shared/ui/overlay/layerStack";
 import { useHubFloating } from "../../shared/ui/overlay/useHubFloating";
 import { useLayerRoot } from "../../shared/ui/overlay/useLayerRoot";
+import { EmojiGlyph } from "../../shared/ui/EmojiGlyph";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 
 import type { MentionCandidate } from "./mentionModel";
 import type { EmojiEntry } from "./emojiData";
@@ -40,6 +43,9 @@ export interface MentionSuggestionListProps {
   onDismiss(): void;
   /** `false`: a static specimen (galleries, markup tests), rendered in place. */
   portal?: boolean;
+  loading?: boolean;
+  failed?: boolean;
+  onLoadRetry?(): void;
 }
 
 export function MentionSuggestionList({
@@ -53,6 +59,9 @@ export function MentionSuggestionList({
   onPick,
   onDismiss,
   portal = true,
+  loading = false,
+  failed = false,
+  onLoadRetry,
 }: MentionSuggestionListProps) {
   const { locale, messages } = useI18n();
   const text = messages.composer;
@@ -83,8 +92,8 @@ export function MentionSuggestionList({
     onDismiss: () => onDismiss(),
   });
 
-  if (items.length === 0) return null;
-  const emojiList = "char" in items[0]!;
+  if (items.length === 0 && !loading && !failed) return null;
+  const emojiList = loading || failed || "char" in items[0]!;
 
   const list = (
     <div
@@ -99,6 +108,7 @@ export function MentionSuggestionList({
       <div
         id={listId}
         role="listbox"
+        aria-busy={loading ? true : undefined}
         aria-label={emojiList ? text.emojiSuggestionLabel : text.mentionListLabel}
         data-scope="combobox"
         data-part="content"
@@ -110,6 +120,13 @@ export function MentionSuggestionList({
         data-align={staticSpecimen ? "start" : floating.align}
       >
         <div data-scope="combobox" data-part="viewport">
+          {(loading || failed) && <div data-scope="combobox" data-part="emoji-loading" role="status">
+            {loading ? <HubSpinner size={20} label={text.emojiLoading} /> : <>
+              <span>{text.emojiLoadFailed}</span>
+              <HubButton type="button" variant="link" size="xs" onPointerDown={(event) => event.preventDefault()}
+                onClick={onLoadRetry}>{text.emojiRetry}</HubButton>
+            </>}
+          </div>}
           {items.map((item, index) => {
             const emoji = "char" in item;
             const label = emoji ? `:${matchingEmojiShortcode(item, query)}:` : item.name;
@@ -137,7 +154,7 @@ export function MentionSuggestionList({
                 onClick={() => onPick(item)}
               >
                 <span data-scope="combobox" data-part="item-avatar" aria-hidden="true">
-                  {emoji ? <span data-scope="combobox" data-part="item-emoji">{item.char}</span> :
+                  {emoji ? <span data-scope="combobox" data-part="item-emoji"><EmojiGlyph char={item.char} /></span> :
                     <HubAvatar seed={item.accountId} name={item.name} size="sm" standalone={false} />}
                 </span>
                 <span data-scope="combobox" data-part="item-text" dir="auto" data-truncate="">

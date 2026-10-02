@@ -6,6 +6,7 @@
 
 import {
   useCallback,
+  useEffect,
   useId,
   useLayoutEffect,
   useMemo,
@@ -27,7 +28,11 @@ import { MentionSuggestionList, type SuggestionCandidate } from "./MentionSugges
 import { currentSelection } from "./useDraftEditor";
 import { applyEmojiShortcode, emojiShortcodeMatches, findEmojiShortcodeToken,
   replaceCompletedEmoji } from "./emojiShortcodeModel";
-import { pushRecentEmoji, readRecentEmoji, writeRecentEmoji } from "./emojiModel";
+import { pushRecentEmoji, readRecentEmoji, selectEmojiTone, writeRecentEmoji } from "./emojiModel";
+import { getLoadedEmojiCatalog, loadEmojiCatalog, useEmojiCatalog, type EmojiCatalog } from "./emojiCatalog";
+import { emojiToneStore, useEmojiTone } from "./emojiToneStore";
+import { createPendingEmojiInput, type PendingEmojiTicket } from "./emojiPendingInput";
+import { loadEmojiGraphics, useEmojiGraphic } from "../../shared/emoji/emojiGraphics";
 
 export interface MentionSuggest {
   /** The list, to put in the composer's tree. */
@@ -47,12 +52,43 @@ export interface MentionSuggest {
   open: boolean;
 }
 
+type SuggestionKey = Pick<KeyboardEvent<HTMLTextAreaElement>,
+  "key" | "keyCode" | "shiftKey" | "ctrlKey" | "altKey" | "metaKey" | "nativeEvent" | "preventDefault">;
+
+/** An open loading or failed emoji session keeps selection keys away from the composer. */
+export function handleMentionSuggestionKey(event: SuggestionKey, {
+  open, count, activeIndex, onActive, onPick, onDismiss,
+}: { open: boolean; count: number; activeIndex: number; onActive(index: number): void;
+  onPick(index: number): void; onDismiss(): void }): void {
+  if (!open || event.nativeEvent.isComposing || event.keyCode === 229 ||
+    event.ctrlKey || event.altKey || event.metaKey) return;
+  if (event.key === "Escape") { event.preventDefault(); onDismiss(); return; }
+  switch (event.key) {
+    case "ArrowDown":
+      event.preventDefault();
+      if (count > 0) onActive((activeIndex + 1) % count);
+      break;
+    case "ArrowUp":
+      event.preventDefault();
+      if (count > 0) onActive((activeIndex - 1 + count) % count);
+      break;
+    case "Enter":
+    case "Tab":
+      if (event.shiftKey) return;
+      event.preventDefault();
+      if (count > 0) onPick(activeIndex);
+      break;
+    default:
+  }
+}
+
 export function useMentionSuggest({
   enabled,
   value,
   inputRef,
   candidates,
   edit,
+  contextKey = "",
 }: {
   /** False where nothing can be mentioned (an edit, a channel the reader may not write in). */
   enabled: boolean;
@@ -61,6 +97,7 @@ export function useMentionSuggest({
   candidates: readonly MentionCandidate[];
   /** Writes a picked name into the draft (`useDraftEditor`). */
   edit(next: string, caret: number): void;
+  contextKey?: string;
 }): MentionSuggest {
   const listId = useId();
   const [caret, setCaret] = useState(0);
@@ -68,6 +105,12 @@ export function useMentionSuggest({
   const [closed, setClosed] = useState<{ start: number; query: string; kind: string } | null>(null);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const composing = useRef(false);
+  const lifetime = useRef(createPendingEmojiInput());
+  const pending = useRef<PendingEmojiTicket | null>(null);
+  const latest = useRef({ enabled, contextKey });
+  latest.current = { enabled, contextKey };
+  const tone = useEmojiTone();
+  useEffect(() => () => { lifetime.current.cancel(); pending.current = null; }, [contextKey]);
 
   // The list stands above the composer's bar, which exists once the input does.
   useLayoutEffect(() => {
@@ -77,7 +120,10 @@ export function useMentionSuggest({
 
   const mention = enabled ? findMentionToken(value, caret) : null;
   const emoji = enabled && !composing.current ? findEmojiShortcodeToken(value, caret) : null;
-  const token = emoji !== null && !emoji.closed && (mention === null || emoji.start > mention.start)
+  const catalogState = useEmojiCatalog(emoji !== null);
+  const graphics = useEmojiGraphic(emoji !== null ? "\u{1F600}" : "");
+  const { catalog } = catalogState;
+  const token = emoji !== null && (!emoji.closed || catalog === null) && (mention === null || emoji.start > mention.start)
     ? { ...emoji, kind: "emoji" as const } : mention === null ? null :
       { ...mention, kind: "mention" as const };
   const query = token?.query ?? null;
@@ -85,15 +131,27 @@ export function useMentionSuggest({
   const tokenKey = token === null ? null : `${token.kind}:${token.start}:${token.query}`;
   const recents = useMemo(() => readRecentEmoji(), [tokenKey]);
   const matches = useMemo<readonly SuggestionCandidate[]>(
-    () => query === null ? [] : kind === "emoji" ? emojiShortcodeMatches(query, recents) :
-      mentionMatches(candidates, query),
-    [candidates, kind, query, recents],
+    () => {
+      if (query === null) return [];
+      if (kind !== "emoji") return mentionMatches(candidates, query);
+      if (catalog === null) return [];
+      const seen = new Set<string>();
+      return emojiShortcodeMatches(query, recents, 8, catalog).map((entry) => selectEmojiTone(entry, tone, catalog))
+        .filter((entry) => {
+          if (seen.has(entry.char)) return false;
+          seen.add(entry.char); return true;
+        });
+    },
+    [candidates, catalog, kind, query, recents, tone],
   );
+  const loading = kind === "emoji" && (catalogState.phase === "idle" || catalogState.phase === "loading");
+  const failed = kind === "emoji" && (catalogState.phase === "failed" || graphics.phase === "failed");
+  const offered = failed ? [] : matches;
   // Escape (or a pick) closes the list for the mention as it stands; other letters open it again.
   if (token === null && closed !== null) setClosed(null);
   const hidden = token !== null && closed !== null && closed.start === token.start &&
     closed.query === token.query && closed.kind === token.kind;
-  const open = token !== null && matches.length > 0 && !hidden;
+  const open = token !== null && (offered.length > 0 || loading || failed) && !hidden;
 
   // A new mention or new letters start on the first row again.
   const [seen, setSeen] = useState(tokenKey);
@@ -101,16 +159,17 @@ export function useMentionSuggest({
     setSeen(tokenKey);
     setActive(0);
   }
-  const activeIndex = Math.min(active, Math.max(matches.length - 1, 0));
+  const activeIndex = Math.min(active, Math.max(offered.length - 1, 0));
 
   const pick = useCallback(
     (candidate: SuggestionCandidate) => {
-      if (token === null) return;
+      if (token === null || ("char" in candidate && candidate.group === 2)) return;
       const result = token.kind === "emoji" && "char" in candidate
         ? applyEmojiShortcode(value, token, candidate)
         : token.kind === "mention" && "accountId" in candidate
           ? applyMention(value, token, candidate) : null;
       if (result === null) return;
+      lifetime.current.cancel(); pending.current = null;
       if ("char" in candidate) writeRecentEmoji(pushRecentEmoji(readRecentEmoji(), candidate.char));
       setCaret(result.caret);
       // The name written stays a match for itself: the list must not open again on it.
@@ -122,25 +181,57 @@ export function useMentionSuggest({
   );
 
   const dismiss = useCallback(() => {
+    lifetime.current.cancel(); pending.current = null;
     if (token !== null) setClosed({ start: token.start, query: token.query, kind: token.kind });
   }, [token]);
 
+  const complete = useCallback((next: string, at: number, catalog: EmojiCatalog) => {
+    const input = inputRef.current;
+    const found = replaceCompletedEmoji(next, at, input?.value ?? "", catalog);
+    const token = findEmojiShortcodeToken(next, at);
+    if (found === null || token === null || found.entry.group === 2) return;
+    const chosen = selectEmojiTone(found.entry, emojiToneStore.getState().tone, catalog);
+    const replacement = applyEmojiShortcode(next, token, chosen);
+    if (replacement === null) return;
+    writeRecentEmoji(pushRecentEmoji(readRecentEmoji(), chosen.char));
+    setCaret(replacement.caret);
+    edit(replacement.value, replacement.caret);
+  }, [edit, inputRef]);
+
+  const finish = useCallback((ticket: PendingEmojiTicket, catalog: EmojiCatalog) => {
+    const input = inputRef.current;
+    const valid = lifetime.current.consume(ticket, { value: input?.value ?? "", start: input?.selectionStart ?? -1,
+      end: input?.selectionEnd ?? -1, context: latest.current.contextKey, enabled: latest.current.enabled,
+      focused: input !== null && input.ownerDocument.activeElement === input, composing: composing.current });
+    if (pending.current === ticket) pending.current = null;
+    if (valid) complete(ticket.value, ticket.caret, catalog);
+  }, [complete, inputRef]);
+
   const follow = useCallback(
     (next: string) => {
+      lifetime.current.cancel(); pending.current = null;
       const selection = currentSelection(inputRef.current, next);
-      const replacement = enabled && !composing.current && selection.start === selection.end
-        ? replaceCompletedEmoji(next, selection.start, inputRef.current?.value ?? "") : null;
-      if (replacement !== null) {
-        writeRecentEmoji(pushRecentEmoji(readRecentEmoji(), replacement.entry.char));
-        setCaret(replacement.caret);
-        edit(replacement.value, replacement.caret);
-      } else setCaret(selection.start === selection.end ? selection.start : -1);
+      setCaret(selection.start === selection.end ? selection.start : -1);
+      if (!enabled || composing.current || selection.start !== selection.end || inputRef.current?.value !== next) return;
+      const token = findEmojiShortcodeToken(next, selection.start);
+      if (token === null || !token.closed) return;
+      const catalog = getLoadedEmojiCatalog();
+      if (catalog !== null) complete(next, selection.start, catalog);
+      else {
+        const ticket = lifetime.current.begin(next, selection.start, contextKey);
+        pending.current = ticket;
+        void loadEmojiCatalog().then((catalog) => finish(ticket, catalog), () => undefined);
+      }
     },
-    [edit, enabled, inputRef],
+    [complete, contextKey, enabled, finish, inputRef],
   );
 
   const onSelect = useCallback((event: SyntheticEvent<HTMLTextAreaElement>) => {
     const input = event.currentTarget;
+    const ticket = pending.current;
+    if (ticket !== null && (input.value !== ticket.value || input.selectionStart !== ticket.caret || input.selectionEnd !== ticket.caret)) {
+      lifetime.current.cancel(); pending.current = null;
+    }
     // A range is selected: nothing is being typed.
     setCaret(input.selectionStart === input.selectionEnd ? input.selectionStart : -1);
   }, []);
@@ -148,41 +239,29 @@ export function useMentionSuggest({
   const onKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>) => {
       composing.current = event.nativeEvent.isComposing || event.keyCode === 229;
-      if (!open || composing.current) return;
-      if (event.ctrlKey || event.altKey || event.metaKey) return;
-      const count = matches.length;
-      switch (event.key) {
-        case "ArrowDown":
-          event.preventDefault();
-          setActive((activeIndex + 1) % count);
-          break;
-        case "ArrowUp":
-          event.preventDefault();
-          setActive((activeIndex - 1 + count) % count);
-          break;
-        case "Enter":
-        case "Tab": {
-          if (event.shiftKey) return;
-          event.preventDefault();
-          const picked = matches[activeIndex];
-          if (picked !== undefined) pick(picked);
-          break;
-        }
-        case "Escape":
-          event.preventDefault();
-          dismiss();
-          break;
-        default:
-      }
+      if (composing.current) { lifetime.current.cancel(); pending.current = null; }
+      handleMentionSuggestionKey(event, { open, count: offered.length, activeIndex,
+        onActive: setActive, onDismiss: dismiss, onPick: (index) => {
+          const picked = offered[index]; if (picked !== undefined) pick(picked);
+        } });
     },
-    [activeIndex, dismiss, matches, open, pick],
+    [activeIndex, dismiss, offered, open, pick],
   );
 
   const list = (
     <MentionSuggestionList
       anchor={anchor}
       open={open}
-      items={matches}
+      items={offered}
+      loading={loading}
+      failed={failed}
+      onLoadRetry={() => {
+        inputRef.current?.focus({ preventScroll: true });
+        const ticket = pending.current;
+        void Promise.all([loadEmojiCatalog(), loadEmojiGraphics()]).then(([catalog]) => {
+          if (ticket !== null) finish(ticket, catalog);
+        }, () => undefined);
+      }}
       query={query ?? ""}
       activeIndex={activeIndex}
       listId={listId}
@@ -201,7 +280,7 @@ export function useMentionSuggest({
       ? {
           "aria-autocomplete": "list",
           "aria-controls": listId,
-          "aria-activedescendant": `${listId}-option-${activeIndex}`,
+          "aria-activedescendant": offered.length > 0 ? `${listId}-option-${activeIndex}` : undefined,
         }
       : {},
     open,

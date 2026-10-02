@@ -135,7 +135,7 @@ export function MessageComposer({
   );
   const followRef = useRef<(next: string) => void>(() => undefined);
   const edit = useDraftEditor(input, setDraft, (next) => followRef.current(next));
-  const mention = useMentionSuggest({ enabled: true, value: draft, inputRef: input, candidates, edit });
+  const mention = useMentionSuggest({ enabled: true, value: draft, inputRef: input, candidates, edit, contextKey: key });
   followRef.current = mention.follow;
 
   const withFiles = tray.selection !== null;

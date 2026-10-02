@@ -8,6 +8,7 @@ import type { AppSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { GAME_ICON_AUTHORS, GAME_ICONS_CREDIT } from "../../shared/ui/icons/game/credits";
 import gameIconsLicense from "../../shared/ui/icons/game/LICENSE.txt?raw";
+import emojiNotices from "../../shared/emoji/EMOJI-NOTICES.txt?raw";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { SettingsDiagnostics } from "./SettingsDiagnostics";
 import { SettingsGroup, SettingsPage } from "./SettingsPage";
@@ -64,10 +65,27 @@ export function SettingsAboutSection({ backend }: { backend: AppSnapshot["backen
         </HubDisclosure>
       </SettingsGroup>
       <SettingsIconsCredit />
+      <SettingsEmojiCredit />
       <SettingsSoundsCredit />
       <SettingsNoiseSuppressionCredit />
     </SettingsPage>
   );
+}
+
+/** The artwork's attribution and the full bundled data licences remain available without a network request. */
+export function SettingsEmojiCredit() {
+  const { messages } = useI18n();
+  const text = messages.settings;
+  const [open, setOpen] = useState(false);
+  return <SettingsGroup title={text.emojiCreditTitle}>
+    <p data-scope="settings-page" data-part="credit" data-type="body">{text.emojiGraphicsCredit}</p>
+    <p data-scope="settings-page" data-part="credit" data-type="body">{text.emojiDataCredit}</p>
+    <HubDisclosure open={open} onOpenChange={setOpen} trigger={text.emojiLicenseTrigger} heavy>
+      <div data-scope="settings-page" data-part="license">
+        <pre data-scope="settings-page" data-part="license-text" data-type="caption">{emojiNotices}</pre>
+      </div>
+    </HubDisclosure>
+  </SettingsGroup>;
 }
 
 /**

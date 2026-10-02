@@ -2,9 +2,10 @@ import { fold } from "../../app/notifications/mentions";
 import { matchLinkAt } from "../../shared/ui/composite/messageMarkup/linkSyntax";
 
 import { EMOJI, type EmojiEntry } from "./emojiData";
+import { getLoadedEmojiCatalog, type EmojiCatalog } from "./emojiCatalog";
 
 export const EMOJI_SUGGESTION_MAX = 8;
-const SHORTCODE_MAX = 64;
+const SHORTCODE_MAX = 256;
 const TOKEN_CHARACTER = /[\p{L}\p{N}_+-]/u;
 
 export interface EmojiShortcodeToken {
@@ -63,26 +64,37 @@ export function findEmojiShortcodeToken(value: string, caret: number): EmojiShor
 }
 
 const exact = new Map<string, EmojiEntry>();
-const indexed = EMOJI.map((entry, order) => {
+for (const entry of EMOJI) for (const shortcode of [entry.shortcode, ...entry.aliases]) exact.set(shortcode, entry);
+function indexEntries(entries: readonly EmojiEntry[]) {
+  return entries.map((entry, order) => {
   const shortcodes = [entry.shortcode, ...entry.aliases];
-  for (const shortcode of shortcodes) exact.set(shortcode, entry);
   return { entry, order, shortcodes: shortcodes.map(fold),
     words: fold(`${entry.en} ${entry.tr} ${entry.words}`).split(/\s+/u) };
-});
+  });
+}
+const indexed = indexEntries(EMOJI);
+const catalogIndexes = new WeakMap<EmojiCatalog, ReturnType<typeof indexEntries>>();
+function fullIndex(catalog: EmojiCatalog | null) {
+  if (catalog === null) return indexed;
+  let found = catalogIndexes.get(catalog);
+  if (found === undefined) { found = indexEntries(catalog.all); catalogIndexes.set(catalog, found); }
+  return found;
+}
 
 /** A shortcode prefix ranks first, then bilingual names/words; recents lead within each rank. */
 export function emojiShortcodeMatches(query: string, recents: readonly string[] = [],
-  limit: number = EMOJI_SUGGESTION_MAX): EmojiEntry[] {
+  limit: number = EMOJI_SUGGESTION_MAX, catalog: EmojiCatalog | null = getLoadedEmojiCatalog()): EmojiEntry[] {
   const needle = fold(query);
   if (needle.length < 2) return [];
   const recent = new Map(recents.map((char, index) => [char, index]));
-  const ranked = indexed.flatMap((candidate) => {
+  const ranked = fullIndex(catalog).flatMap((candidate) => {
+    if (candidate.entry.group === 2) return []; // Isolated modifiers are choices in tone controls.
     const rank = candidate.shortcodes.some((code) => code.startsWith(needle)) ? 0 :
       candidate.words.some((word) => word.startsWith(needle)) ? 1 : -1;
     return rank === -1 ? [] : [{ ...candidate, rank, recent: recent.get(candidate.entry.char) ?? Infinity }];
   });
   ranked.sort((left, right) => left.rank - right.rank || left.recent - right.recent || left.order - right.order);
-  return ranked.slice(0, limit).map(({ entry }) => entry);
+  return ranked.slice(0, Math.min(EMOJI_SUGGESTION_MAX, Math.max(0, limit))).map(({ entry }) => entry);
 }
 
 /** Show the matching conventional alias when the writer is typing one. */
@@ -91,17 +103,19 @@ export function matchingEmojiShortcode(entry: EmojiEntry, query: string): string
 }
 
 export function applyEmojiShortcode(value: string, token: EmojiShortcodeToken,
-  entry: EmojiEntry): { value: string; caret: number; entry: EmojiEntry } {
+  entry: EmojiEntry): { value: string; caret: number; entry: EmojiEntry } | null {
+  if (entry.group === 2) return null;
   return { value: value.slice(0, token.start) + entry.char + value.slice(token.end),
     caret: token.start + entry.char.length, entry };
 }
 
 /** A typed closing colon changes only its token; a pending programmatic edit is not typed input. */
-export function replaceCompletedEmoji(value: string, caret: number, displayedValue: string = value):
+export function replaceCompletedEmoji(value: string, caret: number, displayedValue: string = value,
+  catalog: EmojiCatalog | null = getLoadedEmojiCatalog()):
   { value: string; caret: number; entry: EmojiEntry } | null {
   if (value !== displayedValue) return null;
   const token = findEmojiShortcodeToken(value, caret);
   if (token === null || !token.closed) return null;
-  const entry = exact.get(token.query.toLowerCase());
+  const entry = catalog === null ? exact.get(token.query.toLowerCase()) : catalog.byShortcode.get(fold(token.query));
   return entry === undefined ? null : applyEmojiShortcode(value, token, entry);
 }

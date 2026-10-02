@@ -75,7 +75,7 @@ describe("the emoji token being typed", () => {
     expect(findEmojiShortcodeToken(value, 8)).toEqual({ start: 5, end: 15, query: "la", closed: false });
     expect(findEmojiShortcodeToken(value, -1)).toBeNull();
     expect(findEmojiShortcodeToken(value, value.length + 1)).toBeNull();
-    expect(read(`:${"a".repeat(65)}`)).toBeNull();
+    expect(read(`:${"a".repeat(257)}`)).toBeNull();
   });
 });
 

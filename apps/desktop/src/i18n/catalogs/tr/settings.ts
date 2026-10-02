@@ -133,6 +133,10 @@ export const settingsMessages: MessageCatalog["settings"] = {
   iconsCredit: (authors: string, site: string, license: string) =>
     `Simgeler: ${authors}. Kaynak: ${site} (${license})`,
   iconLicenseTrigger: "Simge lisansı (CC BY 3.0)",
+  emojiCreditTitle: "Emoji",
+  emojiGraphicsCredit: "Twemoji \u00e7izimleri Twitter ve katk\u0131da bulunanlara aittir; jdecked/twemoji taraf\u0131ndan s\u00fcrd\u00fcr\u00fcl\u00fcr ve Creative Commons At\u0131f 4.0 (CC BY 4.0) ile sunulur. Kaynak: github.com/jdecked/twemoji. Lisans: creativecommons.org/licenses/by/4.0/.",
+  emojiDataCredit: "Emoji verileri Emojibase (MIT), a\u00e7\u0131klamalar Unicode CLDR (Unicode License v3) kaynakl\u0131d\u0131r. \u00c7izimler ve veriler uygulamada yerel olarak bulunur.",
+  emojiLicenseTrigger: "Emoji kaynaklar\u0131 ve lisanslar\u0131",
   noiseCreditTitle: "Gürültü engelleme",
   noiseCredit:
     "Yapay zekâ gürültü engelleme, Jean-Marc Valin, Mozilla ve Xiph.Org Foundation'ın RNNoise'unu, Joe Neeman'ın nnnoiseless kitaplığı üzerinden kullanır (BSD-3-Clause).",

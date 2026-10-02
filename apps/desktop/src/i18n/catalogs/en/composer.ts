@@ -5,6 +5,13 @@
  * refusals of a paste or a drop (`space_attachment_paste_too_large` and the others) are the file
  * errors' own, in `scopedSpaces.errorMessage`.
  */
+const EMOJI_CATEGORY_LABELS: Readonly<Record<string, string>> = {
+  "smileys-emotion": "Smileys & emotion", "people-body": "People & body",
+  component: "Components", "animals-nature": "Animals & nature", "food-drink": "Food & drink",
+  "travel-places": "Travel & places", activities: "Activities", objects: "Objects",
+  symbols: "Symbols", flags: "Flags",
+};
+
 export const composerMessages = {
   // A reply (T20).
   reply: "Reply",
@@ -66,5 +73,17 @@ export const composerMessages = {
   emojiAll: "All emoji",
   emojiResults: (count: number) => (count === 1 ? "1 emoji" : `${count} emoji`),
   emojiNone: "No emoji match that.",
+  emojiLoading: "Loading emoji\u2026",
+  emojiLoadFailed: "Emoji couldn't be loaded.",
+  emojiRetry: "Retry emoji",
+  emojiCategories: "Emoji categories",
+  emojiCategoryLabel: (key: string) => EMOJI_CATEGORY_LABELS[key] ?? key,
+  emojiTone: "Skin tone",
+  emojiToneLabels: ["Default tone", "Light skin tone", "Medium-light skin tone", "Medium skin tone",
+    "Medium-dark skin tone", "Dark skin tone"] as const,
+  emojiVariants: "Variants",
+  emojiVariantsTitle: (name: string) => `Variants of ${name}`,
+  emojiBack: "Back to emoji",
+  emojiInspectHint: "Choose a variant",
   pickEmoji: (name: string) => `Add ${name}`,
 } as const;

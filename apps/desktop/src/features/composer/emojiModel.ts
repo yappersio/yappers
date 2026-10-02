@@ -4,7 +4,8 @@
 
 import { fold } from "../../app/notifications/mentions";
 
-import { EMOJI, type EmojiEntry } from "./emojiData";
+import { EMOJI, type EmojiEntry, type EmojiTone } from "./emojiData";
+import { getLoadedEmojiCatalog, normalizedEmojiHex, type EmojiCatalog } from "./emojiCatalog";
 
 /** Emoji per row of the grid. */
 export const EMOJI_COLUMNS = 8;
@@ -26,13 +27,23 @@ interface IndexedEmoji {
 }
 
 let index: readonly IndexedEmoji[] | null = null;
+const catalogIndexes = new WeakMap<EmojiCatalog, readonly IndexedEmoji[]>();
 
-function indexed(): readonly IndexedEmoji[] {
-  index ??= EMOJI.map((entry) => {
+function makeIndex(entries: readonly EmojiEntry[]): readonly IndexedEmoji[] {
+  return entries.map((entry) => {
     const names = [fold(entry.en), fold(entry.tr)];
-    return { entry, names, words: fold(`${entry.en} ${entry.tr} ${entry.words}`).split(" ") };
+    const aliases = [entry.shortcode, ...entry.aliases].map(fold);
+    return { entry, names: [...names, ...aliases],
+      words: [...fold(`${entry.en} ${entry.tr} ${entry.words}`).split(/\s+/u), ...aliases,
+        ...aliases.flatMap((alias) => alias.split(/[_:-]/u))] };
   });
-  return index;
+}
+
+function indexed(catalog: EmojiCatalog | null): readonly IndexedEmoji[] {
+  if (catalog === null) return index ??= makeIndex(EMOJI);
+  let found = catalogIndexes.get(catalog);
+  if (found === undefined) { found = makeIndex(catalog.all); catalogIndexes.set(catalog, found); }
+  return found;
 }
 
 /**
@@ -42,14 +53,14 @@ function indexed(): readonly IndexedEmoji[] {
  * named exactly as the query comes first, then those one of whose names begins with it, then the
  * others; each group keeps the set's order. An empty query finds the whole set.
  */
-export function searchEmoji(query: string): EmojiEntry[] {
+export function searchEmoji(query: string, catalog: EmojiCatalog | null = getLoadedEmojiCatalog()): EmojiEntry[] {
   const needle = fold(query);
-  if (needle === "") return EMOJI.slice();
+  if (needle === "") return (catalog?.entries ?? EMOJI).slice();
   const wanted = needle.split(" ");
   const exact: EmojiEntry[] = [];
   const beginning: EmojiEntry[] = [];
   const rest: EmojiEntry[] = [];
-  for (const candidate of indexed()) {
+  for (const candidate of indexed(catalog)) {
     if (!wanted.every((word) => candidate.words.some((known) => known.startsWith(word)))) continue;
     if (candidate.names.includes(needle)) exact.push(candidate.entry);
     else if (candidate.names.some((name) => name.startsWith(needle))) beginning.push(candidate.entry);
@@ -64,12 +75,27 @@ export function pushRecentEmoji(recents: readonly string[], emoji: string, max: 
 }
 
 /** The recent emoji that are in the set, in order (an emoji a later version dropped is left out). */
-export function recentEmojiEntries(recents: readonly string[]): EmojiEntry[] {
+export function recentEmojiEntries(recents: readonly string[], catalog: EmojiCatalog | null = getLoadedEmojiCatalog()): EmojiEntry[] {
   const known = new Map(EMOJI.map((entry) => [entry.char, entry]));
   return recents.flatMap((char) => {
-    const entry = known.get(char);
+    const entry = catalog === null ? known.get(char) :
+      catalog.byChar.get(char) ?? catalog.byHexcode.get(normalizedEmojiHex(char));
     return entry === undefined ? [] : [entry];
   });
+}
+
+/** The base plus every maintained variant, including asymmetric multi-person tone combinations. */
+export function getEmojiVariants(entry: EmojiEntry, catalog: EmojiCatalog | null = getLoadedEmojiCatalog()): readonly EmojiEntry[] {
+  const base = catalog?.byChar.get(entry.baseChar ?? entry.char) ?? entry;
+  return [base, ...(base.variants ?? [])];
+}
+
+/** A named/searched/recent variant is explicit; a session tone only substitutes an untoned base. */
+export function selectEmojiTone(entry: EmojiEntry, tone: EmojiTone,
+  catalog: EmojiCatalog | null = getLoadedEmojiCatalog()): EmojiEntry {
+  if (tone === 0 || (entry.tones?.length ?? 0) > 0) return entry;
+  return getEmojiVariants(entry, catalog).find((variant) => (variant.tones?.length ?? 0) > 0 &&
+    variant.tones!.every((known) => known === tone)) ?? entry;
 }
 
 /** The key the recents are kept under on this device. */

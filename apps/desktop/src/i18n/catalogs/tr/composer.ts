@@ -1,5 +1,12 @@
 import type { MessageCatalog } from "../../types";
 
+const EMOJI_CATEGORY_LABELS: Readonly<Record<string, string>> = {
+  "smileys-emotion": "Y\u00fczler ve duygular", "people-body": "\u0130nsanlar ve v\u00fccut",
+  component: "Bile\u015fenler", "animals-nature": "Hayvanlar ve do\u011fa", "food-drink": "Yiyecek ve i\u00e7ecek",
+  "travel-places": "Seyahat ve yerler", activities: "Etkinlikler", objects: "Nesneler",
+  symbols: "Semboller", flags: "Bayraklar",
+};
+
 /** Mesaj yazmak (test turu 1, 4. dalga, yazma alanı): yanıt şeridi ve Yanıtla eylemleri, @bahsetme listesi, yapıştırılan ya da bırakılan dosyalar, dosya olarak gönderilen uzun metin ve emoji seçici. */
 export const composerMessages: MessageCatalog["composer"] = {
   // A reply (T20).
@@ -60,5 +67,17 @@ export const composerMessages: MessageCatalog["composer"] = {
   emojiAll: "Tüm emojiler",
   emojiResults: (count: number) => `${count} emoji`,
   emojiNone: "Buna uyan emoji yok.",
+  emojiLoading: "Emojiler y\u00fckleniyor\u2026",
+  emojiLoadFailed: "Emojiler y\u00fcklenemedi.",
+  emojiRetry: "Emojileri yeniden dene",
+  emojiCategories: "Emoji kategorileri",
+  emojiCategoryLabel: (key: string) => EMOJI_CATEGORY_LABELS[key] ?? key,
+  emojiTone: "Ten rengi",
+  emojiToneLabels: ["Varsay\u0131lan ten rengi", "A\u00e7\u0131k ten rengi", "Orta a\u00e7\u0131k ten rengi",
+    "Orta ten rengi", "Orta koyu ten rengi", "Koyu ten rengi"],
+  emojiVariants: "Varyantlar",
+  emojiVariantsTitle: (name) => `${name} varyantlar\u0131`,
+  emojiBack: "Emojilere d\u00f6n",
+  emojiInspectHint: "Varyant se\u00e7",
   pickEmoji: (name: string) => `${name} ekle`,
 };

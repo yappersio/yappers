@@ -11,6 +11,15 @@ describe("message presentation", () => {
     expect(isEmojiOnlyMessage("hello 🫶🏽")).toBe(false);
     expect(isEmojiOnlyMessage("")).toBe(false);
   });
+  it("recognizes complete keycaps, tag flags and Unicode 17 while leaving text presentation alone", () => {
+    for (const text of ["0\ufe0f\u20e3", "#\ufe0f\u20e3", "*\ufe0f\u20e3",
+      "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}", "\u{1FAEA}"]) {
+      expect(isEmojiOnlyMessage(text), text).toBe(true);
+    }
+    expect(isEmojiOnlyMessage("\u00a9")).toBe(false);
+    expect(isEmojiOnlyMessage("\u2764\ufe0e")).toBe(false);
+    expect(isEmojiOnlyMessage("1")).toBe(false);
+  });
 });
 
 describe("Space-invitation message detection (MVP plan section 2.4)", () => {

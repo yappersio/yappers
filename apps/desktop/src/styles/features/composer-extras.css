@@ -7,6 +7,55 @@
  */
 
 /* ------------------------------------------------------------------------------------------ */
+/* Shared local emoji artwork: one reserved text advance, with copyable Unicode beneath it. */
+
+[data-scope="emoji-glyph"][data-part="root"] {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  inline-size: 1em;
+  block-size: 1em;
+  vertical-align: -0.125em;
+  line-height: 1;
+}
+
+[data-scope="emoji-glyph"][data-part="unicode"] {
+  display: inline-block;
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: hidden;
+  opacity: 0;
+  white-space: nowrap;
+  line-height: 1;
+}
+
+[data-scope="emoji-glyph"]:is([data-state="text"], [data-state="failed"]) > [data-part="unicode"] { opacity: 1; }
+
+[data-scope="emoji-glyph"]:is([data-part="art"], [data-part="swatch"]) {
+  position: absolute;
+  inset: 0;
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  pointer-events: none;
+  user-select: none;
+}
+
+[data-scope="emoji-glyph"][data-part="swatch"] {
+  border-radius: 0.15em;
+  box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+}
+
+[data-scope="emoji-glyph"][data-part="root"]:is([data-state="idle"], [data-state="loading"])::before {
+  content: "";
+  position: absolute;
+  inset: 0.1em;
+  border-radius: 0.15em;
+  background: var(--hub-text-tertiary);
+  opacity: 0.18;
+}
+
+/* ------------------------------------------------------------------------------------------ */
 /* After the input: the emoji button between the input and the send box                        */
 
 [data-scope="composer"][data-part="bar"][data-trailing] {
@@ -95,8 +144,23 @@
   white-space: nowrap;
 }
 
+[data-scope="combobox"][data-part="emoji-loading"] {
+  display: grid;
+  place-items: center;
+  gap: var(--hub-space-2);
+  min-block-size: 56px;
+  padding: var(--hub-space-3);
+  color: var(--hub-text-secondary);
+}
+
 /* ------------------------------------------------------------------------------------------ */
 /* The emoji picker: a search field over the recent emoji and the whole set, in rows of eight   */
+
+/* Dense emoji surfaces need an opaque sheet; skins keep their borders and clipped surfaces. */
+[data-scope="popover"][data-part="content"]:has([data-scope="emoji-picker"][data-part="root"]),
+[data-scope="combobox"][data-part="content"][data-suggestion-kind="emoji"] {
+  --hub-surface-overlay: var(--hub-surface-overlay-solid);
+}
 
 [data-scope="emoji-picker"][data-part="root"] {
   display: grid;
@@ -115,14 +179,88 @@
 }
 
 [data-scope="emoji-picker"][data-part="scroll"] {
-  display: grid;
-  align-content: start;
-  gap: var(--hub-space-2-5);
-  max-block-size: 268px;
+  block-size: 252px;
+  max-block-size: clamp(126px, calc(var(--hub-available-height, 500px) - 200px), 252px);
   overflow-y: auto;
   overscroll-behavior: contain;
-  margin-inline: calc(var(--hub-space-1) * -1);
-  padding-inline: var(--hub-space-1);
+  position: relative;
+  contain: layout paint;
+}
+
+[data-scope="emoji-picker"][data-part="virtual-space"] { position: relative; }
+
+[data-scope="emoji-picker"][data-part="row"] {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 2px;
+}
+
+[data-scope="emoji-picker"][data-part="cell"] { min-inline-size: 0; padding: 1px; }
+
+[data-scope="emoji-picker"][data-part="categories"] {
+  display: flex;
+  align-items: center;
+  min-block-size: 32px;
+  min-inline-size: 0;
+  overflow-x: auto;
+}
+
+[data-scope="emoji-picker"][data-part="categories"] [data-scope="toolbar"] { gap: 1px; }
+
+[data-scope="emoji-picker"][data-part="tones"] [data-scope="segmented"] { inline-size: 100%; }
+
+[data-scope="emoji-picker"][data-part="tones"] [data-part="item-label"] { font-size: 20px; }
+
+[data-scope="emoji-picker"][data-part="heading"] {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-block-size: 20px;
+  min-inline-size: 0;
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="emoji-picker"][data-part="heading"] > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="emoji-picker"][data-part="loading"] {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--hub-space-3);
+  block-size: 252px;
+  max-block-size: clamp(126px, calc(var(--hub-available-height, 500px) - 200px), 252px);
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="emoji-picker"][data-part="preview"] {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-block-size: 40px;
+  padding-block-start: var(--hub-space-1);
+  border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
+}
+
+[data-scope="emoji-picker"][data-part="preview-glyph"] { font-size: 28px; }
+
+[data-scope="emoji-picker"][data-part="preview-copy"] {
+  display: grid;
+  min-inline-size: 0;
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="emoji-picker"][data-part="preview-copy"] > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 [data-scope="emoji-picker"][data-part="section"] {
@@ -147,7 +285,8 @@
 [data-scope="emoji-picker"][data-part="emoji"] {
   display: grid;
   place-items: center;
-  aspect-ratio: 1;
+  inline-size: 100%;
+  block-size: 100%;
   min-inline-size: 0;
   padding: 0;
   border: 0;

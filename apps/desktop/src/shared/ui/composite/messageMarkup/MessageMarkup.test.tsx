@@ -19,6 +19,17 @@ const parser = createMarkupParser({
   },
 });
 
+describe("consistent emoji artwork in ordinary message text", () => {
+  it("retains the original Unicode while decorating text and keeping code and URL text literal", () => {
+    const unicode = "\u{1F469}\u{1F3FD}\u200d\u{1F680}";
+    const html = render(`hello ${unicode} \`${unicode}\` https://example.test/${unicode}`);
+    const find = (node: MarkupNode): number => (node.attrs["data-scope"] === "emoji-glyph" &&
+      node.attrs["data-part"] === "root" ? 1 : 0) + node.children.reduce((total, child) => total + find(child), 0);
+    expect(find(parseMarkup(html))).toBe(1);
+    expect(textContent(parseMarkup(html))).toContain(`hello ${unicode} ${unicode} https://example.test/${unicode}`);
+  });
+});
+
 function render(
   text: string,
   props: Partial<MessageMarkupProps> = {},

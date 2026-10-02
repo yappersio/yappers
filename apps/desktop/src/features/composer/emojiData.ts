@@ -18,7 +18,17 @@ export interface EmojiEntry {
   shortcode: string;
   /** Other conventional spellings of the same emoji. */
   aliases: readonly string[];
+  /** Unicode 17 metadata is supplied by the lazy catalog; legacy aliases remain data only. */
+  hexcode?: string;
+  group?: number;
+  order?: number;
+  baseChar?: string;
+  tones?: readonly EmojiSkinTone[];
+  variants?: readonly EmojiEntry[];
 }
+
+export type EmojiSkinTone = 1 | 2 | 3 | 4 | 5;
+export type EmojiTone = 0 | EmojiSkinTone;
 
 type EmojiRow = readonly [char: string, en: string, tr: string, words: string, shortcode: string];
 

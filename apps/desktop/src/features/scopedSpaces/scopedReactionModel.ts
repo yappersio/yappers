@@ -12,40 +12,6 @@ export const SCOPED_REACTION_CHIPS_MAX = 20;
 export const SCOPED_REACTORS_SHOWN = 8;
 
 /**
- * The picker's emoji, six per row: the common reactions of comparable chat
- * apps. Written as escapes, so the source stays ASCII.
- */
-export const SCOPED_REACTION_PICKER: readonly string[] = [
-  "\u{1F44D}",
-  "\u{2764}\u{FE0F}",
-  "\u{1F602}",
-  "\u{1F389}",
-  "\u{1F62E}",
-  "\u{1F622}",
-  "\u{1F525}",
-  "\u{1F64F}",
-  "\u{1F440}",
-  "\u{2705}",
-  "\u{1F64C}",
-  "\u{1F60D}",
-  "\u{1F680}",
-  "\u{1F4AF}",
-  "\u{1F44F}",
-  "\u{1F914}",
-  "\u{1F605}",
-  "\u{1F44B}",
-  "\u{2615}",
-  "\u{1F31F}",
-  "\u{1F60E}",
-  "\u{1F973}",
-  "\u{1F4A1}",
-  "\u{1F642}",
-];
-
-/** Columns of the picker's grid (arrow keys move by one, Up and Down by a row). */
-export const SCOPED_REACTION_PICKER_COLUMNS = 6;
-
-/**
  * The chips after the local account adds (`present`) or withdraws its
  * reaction with `emoji`. Idempotent: adding where the reader already
  * reacted, or withdrawing where it did not, changes nothing, so the same

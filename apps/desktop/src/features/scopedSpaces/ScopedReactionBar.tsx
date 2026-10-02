@@ -4,6 +4,7 @@ import type { ScopedReaction } from "../../bridge/scopedMessageDto";
 import { scopedMessageReactors } from "../../bridge/scopedMessagesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
+import { EmojiGlyph } from "../../shared/ui/EmojiGlyph";
 
 import { ScopedReactionPicker } from "./ScopedReactionPicker";
 import { reactorNames, SCOPED_REACTORS_SHOWN } from "./scopedReactionModel";
@@ -59,7 +60,7 @@ export function ScopedReactionBar({
             onClick={() => onToggle?.(reaction.emoji, !reaction.reactedByMe)}
           >
             <span data-scope="reaction" data-part="emoji" aria-hidden="true">
-              {reaction.emoji}
+              <EmojiGlyph char={reaction.emoji} />
             </span>
             <span data-scope="reaction" data-part="count" data-numeric="" aria-hidden="true">
               {reaction.count}
