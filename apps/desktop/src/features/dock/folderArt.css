@@ -35,6 +35,27 @@
     max-inline-size: 100%;
     padding: var(--_folder-grid-pad, 15%);
   }
+  /* Fewer than four Spaces fill the tile by count (Discord): one large, two side by side, three
+     as two above and one centred below; each cell stays square. */
+  [data-scope="folder-art"][data-part="root"]:is([data-grid="1"], [data-grid="2"], [data-grid="3"]) [data-part="grid"] {
+    grid-template-rows: none;
+    grid-auto-rows: auto;
+    align-content: center;
+  }
+  [data-scope="folder-art"][data-part="root"]:is([data-grid="1"], [data-grid="2"], [data-grid="3"]) [data-part="cell"] {
+    aspect-ratio: 1;
+  }
+  [data-scope="folder-art"][data-part="root"][data-grid="1"] [data-part="grid"] {
+    grid-template-columns: 62%;
+    justify-content: center;
+    padding: var(--_folder-grid-pad-one, 0);
+  }
+  [data-scope="folder-art"][data-part="root"][data-grid="3"] [data-part="grid"] {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  [data-scope="folder-art"][data-part="root"][data-grid="3"] [data-part="cell"] { grid-column: span 2; }
+  [data-scope="folder-art"][data-part="root"][data-grid="3"] [data-part="cell"]:nth-child(3) { grid-column: 2 / span 2; }
+  [data-scope="folder-art"][data-part="root"][data-grid="1"] [data-part="initial"] { font-size: 11px; }
   [data-scope="folder-art"][data-part="cell"] {
     display: grid;
     place-items: center;

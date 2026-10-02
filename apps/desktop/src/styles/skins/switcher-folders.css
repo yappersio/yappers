@@ -76,6 +76,11 @@
   --_folder-grid-pad: 20%;
 }
 
+/* Round items (Horizon, Lens): the open folder is a capsule, its ends fully round. */
+:is(.hub-exp-horizon, .hub-exp-lens) [data-scope="switcher-folder-frame"][data-part="frame"] {
+  border-radius: 9999px;
+}
+
 .hub-exp-horizon [data-scope="switcher-folder-frame"][data-part="frame"] {
   --_frame-pad: 6px;
   background: hsl(var(--folder-hue, 210) 50% 60% / 0.16);
@@ -130,6 +135,7 @@
   --_folder-cell-radius: 0;
   /* The door's name is printed over the art's lower part: the grid keeps above it. */
   --_folder-grid-pad: 10px 16px 32px;
+  --_folder-grid-pad-one: 4px 0 30px;
   border-radius: 0;
 }
 
