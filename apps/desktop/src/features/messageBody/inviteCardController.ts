@@ -49,6 +49,7 @@ export interface InviteCardControllerDependencies {
   previews: Pick<InvitePreviewCache, "load" | "peek">;
   openSpace(spaceId: string): void;
   prefillJoin(): void;
+  current?(): boolean;
 }
 
 export interface InviteCardController {
@@ -70,6 +71,8 @@ export function createInviteCardController(
   let watching = 0;
   let live = false;
   let looking = false;
+  let request = 0;
+  const current = () => live && dependencies.current?.() !== false;
 
   return {
     store,
@@ -77,27 +80,32 @@ export function createInviteCardController(
       watching += 1;
       const mine = watching;
       live = true;
+      const ticket = ++request;
       const land = (answer: InviteAnswer) => {
-        if (mine === watching && live) store.setState({ answer });
+        if (mine === watching && ticket === request && current()) store.setState({ answer });
       };
       previews.load(link).then(land, () => land("failed"));
       return () => {
         if (mine !== watching) return;
         live = false;
+        watching += 1;
+        request += 1;
+        looking = false;
         store.setState({ busy: false });
       };
     },
     async press(action) {
-      if (looking || !live) return;
+      if (looking || !current()) return;
       looking = true;
       const mine = watching;
+      const ticket = ++request;
       store.setState({ busy: true });
       const answer = await previews.load(link, true).then(
         (preview): InviteAnswer => preview,
         (): InviteAnswer => "failed",
       );
+      if (mine !== watching || ticket !== request || !current()) return;
       looking = false;
-      if (mine !== watching || !live) return;
       store.setState({ answer, busy: false });
       const effect = inviteEffect(action, answer);
       if (effect.kind === "openSpace") dependencies.openSpace(effect.spaceId);

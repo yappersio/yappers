@@ -351,6 +351,7 @@ export const scopedSpacesMessages = {
 
   joinWithLink: "Join with a code or link",
   joinWithLinkTitle: "Join a Space",
+  joinPreviewInviteOnly: "This Space requires a personal invitation.",
   joinLinkRequired: "Enter an invite code or paste a link.",
   joinDisplayNameLabel: "Display name",
   joinDisplayNameHint: "Shown to the owner if this link needs approval. Optional.",

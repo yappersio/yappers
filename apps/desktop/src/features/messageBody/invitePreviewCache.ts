@@ -25,6 +25,8 @@ export interface InvitePreviewCache {
 export interface InvitePreviewCacheDependencies {
   preview(link: string): Promise<ScopedJoinPreview>;
   now(): number;
+  /** False forever once this cache's owning session has ended. */
+  current?(): boolean;
 }
 
 export function createInvitePreviewCache(
@@ -39,6 +41,7 @@ export function createInvitePreviewCache(
   }
 
   function peek(link: string): ScopedJoinPreview | null {
+    if (dependencies.current?.() === false) return null;
     const entry = kept.get(link);
     if (entry === undefined) return null;
     if (!counts(entry)) {
@@ -53,6 +56,7 @@ export function createInvitePreviewCache(
   return {
     peek,
     load(link, fresh = false) {
+      if (dependencies.current?.() === false) return Promise.reject(new Error("Preview session ended"));
       if (!fresh) {
         const held = peek(link);
         if (held !== null) return Promise.resolve(held);
@@ -62,6 +66,9 @@ export function createInvitePreviewCache(
       const looking = dependencies
         .preview(link)
         .then((preview) => {
+          if (dependencies.current?.() === false) throw new Error("Preview session ended");
+          // A slower earlier request must not replace a later explicit refresh.
+          if (running.get(link) !== looking) return preview;
           kept.delete(link);
           kept.set(link, { preview, at: dependencies.now() });
           if (kept.size > KEPT_ANSWERS) kept.delete(kept.keys().next().value!);
@@ -75,6 +82,3 @@ export function createInvitePreviewCache(
     },
   };
 }
-
-/** The app's one preview cache. */
-export const invitePreviews = createInvitePreviewCache();

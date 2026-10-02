@@ -1,0 +1,79 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ScopedJoinPreview } from "../../bridge/linkPreviewBridge";
+import { createScopedJoinPreview, joinPreviewInput } from "./scopedJoinPreview";
+
+const answer = (name: string): ScopedJoinPreview => ({ status: "open", spaceId: "a".repeat(64),
+  linkKind: "join", linkText: "hubjoin1:AAAA", hintedName: null,
+  details: { spaceName: name, memberCount: 7, onlineCount: null, inviterName: "Ada",
+    admission: "approval", expiresAtMs: null } });
+function setup(input = "7K2P-9QXM") {
+  vi.useFakeTimers(); let owned = true;
+  const pending: Array<{ resolve(value: ScopedJoinPreview): void; reject(error: unknown): void }> = [];
+  const load = vi.fn(() => new Promise<ScopedJoinPreview>((resolve, reject) => pending.push({ resolve, reject })));
+  const controller = createScopedJoinPreview({ current: () => owned, cache: { load, peek: () => null } }, input);
+  controller.start();
+  return { controller, load, pending, invalidate: () => { owned = false; } };
+}
+afterEach(() => vi.useRealTimers());
+
+describe("join dialog preview ownership", () => {
+  it("does not fetch incomplete or empty codes; groups a complete code", () => {
+    for (const text of ["", "7K2P", "abc"]) expect(joinPreviewInput(text)).toBeNull();
+    expect(joinPreviewInput("7k2p9qxm")).toBe("7K2P-9QXM");
+    expect(joinPreviewInput("hubjoin1:AAAA")).toBe("hubjoin1:AAAA");
+    const link = `hubjoin1:${"A".repeat(40)}`;
+    expect(joinPreviewInput(`iroh-hub://spaces/join?link=${encodeURIComponent(link)}`)).toBe(link);
+    expect(joinPreviewInput("x".repeat(16_385))).toBeNull();
+  });
+  it("debounces input without redeeming or fetching partial text", async () => {
+    const { controller, load } = setup("");
+    controller.setInput("7K2P"); await vi.advanceTimersByTimeAsync(500);
+    expect(load).not.toHaveBeenCalled();
+    controller.setInput("7k2p9qxm"); await vi.advanceTimersByTimeAsync(299);
+    expect(load).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(load).toHaveBeenCalledExactlyOnceWith("7K2P-9QXM", true);
+    controller.stop();
+  });
+  it.each(["success", "failure"])("clears input immediately and ignores the old %s", async (result) => {
+    const { controller, pending } = setup(); await vi.advanceTimersByTimeAsync(300);
+    controller.setInput("ABCD-EFGH"); expect(controller.getSnapshot().answer).toBeNull();
+    await vi.advanceTimersByTimeAsync(300);
+    pending[1]!.resolve(answer("New Space")); await Promise.resolve();
+    if (result === "success") pending[0]!.resolve(answer("Old Space"));
+    else pending[0]!.reject(new Error("old failure"));
+    await Promise.resolve();
+    expect(controller.getSnapshot()).toMatchObject({ phase: "ready", answer: { details: { spaceName: "New Space" } } });
+    controller.stop();
+  });
+  it("retries a failure and only lets the latest refresh land", async () => {
+    const { controller, pending } = setup(); await vi.advanceTimersByTimeAsync(300);
+    pending[0]!.reject(new Error("offline")); await Promise.resolve();
+    expect(controller.getSnapshot().phase).toBe("failed");
+    const old = controller.refresh(), latest = controller.refresh();
+    pending[2]!.resolve(answer("Latest")); await latest;
+    pending[1]!.resolve(answer("Old")); await old;
+    expect(controller.getSnapshot().answer?.details?.spaceName).toBe("Latest");
+    controller.stop();
+  });
+  it.each(["close", "session"])("drops late response and submit effects after %s", async (kind) => {
+    const world = setup(); await vi.advanceTimersByTimeAsync(300);
+    const submitCurrent = world.controller.capture();
+    expect(submitCurrent()).toBe(true);
+    if (kind === "close") world.controller.stop(); else world.invalidate();
+    world.pending[0]!.resolve(answer("Secret")); await Promise.resolve();
+    expect(submitCurrent()).toBe(false);
+    expect(world.controller.getSnapshot().answer).toBeNull();
+    world.controller.stop();
+  });
+  it("an earlier opening cannot clear or finish the new opening", async () => {
+    const world = setup(); await vi.advanceTimersByTimeAsync(300);
+    const old = world.controller.capture(); world.controller.stop(); world.controller.start();
+    await vi.advanceTimersByTimeAsync(300);
+    world.pending[0]!.reject(new Error("old")); await Promise.resolve();
+    expect(old()).toBe(false); expect(world.controller.getSnapshot().phase).toBe("loading");
+    world.pending[1]!.resolve(answer("Reopened")); await Promise.resolve();
+    expect(world.controller.getSnapshot().answer?.details?.spaceName).toBe("Reopened");
+    world.controller.stop();
+  });
+});

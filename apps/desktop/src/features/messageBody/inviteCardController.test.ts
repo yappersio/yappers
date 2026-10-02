@@ -220,4 +220,25 @@ describe("pressing the button", () => {
     await controller.press("join");
     expect(previews.load).not.toHaveBeenCalled();
   });
+
+  it("an earlier watch cannot replace the fresh verdict from a press", async () => {
+    const { controller, loads } = setup(preview("open"));
+    controller.watch();
+    const press = controller.press("join");
+    loads[1]!.pending.resolve(preview("revoked")); await press;
+    loads[0]!.pending.resolve(preview("open")); await Promise.resolve();
+    expect(controller.store.getState().answer).toMatchObject({ status: "revoked" });
+  });
+
+  it("checks session ownership before acting on an answer", async () => {
+    let current = true;
+    let resolve!: (value: ScopedJoinPreview) => void;
+    const openSpace = vi.fn(), prefillJoin = vi.fn();
+    const controller = createInviteCardController({ link: LINK,
+      previews: { peek: () => preview("open"), load: () => new Promise((done) => { resolve = done; }) },
+      current: () => current, openSpace, prefillJoin });
+    controller.watch(); const press = controller.press("join");
+    current = false; resolve(preview("alreadyMember")); await press;
+    expect(openSpace).not.toHaveBeenCalled(); expect(prefillJoin).not.toHaveBeenCalled();
+  });
 });

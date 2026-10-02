@@ -23,6 +23,28 @@ function setup(status: ScopedJoinPreview["status"] = "expired") {
 }
 
 describe("the invitation preview cache", () => {
+  it("a late older request cannot overwrite a newer fresh answer", async () => {
+    const resolves: Array<(value: ScopedJoinPreview) => void> = [];
+    const cache = createInvitePreviewCache({ now: () => 1_000,
+      preview: () => new Promise((resolve) => resolves.push(resolve)) });
+    const old = cache.load(LINK), fresh = cache.load(LINK, true);
+    resolves[1]!(answer("alreadyMember")); await fresh;
+    resolves[0]!(answer("open")); await old;
+    expect(cache.peek(LINK)?.status).toBe("alreadyMember");
+  });
+
+  it("a stale finally cannot remove the newer in-flight request", async () => {
+    const resolves: Array<(value: ScopedJoinPreview) => void> = [];
+    const preview = vi.fn(() => new Promise<ScopedJoinPreview>((resolve) => resolves.push(resolve)));
+    const cache = createInvitePreviewCache({ now: () => 1_000, preview });
+    const old = cache.load(LINK), fresh = cache.load(LINK, true);
+    resolves[0]!(answer("open")); await old;
+    expect(cache.peek(LINK)).toBeNull();
+    expect(cache.load(LINK)).toBe(fresh);
+    resolves[1]!(answer("revoked")); await fresh;
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(cache.peek(LINK)?.status).toBe("revoked");
+  });
   it("answers again from memory for a few seconds", async () => {
     const { cache, preview, tick } = setup();
     const first = await cache.load(LINK);

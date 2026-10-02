@@ -927,6 +927,29 @@
   color: var(--hub-text-secondary);
 }
 
+[data-scope="space-join"][data-part="preview"] {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--hub-space-3);
+  min-block-size: 5rem;
+  color: var(--hub-text-body);
+}
+
+[data-scope="space-join"][data-part="preview-icon"] {
+  flex: 0 0 auto;
+}
+
+[data-scope="space-join"][data-part="preview-copy"] {
+  flex: 1;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+[data-scope="space-join"][data-part="preview-copy"] p {
+  margin: var(--hub-space-1) 0 0;
+  color: var(--hub-text-secondary);
+}
+
 [data-scope="channel-access"][data-part="grantee"] {
   display: inline-flex;
   align-items: center;

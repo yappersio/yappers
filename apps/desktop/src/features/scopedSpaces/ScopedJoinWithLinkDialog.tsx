@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef, type RefObject } from "react";
+import { useLayoutEffect, useMemo, useReducer, useRef, useSyncExternalStore, type RefObject } from "react";
 import { useNavigate } from "react-router";
 
 import { buildSpaceRoute, productLocationState } from "../../app/router/routeDescriptors";
@@ -14,6 +14,9 @@ import { formatShortCodeInput, isInlineCodeError } from "../shortCodes/shortCode
 
 import { redeemScopedLinkAction } from "./scopedMemberActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+import { useInvitePreviewSession, type InvitePreviewSession } from "../messageBody/invitePreviewSession";
+import { createScopedJoinPreview, joinPreviewInput, type JoinPreviewState } from "./scopedJoinPreview";
+import { ScopedJoinPreviewView } from "./ScopedJoinPreviewView";
 
 const DISPLAY_NAME_MAX = 200;
 
@@ -93,13 +96,16 @@ export type JoinAttempt =
 export async function attemptScopedJoin(
   state: JoinDialogState,
   messages: MessageCatalog,
+  current?: () => boolean,
 ): Promise<JoinAttempt> {
   const text = messages.scopedSpaces;
-  const link = state.link.trim();
+  const link = joinPreviewInput(state.link) ?? state.link.trim();
   if (link.length === 0) return { kind: "fieldError", message: text.joinLinkRequired };
   const name = state.displayName.trim();
   const displayName = name.length > 0 ? name : null;
-  const result = await redeemScopedLinkAction(scopedSpaceQueryStore, link, displayName);
+  const result = current === undefined
+    ? await redeemScopedLinkAction(scopedSpaceQueryStore, link, displayName)
+    : await redeemScopedLinkAction(scopedSpaceQueryStore, link, displayName, current);
   switch (result.outcome) {
     case "joined":
       return { kind: "joined", spaceId: result.spaceId };
@@ -144,29 +150,62 @@ export function ScopedJoinWithLinkDialog({
   prefill: string;
   onClose(): void;
 }) {
+  const session = useInvitePreviewSession();
+  if (!open || session?.accountId !== accountId) return null;
+  return <ScopedJoinOpening key={`${session.epoch}:${prefill}`} accountId={accountId}
+    prefill={prefill} session={session} onClose={onClose} />;
+}
+
+function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
+  accountId: string; prefill: string; session: InvitePreviewSession; onClose(): void;
+}) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
   const navigate = useNavigate();
-  const [state, dispatch] = useReducer(joinDialogReducer, JOIN_DIALOG_START);
+  const [state, dispatch] = useReducer(joinDialogReducer,
+    { ...JOIN_DIALOG_START, link: formatShortCodeInput(prefill, "space") });
   const linkRef = useRef<HTMLTextAreaElement>(null);
   const start = formatShortCodeInput(prefill, "space");
 
-  // Each opening starts from the prefill.
-  useEffect(() => {
-    if (open) dispatch({ kind: "open", prefill });
-  }, [open, prefill]);
+  const query = useMemo(() => createScopedJoinPreview(session, start), [session, start]);
+  const preview = useSyncExternalStore(query.subscribe, query.getSnapshot, query.getSnapshot);
+  // Disposal runs during unmount, before a queued native response can publish effects.
+  useLayoutEffect(() => {
+    query.start();
+    return () => query.stop();
+  }, [query]);
+  const close = () => { query.stop(); onClose(); };
+  const answer = preview.answer;
+  const canSubmit = state.pending || (preview.phase === "ready" && answer !== null &&
+    (answer.status === "alreadyMember" ||
+      (answer.status === "open" && answer.details?.admission !== "invite_only")));
 
   return (
     <ScopedJoinDialogView
-      open={open}
+      open
       state={state}
       dirty={!state.pending && (state.link !== start || state.displayName.length > 0)}
       linkRef={linkRef}
-      onLinkChange={(value) => dispatch({ kind: "link", value })}
+      preview={preview}
+      onRetry={() => void query.refresh()}
+      submitDisabled={!canSubmit}
+      submitLabel={!state.pending && answer?.status === "alreadyMember" ? messages.messageBody.invite.open : undefined}
+      onLinkChange={(value) => {
+        query.setInput(formatShortCodeInput(value, "space"));
+        dispatch({ kind: "link", value });
+      }}
       onNameChange={(value) => dispatch({ kind: "name", value })}
-      onClose={onClose}
+      onClose={close}
       onSubmit={async () => {
-        const attempt = await attemptScopedJoin(state, messages);
+        const current = query.capture();
+        if (!current() || !canSubmit) return;
+        if (!state.pending && answer?.status === "alreadyMember" && answer.spaceId !== null) {
+          close();
+          void navigate(buildSpaceRoute(answer.spaceId), { state: productLocationState(accountId) });
+          return { ok: true };
+        }
+        const attempt = await attemptScopedJoin(state, messages, current);
+        if (!current()) return;
         switch (attempt.kind) {
           case "fieldError":
             dispatch({ kind: "linkError", message: attempt.message });
@@ -178,7 +217,7 @@ export function ScopedJoinWithLinkDialog({
             announceMessage(state.pending ? text.joinStillWaiting : text.joinRequestPending);
             return { ok: true };
           case "joined":
-            onClose();
+            close();
             void navigate(buildSpaceRoute(attempt.spaceId), {
               state: productLocationState(accountId),
             });
@@ -205,6 +244,10 @@ export function ScopedJoinDialogView({
   onSubmit,
   onClose,
   portal,
+  preview,
+  onRetry,
+  submitDisabled,
+  submitLabel,
 }: {
   open: boolean;
   state: JoinDialogState;
@@ -216,6 +259,10 @@ export function ScopedJoinDialogView({
   onClose(): void;
   /** `false`: a static specimen (markup tests), rendered in place, not modal. */
   portal?: boolean;
+  preview?: JoinPreviewState;
+  onRetry?(): void;
+  submitDisabled?: boolean;
+  submitLabel?: string;
 }) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
@@ -227,7 +274,8 @@ export function ScopedJoinDialogView({
       size="md"
       initialFocus={state.pending ? "close" : linkRef}
       dirty={dirty}
-      submitLabel={state.pending ? text.joinCheckApproval : text.join}
+      submitLabel={submitLabel ?? (state.pending ? text.joinCheckApproval : text.join)}
+      submitDisabled={submitDisabled}
       cancelLabel={state.pending ? text.close : undefined}
       feedback={null}
       onSubmit={onSubmit}
@@ -267,6 +315,7 @@ export function ScopedJoinDialogView({
               }}
             />
           </HubField>
+          {preview !== undefined && <ScopedJoinPreviewView preview={preview} onRetry={onRetry ?? (() => undefined)} />}
           <HubField
             label={text.joinDisplayNameLabel}
             description={text.joinDisplayNameHint}

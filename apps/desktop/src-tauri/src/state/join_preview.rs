@@ -19,7 +19,7 @@ use hub_app::{
 use hub_core::room_scoped_control::RoomScopedJoinPolicy;
 use serde::Serialize;
 
-use super::{DesktopState, DesktopStateError, encode_id, now_ms};
+use super::{DesktopState, DesktopStateError, NetworkOperationContext, encode_id, now_ms};
 
 /// The longest input a preview reads: past it, no link or code fits.
 const MAX_PREVIEW_INPUT_BYTES: usize = 16 * 1_024;
@@ -68,31 +68,79 @@ impl DesktopState {
         &self,
         link_or_code: String,
     ) -> Result<ScopedJoinPreviewResponse, DesktopStateError> {
-        {
-            let _operation = self.operations.lock().await;
-            self.ready_account()?;
+        let context = self
+            .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
+        self.ensure_join_preview_current(context)?;
+        let preview = self.read_join_preview(context, &link_or_code).await?;
+        self.publish_join_preview(context, preview).await
+    }
+
+    fn ensure_join_preview_current(
+        &self,
+        context: NetworkOperationContext,
+    ) -> Result<(), DesktopStateError> {
+        if !self.network_operation_is_current(context) {
+            return Err(DesktopStateError::FriendNetworkUnavailable);
         }
+        // Runtime identity alone may lag a revoke received from a sibling.
+        let devices = self
+            .app
+            .devices()
+            .list()
+            .map_err(|_| DesktopStateError::DeviceProjection)?;
+        if devices.account_id != context.identity.account_id()
+            || !devices.devices.iter().any(|device| {
+                device.is_local
+                    && device.status == hub_app::DeviceAuthorityStatus::Active
+                    && device.device_id == context.identity.device_id()
+                    && device.device_generation == context.identity.device_generation()
+                    && device.iroh_endpoint_id == Some(context.identity.iroh_endpoint_id())
+            })
+        {
+            return Err(DesktopStateError::DeviceProjection);
+        }
+        Ok(())
+    }
+
+    async fn read_join_preview(
+        &self,
+        context: NetworkOperationContext,
+        link_or_code: &str,
+    ) -> Result<ScopedJoinPreview, DesktopStateError> {
         let now = now_ms()?;
         if link_or_code.len() > MAX_PREVIEW_INPUT_BYTES {
-            return Ok(scoped_join_preview_response(ScopedJoinPreview {
+            return Ok(ScopedJoinPreview {
                 link: None,
                 status: ScopedJoinPreviewStatus::Invalid,
-            }));
+            });
         }
         let previewer = {
             let mut network = self.network.lock().await;
+            self.ensure_join_preview_current(context)?;
             network
-                .scoped_join_previewer(Arc::clone(&self.app), &link_or_code)
+                .scoped_join_previewer(Arc::clone(&self.app), link_or_code)
                 .await
         };
+        self.ensure_join_preview_current(context)?;
         let preview = match previewer {
-            Ok(previewer) => previewer.preview(&link_or_code, now).await,
+            Ok(previewer) => previewer.preview(link_or_code, now).await,
             Err(error) => {
                 tracing::debug!(?error, "join preview: the network is unavailable");
                 let use_cases = self.app.scoped_rooms();
-                use_cases.preview_join_offline(&link_or_code, now).await
+                use_cases.preview_join_offline(link_or_code, now).await
             }
         };
+        Ok(preview)
+    }
+
+    async fn publish_join_preview(
+        &self,
+        context: NetworkOperationContext,
+        preview: ScopedJoinPreview,
+    ) -> Result<ScopedJoinPreviewResponse, DesktopStateError> {
+        let _operation = self.operations.lock().await;
+        self.ensure_join_preview_current(context)?;
         Ok(scoped_join_preview_response(preview))
     }
 }
@@ -242,3 +290,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, windows))]
+#[path = "join_preview_lifetime_tests.rs"]
+mod lifetime_tests;

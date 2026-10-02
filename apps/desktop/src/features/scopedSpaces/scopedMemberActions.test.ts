@@ -82,6 +82,17 @@ describe("cancelScopedInviteAction", () => {
 });
 
 describe("redeemScopedLinkAction", () => {
+  it("does not start a list refresh when the redemption's owner expired during the wait", async () => {
+    let resolve!: (value: { spaceId: string }) => void;
+    let current = true;
+    vi.mocked(scopedRedeemInviteLink).mockImplementation(() => new Promise((done) => { resolve = done; }));
+    const store = createScopedSpaceQueryStore();
+    const pending = redeemScopedLinkAction(store, "hubinvite1:Abc", null, () => current);
+    current = false; resolve({ spaceId: SPACE_ID });
+    await pending;
+    expect(scopedListSpaces).not.toHaveBeenCalled();
+    expect(store.getState().entries).toEqual({});
+  });
   it("refreshes the Space list once redemption joins the account", async () => {
     vi.mocked(scopedRedeemInviteLink).mockResolvedValue({ spaceId: SPACE_ID });
     vi.mocked(scopedListSpaces).mockResolvedValue({

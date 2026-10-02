@@ -329,6 +329,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
 
   joinWithLink: "Kodla katıl",
   joinWithLinkTitle: "Bir Space'e katıl",
+  joinPreviewInviteOnly: "Bu Space için kişisel davet gerekir.",
   joinLinkRequired: "Bir davet kodu gir ya da bir bağlantı yapıştır.",
   joinDisplayNameLabel: "Görünen ad",
   joinDisplayNameHint:

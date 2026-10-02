@@ -34,11 +34,14 @@ import {
   type InviteCardFacts,
   type InviteCardState,
 } from "./inviteCardModel";
-import { invitePreviews } from "./invitePreviewCache";
+import { useInvitePreviewSession } from "./invitePreviewSession";
+import { createInvitePreviewCache } from "./invitePreviewCache";
 import { usePreviewsEnabled } from "./linkPolicyStore";
 import { useSeen } from "./useSeen";
 
 type InviteText = MessageCatalog["messageBody"]["invite"];
+const inactivePreviews = createInvitePreviewCache({ preview: async () => { throw new Error("No session"); },
+  now: Date.now, current: () => false });
 
 /**
  * The words on a card: its title, its lines under it, and the state that stands where a button
@@ -204,6 +207,8 @@ export function SpaceInviteCard({
   invite: SpaceInviteLinkMessage;
 }) {
   const previews = usePreviewsEnabled();
+  const session = useInvitePreviewSession();
+  const ownsSession = session?.accountId === accountId && session.current();
   const navigate = useNavigate();
   const { ref, seen } = useSeen<HTMLDivElement>();
   const { link } = invite;
@@ -211,17 +216,18 @@ export function SpaceInviteCard({
     () =>
       createInviteCardController({
         link,
-        previews: invitePreviews,
+        previews: ownsSession ? session.cache : inactivePreviews,
+        current: () => session?.accountId === accountId && session.current(),
         openSpace: (spaceId) => {
           void navigate(buildSpaceRoute(spaceId), { state: productLocationState(accountId) });
         },
         prefillJoin: () => openScopedSpaceJoin(accountId, link, navigate),
       }),
-    [accountId, link, navigate],
+    [accountId, link, navigate, session, ownsSession],
   );
   useEffect(
-    () => (previews && seen ? controller.watch() : undefined),
-    [controller, previews, seen],
+    () => (previews && seen && ownsSession ? controller.watch() : undefined),
+    [controller, previews, seen, ownsSession],
   );
   const answer = useStore(controller.store, (state) => state.answer);
   const busy = useStore(controller.store, (state) => state.busy);
@@ -236,6 +242,7 @@ export function SpaceInviteCard({
   const facts = inviteCardFacts(state);
 
   function press(): void {
+    if (!ownsSession || !session.current()) return;
     if (facts.action === null || facts.actionDisabled) return;
     // With previews off there is nothing to look at: the join screen does the asking.
     if (!previews) openScopedSpaceJoin(accountId, link, navigate);

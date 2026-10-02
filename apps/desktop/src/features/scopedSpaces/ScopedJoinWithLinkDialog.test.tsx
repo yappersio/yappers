@@ -194,6 +194,12 @@ describe("a pending request", () => {
 });
 
 describe("attemptScopedJoin", () => {
+  it("redeems the same inner link that a pasted deep link previews", async () => {
+    const link = `hubjoin1:${"A".repeat(40)}`;
+    redeem.mockResolvedValue({ outcome: "joined", spaceId: SPACE_ID });
+    await attemptScopedJoin(typed(`iroh-hub://spaces/join?link=${encodeURIComponent(link)}`), enCatalog);
+    expect(redeem).toHaveBeenCalledWith(scopedSpaceQueryStore, link, null);
+  });
   it("asks for a code without calling anything when the field is empty", async () => {
     await expect(attemptScopedJoin(typed("   "), enCatalog)).resolves.toEqual({
       kind: "fieldError",
