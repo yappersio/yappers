@@ -46,6 +46,8 @@
   --pixel-sign-action: #b9d2e6; /* .lm.action .lm-lbl */
   --pixel-roof-900: #0f2c42; /* --roof-900: .lm-live */
   --pixel-go: #22b35c; /* --go-500: the equaliser, the status bars, the online dot */
+  --pixel-amber: #eba21c; /* --amber-500: relay and idle, the amber signal bars */
+  --pixel-stop: #de5b3d; /* --tower-500: the status bars of a refusal (a revoked device) */
   --pixel-go-ink: #146b39; /* --go-700: .place-meta .e2e */
   --pixel-badge: #c8442b; /* --tower-600: .badge */
   --pixel-badge-ink: #fff;
@@ -115,6 +117,8 @@
   --pixel-sign-action: #8fa6b8;
   --pixel-roof-900: #040c14;
   --pixel-go: #22b35c;
+  --pixel-amber: #eba21c;
+  --pixel-stop: #de5b3d;
   --pixel-go-ink: #5fd18b;
   --pixel-badge: #c8442b;
   --pixel-badge-ink: #fff;
@@ -841,7 +845,8 @@
   display: none;
 }
 
-/* The status sign (`.net-sign`): four green bars, the last blinking (ambient), and the word. */
+/* The status sign (`.net-sign`): four green bars, the last blinking (ambient), and the word. The
+   bars turn amber (`.sigbars.amber`) while it connects or is limited, and tower red on a refusal. */
 .hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="status"] {
   position: absolute;
   right: 18px;
@@ -866,6 +871,14 @@
   --_dot: var(--pixel-go);
   color: var(--pixel-cream);
   background: none;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="status-pill"][data-part="root"]:is([data-tone="pending"], [data-tone="warning"]) {
+  --_dot: var(--pixel-amber);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="status-pill"][data-part="root"][data-tone="danger"] {
+  --_dot: var(--pixel-stop);
 }
 
 .hub-exp-pixel [data-layout="pixel"] [data-scope="status-pill"][data-part="root"]:is(:hover, :active) {
