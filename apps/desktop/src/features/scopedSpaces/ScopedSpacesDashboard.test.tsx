@@ -71,6 +71,8 @@ describe("ScopedSpacesDashboard", () => {
   it("uses the existing named sort control, first column, width-filling card list and Create/Join actions", () => {
     const html = render();
     expect(byRole(html, "combobox", "Sort Spaces")).not.toBeNull();
+    // The value says what it sorts by: the caption is the select's name only, never shown (owner 2026-10-03).
+    expect(html).toMatch(/data-scope="select" data-part="label"[^>]*data-visibility="hidden"[^>]*>Sort Spaces</);
     expect(byRole(html, "list", "Spaces by latest activity")).not.toBeNull();
     expect(byRole(html, "list", "Spaces")).not.toBeNull();
     expect(parts(html, "card").map((card) => card.attrs["data-space-id"])).toEqual([SPACE, SECOND]);

@@ -1135,6 +1135,12 @@
   margin-block-end: var(--hub-space-3);
 }
 
+/* Nothing to say: no dead band between the header and the cards (owner 2026-10-03). */
+[data-scope="spaces-dashboard"][data-part="feedback"]:empty {
+  min-block-size: 0;
+  margin-block-end: 0;
+}
+
 [data-scope="spaces-dashboard"][data-part="voice-feedback"] {
   min-block-size: var(--hub-space-6);
   padding-block-start: var(--hub-space-2);

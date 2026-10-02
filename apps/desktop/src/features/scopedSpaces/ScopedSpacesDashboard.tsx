@@ -111,7 +111,8 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
     <StageHeaderSlot>
       <div data-scope="spaces-dashboard" data-part="header">
         <h1 data-type="page-title" data-route-focus-fallback="" tabIndex={-1}>{text.dashboardTitle}</h1>
-        <HubSelect label={text.dashboardSort} value={sort} onValueChange={(value) => {
+        {/* The select's value says what it sorts by: its name stays for assistive technology only. */}
+        <HubSelect label={text.dashboardSort} labelVisibility="hidden" value={sort} onValueChange={(value) => {
           if (SORTS.includes(value as ScopedDashboardSort)) setSort(value as ScopedDashboardSort);
         }} options={SORTS.map((value) => ({ value, label: sortLabels[value] }))}
           placeholder={text.dashboardSortActivity} size="sm" />
