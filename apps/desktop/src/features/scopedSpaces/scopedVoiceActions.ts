@@ -10,10 +10,11 @@
 // ignored, as the controls are disabled meanwhile. A command's answer is the
 // full voice state, applied through the request-generation guard in
 // `scopedVoiceStore.ts`; its typed refusal stays in the store for the panel
-// to show until the next command. Nothing lands for an account that is no
-// longer the active one. After a join, a leave or a flag change, the
-// affected channels' cached participants are refreshed at once rather than
-// waiting for the channel's own invalidation.
+// to show until the next command. Nothing lands, and nothing native is
+// called after a wait, for an activation that is no longer the store's (an
+// account switch, even back to the same account). After a join, a leave or
+// a flag change, the affected channels' cached participants are refreshed at
+// once rather than waiting for the channel's own invalidation.
 
 import {
   scopedVoiceDevices,
@@ -46,29 +47,37 @@ import {
   type ScopedVoiceStore,
 } from "./scopedVoiceStore";
 
+/** Whether the activation the store has now is still the one in place when this was called. */
+function currentActivation(store: ScopedVoiceStore): () => boolean {
+  const activation = store.getState().activation;
+  return () => store.getState().activation === activation;
+}
+
 /**
  * Runs one state-returning command; `true` once its state landed. `call` answers `null` when
- * nothing happened after all (a join the person declined the call arbiter's question about).
+ * nothing happened after all (a join the person declined the call arbiter's question about); it
+ * gets the activation guard to check again before a native call that follows a wait. A command
+ * whose activation ended leaves the store alone: the new activation has its own `pending`.
  */
 async function runScopedVoiceCommand(
   store: ScopedVoiceStore,
   command: ScopedVoiceCommand,
-  call: () => Promise<ScopedVoiceState | null>,
+  call: (current: () => boolean) => Promise<ScopedVoiceState | null>,
   joiningChannelId: string | null = null,
 ): Promise<boolean> {
   const session = store.getState();
   if (session.pending !== null || session.accountId === null) return false;
-  const accountId = session.accountId;
+  const current = currentActivation(store);
   session.begin(command, joiningChannelId);
   const generation = nextScopedVoiceGeneration();
   try {
-    const voice = await call();
-    if (store.getState().accountId !== accountId) return false;
+    const voice = await call(current);
+    if (!current()) return false;
     if (voice !== null) store.getState().applyVoice(generation, voice);
     store.getState().finish(null);
     return voice !== null;
   } catch (error) {
-    if (store.getState().accountId !== accountId) return false;
+    if (!current()) return false;
     store.getState().finish(commandErrorCode(error));
     return false;
   }
@@ -91,11 +100,12 @@ export async function joinScopedVoiceChannel(
   const joined = await runScopedVoiceCommand(
     store,
     "join",
-    async () => {
+    async (current) => {
       const result = await arbiter.run(
         { kind: "joinVoice", spaceId, channelId },
         voiceSideOf(store, queryStore),
-        () => scopedVoiceJoin(spaceId, channelId),
+        () => (current() ? scopedVoiceJoin(spaceId, channelId) : Promise.resolve(null)),
+        current,
       );
       return result.status === "done" ? result.value : null;
     },
@@ -114,7 +124,7 @@ export async function leaveScopedVoiceChannel(
   queryStore: ScopedSpaceQueryStore,
 ): Promise<void> {
   const previous = store.getState().voice?.channel ?? null;
-  const left = await runScopedVoiceCommand(store, "leave", scopedVoiceLeave);
+  const left = await runScopedVoiceCommand(store, "leave", () => scopedVoiceLeave());
   if (left && previous !== null) {
     uiSound("callLeave");
     refreshCachedScopedVoiceParticipants(queryStore, previous.spaceId, previous.channelId);
@@ -155,14 +165,14 @@ export async function toggleScopedVoiceFlag(
 }
 
 export async function loadScopedVoiceDevices(store: ScopedVoiceStore): Promise<void> {
-  const accountId = store.getState().accountId;
+  const current = currentActivation(store);
   store.getState().setDevices("loading", null, null);
   try {
     const devices = await scopedVoiceDevices();
-    if (store.getState().accountId !== accountId) return;
+    if (!current()) return;
     store.getState().setDevices("ready", devices, null);
   } catch (error) {
-    if (store.getState().accountId !== accountId) return;
+    if (!current()) return;
     store.getState().setDevices("error", null, commandErrorCode(error));
   }
 }
@@ -229,11 +239,11 @@ export function sendScopedVoiceTransmit(held: boolean): void {
 
 /** Reads the local voice state again, as a `scoped-voice-changed` `state` event asks. */
 export async function refreshScopedVoiceState(store: ScopedVoiceStore): Promise<void> {
-  const accountId = store.getState().accountId;
+  const current = currentActivation(store);
   const generation = nextScopedVoiceGeneration();
   try {
     const voice = await scopedVoiceState();
-    if (store.getState().accountId !== accountId) return;
+    if (!current()) return;
     store.getState().applyVoice(generation, voice);
   } catch {
     // The state stays as last read; the next change event reads it again.
@@ -242,10 +252,10 @@ export async function refreshScopedVoiceState(store: ScopedVoiceStore): Promise<
 
 /** The speaking set as it stands now, before the first `scoped-voice-speaking` event. */
 export async function refreshScopedVoiceSpeakers(store: ScopedVoiceStore): Promise<void> {
-  const accountId = store.getState().accountId;
+  const current = currentActivation(store);
   try {
     const speakers = await scopedVoiceSpeakers();
-    if (store.getState().accountId !== accountId) return;
+    if (!current()) return;
     store.getState().setSpeakers(speakers);
   } catch {
     // Nobody is shown speaking until the next speaking event.

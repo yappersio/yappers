@@ -10,6 +10,10 @@
 // voice events. Every response carrying a full voice state is stamped with a
 // request generation before it is awaited, and lands only when no newer one
 // already has, so a slow command's answer never overwrites a newer event's.
+// Every activation also gets its own `activation` number: an answer lands
+// only while the activation it began under is still the store's, so a
+// command of account A cannot finish one of a later activation of A after a
+// switch to B and back (A, B, A).
 
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
@@ -44,6 +48,8 @@ export const NO_SCOPED_VOICE_SPEAKERS: ScopedVoiceSpeakers = {
 
 export interface ScopedVoiceSessionState {
   accountId: string | null;
+  /** Increases with every `activateAccount`, even for the same account again. */
+  activation: number;
   /** `null` until the first read answers. */
   voice: ScopedVoiceState | null;
   /** The newest generation whose voice state has landed. */
@@ -89,8 +95,10 @@ export function nextScopedVoiceGeneration(): number {
 }
 
 export function createScopedVoiceStore(): ScopedVoiceStore {
+  let activation = 0;
   return createStore<ScopedVoiceSessionState>()((set) => ({
     accountId: null,
+    activation: 0,
     voice: null,
     appliedGeneration: 0,
     speakers: NO_SCOPED_VOICE_SPEAKERS,
@@ -106,6 +114,7 @@ export function createScopedVoiceStore(): ScopedVoiceStore {
     activateAccount: (accountId, shortcut) =>
       set({
         accountId,
+        activation: ++activation,
         voice: null,
         appliedGeneration: 0,
         speakers: NO_SCOPED_VOICE_SPEAKERS,

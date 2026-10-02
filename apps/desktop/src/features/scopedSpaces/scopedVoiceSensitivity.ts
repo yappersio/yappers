@@ -91,9 +91,9 @@ interface Outgoing {
   commit: boolean;
 }
 
-/** What is going on for the account that was active when a change began. */
+/** What is going on for the voice store's activation that was in place when a change began. */
 interface Lane {
-  accountId: string | null;
+  activation: number;
   sending: boolean;
   waiting: Outgoing | null;
 }
@@ -102,18 +102,21 @@ export function createScopedVoiceSensitivitySender(
   dependencies: ScopedVoiceSensitivityDependencies = productionDependencies,
 ): ScopedVoiceSensitivitySender {
   const { state, voice, send, refresh } = dependencies;
-  let lane: Lane = { accountId: null, sending: false, waiting: null };
+  let lane: Lane = { activation: voice.getState().activation, sending: false, waiting: null };
 
-  /** The active account's lane: an account that is gone leaves its request to end unseen. */
+  /**
+   * The current activation's lane: an activation that ended (an account switch, even back to the
+   * same account) leaves its request to end unseen.
+   */
   function laneOfActiveAccount(): Lane {
-    const accountId = voice.getState().accountId;
-    if (lane.accountId !== accountId) lane = { accountId, sending: false, waiting: null };
+    const activation = voice.getState().activation;
+    if (lane.activation !== activation) lane = { activation, sending: false, waiting: null };
     return lane;
   }
 
   async function run(mine: Lane, outgoing: Outgoing): Promise<void> {
     const generation = nextScopedVoiceGeneration();
-    const stillActive = () => voice.getState().accountId === mine.accountId;
+    const stillActive = () => voice.getState().activation === mine.activation;
     let failed = false;
     mine.sending = true;
     try {

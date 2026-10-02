@@ -198,4 +198,23 @@ describe("the sensitivity sender", () => {
     expect(refresh).not.toHaveBeenCalled();
     expect(send).toHaveBeenCalledTimes(2);
   });
+
+  it("lands nothing for an earlier activation of the same account (A, B, A)", async () => {
+    const { state, voice, refresh, send, sender, answers } = harness();
+    sender.set(60, true);
+    voice.getState().activateAccount("acc-2", DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE);
+    voice.getState().activateAccount("acc-1", DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE);
+    sender.set(20, false);
+    expect(send).toHaveBeenCalledTimes(2);
+
+    answers[0]?.reject({ code: "scoped_stale_binding" });
+    await flush();
+    expect(state.getState().intent).toBe(20);
+    expect(state.getState().errorCode).toBeNull();
+    expect(refresh).not.toHaveBeenCalled();
+    answers[1]?.resolve(stateOf(20));
+    await flush();
+    expect(state.getState().intent).toBeNull();
+    expect(voice.getState().voice?.inputSensitivity).toBe(20);
+  });
 });

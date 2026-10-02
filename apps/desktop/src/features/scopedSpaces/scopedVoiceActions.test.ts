@@ -11,6 +11,7 @@ import {
   scopedVoiceSetNoiseSuppression,
   scopedVoiceSetPushToTalk,
   scopedVoiceSetTransmit,
+  scopedVoiceSpeakers,
   scopedVoiceState,
   type ScopedVoiceState,
 } from "../../bridge/scopedVoiceBridge";
@@ -23,6 +24,7 @@ import {
   joinScopedVoiceChannel,
   leaveScopedVoiceChannel,
   loadScopedVoiceDevices,
+  refreshScopedVoiceSpeakers,
   refreshScopedVoiceState,
   retryScopedVoiceMedia,
   selectScopedVoiceDevices,
@@ -34,7 +36,12 @@ import {
   voiceSideOf,
 } from "./scopedVoiceActions";
 import { DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE } from "./scopedVoiceKeyBinding";
-import { createScopedVoiceStore, nextScopedVoiceGeneration } from "./scopedVoiceStore";
+import {
+  createScopedVoiceStore,
+  nextScopedVoiceGeneration,
+  NO_SCOPED_VOICE_SPEAKERS,
+  type ScopedVoiceStore,
+} from "./scopedVoiceStore";
 
 vi.mock("../../app/sounds/uiSounds", () => ({ uiSound: vi.fn() }));
 
@@ -596,5 +603,181 @@ describe("the interface sounds of voice", () => {
     vi.mocked(scopedVoiceSetPushToTalk).mockRejectedValue({ code: "scoped_rejected", message: "no" });
     await setScopedVoicePushToTalk(inside.store, true);
     expect(heard()).toEqual([]);
+  });
+});
+
+/** A promise the test settles by hand. */
+function deferred<T>() {
+  let resolve: (value: T) => void = () => {};
+  let reject: (error: unknown) => void = () => {};
+  const promise = new Promise<T>((onResolve, onReject) => {
+    resolve = onResolve;
+    reject = onReject;
+  });
+  return { promise, resolve, reject };
+}
+
+/** Switches the store to another account and back to the first one: A, B, A. */
+function switchAwayAndBack(store: ScopedVoiceStore) {
+  store.getState().activateAccount("acc-2", DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE);
+  store.getState().activateAccount(ACCOUNT_ID, DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE);
+}
+
+describe("an answer from an earlier activation of the same account (A, B, A)", () => {
+  beforeEach(() => {
+    vi.mocked(uiSound).mockClear();
+  });
+
+  it("counts every activation, even of the same account again", () => {
+    const { store } = stores();
+    const first = store.getState().activation;
+    switchAwayAndBack(store);
+    expect(store.getState().accountId).toBe(ACCOUNT_ID);
+    expect(store.getState().activation).toBe(first + 2);
+  });
+
+  it("lets an old success neither land its state nor finish the new command", async () => {
+    const { store } = stores();
+    const old = deferred<ScopedVoiceState>();
+    const fresh = deferred<ScopedVoiceState>();
+    vi.mocked(scopedVoiceSetNoiseSuppression)
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(fresh.promise);
+    const oldCommand = setScopedVoiceNoiseSuppression(store, false);
+    switchAwayAndBack(store);
+    const freshCommand = setScopedVoiceNoiseSuppression(store, true);
+
+    old.resolve(voiceState({ aiNoiseSuppression: false }));
+    await oldCommand;
+    expect(store.getState().pending).toBe("noiseSuppression");
+    expect(store.getState().voice).toBeNull();
+    expect(store.getState().errorCode).toBeNull();
+
+    fresh.resolve(voiceState({ aiNoiseSuppression: true }));
+    await freshCommand;
+    expect(store.getState().pending).toBeNull();
+    expect(store.getState().voice?.aiNoiseSuppression).toBe(true);
+  });
+
+  it("lets an old refusal neither clear the new command nor show its code", async () => {
+    const { store } = stores(voiceState());
+    const old = deferred<ScopedVoiceState>();
+    const fresh = deferred<ScopedVoiceState>();
+    vi.mocked(scopedVoiceSetPushToTalk)
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(fresh.promise);
+    const oldCommand = setScopedVoicePushToTalk(store, true);
+    switchAwayAndBack(store);
+    const freshCommand = setScopedVoicePushToTalk(store, false);
+
+    old.reject({ code: "scoped_stale_binding", message: "" });
+    await oldCommand;
+    expect(store.getState().pending).toBe("pushToTalk");
+    expect(store.getState().errorCode).toBeNull();
+
+    fresh.reject({ code: "scoped_rejected", message: "" });
+    await freshCommand;
+    expect(store.getState().pending).toBeNull();
+    expect(store.getState().errorCode).toBe("scoped_rejected");
+    expect(uiSound).not.toHaveBeenCalled();
+  });
+
+  it("calls nothing native for a join whose arbiter answered after the switch", async () => {
+    const { store, queryStore } = stores(voiceState());
+    const waiting = deferred<void>();
+    const seenCurrent: (() => boolean)[] = [];
+    const arbiter: CallArbiter = {
+      async run<T>(
+        _intent: CallIntent,
+        _voice: VoiceSide,
+        act: () => Promise<T>,
+        current?: () => boolean,
+      ) {
+        if (current !== undefined) seenCurrent.push(current);
+        await waiting.promise;
+        return { status: "done", value: await act() } as ArbiterResult<T>;
+      },
+    };
+    const joining = joinScopedVoiceChannel(store, queryStore, SPACE_ID, LOUNGE_ID, arbiter);
+    expect(seenCurrent).toHaveLength(1);
+    expect(seenCurrent[0]()).toBe(true);
+    switchAwayAndBack(store);
+    expect(seenCurrent[0]()).toBe(false);
+
+    waiting.resolve();
+    await joining;
+    expect(scopedVoiceJoin).not.toHaveBeenCalled();
+    expect(store.getState().pending).toBeNull();
+    expect(store.getState().voice).toBeNull();
+    expect(uiSound).not.toHaveBeenCalled();
+  });
+
+  it("lands no old device list, state read or speaking set", async () => {
+    const { store } = stores();
+    const devices = deferred<Awaited<ReturnType<typeof scopedVoiceDevices>>>();
+    const state = deferred<ScopedVoiceState>();
+    const speakers = deferred<Awaited<ReturnType<typeof scopedVoiceSpeakers>>>();
+    vi.mocked(scopedVoiceDevices).mockReturnValue(devices.promise);
+    vi.mocked(scopedVoiceState).mockReturnValue(state.promise);
+    vi.mocked(scopedVoiceSpeakers).mockReturnValue(speakers.promise);
+    const loading = loadScopedVoiceDevices(store);
+    const reading = refreshScopedVoiceState(store);
+    const hearing = refreshScopedVoiceSpeakers(store);
+    switchAwayAndBack(store);
+
+    devices.resolve({
+      inputs: [],
+      outputs: [],
+      selectedInputDeviceId: null,
+      selectedOutputDeviceId: null,
+    });
+    state.resolve(inChannel(LOUNGE_ID));
+    speakers.resolve({
+      spaceId: SPACE_ID,
+      channelId: LOUNGE_ID,
+      speakers: [{ accountId: "peer", deviceId: "phone" }],
+    });
+    await Promise.all([loading, reading, hearing]);
+    expect(store.getState().devicesStatus).toBe("idle");
+    expect(store.getState().devices).toBeNull();
+    expect(store.getState().voice).toBeNull();
+    expect(store.getState().speakers).toEqual(NO_SCOPED_VOICE_SPEAKERS);
+  });
+
+  it("keeps an old device refusal out of the new activation", async () => {
+    const { store } = stores();
+    const devices = deferred<Awaited<ReturnType<typeof scopedVoiceDevices>>>();
+    vi.mocked(scopedVoiceDevices).mockReturnValue(devices.promise);
+    const loading = loadScopedVoiceDevices(store);
+    switchAwayAndBack(store);
+    devices.reject({ code: "scoped_audio_unavailable", message: "" });
+    await loading;
+    expect(store.getState().devicesStatus).toBe("idle");
+    expect(store.getState().devicesErrorCode).toBeNull();
+  });
+
+  it("still lands the answers of the activation that is current", async () => {
+    const { store, queryStore } = stores(voiceState());
+    const answer = deferred<ScopedVoiceState>();
+    vi.mocked(scopedVoiceJoin).mockReturnValue(answer.promise);
+    const { arbiter } = arbiterAnswering();
+    const joining = joinScopedVoiceChannel(store, queryStore, SPACE_ID, LOUNGE_ID, arbiter);
+    expect(store.getState().pending).toBe("join");
+    answer.resolve(inChannel(LOUNGE_ID));
+    await joining;
+    expect(scopedVoiceJoin).toHaveBeenCalledWith(SPACE_ID, LOUNGE_ID);
+    expect(store.getState().pending).toBeNull();
+    expect(store.getState().voice?.channel?.channelId).toBe(LOUNGE_ID);
+    expect(uiSound).toHaveBeenCalledWith("callJoin");
+
+    const refusal = deferred<ScopedVoiceState>();
+    vi.mocked(scopedVoiceSetFlags).mockReturnValue(refusal.promise);
+    const muting = toggleScopedVoiceFlag(store, queryStore, "mute");
+    refusal.reject({ code: "scoped_rejected", message: "" });
+    await muting;
+    expect(store.getState().pending).toBeNull();
+    expect(store.getState().errorCode).toBe("scoped_rejected");
+    // The activation's voice state, the call a locked app shows without a name, stays as it was.
+    expect(store.getState().voice?.channel?.channelId).toBe(LOUNGE_ID);
   });
 });
