@@ -206,7 +206,8 @@ pub(crate) async fn import_friend_invite_on_endpoint(
 /// That mailbox answers while the owner is offline, so a request to an
 /// account whose card outgrew an invite is still authored and queued
 /// instead of needing the owner's device online for its governance. `None`
-/// when the mailbox holds no matching card with a proof; the caller then
+/// when the mailbox holds no matching card with a proof, or the invite's
+/// mailbox hints do not parse; the caller then
 /// fetches governance from the owner's device. Transient mailbox failures
 /// have a bounded retry using the invite's address hints. If device bootstrap
 /// also fails without a device route, the caller retains the mailbox error.
@@ -214,12 +215,15 @@ async fn published_card_with_proof(
     endpoint: &IrohEndpoint,
     card: &HubCard,
 ) -> Result<Option<HubCard>, FriendCodeResolutionError> {
-    let destination = endpoint_addr_from_hints(
+    // Hints that do not parse name no mailbox to ask: that is no mailbox
+    // failure, and the device bootstrap's own error is the one to report.
+    let Ok(destination) = endpoint_addr_from_hints(
         card.unsigned.mailbox_service_endpoint_id,
         &card.unsigned.mailbox_service_direct_addresses,
         &card.unsigned.mailbox_service_relay_urls,
-    )
-    .map_err(|_| FriendCodeResolutionError::InvalidResolverResponse)?;
+    ) else {
+        return Ok(None);
+    };
     let secret = card.unsigned.friend_submission_secret;
     let result =
         resolve_invite_mailbox_with_retry(destination, |destination, request_id| async move {
@@ -374,6 +378,62 @@ mod tests {
         IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[197; 32]).public())
             .with_ip_addr("127.0.0.1:43197".parse().unwrap())
             .with_relay_url("https://mailbox-relay.example.invalid".parse().unwrap())
+    }
+
+    /// R06: an invite whose mailbox hints do not parse has no mailbox to ask.
+    /// That is no mailbox failure: the caller goes on to the owner's device,
+    /// and its bootstrap error is the one the user sees.
+    #[tokio::test]
+    async fn malformed_invite_mailbox_hints_skip_the_mailbox_instead_of_failing_it() {
+        use hub_core::{
+            bounded::BoundedString,
+            hub_card::HubCardUnsigned,
+            ids::{MailboxInboxId, ManifestId},
+            limits::DIRECT_ADDRESS_STRING_BYTES,
+            manifest::{DirectAddresses, RelayUrls},
+            wire::WireVersion,
+        };
+        use hub_crypto::DeviceKeyBundle;
+        use hub_net::{EndpointConfig, EndpointMode, IrohSecretKey};
+
+        let device = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+        let card = device
+            .sign_hub_card(HubCardUnsigned {
+                version: WireVersion::new(),
+                account_id: AccountId::from_bytes([71; 32]),
+                rotation_epoch: 1,
+                signer_device_id: device.device_id(),
+                signer_device_generation: device.generation(),
+                signer_public_key: device.signing_key().public_key(),
+                iroh_endpoint_id: IrohEndpointId::from_bytes([72; 32]),
+                route: None,
+                manifest_id: ManifestId::from_bytes([73; 32]),
+                manifest_generation: 1,
+                inline_manifest_proof: None,
+                mailbox_service_endpoint_id: IrohEndpointId::from_bytes(
+                    *iroh::SecretKey::from_bytes(&[74; 32]).public().as_bytes(),
+                ),
+                mailbox_service_direct_addresses: DirectAddresses::new(vec![
+                    BoundedString::<DIRECT_ADDRESS_STRING_BYTES>::new("not an address".to_owned())
+                        .unwrap(),
+                ])
+                .unwrap(),
+                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+                mailbox_inbox_id: MailboxInboxId::from_bytes([75; 32]),
+                friend_submission_secret: FriendSubmissionSecret::from_bytes([76; 16]),
+            })
+            .unwrap();
+        let endpoint = EndpointConfig::new(
+            IrohSecretKey::from_bytes(&[77; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        assert!(matches!(
+            published_card_with_proof(&endpoint, &card).await,
+            Ok(None)
+        ));
     }
 
     #[tokio::test(start_paused = true)]
