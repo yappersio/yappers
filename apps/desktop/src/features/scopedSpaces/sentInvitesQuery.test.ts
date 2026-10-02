@@ -145,14 +145,59 @@ describe("the sent invites read", () => {
     f.query.stop();
   });
 
-  it.each(["account", "spaceList", "space"] as const)("drops its rows at once on a %s invalidation", async (kind) => {
+  it.each(["account", "spaceList", "space"] as const)(
+    "keeps its rows on screen on a %s invalidation until the new answer replaces them (R3-07)",
+    async (kind) => {
+      const f = setup();
+      await f.start();
+      await f.answer(page([row(1)]));
+      f.invalidate(kind === "space" ? { kind, spaceId: binding.spaceId } : { kind });
+      expect(f.query.getSnapshot()).toMatchObject({ phase: "ready", pending: true });
+      expect(f.query.getSnapshot().rows.map((item) => item.issuedAtMs)).toEqual([1]);
+      expect(f.codes).toHaveLength(2);
+      await f.answer(page([row(2)]));
+      expect(f.query.getSnapshot()).toMatchObject({ phase: "ready", pending: false });
+      expect(f.query.getSnapshot().rows.map((item) => item.issuedAtMs)).toEqual([2]);
+      f.query.stop();
+    },
+  );
+
+  it("coalesces a burst of Space events into the running read and one rerun (R3-07)", async () => {
     const f = setup();
     await f.start();
     await f.answer(page([row(1)]));
-    expect(f.query.getSnapshot().rows).toHaveLength(1);
-    f.invalidate(kind === "space" ? { kind, spaceId: binding.spaceId } : { kind });
-    expect(f.query.getSnapshot()).toMatchObject({ phase: "loading", rows: [] });
+    for (let index = 0; index < 20; index += 1) {
+      f.invalidate({ kind: "space", spaceId: binding.spaceId });
+    }
     expect(f.codes).toHaveLength(2);
+    await f.answer(page([row(2)]));
+    expect(f.codes).toHaveLength(3);
+    await f.answer(page([row(3)]));
+    expect(f.codes).toHaveLength(3);
+    expect(f.query.getSnapshot().rows.map((item) => item.issuedAtMs)).toEqual([3]);
+    f.query.stop();
+  });
+
+  it("refreshes the whole span already read, not only the first pages (R3-07)", async () => {
+    const f = setup();
+    await f.start();
+    const span = SENT_INVITE_PAGES_PER_READ + 1;
+    const first = Array.from({ length: SENT_INVITE_PAGES_PER_READ }, (_, index) =>
+      page([row(index)], `c${index}`),
+    );
+    await f.answer(...first);
+    f.query.more();
+    f.reads.at(-1)?.resolve(page([row(9)]));
+    await settle();
+    const before = f.reads.length;
+    f.invalidate({ kind: "space", spaceId: binding.spaceId });
+    const again = Array.from({ length: span }, (_, index) => page([row(index)], `c${index}`));
+    await f.answer(...again);
+    expect(f.reads.slice(before).map((read) => read.cursor)).toEqual([
+      null,
+      ...Array.from({ length: span - 1 }, (_, index) => `c${index}`),
+    ]);
+    expect(f.query.getSnapshot().rows).toHaveLength(span);
     f.query.stop();
   });
 
@@ -168,7 +213,7 @@ describe("the sent invites read", () => {
     f.query.stop();
   });
 
-  it("starts afresh on refresh, as after a revoke, and drops the earlier read", async () => {
+  it("reruns once after a refresh that came during a read, as after a revoke", async () => {
     const f = setup();
     await f.start();
     f.codes[0]?.resolve([]);
@@ -176,7 +221,8 @@ describe("the sent invites read", () => {
     f.query.refresh();
     f.reads[0]?.resolve(page([row(1)]));
     await settle();
-    expect(f.query.getSnapshot().rows).toEqual([]);
+    expect(f.query.getSnapshot().rows.map((item) => item.issuedAtMs)).toEqual([1]);
+    expect(f.codes).toHaveLength(2);
     await f.answer(page([row(2)]));
     expect(f.query.getSnapshot().rows.map((item) => item.issuedAtMs)).toEqual([2]);
     f.query.stop();

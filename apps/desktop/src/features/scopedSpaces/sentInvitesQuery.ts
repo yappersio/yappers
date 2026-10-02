@@ -1,7 +1,9 @@
 // The read behind "Invites you sent" (test round T69): the signed invites, page by page, and the
 // codes this device shares, for one reader. A change of the reader's authority (account, device,
-// lock, Space, permission) or an invalidation of the Space drops what was read at once, and an
-// answer that arrives for an earlier read is never shown. Only bounded native pages are held.
+// lock, Space, permission) drops what was read at once, and an answer that arrives for an earlier
+// reader is never shown. An invalidation of the Space only reads again (R3-07): the rows stay on
+// screen until the new answer replaces them, a burst of events coalesces into the running read and
+// one rerun, and the rerun covers every page already read. Only bounded native pages are held.
 
 import type { SpaceShortCode } from "../../bridge/shortCodesBridge";
 import type {
@@ -81,6 +83,11 @@ export function createSentInvitesQuery(
   let started = false;
   let listening = false;
   let attaching = false;
+  /** The read on its way, and whether a refresh asked for another after it. */
+  let flight: object | null = null;
+  let again = false;
+  /** How many pages the rows on screen span, so a refresh reads them all again. */
+  let pagesShown = 0;
   let lifetime = 0;
   let epoch = 0;
   let authority: string | null = null;
@@ -96,14 +103,22 @@ export function createSentInvitesQuery(
   /** Forgets what was read; the next read starts from nothing. */
   function clear(): void {
     epoch += 1;
+    flight = null;
+    again = false;
+    pagesShown = 0;
     publish({ ...EMPTY, phase: authority === null ? "unavailable" : "loading" });
   }
 
-  /** Reads up to `SENT_INVITE_PAGES_PER_READ` pages from `cursor`, adding to what is held. */
-  async function read(cursor: string | null): Promise<void> {
+  /**
+   * Reads up to `pageLimit` pages from `cursor`: from the start it replaces what is shown, from a
+   * cursor it adds to it.
+   */
+  async function read(cursor: string | null, pageLimit = SENT_INVITE_PAGES_PER_READ): Promise<void> {
     if (!started || !listening || authority === null) return;
     const mine = epoch;
     const owner = authority;
+    const ticket = {};
+    flight = ticket;
     const current = () => started && mine === epoch && deps.authority() === owner;
     publish({ ...state, pending: true, errorCode: null });
     try {
@@ -112,7 +127,9 @@ export function createSentInvitesQuery(
       let rows = cursor === null ? [] : [...state.rows];
       let next = cursor;
       let partial = false;
-      for (let pages = 0; pages < SENT_INVITE_PAGES_PER_READ; pages += 1) {
+      let pages = 0;
+      while (pages < pageLimit) {
+        pages += 1;
         const page = await deps.read(binding, next);
         if (!current()) return;
         // A native cursor must move forward, even past a page of nothing.
@@ -123,6 +140,7 @@ export function createSentInvitesQuery(
         partial = partial || (page.partial && page.nextCursor === null);
         if (next === null || rows.length >= MAX_SENT_INVITE_ROWS) break;
       }
+      pagesShown = cursor === null ? pages : pagesShown + pages;
       publish({
         phase: "ready",
         rows: rows.slice(0, MAX_SENT_INVITE_ROWS),
@@ -134,7 +152,25 @@ export function createSentInvitesQuery(
       });
     } catch (error) {
       if (current()) publish({ ...EMPTY, phase: "error", errorCode: commandErrorCode(error) });
+    } finally {
+      if (flight === ticket) {
+        flight = null;
+        if (again) {
+          again = false;
+          refreshShown();
+        }
+      }
     }
+  }
+
+  /** Reads the span on screen again, keeping it shown until the answer replaces it. */
+  function refreshShown(): void {
+    if (!started || !listening || authority === null) return;
+    if (flight !== null) {
+      again = true;
+      return;
+    }
+    void read(null, Math.max(SENT_INVITE_PAGES_PER_READ, pagesShown));
   }
 
   function reload(): void {
@@ -153,7 +189,9 @@ export function createSentInvitesQuery(
     const mine = lifetime;
     try {
       const stop = await deps.listen((event) => {
-        if (started && lifetime === mine && touchesSentInvites(event, binding)) reload();
+        if (!started || lifetime !== mine || !touchesSentInvites(event, binding)) return;
+        if (deps.authority() === authority) refreshShown();
+        else reload();
       });
       if (lifetime !== mine) {
         stop();
@@ -201,8 +239,12 @@ export function createSentInvitesQuery(
     },
     refresh() {
       if (!started) return;
-      if (listening) reload();
-      else void attach();
+      if (!listening) void attach();
+      else if (authority !== null && deps.authority() === authority && state.phase !== "error") {
+        refreshShown();
+      } else {
+        reload();
+      }
     },
     more() {
       if (!started || state.pending || state.phase !== "ready" || state.nextCursor === null) return;
