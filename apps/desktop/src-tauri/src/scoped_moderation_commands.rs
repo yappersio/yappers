@@ -10,6 +10,18 @@ use crate::commands::CommandError;
 use crate::state::{DesktopState, ScopedOperationResponse, ScopedSpaceModerationResponse};
 
 #[tauri::command]
+pub async fn scoped_moderation_log(
+    space_id: String,
+    cursor: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Result<crate::state::ScopedModerationLogResponse, CommandError> {
+    state
+        .scoped_moderation_log(space_id, cursor)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 pub async fn scoped_kick_member(
     space_id: String,
     account_id: String,

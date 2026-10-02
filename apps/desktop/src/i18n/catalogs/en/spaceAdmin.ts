@@ -5,6 +5,60 @@
 import type { ScopedJoinPolicy } from "../../../bridge/scopedJoinBridge";
 
 export const spaceAdminMessages = {
+  moderationLog: {
+    title: "Moderation log",
+    description: "Records available on this device. Pages show separate selections, so newer records may appear later. Names are current; times come from authors.",
+    refresh: "Refresh",
+    loading: "Reading local records…",
+    unavailable: "Moderation history is not available with your current access.",
+    failed: "Couldn’t read moderation history.",
+    emptyPage: "No visible records on this page.",
+    partial: "Only part of the history is shown. More records may exist, or this device may lack the evidence or access needed to show them.",
+    next: "Next records",
+    captured: "Read on this device",
+    authorTime: "Author-reported time",
+    account: "Account",
+    targetAccount: "Target account",
+    channel: "Channel",
+    targetRecord: "Target record ID",
+    role: "Role",
+    record: "Record ID",
+    statuses: {
+      effective: "Effective",
+      without_effect: "Without effect",
+      held: "Held"
+    },
+    reasons: {
+      rules_without_effect: "The current rules give this record no effect.",
+      awaiting_evidence: "Held while required evidence is unavailable.",
+      invalid_target: "The target does not satisfy this action’s rules."
+    },
+    actions: {
+      message_deleted: "Message deletion",
+      member_kicked: "Member kick",
+      member_banned: "Member ban",
+      member_unbanned: "Member unban",
+      space_updated: "Space settings change",
+      space_archived: "Space archive change",
+      channel_created: "Channel creation",
+      channel_updated: "Channel settings change",
+      channel_archived: "Channel archive change",
+      channel_access_changed: "Channel access change",
+      category_created: "Category creation",
+      category_updated: "Category change",
+      category_archived: "Category archive change",
+      role_created: "Role creation",
+      role_updated: "Role change",
+      role_deleted: "Role deletion",
+      role_assigned: "Role assignment",
+      role_unassigned: "Role removal",
+      admin_appointed: "Admin appointment",
+      admin_removed: "Admin removal",
+      ownership_transferred: "Ownership transfer",
+      word_filter_changed: "Word filter change"
+    },
+    count: (count: number) => `${count} records on this page`,
+  },
   // Members panel: titles and counts, in each concept's words.
   membersTitle: "Members",
   hereNowTitle: "Here now",

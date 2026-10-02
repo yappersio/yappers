@@ -123,6 +123,8 @@ mod scoped_attachments;
 mod scoped_channel_access;
 mod scoped_dashboard;
 mod scoped_moderation;
+mod scoped_moderation_log;
+pub use scoped_moderation_log::ScopedModerationLogResponse;
 mod scoped_roles;
 mod scoped_space_settings;
 mod scoped_spaces;

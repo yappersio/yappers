@@ -51,8 +51,8 @@ export type SpaceSettingsSectionId =
  * `manage_channels` holder, Joining and History for a `manage_space` holder;
  * Join requests for an `invite` holder (the backend asks for `invite` to list,
  * approve or deny them); Roles for a `manage_roles` holder; Moderation (the
- * word filter and its review queue, test round 1, T34b) for a
- * `moderate_messages` holder; Members (who owns the Space, and the owner's
+ * local log) for any moderation bit; its word filter and review queue remain
+ * restricted to `moderate_messages`. Members (who owns the Space, and the owner's
  * transfer, S38) for everyone, and the Space section for everyone too -- the
  * Space's name and avatar for a `manage_space` holder inside it, the
  * device-local backdrop for anyone. The owner and every Admin hold all these
@@ -66,7 +66,7 @@ export function spaceSettingsSections(isOwner: boolean, permissions: readonly Sc
   if (can.invite) sections.push("requests");
   if (can.manageSpace) sections.push("history");
   if (can.manageRoles) sections.push("roles");
-  if (can.moderateMessages) sections.push("moderation");
+  if (can.moderationLog) sections.push("moderation");
   sections.push("members");
   return sections;
 }
@@ -74,7 +74,7 @@ export function spaceSettingsSections(isOwner: boolean, permissions: readonly Sc
 /**
  * Whether Space settings has anything for the account beyond the backdrop and
  * Members everyone sees (pure): a holder of `manage_channels`, `manage_space`,
- * `invite`, `manage_roles` or `moderate_messages`, the owner among them.
+ * `invite`, `manage_roles` or any moderation bit, the owner among them.
  * Derived from the sections themselves, so the Space menu never offers less
  * than the sections allow.
  */
@@ -178,6 +178,8 @@ export function ScopedSpaceSettingsSections({
         channels={channels}
         membersEntry={membersEntry}
         canDeleteOthers={permissions.includes("delete_others_messages")}
+        canModerateMessages={can.moderateMessages}
+        rolesEntry={rolesEntry}
       />
     ),
     members: (

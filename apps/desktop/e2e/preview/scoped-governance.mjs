@@ -206,6 +206,18 @@ export function governanceHandlers(context) {
           : [],
       };
     },
+    // Labelled in-memory preview: no signed governance history is invented.
+    scoped_moderation_log(args) {
+      const space = context.memberSpace(args.spaceId);
+      const held = permissionsOf(space, context.localAccountId());
+      if (!["delete_others_messages", "kick", "ban", "unban", "moderate_messages"].some((bit) => held.includes(bit))) {
+        refuse("scoped_rejected");
+      }
+      if (args.cursor !== null) refuse("scoped_invalid_input");
+      return { accountId: context.localAccountId(), localDeviceId: context.localDeviceId(),
+        localDeviceGeneration: context.world.snapshot.account.deviceGeneration,
+        spaceId: space.spaceId, capturedAtMs: Date.now(), rows: [], partial: false, nextCursor: null };
+    },
     scoped_kick_member(args) {
       const space = moderationTarget(args, "kick");
       subject(space, args.accountId);

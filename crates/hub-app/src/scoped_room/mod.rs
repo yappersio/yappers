@@ -166,6 +166,7 @@ mod metrics;
 // ADR 0055 plan slice S36a: the local account's standing to kick, ban, unban
 // and leave, for the desktop's member list.
 mod moderation;
+mod moderation_log;
 // ADR 0055 plan slice S46g (O3): the channel objects this device holds
 // publications without, by entitlement or loss, and whose objects a peer
 // may be sent.
@@ -329,6 +330,9 @@ pub use join_request::{
 // M07d).
 pub(crate) use mailbox_route::SpaceMailboxRouteKeeper;
 pub use moderation::{ScopedSpaceBan, ScopedSpaceModeration};
+pub use moderation_log::{
+    ScopedModerationLogCursor, ScopedModerationLogPage, ScopedModerationLogRow,
+};
 pub use pins::MAX_SCOPED_PINNED_MESSAGES;
 pub use projection::{
     MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedAttachmentState,

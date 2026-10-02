@@ -4187,7 +4187,7 @@ fn room_owner(app: &HubApp, room_id: RoomId) -> Result<Arc<std::sync::Mutex<()>>
 /// A room with no meta row at all is: schema 72 started every store empty and every admission
 /// since has indexed what it stored, so only a row naming another version, or one that does not
 /// decode, means a rebuild is due.
-fn index_ready(store: &Store, room_id: RoomId) -> bool {
+pub(super) fn index_ready(store: &Store, room_id: RoomId) -> bool {
     match store.room_scoped_index_get(Table::IndexMeta, &index_meta_key(room_id)) {
         Ok(None) => true,
         Ok(Some(raw)) => matches!(
@@ -4198,6 +4198,134 @@ fn index_ready(store: &Store, room_id: RoomId) -> bool {
             })
         ),
         Err(_) => false,
+    }
+}
+
+/// Exact, current interpretation of a retained tombstone, without applying
+/// pending fallout. Missing originals cannot establish history visibility.
+pub(super) struct ModerationTombstone {
+    pub target: RoomOperationId,
+    pub target_account: AccountId,
+    pub original_created_at_ms: u64,
+    pub status: &'static str,
+    pub reason: Option<&'static str>,
+}
+
+pub(super) enum ModerationTombstoneRead {
+    Read(Option<ModerationTombstone>),
+    RetryNextPage,
+}
+
+pub(super) struct ModerationLogReader<'a> {
+    batch: IndexBatch<'a>,
+    profiled: BTreeSet<IndexChain>,
+    oversized: BTreeSet<IndexChain>,
+}
+
+impl<'a> ModerationLogReader<'a> {
+    pub(super) fn new(app: &'a HubApp, room_id: RoomId) -> Self {
+        Self {
+            batch: IndexBatch::new(app, room_id),
+            profiled: BTreeSet::new(),
+            oversized: BTreeSet::new(),
+        }
+    }
+    pub(super) fn tombstone(
+        &mut self,
+        operation: &SignedRoomScopedOperation,
+        budget: &mut usize,
+    ) -> Result<ModerationTombstoneRead, ScopedRoomError> {
+        use ModerationTombstoneRead::{Read, RetryNextPage};
+        // Reuse admission's retained suffix budget; diagnostics never rebuild
+        // arbitrarily long historical fork evidence on the UI thread.
+        const FORK_POSITIONS: usize = STORE_BOUND as usize;
+        let batch = &mut self.batch;
+        let id = operation.unsigned.operation_id;
+        let Some(mut touch) = batch
+            .content(id)?
+            .filter(|row| row.kind == ContentKind::Tombstone)
+        else {
+            return Ok(Read(None));
+        };
+        let target = touch.target.ok_or_else(corrupt)?;
+        let Some(create) = batch
+            .content(target)?
+            .filter(|row| row.kind == ContentKind::Create)
+        else {
+            return Ok(Read(None));
+        };
+        // A guessed target in another channel must not reveal its author or time.
+        if create.chain.lane.channel_id != touch.chain.lane.channel_id {
+            return Ok(Read(None));
+        }
+        let joined = batch.join(id, &touch, target, &create)?;
+        if joined != Join::Valid {
+            return Ok(Read(None));
+        }
+        let state = batch.state()?;
+        let mut chain = batch.chain_state(touch.chain, &state)?;
+        if self.profiled.insert(touch.chain) {
+            chain.profile = batch.profile(&touch.chain, &state)?;
+            batch.chains.insert(touch.chain, chain.clone());
+        }
+        if self.oversized.contains(&touch.chain) {
+            return Ok(Read(None));
+        }
+        if let Some(floor) = chain.fork_floor
+            && !batch.forks.contains_key(&touch.chain)
+        {
+            if *budget < FORK_POSITIONS + 1 {
+                return Ok(RetryNextPage);
+            }
+            let (start, end) = touch.chain.positions(floor, u64::MAX);
+            let positions =
+                batch
+                    .rows
+                    .range(Table::ChainPositions, &start, &end, FORK_POSITIONS + 1)?;
+            *budget -= positions.len();
+            if positions.len() > FORK_POSITIONS {
+                self.oversized.insert(touch.chain);
+                return Ok(Read(None));
+            }
+            let mut operations = LaneChainOperations::default();
+            for (key, value) in positions {
+                let (seq, operation_id) = position_of(&key)?;
+                let (_, previous) = decode_position(&value)?;
+                operations.insert(operation_id, seq, previous);
+            }
+            batch
+                .forks
+                .insert(touch.chain, operations.forks(&chain.profile.tips));
+        }
+        touch.standing = batch.standing(
+            &state,
+            touch.chain,
+            &chain,
+            touch.seq,
+            id,
+            touch.kind,
+            touch.epoch,
+        )?;
+        let segment = chain.profile.at(touch.seq);
+        touch.moderates = segment.reach[ContentNeed::ModDelete.index()] == LaneVerdict::Admit;
+        let held = segment.held[touch.kind.need().index()].is_some()
+            || (touch.chain.lane.account_id != create.chain.lane.account_id
+                && segment.held[ContentNeed::ModDelete.index()].is_some());
+        let message = batch.message(target, &create)?;
+        let (status, reason) = if held || touch.standing == ContentStanding::EpochUnknown {
+            ("held", Some("awaiting_evidence"))
+        } else if batch.touch_effect(&touch, joined, &message) {
+            ("effective", None)
+        } else {
+            ("without_effect", Some("rules_without_effect"))
+        };
+        Ok(Read(Some(ModerationTombstone {
+            target,
+            target_account: create.chain.lane.account_id,
+            original_created_at_ms: create.created_at_ms,
+            status,
+            reason,
+        })))
     }
 }
 

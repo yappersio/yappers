@@ -1,0 +1,97 @@
+import { invoke } from "@tauri-apps/api/core";
+import { array, assertBoolean, assertClosedValue, assertOptionalScopedId, assertOptionalString,
+  assertSafeCount, assertScopedId, exactKeys, record, U32_MAX } from "./scopedValidation";
+
+export const MODERATION_LOG_ACTIONS = ["message_deleted", "member_kicked", "member_banned", "member_unbanned",
+  "space_updated", "space_archived", "channel_created", "channel_updated", "channel_archived",
+  "channel_access_changed", "category_created", "category_updated", "category_archived", "role_created",
+  "role_updated", "role_deleted", "role_assigned", "role_unassigned", "admin_appointed", "admin_removed",
+  "ownership_transferred", "word_filter_changed"] as const;
+export const MODERATION_LOG_STATUSES = ["effective", "without_effect", "held"] as const;
+export const MODERATION_LOG_REASONS = ["rules_without_effect", "awaiting_evidence", "invalid_target"] as const;
+export type ModerationLogAction = (typeof MODERATION_LOG_ACTIONS)[number];
+export type ModerationLogStatus = (typeof MODERATION_LOG_STATUSES)[number];
+export type ModerationLogReason = (typeof MODERATION_LOG_REASONS)[number];
+export interface ModerationLogBinding {
+  accountId: string;
+  localDeviceId: string;
+  localDeviceGeneration: number;
+  spaceId: string;
+}
+export interface ModerationLogRow {
+  operationId: string;
+  /** Signed author-supplied time, not server receipt or a trusted wall clock. */
+  createdAtMs: number;
+  actorAccountId: string;
+  actorDisplayName: string | null;
+  action: ModerationLogAction;
+  status: ModerationLogStatus;
+  reason: ModerationLogReason | null;
+  targetAccountId: string | null;
+  channelId: string | null;
+  targetOperationId: string | null;
+  roleId: string | null;
+}
+export interface ModerationLogPage extends ModerationLogBinding {
+  capturedAtMs: number;
+  rows: ModerationLogRow[];
+  partial: boolean;
+  nextCursor: string | null;
+}
+
+function cursor(value: unknown): asserts value is string | null {
+  assertOptionalString(value, "Moderation cursor");
+  if (value !== null && (value.length === 0 || new TextEncoder().encode(value).length > 2048)) {
+    throw new Error("Moderation cursor is invalid");
+  }
+}
+function binding(value: ModerationLogBinding) {
+  assertScopedId(value.accountId, "Moderation account");
+  assertScopedId(value.localDeviceId, "Moderation device");
+  assertScopedId(value.spaceId, "Moderation Space");
+  assertSafeCount(value.localDeviceGeneration, "Moderation device generation", U32_MAX);
+  if (value.localDeviceGeneration === 0) throw new Error("Moderation generation is zero");
+}
+function row(value: unknown): ModerationLogRow {
+  const item = record(value, "Moderation row");
+  exactKeys(item, ["operationId", "createdAtMs", "actorAccountId", "actorDisplayName", "action", "status",
+    "reason", "targetAccountId", "channelId", "targetOperationId", "roleId"], "Moderation row");
+  assertScopedId(item.operationId, "Moderation operation");
+  assertScopedId(item.actorAccountId, "Moderation actor");
+  assertOptionalString(item.actorDisplayName, "Moderation actor name");
+  if (item.actorDisplayName !== null && [...item.actorDisplayName].length > 128) throw new Error("Moderation name too long");
+  assertSafeCount(item.createdAtMs, "Moderation author time");
+  assertClosedValue(item.action, MODERATION_LOG_ACTIONS, "Moderation action");
+  assertClosedValue(item.status, MODERATION_LOG_STATUSES, "Moderation status");
+  if (item.reason !== null) assertClosedValue(item.reason, MODERATION_LOG_REASONS, "Moderation reason");
+  assertOptionalScopedId(item.targetAccountId, "Moderation target account");
+  assertOptionalScopedId(item.channelId, "Moderation channel");
+  assertOptionalScopedId(item.targetOperationId, "Moderation target operation");
+  assertOptionalScopedId(item.roleId, "Moderation role");
+  return { operationId: item.operationId, createdAtMs: item.createdAtMs, actorAccountId: item.actorAccountId,
+    actorDisplayName: item.actorDisplayName, action: item.action, status: item.status, reason: item.reason,
+    targetAccountId: item.targetAccountId, channelId: item.channelId, targetOperationId: item.targetOperationId,
+    roleId: item.roleId };
+}
+export function parseModerationLogPage(value: unknown, expected: ModerationLogBinding): ModerationLogPage {
+  binding(expected);
+  const page = record(value, "Moderation log");
+  exactKeys(page, ["accountId", "localDeviceId", "localDeviceGeneration", "spaceId", "capturedAtMs", "rows",
+    "partial", "nextCursor"], "Moderation log");
+  if (page.accountId !== expected.accountId || page.localDeviceId !== expected.localDeviceId ||
+    page.localDeviceGeneration !== expected.localDeviceGeneration || page.spaceId !== expected.spaceId) {
+    throw new Error("Moderation log reader changed");
+  }
+  assertSafeCount(page.capturedAtMs, "Moderation capture time");
+  assertBoolean(page.partial, "Moderation partial");
+  cursor(page.nextCursor);
+  const values = array(page.rows, "Moderation rows");
+  if (values.length > 100) throw new Error("Too many moderation rows");
+  const rows = values.map(row);
+  if (new Set(rows.map((item) => item.operationId)).size !== rows.length) throw new Error("Duplicate moderation row");
+  return { ...expected, capturedAtMs: page.capturedAtMs, rows, partial: page.partial, nextCursor: page.nextCursor };
+}
+export async function scopedModerationLog(expected: ModerationLogBinding, after: string | null = null) {
+  binding(expected); cursor(after);
+  return parseModerationLogPage(await invoke("scoped_moderation_log", { spaceId: expected.spaceId, cursor: after }), expected);
+}

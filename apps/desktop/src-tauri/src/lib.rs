@@ -252,6 +252,7 @@ pub fn run() {
             scoped_moderation_commands::scoped_unban_member,
             scoped_moderation_commands::scoped_leave_space,
             scoped_moderation_commands::scoped_space_moderation,
+            scoped_moderation_commands::scoped_moderation_log,
             scoped_word_filter_commands::scoped_word_filter,
             scoped_word_filter_commands::scoped_set_word_filter,
             scoped_word_filter_commands::scoped_held_messages,
@@ -630,6 +631,7 @@ mod tests {
             "scoped_moderation_commands::scoped_unban_member",
             "scoped_moderation_commands::scoped_leave_space",
             "scoped_moderation_commands::scoped_space_moderation",
+            "scoped_moderation_commands::scoped_moderation_log",
         ] {
             assert!(
                 handler.contains(command),

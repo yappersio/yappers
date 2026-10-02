@@ -1,6 +1,5 @@
-// Space settings > Moderation (test round 1, T34b), for a holder of `moderate_messages`: the queue of
-// messages the word filter holds for review, then the filter itself (its own words, the built-in
-// lists, how long a held message waits). Both read through the bridge and follow the Space's changes.
+// Space settings > Moderation: the local log for any moderation permission.
+// Only moderate_messages also grants the review queue and word filter editor.
 
 import { useMemo } from "react";
 
@@ -12,18 +11,23 @@ import { ScopedReviewQueue } from "./ScopedReviewQueue";
 import { ScopedWordFilterEditor } from "./ScopedWordFilterEditor";
 import { scopedAuthor, scopedMemberNames } from "./scopedTimelineAdapter";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
+import { ScopedModerationLog } from "./ScopedModerationLog";
 
 export function ScopedModerationSection({
   spaceId,
   channels,
   membersEntry,
   canDeleteOthers,
+  canModerateMessages,
+  rolesEntry,
 }: {
   spaceId: string;
   channels: readonly ScopedChannelSummary[];
   membersEntry: ScopedQueryEntry | null;
   /** The reader holds `delete_others_messages`: Delete on other people's held messages too. */
   canDeleteOthers: boolean;
+  canModerateMessages: boolean;
+  rolesEntry: ScopedQueryEntry | null;
 }) {
   const { messages } = useI18n();
   const members = membersEntry?.kind === "members" ? membersEntry.members : null;
@@ -56,20 +60,27 @@ export function ScopedModerationSection({
     () => new Map(channels.map((channel) => [channel.channelId, channel.name])),
     [channels],
   );
+  const roleNames = useMemo(() => new Map(rolesEntry?.kind === "roles"
+    ? rolesEntry.roles.map((role) => [role.roleId, role.name]) : []), [rolesEntry]);
+  const logNames = useMemo(() => ({ accounts: memberNames, channels: channelNames, roles: roleNames }),
+    [memberNames, channelNames, roleNames]);
 
   return (
     <div data-scope="word-filter" data-part="section">
-      <ScopedReviewQueue
-        spaceId={spaceId}
-        accountId={accountId}
-        channelNames={channelNames}
-        nameOf={nameOf}
-        canDeleteOthers={canDeleteOthers}
-      />
-      <h5 data-scope="word-filter" data-part="group-title" data-type="panel-title">
-        {messages.wordFilter.section.filterTitle}
-      </h5>
-      <ScopedWordFilterEditor spaceId={spaceId} />
+      <ScopedModerationLog spaceId={spaceId} names={logNames} />
+      {canModerateMessages && <>
+        <ScopedReviewQueue
+          spaceId={spaceId}
+          accountId={accountId}
+          channelNames={channelNames}
+          nameOf={nameOf}
+          canDeleteOthers={canDeleteOthers}
+        />
+        <h5 data-scope="word-filter" data-part="group-title" data-type="panel-title">
+          {messages.wordFilter.section.filterTitle}
+        </h5>
+        <ScopedWordFilterEditor spaceId={spaceId} />
+      </>}
     </div>
   );
 }

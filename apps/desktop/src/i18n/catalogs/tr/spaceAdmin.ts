@@ -4,6 +4,60 @@ import type { ScopedJoinPolicy } from "../../../bridge/scopedJoinBridge";
 import type { MessageCatalog } from "../../types";
 
 export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
+  moderationLog: {
+    title: "Moderasyon günlüğü",
+    description: "Bu cihazda bulunan kayıtlar. Sayfalar farklı kayıt gruplarını gösterir; daha yeni kayıtlar sonraki sayfalarda görünebilir. Adlar günceldir; zamanları yazarlar bildirir.",
+    refresh: "Yenile",
+    loading: "Yerel kayıtlar okunuyor…",
+    unavailable: "Mevcut erişiminizle moderasyon geçmişi görüntülenemiyor.",
+    failed: "Moderasyon geçmişi okunamadı.",
+    emptyPage: "Bu sayfada görünür kayıt yok.",
+    partial: "Geçmişin yalnızca bir bölümü gösteriliyor. Başka kayıtlar olabilir veya bu cihazda bunları göstermek için gereken kanıt ya da erişim bulunmayabilir.",
+    next: "Sonraki kayıtlar",
+    captured: "Bu cihazda okunma zamanı",
+    authorTime: "Yazarın bildirdiği zaman",
+    account: "Hesap",
+    targetAccount: "Hedef hesap",
+    channel: "Kanal",
+    targetRecord: "Hedef kayıt kimliği",
+    role: "Rol",
+    record: "Kayıt kimliği",
+    statuses: {
+      effective: "Etkili",
+      without_effect: "Etkisiz",
+      held: "Bekletiliyor"
+    },
+    reasons: {
+      rules_without_effect: "Geçerli kurallar bu kaydı etkisiz kılıyor.",
+      awaiting_evidence: "Gerekli kanıtlar bulunana kadar bekletiliyor.",
+      invalid_target: "Hedef, bu işlemin kurallarını karşılamıyor."
+    },
+    actions: {
+      message_deleted: "Mesaj silme",
+      member_kicked: "Üye çıkarma",
+      member_banned: "Üye yasaklama",
+      member_unbanned: "Üye yasağını kaldırma",
+      space_updated: "Space ayarı değişikliği",
+      space_archived: "Space arşiv değişikliği",
+      channel_created: "Kanal oluşturma",
+      channel_updated: "Kanal ayarı değişikliği",
+      channel_archived: "Kanal arşiv değişikliği",
+      channel_access_changed: "Kanal erişimi değişikliği",
+      category_created: "Kategori oluşturma",
+      category_updated: "Kategori değişikliği",
+      category_archived: "Kategori arşiv değişikliği",
+      role_created: "Rol oluşturma",
+      role_updated: "Rol değişikliği",
+      role_deleted: "Rol silme",
+      role_assigned: "Rol atama",
+      role_unassigned: "Rol kaldırma",
+      admin_appointed: "Admin atama",
+      admin_removed: "Admin kaldırma",
+      ownership_transferred: "Sahiplik devri",
+      word_filter_changed: "Kelime filtresi değişikliği"
+    },
+    count: (count: number) => `Bu sayfada ${count} kayıt`,
+  },
   // Members panel: titles and counts, in each concept's words.
   membersTitle: "Üyeler",
   hereNowTitle: "Şu an burada",

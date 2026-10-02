@@ -37,6 +37,7 @@ describe("scopedSpaceCapabilities", () => {
       invite: true,
       manageRoles: true,
       moderateMessages: true,
+      moderationLog: true,
       deleteSpace: true,
     });
   });
@@ -58,6 +59,7 @@ describe("scopedSpaceCapabilities", () => {
       invite: false,
       manageRoles: false,
       moderateMessages: false,
+      moderationLog: false,
       deleteSpace: false,
     });
   });
@@ -72,6 +74,7 @@ describe("scopedSpaceCapabilities", () => {
     // The word filter and its queue belong to `moderate_messages` alone (test round 1, T34b).
     expect(only("moderate_messages")).toMatchObject({
       moderateMessages: true,
+      moderationLog: true,
       manageSpace: false,
       manageRoles: false,
     });
@@ -85,6 +88,7 @@ describe("scopedSpaceCapabilities", () => {
       invite: false,
       manageRoles: false,
       moderateMessages: false,
+      moderationLog: false,
       deleteSpace: false,
     });
   });

@@ -1278,6 +1278,47 @@ impl Store {
         }
         Ok(scopes)
     }
+
+    /// A bounded, exclusive page of the existing room-scope registry. This
+    /// diagnostic read neither reconstructs an index nor writes a cursor.
+    pub fn room_scoped_known_scopes_page(
+        &self,
+        room_id: RoomId,
+        after: Option<RoomScopeId>,
+        limit: usize,
+    ) -> Result<Vec<RoomScopeIdBody>, RoomScopedAdmissionError> {
+        let mut start = [0_u8; 64];
+        start[..32].copy_from_slice(room_id.as_bytes());
+        if let Some(after) = after {
+            start[32..].copy_from_slice(after.as_bytes());
+        }
+        let mut end = start;
+        end[32..].fill(u8::MAX);
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let table = read
+            .open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)
+            .map_err(StoreError::from)?;
+        let mut scopes = Vec::new();
+        for entry in table
+            .range(start.as_slice()..=end.as_slice())
+            .map_err(StoreError::from)?
+        {
+            let (key, value) = entry.map_err(StoreError::from)?;
+            if after.is_some() && key.value() == start.as_slice() {
+                continue;
+            }
+            if scopes.len() >= limit.min(512) {
+                break;
+            }
+            let scope: RoomScopeIdBody =
+                decode_canonical_body(value.value()).map_err(|_| corrupt())?;
+            if scope.room_id != room_id {
+                return Err(corrupt().into());
+            }
+            scopes.push(scope);
+        }
+        Ok(scopes)
+    }
 }
 
 /// Refuses a batch of more operations and objects than `work_limit`, before

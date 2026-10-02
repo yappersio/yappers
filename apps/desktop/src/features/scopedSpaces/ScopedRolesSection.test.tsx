@@ -103,8 +103,8 @@ describe("spaceSettingsSections", () => {
       "moderation",
       "members",
     ]);
-    // Deleting other people's messages is not moderating them: it does not open the word filter.
-    expect(spaceSettingsSections(false, ["delete_others_messages", "kick"])).toEqual(["space", "members"]);
+    // These permissions now open the log; the section still withholds the word filter.
+    expect(spaceSettingsSections(false, ["delete_others_messages", "kick"])).toEqual(["space", "moderation", "members"]);
   });
 
   it("gives a member holding manage_roles only the Space's backdrop, Roles and Members", () => {
@@ -159,9 +159,9 @@ describe("spaceSettingsSections", () => {
 });
 
 describe("canOpenSpaceSettings", () => {
-  it("opens for the owner and for a holder of manage_channels, invite, manage_space, manage_roles or moderate_messages", () => {
+  it("opens for management permissions or any moderation permission", () => {
     expect(canOpenSpaceSettings(true, SCOPED_PERMISSIONS)).toBe(true);
-    const openers = ["manage_channels", "invite", "manage_space", "manage_roles", "moderate_messages"] as const;
+    const openers = ["manage_channels", "invite", "manage_space", "manage_roles", "moderate_messages", "delete_others_messages", "kick", "ban", "unban"] as const;
     for (const permission of openers) {
       expect(canOpenSpaceSettings(false, [permission, "send_message"])).toBe(true);
     }
@@ -169,6 +169,6 @@ describe("canOpenSpaceSettings", () => {
 
   it("stays shut for a member holding none of them", () => {
     expect(canOpenSpaceSettings(false, [])).toBe(false);
-    expect(canOpenSpaceSettings(false, ["send_message", "view_channel", "kick"])).toBe(false);
+    expect(canOpenSpaceSettings(false, ["send_message", "view_channel"])).toBe(false);
   });
 });
