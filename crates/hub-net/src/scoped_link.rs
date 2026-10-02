@@ -22,6 +22,7 @@
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
+    net::IpAddr,
     pin::Pin,
     sync::{
         Arc, Mutex as StdMutex,
@@ -37,6 +38,7 @@ use hub_core::{
     room_scoped_session::RoomScopedCloseCode,
 };
 use iroh::{
+    TransportAddr,
     endpoint::{ConnectError, Connection, ConnectionError, VarInt},
     protocol::{AcceptError, ProtocolHandler, Router},
 };
@@ -143,6 +145,12 @@ pub trait ScopedLink: Send + Sync {
     /// Plan slice S44b: the path this link runs on and its round-trip time,
     /// read now. `None`, the default, for a link that cannot tell.
     fn transport(&self) -> Option<ScopedLinkTransport> {
+        None
+    }
+
+    /// The peer's IP address, a load-shedding key only (never authority):
+    /// `None`, the default, for a link through a relay or one that cannot tell.
+    fn source_ip(&self) -> Option<IpAddr> {
         None
     }
 }
@@ -377,6 +385,21 @@ impl ScopedLink for IrohScopedLink {
             .and_then(|path| self.connection.rtt(path.id()))
             .map(|rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX));
         Some(ScopedLinkTransport { path, rtt_ms })
+    }
+
+    /// The remote IP of the selected path, else of any direct path the
+    /// connection holds; `None` while it runs through a relay alone.
+    fn source_ip(&self) -> Option<IpAddr> {
+        let paths = self.connection.paths();
+        let ip = |address: &TransportAddr| match address {
+            TransportAddr::Ip(address) => Some(address.ip()),
+            _ => None,
+        };
+        paths
+            .iter()
+            .find(|path| path.is_selected())
+            .and_then(|path| ip(path.remote_addr()))
+            .or_else(|| paths.iter().find_map(|path| ip(path.remote_addr())))
     }
 }
 

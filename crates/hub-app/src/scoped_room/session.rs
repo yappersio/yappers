@@ -418,8 +418,9 @@ pub async fn scoped_session_accept(
     .await
 }
 
-/// An unknown transport must open its first stream promptly. Once opened,
-/// the usual total accept deadline still covers Hello and authority exchange.
+/// An unknown transport must open its first stream and deliver its whole
+/// Hello promptly. After the Hello, the usual total accept deadline still
+/// covers the authority exchange.
 pub(super) async fn scoped_session_accept_with_first_stream_deadline(
     app: &Arc<HubApp>,
     link: Arc<dyn ScopedLink>,
@@ -478,15 +479,24 @@ async fn scoped_session_accept_inner(
     now_ms: u64,
     first_stream_deadline: Duration,
 ) -> Result<EstablishedScopedSession, ScopedSessionError> {
-    let (mut send, mut recv) = tokio::time::timeout(first_stream_deadline, link.accept_bi())
+    // `first_stream_deadline` covers the first stream and the whole Hello on
+    // it (R03): opening a stream and sending one byte buys no more time.
+    let hello_deadline = tokio::time::Instant::now() + first_stream_deadline;
+    let timed_out = || ScopedSessionError::Frame(GenericFrameIoError::ReadTimeout);
+    let (mut send, mut recv) = tokio::time::timeout_at(hello_deadline, link.accept_bi())
         .await
-        .map_err(|_| ScopedSessionError::Frame(GenericFrameIoError::ReadTimeout))??;
+        .map_err(|_| timed_out())??;
 
-    let initiator_hello: RoomScopedHello =
-        match read_expected(&mut recv, SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT).await {
-            Ok(value) => value,
-            Err(error) => return Err(abort(&mut send, error).await),
-        };
+    let initiator_hello: RoomScopedHello = match tokio::time::timeout_at(
+        hello_deadline,
+        read_expected(&mut recv, SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT),
+    )
+    .await
+    {
+        Ok(Ok(value)) => value,
+        Ok(Err(error)) => return Err(abort(&mut send, error).await),
+        Err(_) => return Err(abort(&mut send, timed_out()).await),
+    };
     let room_id = initiator_hello.room_id;
 
     // ADR 0055 plan slice S37d: a device of the local account itself.

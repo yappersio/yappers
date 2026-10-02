@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -18,7 +19,8 @@ use crate::HubApp;
 use super::super::session::{PendingScopedLink, SCOPED_SESSION_ACCEPT_DEADLINE};
 use super::{
     MAX_INBOUND_ACCEPTS, MAX_INBOUND_ACCEPTS_PER_ENDPOINT, MAX_UNKNOWN_INBOUND_ACCEPTS,
-    SharedDirectory, UNKNOWN_INBOUND_FIRST_STREAM_DEADLINE, blocks, governance, space_directory,
+    MAX_UNKNOWN_INBOUND_ACCEPTS_PER_SOURCE, SharedDirectory, UNKNOWN_INBOUND_FIRST_STREAM_DEADLINE,
+    blocks, governance, space_directory,
 };
 
 #[derive(Default)]
@@ -31,31 +33,50 @@ struct AcceptCounts {
     total: usize,
     unknown: usize,
     endpoints: BTreeMap<IrohEndpointId, usize>,
+    /// Unknown accepts per source address: fresh endpoint keys cost nothing,
+    /// so one host must not hold the whole unknown pool with them.
+    sources: BTreeMap<IpAddr, usize>,
 }
 
 struct AcceptPermit {
     counts: Arc<Mutex<AcceptCounts>>,
     endpoint: IrohEndpointId,
     unknown: bool,
+    /// The address this unknown accept counts against, if it has one.
+    source: Option<IpAddr>,
 }
 
 impl InboundAcceptPool {
-    fn acquire(&self, endpoint: IrohEndpointId, known: bool) -> Option<AcceptPermit> {
+    fn acquire(
+        &self,
+        endpoint: IrohEndpointId,
+        known: bool,
+        source: Option<IpAddr>,
+    ) -> Option<AcceptPermit> {
         let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
         let held = counts.endpoints.get(&endpoint).copied().unwrap_or(0);
+        let source = source.filter(|_| !known);
+        let from_source = source
+            .and_then(|source| counts.sources.get(&source).copied())
+            .unwrap_or(0);
         if counts.total >= MAX_INBOUND_ACCEPTS
             || held >= MAX_INBOUND_ACCEPTS_PER_ENDPOINT
             || (!known && counts.unknown >= MAX_UNKNOWN_INBOUND_ACCEPTS)
+            || from_source >= MAX_UNKNOWN_INBOUND_ACCEPTS_PER_SOURCE
         {
             return None;
         }
         counts.total += 1;
         counts.unknown += usize::from(!known);
         counts.endpoints.insert(endpoint, held + 1);
+        if let Some(source) = source {
+            counts.sources.insert(source, from_source + 1);
+        }
         Some(AcceptPermit {
             counts: Arc::clone(&self.counts),
             endpoint,
             unknown: !known,
+            source,
         })
     }
 
@@ -66,7 +87,8 @@ impl InboundAcceptPool {
         link: Arc<dyn ScopedLink>,
         known: bool,
     ) -> Option<PendingInboundAccept> {
-        let Some(permit) = self.acquire(link.remote().endpoint_id(), known) else {
+        let Some(permit) = self.acquire(link.remote().endpoint_id(), known, link.source_ip())
+        else {
             link.close(
                 u32::from(RoomScopedCloseCode::BUSY.code()),
                 b"inbound accepts busy",
@@ -96,6 +118,13 @@ impl Drop for AcceptPermit {
         *held -= 1;
         if *held == 0 {
             counts.endpoints.remove(&self.endpoint);
+        }
+        if let Some(source) = self.source {
+            let held = counts.sources.get_mut(&source).unwrap();
+            *held -= 1;
+            if *held == 0 {
+                counts.sources.remove(&source);
+            }
         }
     }
 }
@@ -373,12 +402,12 @@ mod tests {
     #[test]
     fn pending_accept_per_endpoint_limit_is_independent_of_other_endpoints() {
         let pool = InboundAcceptPool::default();
-        let one = pool.acquire(endpoint(1), true).unwrap();
-        let two = pool.acquire(endpoint(1), false).unwrap();
-        assert!(pool.acquire(endpoint(1), true).is_none());
-        let other = pool.acquire(endpoint(2), false).unwrap();
+        let one = pool.acquire(endpoint(1), true, None).unwrap();
+        let two = pool.acquire(endpoint(1), false, None).unwrap();
+        assert!(pool.acquire(endpoint(1), true, None).is_none());
+        let other = pool.acquire(endpoint(2), false, None).unwrap();
         drop(one);
-        assert!(pool.acquire(endpoint(1), false).is_some());
+        assert!(pool.acquire(endpoint(1), false, None).is_some());
         drop((two, other));
         assert_eq!(pool.counts.lock().unwrap().total, 0);
     }
@@ -388,15 +417,15 @@ mod tests {
         let pool = InboundAcceptPool::default();
         let mut held = Vec::new();
         for marker in 1..=MAX_UNKNOWN_INBOUND_ACCEPTS {
-            held.push(pool.acquire(endpoint(marker as u8), false).unwrap());
+            held.push(pool.acquire(endpoint(marker as u8), false, None).unwrap());
         }
-        assert!(pool.acquire(endpoint(9), false).is_none());
+        assert!(pool.acquire(endpoint(9), false, None).is_none());
         for marker in 10..10 + MAX_INBOUND_ACCEPTS - MAX_UNKNOWN_INBOUND_ACCEPTS {
-            held.push(pool.acquire(endpoint(marker as u8), true).unwrap());
+            held.push(pool.acquire(endpoint(marker as u8), true, None).unwrap());
         }
-        assert!(pool.acquire(endpoint(40), true).is_none());
+        assert!(pool.acquire(endpoint(40), true, None).is_none());
         drop(held.pop());
-        assert!(pool.acquire(endpoint(40), true).is_some());
+        assert!(pool.acquire(endpoint(40), true, None).is_some());
         drop(held);
         let counts = pool.counts.lock().unwrap();
         assert_eq!(
@@ -405,11 +434,35 @@ mod tests {
         );
     }
 
+    /// R03: one host cannot hold the unknown pool with fresh keys; it keeps at
+    /// most two unknown slots, the rest stay open to other hosts and to links
+    /// that carry no source address, and members are not limited by it.
+    #[test]
+    fn one_source_address_holds_at_most_two_unknown_slots() {
+        let pool = InboundAcceptPool::default();
+        let host = Some(std::net::IpAddr::from([203, 0, 113, 7]));
+        let other = Some(std::net::IpAddr::from([198, 51, 100, 9]));
+        let first = pool.acquire(endpoint(1), false, host).unwrap();
+        let second = pool.acquire(endpoint(2), false, host).unwrap();
+        assert!(pool.acquire(endpoint(3), false, host).is_none());
+        let elsewhere = pool.acquire(endpoint(4), false, other).unwrap();
+        let unaddressed = pool.acquire(endpoint(5), false, None).unwrap();
+        let member = pool.acquire(endpoint(6), true, host).unwrap();
+        drop(first);
+        let again = pool.acquire(endpoint(3), false, host).unwrap();
+        drop((second, elsewhere, unaddressed, member, again));
+        let counts = pool.counts.lock().unwrap();
+        assert_eq!(
+            (counts.total, counts.unknown, counts.sources.len()),
+            (0, 0, 0)
+        );
+    }
+
     #[test]
     fn pending_accept_class_snapshot_is_released_independently_of_later_policy() {
         let pool = InboundAcceptPool::default();
-        let unknown = pool.acquire(endpoint(1), false).unwrap();
-        let known = pool.acquire(endpoint(1), true).unwrap();
+        let unknown = pool.acquire(endpoint(1), false, None).unwrap();
+        let known = pool.acquire(endpoint(1), true, None).unwrap();
         drop(unknown);
         assert_eq!(pool.counts.lock().unwrap().unknown, 0);
         drop(known);

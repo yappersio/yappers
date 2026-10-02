@@ -394,6 +394,9 @@ const INBOUND_LINK_CHANNEL_CAPACITY: usize = 1;
 pub(super) const MAX_INBOUND_ACCEPTS: usize = 32;
 pub(super) const MAX_INBOUND_ACCEPTS_PER_ENDPOINT: usize = 2;
 pub(super) const MAX_UNKNOWN_INBOUND_ACCEPTS: usize = 8;
+/// Of those, what one source address may hold (R03): eight fresh endpoint
+/// keys from one host would otherwise keep every newcomer out.
+pub(super) const MAX_UNKNOWN_INBOUND_ACCEPTS_PER_SOURCE: usize = 2;
 pub(super) const UNKNOWN_INBOUND_FIRST_STREAM_DEADLINE: Duration = Duration::from_secs(5);
 /// Bound on the [`RuntimeCommand`] channel [`ScopedRoomSessionRuntime::redeem_invite`]
 /// sends into. Generous relative to `INBOUND_LINK_CHANNEL_CAPACITY`'s own

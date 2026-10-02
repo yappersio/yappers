@@ -563,8 +563,44 @@ async fn unknown_inbound_without_stream_closes_at_the_five_second_first_stream_d
     );
 }
 
+/// R03: an unknown transport must deliver its whole Hello within the five
+/// seconds; opening the stream and sending one byte no longer buys the
+/// ordinary Hello read budget.
 #[tokio::test(start_paused = true)]
-async fn first_stream_before_five_seconds_keeps_the_ordinary_remaining_handshake_budget() {
+async fn unknown_inbound_trickling_its_hello_closes_at_the_five_second_deadline() {
+    use tokio::io::AsyncWriteExt;
+
+    let owner = TestAccount::create("batch-r03-trickled-hello");
+    let network = MemoryNetwork::new();
+    let (dialer, accepted) = dial_pair(&network, 105, 106).await;
+    let (mut send, recv) = dialer.open_bi().await.unwrap();
+    send.write_all(&[0]).await.unwrap();
+    send.flush().await.unwrap();
+    let started = tokio::time::Instant::now();
+    let result = super::session::scoped_session_accept_with_first_stream_deadline(
+        &owner.app,
+        accepted,
+        owner.device(),
+        super::session_runtime::current_time_ms().unwrap(),
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(ScopedSessionError::Frame(
+            hub_net::GenericFrameIoError::ReadTimeout
+        ))
+    ));
+    assert_eq!(started.elapsed(), Duration::from_secs(5));
+    assert_eq!(
+        dialer.closed().await.code,
+        u32::from(RoomScopedCloseCode::PROTOCOL.code())
+    );
+    drop((send, recv));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hello_completed_within_five_seconds_is_accepted_after_a_late_first_stream() {
     let owner = TestAccount::create("batch-a3-late-hello-owner");
     let member = TestAccount::create("batch-a3-late-hello-member");
     let base = super::session_runtime::current_time_ms().unwrap();
@@ -617,7 +653,7 @@ async fn first_stream_before_five_seconds_keeps_the_ordinary_remaining_handshake
     let (dialer, accepted) = dial_pair(&network, 103, 104).await;
     let delayed: Arc<dyn ScopedLink> = Arc::new(DelayedAcceptReadLink {
         inner: accepted,
-        read_delay: Duration::from_secs(6),
+        read_delay: Duration::from_millis(500),
     });
     let started = tokio::time::Instant::now();
     let initiate = async {
@@ -633,11 +669,10 @@ async fn first_stream_before_five_seconds_keeps_the_ordinary_remaining_handshake
     );
     let (initiated, accepted) = tokio::join!(initiate, accept);
     initiated.expect("the member completes the genuine signed authority handshake");
-    let accepted =
-        accepted.expect("accepting the first stream does not shorten later frame budgets");
+    let accepted = accepted.expect("a Hello read inside the five seconds completes the handshake");
     assert_eq!(accepted.visibility, ScopedSessionVisibility::Member);
     assert_eq!(accepted.peer_account_id, member.account_id());
-    assert_eq!(started.elapsed(), Duration::from_secs(10));
+    assert_eq!(started.elapsed(), Duration::from_millis(4_500));
 }
 
 #[tokio::test(start_paused = true)]
