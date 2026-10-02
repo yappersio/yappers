@@ -386,11 +386,29 @@ mod tests {
         endpoint.close().await;
         drop(endpoint);
 
-        let rebound = EndpointConfig::new(secret, EndpointMode::LocalOnly)
-            .local_port(NonZeroU16::new(port).unwrap())
-            .bind()
-            .await
-            .unwrap();
+        // The closed endpoint's socket can still hold the port here: iroh
+        // releases its UDP sockets only when the last endpoint clone drops,
+        // and netwatch then closes each one on tokio's blocking pool without
+        // waiting. Under full CPU load the immediate rebind lost that race with
+        // AddrInUse, so retry AddrInUse alone, every 20 ms for about two
+        // seconds at most, as `hub-app`'s pinned-port rebind does; a port the
+        // closed endpoint never releases still fails.
+        let mut retries = 0;
+        let rebound = loop {
+            let bind = EndpointConfig::new(secret.clone(), EndpointMode::LocalOnly)
+                .local_port(NonZeroU16::new(port).unwrap())
+                .bind()
+                .await;
+            match bind {
+                Err(BindError::Sockets { source, .. })
+                    if source.kind() == ErrorKind::AddrInUse && retries < 100 =>
+                {
+                    retries += 1;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                bind => break bind.unwrap(),
+            }
+        };
         assert!(rebound.addr().ip_addrs().any(|address| {
             matches!(address, SocketAddr::V4(address) if address.ip() == &Ipv4Addr::LOCALHOST && address.port() == port)
         }));
