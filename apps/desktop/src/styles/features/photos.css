@@ -170,6 +170,24 @@
   pointer-events: none;
 }
 
+/* A decoded Space photo fills only the header art the look already provides. */
+[data-scope="space-header"][data-part="photo-layer"] {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+}
+
+[data-scope="space-header"][data-part="photo-layer"][data-ready] { opacity: 1; }
+
+[data-scope="space-header"][data-part="photo"] {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+  object-position: center;
+}
+
 /* A Space's uploaded icon in front of its name in the Space header. */
 [data-scope="space-header"][data-part="icon"] {
   flex: none;

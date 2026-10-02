@@ -254,10 +254,17 @@ struct RealIrohOwner {
 /// `dial_pair`-style seeds already stay distinct per call site elsewhere in
 /// this crate's sibling test modules.
 async fn spawn_real_iroh_owner(mailbox_marker: u8) -> RealIrohOwner {
+    spawn_real_iroh_owner_with_seed(mailbox_marker, None).await
+}
+
+async fn spawn_real_iroh_owner_with_seed(mailbox_marker: u8, seed: Option<&str>) -> RealIrohOwner {
     let dir = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(dir.path())).unwrap());
-    app.create_account(InitialVaultProtector::WindowsUser)
-        .unwrap();
+    match seed {
+        Some(seed) => app.import_account(seed, InitialVaultProtector::WindowsUser),
+        None => app.create_account(InitialVaultProtector::WindowsUser),
+    }
+    .unwrap();
     let (mailbox_endpoint, mailbox_route) = with_timeout(mailbox_route(mailbox_marker)).await;
     let allowed_signals = ContentResourceSignals {
         network: ContentResourceCondition::Allowed,
@@ -324,11 +331,23 @@ async fn spawn_real_iroh_member_with_fanout(
     password: &str,
     fanout: ScopedSessionFanout,
 ) -> RealIrohMember {
+    spawn_real_iroh_member_with_seed(password, fanout, None).await
+}
+
+async fn spawn_real_iroh_member_with_seed(
+    password: &str,
+    fanout: ScopedSessionFanout,
+    seed: Option<&str>,
+) -> RealIrohMember {
     let dir = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(dir.path())).unwrap());
     let vault_password = VaultPassword::new(password);
-    app.create_account(InitialVaultProtector::Password(&vault_password))
-        .unwrap();
+    let protector = InitialVaultProtector::Password(&vault_password);
+    match seed {
+        Some(seed) => app.import_account(seed, protector),
+        None => app.create_account(protector),
+    }
+    .unwrap();
     let unlocked = app
         .unlock_local_device_password(&vault_password, 1)
         .unwrap();
@@ -607,6 +626,9 @@ fn avatar_png(marker: u8) -> Vec<u8> {
         .expect("encode deterministic avatar png");
     encoded
 }
+
+#[path = "scoped_attachment_fetch_tests/sibling_avatar_tests.rs"]
+mod sibling_avatar_tests;
 
 /// `create_operation_id`'s current first attachment reference, as `app`'s
 /// own account currently resolves it -- `None` if the message itself is not

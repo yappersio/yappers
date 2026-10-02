@@ -203,6 +203,31 @@ async fn dial_pair(
     )
 }
 
+/// Attachment serving checks the current manifest's authenticated device
+/// endpoint, so these MemoryNetwork links use the actual account identities.
+async fn dial_account_pair(
+    network: &MemoryNetwork,
+    dialer_account: &TestAccount,
+    listener_account: &TestAccount,
+) -> (Arc<dyn ScopedLink>, Arc<dyn ScopedLink>) {
+    let listener_id = listener_account.identity.iroh_endpoint_id();
+    let listener_public = iroh::EndpointId::from_bytes(listener_id.as_bytes())
+        .expect("the authorized device endpoint is valid");
+    let listener = network.listen(listener_id, ROOM_SCOPED_SESSION_ALPN);
+    let dialer = network.dialer(dialer_account.identity.iroh_endpoint_id());
+    let (dial_result, accept_result) = tokio::join!(
+        dialer.dial(
+            iroh::EndpointAddr::new(listener_public),
+            ROOM_SCOPED_SESSION_ALPN
+        ),
+        listener.accept()
+    );
+    (
+        dial_result.expect("dial the authorized account endpoint"),
+        accept_result.expect("accept the authorized account endpoint"),
+    )
+}
+
 fn space_ops(app: &Arc<HubApp>, room_id: RoomId) -> Vec<SignedRoomScopedOperation> {
     authoring::fetch_scope_operations(app.store(), authoring::space_scope(room_id))
         .expect("read space scope operations")
@@ -2271,7 +2296,7 @@ async fn attachment_permit_grants_member_with_channel_access() {
     let reference = attachment_reference(&owner, room_id, channel_id, sent.operation_id);
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 60, 61).await;
+    let (dialer_link, acceptor_link) = dial_account_pair(&network, &member, &owner).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -2343,7 +2368,7 @@ async fn attachment_permit_refuses_member_without_channel_access() {
     let reference = attachment_reference(&owner, room_id, channel_id, sent.operation_id);
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 62, 63).await;
+    let (dialer_link, acceptor_link) = dial_account_pair(&network, &member, &owner).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -2392,7 +2417,7 @@ async fn attachment_permit_refuses_non_attachment_origin() {
         .expect("owner sends a plain text message");
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 64, 65).await;
+    let (dialer_link, acceptor_link) = dial_account_pair(&network, &member, &owner).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -2457,7 +2482,7 @@ async fn attachment_permit_refuses_when_not_custodied() {
     // fetch/pin path does not exist yet). This is exactly the state any
     // non-authoring member is in today, immediately after sync.
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 66, 67).await;
+    let (dialer_link, acceptor_link) = dial_account_pair(&network, &member, &owner).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -2487,7 +2512,7 @@ async fn attachment_permit_refuses_when_not_custodied() {
     // Second session, roles reversed: `member` is now the provider under
     // test (it holds the admitted origin but no custody), `owner` the
     // (manual) requester.
-    let (dialer_link, acceptor_link) = dial_pair(&network, 68, 69).await;
+    let (dialer_link, acceptor_link) = dial_account_pair(&network, &owner, &member).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &owner.app,
@@ -2556,7 +2581,7 @@ async fn attachment_permit_refuses_after_message_deleted() {
         .expect("owner deletes its own message");
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 70, 71).await;
+    let (dialer_link, acceptor_link) = dial_account_pair(&network, &member, &owner).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -2680,12 +2705,9 @@ async fn attachment_permit_request_grants_with_provider_endpoint() {
     let reference = attachment_reference(&owner, room_id, channel_id, sent.operation_id);
 
     let network = MemoryNetwork::new();
-    let listener_seed = 151;
-    let (dialer_link, acceptor_link) = dial_pair(&network, 150, listener_seed).await;
-    // The endpoint member's own session authenticates owner as -- see
-    // `dial_pair`'s own doc: the dialer's link (member's, here) reports the
-    // *listener's* seed-derived identity as its remote.
-    let (_, owner_endpoint_id) = endpoint_id_from_seed(listener_seed);
+    let (dialer_link, acceptor_link) = dial_account_pair(&network, &member, &owner).await;
+    // The provider endpoint is this session's authenticated owner device.
+    let owner_endpoint_id = owner.identity.iroh_endpoint_id();
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -2761,7 +2783,7 @@ async fn attachment_permit_request_returns_typed_refusal() {
     let reference = attachment_reference(&owner, room_id, channel_id, sent.operation_id);
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 152, 153).await;
+    let (dialer_link, acceptor_link) = dial_account_pair(&network, &member, &owner).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -2807,7 +2829,7 @@ async fn attachment_permit_request_fails_promptly_when_session_ends() {
     let (room_id, _channel_id) = setup_pending_channel(&owner, &member, 1_000);
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 154, 155).await;
+    let (dialer_link, acceptor_link) = dial_account_pair(&network, &member, &owner).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -2886,10 +2908,10 @@ async fn unsolicited_and_duplicate_attachment_permit_responses_are_ignored() {
     let reference = attachment_reference(&owner, room_id, channel_id, sent.operation_id);
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 156, 157).await;
     // Owner drives the real requester-side production API under test;
     // member is hand-fed so this test can inject responses the requester
     // never actually asked for, and replay one it already consumed.
+    let (dialer_link, acceptor_link) = dial_account_pair(&network, &owner, &member).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &owner.app,
@@ -3014,7 +3036,7 @@ async fn attachment_permit_grant_survives_a_cold_epoch_key_cache() {
     let owner = owner.restart(1_900).await;
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 158, 159).await;
+    let (dialer_link, acceptor_link) = dial_account_pair(&network, &member, &owner).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -3087,11 +3109,9 @@ async fn retry_after_partial_download_still_redeems_a_fresh_permit() {
     let hash = iroh_blobs::Hash::from_bytes(reference.ciphertext_blob_hash.into_bytes());
 
     let network = MemoryNetwork::new();
-    let dialer_seed = 162;
-    let (dialer_link, acceptor_link) = dial_pair(&network, dialer_seed, 163).await;
-    // The endpoint owner's own session authenticates member as -- see
-    // `dial_pair`'s own doc -- and so the one owner binds every permit to.
-    let (_, member_endpoint_id) = endpoint_id_from_seed(dialer_seed);
+    let (dialer_link, acceptor_link) = dial_account_pair(&network, &member, &owner).await;
+    // Every permit is bound to the authenticated current member device.
+    let member_endpoint_id = member.identity.iroh_endpoint_id();
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -3266,7 +3286,7 @@ async fn space_avatar_permit_grants_member_with_no_channel() {
 
     // Wire-level: the owner grants a real permit over a real scoped session.
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 160, 161).await;
+    let (dialer_link, acceptor_link) = dial_account_pair(&network, &member, &owner).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -3350,7 +3370,7 @@ async fn space_avatar_permit_refuses_not_live_after_replace() {
         .expect("member imports both avatar operations");
 
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 162, 163).await;
+    let (dialer_link, acceptor_link) = dial_account_pair(&network, &member, &owner).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &member.app,
@@ -3423,7 +3443,7 @@ async fn space_avatar_permit_refuses_when_not_custodied() {
     // Roles reversed: `member` is now the provider under test (it holds the
     // admitted operation but no custody), `owner` the (manual) requester.
     let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) = dial_pair(&network, 164, 165).await;
+    let (dialer_link, acceptor_link) = dial_account_pair(&network, &owner, &member).await;
     let (init, acc) = tokio::join!(
         scoped_session_initiate(
             &owner.app,

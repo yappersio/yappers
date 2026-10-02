@@ -14,6 +14,7 @@ import type { CSSProperties } from "react";
 import { SCOPED_SPACE_LIST_KEY } from "../../../../features/scopedSpaces/scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore } from "../../../../features/scopedSpaces/scopedSpaceQueryStore";
 import { SpaceImageLayer } from "../../../../features/scopedSpaces/SpaceImageLayer";
+import { SpaceHeaderPhoto } from "../../../../features/scopedSpaces/SpaceHeaderPhoto";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
 import { userTextLang } from "../../../theme/userTextLang";
@@ -54,6 +55,7 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
     >
       <div data-scope="space-header" data-part="banner" aria-hidden="true">
         <NightPlace place={place} use="banner" live />
+        <SpaceHeaderPhoto spaceId={space.id} />
       </div>
       <div data-scope="space-header" data-part="shade" aria-hidden="true" />
       <div data-scope="space-header" data-part="top">

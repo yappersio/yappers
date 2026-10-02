@@ -115,7 +115,7 @@ function UnreadSpaceRow({ accountId, row }: { accountId: string; row: UnreadSpac
         {...prepare}
       >
         <span data-scope="home-unread" data-part="icon" aria-hidden="true">
-          {row.avatar !== null && row.avatar.available ? (
+          {row.avatar !== null ? (
             <ScopedSpaceAvatar spaceId={row.spaceId} name={row.name} avatar={row.avatar} size="compact" />
           ) : (
             <HomeSpaceThumb place={placeOfSpace(row.spaceId)} size={32} />

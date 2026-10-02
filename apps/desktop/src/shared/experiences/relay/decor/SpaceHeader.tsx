@@ -19,6 +19,7 @@ import { useStore } from "zustand";
 
 import { useShellDrawer, useShellMetrics } from "../../../../app/shell/RegionSlots";
 import { SpaceHeaderIcon } from "../../../../features/scopedSpaces/SpaceHeaderIcon";
+import { SpaceHeaderPhoto } from "../../../../features/scopedSpaces/SpaceHeaderPhoto";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
 import { userTextLang } from "../../../theme/userTextLang";
@@ -89,6 +90,7 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
     <>
       <section data-scope="space-header" data-part="root" data-status={status}>
         <PlaceCanvas place={place} part="art" portal />
+        <SpaceHeaderPhoto spaceId={space.id} />
         <span data-scope="space-header" data-part="shade" data-decor="" aria-hidden="true" />
         <span ref={sweep} data-scope="space-header" data-part="sweep" data-decor="" aria-hidden="true" />
         <div data-scope="space-header" data-part="top">

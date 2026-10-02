@@ -28,3 +28,19 @@
   inline-size: calc(100% - 6px);
   block-size: calc(100% - 6px);
 }
+
+/* Header photos use the existing sign shade and Relay scanlines above them. */
+.hub-exp-night [data-scope="space-header"][data-part="photo"] {
+  filter: saturate(0.75) brightness(0.8);
+}
+
+.hub-exp-pixel [data-scope="space-header"][data-part="photo"] { image-rendering: pixelated; }
+.hub-exp-pixel [data-scope="space-header"][data-part="photo-layer"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    repeating-linear-gradient(0deg, transparent 0 calc(4 * var(--hub-px) - var(--hub-px)), var(--pixel-ink-200) 0 calc(4 * var(--hub-px))),
+    repeating-linear-gradient(90deg, transparent 0 calc(4 * var(--hub-px) - var(--hub-px)), var(--pixel-ink-200) 0 calc(4 * var(--hub-px)));
+  opacity: 0.16;
+}

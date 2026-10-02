@@ -961,7 +961,9 @@ async fn fetch_from_a_connected_peer(
     origin_operation_id: RoomOperationId,
     expected: &ExpectedScopedCiphertext,
 ) -> Result<(VerifiedSpaceBlobDownload, Option<AccountId>), ScopedCiphertextFetchError> {
-    let peers = scoped_room_sessions.connected_peers(room_id).await;
+    let peers = scoped_room_sessions
+        .connected_attachment_providers(room_id)
+        .await;
     if peers.is_empty() {
         return Err(ScopedCiphertextFetchError::NoConnectedPeer);
     }
@@ -969,7 +971,8 @@ async fn fetch_from_a_connected_peer(
     let mut any_grant = false;
     let mut last_permit_error = None;
     let mut last_transfer_error = None;
-    for peer_account_id in peers {
+    for provider in peers {
+        let peer_account_id = provider.account_id();
         // Plan the GET first, afresh for every peer: an earlier peer's attempt
         // may have left part of the blob behind (or, rarely, all of it), and
         // the permit must name exactly the ranges the GET below asks for,
@@ -982,9 +985,9 @@ async fn fetch_from_a_connected_peer(
             SpaceBlobFetchPreparation::Remote(prepared) => prepared,
         };
         let grant = match scoped_room_sessions
-            .request_attachment_permit(
+            .request_attachment_permit_from_provider(
                 room_id,
-                peer_account_id,
+                provider,
                 origin_operation_id,
                 prepared.intent().chunk_ranges.clone(),
             )

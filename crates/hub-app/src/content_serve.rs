@@ -1136,8 +1136,8 @@ mod tests {
         let fixture = setup_scoped_attachment_fixture().await;
         make_copy(&fixture);
         change_policy(&fixture, |policy| policy.max_upload_bytes_per_second = 1);
-        let peer = iroh::SecretKey::from_bytes(&[13; 32]).public();
-        let endpoint_id = IrohEndpointId::from_bytes(*peer.as_bytes());
+        let endpoint_id = fixture.endpoint_id();
+        let peer = iroh::EndpointId::from_bytes(endpoint_id.as_bytes()).unwrap();
         reserve_fixture_permit(&fixture, fixture.account_id, endpoint_id);
         let (messages, receiver) = tokio::sync::mpsc::channel(EVENT_CAPACITY);
         let cancel = CancellationToken::new();
@@ -1369,6 +1369,14 @@ mod tests {
         fn device(&self) -> &hub_crypto::DeviceKeyBundle {
             self.unlocked.signing_device()
         }
+
+        fn endpoint_id(&self) -> IrohEndpointId {
+            self.app
+                .activate_local_account()
+                .unwrap()
+                .unwrap()
+                .iroh_endpoint_id()
+        }
     }
 
     async fn setup_scoped_attachment_fixture() -> ScopedAttachmentFixture {
@@ -1524,16 +1532,24 @@ mod tests {
     /// (`scoped_attachment_fetch_tests::bootstrap_mutual_membership`'s own
     /// steps). The fixture's channel is open -- a grant to everyone -- so the
     /// new member reads it with no grant of its own. The fixture's Space needs
-    /// nothing of the account afterwards but its signed acceptance, so its
-    /// `HubApp` is dropped on return; only its account id is handed back.
-    fn admit_member(fixture: &ScopedAttachmentFixture) -> AccountId {
+    /// accepted current authority. Keep the real device/authority for revocation tests.
+    struct AdmittedMember {
+        _dir: tempfile::TempDir,
+        app: Arc<HubApp>,
+        unlocked: crate::UnlockedLocalDevice,
+        account_id: AccountId,
+        endpoint_id: IrohEndpointId,
+    }
+
+    fn admit_member(fixture: &ScopedAttachmentFixture) -> AdmittedMember {
         let member_dir = tempfile::tempdir().unwrap();
         let member_app = Arc::new(HubApp::open(Some(member_dir.path())).unwrap());
         let member_password = hub_crypto::VaultPassword::new("s23c1-content-serve-member");
         let outcome = member_app
             .create_account(crate::InitialVaultProtector::Password(&member_password))
             .unwrap();
-        let member_account_id = outcome.account().identity().account_id();
+        let member_identity = outcome.account().identity();
+        let member_account_id = member_identity.account_id();
         let member_unlocked = member_app
             .unlock_local_device_password(&member_password, 1)
             .unwrap();
@@ -1560,13 +1576,181 @@ mod tests {
             .import_operations(room_id, vec![acceptance.clone()], Vec::new())
             .unwrap();
         assert!(report.admitted.contains(&acceptance.unsigned.operation_id));
-        member_account_id
+        AdmittedMember {
+            _dir: member_dir,
+            app: member_app,
+            unlocked: member_unlocked,
+            account_id: member_account_id,
+            endpoint_id: member_identity.iroh_endpoint_id(),
+        }
+    }
+
+    fn revoke_member_endpoint(fixture: &ScopedAttachmentFixture, member: &AdmittedMember) {
+        use hub_core::{
+            governance::{DeviceAuthorizedPayload, GovernanceRefs},
+            wire::WireVersion,
+        };
+        use hub_crypto::{VaultPassword, VaultRecordKind};
+        let authority = member
+            .app
+            .scoped_rooms()
+            .local_account_authority(fixture.room_id)
+            .unwrap();
+        let highest = authority
+            .governance()
+            .reduction()
+            .accepted
+            .iter()
+            .map(|operation| operation.logical_height)
+            .max()
+            .unwrap();
+        let root = member
+            .app
+            .store()
+            .vault()
+            .unlock_root_password(
+                hub_store::VaultKey::new(member.account_id, VaultRecordKind::Root),
+                &VaultPassword::new("s23c1-content-serve-member"),
+                system_now_ms().unwrap(),
+            )
+            .unwrap();
+        let replacement = hub_crypto::DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+        let addition = root
+            .root()
+            .authorize_device_payload(
+                DeviceAuthorizedPayload {
+                    version: WireVersion::new(),
+                    device_id: replacement.device_id(),
+                    device_generation: replacement.generation(),
+                    signing_public_key: replacement.signing_key().public_key(),
+                    encryption_public_key: replacement.encryption_key().public_key(),
+                    iroh_endpoint_id: IrohEndpointId::from_bytes([0xf4; 32]),
+                    mailbox_inbox_id: authority.governance().reduction().mailbox_inbox_id.unwrap(),
+                },
+                authority
+                    .current_manifest()
+                    .id_body
+                    .governance_heads
+                    .clone(),
+                highest + 1,
+            )
+            .unwrap();
+        let device = member.unlocked.signing_device();
+        let revoke = root
+            .root()
+            .revoke_device(
+                device.device_id(),
+                device.generation(),
+                0,
+                None,
+                GovernanceRefs::new(vec![addition.unsigned.governance_op_id]).unwrap(),
+                highest + 2,
+            )
+            .unwrap();
+        root.lock();
+        let mut operations = authority.governance_envelopes().to_vec();
+        operations.extend([addition, revoke]);
+        let closure =
+            hub_viewbase::ValidatedGovernanceClosure::validate(member.account_id, operations)
+                .unwrap();
+        let revoked = hub_room::AcceptedRoomAccountAuthority::new(
+            fixture.room_id,
+            member.account_id,
+            closure.manifest_authority_commitment().clone(),
+            closure.operations().to_vec(),
+            Vec::new(),
+        )
+        .unwrap();
+        fixture
+            .app
+            .scoped_rooms()
+            .register_account_authority(Arc::new(revoked));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn scoped_attachment_transfer_rejects_a_requester_endpoint_revoked_after_admission() {
+        let fixture = setup_scoped_attachment_fixture().await;
+        let member = admit_member(&fixture);
+        reserve_fixture_permit(&fixture, member.account_id, member.endpoint_id);
+        let signals = allowed_signals();
+        let request = whole_blob_get_request(fixture.reference.ciphertext_blob_hash);
+        let admission = admit_get(
+            &fixture.app,
+            &fixture.blobs,
+            &signals,
+            Arc::new(AtomicU16::new(0)),
+            Some(member.endpoint_id),
+            &request,
+        )
+        .await
+        .expect("current member endpoint admitted");
+        let cursor = Arc::new(Mutex::new(Instant::now()));
+        tokio::time::advance(SCOPED_REVALIDATE_INTERVAL).await;
+        assert_eq!(
+            throttle(
+                &fixture.app,
+                *signals.borrow(),
+                0,
+                Some(admission.active_request()),
+                16 * 1024,
+                Arc::clone(&cursor)
+            )
+            .await,
+            Ok(())
+        );
+        revoke_member_endpoint(&fixture, &member);
+        // No other scope/custody/current-reference changed: the endpoint alone loses authority.
+        assert!(
+            fixture
+                .app
+                .scoped_rooms()
+                .channel_access_grants(fixture.room_id, fixture.channel_id)
+                .unwrap()
+                .iter()
+                .any(|(_, (grantee, _))| *grantee == RoomChannelAccessGrantee::Everyone)
+        );
+        tokio::time::advance(SCOPED_REVALIDATE_INTERVAL).await;
+        assert_eq!(
+            throttle(
+                &fixture.app,
+                *signals.borrow(),
+                0,
+                Some(admission.active_request()),
+                16 * 1024,
+                Arc::clone(&cursor)
+            )
+            .await,
+            Err(AbortReason::Permission)
+        );
+        assert!(!admission.scoped.as_ref().unwrap().revalidate(&fixture.app));
+        admission.release(&fixture.app).await;
+    }
+
+    #[tokio::test]
+    async fn scoped_attachment_permit_for_an_unknown_requester_endpoint_is_refused() {
+        let fixture = setup_scoped_attachment_fixture().await;
+        let unknown = IrohEndpointId::from_bytes([0xf5; 32]);
+        assert_ne!(unknown, fixture.endpoint_id());
+        reserve_fixture_permit(&fixture, fixture.account_id, unknown);
+        let result = admit_get(
+            &fixture.app,
+            &fixture.blobs,
+            &allowed_signals(),
+            Arc::new(AtomicU16::new(0)),
+            Some(unknown),
+            &whole_blob_get_request(fixture.reference.ciphertext_blob_hash),
+        )
+        .await;
+        assert!(
+            result.is_err(),
+            "membership cannot authorize an unregistered endpoint"
+        );
     }
 
     #[tokio::test]
     async fn scoped_attachment_permit_is_spent_exactly_once() {
         let fixture = setup_scoped_attachment_fixture().await;
-        let endpoint_id = IrohEndpointId::from_bytes([0xa1; 32]);
+        let endpoint_id = fixture.endpoint_id();
         reserve_fixture_permit(&fixture, fixture.account_id, endpoint_id);
 
         let signals = allowed_signals();
@@ -1627,7 +1811,7 @@ mod tests {
     #[tokio::test]
     async fn scoped_attachment_get_from_a_different_endpoint_is_refused() {
         let fixture = setup_scoped_attachment_fixture().await;
-        let granted_endpoint_id = IrohEndpointId::from_bytes([0xa4; 32]);
+        let granted_endpoint_id = fixture.endpoint_id();
         let other_endpoint_id = IrohEndpointId::from_bytes([0xa5; 32]);
         reserve_fixture_permit(&fixture, fixture.account_id, granted_endpoint_id);
 
@@ -1666,7 +1850,7 @@ mod tests {
     #[tokio::test]
     async fn scoped_attachment_permit_for_a_deleted_attachment_is_refused_at_serve_time() {
         let fixture = setup_scoped_attachment_fixture().await;
-        let endpoint_id = IrohEndpointId::from_bytes([0xa6; 32]);
+        let endpoint_id = fixture.endpoint_id();
         reserve_fixture_permit(&fixture, fixture.account_id, endpoint_id);
 
         // The message the permit's own origin depends on is deleted *after*
@@ -1712,8 +1896,9 @@ mod tests {
     async fn scoped_attachment_transfer_is_rejected_when_channel_access_is_revoked_after_admission()
     {
         let fixture = setup_scoped_attachment_fixture().await;
-        let member_account_id = admit_member(&fixture);
-        let endpoint_id = IrohEndpointId::from_bytes([0xa7; 32]);
+        let member = admit_member(&fixture);
+        let member_account_id = member.account_id;
+        let endpoint_id = member.endpoint_id;
         reserve_fixture_permit(&fixture, member_account_id, endpoint_id);
 
         let signals = allowed_signals();
@@ -1865,7 +2050,7 @@ mod tests {
     async fn a_copy_is_served_only_while_resharing_is_on_and_not_paused() {
         let fixture = setup_scoped_attachment_fixture().await;
         make_copy(&fixture);
-        let endpoint_id = IrohEndpointId::from_bytes([0xb1; 32]);
+        let endpoint_id = fixture.endpoint_id();
         reserve_fixture_permit(&fixture, fixture.account_id, endpoint_id);
         let signals = allowed_signals();
         let active = Arc::new(AtomicU16::new(0));
@@ -1896,7 +2081,7 @@ mod tests {
     #[tokio::test]
     async fn own_uploads_are_served_whatever_the_settings_say() {
         let fixture = setup_scoped_attachment_fixture().await;
-        let endpoint_id = IrohEndpointId::from_bytes([0xb2; 32]);
+        let endpoint_id = fixture.endpoint_id();
         reserve_fixture_permit(&fixture, fixture.account_id, endpoint_id);
         change_policy(&fixture, |policy| {
             policy.enabled = false;
@@ -1937,7 +2122,7 @@ mod tests {
 
         let fixture = setup_scoped_attachment_fixture().await;
         make_copy(&fixture);
-        let endpoint_id = IrohEndpointId::from_bytes([0xb3; 32]);
+        let endpoint_id = fixture.endpoint_id();
         reserve_fixture_permit(&fixture, fixture.account_id, endpoint_id);
         let active = Arc::new(AtomicU16::new(0));
 
@@ -1957,7 +2142,7 @@ mod tests {
     async fn the_transfer_limit_refuses_a_copy_beyond_it_and_zero_means_never() {
         let fixture = setup_scoped_attachment_fixture().await;
         make_copy(&fixture);
-        let endpoint_id = IrohEndpointId::from_bytes([0xb4; 32]);
+        let endpoint_id = fixture.endpoint_id();
         reserve_fixture_permit(&fixture, fixture.account_id, endpoint_id);
         let signals = allowed_signals();
 
@@ -1983,7 +2168,7 @@ mod tests {
     async fn a_copy_is_throttled_to_the_upload_rate_and_zero_stops_it() {
         let fixture = setup_scoped_attachment_fixture().await;
         make_copy(&fixture);
-        let endpoint_id = IrohEndpointId::from_bytes([0xb5; 32]);
+        let endpoint_id = fixture.endpoint_id();
         reserve_fixture_permit(&fixture, fixture.account_id, endpoint_id);
         let signals = allowed_signals();
         let active = Arc::new(AtomicU16::new(0));

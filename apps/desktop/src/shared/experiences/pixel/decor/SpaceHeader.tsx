@@ -14,6 +14,7 @@ import { useMemo, type CSSProperties } from "react";
 import { useStore } from "zustand";
 
 import { SpaceHeaderIcon } from "../../../../features/scopedSpaces/SpaceHeaderIcon";
+import { SpaceHeaderPhoto } from "../../../../features/scopedSpaces/SpaceHeaderPhoto";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
@@ -36,7 +37,7 @@ const SCENE_COLS = 60;
 const SCENE_ROWS = 34;
 const SCENE_CELL_PX = 5;
 
-function PlaceArt({ place }: { place: SpaceHeaderProps["place"] }) {
+function PlaceArt({ place, spaceId }: { place: SpaceHeaderProps["place"]; spaceId: string }) {
   const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
   const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
   const grid = useMemo(
@@ -50,11 +51,14 @@ function PlaceArt({ place }: { place: SpaceHeaderProps["place"] }) {
       backgroundPosition: framing.position,
       backgroundSize: framing.size,
     } as CSSProperties;
-    return <span data-scope="space-header" data-part="art" data-artwork={place.id} aria-hidden="true" style={style} />;
+    return <span data-scope="space-header" data-part="art" data-artwork={place.id} aria-hidden="true" style={style}>
+      <SpaceHeaderPhoto spaceId={spaceId} />
+    </span>;
   }
   return (
     <span data-scope="space-header" data-part="art" aria-hidden="true">
       {grid !== null && <PixelCanvas grid={grid} cell={snappedCell(SCENE_CELL_PX, dpr)} scope="space-header" part="scene" />}
+      <SpaceHeaderPhoto spaceId={spaceId} />
     </span>
   );
 }
@@ -80,7 +84,7 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
   return (
     <div data-scope="space-header" data-part="root" data-status={status} data-members={members === null ? undefined : ""}>
       <div data-scope="space-header" data-part="place">
-        <PlaceArt place={place} />
+        <PlaceArt place={place} spaceId={space.id} />
         {(status === "refreshing" || status === "error") && (
           <p data-scope="space-header" data-part="sign" data-state={status} role="status">
             <RefreshCw size={12} aria-hidden="true" />

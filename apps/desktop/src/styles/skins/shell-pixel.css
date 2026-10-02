@@ -79,8 +79,7 @@
   --pixel-tile-band-2: #c3ddf3;
   --pixel-tile-band-3: #fff0c9;
   --pixel-tile-band-4: #d9f4e2;
-  /* The dithered fade-out edge (--dither-edge, 8 x 24, repeat-x) and the dither masks. */
-  --pixel-dither-edge: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='24' shape-rendering='crispEdges'%3E%3Crect width='8' height='4'/%3E%3Crect y='4' width='4' height='4'/%3E%3Crect y='8' width='4' height='4'/%3E%3Crect x='4' y='12' width='4' height='4'/%3E%3Crect y='16' width='4' height='4'/%3E%3C/svg%3E");
+  /* CSS-only dither masks; the header's 8 x 24 edge is drawn with gradients below. */
   --pixel-m25: conic-gradient(from 90deg at calc(2 * var(--hub-px)) calc(2 * var(--hub-px)), #000 25%, transparent 0) 0 0 / calc(4 * var(--hub-px)) calc(4 * var(--hub-px));
   --pixel-m50: repeating-conic-gradient(#000 0 25%, transparent 0 50%) 0 0 / calc(4 * var(--hub-px)) calc(4 * var(--hub-px));
   --pixel-m75: conic-gradient(from 90deg at calc(2 * var(--hub-px)) calc(2 * var(--hub-px)), transparent 25%, #000 0) 0 0 / calc(4 * var(--hub-px)) calc(4 * var(--hub-px));
@@ -148,7 +147,6 @@
   --pixel-tile-band-2: #163a55;
   --pixel-tile-band-3: #3a321c;
   --pixel-tile-band-4: #15392a;
-  --pixel-dither-edge: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='24' shape-rendering='crispEdges'%3E%3Crect width='8' height='4'/%3E%3Crect y='4' width='4' height='4'/%3E%3Crect y='8' width='4' height='4'/%3E%3Crect x='4' y='12' width='4' height='4'/%3E%3Crect y='16' width='4' height='4'/%3E%3C/svg%3E");
   --pixel-m25: conic-gradient(from 90deg at calc(2 * var(--hub-px)) calc(2 * var(--hub-px)), #000 25%, transparent 0) 0 0 / calc(4 * var(--hub-px)) calc(4 * var(--hub-px));
   --pixel-m50: repeating-conic-gradient(#000 0 25%, transparent 0 50%) 0 0 / calc(4 * var(--hub-px)) calc(4 * var(--hub-px));
   --pixel-m75: conic-gradient(from 90deg at calc(2 * var(--hub-px)) calc(2 * var(--hub-px)), transparent 25%, #000 0) 0 0 / calc(4 * var(--hub-px)) calc(4 * var(--hub-px));
@@ -1053,17 +1051,23 @@
   background: var(--pixel-place);
 }
 
-/* The art fades into the panel through the dithered edge (`--dither-edge`, 24 px, repeat-x). */
+/* Hard-cell 8 x 24 dither edge, with no image request under the native CSP. */
 .hub-exp-pixel [data-scope="space-header"][data-part="art"] {
   position: absolute;
   inset: 0 0 -1px;
   background-repeat: no-repeat;
   -webkit-mask:
     linear-gradient(#000 0 0) top / 100% calc(100% - 24px) no-repeat,
-    var(--pixel-dither-edge) bottom / 8px 24px repeat-x;
+    linear-gradient(#000 0 0) left bottom 20px / 100% 4px no-repeat,
+    repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 8px) left bottom 12px / 8px 8px repeat-x,
+    repeating-linear-gradient(90deg, transparent 0 4px, #000 4px 8px) left bottom 8px / 8px 4px repeat-x,
+    repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 8px) left bottom 4px / 8px 4px repeat-x;
   mask:
     linear-gradient(#000 0 0) top / 100% calc(100% - 24px) no-repeat,
-    var(--pixel-dither-edge) bottom / 8px 24px repeat-x;
+    linear-gradient(#000 0 0) left bottom 20px / 100% 4px no-repeat,
+    repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 8px) left bottom 12px / 8px 8px repeat-x,
+    repeating-linear-gradient(90deg, transparent 0 4px, #000 4px 8px) left bottom 8px / 8px 4px repeat-x,
+    repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 8px) left bottom 4px / 8px 4px repeat-x;
 }
 
 .hub-exp-pixel [data-scope="space-header"][data-part="scene"] {

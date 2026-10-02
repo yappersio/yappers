@@ -977,7 +977,7 @@ enum RuntimeCommand {
     /// [`ScopedRoomSessionRuntime::request_attachment_permit`]'s own doc.
     RequestAttachmentPermit {
         room_id: RoomId,
-        peer_account_id: AccountId,
+        peer: SessionPeer,
         origin_operation_id: RoomOperationId,
         chunk_ranges: SpaceBlobChunkRanges,
         reply: oneshot::Sender<
@@ -993,6 +993,10 @@ enum RuntimeCommand {
     ConnectedPeers {
         room_id: RoomId,
         reply: oneshot::Sender<Vec<AccountId>>,
+    },
+    ConnectedAttachmentProviders {
+        room_id: RoomId,
+        reply: oneshot::Sender<Vec<ScopedAttachmentProvider>>,
     },
     /// ADR 0055 plan slice S27, owner decision 24: ensure a session with one
     /// specific `(room_id, peer_account_id)`, outside the ordinary fan-out
@@ -1233,11 +1237,43 @@ impl ScopedRoomSessionRuntime {
         origin_operation_id: RoomOperationId,
         chunk_ranges: SpaceBlobChunkRanges,
     ) -> Result<ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError> {
+        self.request_attachment_permit_peer(
+            room_id,
+            SessionPeer::Member(peer_account_id),
+            origin_operation_id,
+            chunk_ranges,
+        )
+        .await
+    }
+
+    pub(crate) async fn request_attachment_permit_from_provider(
+        &self,
+        room_id: RoomId,
+        provider: ScopedAttachmentProvider,
+        origin_operation_id: RoomOperationId,
+        chunk_ranges: SpaceBlobChunkRanges,
+    ) -> Result<ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError> {
+        self.request_attachment_permit_peer(
+            room_id,
+            provider.peer,
+            origin_operation_id,
+            chunk_ranges,
+        )
+        .await
+    }
+
+    async fn request_attachment_permit_peer(
+        &self,
+        room_id: RoomId,
+        peer: SessionPeer,
+        origin_operation_id: RoomOperationId,
+        chunk_ranges: SpaceBlobChunkRanges,
+    ) -> Result<ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError> {
         let (reply, reply_rx) = oneshot::channel();
         self.commands
             .send(RuntimeCommand::RequestAttachmentPermit {
                 room_id,
-                peer_account_id,
+                peer,
                 origin_operation_id,
                 chunk_ranges,
                 reply,
@@ -1266,6 +1302,25 @@ impl ScopedRoomSessionRuntime {
         if self
             .commands
             .send(RuntimeCommand::ConnectedPeers { room_id, reply })
+            .await
+            .is_err()
+        {
+            return Vec::new();
+        }
+        reply_rx.await.unwrap_or_default()
+    }
+
+    /// Current authenticated member and sibling sessions that can serve retained ciphertext.
+    /// This internal provider handle preserves the actual sibling device instead of pretending
+    /// it is a remote member account. Existing account-only callers keep their old contract.
+    pub(crate) async fn connected_attachment_providers(
+        &self,
+        room_id: RoomId,
+    ) -> Vec<ScopedAttachmentProvider> {
+        let (reply, reply_rx) = oneshot::channel();
+        if self
+            .commands
+            .send(RuntimeCommand::ConnectedAttachmentProviders { room_id, reply })
             .await
             .is_err()
         {
@@ -1512,6 +1567,18 @@ impl SessionEnd {
 pub(super) enum SessionPeer {
     Member(AccountId),
     Sibling(DeviceId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ScopedAttachmentProvider {
+    peer: SessionPeer,
+    account_id: AccountId,
+}
+
+impl ScopedAttachmentProvider {
+    pub(crate) const fn account_id(self) -> AccountId {
+        self.account_id
+    }
 }
 
 impl SessionPeer {
@@ -2506,12 +2573,12 @@ async fn run(
                     }
                     Some(RuntimeCommand::RequestAttachmentPermit {
                         room_id,
-                        peer_account_id,
+                        peer,
                         origin_operation_id,
                         chunk_ranges,
                         reply,
                     }) => {
-                        let key = (room_id, SessionPeer::Member(peer_account_id));
+                        let key = (room_id, peer);
                         match live_session(&sessions, key) {
                             Some(entry) => {
                                 let requester = entry.handle.attachment_permit_requester();
@@ -2538,6 +2605,15 @@ async fn run(
                             .filter_map(|((_, peer, _), _)| peer.member())
                             .collect();
                         let _ = reply.send(peers.into_iter().collect());
+                    }
+                    Some(RuntimeCommand::ConnectedAttachmentProviders { room_id, reply }) => {
+                        let peers: BTreeSet<SessionPeer> = sessions.iter()
+                            .filter(|((session_room_id, _, _), entry)| *session_room_id == room_id && !entry.handle.is_finished())
+                            .map(|((_, peer, _), _)| *peer).collect();
+                        let providers = peers.into_iter().map(|peer| ScopedAttachmentProvider {
+                            peer, account_id: peer.member().unwrap_or(local_account_id),
+                        }).collect();
+                        let _ = reply.send(providers);
                     }
                     // ADR 0055 plan slice S27: see
                     // `ScopedRoomSessionRuntime::ensure_session_with`'s own

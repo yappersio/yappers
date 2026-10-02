@@ -25,6 +25,12 @@
 //! [`super::projection::ScopedRoomUseCases::channel_has_live_attachment_reference`]'s
 //! own "Key material" doc for exactly why that stays correct.
 //!
+//! Live grants and GET/transfer revalidation additionally require the
+//! authenticated requester endpoint in its current account manifest. This
+//! applies to ordinary members and same-account sibling devices alike;
+//! a once-authenticated device cannot keep serving a reserved permit after
+//! revocation. The read-only origin resolver below retains its four conditions.
+//!
 //! # The four grant conditions, in the order they are checked
 //!
 //! 1. `origin_operation_id` resolves, in this device's content index, to an
@@ -349,6 +355,17 @@ impl ScopedRoomUseCases {
         local_device: &DeviceKeyBundle,
         now_ms: u64,
     ) -> Result<RoomScopedAttachmentPermitResult, ScopedRoomError> {
+        // Membership is not enough: a device revoked after session authentication must
+        // neither reserve nor consume a fresh attachment permit under its old endpoint.
+        if !self.scoped_attachment_requester_endpoint_is_active(
+            room_id,
+            peer_account_id,
+            peer_endpoint_id,
+        )? {
+            return Ok(RoomScopedAttachmentPermitResult::Refused(
+                RoomScopedAttachmentPermitRefusal::SCOPE_NOT_VISIBLE,
+            ));
+        }
         let outcome = self.resolve_scoped_attachment_permit(
             room_id,
             peer_account_id,
@@ -418,13 +435,19 @@ impl ScopedRoomUseCases {
     /// freshly resolved facts to match exactly what the permit recorded.
     /// `pub(crate)`: `crate::content_serve` (outside `scoped_room`) is this
     /// method's only caller, at serve time, to revalidate what a permit's
-    /// own TTL window could have let change -- deletion and lost channel
-    /// access are exactly the two facts a fresh call to
-    /// [`Self::resolve_scoped_attachment_permit`] re-checks from scratch.
+    /// own TTL window could have let change: requester device revocation,
+    /// deletion/replacement, custody and current scope access.
     pub(crate) fn revalidate_scoped_attachment_permit(
         &self,
         authority: &ScopedAttachmentPermitAuthority,
     ) -> Result<bool, ScopedRoomError> {
+        if !self.scoped_attachment_requester_endpoint_is_active(
+            authority.room_id,
+            authority.requester_account_id,
+            authority.requester_endpoint_id,
+        )? {
+            return Ok(false);
+        }
         // `None`: `crate::content_serve` has no device key to give -- see
         // `channel_has_live_attachment_reference`'s own "Key material" doc
         // for why that stays correct here.
@@ -452,5 +475,24 @@ impl ScopedRoomUseCases {
                 false
             }
         })
+    }
+
+    fn scoped_attachment_requester_endpoint_is_active(
+        &self,
+        room_id: RoomId,
+        account_id: AccountId,
+        endpoint_id: IrohEndpointId,
+    ) -> Result<bool, ScopedRoomError> {
+        match self.resolve_authority(room_id, account_id) {
+            Ok(authority) => Ok(authority
+                .current_manifest()
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .any(|device| device.iroh_endpoint_id == endpoint_id)),
+            Err(ScopedRoomError::AuthorityUnavailable { .. }) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 }

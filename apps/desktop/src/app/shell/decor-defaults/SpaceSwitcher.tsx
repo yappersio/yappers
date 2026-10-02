@@ -46,7 +46,7 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
         <button type="button" data-scope="switcher" data-part="item" {...bindings}>
           <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
             <span data-scope="switcher" data-part="thumb">
-              {item.avatar !== null && item.avatar.available ? (
+              {item.avatar !== null ? (
                 <ScopedSpaceAvatar spaceId={item.spaceId} name={item.name} avatar={item.avatar} size="compact" />
               ) : (
                 <span
