@@ -1,7 +1,7 @@
 // Identity strip (design-system 9.7): the bottom of the nav column -- your
 // avatar (generated art) with a presence square, and a button with your
 // display name, a secondary line (your status text, else "This device") and
-// this device's node id, which opens Edit profile; then the lock button
+// a separate friend-code action (T65); then the lock button
 // (only while an app password is set; test round 1, T30) and Settings. Mute
 // and Deafen live in the voice panel above it while this device is in a voice
 // channel (owner 2026-09-28: the strip no longer repeats them). The presence
@@ -9,32 +9,96 @@
 // network runs.
 
 import { Settings } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
+import { useStore } from "zustand";
 
 import type { ProfileSnapshot } from "../../bridge/backend";
 import { LockButton } from "../../features/lock/LockButton";
+import { currentFriendCodes, useCurrentFriendCode, type CurrentFriendCodeEntry } from "../../features/people/currentFriendCodeStore";
+import { screenShareStore } from "../../features/screenShare/screenShareStore";
 import { useI18n } from "../../i18n/I18nProvider";
 import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { toast } from "../../shared/ui/overlay/toast";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { buildSettingsRoute, productLocationState } from "../router/routeDescriptors";
-import { nodeLabel } from "./StatusPill";
+import { copyIdentityFriendCode } from "./identityFriendCodeActions";
 
 export interface IdentityStripProps {
   accountId: string;
   profile: ProfileSnapshot | null;
-  /** This device's id, printed as its node id; `null` while unknown. */
+  /** Retained in the caller's device context; the strip shows a friend code instead. */
   deviceId: string | null;
   /** Whether this device's network runs (the presence square); `null` while unknown. */
   online: boolean | null;
 }
 
-export function IdentityStrip({ accountId, profile, deviceId, online }: IdentityStripProps) {
+/** A stable third line; a masked view has no code in text, accessible names or attributes. */
+export function IdentityFriendCodeControl({ entry, masked, copying = false, onAction }: {
+  entry: CurrentFriendCodeEntry | null; masked: boolean; copying?: boolean; onAction(): void;
+}) {
+  const { messages } = useI18n();
+  const text = messages.shell.identity;
+  const code = !masked && entry?.phase === "ready" ? entry.code : null;
+  const busy = entry === null || entry.phase === "loading" || entry.phase === "creating" || copying;
+  const label = masked ? text.friendCodeHidden : code !== null ? code :
+    entry === null || entry.phase === "loading" ? text.loadingFriendCode :
+    entry.phase === "creating" ? text.gettingFriendCode :
+    entry.phase === "failed" && entry.action === "peek" ? text.retryFriendCode :
+    text.getFriendCode;
+  return <button type="button" data-scope="identity-strip" data-part="friend-code"
+    data-state={masked ? "masked" : copying ? "copying" : entry?.phase === "ready" && code === null
+      ? "absent" : entry?.phase ?? "loading"}
+    data-type="meta" data-truncate="" translate={code === null ? undefined : "no"}
+    disabled={masked || busy} aria-busy={!masked && busy ? true : undefined}
+    aria-label={code === null ? label : copying ? text.copyingFriendCode : text.copyFriendCode} onClick={onAction}>
+    {label}
+  </button>;
+}
+
+export function IdentityStrip({ accountId, profile, online }: IdentityStripProps) {
   const { messages } = useI18n();
   const navigate = useNavigate();
   const openModal = useUtilityStore((state) => state.openModal);
   const text = messages.shell.identity;
+  const entry = useCurrentFriendCode(accountId);
+  const masked = useStore(screenShareStore, (state) => state.state.live !== null);
+  const [copying, setCopying] = useState(false);
+  const busy = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const activeAccount = useRef(accountId);
+  activeAccount.current = accountId;
+  const readCode = () => {
+    const current = currentFriendCodes.store.getState().entry;
+    return { accountId: mounted.current ? activeAccount.current : "", sharing: screenShareStore.getState().state.live !== null,
+      code: current?.accountId === accountId && current.phase === "ready" ? current.code : null };
+  };
+  const codeAction = () => {
+    if (busy.current || readCode().sharing || activeAccount.current !== accountId) return;
+    const current = currentFriendCodes.store.getState().entry;
+    if (current?.accountId !== accountId) return;
+    if (current.phase === "ready" && current.code !== null) {
+      busy.current = true;
+      setCopying(true);
+      void copyIdentityFriendCode(accountId, current.code, readCode).then((result) => {
+        if (result !== "stale") toast.show({ tone: result === "copied" ? "positive" : "warning",
+          title: result === "copied" ? text.friendCodeCopied : text.friendCodeCopyFailed,
+          dedupeKey: "shell:friend-code-copy", owner: "shell" });
+      }).finally(() => { busy.current = false; setCopying(false); });
+    } else if (current.phase === "failed" && current.action === "peek") {
+      void currentFriendCodes.read(accountId, true);
+    } else if (current.phase === "ready" || current.phase === "failed") {
+      void currentFriendCodes.get(accountId, () => mounted.current && activeAccount.current === accountId &&
+        screenShareStore.getState().state.live === null).then((result) => {
+        if (result === "failed" && mounted.current && activeAccount.current === accountId &&
+          screenShareStore.getState().state.live === null) toast.show({ tone: "warning",
+          title: text.friendCodeGetFailed, dedupeKey: "shell:friend-code-create", owner: "shell" });
+      });
+    }
+  };
   const name = profile?.displayName ?? null;
   const secondary = profile?.status ?? text.thisDevice;
   const shownName = name ?? text.noProfile;
@@ -51,44 +115,42 @@ export function IdentityStrip({ accountId, profile, deviceId, online }: Identity
           {online ? text.online : text.offline}
         </span>
       )}
-      <button
-        type="button"
-        data-scope="identity-strip"
-        data-part="text"
-        aria-label={text.editProfileOf(shownName)}
-        data-focus-origin="profile-trigger"
-        onClick={() =>
-          void openModal({
-            kind: "profile-edit",
-            target: { accountId },
-            origin: "profile-trigger",
-          })
-        }
-      >
-        <span
+      <div data-scope="identity-strip" data-part="text">
+        <button
+          type="button"
           data-scope="identity-strip"
-          data-part="name"
-          data-type="author"
-          data-truncate=""
-          lang={name === null ? undefined : userTextLang(name)}
+          data-part="profile"
+          aria-label={text.editProfileOf(shownName)}
+          data-focus-origin="profile-trigger"
+          onClick={() =>
+            void openModal({
+              kind: "profile-edit",
+              target: { accountId },
+              origin: "profile-trigger",
+            })
+          }
         >
-          {shownName}
-        </span>
-        <span
-          data-scope="identity-strip"
-          data-part="secondary"
-          data-type="meta"
-          data-truncate=""
-          lang={profile?.status == null ? undefined : userTextLang(secondary)}
-        >
-          {secondary}
-        </span>
-        {deviceId !== null && (
-          <span data-scope="identity-strip" data-part="node" data-type="meta" data-numeric="" data-truncate="">
-            {messages.shell.status.node(nodeLabel(deviceId))}
+          <span
+            data-scope="identity-strip"
+            data-part="name"
+            data-type="author"
+            data-truncate=""
+            lang={name === null ? undefined : userTextLang(name)}
+          >
+            {shownName}
           </span>
-        )}
-      </button>
+          <span
+            data-scope="identity-strip"
+            data-part="secondary"
+            data-type="meta"
+            data-truncate=""
+            lang={profile?.status == null ? undefined : userTextLang(secondary)}
+          >
+            {secondary}
+          </span>
+        </button>
+        <IdentityFriendCodeControl entry={entry} masked={masked} copying={copying} onAction={codeAction} />
+      </div>
       <div data-scope="identity-strip" data-part="actions">
         <LockButton />
         <HubIconButton

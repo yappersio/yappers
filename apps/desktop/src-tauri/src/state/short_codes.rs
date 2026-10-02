@@ -34,6 +34,15 @@ pub struct FriendShortCodeResponse {
     code: String,
 }
 
+/// A local peek for the identity strip. The account echo binds a delayed answer to its reader;
+/// absence never generates a code or starts the network.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurrentFriendShortCodeResponse {
+    account_id: String,
+    code: Option<String>,
+}
+
 /// A Space code this device shares.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -124,6 +133,24 @@ fn map_short_code_use_error(error: ShortCodeUseError) -> DesktopStateError {
 }
 
 impl DesktopState {
+    pub async fn current_friend_short_code(
+        &self,
+    ) -> Result<CurrentFriendShortCodeResponse, DesktopStateError> {
+        let _operation = self.operations.lock().await;
+        let super::StartupAccount::Ready(identity) = self.ready_account()? else {
+            return Err(DesktopStateError::FriendNetworkUnavailable);
+        };
+        let code = self
+            .app
+            .short_codes()
+            .current_friend_code()
+            .map_err(map_short_code_use_error)?;
+        Ok(CurrentFriendShortCodeResponse {
+            account_id: encode_id(identity.account_id().as_bytes()),
+            code: code.map(|code| code.display()),
+        })
+    }
+
     /// Refuses unless an account is ready.
     async fn require_ready_account(&self) -> Result<(), DesktopStateError> {
         let _operation = self.operations.lock().await;
@@ -324,4 +351,62 @@ fn space_id_of_link(link_text: &str) -> Result<String, DesktopStateError> {
             .room_id()
     };
     Ok(encode_id(room_id.as_bytes()))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn current_friend_code_peek_refuses_without_a_ready_account() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        assert!(matches!(
+            state.current_friend_short_code().await,
+            Err(DesktopStateError::FriendNetworkUnavailable)
+        ));
+        assert!(!directory.path().join("short-codes.v1").exists());
+    }
+
+    #[tokio::test]
+    async fn current_friend_code_peek_is_local_nullable_account_bound_and_does_not_create_a_book() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        let super::super::StartupAccount::Ready(identity) = state.ready_account().unwrap() else {
+            panic!("ready account");
+        };
+        let _held_network = state.network.lock().await;
+        for _ in 0..2 {
+            let response = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                state.current_friend_short_code(),
+            )
+            .await
+            .expect("a local peek never waits for the network")
+            .unwrap();
+            let response = serde_json::to_value(response).unwrap();
+            assert_eq!(
+                response,
+                serde_json::json!({"accountId": encode_id(identity.account_id().as_bytes()), "code": null})
+            );
+        }
+        assert!(!directory.path().join("short-codes.v1").exists());
+        assert_eq!(state.app.short_codes().current_friend_code().unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn current_friend_code_peek_preserves_an_unreadable_book_instead_of_regenerating() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("short-codes.v1");
+        let old = b"unreadable existing short code book";
+        std::fs::write(&path, old).unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        assert!(matches!(
+            state.current_friend_short_code().await,
+            Err(DesktopStateError::ShortCodeFailed)
+        ));
+        assert_eq!(std::fs::read(path).unwrap(), old);
+    }
 }

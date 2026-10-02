@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   createSpaceShortCode,
+  currentFriendShortCode,
   friendShortCode,
   joinSpaceByCode,
   requestFriendByCode,
@@ -44,6 +45,33 @@ describe("the friend code", () => {
     await expect(friendShortCode()).rejects.toThrow("code is invalid");
     vi.mocked(invoke).mockResolvedValue({ code: "4XH2K-9MQ7U" });
     await expect(friendShortCode()).rejects.toThrow("code is invalid");
+  });
+});
+
+describe("the local current friend code", () => {
+  it("reads a present or absent code with account ownership and calls only the local peek", async () => {
+    for (const code of [null, "4XH2K-9MQ7R"]) {
+      vi.mocked(invoke).mockResolvedValue({ accountId: ACCOUNT_ID, code });
+      await expect(currentFriendShortCode(ACCOUNT_ID)).resolves.toEqual({ accountId: ACCOUNT_ID, code });
+    }
+    expect(invoke).toHaveBeenCalledWith("current_friend_short_code");
+    expect(vi.mocked(invoke).mock.calls.every(([command]) => command === "current_friend_short_code")).toBe(true);
+  });
+
+  it("rejects another account's late answer", async () => {
+    vi.mocked(invoke).mockResolvedValue({ accountId: "f".repeat(64), code: "4XH2K-9MQ7R" });
+    await expect(currentFriendShortCode(ACCOUNT_ID)).rejects.toThrow("account is stale");
+  });
+
+  it("rejects malformed local replies and invalid account ids before an IPC call", async () => {
+    await expect(currentFriendShortCode("wrong")).rejects.toThrow("expectedAccountId is invalid");
+    expect(invoke).not.toHaveBeenCalled();
+    for (const response of [{ accountId: ACCOUNT_ID, code: "bad" },
+      { accountId: ACCOUNT_ID }, { accountId: "wrong", code: null },
+      { accountId: ACCOUNT_ID, code: null, secret: "unexpected" }]) {
+      vi.mocked(invoke).mockResolvedValue(response);
+      await expect(currentFriendShortCode(ACCOUNT_ID)).rejects.toThrow("invalid");
+    }
   });
 });
 

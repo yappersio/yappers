@@ -1251,39 +1251,20 @@
     box-shadow: 0 0 0 2.5px var(--horizon-cutout);
   }
 
-  /* .me-text: the name over one line of the status and this device (a middle dot between) */
+  /* Profile and code occupy three compact lines in the identity card. */
   [data-scope="identity-strip"][data-part="text"] {
-    grid-template-columns: auto minmax(0, 1fr);
-    grid-template-areas:
-      "name name"
-      "secondary node";
+    grid-template-columns: minmax(0, 1fr);
     align-content: center;
-    column-gap: 5px;
+    row-gap: 0;
   }
 
   [data-scope="identity-strip"][data-part="name"] {
-    grid-area: name;
     color: var(--hub-text-primary);
     font: 600 14px/18px var(--hub-font-ui);
   }
 
-  [data-scope="identity-strip"]:is([data-part="secondary"], [data-part="node"]) {
-    color: var(--hub-text-tertiary);
-    font: 400 12px/16px var(--hub-font-ui);
-  }
-
   [data-scope="identity-strip"][data-part="secondary"] {
-    grid-area: secondary;
-  }
-
-  [data-scope="identity-strip"][data-part="node"] {
-    grid-area: node;
-    font: 400 10.5px/16px var(--hub-font-mono);
-  }
-
-  [data-scope="identity-strip"][data-part="node"]::before {
-    content: "\00b7";
-    margin-inline-end: 5px;
+    color: var(--hub-text-tertiary);
     font: 400 12px/16px var(--hub-font-ui);
   }
 

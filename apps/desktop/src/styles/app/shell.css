@@ -912,8 +912,14 @@
   background: var(--hub-positive);
 }
 
-/* The name, status and node id: one button that opens Edit profile. */
+/* Profile and friend-code actions are separate buttons in the same text column. */
 [data-scope="identity-strip"][data-part="text"] {
+  display: grid;
+  align-content: center;
+  min-width: 0;
+}
+
+[data-scope="identity-strip"]:is([data-part="profile"], [data-part="friend-code"]) {
   display: grid;
   min-width: 0;
   padding: 0;
@@ -926,8 +932,19 @@
   cursor: pointer;
 }
 
-[data-scope="identity-strip"][data-part="node"] {
+[data-scope="identity-strip"][data-part="friend-code"] {
   color: var(--hub-text-tertiary);
+  font: 400 11px/14px var(--hub-font-mono);
+  min-block-size: 14px;
+  justify-items: start;
+}
+
+[data-scope="identity-strip"][data-part="friend-code"]:not(:disabled):hover {
+  color: var(--hub-accent-ink);
+}
+
+[data-scope="identity-strip"][data-part="friend-code"]:disabled {
+  cursor: default;
 }
 
 [data-scope="identity-strip"][data-part="name"] {

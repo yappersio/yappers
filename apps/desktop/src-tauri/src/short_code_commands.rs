@@ -8,10 +8,17 @@ use tauri::{AppHandle, State};
 
 use crate::commands::{CommandError, emit_friend_result};
 use crate::state::{
-    DesktopState, FriendControlResponse, FriendShortCodeResponse, ResolvedShortCodeResponse,
-    RevokeSpaceShortCodeResponse, ScopedRedeemJoinLinkResponse, SpaceShortCodeDto,
-    SpaceShortCodesResponse,
+    CurrentFriendShortCodeResponse, DesktopState, FriendControlResponse, FriendShortCodeResponse,
+    ResolvedShortCodeResponse, RevokeSpaceShortCodeResponse, ScopedRedeemJoinLinkResponse,
+    SpaceShortCodeDto, SpaceShortCodesResponse,
 };
+
+#[tauri::command]
+pub async fn current_friend_short_code(
+    state: State<'_, DesktopState>,
+) -> Result<CurrentFriendShortCodeResponse, CommandError> {
+    state.current_friend_short_code().await.map_err(Into::into)
+}
 
 #[tauri::command]
 pub async fn friend_short_code(

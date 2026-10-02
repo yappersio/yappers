@@ -173,8 +173,8 @@ pub use screen_share::{
     StreamPeerDto,
 };
 pub use short_codes::{
-    FriendShortCodeResponse, ResolvedShortCodeResponse, RevokeSpaceShortCodeResponse,
-    SpaceShortCodeDto, SpaceShortCodesResponse,
+    CurrentFriendShortCodeResponse, FriendShortCodeResponse, ResolvedShortCodeResponse,
+    RevokeSpaceShortCodeResponse, SpaceShortCodeDto, SpaceShortCodesResponse,
 };
 
 pub struct DesktopState {

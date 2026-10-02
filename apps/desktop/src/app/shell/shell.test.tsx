@@ -435,12 +435,13 @@ describe("shell route", () => {
 describe("identity strip", () => {
   const profile: ProfileSnapshot = { displayName: "Deniz", about: null, status: null, hasAvatar: false, revision: 1 };
 
-  it("shows the name, the second line and the node id in the profile button, then only settings", () => {
+  it("shows the profile and a separate friend-code control, then only settings", () => {
     const html = render(<IdentityStrip accountId="account-a" profile={profile} deviceId="7f3a9c21ab" online />);
     expect(hasPart(html, "identity-strip", "root")).toBe(true);
     expect(html).toContain('aria-label="Your account"');
     expect(html).toContain("This device");
-    expect(html).toContain("Node 7F3A\u00b79C21");
+    expect(html).not.toContain("Node 7F3A\u00b79C21");
+    expect(hasPart(html, "identity-strip", "friend-code")).toBe(true);
     expect(byRole(html, "button", "Deniz. Edit profile")?.attrs["data-focus-origin"]).toBe("profile-trigger");
     // Presence is a dot on the avatar's own corner, and in words for assistive technology.
     expect(hasPart(html, "avatar", "presence")).toBe(true);

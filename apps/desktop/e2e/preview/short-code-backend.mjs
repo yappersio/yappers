@@ -30,6 +30,7 @@ export function previewCode(n) {
 export function shortCodeHandlers(context) {
   const codes = [];
   let made = 0;
+  let friendCode = "4XH2K-9MQ7R";
 
   function live(space) {
     const now = Date.now();
@@ -43,6 +44,17 @@ export function shortCodeHandlers(context) {
   }
 
   return {
+    current_friend_short_code() {
+      return { accountId: context.localAccountId(), code: friendCode };
+    },
+    friend_short_code() {
+      friendCode ??= "4XH2K-9MQ7R";
+      return { code: friendCode };
+    },
+    rotate_friend_short_code() {
+      friendCode = friendCode === "4XH2K-9MQ7R" ? "9ZZZZ-00000" : "4XH2K-9MQ7R";
+      return { code: friendCode };
+    },
     create_space_short_code(args) {
       const space = context.memberSpace(args.spaceId);
       context.requirePermission(space, "invite");

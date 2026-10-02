@@ -13,6 +13,9 @@ import { commandErrorCode, sendDirectMessage, type ActivityItemSnapshot } from "
 import { scopedCancelInvite } from "../bridge/scopedInvitesBridge";
 import {
   createSpaceShortCode,
+  currentFriendShortCode,
+  friendShortCode,
+  rotateFriendShortCode,
   revokeSpaceShortCode,
   spaceShortCodes,
 } from "../bridge/shortCodesBridge";
@@ -48,6 +51,16 @@ function installScoped() {
 
 beforeEach(() => {
   vi.mocked(invoke).mockReset();
+});
+
+describe("the preview's local friend code", () => {
+  it("answers the account-bound local peek and keeps explicit creation and rotation coherent", async () => {
+    installScoped();
+    await expect(currentFriendShortCode(LOCAL)).resolves.toEqual({ accountId: LOCAL, code: "4XH2K-9MQ7R" });
+    await expect(friendShortCode()).resolves.toEqual({ code: "4XH2K-9MQ7R" });
+    await expect(rotateFriendShortCode()).resolves.toEqual({ code: "9ZZZZ-00000" });
+    await expect(currentFriendShortCode(LOCAL)).resolves.toEqual({ accountId: LOCAL, code: "9ZZZZ-00000" });
+  });
 });
 
 describe("the preview's Space codes", () => {

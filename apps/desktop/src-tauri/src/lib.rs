@@ -325,6 +325,7 @@ pub fn run() {
             relay_commands::relay_settings,
             relay_commands::set_relay_settings,
             relay_commands::test_relay,
+            short_code_commands::current_friend_short_code,
             short_code_commands::friend_short_code,
             short_code_commands::rotate_friend_short_code,
             short_code_commands::create_space_short_code,

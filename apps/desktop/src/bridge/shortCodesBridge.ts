@@ -37,6 +37,22 @@ export interface FriendShortCodeResponse {
   code: string;
 }
 
+export interface CurrentFriendShortCodeResponse {
+  accountId: string;
+  code: string | null;
+}
+
+/** Reads the local code without creating or publishing it; refuses an answer for another account. */
+export async function currentFriendShortCode(expectedAccountId: string): Promise<CurrentFriendShortCodeResponse> {
+  assertScopedId(expectedAccountId, "expectedAccountId");
+  const response = record(await invoke<unknown>("current_friend_short_code"), "Current friend short code");
+  exactKeys(response, ["accountId", "code"], "Current friend short code");
+  assertScopedId(response.accountId, "Current friend short code accountId");
+  if (response.accountId !== expectedAccountId) throw new Error("Current friend short code account is stale");
+  if (response.code !== null) assertCode(response.code, FRIEND_CODE_PATTERN, "Current friend short code code");
+  return { accountId: response.accountId, code: response.code };
+}
+
 /** A Space code this device shares: a join link's (`inviteOperationId` null) or an invite's. */
 export interface SpaceShortCode {
   code: string;
