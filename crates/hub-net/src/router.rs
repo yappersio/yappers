@@ -32,6 +32,14 @@ const VALIDATED_HANDSHAKES_PER_WINDOW: usize = 16;
 const VALIDATED_HANDSHAKES_RESERVED_FOR_OTHER_SOURCES: usize = 4;
 const VALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW: usize =
     VALIDATED_HANDSHAKES_PER_WINDOW - VALIDATED_HANDSHAKES_RESERVED_FOR_OTHER_SOURCES;
+// Direct attempts whose source address QUIC has not validated yet (a forged
+// source costs an attacker nothing) have a budget of their own, so they can
+// never use up the validated one. Past it, from one host past its share, or
+// while validated handshakes crowd the window, they get a stateless Retry: a
+// real client answers it with a validated attempt, a forged source never does.
+const UNVALIDATED_HANDSHAKES_PER_WINDOW: usize = 16;
+const UNVALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW: usize = 4;
+const VALIDATED_PRESSURE_THRESHOLD: usize = VALIDATED_HANDSHAKES_PER_WINDOW / 2;
 
 /// Versioned protocols owned by the Hub application.
 ///
@@ -108,23 +116,24 @@ impl HubRouterBuilder {
         let admission = Arc::new(Mutex::new(HandshakeAdmission::new(Instant::now())));
         let local_endpoint_id = endpoint.id();
         Self {
-            // No stateless Retry: its token is bound to the address an Initial came from, and
-            // iroh 1.3's multipath moves a peer between the relay and a direct path while it
-            // connects -- a second connection right after the first found a direct path failed
-            // with "invalid Retry Token" (device pairing on one LAN, 2026-09-30). QUIC's own
-            // anti-amplification limit covers an unvalidated address, and the admission below
-            // bounds handshakes per source.
+            // A stateless Retry only for an unvalidated direct attempt under pressure: its token
+            // is bound to the address an Initial came from, and iroh 1.3's multipath moves a
+            // peer between the relay and a direct path while it connects -- a second
+            // connection right after the first found a direct path failed with "invalid Retry
+            // Token" when every attempt got one (device pairing on one LAN, 2026-09-30). A
+            // relay path is never retried: the relay vouches for its sender.
             inner: Router::builder(endpoint).incoming_filter(Arc::new(move |incoming| {
-                if admission
+                let source = HandshakeSource::from_incoming(incoming);
+                let validated = incoming.remote_addr_validated()
+                    || !matches!(source, Some(HandshakeSource::Ip(_)));
+                match admission
                     .lock()
-                    .map(|mut admission| {
-                        admission.allow_at(Instant::now(), HandshakeSource::from_incoming(incoming))
-                    })
-                    .unwrap_or(false)
+                    .map(|mut admission| admission.decide_at(Instant::now(), source, validated))
+                    .unwrap_or(HandshakeDecision::Ignore)
                 {
-                    IncomingFilterOutcome::Accept
-                } else {
-                    IncomingFilterOutcome::Ignore
+                    HandshakeDecision::Accept => IncomingFilterOutcome::Accept,
+                    HandshakeDecision::Retry => IncomingFilterOutcome::Retry,
+                    HandshakeDecision::Ignore => IncomingFilterOutcome::Ignore,
                 }
             })),
             local_endpoint_id,
@@ -402,8 +411,18 @@ impl std::error::Error for HubRouterBuildError {}
 #[derive(Debug)]
 struct HandshakeAdmission {
     window_start: Instant,
-    accepted: usize,
-    sources: HashMap<HandshakeSource, usize>,
+    validated: usize,
+    unvalidated: usize,
+    validated_sources: HashMap<HandshakeSource, usize>,
+    unvalidated_sources: HashMap<HandshakeSource, usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HandshakeDecision {
+    Accept,
+    /// Ask an unvalidated direct sender to prove its address first.
+    Retry,
+    Ignore,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -427,30 +446,76 @@ impl HandshakeAdmission {
     fn new(now: Instant) -> Self {
         Self {
             window_start: now,
-            accepted: 0,
-            sources: HashMap::new(),
+            validated: 0,
+            unvalidated: 0,
+            validated_sources: HashMap::new(),
+            unvalidated_sources: HashMap::new(),
         }
     }
 
-    fn allow_at(&mut self, now: Instant, source: Option<HandshakeSource>) -> bool {
+    /// `validated`: QUIC validated the source address, or a relay vouches for
+    /// the sender. Only such attempts use the validated budget.
+    fn decide_at(
+        &mut self,
+        now: Instant,
+        source: Option<HandshakeSource>,
+        validated: bool,
+    ) -> HandshakeDecision {
         if now.saturating_duration_since(self.window_start) >= HANDSHAKE_ADMISSION_WINDOW {
             self.window_start = now;
-            self.accepted = 0;
-            self.sources.clear();
+            self.validated = 0;
+            self.unvalidated = 0;
+            self.validated_sources.clear();
+            self.unvalidated_sources.clear();
         }
-        if self.accepted >= VALIDATED_HANDSHAKES_PER_WINDOW {
+        if validated {
+            return if admit(
+                &mut self.validated,
+                &mut self.validated_sources,
+                source,
+                VALIDATED_HANDSHAKES_PER_WINDOW,
+                VALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW,
+            ) {
+                HandshakeDecision::Accept
+            } else {
+                HandshakeDecision::Ignore
+            };
+        }
+        if self.validated >= VALIDATED_PRESSURE_THRESHOLD
+            || !admit(
+                &mut self.unvalidated,
+                &mut self.unvalidated_sources,
+                source,
+                UNVALIDATED_HANDSHAKES_PER_WINDOW,
+                UNVALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW,
+            )
+        {
+            return HandshakeDecision::Retry;
+        }
+        HandshakeDecision::Accept
+    }
+}
+
+/// Counts one attempt into a window budget and its source's share of it.
+fn admit(
+    total: &mut usize,
+    sources: &mut HashMap<HandshakeSource, usize>,
+    source: Option<HandshakeSource>,
+    total_limit: usize,
+    source_limit: usize,
+) -> bool {
+    if *total >= total_limit {
+        return false;
+    }
+    if let Some(source) = source {
+        let count = sources.entry(source).or_default();
+        if *count >= source_limit {
             return false;
         }
-        if let Some(source) = source {
-            let count = self.sources.entry(source).or_default();
-            if *count >= VALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW {
-                return false;
-            }
-            *count += 1;
-        }
-        self.accepted += 1;
-        true
+        *count += 1;
     }
+    *total += 1;
+    true
 }
 
 #[cfg(test)]
@@ -462,10 +527,19 @@ mod tests {
         let start = Instant::now();
         let mut admission = HandshakeAdmission::new(start);
         for _ in 0..VALIDATED_HANDSHAKES_PER_WINDOW {
-            assert!(admission.allow_at(start, None));
+            assert_eq!(
+                admission.decide_at(start, None, true),
+                HandshakeDecision::Accept
+            );
         }
-        assert!(!admission.allow_at(start, None));
-        assert!(admission.allow_at(start + HANDSHAKE_ADMISSION_WINDOW, None));
+        assert_eq!(
+            admission.decide_at(start, None, true),
+            HandshakeDecision::Ignore
+        );
+        assert_eq!(
+            admission.decide_at(start + HANDSHAKE_ADMISSION_WINDOW, None, true),
+            HandshakeDecision::Accept
+        );
     }
 
     #[test]
@@ -476,11 +550,20 @@ mod tests {
         let source_b = HandshakeSource::Relay(iroh::SecretKey::from_bytes(&[9; 32]).public());
 
         for _ in 0..VALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW {
-            assert!(admission.allow_at(start, Some(source_a)));
+            assert_eq!(
+                admission.decide_at(start, Some(source_a), true),
+                HandshakeDecision::Accept
+            );
         }
-        assert!(!admission.allow_at(start, Some(source_a)));
-        assert!(admission.allow_at(start, Some(source_b)));
-        assert!(admission.sources.len() <= VALIDATED_HANDSHAKES_PER_WINDOW);
+        assert_eq!(
+            admission.decide_at(start, Some(source_a), true),
+            HandshakeDecision::Ignore
+        );
+        assert_eq!(
+            admission.decide_at(start, Some(source_b), true),
+            HandshakeDecision::Accept
+        );
+        assert!(admission.validated_sources.len() <= VALIDATED_HANDSHAKES_PER_WINDOW);
     }
 
     #[test]
@@ -492,15 +575,168 @@ mod tests {
         let other = HandshakeSource::Relay(iroh::SecretKey::from_bytes(&[7; 32]).public());
 
         for _ in 0..PRODUCT_NAT_FANOUT_BURST {
-            assert!(admission.allow_at(start, Some(nat)));
+            assert_eq!(
+                admission.decide_at(start, Some(nat), true),
+                HandshakeDecision::Accept
+            );
         }
         for _ in PRODUCT_NAT_FANOUT_BURST..VALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW {
-            assert!(admission.allow_at(start, Some(nat)));
+            assert_eq!(
+                admission.decide_at(start, Some(nat), true),
+                HandshakeDecision::Accept
+            );
         }
-        assert!(!admission.allow_at(start, Some(nat)));
+        assert_eq!(
+            admission.decide_at(start, Some(nat), true),
+            HandshakeDecision::Ignore
+        );
         for _ in 0..VALIDATED_HANDSHAKES_RESERVED_FOR_OTHER_SOURCES {
-            assert!(admission.allow_at(start, Some(other)));
+            assert_eq!(
+                admission.decide_at(start, Some(other), true),
+                HandshakeDecision::Accept
+            );
         }
-        assert!(!admission.allow_at(start, None));
+        assert_eq!(
+            admission.decide_at(start, None, true),
+            HandshakeDecision::Ignore
+        );
+    }
+
+    // R02: only address-validated (or relay-vouched) attempts count against the
+    // validated handshake budget; unvalidated direct attempts have a separate
+    // budget, and past it, or while the validated budget is under pressure,
+    // they get a stateless Retry, never an accept or a silent drop.
+
+    fn ip(index: u32) -> HandshakeSource {
+        HandshakeSource::Ip(std::net::IpAddr::V4(std::net::Ipv4Addr::from(
+            0x0a00_0000 + index,
+        )))
+    }
+
+    fn relay(marker: u8) -> HandshakeSource {
+        HandshakeSource::Relay(iroh::SecretKey::from_bytes(&[marker; 32]).public())
+    }
+
+    #[test]
+    fn forged_unvalidated_attempts_never_consume_the_validated_budget() {
+        let start = Instant::now();
+        let mut admission = HandshakeAdmission::new(start);
+        let mut accepted = 0;
+        for index in 0..1_000 {
+            match admission.decide_at(start, Some(ip(index)), false) {
+                HandshakeDecision::Accept => accepted += 1,
+                HandshakeDecision::Retry => {}
+                HandshakeDecision::Ignore => {
+                    panic!("an unvalidated attempt is answered with Retry")
+                }
+            }
+        }
+        assert_eq!(accepted, UNVALIDATED_HANDSHAKES_PER_WINDOW);
+        // The whole validated budget is still there for real peers.
+        let host = ip(5_000);
+        for _ in 0..VALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW {
+            assert_eq!(
+                admission.decide_at(start, Some(host), true),
+                HandshakeDecision::Accept
+            );
+        }
+        for marker in 0..VALIDATED_HANDSHAKES_RESERVED_FOR_OTHER_SOURCES {
+            assert_eq!(
+                admission.decide_at(start, Some(relay(marker as u8 + 1)), true),
+                HandshakeDecision::Accept
+            );
+        }
+        assert_eq!(
+            admission.decide_at(start, Some(relay(99)), true),
+            HandshakeDecision::Ignore
+        );
+    }
+
+    #[test]
+    fn a_legitimate_burst_from_several_hosts_is_admitted() {
+        let start = Instant::now();
+        let mut admission = HandshakeAdmission::new(start);
+        let hosts =
+            UNVALIDATED_HANDSHAKES_PER_WINDOW / UNVALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW;
+        for host in 0..hosts {
+            for _ in 0..UNVALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW {
+                assert_eq!(
+                    admission.decide_at(start, Some(ip(host as u32)), false),
+                    HandshakeDecision::Accept
+                );
+            }
+        }
+        for peer in 0..VALIDATED_HANDSHAKES_PER_WINDOW {
+            assert_eq!(
+                admission.decide_at(start, Some(relay(peer as u8 + 1)), true),
+                HandshakeDecision::Accept
+            );
+        }
+        // Validated attempts of a host that answered a Retry still fit next window.
+        let later = start + HANDSHAKE_ADMISSION_WINDOW;
+        assert_eq!(
+            admission.decide_at(later, Some(ip(0)), true),
+            HandshakeDecision::Accept
+        );
+    }
+
+    #[test]
+    fn one_host_is_capped_in_both_budgets() {
+        let start = Instant::now();
+        let mut admission = HandshakeAdmission::new(start);
+        let host = ip(1);
+        for _ in 0..UNVALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW {
+            assert_eq!(
+                admission.decide_at(start, Some(host), false),
+                HandshakeDecision::Accept
+            );
+        }
+        assert_eq!(
+            admission.decide_at(start, Some(host), false),
+            HandshakeDecision::Retry
+        );
+        assert_eq!(
+            admission.decide_at(start, Some(ip(2)), false),
+            HandshakeDecision::Accept
+        );
+        for _ in 0..VALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW {
+            assert_eq!(
+                admission.decide_at(start, Some(host), true),
+                HandshakeDecision::Accept
+            );
+        }
+        assert_eq!(
+            admission.decide_at(start, Some(host), true),
+            HandshakeDecision::Ignore
+        );
+        assert_eq!(
+            admission.decide_at(start, Some(relay(3)), true),
+            HandshakeDecision::Accept
+        );
+    }
+
+    #[test]
+    fn unvalidated_attempts_meet_retry_while_the_validated_budget_is_under_pressure() {
+        let start = Instant::now();
+        let mut admission = HandshakeAdmission::new(start);
+        for peer in 0..VALIDATED_PRESSURE_THRESHOLD {
+            assert_eq!(
+                admission.decide_at(start, Some(relay(peer as u8 + 1)), true),
+                HandshakeDecision::Accept
+            );
+        }
+        assert_eq!(
+            admission.decide_at(start, Some(ip(1)), false),
+            HandshakeDecision::Retry
+        );
+        assert_eq!(
+            admission.decide_at(start, Some(ip(1)), true),
+            HandshakeDecision::Accept
+        );
+        let later = start + HANDSHAKE_ADMISSION_WINDOW;
+        assert_eq!(
+            admission.decide_at(later, Some(ip(2)), false),
+            HandshakeDecision::Accept
+        );
     }
 }
