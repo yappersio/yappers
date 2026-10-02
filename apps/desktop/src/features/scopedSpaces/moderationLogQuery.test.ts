@@ -40,10 +40,9 @@ describe("moderation log query lifetime", () => {
     f.requests[1]!.resolve(page(2)); await settle();
     expect(f.query.getSnapshot().page?.capturedAtMs).toBe(2); f.query.stop();
   });
-  it.each(["space", "spaceChannel", "spaceList", "account"] as const)("clears rows immediately for %s invalidation and never retains them after failure", async (kind) => {
+  it.each(["space", "spaceList", "account"] as const)("clears rows immediately for %s invalidation and never retains them after failure", async (kind) => {
     const f = setup(); await f.start(); f.requests[0]!.resolve(page(1)); await settle();
-    const scope = kind === "space" ? { kind, spaceId: binding.spaceId } : kind === "spaceChannel"
-      ? { kind, spaceId: binding.spaceId, channelId: "d".repeat(64) } : { kind };
+    const scope = kind === "space" ? { kind, spaceId: binding.spaceId } : { kind };
     f.invalidate(scope); expect(f.query.getSnapshot().page).toBeNull();
     f.requests[1]!.reject(new Error("visibility revoked")); await settle();
     expect(f.query.getSnapshot()).toMatchObject({ phase: "error", page: null, pending: false }); f.query.stop();
@@ -71,13 +70,28 @@ describe("moderation log query lifetime", () => {
   });
   it("coalesces a sustained invalidation burst into one in-flight scan and one fresh rerun", async () => {
     const f = setup(); await f.start();
-    for (let index = 0; index < 200; index++) f.invalidate({ kind: "spaceChannel", spaceId: binding.spaceId, channelId: "d".repeat(64) });
+    for (let index = 0; index < 200; index++) f.invalidate({ kind: "space", spaceId: binding.spaceId });
     expect(f.requests).toHaveLength(1);
     f.requests[0]!.resolve(page(1)); await settle();
     expect(f.requests).toHaveLength(2); expect(f.query.getSnapshot().page).toBeNull();
     f.requests[1]!.resolve(page(2)); await settle();
     expect(f.query.getSnapshot()).toMatchObject({ pending: false, page: { capturedAtMs: 2 } });
     expect(f.requests).toHaveLength(2); f.query.stop();
+  });
+  it("keeps the page a moderator reached when messages arrive, only marking it stale (R2-01)", async () => {
+    const f = setup(); await f.start(); f.requests[0]!.resolve(page(1, "opaque")); await settle();
+    f.query.next(); f.requests[1]!.resolve(page(2, "later")); await settle();
+    for (let index = 0; index < 20; index++) {
+      f.invalidate({ kind: "spaceChannel", spaceId: binding.spaceId, channelId: "d".repeat(64) });
+    }
+    expect(f.requests).toHaveLength(2);
+    expect(f.query.getSnapshot()).toMatchObject({ phase: "ready", stale: true, page: { capturedAtMs: 2, nextCursor: "later" } });
+    f.query.next(); expect(f.requests[2]!.cursor).toBe("later");
+    f.requests[2]!.resolve(page(3)); await settle();
+    expect(f.query.getSnapshot()).toMatchObject({ stale: true, page: { capturedAtMs: 3 } });
+    f.query.refresh(); expect(f.requests[3]!.cursor).toBeNull();
+    f.requests[3]!.resolve(page(4)); await settle();
+    expect(f.query.getSnapshot()).toMatchObject({ stale: false, page: { capturedAtMs: 4 } }); f.query.stop();
   });
   it("retries subscription failure without reading unobserved protected data", async () => {
     const f = setup(); f.query.start(); f.listeners[0]!.reject(new Error("listen failed")); await settle();

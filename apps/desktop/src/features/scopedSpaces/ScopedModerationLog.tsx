@@ -93,6 +93,7 @@ export function ScopedModerationLogView({ state, onRefresh, onNext, names = NO_N
         </li>)}
       </ol>}
       {page.partial && <p data-scope="moderation-log" data-part="partial" data-type="caption">{text.partial}</p>}
+      {state.stale && <p data-scope="moderation-log" data-part="stale" data-type="caption">{text.stale}</p>}
       <p data-type="caption">{text.captured}: {formatDateTime(page.capturedAtMs, localeTag)}</p>
       {page.nextCursor !== null && <div data-scope="moderation-log" data-part="next">
         <HubButton size="sm" variant="secondary" onClick={onNext} disabled={state.pending}>{text.next}</HubButton>

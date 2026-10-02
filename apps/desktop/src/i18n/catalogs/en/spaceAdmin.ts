@@ -14,6 +14,7 @@ export const spaceAdminMessages = {
     failed: "Couldn’t read moderation history.",
     emptyPage: "No visible records on this page.",
     partial: "Only part of the history is shown. More records may exist, or this device may lack the evidence or access needed to show them.",
+    stale: "New records may have arrived since this page was read. Refresh to start again from the first page.",
     next: "Next records",
     captured: "Read on this device",
     authorTime: "Author-reported time",

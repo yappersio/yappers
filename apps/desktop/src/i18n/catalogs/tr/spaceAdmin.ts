@@ -13,6 +13,7 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
     failed: "Moderasyon geçmişi okunamadı.",
     emptyPage: "Bu sayfada görünür kayıt yok.",
     partial: "Geçmişin yalnızca bir bölümü gösteriliyor. Başka kayıtlar olabilir veya bu cihazda bunları göstermek için gereken kanıt ya da erişim bulunmayabilir.",
+    stale: "Bu sayfa okunduktan sonra yeni kayıtlar gelmiş olabilir. İlk sayfadan yeniden başlamak için Yenile'ye bas.",
     next: "Sonraki kayıtlar",
     captured: "Bu cihazda okunma zamanı",
     authorTime: "Yazarın bildirdiği zaman",

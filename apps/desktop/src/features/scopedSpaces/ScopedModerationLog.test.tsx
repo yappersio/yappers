@@ -23,7 +23,7 @@ function render(state: ModerationLogState, locale: "en" | "tr" = "en") {
 }
 describe("moderation log view", () => {
   it.each(["en", "tr"] as const)("shows distinct verdicts, current labels and author time in %s", (locale) => {
-    const html = render({ phase: "ready", page, pending: false, errorCode: null }, locale);
+    const html = render({ phase: "ready", page, pending: false, errorCode: null, stale: false }, locale);
     const text = textContent(parseMarkup(html)), words = (locale === "en" ? enCatalog : trCatalog).spaceAdmin.moderationLog;
     for (const status of Object.values(words.statuses)) expect(text).toContain(status);
     expect(text).toContain(words.authorTime); expect(text).toContain(words.partial); expect(text).toContain(words.next);
@@ -32,23 +32,29 @@ describe("moderation log view", () => {
     expect(html).toContain('data-part="viewport"'); expect(text).not.toContain("Rejected");
   });
   it("does not make an empty partial scan a claim that no moderation happened", () => {
-    const html = render({ phase: "ready", page: { ...page, rows: [], nextCursor: null }, pending: false, errorCode: null });
+    const html = render({ phase: "ready", page: { ...page, rows: [], nextCursor: null }, pending: false, errorCode: null, stale: false });
     const text = textContent(parseMarkup(html));
     expect(text).toContain(enCatalog.spaceAdmin.moderationLog.emptyPage);
     expect(text).toContain(enCatalog.spaceAdmin.moderationLog.partial);
     expect(text).not.toContain(enCatalog.spaceAdmin.moderationLog.next);
   });
   it.each(["loading", "error", "unavailable"] as const)("keeps the bounded viewport but no old names/IDs for %s", (phase) => {
-    const html = render({ phase, page, pending: phase === "loading", errorCode: phase === "error" ? "scoped_rejected" : null });
+    const html = render({ phase, page, pending: phase === "loading", errorCode: phase === "error" ? "scoped_rejected" : null,
+      stale: false });
     expect(html).toContain('data-part="viewport"');
     expect(html).not.toContain("Ada"); expect(html).not.toContain("Current channel");
     expect(html).not.toContain('data-part="row"');
   });
   it("uses the stable identity when a departed target has no currently known name", () => {
     const html = render({ phase: "ready", page: { ...page, rows: [{ ...page.rows[0]!,
-      targetAccountId: "9".repeat(64), channelId: null, roleId: null }] }, pending: false, errorCode: null });
+      targetAccountId: "9".repeat(64), channelId: null, roleId: null }] }, pending: false, errorCode: null, stale: false });
     expect(html).toContain('title="' + "9".repeat(64) + '"');
     expect(html).not.toContain("Current member");
     expect(html).not.toContain("Current channel");
+  });
+  it("tells the reader that newer records may exist without moving them off their page (R2-01)", () => {
+    const html = render({ phase: "ready", page, pending: false, errorCode: null, stale: true });
+    expect(html).toContain('data-part="stale"');
+    expect(html).toContain("Refresh to start again");
   });
 });

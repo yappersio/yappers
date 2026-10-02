@@ -7,6 +7,8 @@ export interface ModerationLogState {
   page: ModerationLogPage | null;
   pending: boolean;
   errorCode: string | null;
+  /** Records may have arrived since this page was read; Refresh starts over (R2-01). */
+  stale: boolean;
 }
 export interface ModerationLogQueryDependencies {
   /** Exact current account/device/Space/permissions, null without authority. */
@@ -16,10 +18,13 @@ export interface ModerationLogQueryDependencies {
   read(binding: ModerationLogBinding, cursor: string | null): Promise<ModerationLogPage>;
 }
 
-/** One visible log; only one bounded native page is retained. Any relevant invalidation
- * removes potentially private rows immediately, before waiting for fresh authority/data. */
+/** One visible log; only one bounded native page is retained. An invalidation that can change
+ * what the reader may see (account, Space list, or the Space's governance, which also carries every
+ * channel access change) removes potentially private rows immediately. A writer-lane-only change
+ * (`spaceChannel` alone: messages and their tombstones) keeps the reader's page and marks it stale,
+ * so chat in the Space never sends the reader back to the first page. */
 export function createModerationLogQuery(binding: ModerationLogBinding, deps: ModerationLogQueryDependencies) {
-  let state: ModerationLogState = { phase: "loading", page: null, pending: false, errorCode: null };
+  let state: ModerationLogState = { phase: "loading", page: null, pending: false, errorCode: null, stale: false };
   let started = false, lifetime = 0, epoch = 0, authority: string | null = null;
   let pending: object | null = null, listening = false, attaching = false;
   let flight: object | null = null;
@@ -29,27 +34,28 @@ export function createModerationLogQuery(binding: ModerationLogBinding, deps: Mo
   const publish = (next: ModerationLogState) => { state = next; for (const listener of listeners) listener(); };
   function clear() {
     epoch += 1; pending = null;
-    publish({ phase: authority === null ? "unavailable" : "loading", page: null, pending: false, errorCode: null });
+    publish({ phase: authority === null ? "unavailable" : "loading", page: null, pending: false, errorCode: null, stale: false });
   }
   async function read(cursor: string | null) {
     if (!started || !listening || authority === null || deps.authority() !== authority) return;
     if (flight !== null) {
       queued = { cursor };
-      publish({ phase: "loading", page: null, pending: true, errorCode: null });
+      publish({ phase: "loading", page: null, pending: true, errorCode: null, stale: state.stale });
       return;
     }
     const ticket = {}, mine = epoch, owner = authority;
     pending = ticket; flight = ticket;
     const current = () => started && pending === ticket && mine === epoch && deps.authority() === owner;
-    publish({ phase: "loading", page: null, pending: true, errorCode: null });
+    publish({ phase: "loading", page: null, pending: true, errorCode: null, stale: state.stale });
     try {
       const page = await deps.read(binding, cursor);
       if (!current()) return;
       // A native cursor must make forward progress, even if an empty scan page is returned.
       if (cursor !== null && page.nextCursor === cursor) throw new Error("Moderation cursor did not advance");
-      publish({ phase: "ready", page, pending: false, errorCode: null });
+      // A continuation keeps any staleness seen since the first page; only a fresh start clears it.
+      publish({ phase: "ready", page, pending: false, errorCode: null, stale: cursor !== null && state.stale });
     } catch (error) {
-      if (current()) publish({ phase: "error", page: null, pending: false, errorCode: commandErrorCode(error) });
+      if (current()) publish({ phase: "error", page: null, pending: false, errorCode: commandErrorCode(error), stale: false });
     } finally {
       if (pending === ticket) pending = null;
       if (flight === ticket) {
@@ -68,8 +74,12 @@ export function createModerationLogQuery(binding: ModerationLogBinding, deps: Mo
   function invalidated(event: AppInvalidatedEvent) {
     if (!started || (event.accountId !== null && event.accountId !== binding.accountId)) return;
     const touches = event.full || event.scopes.some((scope) => scope.kind === "account" || scope.kind === "spaceList" ||
-      ((scope.kind === "space" || scope.kind === "spaceChannel") && scope.spaceId === binding.spaceId));
-    if (!touches) return;
+      (scope.kind === "space" && scope.spaceId === binding.spaceId));
+    if (!touches) {
+      const newRecords = event.scopes.some((scope) => scope.kind === "spaceChannel" && scope.spaceId === binding.spaceId);
+      if (newRecords && !state.stale) publish({ ...state, stale: true });
+      return;
+    }
     authority = deps.authority(); clear();
     if (authority !== null && listening) void read(null);
   }
@@ -85,7 +95,7 @@ export function createModerationLogQuery(binding: ModerationLogBinding, deps: Mo
     } catch (error) {
       if (!started || lifetime !== mine) return;
       attaching = false;
-      publish({ phase: "error", page: null, pending: false, errorCode: commandErrorCode(error) });
+      publish({ phase: "error", page: null, pending: false, errorCode: commandErrorCode(error), stale: false });
     }
   }
   return {
