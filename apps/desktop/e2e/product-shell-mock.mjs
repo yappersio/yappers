@@ -158,6 +158,21 @@ export function installTauriMock(initial) {
   const startupOrder = [];
   let snapshot = structuredClone(initial.snapshot);
   let activity = structuredClone(initial.activity);
+  // Read-side T67 facts for legacy fixture rows; explicit fixture facts always win.
+  function activityView(items) {
+    return structuredClone(items).map((item) => {
+      if (item.issue !== undefined) return item;
+      const pending = item.direction === "outgoing" && ["pending", "retrying"].includes(item.state) && item.localDelivery !== null;
+      const reason = item.state === "pending" ? "queued" : item.state === "retrying" ? "confirmation_pending"
+        : item.state === "unavailable" ? "local_receipt_missing" : item.state === "expired" ? "expired"
+        : item.state === "sent" || item.state === "failed" ? "local_delivery_missing" : "none";
+      item.issue = { reason, source: "unknown", retryAvailable: pending && item.packetKind === "generic",
+        cancelAvailable: pending, needsUserAction: false,
+        recovery: ["local_receipt_missing", "local_delivery_missing"].includes(reason) ? "check_other_device"
+          : reason === "expired" ? "open_conversation" : pending ? "wait" : "none" };
+      return item;
+    });
+  }
   let providerActivity = structuredClone(initial.providerActivity ?? []);
   let activityPages = structuredClone(initial.activityPages ?? []);
   let conversationPages = structuredClone(initial.conversationPages ?? []);
@@ -489,7 +504,7 @@ export function installTauriMock(initial) {
           recentActivityCalls += 1;
           const response = {
             revision: snapshot.revision,
-            items: structuredClone(activity),
+            items: activityView(activity),
             providerItems: structuredClone(providerActivity),
           };
           if (nextActivityGate !== null) {
@@ -509,12 +524,12 @@ export function installTauriMock(initial) {
                 JSON.stringify(args.after ?? null),
             );
             if (configured !== undefined) {
-              return structuredClone(configured.response);
+              return { ...structuredClone(configured.response), items: activityView(configured.response.items) };
             }
           }
           return {
             revision: snapshot.revision,
-            items: structuredClone(activity),
+            items: activityView(activity),
             nextCursor: null,
           };
         case "get_conversation_page": {
@@ -614,10 +629,22 @@ export function installTauriMock(initial) {
           });
           const outcome = nextDeliveryActionOutcome ?? {};
           nextDeliveryActionOutcome = null;
+          const attempted = outcome.attempted ?? 1;
+          const delivered = outcome.delivered ?? 0;
+          const clock = Date.now();
+          if (command === "cancel_delivery") {
+            const target = activity.find((item) => item.deliveryId === args.deliveryId && item.peerAccountId === args.peerAccountId);
+            if (target) {
+              target.state = "failed";
+              target.issue = { reason: "cancelled", source: "local_state", retryAvailable: false,
+                cancelAvailable: false, needsUserAction: false, recovery: "none" };
+              if (target.localDelivery) { target.localDelivery.terminalAtMs = clock; target.localDelivery.nextRetryAtMs = null; }
+            }
+          }
           return {
             revision: snapshot.revision,
-            attempted: outcome.attempted ?? 1,
-            delivered: outcome.delivered ?? 0,
+            attempted,
+            delivered,
             deferred: outcome.deferred ?? (command === "retry_delivery" ? 1 : 0),
             state:
               outcome.state ??
@@ -625,6 +652,11 @@ export function installTauriMock(initial) {
             mailboxDelete:
               outcome.mailboxDelete ??
               (command === "cancel_delivery" ? "not_queued" : null),
+            retry: command === "cancel_delivery" ? null : outcome.retry ?? {
+              outcome: delivered > 0 ? "delivered" : attempted > 0 ? "still_waiting" : "not_attempted",
+              attemptedAtMs: attempted > 0 ? clock : null, completedAtMs: clock,
+              reason: delivered > 0 ? "none" : "confirmation_pending", failureStage: null, failureCode: null,
+            },
           };
         }
         case "get_content_resource_settings":

@@ -246,17 +246,12 @@
   text-overflow: ellipsis;
 }
 
-[data-scope="activity-row"][data-part="root"]:is([data-state="sent"], [data-state="received"])
+[data-scope="activity-row"][data-part="root"][data-tone="success"]
   [data-part="state"] {
   color: var(--hub-positive-ink);
 }
 
-[data-scope="activity-row"][data-part="root"]:is([data-state="pending"], [data-state="retrying"])
-  [data-part="state"] {
-  color: var(--hub-warning-ink);
-}
-
-[data-scope="activity-row"][data-part="root"]:is([data-state="failed"], [data-state="expired"], [data-state="blocked"])
+[data-scope="activity-row"][data-part="root"][data-attention]
   [data-part="state"] {
   color: var(--hub-danger-ink);
 }
@@ -347,6 +342,24 @@
   list-style: none;
   margin: 0;
   padding: 0;
+}
+
+.activity-waiting-group { border-block-end: var(--hub-line-width) solid var(--hub-line-subtle); }
+.activity-waiting-group [data-scope="disclosure"][data-part="trigger"] { inline-size: 100%; text-align: start; }
+.activity-waiting-summary { display: grid; gap: var(--hub-space-1); overflow-wrap: anywhere; }
+.activity-waiting-summary strong { color: var(--hub-text-primary); }
+.activity-waiting-summary [data-type="caption"], .activity-waiting-scope { color: var(--hub-text-tertiary); }
+.activity-waiting-scope { margin-block: var(--hub-space-2); }
+.activity-waiting-group [data-part="content-inner"] { padding-inline-start: var(--hub-space-4); }
+.activity-route [data-scope="activity-row"][data-part="summary"] [data-part="reason"] {
+  white-space: normal; overflow-wrap: anywhere; color: var(--hub-text-secondary);
+}
+@container hub-stage (width < 640px) {
+  .activity-route [data-scope="activity-row"][data-part="root"] { grid-template-columns: 32px minmax(0, 1fr); }
+  .activity-route [data-scope="activity-row"][data-part="direction"] { grid-area: 1 / 1 / span 3; }
+  .activity-route [data-scope="activity-row"][data-part="summary"] { grid-area: 1 / 2; }
+  .activity-route [data-scope="activity-row"][data-part="state"] { grid-area: 2 / 2; }
+  .activity-route [data-scope="activity-row"][data-part="time"] { grid-area: 3 / 2; }
 }
 
 .activity-filter-empty {

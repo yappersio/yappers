@@ -6,6 +6,7 @@ import type {
   ActivityItemSnapshot,
   ContentProviderActivitySnapshot,
 } from "../../bridge/backend";
+import type { ActivityActionResult } from "./activityDeliveryModel";
 
 export type ActivityQueryStatus =
   | "idle"
@@ -39,6 +40,9 @@ export interface ActivityPageQueryState {
 export interface ActivityQueryState {
   recent: RecentActivityQueryState;
   page: ActivityPageQueryState;
+  /** This session's exact manual results, bounded and outside all stored/wire records. */
+  actionResults: Record<string, ActivityActionResult>;
+  rememberAction(key: string, result: ActivityActionResult): void;
   reset(): void;
 }
 
@@ -48,7 +52,11 @@ export function createActivityStore(): ActivityStore {
   return createStore<ActivityQueryState>()((set) => ({
     recent: initialRecent(),
     page: initialPage(),
-    reset: () => set({ recent: initialRecent(), page: initialPage() }),
+    actionResults: {},
+    rememberAction: (key, result) => set((state) => ({ actionResults: Object.fromEntries(
+      [...Object.entries(state.actionResults).filter(([entry]) => entry !== key), [key, result]].slice(-100),
+    ) })),
+    reset: () => set({ recent: initialRecent(), page: initialPage(), actionResults: {} }),
   }));
 }
 

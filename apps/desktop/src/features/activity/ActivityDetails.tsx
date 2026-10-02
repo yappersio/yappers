@@ -1,5 +1,6 @@
 import { ArrowDownLeft, ArrowUpRight, Trash2, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router";
 
 import {
   cancelDelivery,
@@ -14,6 +15,14 @@ import { userTextLang } from "../../shared/theme/userTextLang";
 import { SheetPanel } from "../../shared/ui/overlay/HubSheet";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubCallout } from "../../shared/ui/primitive/HubCallout";
+import { buildConversationRoute, productLocationState } from "../../app/router/routeDescriptors";
+import { useContextColumn } from "../../app/shell/RegionSlots";
+import { canonicalStore } from "../../state/canonical/canonicalStore";
+import { appLockCovers, appLockStore } from "../lock/appLockStore";
+import { activityDeliveryIssue, activityDeliveryTone, activityDisplayState, createActivityActionScope, type ActivityActionResult } from "./activityDeliveryModel";
+import { activityStore, useActivityStore } from "./activityStore";
+import { activityTimestampIso } from "./ActivityItems";
 
 type ActionTone = "pending" | "success" | "warning" | "error";
 
@@ -34,64 +43,125 @@ export function ActivityDetails({
 }) {
   const { localeTag, messages } = useI18n();
   const confirm = useConfirm();
+  const context = useContextColumn();
   const [pending, setPending] = useState(false);
-  const [result, setResult] = useState<{ tone: ActionTone; message: string } | null>(null);
+  const busy = useRef(false);
+  const operationOwner = useRef<object | null>(null);
   const generation = useRef(0);
+  const scopes = useRef(new Set<ReturnType<typeof createActivityActionScope>>());
+  const mounted = useRef(false);
+  const latest = useRef({ item, open: true });
+  latest.current = { item, open: context.mode === "none" || context.shown };
+  const accountKey = readActivityAccount();
+  const resultKey = JSON.stringify([accountKey, item.peerAccountId, item.deliveryId]);
+  const result = useActivityStore((state) => state.actionResults[resultKey] ?? null);
+  const issue = activityDeliveryIssue(item);
 
   useEffect(() => {
+    mounted.current = true;
     generation.current += 1;
+    busy.current = false;
+    operationOwner.current = null;
     setPending(false);
-    setResult(null);
-  }, [item.deliveryId, item.deliveryRevision]);
+    return () => {
+      mounted.current = false; generation.current += 1; busy.current = false; operationOwner.current = null;
+      for (const scope of scopes.current) scope.dispose();
+      scopes.current.clear();
+    };
+  }, [item.deliveryId, item.peerAccountId, accountKey, latest.current.open]);
 
-  const actionable =
-    item.direction === "outgoing" && (item.state === "pending" || item.state === "retrying");
+  function releaseOperation(owner: object) {
+    if (operationOwner.current !== owner) return;
+    operationOwner.current = null;
+    busy.current = false;
+    if (mounted.current) setPending(false);
+  }
+
+  function actionScope(owner: object) {
+    const run = generation.current;
+    const scope = createActivityActionScope(readActivityAccount, subscribeActivityAccount, () =>
+      mounted.current && latest.current.open && generation.current === run &&
+      latest.current.item.deliveryId === item.deliveryId && latest.current.item.peerAccountId === item.peerAccountId,
+      () => releaseOperation(owner));
+    scopes.current.add(scope);
+    return scope;
+  }
+
+  function remember(value: ActivityActionResult) {
+    activityStore.getState().rememberAction(resultKey, value);
+  }
 
   async function retry() {
-    if (pending) return;
-    const generationId = ++generation.current;
+    if (busy.current || !activityDeliveryIssue(latest.current.item).retryAvailable) return;
+    const owner = {};
+    operationOwner.current = owner;
+    const scope = actionScope(owner);
+    if (!scope.isCurrent()) { releaseOperation(owner); scope.dispose(); scopes.current.delete(scope); return; }
+    busy.current = true;
     setPending(true);
-    setResult({ tone: "pending", message: messages.activity.retryPending });
     try {
       const response = await retryDelivery(item.peerAccountId, item.deliveryId);
-      if (generation.current !== generationId) return;
-      setResult({
-        tone: response.delivered > 0 ? "success" : "pending",
-        message: messages.activity.retryResult(response.delivered, response.deferred),
-      });
+      if (!scope.isCurrent()) return;
+      remember({ kind: "retry", outcome: response.retry ?? null,
+        completedAtMs: response.retry?.completedAtMs ?? Date.now() });
       onChanged();
     } catch (error) {
-      if (generation.current !== generationId) return;
-      setResult({ tone: "error", message: messages.activity.actionError(commandErrorCode(error)) });
+      if (!scope.isCurrent()) return;
+      remember({ kind: "error", code: commandErrorCode(error), completedAtMs: Date.now() });
     } finally {
-      if (generation.current === generationId) setPending(false);
+      releaseOperation(owner);
+      scope.dispose();
+      scopes.current.delete(scope);
     }
   }
 
   async function cancel() {
-    const generationId = generation.current;
-    const confirmed = await confirm<DeliveryActionResponse>({
+    if (busy.current || !activityDeliveryIssue(latest.current.item).cancelAvailable) return;
+    const owner = {};
+    operationOwner.current = owner;
+    const scope = actionScope(owner);
+    const revision = item.deliveryRevision;
+    const freshTarget = () => scope.isCurrent() && latest.current.item.deliveryRevision === revision &&
+      activityDeliveryIssue(latest.current.item).cancelAvailable;
+    if (!freshTarget()) { releaseOperation(owner); scope.dispose(); scopes.current.delete(scope); return; }
+    busy.current = true;
+    setPending(true);
+    try {
+      const confirmed = await confirm<DeliveryActionResponse>({
       title: messages.activity.confirmCancel,
       description: messages.activity.confirmCancelDescription(peerName),
       confirmLabel: messages.activity.cancelDelivery,
       cancelLabel: messages.activity.keep,
       tone: "neutral",
-      action: async () => {
+      target: { key: `cancel-delivery:${resultKey}:${revision}`, isCurrent: freshTarget,
+        invalidatedMessage: messages.activity.targetChanged },
+      action: async (signal) => {
+        if (signal.aborted || !freshTarget()) return { ok: false, message: messages.activity.targetChanged };
         try {
-          return { ok: true, value: await cancelDelivery(item.peerAccountId, item.deliveryId) };
+          const value = await cancelDelivery(item.peerAccountId, item.deliveryId);
+          if (signal.aborted || !scope.isCurrent()) return { ok: false, message: messages.activity.targetChanged };
+          return { ok: true, value };
         } catch (error) {
+          if (signal.aborted || !scope.isCurrent()) return { ok: false, message: messages.activity.targetChanged };
           return { ok: false, message: messages.activity.actionError(commandErrorCode(error)) };
         }
       },
     });
-    if (confirmed.status !== "confirmed" || confirmed.value === undefined) return;
-    if (generation.current !== generationId) return;
-    setResult({
-      tone: confirmed.value.mailboxDelete === "failed" ? "warning" : "success",
-      message: messages.activity.cancelResult(confirmed.value.state, confirmed.value.mailboxDelete),
-    });
-    onChanged();
+      if (confirmed.status !== "confirmed" || confirmed.value === undefined || !scope.isCurrent()) return;
+      remember({ kind: "cancel", state: confirmed.value.state,
+        mailboxDelete: confirmed.value.mailboxDelete, completedAtMs: Date.now() });
+      onChanged();
+    } finally {
+      releaseOperation(owner);
+      scope.dispose();
+      scopes.current.delete(scope);
+    }
   }
+
+  const feedback = result === null ? null : activityActionFeedback(result, messages.activity);
+  const account = canonicalStore.getState().loadState;
+  const conversationAccountId = account.kind === "ready" && account.snapshot.account.state === "ready"
+    ? account.snapshot.account.accountId : null;
 
   return (
     <SheetPanel>
@@ -109,13 +179,46 @@ export function ActivityDetails({
             {" \u00b7 "}
             {messages.activity.direction(item.direction)}
           </span>
-          <span data-type="caption" data-state={item.state} className="activity-details-state">
-            {messages.activity.state(item.state)}
+          <span data-type="caption" data-state={activityDisplayState(item)} data-tone={activityDeliveryTone(item)}
+            data-attention={issue.needsUserAction ? "" : undefined} className="activity-details-state">
+            {messages.activity.state(activityDisplayState(item))}
             {" \u00b7 "}
             {formatDateTime(item.createdAtMs, localeTag)}
           </span>
         </span>
       </header>
+      <section className="activity-delivery-explanation" aria-label={messages.activity.deliveryExplanation}>
+        {(issue.reason !== "none" || issue.source === "unknown") && <p>{messages.activity.deliveryReason(issue.reason)}</p>}
+        <p data-type="caption">{messages.activity.deliveryRecovery(issue.recovery)}</p>
+        <p data-type="caption">{messages.activity.lastAttempt}: {formatDateTime(item.localDelivery?.lastAttemptAtMs ?? null, localeTag)}</p>
+        <p data-type="caption" className="activity-delivery-source">{messages.activity.deliverySource(issue.source)}</p>
+        {conversationAccountId !== null && (issue.recovery === "open_conversation" || issue.recovery === "check_other_device") &&
+          <Link to={buildConversationRoute(item.peerAccountId)} state={productLocationState(conversationAccountId)}>
+            {messages.activity.openConversation}
+          </Link>}
+      </section>
+      <div className="activity-action-feedback" aria-live="polite" aria-atomic="true" aria-busy={pending}>
+        <HubCallout title={messages.activity.lastManualAction}
+          tone={pending || feedback === null || feedback.tone === "pending" ? "neutral" :
+            feedback.tone === "success" ? "positive" : feedback.tone === "error" ? "danger" : "warning"}
+          role={feedback?.tone === "error" || feedback?.tone === "warning" ? "alert" : "status"}>
+          {pending ? <p>{messages.activity.actionPending}</p> : feedback !== null && result !== null ? <>
+            <p>{feedback.message}</p>
+            {result.kind === "retry" && result.outcome !== null &&
+              <>
+                {result.outcome.reason !== "none" && <p>{messages.activity.deliveryReason(result.outcome.reason)}</p>}
+                <p data-type="caption">{messages.activity.lastAttempt}: {formatDateTime(result.outcome.attemptedAtMs, localeTag)}</p>
+              </>}
+            <time dateTime={activityTimestampIso(result.completedAtMs)}>{formatDateTime(result.completedAtMs, localeTag)}</time>
+          </> : <p>{messages.activity.noManualAction}</p>}
+        </HubCallout>
+      </div>
+      {(issue.retryAvailable || issue.cancelAvailable) && <div className="activity-details-actions">
+        {issue.retryAvailable && <HubButton type="button" busy={pending} disabled={pending}
+          icon={<RefreshCw aria-hidden="true" size={15} />} onClick={() => void retry()}>{messages.activity.retry}</HubButton>}
+        {issue.cancelAvailable && <HubButton type="button" variant="danger" disabled={pending}
+          icon={<Trash2 aria-hidden="true" size={15} />} onClick={() => void cancel()}>{messages.activity.cancelDelivery}</HubButton>}
+      </div>}
       <h3 className="activity-details-heading" data-type="section-label">
         {messages.activity.technicalDetails}
       </h3>
@@ -144,41 +247,35 @@ export function ActivityDetails({
           label={messages.activity.terminalTime}
           value={formatDateTime(item.localDelivery?.terminalAtMs ?? null, localeTag)}
         />
+        {result?.kind === "retry" && result.outcome?.failureStage != null &&
+          <MetaRow label={messages.activity.failureStage} value={result.outcome.failureStage} />}
+        {result?.kind === "retry" && result.outcome?.failureCode != null &&
+          <MetaRow label={messages.activity.failureCode} value={String(result.outcome.failureCode)} />}
       </dl>
-
-      {result !== null && (
-        <p
-          className={`activity-action-result activity-action-${result.tone}`}
-          role={result.tone === "error" || result.tone === "warning" ? "alert" : "status"}
-        >
-          {result.message}
-        </p>
-      )}
-
-      {actionable && (
-        <div className="activity-details-actions">
-          <HubButton
-            type="button"
-            busy={pending}
-            disabled={pending}
-            icon={<RefreshCw aria-hidden="true" size={15} />}
-            onClick={() => void retry()}
-          >
-            {messages.activity.retry}
-          </HubButton>
-          <HubButton
-            type="button"
-            variant="danger"
-            disabled={pending}
-            icon={<Trash2 aria-hidden="true" size={15} />}
-            onClick={() => void cancel()}
-          >
-            {messages.activity.cancelDelivery}
-          </HubButton>
-        </div>
-      )}
     </SheetPanel>
   );
+}
+
+function readActivityAccount(): string | null {
+  const state = canonicalStore.getState().loadState;
+  if (appLockCovers() || state.kind !== "ready" || state.snapshot.account.state !== "ready" || state.snapshot.account.backupPending) return null;
+  const account = state.snapshot.account;
+  return JSON.stringify([account.accountId, account.deviceId, account.deviceGeneration]);
+}
+
+function subscribeActivityAccount(listener: () => void): () => void {
+  const canonical = canonicalStore.subscribe(listener);
+  const lock = appLockStore.subscribe(listener);
+  return () => { canonical(); lock(); };
+}
+
+export function activityActionFeedback(result: ActivityActionResult,
+  text: ReturnType<typeof useI18n>["messages"]["activity"]): { tone: ActionTone; message: string } {
+  if (result.kind === "error") return { tone: "error", message: text.actionError(result.code) };
+  if (result.kind === "cancel") return { tone: result.mailboxDelete === "failed" ? "warning" : "success",
+    message: text.cancelResult(result.state, result.mailboxDelete) };
+  return { tone: result.outcome?.outcome === "delivered" ? "success" : "pending",
+    message: text.retryOutcome(result.outcome?.outcome ?? null) };
 }
 
 function MetaRow({ label, value }: { label: string; value: string }) {

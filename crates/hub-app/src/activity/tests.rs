@@ -6,7 +6,53 @@ use hub_core::{
 };
 use hub_store::{OutboxReceivedReceiptIdentity, OutboxState, OutboxStatus};
 
-use super::{LocalActivityFact, NetworkActivityError, NetworkActivityState, project_views};
+use super::{
+    LocalActivityFact, NetworkActivityError, NetworkActivityReason, NetworkActivityState,
+    project_views,
+};
+
+#[test]
+fn activity_reasons_distinguish_expected_wait_cancelled_stopped_and_missing_local_receipts() {
+    let owner = AccountId::from_bytes([1; 32]);
+    let outgoing = view(1, 0, 100, ActivityDirection::SENT);
+    for (state, attempts, reason) in [
+        (OutboxState::Pending, 0, NetworkActivityReason::Queued),
+        (
+            OutboxState::Pending,
+            4,
+            NetworkActivityReason::ConfirmationPending,
+        ),
+        (OutboxState::Cancelled, 4, NetworkActivityReason::Cancelled),
+        (
+            OutboxState::DeadLetter,
+            4,
+            NetworkActivityReason::DeliveryStopped,
+        ),
+        (OutboxState::Expired, 4, NetworkActivityReason::Expired),
+        (OutboxState::Delivered, 4, NetworkActivityReason::None),
+    ] {
+        let projected = project_views(owner, &[outgoing.clone()], |_| {
+            Ok(Some(LocalActivityFact::Outbox {
+                status: status(state, attempts),
+                received_receipt: None,
+            }))
+        })
+        .unwrap();
+        assert_eq!(projected[0].reason, reason);
+    }
+    let incoming = view(2, 0, 200, ActivityDirection::RECEIVED);
+    let missing = project_views(owner, &[incoming], |_| Ok(None)).unwrap();
+    assert_eq!(
+        missing[0].reason,
+        NetworkActivityReason::LocalReceiptMissing
+    );
+    assert_eq!(missing[0].state, NetworkActivityState::Unavailable);
+    let other_device = project_views(owner, &[outgoing], |_| Ok(None)).unwrap();
+    assert_eq!(
+        other_device[0].reason,
+        NetworkActivityReason::LocalDeliveryMissing
+    );
+}
 
 fn view(
     delivery: u8,

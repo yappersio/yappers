@@ -256,6 +256,14 @@ function projectActivityItem(item: ActivityItemSnapshot): ActivityItemSnapshot {
     byteCount: item.byteCount,
     createdAtMs: item.createdAtMs,
     state: item.state,
+    issue: item.issue === undefined ? undefined : {
+      reason: item.issue.reason,
+      source: item.issue.source,
+      retryAvailable: item.issue.retryAvailable,
+      cancelAvailable: item.issue.cancelAvailable,
+      needsUserAction: item.issue.needsUserAction,
+      recovery: item.issue.recovery,
+    },
     localDelivery:
       item.localDelivery === null
         ? null

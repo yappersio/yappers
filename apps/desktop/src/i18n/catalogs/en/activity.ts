@@ -1,8 +1,11 @@
 import type {
   ActivityItemSnapshot,
+  ActivityDeliveryIssue,
+  ActivityDeliveryReason,
   AppSnapshot,
   ContentProviderActivitySnapshot,
   DeliveryActionResponse,
+  DeliveryRetryOutcome,
 } from "../../../bridge/backend";
 
 export const activityMessages = {
@@ -32,9 +35,58 @@ export const activityMessages = {
   technicalDetails: "Technical details",
   openDetails: (peerName: string) => `Open details for ${peerName}`,
   retry: "Retry",
+  waiting: "Waiting",
+  waitingGroup: (count: number, peerName: string, morePages: boolean) =>
+    `${morePages ? "At least " : ""}${count} messages to ${peerName} are waiting`,
+  waitingGroupScope: "Messages loaded on this page. Open the group to review individual deliveries.",
+  deliveryExplanation: "Delivery status",
+  deliveryReason: (reason: ActivityDeliveryReason): string => {
+    switch (reason) {
+      case "queued": return "This device has queued the delivery; no attempt is recorded yet.";
+      case "confirmation_pending": return "Waiting for the contact's device to confirm delivery.";
+      case "confirmation_unverified": return "The reply did not confirm delivery.";
+      case "peer_unreachable": return "A connection to the contact's device could not be completed.";
+      case "local_failure": return "This attempt could not complete delivery.";
+      case "delivery_stopped": return "Automatic delivery attempts have stopped. Open the conversation to resend if needed.";
+      case "local_receipt_missing": return "This device has a delivery record but no local receipt details. The record does not include the original content.";
+      case "local_delivery_missing": return "This device has no local delivery details for this record.";
+      case "cancelled": return "Retries were cancelled on this device.";
+      case "expired": return "The delivery's retry period ended.";
+      case "none": return "No delivery reason is recorded for this item.";
+    }
+  },
+  deliveryRecovery: (recovery: ActivityDeliveryIssue["recovery"]): string => {
+    switch (recovery) {
+      case "wait": return "You can wait; this device will continue its scheduled attempts.";
+      case "retry": return "You can try again from this device.";
+      case "open_conversation": return "Open the conversation to review the messages available here.";
+      case "check_other_device": return "Check the conversation on another device that may hold the missing details.";
+      case "none": return "There is no delivery action available here.";
+    }
+  },
+  deliverySource: (source: ActivityDeliveryIssue["source"]): string => source === "local_state"
+    ? "Based on this device's local records." : source === "current_attempt"
+      ? "Reported by this manual attempt." : "This device has no verified reason details.",
+  openConversation: "Open conversation",
+  actionPending: "Running delivery action…",
+  lastManualAction: "Last manual action",
+  noManualAction: "No manual delivery action recorded in this session.",
+  targetChanged: "This delivery or its account changed. Open its latest details to continue.",
+  failureStage: "Attempt failure stage",
+  failureCode: "Attempt diagnostic code",
+  retryOutcome: (outcome: DeliveryRetryOutcome["outcome"] | null): string => {
+    switch (outcome) {
+      case "delivered": return "Tried: the contact's device confirmed delivery.";
+      case "still_waiting": return "Tried: still waiting for delivery confirmation.";
+      case "mailbox_queued": return "Tried: a mailbox copy was queued; delivery is not yet confirmed.";
+      case "not_attempted": return "No delivery attempt ran for this request.";
+      case "unavailable": return "The exact result of this request is unavailable.";
+      case null: return "The request returned without a verified result for this delivery.";
+    }
+  },
   cancelDelivery: "Cancel delivery",
   confirmCancel: "Cancel this delivery?",
-  confirmCancelDescription: (peerName: string) => `It won't be sent to ${peerName}.`,
+  confirmCancelDescription: (peerName: string) => `Stop this device's retries to ${peerName} and try to remove any queued mailbox copy. A copy already received cannot be recalled.`,
   keep: "Keep",
   retryPending: "Retry request pending.",
   retryResult: (delivered: number, deferred: number) => {
@@ -120,12 +172,16 @@ export const activityMessages = {
         return "Friend decision";
     }
   },
-  state: (state: ActivityItemSnapshot["state"]): string => {
+  state: (state: ActivityItemSnapshot["state"] | "waiting" | "cancelled"): string => {
     switch (state) {
       case "sent":
         return "Sent";
       case "pending":
         return "Pending";
+      case "waiting":
+        return "Waiting";
+      case "cancelled":
+        return "Cancelled";
       case "retrying":
         return "Retrying";
       case "received":

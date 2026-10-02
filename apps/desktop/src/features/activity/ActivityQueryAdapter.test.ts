@@ -93,6 +93,9 @@ describe("ActivityQueryAdapter", () => {
       ...activityItem("unsafe"),
       payload: "private plaintext",
       ciphertext: "private ciphertext",
+      issue: { reason: "confirmation_pending" as const, source: "local_state" as const,
+        retryAvailable: true, cancelAvailable: true, needsUserAction: false, recovery: "wait" as const,
+        secret: "not approved issue content" },
       localDelivery: {
         attemptCount: 2,
         lastAttemptAtMs: 3,
@@ -131,6 +134,8 @@ describe("ActivityQueryAdapter", () => {
     expect(serialized).not.toContain("private plaintext");
     expect(serialized).not.toContain("private ciphertext");
     expect(serialized).not.toContain("not approved");
+    expect(store.getState().recent.items?.[0]?.issue).toEqual({ reason: "confirmation_pending", source: "local_state",
+      retryAvailable: true, cancelAvailable: true, needsUserAction: false, recovery: "wait" });
     expect(store.getState().recent.providerItems?.[0]?.ciphertextHashPrefix).toBe(
       "hash",
     );

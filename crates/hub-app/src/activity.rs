@@ -54,6 +54,19 @@ pub enum NetworkActivityState {
     Blocked,
 }
 
+/// T67 read-side facts, never part of a signed activity or the stored outbox carrier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetworkActivityReason {
+    Queued,
+    ConfirmationPending,
+    LocalReceiptMissing,
+    LocalDeliveryMissing,
+    Cancelled,
+    Expired,
+    DeliveryStopped,
+    None,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalDeliveryDetails {
     pub attempt_count: u32,
@@ -77,6 +90,7 @@ pub struct NetworkActivityItem {
     pub byte_count: u64,
     pub created_at_ms: u64,
     pub state: NetworkActivityState,
+    pub reason: NetworkActivityReason,
     pub local_delivery: Option<LocalDeliveryDetails>,
 }
 
@@ -276,6 +290,7 @@ where
             byte_count: view.activity.byte_count,
             created_at_ms: view.created_at_ms,
             state,
+            reason: project_reason(view.activity.direction, fact),
             local_delivery,
         });
     }
@@ -356,6 +371,27 @@ fn local_delivery_details(status: OutboxStatus) -> LocalDeliveryDetails {
         last_attempt_at_ms: status.last_attempt_at_ms,
         next_retry_at_ms: (status.state == OutboxState::Pending).then_some(status.next_retry_at_ms),
         terminal_at_ms: status.terminal_at_ms,
+    }
+}
+
+fn project_reason(
+    direction: ActivityDirection,
+    fact: Option<LocalActivityFact>,
+) -> NetworkActivityReason {
+    match fact {
+        None if direction == ActivityDirection::RECEIVED => {
+            NetworkActivityReason::LocalReceiptMissing
+        }
+        None => NetworkActivityReason::LocalDeliveryMissing,
+        Some(LocalActivityFact::InboxReceived) => NetworkActivityReason::None,
+        Some(LocalActivityFact::Outbox { status, .. }) => match status.state {
+            OutboxState::Pending if status.attempt_count == 0 => NetworkActivityReason::Queued,
+            OutboxState::Pending => NetworkActivityReason::ConfirmationPending,
+            OutboxState::Cancelled => NetworkActivityReason::Cancelled,
+            OutboxState::Expired => NetworkActivityReason::Expired,
+            OutboxState::DeadLetter => NetworkActivityReason::DeliveryStopped,
+            OutboxState::Delivered => NetworkActivityReason::None,
+        },
     }
 }
 

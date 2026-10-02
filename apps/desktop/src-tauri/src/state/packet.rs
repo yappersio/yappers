@@ -2,7 +2,7 @@ use std::sync::{Arc, atomic::Ordering};
 
 use hub_app::{
     ActivityQueryCursor, DeliveryCancelReport, DeliveryRetryRuntimeReport, FriendPacketDelivery,
-    MailboxDeleteResult, NetworkActivityItem, NetworkActivityState,
+    MailboxDeleteResult, NetworkActivityItem, NetworkActivityReason, NetworkActivityState,
     enqueue_friend_packet_for_retry,
 };
 use hub_core::{
@@ -102,6 +102,29 @@ pub struct DeliveryActionResponse {
     deferred: u32,
     state: Option<DeliveryActionState>,
     mailbox_delete: Option<MailboxDeleteSnapshot>,
+    retry: Option<DeliveryRetryOutcomeSnapshot>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeliveryRetryOutcomeSnapshot {
+    outcome: &'static str,
+    attempted_at_ms: Option<u64>,
+    completed_at_ms: u64,
+    reason: &'static str,
+    failure_stage: Option<&'static str>,
+    failure_code: Option<u16>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ActivityDeliveryIssueSnapshot {
+    reason: &'static str,
+    source: &'static str,
+    retry_available: bool,
+    cancel_available: bool,
+    needs_user_action: bool,
+    recovery: &'static str,
 }
 
 impl DeliveryActionResponse {
@@ -141,6 +164,7 @@ pub(super) struct ActivityItemSnapshot {
     created_at_ms: u64,
     state: ActivityStateSnapshot,
     local_delivery: Option<LocalDeliverySnapshot>,
+    issue: ActivityDeliveryIssueSnapshot,
 }
 
 #[derive(Debug, Serialize)]
@@ -323,7 +347,7 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(DesktopStateError::PacketNetworkUnavailable)
             .await?;
-        let (result, configured, running, failure) = {
+        let (result, configured, running, failure, attempted_at_ms) = {
             let _network_owner = self.network_owner_transition.lock().await;
             if !self.network_operation_is_current(context) {
                 return Err(DesktopStateError::PacketNetworkUnavailable);
@@ -341,8 +365,14 @@ impl DesktopState {
             {
                 return Err(DesktopStateError::PacketNetworkUnavailable);
             }
+            let attempted_at_ms = now_ms()?;
             let result = network
-                .retry_delivery(Arc::clone(&self.app), peer_account, delivery_id, now_ms()?)
+                .retry_delivery(
+                    Arc::clone(&self.app),
+                    peer_account,
+                    delivery_id,
+                    attempted_at_ms,
+                )
                 .await;
             let failure = packet_network_failure(result.as_ref().err());
             if result.is_ok() && network.running_identity() != Some(context.identity) {
@@ -353,6 +383,7 @@ impl DesktopState {
                 network.is_configured(),
                 network.is_running(),
                 failure,
+                attempted_at_ms,
             )
         };
         #[cfg(test)]
@@ -375,7 +406,11 @@ impl DesktopState {
             return Err(DesktopStateError::DeliveryNotRetryable);
         }
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        Ok(DeliveryActionResponse::from_retry((revision, report)))
+        Ok(DeliveryActionResponse::from_retry(
+            (revision, report),
+            attempted_at_ms,
+            now_ms()?,
+        ))
     }
 
     pub async fn cancel_delivery(
@@ -506,7 +541,11 @@ impl From<ActivityQueryCursor> for ActivityCursorSnapshot {
 }
 
 impl DeliveryActionResponse {
-    fn from_retry((revision, report): (u64, DeliveryRetryRuntimeReport)) -> Self {
+    fn from_retry(
+        (revision, report): (u64, DeliveryRetryRuntimeReport),
+        attempted_at_ms: u64,
+        completed_at_ms: u64,
+    ) -> Self {
         Self {
             revision,
             attempted: report.attempted,
@@ -514,6 +553,11 @@ impl DeliveryActionResponse {
             deferred: report.deferred,
             state: None,
             mailbox_delete: None,
+            retry: Some(retry_outcome_snapshot(
+                report,
+                attempted_at_ms,
+                completed_at_ms,
+            )),
         }
     }
 
@@ -529,6 +573,7 @@ impl DeliveryActionResponse {
                 MailboxDeleteResult::Deleted => MailboxDeleteSnapshot::Deleted,
                 MailboxDeleteResult::Failed => MailboxDeleteSnapshot::Failed,
             }),
+            retry: None,
         }
     }
 }
@@ -557,6 +602,7 @@ fn packet_delivery_response_from(
 
 impl From<NetworkActivityItem> for ActivityItemSnapshot {
     fn from(item: NetworkActivityItem) -> Self {
+        let issue = activity_issue_snapshot(&item);
         Self {
             delivery_id: encode_id(item.delivery_id.as_bytes()),
             packet_id: encode_id(item.packet_id.as_bytes()),
@@ -586,6 +632,7 @@ impl From<NetworkActivityItem> for ActivityItemSnapshot {
                 next_retry_at_ms: details.next_retry_at_ms,
                 terminal_at_ms: details.terminal_at_ms,
             }),
+            issue,
         }
     }
 }
@@ -606,12 +653,213 @@ impl From<NetworkActivityState> for ActivityStateSnapshot {
     }
 }
 
+fn activity_issue_snapshot(item: &NetworkActivityItem) -> ActivityDeliveryIssueSnapshot {
+    let pending = item.direction == ActivityDirection::SENT
+        && matches!(
+            item.state,
+            NetworkActivityState::Pending | NetworkActivityState::Retrying
+        )
+        && item.local_delivery.is_some();
+    let (reason, recovery) = match item.reason {
+        NetworkActivityReason::Queued => ("queued", "wait"),
+        NetworkActivityReason::ConfirmationPending => ("confirmation_pending", "wait"),
+        NetworkActivityReason::LocalReceiptMissing => {
+            ("local_receipt_missing", "check_other_device")
+        }
+        NetworkActivityReason::LocalDeliveryMissing => {
+            ("local_delivery_missing", "check_other_device")
+        }
+        NetworkActivityReason::Cancelled => ("cancelled", "none"),
+        NetworkActivityReason::Expired => ("expired", "open_conversation"),
+        NetworkActivityReason::DeliveryStopped => ("delivery_stopped", "open_conversation"),
+        NetworkActivityReason::None => ("none", "none"),
+    };
+    ActivityDeliveryIssueSnapshot {
+        reason,
+        source: if item.reason == NetworkActivityReason::LocalDeliveryMissing {
+            "unknown"
+        } else {
+            "local_state"
+        },
+        retry_available: pending && item.packet_kind == PacketKind::GENERIC,
+        cancel_available: pending,
+        needs_user_action: item.reason == NetworkActivityReason::DeliveryStopped,
+        recovery,
+    }
+}
+
+/// This is the exact one-delivery manual report; automatic/global historical diagnostics
+/// are deliberately not consulted or attributed to a row.
+fn retry_outcome_snapshot(
+    report: DeliveryRetryRuntimeReport,
+    attempted_at_ms: u64,
+    completed_at_ms: u64,
+) -> DeliveryRetryOutcomeSnapshot {
+    let failure = report.exact.representative_failure;
+    let failure_stage = failure.map(|failure| match failure.stage {
+        hub_app::ExactDeliveryFailureStage::RouteAuthority => "route_authority",
+        hub_app::ExactDeliveryFailureStage::Connect => "connect",
+        hub_app::ExactDeliveryFailureStage::Stream => "stream",
+        hub_app::ExactDeliveryFailureStage::Frame => "frame",
+        hub_app::ExactDeliveryFailureStage::Resource => "resource",
+        hub_app::ExactDeliveryFailureStage::Timeout => "timeout",
+        hub_app::ExactDeliveryFailureStage::ReceiptSettlement => "receipt_settlement",
+    });
+    let reason = match failure_stage {
+        Some("receipt_settlement") => "confirmation_unverified",
+        Some("connect" | "stream" | "timeout") => "peer_unreachable",
+        Some(_) => "local_failure",
+        None if report.failed_routes > 0 => "local_failure",
+        None => "confirmation_pending",
+    };
+    let outcome = if report.delivered > 0 {
+        "delivered"
+    } else if report.mailbox_acknowledged > 0 {
+        "mailbox_queued"
+    } else if report.attempted > 0 {
+        "still_waiting"
+    } else {
+        "not_attempted"
+    };
+    DeliveryRetryOutcomeSnapshot {
+        outcome,
+        attempted_at_ms: (report.attempted > 0
+            || report.mailbox_acknowledged > 0
+            || report.mailbox_failed > 0)
+            .then_some(attempted_at_ms),
+        completed_at_ms,
+        reason: if report.delivered > 0 { "none" } else { reason },
+        failure_stage,
+        failure_code: failure.map(|failure| failure.code.get()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use hub_app::{AccountNetworkFailureClass, FriendDeliveryPath, FriendPacketDelivery};
     use hub_core::ids::{AccountId, DeliveryId, PacketId};
 
     use super::*;
+
+    #[test]
+    fn exact_retry_feedback_keeps_this_attempts_failure_and_does_not_claim_a_missing_attempt() {
+        let mut report = DeliveryRetryRuntimeReport {
+            attempted: 1,
+            deferred: 1,
+            ..Default::default()
+        };
+        report.exact.representative_failure = Some(hub_app::ExactDeliveryFailure {
+            lane: hub_app::ExactDeliveryLane::Generic,
+            stage: hub_app::ExactDeliveryFailureStage::ReceiptSettlement,
+            code: std::num::NonZeroU16::new(50).unwrap(),
+        });
+        let response =
+            serde_json::to_value(DeliveryActionResponse::from_retry((7, report), 100, 200))
+                .unwrap();
+        assert_eq!(response["retry"]["outcome"], "still_waiting");
+        assert_eq!(response["retry"]["reason"], "confirmation_unverified");
+        assert_eq!(response["retry"]["failureStage"], "receipt_settlement");
+        assert_eq!(response["retry"]["failureCode"], 50);
+        assert_eq!(response["retry"]["attemptedAtMs"], 100);
+        assert_eq!(response["retry"]["completedAtMs"], 200);
+        let no_attempt = serde_json::to_value(DeliveryActionResponse::from_retry(
+            (8, Default::default()),
+            300,
+            400,
+        ))
+        .unwrap();
+        assert_eq!(no_attempt["retry"]["outcome"], "not_attempted");
+        assert!(no_attempt["retry"]["attemptedAtMs"].is_null());
+        assert!(no_attempt["retry"]["failureCode"].is_null());
+    }
+
+    #[test]
+    fn exact_retry_feedback_separates_mailbox_queueing_from_verified_delivery() {
+        for (report, outcome) in [
+            (
+                DeliveryRetryRuntimeReport {
+                    attempted: 1,
+                    mailbox_acknowledged: 1,
+                    ..Default::default()
+                },
+                "mailbox_queued",
+            ),
+            (
+                DeliveryRetryRuntimeReport {
+                    attempted: 1,
+                    delivered: 1,
+                    ..Default::default()
+                },
+                "delivered",
+            ),
+        ] {
+            let result = serde_json::to_value(retry_outcome_snapshot(report, 100, 200)).unwrap();
+            assert_eq!(result["outcome"], outcome);
+            assert_eq!(result["attemptedAtMs"], 100);
+            if outcome == "delivered" {
+                assert_eq!(result["reason"], "none");
+            }
+        }
+    }
+
+    #[test]
+    fn activity_issue_capabilities_hide_incoming_terminal_and_unsupported_retries() {
+        use hub_core::{
+            ids::{DeviceId, OperationId},
+            wire::ContentType,
+        };
+        let mut item = NetworkActivityItem {
+            operation_id: OperationId::from_bytes([1; 32]),
+            author_device_id: DeviceId::from_bytes([2; 32]),
+            author_device_generation: 1,
+            direction: ActivityDirection::SENT,
+            peer_account: AccountId::from_bytes([3; 32]),
+            delivery_id: DeliveryId::from_bytes([4; 16]),
+            packet_id: PacketId::from_bytes([5; 32]),
+            delivery_revision: 0,
+            packet_kind: PacketKind::GENERIC,
+            content_type: ContentType::new("text/plain".to_owned()).unwrap(),
+            byte_count: 1,
+            created_at_ms: 1,
+            state: NetworkActivityState::Retrying,
+            reason: NetworkActivityReason::ConfirmationPending,
+            local_delivery: Some(hub_app::LocalDeliveryDetails {
+                attempt_count: 4,
+                last_attempt_at_ms: Some(1),
+                next_retry_at_ms: Some(2),
+                terminal_at_ms: None,
+            }),
+        };
+        let waiting = activity_issue_snapshot(&item);
+        assert!(waiting.retry_available && waiting.cancel_available);
+        assert!(!waiting.needs_user_action);
+        item.packet_kind = PacketKind::FRIEND_REQUEST;
+        assert!(!activity_issue_snapshot(&item).retry_available);
+        assert!(activity_issue_snapshot(&item).cancel_available);
+        for reason in [
+            NetworkActivityReason::Cancelled,
+            NetworkActivityReason::Expired,
+            NetworkActivityReason::DeliveryStopped,
+        ] {
+            item.reason = reason;
+            item.state = NetworkActivityState::Failed;
+            let issue = activity_issue_snapshot(&item);
+            assert!(!issue.retry_available && !issue.cancel_available);
+            assert_eq!(
+                issue.needs_user_action,
+                reason == NetworkActivityReason::DeliveryStopped
+            );
+        }
+        item.direction = ActivityDirection::RECEIVED;
+        item.state = NetworkActivityState::Unavailable;
+        item.reason = NetworkActivityReason::LocalReceiptMissing;
+        item.local_delivery = None;
+        let missing = activity_issue_snapshot(&item);
+        assert_eq!(missing.reason, "local_receipt_missing");
+        assert!(
+            !missing.retry_available && !missing.cancel_available && !missing.needs_user_action
+        );
+    }
 
     #[test]
     fn packet_network_failure_preserves_nested_supervisor_cause() {

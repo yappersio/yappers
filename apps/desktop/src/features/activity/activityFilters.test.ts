@@ -31,13 +31,13 @@ describe("filterLoadedActivity", () => {
     ).toEqual(["incoming-friend", "outgoing-failed"]);
   });
 
-  it("limits attention to actionable or problem states", () => {
+  it("limits attention to backend-confirmed user actions, not waiting states", () => {
     expect(
       filterLoadedActivity(items, {
         ...initialActivityFilters,
         needsAttention: true,
       }).map((entry) => entry.deliveryId),
-    ).toEqual(["outgoing-pending", "outgoing-failed"]);
+    ).toEqual(["outgoing-failed"]);
   });
 });
 
@@ -61,5 +61,8 @@ function item(
     createdAtMs: 1,
     state,
     localDelivery: null,
+    issue: { reason: state === "failed" ? "delivery_stopped" : "confirmation_pending", source: "local_state",
+      retryAvailable: state === "pending", cancelAvailable: state === "pending",
+      needsUserAction: state === "failed", recovery: state === "failed" ? "open_conversation" : "wait" },
   };
 }

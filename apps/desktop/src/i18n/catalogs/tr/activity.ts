@@ -1,8 +1,11 @@
 import type {
   ActivityItemSnapshot,
+  ActivityDeliveryIssue,
+  ActivityDeliveryReason,
   AppSnapshot,
   ContentProviderActivitySnapshot,
   DeliveryActionResponse,
+  DeliveryRetryOutcome,
 } from "../../../bridge/backend";
 import type { MessageCatalog } from "../../types";
 
@@ -33,9 +36,58 @@ export const activityMessages: MessageCatalog["activity"] = {
   detailsTitle: "Paket ayrıntısı",
   openDetails: (peerName: string) => `${peerName} için ayrıntıları aç`,
   retry: "Tekrar dene",
+  waiting: "Bekliyor",
+  waitingGroup: (count: number, peerName: string, morePages: boolean) =>
+    `${peerName} için ${morePages ? "en az " : ""}${count} mesaj bekliyor`,
+  waitingGroupScope: "Bu sayfada yüklenen mesajlar. Tek tek iletimleri incelemek için grubu açın.",
+  deliveryExplanation: "İletim durumu",
+  deliveryReason: (reason: ActivityDeliveryReason): string => {
+    switch (reason) {
+      case "queued": return "Bu cihaz iletimi kuyruğa aldı; henüz kayıtlı bir deneme yok.";
+      case "confirmation_pending": return "Kişinin cihazının iletimi doğrulaması bekleniyor.";
+      case "confirmation_unverified": return "Gelen yanıt iletimi doğrulamadı.";
+      case "peer_unreachable": return "Kişinin cihazıyla bağlantı tamamlanamadı.";
+      case "local_failure": return "Bu denemede iletim tamamlanamadı.";
+      case "delivery_stopped": return "Otomatik iletim denemeleri durdu. Gerekirse tekrar göndermek için konuşmayı açın.";
+      case "local_receipt_missing": return "Bu cihazda iletim kaydı var, ancak yerel alındı ayrıntıları yok. Kayıt, özgün içeriği içermiyor.";
+      case "local_delivery_missing": return "Bu cihazda bu kayıt için yerel iletim ayrıntıları yok.";
+      case "cancelled": return "Bu cihazdaki tekrar denemeler iptal edildi.";
+      case "expired": return "İletimin tekrar deneme süresi sona erdi.";
+      case "none": return "Bu öğe için kayıtlı bir iletim nedeni yok.";
+    }
+  },
+  deliveryRecovery: (recovery: ActivityDeliveryIssue["recovery"]): string => {
+    switch (recovery) {
+      case "wait": return "Bekleyebilirsiniz; bu cihaz planlanan denemelerine devam edecek.";
+      case "retry": return "Bu cihazdan tekrar deneyebilirsiniz.";
+      case "open_conversation": return "Burada bulunan mesajları incelemek için konuşmayı açın.";
+      case "check_other_device": return "Eksik ayrıntıları tutuyor olabilecek başka bir cihazda konuşmayı kontrol edin.";
+      case "none": return "Burada kullanılabilir bir iletim işlemi yok.";
+    }
+  },
+  deliverySource: (source: ActivityDeliveryIssue["source"]): string => source === "local_state"
+    ? "Bu cihazın yerel kayıtlarına dayanıyor." : source === "current_attempt"
+      ? "Bu elle yapılan denemeden bildirildi." : "Bu cihazda doğrulanmış neden ayrıntıları yok.",
+  openConversation: "Konuşmayı aç",
+  actionPending: "İletim işlemi sürüyor…",
+  lastManualAction: "Son elle yapılan işlem",
+  noManualAction: "Bu oturumda elle yapılan bir iletim işlemi kaydedilmedi.",
+  targetChanged: "Bu iletim veya hesabı değişti. Devam etmek için güncel ayrıntılarını açın.",
+  failureStage: "Denemenin hata aşaması",
+  failureCode: "Denemenin tanı kodu",
+  retryOutcome: (outcome: DeliveryRetryOutcome["outcome"] | null): string => {
+    switch (outcome) {
+      case "delivered": return "Denendi: kişinin cihazı iletimi doğruladı.";
+      case "still_waiting": return "Denendi: iletim doğrulaması hâlâ bekleniyor.";
+      case "mailbox_queued": return "Denendi: posta kutusuna kopya kuyruğa alındı; iletim henüz doğrulanmadı.";
+      case "not_attempted": return "Bu istek için bir iletim denemesi yapılmadı.";
+      case "unavailable": return "Bu isteğin kesin sonucu kullanılamıyor.";
+      case null: return "İstek, bu iletim için doğrulanmış bir sonuç olmadan döndü.";
+    }
+  },
   cancelDelivery: "İletimi iptal et",
   confirmCancel: "Bu iletim iptal edilsin mi?",
-  confirmCancelDescription: (peerName: string) => `${peerName}'a gönderilmeyecek.`,
+  confirmCancelDescription: (peerName: string) => `Bu cihazın ${peerName} için tekrar denemelerini durdurun ve varsa kuyruktaki posta kutusu kopyasını kaldırmayı deneyin. Alınmış bir kopya geri çağrılamaz.`,
   keep: "Sakla",
   retryPending: "Tekrar deneme isteği beklemede.",
   retryResult: (delivered: number, deferred: number) => {
@@ -118,12 +170,16 @@ export const activityMessages: MessageCatalog["activity"] = {
         return "Arkadaşlık kararı";
     }
   },
-  state: (state: ActivityItemSnapshot["state"]): string => {
+  state: (state: ActivityItemSnapshot["state"] | "waiting" | "cancelled"): string => {
     switch (state) {
       case "sent":
         return "Gönderildi";
       case "pending":
         return "Beklemede";
+      case "waiting":
+        return "Bekliyor";
+      case "cancelled":
+        return "İptal edildi";
       case "retrying":
         return "Tekrar deneniyor";
       case "received":

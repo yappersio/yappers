@@ -15,6 +15,7 @@ import { SuccessIcon } from "../../shared/ui/icons/HubIcons";
 import type { ActivityItemSnapshot, ContentProviderActivitySnapshot } from "../../bridge/backend";
 import { formatBytes } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
+import { activityDeliveryIssue, activityDeliveryTone, activityDisplayState, type ActivityDisplayState } from "./activityDeliveryModel";
 
 /**
  * One content-transfer row (design-system 10.16): direction icon, peer,
@@ -45,7 +46,7 @@ export function ProviderActivityRow({ item }: { item: ContentProviderActivitySna
           {formatBytes(item.byteCount, localeTag, messages.common.units)}
         </span>
       </span>
-      <time data-scope="activity-row" data-part="time" dateTime={new Date(item.occurredAtMs).toISOString()}>
+      <time data-scope="activity-row" data-part="time" dateTime={activityTimestampIso(item.occurredAtMs)}>
         {formatRelativeTime(item.occurredAtMs, localeTag)}
       </time>
     </div>
@@ -57,22 +58,23 @@ export function ActivityRow({
   item,
   peerName,
   selected,
-  needsAttention,
 }: {
   item: ActivityItemSnapshot;
   peerName: string;
   selected?: boolean;
-  needsAttention?: boolean;
 }) {
   const { localeTag, messages } = useI18n();
+  const issue = activityDeliveryIssue(item);
+  const state = activityDisplayState(item);
   return (
     <div
       data-scope="activity-row"
       data-part="root"
       data-kind="delivery"
-      data-state={item.state}
+      data-state={state}
+      data-tone={activityDeliveryTone(item)}
       data-selected={selected === true ? "" : undefined}
-      data-attention={needsAttention === true ? "" : undefined}
+      data-attention={issue.needsUserAction ? "" : undefined}
     >
       <span data-scope="activity-row" data-part="direction" title={messages.activity.direction(item.direction)}>
         {item.direction === "incoming" ? (
@@ -88,12 +90,13 @@ export function ActivityRow({
          * (`ActivityDetails.tsx`), not crowding this row (design-system
          * 10.16). */}
         <span>{messages.activity.packetKind(item.packetKind)}</span>
+        {issue.reason !== "none" && <span data-part="reason">{messages.activity.deliveryReason(issue.reason)}</span>}
       </span>
       <span data-scope="activity-row" data-part="state">
-        <StateIcon state={item.state} />
-        <span>{messages.activity.state(item.state)}</span>
+        <StateIcon state={state} />
+        <span>{messages.activity.state(state)}</span>
       </span>
-      <time data-scope="activity-row" data-part="time" dateTime={new Date(item.createdAtMs).toISOString()}>
+      <time data-scope="activity-row" data-part="time" dateTime={activityTimestampIso(item.createdAtMs)}>
         {formatRelativeTime(item.createdAtMs, localeTag)}
       </time>
     </div>
@@ -101,6 +104,7 @@ export function ActivityRow({
 }
 
 export function formatRelativeTime(atMs: number, localeTag: string): string {
+  if (activityTimestampIso(atMs) === undefined) return "—";
   const deltaSeconds = Math.round((atMs - Date.now()) / 1000);
   const absolute = Math.abs(deltaSeconds);
   const [value, unit]: [number, Intl.RelativeTimeFormatUnit] =
@@ -114,12 +118,18 @@ export function formatRelativeTime(atMs: number, localeTag: string): string {
   return new Intl.RelativeTimeFormat(localeTag, { numeric: "auto" }).format(value, unit);
 }
 
-function StateIcon({ state }: { state: ActivityItemSnapshot["state"] }) {
+export function activityTimestampIso(atMs: number): string | undefined {
+  const date = new Date(atMs);
+  return Number.isFinite(atMs) && !Number.isNaN(date.getTime()) ? date.toISOString() : undefined;
+}
+
+function StateIcon({ state }: { state: ActivityDisplayState }) {
   switch (state) {
     case "sent":
     case "received":
       return <SuccessIcon aria-hidden="true" size={16} />;
     case "pending":
+    case "waiting":
       return <Clock3 aria-hidden="true" size={16} />;
     case "retrying":
       return <RefreshCw aria-hidden="true" size={16} />;
@@ -132,6 +142,7 @@ function StateIcon({ state }: { state: ActivityItemSnapshot["state"] }) {
     case "ignored":
       return <EyeOff aria-hidden="true" size={16} />;
     case "blocked":
+    case "cancelled":
       return <Ban aria-hidden="true" size={16} />;
   }
 }

@@ -15,8 +15,10 @@ import { ActivityDetails } from "./ActivityDetails";
 import { ActivityFilterPanel } from "./ActivityFilterPanel";
 import { ActivityRow } from "./ActivityItems";
 import { ActivityTraffic } from "./ActivityTraffic";
+import { ActivityWaitingGroup } from "./ActivityWaitingGroup";
+import { groupWaitingActivity } from "./activityDeliveryModel";
 import { activityQueryAdapter } from "./ActivityQueryAdapter";
-import { filterLoadedActivity, initialActivityFilters, activityNeedsAttention } from "./activityFilters";
+import { filterLoadedActivity, initialActivityFilters } from "./activityFilters";
 import { useActivityStore } from "./activityStore";
 
 /** design-system 10.1: loading skeletons wait this long before they show. */
@@ -44,6 +46,7 @@ export function ActivityRoute({
   const paginationFocus = useRef<"previous" | "next" | null>(null);
   const loadedItems = page.items ?? [];
   const visibleItems = useMemo(() => filterLoadedActivity(loadedItems, filters), [filters, loadedItems]);
+  const stream = useMemo(() => groupWaitingActivity(visibleItems), [visibleItems]);
   const contactNames = useMemo(
     () => new Map(contacts.map((contact) => [contact.accountId, contact.profile?.displayName ?? shortId(contact.accountId)])),
     [contacts],
@@ -69,14 +72,19 @@ export function ActivityRoute({
     target?.focus({ preventScroll: true });
   }, [page.status, page.responseRevision, cursor]);
 
-  // A stale-target guard (design-system 10.1): a filter or page change that drops the
-  // selected delivery from view closes its details instead of showing a dead panel.
+  // Explicit filter/page changes close a removed target. A delivery settling during
+  // its own action keeps its current details long enough to show the exact result.
   useEffect(() => {
     if (selectedDeliveryId === null) return;
     if (!visibleItems.some((item) => item.deliveryId === selectedDeliveryId)) {
       setSelectedDeliveryId(null);
     }
-  }, [selectedDeliveryId, visibleItems]);
+  }, [filters, cursor]);
+
+  useEffect(() => {
+    if (selectedDeliveryId !== null && page.items !== null &&
+      !loadedItems.some((item) => item.deliveryId === selectedDeliveryId)) setSelectedDeliveryId(null);
+  }, [selectedDeliveryId, loadedItems, page.items]);
 
   function nextPage() {
     if (page.nextCursor === null) return;
@@ -93,7 +101,7 @@ export function ActivityRoute({
     setCursor(previous);
   }
 
-  const selected = visibleItems.find((item) => item.deliveryId === selectedDeliveryId) ?? null;
+  const selected = loadedItems.find((item) => item.deliveryId === selectedDeliveryId) ?? null;
   const shownSkeleton = useDelayed(page.items === null && page.errorCode === null, SKELETON_DELAY_MS);
 
   return (
@@ -170,10 +178,17 @@ export function ActivityRoute({
 
         {visibleItems.length > 0 && (
           <ol className="activity-list activity-stream">
-            {visibleItems.map((item) => {
+            {stream.map((entry) => {
+              if (entry.kind === "waiting") return <li key={`waiting:${entry.peerAccountId}`}>
+                <ActivityWaitingGroup items={entry.items}
+                  peerName={contactNames.get(entry.peerAccountId) ?? shortId(entry.peerAccountId)}
+                  morePages={page.nextCursor !== null} selectedDeliveryId={selectedDeliveryId}
+                  onSelect={(item) => { setSelectedDeliveryId(item.deliveryId); context.reveal(); }} />
+              </li>;
+              const item = entry.item;
               const peerName = contactNames.get(item.peerAccountId) ?? shortId(item.peerAccountId);
               return (
-                <li key={`${item.deliveryId}:${item.deliveryRevision}`}>
+                <li key={item.deliveryId}>
                   <button
                     type="button"
                     className="activity-row-trigger"
@@ -188,7 +203,6 @@ export function ActivityRoute({
                       item={item}
                       peerName={peerName}
                       selected={item.deliveryId === selectedDeliveryId}
-                      needsAttention={activityNeedsAttention(item)}
                     />
                   </button>
                 </li>
@@ -229,7 +243,7 @@ export function ActivityRoute({
       {selected !== null && (
         <ContextSlot title={messages.activity.detailsTitle}>
           <ActivityDetails
-            key={`${selected.deliveryId}:${selected.deliveryRevision}`}
+            key={`${selected.peerAccountId}:${selected.deliveryId}`}
             item={selected}
             peerName={contactNames.get(selected.peerAccountId) ?? shortId(selected.peerAccountId)}
             onChanged={() => void activityQueryAdapter.retryPage()}

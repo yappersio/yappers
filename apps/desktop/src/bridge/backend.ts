@@ -174,6 +174,25 @@ export interface PacketDeliveryResponse {
   snapshotRefreshFailed: boolean;
 }
 
+export type ActivityDeliveryReason = "queued" | "confirmation_pending" | "confirmation_unverified" |
+  "peer_unreachable" | "local_failure" | "delivery_stopped" | "local_receipt_missing" |
+  "local_delivery_missing" | "cancelled" | "expired" | "none";
+export interface ActivityDeliveryIssue {
+  reason: ActivityDeliveryReason;
+  source: "local_state" | "current_attempt" | "unknown";
+  retryAvailable: boolean;
+  cancelAvailable: boolean;
+  needsUserAction: boolean;
+  recovery: "wait" | "retry" | "open_conversation" | "check_other_device" | "none";
+}
+export interface DeliveryRetryOutcome {
+  outcome: "delivered" | "still_waiting" | "mailbox_queued" | "not_attempted" | "unavailable";
+  attemptedAtMs: number | null;
+  completedAtMs: number;
+  reason: ActivityDeliveryReason;
+  failureStage: "route_authority" | "connect" | "stream" | "frame" | "resource" | "timeout" | "receipt_settlement" | null;
+  failureCode: number | null;
+}
 export interface ActivityItemSnapshot {
   deliveryId: string;
   packetId: string;
@@ -202,6 +221,8 @@ export interface ActivityItemSnapshot {
     nextRetryAtMs: number | null;
     terminalAtMs: number | null;
   } | null;
+  /** Derived query facts; optional only for controlled legacy fixtures. New native rows always include it. */
+  issue?: ActivityDeliveryIssue;
 }
 
 export interface RecentActivityResponse {
@@ -290,6 +311,8 @@ export interface ActivityPageResponse {
 }
 
 export interface DeliveryActionResponse {
+  /** Exact manual-call result. Cancel responses carry null. */
+  retry?: DeliveryRetryOutcome | null;
   revision: number;
   attempted: number;
   delivered: number;
