@@ -1,6 +1,7 @@
 //! Uses the index suite's real accounts, signed admissions and content fixtures.
 use super::*;
 use crate::{ScopedModerationLogRow, ScopedRoleLook};
+use hub_core::ids::RoomScopeId;
 use hub_core::room_permissions::{RoomHistoryEntitlement, RoomPermissions};
 
 fn audit(account: &TestAccount, room: RoomId) -> Vec<ScopedModerationLogRow> {
@@ -146,19 +147,24 @@ fn moderation_log_requires_current_membership_and_accepts_each_moderation_bit() 
 fn moderation_log_uses_original_creation_time_not_later_tombstone_time_for_history() {
     let owner = TestAccount::create("audit-history-owner");
     let member = TestAccount::create("audit-history-member");
+    // The deleted messages are another member's: a deletion of one's own is not listed.
+    let writer = TestAccount::create("audit-history-writer");
     let room = owner
         .app
         .scoped_rooms()
         .create_space(owner.device(), "History", 1000)
         .unwrap()
         .room_id;
-    register_all(&[&owner, &member], room);
+    register_all(&[&owner, &member, &writer], room);
+    join(&owner, &writer, room, 1005);
     let channel = owner
         .app
         .scoped_rooms()
-        .create_channel(owner.device(), room, "general", 1010)
+        .create_channel(owner.device(), room, "general", 1030)
         .unwrap();
-    let old = send(&owner, room, channel, "before membership", 1100);
+    import_governance(&owner, &writer, room, channel);
+    import_lanes_of(&owner, &writer, room, channel, owner.account_id());
+    let old = send(&writer, room, channel, "before membership", 1100);
     owner
         .app
         .scoped_rooms()
@@ -171,7 +177,8 @@ fn moderation_log_uses_original_creation_time_not_later_tombstone_time_for_histo
         .unwrap();
     join(&owner, &member, room, 1300);
     role(&owner, &member, room, RoomPermissions::KICK, 1400);
-    let new = send(&owner, room, channel, "after membership", 1500);
+    let new = send(&writer, room, channel, "after membership", 1500);
+    import_lanes_of(&writer, &owner, room, channel, writer.account_id());
     let old_delete = owner
         .app
         .scoped_rooms()
@@ -184,6 +191,7 @@ fn moderation_log_uses_original_creation_time_not_later_tombstone_time_for_histo
         .unwrap();
     import_governance(&owner, &member, room, channel);
     import_lanes_of(&owner, &member, room, channel, owner.account_id());
+    import_lanes_of(&writer, &member, room, channel, writer.account_id());
     let rows = audit(&member, room);
     assert!(!rows.iter().any(|row| row.operation_id == old_delete
         || row.target_operation_id == Some(old.create_operation_id)));
@@ -321,13 +329,8 @@ fn moderation_log_preserves_observed_moderator_delete_and_rejudges_unobserved_de
             .status,
         "effective"
     );
-    assert_eq!(
-        rows.iter()
-            .find(|row| row.operation_id == lost)
-            .unwrap()
-            .status,
-        "without_effect"
-    );
+    // A deletion that took no effect deleted nothing, so it is no moderation action (R2-05).
+    assert!(!rows.iter().any(|row| row.operation_id == lost));
 }
 
 #[test]
@@ -357,7 +360,11 @@ fn moderation_log_hides_retained_channel_actions_after_current_access_is_revoked
             1700,
         )
         .unwrap();
-    let target = send(&owner, room, channel, "secret", 1800);
+    // The member's own message, deleted by the owner: a self-deletion is not listed.
+    import_governance(&owner, &member, room, channel);
+    import_lanes_of(&owner, &member, room, channel, owner.account_id());
+    let target = send(&member, room, channel, "secret", 1800);
+    import_lanes_of(&member, &owner, room, channel, member.account_id());
     let deleted = owner
         .app
         .scoped_rooms()
@@ -392,17 +399,9 @@ fn moderation_log_hides_retained_channel_actions_after_current_access_is_revoked
 #[test]
 fn moderation_log_continuation_crosses_more_than_two_full_nonlog_scan_budgets() {
     let owner = TestAccount::create("audit-page-owner");
-    let room = owner
-        .app
-        .scoped_rooms()
-        .create_space(owner.device(), "Pages", 1000)
-        .unwrap()
-        .room_id;
-    let channel = owner
-        .app
-        .scoped_rooms()
-        .create_channel(owner.device(), room, "general", 1010)
-        .unwrap();
+    // The moderated messages are the member's: a deletion of one's own is not listed.
+    let member = TestAccount::create("audit-page-member");
+    let (room, channel) = room_with_member(&owner, &member, &[]);
     let mut expected = BTreeSet::new();
     for index in 0u64..1100 {
         // Excluded governance records consume the scan budget, not the row limit.
@@ -415,11 +414,19 @@ fn moderation_log_continuation_crosses_more_than_two_full_nonlog_scan_budgets() 
                 owner.device(),
                 room,
                 AccountId::from_bytes(target),
-                2000 + index * 4,
+                2000 + index * 5,
             )
             .unwrap();
-        let sent = send(&owner, room, channel, "scan-only message", 2001 + index * 4);
+        send(&owner, room, channel, "scan-only message", 2001 + index * 5);
         if index % 275 == 0 || index == 1099 {
+            let sent = send(
+                &member,
+                room,
+                channel,
+                "moderated message",
+                2002 + index * 5,
+            );
+            import_lanes_of(&member, &owner, room, channel, member.account_id());
             let deleted = owner
                 .app
                 .scoped_rooms()
@@ -428,7 +435,7 @@ fn moderation_log_continuation_crosses_more_than_two_full_nonlog_scan_budgets() 
                     room,
                     channel,
                     sent.create_operation_id,
-                    2002 + index * 4,
+                    2003 + index * 5,
                 )
                 .unwrap();
             expected.insert(deleted);
@@ -436,7 +443,7 @@ fn moderation_log_continuation_crosses_more_than_two_full_nonlog_scan_budgets() 
                 owner
                     .app
                     .scoped_rooms()
-                    .rename_space(owner.device(), room, "Renamed", 2003 + index * 4)
+                    .rename_space(owner.device(), room, "Renamed", 2004 + index * 5)
                     .unwrap(),
             );
         }
@@ -693,8 +700,10 @@ fn moderation_log_bounds_fork_reconstruction_and_reports_unverified_large_forks_
                 budget, consumed,
                 "fork reconstruction is cached within this query"
             );
+            // The reader evaluates it, but the log lists neither a self-deletion (R2-02) nor
+            // a deletion without effect.
             assert!(
-                audit(&owner, room)
+                !audit(&owner, room)
                     .iter()
                     .any(|row| row.operation_id == deleted)
             );
@@ -714,5 +723,96 @@ fn moderation_log_bounds_fork_reconstruction_and_reports_unverified_large_forks_
             );
         }
         assert_eq!(before, index::index_rows(owner.app.store()).unwrap());
+    }
+}
+
+/// R2-02: a member deleting their own message is self-service, not moderation.
+#[test]
+fn moderation_log_does_not_list_a_members_deletion_of_their_own_message() {
+    let owner = TestAccount::create("audit-self-owner");
+    let member = TestAccount::create("audit-self-member");
+    let (room, channel) = room_with_member(&owner, &member, &[]);
+    let own = send(&member, room, channel, "my own words", 1100);
+    let other = send(&member, room, channel, "moderated words", 1110);
+    let self_deleted = member
+        .app
+        .scoped_rooms()
+        .delete_message(
+            member.device(),
+            room,
+            channel,
+            own.create_operation_id,
+            1200,
+        )
+        .unwrap();
+    import_lanes_of(&member, &owner, room, channel, member.account_id());
+    let moderated = owner
+        .app
+        .scoped_rooms()
+        .delete_message(
+            owner.device(),
+            room,
+            channel,
+            other.create_operation_id,
+            1300,
+        )
+        .unwrap();
+    let rows = audit(&owner, room);
+    assert!(
+        !rows.iter().any(|row| row.operation_id == self_deleted
+            || row.target_operation_id == Some(own.create_operation_id)),
+        "a self-deletion is not a moderation action"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.operation_id == moderated && row.action == "message_deleted")
+    );
+}
+
+/// R2-03: a writer lane admitted between the cursor's `scope_after` and its `active_scope` is a
+/// benign concurrent admission; the continuation goes on in the active scope instead of reporting a
+/// permission loss.
+#[test]
+fn moderation_log_continuation_survives_a_lane_admitted_before_its_active_scope() {
+    let owner = TestAccount::create("audit-lane-owner");
+    let member = TestAccount::create("audit-lane-member");
+    let (room, channel) = room_with_member(&owner, &member, &[]);
+    send(&owner, room, channel, "owner lane", 1100);
+    send(&member, room, channel, "member lane", 1110);
+    import_lanes_of(&member, &owner, room, channel, member.account_id());
+    let store = owner.app.store();
+    let lanes: Vec<RoomScopeId> = store
+        .room_scoped_known_scopes(room)
+        .unwrap()
+        .iter()
+        .filter(|scope| scope.kind == hub_core::room_scope::RoomScopeKind::WRITER_LANE)
+        .map(|scope| hub_core::room_scope::derive_room_scope_id(scope).unwrap())
+        .collect();
+    assert!(lanes.len() >= 2, "both accounts hold a lane");
+    let active = *lanes.iter().max().unwrap();
+    let mut start = vec![0; 108];
+    start[..32].copy_from_slice(active.as_bytes());
+    let mut end = vec![255; 108];
+    end[..32].copy_from_slice(active.as_bytes());
+    let (position, _) = store
+        .room_scoped_index_range(RoomScopedIndexTable::ChainPositions, &start, &end, 1)
+        .unwrap()
+        .remove(0);
+    // The page before ended inside `active`, having finished everything up to the lowest id; every
+    // other scope now sorts between the two, as a newly admitted lane would.
+    let cursor = crate::ScopedModerationLogCursor {
+        governance_done: true,
+        governance_after: None,
+        scope_after: Some(RoomScopeId::from_bytes([0; 32])),
+        active_scope: Some(active),
+        position_after: Some(position),
+    };
+    let page = owner
+        .app
+        .scoped_rooms()
+        .moderation_log(room, Some(cursor))
+        .expect("a benign new lane is not a permission loss");
+    if let Some(next) = page.next_cursor {
+        assert!(next.active_scope.is_none_or(|scope| scope == active));
     }
 }

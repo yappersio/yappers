@@ -1,5 +1,8 @@
 //! Bounded local audit reads. Cursors walk retained index keys, not time order;
 //! each page is sorted by the signed author's timestamp only after scanning.
+//! Message deletions appear only once they took effect and only for another
+//! member's message; governance rows keep their effective, without-effect or
+//! held standing.
 use super::{ScopedRoomError, ScopedRoomUseCases, governance, index, member_profiles};
 use hub_core::{
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
@@ -61,6 +64,20 @@ fn permitted(state: &GovernanceState, local: AccountId) -> bool {
             .into_iter()
             .any(|bit| held.contains(bit))
         })
+}
+
+/// The scope id just below `scope`, so a page after it starts at `scope` itself; `None` for the
+/// lowest id, where a page from the start does.
+fn scope_before(scope: RoomScopeId) -> Option<RoomScopeId> {
+    let mut bytes = *scope.as_bytes();
+    for byte in bytes.iter_mut().rev() {
+        if *byte > 0 {
+            *byte -= 1;
+            return Some(RoomScopeId::from_bytes(bytes));
+        }
+        *byte = u8::MAX;
+    }
+    None
 }
 
 fn rejected() -> ScopedRoomError {
@@ -184,10 +201,16 @@ impl ScopedRoomUseCases {
             && budget > 0
             && rows.len() < MAX_MODERATION_LOG_ROWS
         {
-            let scopes =
-                self.app
-                    .store()
-                    .room_scoped_known_scopes_page(room_id, cursor.scope_after, 1)?;
+            // A page that ended inside a scope resumes in that scope itself (R2-03): a writer
+            // lane admitted since, whose id sorts before it, is read by the next fresh read.
+            let after = match cursor.active_scope {
+                Some(active) => scope_before(active),
+                None => cursor.scope_after,
+            };
+            let scopes = self
+                .app
+                .store()
+                .room_scoped_known_scopes_page(room_id, after, 1)?;
             let Some(scope) = scopes.first() else {
                 content_done = true;
                 break;
@@ -274,6 +297,15 @@ impl ScopedRoomUseCases {
                 if !state
                     .channel_history(local, channel)
                     .is_some_and(|history| history.shows(tombstone.original_created_at_ms))
+                {
+                    continue;
+                }
+                // Only a deletion that took effect is a moderation action (R2-02, R2-05): a
+                // member deleting their own message is self-service, and a tombstone the rules
+                // gave no effect (an unauthorized one, or one still awaiting evidence) deleted
+                // nothing, so it never puts a row in the log.
+                if tombstone.target_account == operation.unsigned.id_body.author_account_id
+                    || tombstone.status != "effective"
                 {
                     continue;
                 }
