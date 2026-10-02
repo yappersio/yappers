@@ -14,6 +14,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type R
 import { useStore } from "zustand";
 
 import { useContextEscape } from "../../../app/shell/contextEscape";
+import { ContextLeading } from "../../../app/shell/contextLeading";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../../shared/ui/primitive/HubEmptyState";
@@ -78,20 +79,25 @@ export function SharedContentPanel<Row extends SharedRow<unknown, unknown>>({
   }, [content]);
 
   const labels: Record<SharedContentKind, string> = { media: text.media, files: text.files, links: text.links };
+  const back = (
+    <HubIconButton
+      label={scope === "dm" ? text.backToProfile : text.backToMembers}
+      size="sm"
+      icon={<ArrowLeft aria-hidden="true" />}
+      data-shared-part="back"
+      onClick={onBack}
+    />
+  );
 
   return (
     <section data-scope="shared-content" data-part="root" data-shared-scope={scope} aria-labelledby={titleId}>
-      {/* One header: Back, then the title, which the overlay sheet's own title echoes (there the
-          sheet keeps the one control that closes it, and this title steps aside). */}
+      {/* One header row: Back, then the title. In the overlay sheet, whose header already titles
+          the panel and closes the sheet, Back moves to that row's start and this header steps
+          aside (shared-content.css). */}
       <header data-scope="space-search" data-part="header">
-        <HubIconButton
-          label={scope === "dm" ? text.backToProfile : text.backToMembers}
-          size="sm"
-          icon={<ArrowLeft aria-hidden="true" />}
-          data-shared-part="back"
-          onClick={onBack}
-        />
-        <h2 id={titleId} data-scope="space-search" data-part="title" data-type="panel-title" data-echo="">
+        <ContextLeading>{back}</ContextLeading>
+        {back}
+        <h2 id={titleId} data-scope="space-search" data-part="title" data-type="panel-title">
           {title}
         </h2>
       </header>

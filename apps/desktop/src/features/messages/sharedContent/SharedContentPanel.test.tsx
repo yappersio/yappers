@@ -101,7 +101,7 @@ describe("SharedContentPanel (test round 1, T23)", () => {
     expect(byRole(html, "tab", "Links")?.attrs["aria-selected"]).toBe("false");
   });
 
-  it("heads itself once: the title, marked as the overlay sheet's echo, and Back, never a close", () => {
+  it("heads itself once: Back, then the title, never a close", () => {
     const content = scripted("media", { status: "ready", rows: [] });
     for (const [scope, locale, back] of [
       ["dm", "en", "Back to profile"],
@@ -113,7 +113,6 @@ describe("SharedContentPanel (test round 1, T23)", () => {
       expect(byRole(html, "button", back)).not.toBeNull();
       expect(countRole(html, "button")).toBe(1);
       expect(html.match(/Shared with Kenji/g)).toHaveLength(1);
-      expect(html).toMatch(/data-part="title"[^>]*data-echo=""/);
       expect(html).not.toContain("Close shared content");
       expect(html).not.toContain("Payla\u{15f}\u{131}lan i\u{e7}eri\u{11f}i kapat");
     }

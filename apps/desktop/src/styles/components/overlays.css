@@ -913,6 +913,22 @@ header[data-scope="sheet"][data-part="header"] {
   gap: var(--hub-space-1);
 }
 
+/* The header's start, filled by the content (a Back): beside it the title takes the row. */
+[data-scope="sheet"][data-part="leading"] {
+  display: flex;
+  flex: none;
+  align-self: center;
+  margin-inline-start: calc(-1 * var(--hub-space-2));
+}
+
+[data-scope="sheet"][data-part="leading"]:empty {
+  display: none;
+}
+
+[data-scope="sheet"][data-part="leading"]:not(:empty) + [data-part="heading"] {
+  flex: 1;
+}
+
 [data-scope="sheet"][data-part="title"] {
   color: var(--hub-text-primary);
   font: var(--hub-type-panel-title);

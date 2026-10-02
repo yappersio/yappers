@@ -95,6 +95,8 @@ export interface HubSheetProps {
   inside?(target: Node): boolean;
   /** The title (the built-in header); leave it out when `header` draws its own. */
   title?: string;
+  /** The built-in header's start, before the title (a content's Back). */
+  leading?: ReactNode;
   description?: string;
   /** A header of the caller's own instead of the title row (then name the sheet with `labelledBy`); `null`: none. */
   header?: ReactNode;
@@ -127,11 +129,14 @@ export function HubSheet(props: HubSheetProps) {
 function SheetHeader({
   titleId,
   title,
+  leading,
   description,
   header,
   closeLabel,
   onClose,
-}: Pick<HubSheetProps, "title" | "description" | "header" | "closeLabel" | "onClose"> & { titleId: string }) {
+}: Pick<HubSheetProps, "title" | "leading" | "description" | "header" | "closeLabel" | "onClose"> & {
+  titleId: string;
+}) {
   if (header === null) return null;
   if (header !== undefined) {
     return (
@@ -142,6 +147,7 @@ function SheetHeader({
   }
   return (
     <header data-scope="sheet" data-part="header">
+      {leading}
       <div data-scope="sheet" data-part="heading">
         <h2 id={titleId} tabIndex={-1} data-scope="sheet" data-part="title">
           {title}
@@ -312,6 +318,7 @@ function OverlaySheetLayer({
   onEscape,
   inside,
   title,
+  leading,
   description,
   header,
   labelledBy,
@@ -416,6 +423,7 @@ function OverlaySheetLayer({
           <SheetHeader
             titleId={titleId}
             title={title}
+            leading={leading}
             description={description}
             header={header}
             closeLabel={closeLabel}

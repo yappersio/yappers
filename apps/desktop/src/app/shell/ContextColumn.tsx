@@ -14,6 +14,7 @@ import { HubSheet } from "../../shared/ui/overlay/HubSheet";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { layerStack } from "../../shared/ui/overlay/layerStack";
 import { runContextEscape } from "./contextEscape";
+import { setContextLeadingHost } from "./contextLeading";
 import { createContextInertRestore, type ContextInertRestore } from "./contextHostInert";
 import { mountHost } from "./NavColumn";
 import type { ContextColumnMode } from "./RegionSlots";
@@ -99,6 +100,8 @@ export function ContextColumn({ mode, title, host, shown, onShownChange, regionR
           open={shown}
           id="hub-shell-context-overlay"
           title={label}
+          // The content's own start of this one header row (`ContextLeading`); empty, it takes no room.
+          leading={<span ref={setContextLeadingHost} data-scope="sheet" data-part="leading" />}
           closeLabel={text.close}
           width="context"
           inside={(target) =>
