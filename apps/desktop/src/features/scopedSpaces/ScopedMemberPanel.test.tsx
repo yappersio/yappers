@@ -605,13 +605,15 @@ describe("ScopedMemberPanel in each concept", () => {
     expect(foot).toContain(">Linked with 15 peers<");
     expect(foot).toContain(">12 direct<");
     expect(foot).toContain(">3 through a relay<");
+    // Relayed sessions are end-to-end encrypted too: the row still says so (R3-07, D2).
+    expect(foot).toMatch(/through a relay<\/span><abbr[^>]*title="End-to-end encrypted"[^>]*>E2EE<\/abbr>/);
     expect(foot).not.toContain('data-part="sync-card"');
     // The row's glyph draws the same capped mesh, small.
     expect(foot).toContain('data-size="glyph"');
     expect(foot.split('data-part="mesh-node"').length - 1).toBe(12);
   });
 
-  it("says E2EE in the row while no session is relayed, and opens the card it controls", () => {
+  it("says E2EE in the row, and opens the card it controls", () => {
     const closed = renderMeshFoot(1, 0, false);
     expect(closed).toContain(">Linked with 1 peer<");
     expect(closed).toContain(">1 direct<");

@@ -732,7 +732,7 @@ function NodeFoot({ spaceId, spaces }: { spaceId: string; spaces: readonly Scope
 
 /**
  * Horizon's sync foot (test round 1, T66): one compact row -- a small mesh, "Linked with N peers"
- * over the direct count (while anything is linked), then the relayed count or E2EE -- that opens
+ * over the direct count (while anything is linked), the relayed count and E2EE -- that opens
  * the full mesh card below it on a press (a disclosure button, so Enter and Space work too). Closed by default, so the member list
  * keeps the column's height and ends above the row.
  */
@@ -776,15 +776,14 @@ export function MeshFoot({
               {admin.directCount(direct)}
             </span>
           )}
-          {relayed > 0 ? (
+          {relayed > 0 && (
             <span data-scope="space-members" data-part="mesh-fact" data-tone="relay">
               {admin.relayedCount(relayed)}
             </span>
-          ) : (
-            <abbr data-scope="space-members" data-part="mesh-fact" title={admin.endToEnd}>
-              {messages.scopedSpaces.e2eeAbbreviation}
-            </abbr>
           )}
+          <abbr data-scope="space-members" data-part="mesh-fact" title={admin.endToEnd}>
+            {messages.scopedSpaces.e2eeAbbreviation}
+          </abbr>
         </span>
         <ChevronDown
           aria-hidden="true"
