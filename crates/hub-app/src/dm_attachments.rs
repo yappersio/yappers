@@ -517,6 +517,20 @@ fn validate_fetch_attachment(
         media_type: attachment.media_type.as_str().to_owned(),
         plaintext_bytes: attachment.plaintext_bytes,
     })?;
+    // The fetch transfers `ciphertext_bytes`, which the DM declares apart from
+    // its plaintext. Container length is strictly increasing with plaintext
+    // length, every chunk's tag included, so requiring the exact framing binds
+    // the bytes fetched to the size the intent's limit just bounded.
+    let framed = hub_core::content::ContentContainerHeader::new(
+        attachment.content_id,
+        [0; 16],
+        attachment.plaintext_bytes,
+    )
+    .and_then(|header| header.ciphertext_bytes())
+    .map_err(|_| AttachmentFetchIntentError::ReferenceMismatch)?;
+    if framed != attachment.ciphertext_bytes {
+        return Err(AttachmentFetchIntentError::ReferenceMismatch.into());
+    }
     if resolved.direction == LocalMessageDirection::Outgoing
         && !direct_message_attachment_is_local(app, attachment)
     {
@@ -1048,6 +1062,62 @@ mod tests {
             .unwrap();
         assert!(matches!(
             validate_fetch_attachment(&app, local, peer, &resolved, &intent),
+            Err(DirectMessageAttachmentFetchError::Attachment(_))
+        ));
+    }
+
+    /// R01: a friend declaring a small picture cannot make this device fetch
+    /// a larger blob; the container the declared plaintext makes fixes the
+    /// ciphertext length, for automatic and manual fetches alike.
+    #[test]
+    fn dm_fetch_refuses_a_ciphertext_length_its_declared_plaintext_cannot_produce() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let local = AccountId::from_bytes([241; 32]);
+        let peer = AccountId::from_bytes([242; 32]);
+        let content_id = ContentId::from_bytes([243; 32]);
+        let plaintext_bytes = 1_000;
+        let framed = hub_core::content::ContentContainerHeader::new(content_id, [0; 16], 1_000)
+            .unwrap()
+            .ciphertext_bytes()
+            .unwrap();
+        let attachment = |ciphertext_bytes| ResolvedAttachment {
+            direction: LocalMessageDirection::Incoming,
+            attachment: DirectMessageAttachment {
+                content_id,
+                ciphertext_blob_hash: CiphertextBlobHash::from_bytes([244; 32]),
+                ciphertext_bytes,
+                plaintext_bytes,
+                content_key: DirectMessageContentKey::from_bytes([245; 32]),
+                file_name: ContentFileName::new("tiny.png".to_owned()).unwrap(),
+                media_type: ContentType::new("image/png".to_owned()).unwrap(),
+                provider_device_id: hub_core::ids::DeviceId::from_bytes([246; 32]),
+                provider_device_generation: 1,
+            },
+        };
+        let metadata = AttachmentFetchMetadata {
+            file_name: "tiny.png".to_owned(),
+            media_type: "image/png".to_owned(),
+            plaintext_bytes,
+        };
+        let automatic = AttachmentFetchIntent::automatic(metadata.clone());
+        let manual = AttachmentFetchIntent::manual(metadata);
+        for ciphertext_bytes in [framed + 1, framed - 1, 4 * 1_024 * 1_024 * 1_024] {
+            let hostile = attachment(ciphertext_bytes);
+            hostile.attachment.validate_shape().unwrap();
+            for intent in [&automatic, &manual] {
+                assert!(matches!(
+                    validate_fetch_attachment(&app, local, peer, &hostile, intent),
+                    Err(DirectMessageAttachmentFetchError::Intent(
+                        AttachmentFetchIntentError::ReferenceMismatch
+                    ))
+                ));
+            }
+        }
+        // The consistent pair passes the length check and stops only at the
+        // missing contact, as before.
+        assert!(matches!(
+            validate_fetch_attachment(&app, local, peer, &attachment(framed), &automatic),
             Err(DirectMessageAttachmentFetchError::Attachment(_))
         ));
     }
