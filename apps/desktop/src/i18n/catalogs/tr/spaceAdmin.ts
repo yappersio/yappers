@@ -123,12 +123,6 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
     `${space} içinden şu an kimseye ulaşılamıyor. Yazdığın her şey bu cihazda tutulur ve biri çevrimiçi olunca eşitlenir.`,
   // Moderation.
   banTypePrompt: (name: string) => `Yasaklamak için ${name} yaz.`,
-  // The invite dialog's share section under Invite only (`ScopedJoinPolicyControls`).
-  inviteSwitchToLinkDetail:
-    "Kod ya da bağlantı paylaşmak için katılımı elinde kod olan herkese aç: onay beklemeden hemen katılırlar. Bunu Space ayarlarından geri alabilirsin.",
-  inviteSwitchToLink: "Kodla katılıma aç",
-  inviteSwitchingToLink: "Bağlantıyla katılım açılıyor…",
-  inviteLinkNeedsManager: "Bu Space'i yöneten biri kod ya da bağlantıyla katılıma izin verebilir.",
   // Space settings.
   sectionTitles: {
     space: "Space",

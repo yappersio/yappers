@@ -1,11 +1,15 @@
 // The invite dialog's hooks (test round 1, wave 3, T41): the Space's invite session
-// (`inviteFlowRegistry.ts`) while the dialog is open, and who is in the Space, read fresh each time
-// it opens so the picker does not offer a member.
+// (`inviteFlowRegistry.ts`) while the dialog is open, who is in the Space, read fresh each time it
+// opens so the Friends tab does not offer a member, and the Space's join policy, which decides
+// whether the dialog has a Link or code tab and how it words the code (T69).
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 
+import { scopedJoinPolicy, type ScopedJoinPolicy } from "../../bridge/scopedJoinBridge";
+import { commandErrorCode } from "../../bridge/scopedValidation";
+import { listenForInvalidations } from "../../bridge/stateEvents";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 
@@ -82,4 +86,57 @@ export function useInviteMembers(accountId: string, spaceId: string, open: boole
     memberIds,
     retry: refresh,
   };
+}
+
+export type InvitePolicyState =
+  | { phase: "loading" }
+  | { phase: "ready"; policy: ScopedJoinPolicy }
+  | { phase: "failed"; errorCode: string };
+
+const POLICY_LOADING: InvitePolicyState = { phase: "loading" };
+
+/**
+ * The Space's join policy while the dialog is open, read when it opens and again whenever the
+ * Space changes. An answer for another account or Space, or for an earlier read, never lands.
+ */
+export function useInviteJoinPolicy(accountId: string, spaceId: string, open: boolean): InvitePolicyState {
+  const key = `${accountId}:${spaceId}`;
+  const [read, setRead] = useState<{ key: string; state: InvitePolicyState } | null>(null);
+  useEffect(() => {
+    if (!open || accountId === "") return undefined;
+    let live = true;
+    let generation = 0;
+    let unlisten: (() => void) | null = null;
+    const load = () => {
+      generation += 1;
+      const mine = generation;
+      const current = () => live && mine === generation;
+      void scopedJoinPolicy(spaceId).then(
+        (response) => {
+          if (current()) setRead({ key, state: { phase: "ready", policy: response.policy } });
+        },
+        (error: unknown) => {
+          if (current()) setRead({ key, state: { phase: "failed", errorCode: commandErrorCode(error) } });
+        },
+      );
+    };
+    load();
+    void listenForInvalidations((event) => {
+      if (!live || (event.accountId !== null && event.accountId !== accountId)) return;
+      if (event.full || event.scopes.some((scope) => scope.kind === "space" && scope.spaceId === spaceId)) {
+        load();
+      }
+    }).then(
+      (stop) => {
+        if (live) unlisten = stop;
+        else stop();
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+      unlisten?.();
+    };
+  }, [accountId, key, open, spaceId]);
+  return read !== null && read.key === key ? read.state : POLICY_LOADING;
 }

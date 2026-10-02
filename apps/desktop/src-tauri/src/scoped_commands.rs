@@ -15,7 +15,7 @@ use crate::state::{
     ScopedMessageReactorsResponse, ScopedMessageSentResponse, ScopedMessagesAroundResponse,
     ScopedOperationResponse, ScopedOperationsResponse, ScopedPinnedMessagesResponse,
     ScopedRedeemInviteLinkResponse, ScopedSpaceChannelsResponse, ScopedSpaceListResponse,
-    ScopedSpaceMembersResponse,
+    ScopedSpaceMembersResponse, ScopedTargetedInvitesResponse,
 };
 use crate::state::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse};
 
@@ -205,6 +205,18 @@ pub async fn scoped_cancel_invite(
 ) -> Result<ScopedCancelInviteResponse, CommandError> {
     state
         .scoped_cancel_invite(space_id, invite_operation_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_targeted_invites(
+    space_id: String,
+    cursor: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedTargetedInvitesResponse, CommandError> {
+    state
+        .scoped_targeted_invites(space_id, cursor)
         .await
         .map_err(Into::into)
 }

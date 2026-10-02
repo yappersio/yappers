@@ -19,6 +19,20 @@ import {
 } from "./scoped-state.mjs";
 
 const INVITE_LINK_PREFIX = "hubinvite1:";
+/** `ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS`. */
+const INVITE_LIFETIME_MS = 7 * 24 * 60 * 60 * 1_000;
+
+/** A targeted invite of the local account, as `space.invites` keeps one. */
+export function previewInvite(context, targetAccountId) {
+  const issuedAtMs = Date.now();
+  return {
+    inviteOperationId: context.nextId("invite"),
+    targetAccountId,
+    issuedAtMs,
+    expiresAtMs: issuedAtMs + INVITE_LIFETIME_MS,
+    cancelled: false,
+  };
+}
 const JOIN_LINK_PREFIX = "hubjoin1:";
 
 /** `ROOM_CHANNEL_TOPIC_BYTES`: a channel topic is at most this many UTF-8 bytes. */
@@ -378,11 +392,9 @@ export function spaceHandlers(context) {
       const space = context.memberSpace(args.spaceId);
       context.requirePermission(space, "invite");
       if (findMember(space, args.targetAccountId) !== null) refuse("scoped_rejected");
-      const invite = {
-        inviteOperationId: context.nextId("invite"),
-        targetAccountId: args.targetAccountId,
-      };
+      const invite = previewInvite(context, args.targetAccountId);
       space.invites.push(invite);
+      context.invalidate(scope.space(space.spaceId));
       return {
         linkText: `${INVITE_LINK_PREFIX}${base64UrlFromHex(space.spaceId)}`,
         inviteOperationId: invite.inviteOperationId,
@@ -390,12 +402,49 @@ export function spaceHandlers(context) {
     },
     scoped_cancel_invite(args) {
       const space = context.memberSpace(args.spaceId);
-      const before = space.invites.length;
-      space.invites = space.invites.filter(
-        (invite) => invite.inviteOperationId !== args.inviteOperationId,
+      const invite = space.invites.find(
+        (candidate) => candidate.inviteOperationId === args.inviteOperationId,
       );
-      if (space.invites.length === before) refuse("scoped_not_found");
+      if (invite === undefined) refuse("scoped_not_found");
+      if (invite.cancelled || findMember(space, invite.targetAccountId) !== null) {
+        refuse("scoped_rejected");
+      }
+      invite.cancelled = true;
+      context.invalidate(scope.space(space.spaceId));
       return { cancellationOperationId: context.nextId("cancel-invite") };
+    },
+    // Labelled in-memory preview: the invites this preview made, one page, no signed history.
+    // An invite whose person is in the Space reads as used, which only an acceptance proves.
+    scoped_targeted_invites(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "invite");
+      if (args.cursor !== null) refuse("scoped_invalid_input");
+      const now = Date.now();
+      const lifecycle = (invite) => {
+        if (findMember(space, invite.targetAccountId) !== null) return "used";
+        if (invite.cancelled) return "revoked";
+        return now >= invite.expiresAtMs ? "expired" : "available";
+      };
+      return {
+        accountId: context.localAccountId(),
+        localDeviceId: context.localDeviceId(),
+        localDeviceGeneration: context.world.snapshot.account.deviceGeneration,
+        spaceId: space.spaceId,
+        capturedAtMs: now,
+        rows: space.invites.slice(-100).map((invite) => {
+          const state = lifecycle(invite);
+          return {
+            inviteOperationId: invite.inviteOperationId,
+            targetAccountId: invite.targetAccountId,
+            issuedAtMs: invite.issuedAtMs,
+            expiresAtMs: invite.expiresAtMs,
+            lifecycle: state,
+            acceptedOperationId: state === "used" ? `${invite.inviteOperationId.slice(0, 62)}ac` : null,
+          };
+        }),
+        partial: false,
+        nextCursor: null,
+      };
     },
     scoped_redeem_invite_link(args) {
       if (linkSpaceId(args.linkText, INVITE_LINK_PREFIX) === null) {

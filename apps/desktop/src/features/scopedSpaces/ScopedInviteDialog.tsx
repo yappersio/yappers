@@ -1,12 +1,15 @@
-import { useEffect, useId, useMemo, useRef, type Ref } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type Ref } from "react";
 
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
+import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
+import { HubTabs } from "../../shared/ui/primitive/HubTabs";
 
-import { InvitePersonCodes } from "./InvitePersonCodes";
-import { InvitePersonPicker } from "./InvitePersonPicker";
+import { InviteFriends } from "./InviteFriends";
 import { InviteSendingView, inviteInFlight } from "./InviteSendingView";
+import { InvitesSent } from "./InvitesSent";
+import { SpaceInviteCode } from "./SpaceInviteCode";
 import {
   friendCount,
   inviteCandidates,
@@ -15,19 +18,30 @@ import {
 } from "./inviteCandidates";
 import type { InviteFlow, InviteFlowState } from "./inviteFlow";
 import { pickerNote } from "./inviteNote";
-import { ScopedJoinPolicyControls } from "./ScopedJoinPolicyControls";
 import {
   useInviteFlow,
+  useInviteJoinPolicy,
   useInviteMembers,
   useLocalAccountId,
   type InviteMembers,
+  type InvitePolicyState,
 } from "./useInviteFlow";
 
 const NO_MEMBERS: ReadonlySet<string> = new Set();
 
+export type InviteTab = "friends" | "link";
+
 /**
- * What the dialog's frame is doing, for the looks' morph: the picker, the sending view, or the
- * picker again after a run.
+ * The dialog's tabs under a join policy (pure): an invite-only Space takes no code, so only its
+ * Friends tab shows; while the policy is read, or could not be, both do.
+ */
+export function inviteTabs(policy: InvitePolicyState): readonly InviteTab[] {
+  return policy.phase === "ready" && policy.policy === "invite_only" ? ["friends"] : ["friends", "link"];
+}
+
+/**
+ * What the frame is doing, for the looks' morph: the picker, the sending view, or the picker again
+ * after a run.
  */
 export function inviteFlowAttribute(state: Pick<InviteFlowState, "phase" | "finished">): string {
   if (state.phase === "sending") return "sending";
@@ -58,31 +72,28 @@ function StackedText({
 }
 
 /**
- * The invite flow (test round 1, wave 3, T41): one dialog for every way into a Space, opened from
- * the Space header's Invite button, the Space menu, the members panel and the voice stage. People
- * come first: a multi-select picker of friends with Cancel and Invite in the same box, where
- * Invite sends each person their own one-person invite as a direct message and the whole dialog
- * morphs into a view that follows every person's invite (`InviteSendingView`), then back with a
- * summary. Sharing it yourself comes second: the Space's invite code, large, with Copy and its QR,
- * the long link behind "Show full link" (`ScopedJoinPolicyControls`, invite variant, and
- * `SpaceInviteCode`), and a code for one person (`InvitePersonCodes`). Shown only to a holder of
- * `invite`. The session (`inviteFlow.ts`) outlives the dialog: closing it while people are being
- * invited leaves the work running, and a toast tells how it ended.
+ * The invite flow (test round 1, wave 3, T41; made two plain tabs in T69): one dialog for every way
+ * into a Space, opened from the Space header's Invite button, the Space menu, the members panel and
+ * the voice stage. Friends comes first: the friends not in the Space as checkboxes and one Invite,
+ * which sends each their own one-person invite as a direct message while the whole dialog morphs
+ * into a view that follows every person's invite (`InviteSendingView`), then back with a summary;
+ * under it "Invites you sent" (`InvitesSent`). Link or code is the Space's own code, its QR and
+ * the long link behind a disclosure (`SpaceInviteCode`), worded for the join policy; an invite-only
+ * Space has no such tab. Shown only to a holder of `invite`. The session (`inviteFlow.ts`) outlives
+ * the dialog: closing it while people are being invited leaves the work running, and a toast tells
+ * how it ended.
  */
 export function ScopedInviteDialog({
   spaceId,
   spaceName,
   open,
   onClose,
-  canManageJoinPolicy,
   contacts,
 }: {
   spaceId: string;
   spaceName: string;
   open: boolean;
   onClose(): void;
-  /** The reader may change the join policy (the owner, `manage_space`). */
-  canManageJoinPolicy: boolean;
   contacts: readonly ContactSnapshot[];
 }) {
   const { messages } = useI18n();
@@ -90,17 +101,18 @@ export function ScopedInviteDialog({
   const accountId = useLocalAccountId();
   const { flow, state } = useInviteFlow(accountId, spaceId, open);
   const members = useInviteMembers(accountId, spaceId, open);
+  const policy = useInviteJoinPolicy(accountId, spaceId, open);
   const sending = state.phase === "sending";
-  const pickerInput = useRef<HTMLInputElement>(null);
+  const friendsRoot = useRef<HTMLDivElement>(null);
   const sendingPane = useRef<HTMLDivElement>(null);
   const shownPhase = useRef(state.phase);
-  // The morph moves focus with it: to the picker's field when the view comes back, to the view
-  // when it takes over.
+  // The morph moves focus with it: to the friends list when the view comes back, to the view when
+  // it takes over.
   useEffect(() => {
     if (shownPhase.current === state.phase) return;
     shownPhase.current = state.phase;
     if (!open) return;
-    const target = state.phase === "sending" ? sendingPane.current : pickerInput.current;
+    const target = state.phase === "sending" ? sendingPane.current : friendsRoot.current;
     target?.focus({ preventScroll: true });
   }, [open, state.phase]);
 
@@ -125,12 +137,11 @@ export function ScopedInviteDialog({
         state={state}
         flow={flow}
         members={members}
+        policy={policy}
         contacts={contacts}
         spaceId={spaceId}
         spaceName={spaceName}
-        canManageJoinPolicy={canManageJoinPolicy}
-        onCancel={onClose}
-        pickerInput={pickerInput}
+        friendsRoot={friendsRoot}
         sendingPane={sendingPane}
       />
     </HubDialog>
@@ -138,43 +149,74 @@ export function ScopedInviteDialog({
 }
 
 /**
- * What is inside the dialog: the picker with the ways to share, and the sending view, stacked so
- * the dialog keeps its size through the morph.
+ * What is inside the dialog: the tabs, and the sending view, stacked so the dialog keeps its size
+ * through the morph.
  */
 export function InviteDialogContent({
   state,
   flow,
   members,
+  policy,
   contacts,
   spaceId,
   spaceName,
-  canManageJoinPolicy,
-  onCancel,
-  pickerInput,
+  initialTab = "friends",
+  friendsRoot,
   sendingPane,
 }: {
   state: InviteFlowState;
   flow: InviteFlow | null;
   members: InviteMembers;
+  policy: InvitePolicyState;
   contacts: readonly ContactSnapshot[];
   spaceId: string;
   spaceName: string;
-  canManageJoinPolicy: boolean;
-  onCancel(): void;
-  pickerInput?: Ref<HTMLInputElement>;
+  initialTab?: InviteTab;
+  friendsRoot?: Ref<HTMLDivElement>;
   sendingPane?: Ref<HTMLDivElement>;
 }) {
   const { messages } = useI18n();
   const text = messages.inviteFlow;
-  const shareId = useId();
-  const personId = useId();
+  const [chosenTab, setTab] = useState<InviteTab>(initialTab);
+  const sentId = useId();
   const sending = state.phase === "sending";
   const candidates = useMemo(
     () => inviteCandidates(contacts, members.memberIds ?? NO_MEMBERS),
     [contacts, members.memberIds],
   );
   const availability = pickerAvailability(members.phase, friendCount(contacts), candidates.length);
-  const note = pickerNote(state, text);
+  const tabs = inviteTabs(policy);
+  const tab = tabs.includes(chosenTab) ? chosenTab : "friends";
+  const friends = (
+    <div data-scope="invite-flow" data-part="friends">
+      <InviteFriends
+        ref={friendsRoot}
+        candidates={candidates}
+        chosen={state.chosen}
+        availability={availability}
+        note={pickerNote(state, text)}
+        disabled={sending}
+        onOtherTab={tabs.includes("link") ? () => setTab("link") : null}
+        onToggle={(person: InvitePerson, ticked) =>
+          ticked ? flow?.choose(person) : flow?.unchoose(person.accountId)
+        }
+        onInvite={() => void flow?.start()}
+        onRetry={members.retry}
+        onDismissNote={() => flow?.dismissSummary()}
+      />
+      <section data-scope="invite-flow" data-part="section" aria-labelledby={sentId}>
+        <h3 id={sentId} data-scope="invite-flow" data-part="heading" data-type="section-label">
+          {text.sent.heading}
+        </h3>
+        <InvitesSent
+          spaceId={spaceId}
+          spaceName={spaceName}
+          contacts={contacts}
+          delivery={state.delivery}
+        />
+      </section>
+    </div>
+  );
   return (
     <div
       data-scope="invite-flow"
@@ -189,37 +231,24 @@ export function InviteDialogContent({
         inert={sending || undefined}
         aria-hidden={sending || undefined}
       >
-        <InvitePersonPicker
-          ref={pickerInput}
-          candidates={candidates}
-          chosen={state.chosen}
-          availability={availability}
-          note={note}
-          disabled={sending}
-          onChoose={(person: InvitePerson) => flow?.choose(person)}
-          onRemove={(accountId) => flow?.unchoose(accountId)}
-          onCancel={onCancel}
-          onInvite={() => void flow?.start()}
-          onRetry={members.retry}
-          onDismissNote={() => flow?.dismissSummary()}
-        />
-        <section data-scope="invite-flow" data-part="section" aria-labelledby={shareId}>
-          <h3 id={shareId} data-scope="invite-flow" data-part="heading" data-type="section-label">
-            {text.share.heading}
-          </h3>
-          <ScopedJoinPolicyControls spaceId={spaceId} variant="invite" canManage={canManageJoinPolicy} />
-        </section>
-        <section data-scope="invite-flow" data-part="section" aria-labelledby={personId}>
-          <h3 id={personId} data-scope="invite-flow" data-part="heading" data-type="section-label">
-            {text.person.heading}
-          </h3>
-          <InvitePersonCodes
-            spaceId={spaceId}
-            spaceName={spaceName}
-            contacts={contacts}
-            memberIds={members.memberIds}
+        {tabs.length === 1 ? (
+          friends
+        ) : (
+          <HubTabs
+            label={text.tabs.label}
+            value={tab}
+            onValueChange={(next) => setTab(next === "link" ? "link" : "friends")}
+            closeLabel={() => ""}
+            items={[
+              { id: "friends", label: text.tabs.friends, content: friends },
+              {
+                id: "link",
+                label: text.tabs.link,
+                content: <InviteLinkTab spaceId={spaceId} policy={policy} />,
+              },
+            ]}
           />
-        </section>
+        )}
       </div>
       <div
         ref={sendingPane}
@@ -239,4 +268,31 @@ export function InviteDialogContent({
       </div>
     </div>
   );
+}
+
+/** The Link or code tab: the Space's code once the policy says who it lets in. */
+function InviteLinkTab({ spaceId, policy }: { spaceId: string; policy: InvitePolicyState }) {
+  const { messages } = useI18n();
+  if (policy.phase === "loading") {
+    return (
+      <div
+        data-scope="invite-flow"
+        data-part="link-loading"
+        role="status"
+        aria-label={messages.inviteFlow.share.policyLoading}
+      >
+        <HubSkeleton shape="rect" />
+      </div>
+    );
+  }
+  if (policy.phase === "failed") {
+    return (
+      <p data-scope="invite-flow" data-part="link-error" role="alert">
+        {messages.scopedSpaces.errorMessage(policy.errorCode)}
+      </p>
+    );
+  }
+  // An invite-only Space takes no code (`inviteTabs` shows no such tab).
+  if (policy.policy === "invite_only") return null;
+  return <SpaceInviteCode spaceId={spaceId} policy={policy.policy} />;
 }

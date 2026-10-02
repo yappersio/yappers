@@ -5,7 +5,6 @@ import { shortId } from "../../shared/format/shortId";
 
 import {
   addPerson,
-  candidateByLabel,
   friendCount,
   inviteCandidates,
   inviteEligibility,
@@ -109,41 +108,20 @@ describe("searchCandidates", () => {
   const candidates = inviteCandidates(CONTACTS, new Set());
 
   it("keeps every candidate for an empty search", () => {
-    expect(searchCandidates(candidates, [], "  ").map((found) => found.candidate.name)).toHaveLength(3);
-    expect(searchCandidates(candidates, [], "")[0]?.match).toBeNull();
+    expect(searchCandidates(candidates, "  ").map((found) => found.name)).toHaveLength(3);
+    expect(searchCandidates(candidates, "")).toEqual(candidates);
   });
 
-  it("matches ignoring case, and marks the run it matched", () => {
-    const found = searchCandidates(candidates, [], "TAN");
-    expect(found.map((entry) => entry.candidate.name)).toEqual(["Aiko Tanaka"]);
-    expect(found[0]?.match).toEqual([5, 8]);
+  it("matches ignoring case", () => {
+    expect(searchCandidates(candidates, "TAN").map((entry) => entry.name)).toEqual(["Aiko Tanaka"]);
   });
 
   it("matches a Turkish name without its marks", () => {
-    expect(searchCandidates(candidates, [], "yildiz").map((entry) => entry.candidate.accountId)).toEqual([ELIF]);
+    expect(searchCandidates(candidates, "yildiz").map((entry) => entry.accountId)).toEqual([ELIF]);
   });
 
-  it("does not offer a friend already picked", () => {
-    const chosen = [{ accountId: AIKO, name: "Aiko Tanaka" }];
-    expect(searchCandidates(candidates, chosen, "").map((entry) => entry.candidate.accountId)).toEqual([
-      KENJI,
-      ELIF,
-    ]);
-    expect(searchCandidates(candidates, chosen, "aiko")).toEqual([]);
-  });
-});
-
-describe("candidateByLabel", () => {
-  const candidates = inviteCandidates(CONTACTS, new Set());
-
-  it("finds the friend a label names, once trimmed", () => {
-    expect(candidateByLabel(candidates, "  Kenji Sato ")?.accountId).toBe(KENJI);
-  });
-
-  it("finds nobody for a partial or unknown label, or for a friend already in the Space", () => {
-    expect(candidateByLabel(candidates, "Kenji")).toBeNull();
-    expect(candidateByLabel(candidates, "")).toBeNull();
-    expect(candidateByLabel(inviteCandidates(CONTACTS, new Set([KENJI])), "Kenji Sato")).toBeNull();
+  it("keeps a friend already ticked, so the tick can be taken back", () => {
+    expect(searchCandidates(candidates, "aiko").map((entry) => entry.accountId)).toEqual([AIKO]);
   });
 });
 

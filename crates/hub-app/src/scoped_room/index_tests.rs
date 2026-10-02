@@ -46,6 +46,8 @@ const THUMBS_UP: &str = "\u{1f44d}";
 
 #[path = "moderation_log_tests.rs"]
 mod moderation_log_tests;
+#[path = "targeted_invites_tests.rs"]
+mod targeted_invites_tests;
 
 /// One locally created account plus its data directory, closed over its own
 /// `HubApp`.

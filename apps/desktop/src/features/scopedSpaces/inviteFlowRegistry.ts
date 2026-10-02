@@ -59,6 +59,14 @@ function dropIdleFlows(): void {
   }
 }
 
+/**
+ * A revoked invite of `spaceId` on `accountId`: the session never sends it again from its reuse
+ * cache, and an answer still on its way cannot put it back.
+ */
+export function forgetRevokedInvite(accountId: string, spaceId: string, inviteOperationId: string): void {
+  flows.get(`${accountId}:${spaceId}`)?.forgetInvite(inviteOperationId);
+}
+
 /** The session for `spaceId` on `accountId`. */
 export function inviteFlowFor(accountId: string, spaceId: string): InviteFlow {
   const key = `${accountId}:${spaceId}`;
@@ -67,10 +75,7 @@ export function inviteFlowFor(accountId: string, spaceId: string): InviteFlow {
   dropIdleFlows();
   const flow = createInviteFlow({
     localAccountId: accountId,
-    async createInvite(target) {
-      const made = await createScopedInviteAction(spaceId, target);
-      return made.ok ? { ok: true, linkText: made.linkText } : made;
-    },
+    createInvite: (target) => createScopedInviteAction(spaceId, target),
     sendMessage: (target, text) => sendDirectMessage(target, text),
     async readActivity() {
       return (await getRecentActivity()).items;

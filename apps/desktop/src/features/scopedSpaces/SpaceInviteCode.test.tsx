@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 
 import type { SpaceShortCode } from "../../bridge/shortCodesBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
+import { enCatalog } from "../../i18n/catalogs/en";
+import { trCatalog } from "../../i18n/catalogs/tr";
 import type { LocalePreference } from "../../i18n/localePreference";
 import { byRole, parseMarkup, textContent } from "../../test/markup";
 
@@ -45,6 +47,7 @@ function view(overrides: Partial<InviteCodeViewProps> = {}, language: LocalePref
   const props: InviteCodeViewProps = {
     code: "7K2P-9QXM",
     works: "Works for 6 more days (until Oct 5).",
+    uses: "Anyone with the code joins right away.",
     copyState: "idle",
     problem: null,
     linkOpen: false,
@@ -68,10 +71,10 @@ describe("InviteCodeView: the code to share yourself", () => {
     expect(html).toContain('data-part="code" translate="no">7K2P-9QXM</p>');
   });
 
-  it("says when it stops working and who can use it, in plain words", () => {
+  it("says when it stops working and what it does, in plain words", () => {
     const text = textContent(parseMarkup(view()));
     expect(text).toContain("Works for 6 more days (until Oct 5).");
-    expect(text).toContain("Anyone can use it, as many times as they like.");
+    expect(text).toContain("Anyone with the code joins right away.");
   });
 
   it("draws the code's QR, named for the code", () => {
@@ -130,9 +133,19 @@ describe("SpaceInviteCode", () => {
   it("names what it is preparing while the code is being read or made", () => {
     const html = renderToStaticMarkup(
       <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-        <SpaceInviteCode spaceId={SPACE_ID} />
+        <SpaceInviteCode spaceId={SPACE_ID} policy="open" />
       </I18nProvider>,
     );
     expect(byRole(html, "status", "Making an invite code\u2026")).not.toBeNull();
+  });
+});
+
+describe("the code's words follow the join policy (T69)", () => {
+  it("lets an open Space's holder in, and an approval Space's holder ask", () => {
+    for (const catalog of [enCatalog, trCatalog]) {
+      expect(catalog.inviteFlow.share.uses("open")).not.toBe(catalog.inviteFlow.share.uses("approval"));
+    }
+    expect(enCatalog.inviteFlow.share.uses("open")).toBe("Anyone with the code joins right away.");
+    expect(enCatalog.inviteFlow.share.uses("approval")).toBe("Anyone with the code can ask to join.");
   });
 });

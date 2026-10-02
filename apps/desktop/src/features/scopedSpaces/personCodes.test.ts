@@ -5,9 +5,7 @@ import type { SpaceShortCode } from "../../bridge/shortCodesBridge";
 import {
   EMPTY_PERSON_CODE_BOOK,
   parsePersonCodeBook,
-  personCodesOf,
   pruneRecordedPersonCodes,
-  rememberPersonCode,
   serializePersonCodeBook,
 } from "./personCodes";
 
@@ -37,46 +35,11 @@ function code(
   };
 }
 
-describe("writing an invite down for its person", () => {
-  it("keeps who the invite is for, with its Space and its end, by the invite's operation id", () => {
-    const book = rememberPersonCode(EMPTY_PERSON_CODE_BOOK, code("AAAA-1111", NOW + DAY, 1), AIKO);
-    expect(book).toEqual({ [operation(1)]: { accountId: AIKO, spaceId: SPACE, expiresAtMs: NOW + DAY } });
-  });
-
-  it("writes no code down: nothing in the document is the code", () => {
-    const book = rememberPersonCode(EMPTY_PERSON_CODE_BOOK, code("AAAA-1111", NOW + DAY, 1), AIKO);
-    expect(serializePersonCodeBook(book)).not.toContain("AAAA-1111");
-  });
-
-  it("changes nothing for a code that stands for no invite", () => {
-    expect(rememberPersonCode(EMPTY_PERSON_CODE_BOOK, code("JOIN-0000", NOW + DAY, null), AIKO)).toBe(
-      EMPTY_PERSON_CODE_BOOK,
-    );
-  });
-
-  it("does not change the book it is given", () => {
-    const before = rememberPersonCode(EMPTY_PERSON_CODE_BOOK, code("AAAA-1111", NOW + DAY, 1), AIKO);
-    rememberPersonCode(before, code("BBBB-2222", NOW + 2 * DAY, 2), KENJI);
-    expect(Object.keys(before)).toEqual([operation(1)]);
-  });
-
-  it("stays bounded: past 256 entries the ones that end first are dropped", () => {
-    let book = EMPTY_PERSON_CODE_BOOK;
-    for (let index = 1; index <= 256; index += 1) {
-      book = rememberPersonCode(book, code(`C${index}`, NOW + (index + 10) * DAY, index), AIKO);
-    }
-    expect(Object.keys(book)).toHaveLength(256);
-    book = rememberPersonCode(book, code("ZZZZ-9999", NOW + 500 * DAY, 999), KENJI);
-    expect(Object.keys(book)).toHaveLength(256);
-    expect(book[operation(1)]).toBeUndefined();
-    expect(book[operation(999)]?.accountId).toBe(KENJI);
-  });
-});
-
 describe("the stored document", () => {
-  it("round-trips", () => {
-    const book = rememberPersonCode(EMPTY_PERSON_CODE_BOOK, code("AAAA-1111", NOW + DAY, 1), AIKO);
+  it("round-trips, and holds no code", () => {
+    const book = { [operation(1)]: { accountId: AIKO, spaceId: SPACE, expiresAtMs: NOW + DAY } };
     expect(parsePersonCodeBook(serializePersonCodeBook(book))).toEqual(book);
+    expect(parsePersonCodeBook(serializePersonCodeBook(EMPTY_PERSON_CODE_BOOK))).toEqual({});
   });
 
   it("reads nothing from a missing, broken or foreign document", () => {
@@ -123,22 +86,5 @@ describe("pruneRecordedPersonCodes: an entry ends with its invite", () => {
     const live = [code("AAAA-1111", NOW + DAY, 1), code("BBBB-2222", NOW + 2 * DAY, 2)];
     const fresh = { [operation(1)]: book[operation(1)], [operation(2)]: book[operation(2)] };
     expect(pruneRecordedPersonCodes(fresh, SPACE, live, NOW)).toBe(fresh);
-  });
-});
-
-describe("personCodesOf: the codes listed with their person", () => {
-  it("lists only the codes that stand for an invite, newest first, each with its person or none", () => {
-    const book = {
-      [operation(1)]: { accountId: AIKO, spaceId: SPACE, expiresAtMs: NOW + DAY },
-    };
-    const live = [
-      code("JOIN-0000", NOW + 5 * DAY, null),
-      code("AAAA-1111", NOW + DAY, 1),
-      code("BBBB-2222", NOW + 3 * DAY, 4),
-    ];
-    expect(personCodesOf(book, live).map((entry) => [entry.code.code, entry.accountId])).toEqual([
-      ["BBBB-2222", null],
-      ["AAAA-1111", AIKO],
-    ]);
   });
 });

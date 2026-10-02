@@ -7,7 +7,9 @@ import type { InviteEligibility, InvitePerson } from "./inviteCandidates";
 import {
   createInviteFlow,
   INVITE_REUSE_MS,
+  INVITE_REVOKED_CODE,
   inviteStatusFromActivity,
+  recordDelivery,
   RETURN_HOLD_MS,
   summarizeInvites,
   type CreateInviteResult,
@@ -91,7 +93,11 @@ function harness(overrides: Partial<InviteFlowDeps> = {}, options: { open?: bool
     localAccountId: LOCAL,
     async createInvite(accountId) {
       created.push(accountId);
-      return { ok: true, linkText: `hubinvite1:${accountId.slice(0, 4)}-${created.length}` };
+      return {
+        ok: true,
+        linkText: `hubinvite1:${accountId.slice(0, 4)}-${created.length}`,
+        inviteOperationId: `invite-${accountId.slice(0, 4)}-${created.length}`,
+      };
     },
     async sendMessage(accountId, text) {
       sent.push({ to: accountId, text });
@@ -220,7 +226,11 @@ describe("a run: each person gets their own invite, as a direct message", () => 
         peak = Math.max(peak, inFlight);
         await new Promise<void>((resolve) => gates.push(resolve));
         inFlight -= 1;
-        return { ok: true, linkText: `hubinvite1:${accountId.slice(0, 4)}` };
+        return {
+          ok: true,
+          linkText: `hubinvite1:${accountId.slice(0, 4)}`,
+          inviteOperationId: `invite-${accountId.slice(0, 4)}`,
+        };
       },
     });
     choose(flow, AIKO, KENJI, ELIF, MERT, SOFIA);
@@ -355,7 +365,11 @@ describe("failures and retry", () => {
       async createInvite(accountId) {
         made += 1;
         if (fail) return { ok: false, errorCode: "scoped_network_unavailable" } satisfies CreateInviteResult;
-        return { ok: true, linkText: `hubinvite1:${accountId.slice(0, 4)}` };
+        return {
+          ok: true,
+          linkText: `hubinvite1:${accountId.slice(0, 4)}`,
+          inviteOperationId: `invite-${accountId.slice(0, 4)}`,
+        };
       },
     });
     choose(flow, AIKO);
@@ -586,7 +600,11 @@ describe("the morph back", () => {
     const { flow } = harness({
       async createInvite(accountId) {
         await new Promise<void>((resolve) => gates.push(resolve));
-        return { ok: true, linkText: `hubinvite1:${accountId.slice(0, 4)}` };
+        return {
+          ok: true,
+          linkText: `hubinvite1:${accountId.slice(0, 4)}`,
+          inviteOperationId: `invite-${accountId.slice(0, 4)}`,
+        };
       },
     });
     choose(flow, AIKO);
@@ -663,7 +681,11 @@ describe("the dialog closed during sending", () => {
     const { flow, notified, close } = harness({
       async createInvite(accountId) {
         await new Promise<void>((resolve) => gates.push(resolve));
-        return { ok: true, linkText: `hubinvite1:${accountId.slice(0, 4)}` };
+        return {
+          ok: true,
+          linkText: `hubinvite1:${accountId.slice(0, 4)}`,
+          inviteOperationId: `invite-${accountId.slice(0, 4)}`,
+        };
       },
     });
     choose(flow, AIKO, KENJI);
@@ -718,7 +740,11 @@ describe("the dialog closed during sending", () => {
     const { flow, close } = harness({
       async createInvite(accountId) {
         await new Promise<void>((resolve) => gates.push(resolve));
-        return { ok: true, linkText: `hubinvite1:${accountId.slice(0, 4)}` };
+        return {
+          ok: true,
+          linkText: `hubinvite1:${accountId.slice(0, 4)}`,
+          inviteOperationId: `invite-${accountId.slice(0, 4)}`,
+        };
       },
     });
     choose(flow, AIKO);
@@ -754,7 +780,11 @@ describe("disposing", () => {
     const { flow, notified } = harness({
       async createInvite(accountId) {
         await new Promise<void>((resolve) => gates.push(resolve));
-        return { ok: true, linkText: `hubinvite1:${accountId.slice(0, 4)}` };
+        return {
+          ok: true,
+          linkText: `hubinvite1:${accountId.slice(0, 4)}`,
+          inviteOperationId: `invite-${accountId.slice(0, 4)}`,
+        };
       },
     });
     choose(flow, AIKO);
@@ -766,5 +796,102 @@ describe("disposing", () => {
     expect(statusOf(flow, AIKO)).toEqual({ kind: "sending" });
     vi.advanceTimersByTime(RETURN_HOLD_MS * 2);
     expect(notified).toEqual([]);
+  });
+});
+
+describe("each invite's message, by the invite it carries (T69)", () => {
+  it("pairs the signed invite with its real delivery and keeps that for the session", async () => {
+    const { flow, close } = harness();
+    choose(flow, AIKO);
+    flow.start();
+    await settle();
+    const row = flow.store.getState().rows[0];
+    expect(row?.inviteOperationId).toBe("invite-aaaa-1");
+    expect(row?.deliveryId).toBe(deliveryOf(AIKO));
+    expect(flow.store.getState().delivery).toEqual({
+      "invite-aaaa-1": { status: "queued", deliveryId: deliveryOf(AIKO) },
+    });
+    vi.advanceTimersByTime(RETURN_HOLD_MS);
+    close();
+    flow.attach();
+    // A new visit starts with an empty picker, but what this session saw is still known.
+    expect(flow.store.getState().rows).toEqual([]);
+    expect(flow.store.getState().delivery["invite-aaaa-1"]?.status).toBe("queued");
+  });
+
+  it("claims no delivery for an invite whose message never went out", async () => {
+    const { flow } = harness({
+      async sendMessage() {
+        throw { code: "packet_delivery_failed" };
+      },
+    });
+    choose(flow, AIKO);
+    flow.start();
+    await settle();
+    expect(flow.store.getState().delivery).toEqual({
+      "invite-aaaa-1": { status: "failed", deliveryId: null },
+    });
+  });
+
+  it("keeps the evidence bounded, newest kept", () => {
+    let delivery = {};
+    for (let index = 0; index < 300; index += 1) {
+      delivery = recordDelivery(delivery, `invite-${index}`, { status: "queued", deliveryId: null });
+    }
+    expect(Object.keys(delivery)).toHaveLength(256);
+    expect(Object.keys(delivery)).toContain("invite-299");
+    expect(Object.keys(delivery)).not.toContain("invite-0");
+  });
+});
+
+describe("a revoked invite never comes back from the reuse cache (T69)", () => {
+  it("makes a new invite for a retry after the old one was revoked", async () => {
+    let refuse = true;
+    const texts: string[] = [];
+    const { flow, created } = harness({
+      async sendMessage(accountId, text) {
+        texts.push(text);
+        if (refuse) throw { code: "packet_delivery_failed" };
+        return response(accountId);
+      },
+    });
+    choose(flow, AIKO);
+    flow.start();
+    await settle();
+    flow.forgetInvite("invite-aaaa-1");
+    refuse = false;
+    flow.retry(AIKO.accountId);
+    await settle();
+    expect(created).toEqual([AIKO.accountId, AIKO.accountId]);
+    expect(texts).toEqual(["hubinvite1:aaaa-1", "hubinvite1:aaaa-2"]);
+  });
+
+  it("does not send, or keep, an invite revoked while its answer was still on its way", async () => {
+    const gates: (() => void)[] = [];
+    let made = 0;
+    const { flow, sent } = harness({
+      async createInvite(accountId) {
+        made += 1;
+        const n = made;
+        if (n === 1) await new Promise<void>((resolve) => gates.push(resolve));
+        return {
+          ok: true,
+          linkText: `hubinvite1:${accountId.slice(0, 4)}-${n}`,
+          inviteOperationId: `invite-${n}`,
+        };
+      },
+    });
+    choose(flow, AIKO);
+    flow.start();
+    await settle();
+    flow.forgetInvite("invite-1");
+    gates[0]?.();
+    await settle();
+    expect(statusOf(flow, AIKO)).toEqual({ kind: "failed", errorCode: INVITE_REVOKED_CODE, retryable: true });
+    expect(sent).toEqual([]);
+    flow.retry(AIKO.accountId);
+    await settle();
+    expect(made).toBe(2);
+    expect(sent.map((message) => message.text)).toEqual(["hubinvite1:aaaa-2"]);
   });
 });

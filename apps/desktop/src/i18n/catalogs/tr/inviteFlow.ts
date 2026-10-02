@@ -2,6 +2,10 @@
 
 import type { InviteSummary } from "../../../features/scopedSpaces/inviteFlow";
 import type { Remaining } from "../../../features/scopedSpaces/inviteShare";
+import type {
+  SentInviteDelivery,
+  SentInviteState,
+} from "../../../features/scopedSpaces/sentInvites";
 import type { MessageCatalog } from "../../types";
 import { platformVaultErrorMessage } from "./feedback";
 import { shortCodeErrorMessage } from "./shortCodes";
@@ -18,24 +22,27 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
   description: (spaceName: string) => `${spaceName} Space'ine insanları getir.`,
   sendingDescription: "Herkes kendi davetini bir mesaj olarak alır.",
 
+  tabs: {
+    label: "Davet yolları",
+    friends: "Arkadaşlar",
+    link: "Bağlantı ya da kod",
+  },
+
   picker: {
     label: "Davet edilecek arkadaşlar",
     search: "Arkadaş ara",
-    showFriends: "Arkadaşları göster",
-    chipsLabel: "Seçilen arkadaşlar",
-    removePerson: (name: string) => `${name} seçimini kaldır`,
+    clearSearch: "Aramayı temizle",
     noMatch: (query: string) => `“${query}” ile eşleşen arkadaş yok.`,
     optionCount: (count: number) => `${count} arkadaş`,
     hint: "Seçtiğin herkes kendi davetini bir mesaj olarak alır.",
     pickedCount: (count: number) => `${count} kişi seçildi`,
-    cancel: "Vazgeç",
     invite: (count: number) => (count <= 0 ? "Davet et" : `${count} kişiyi davet et`),
     checking: "Space'te kimlerin olduğu kontrol ediliyor…",
     checkFailed: "Space'te kimlerin olduğu kontrol edilemedi.",
     checkRetry: "Yeniden dene",
-    noFriends:
-      "Henüz davet edecek arkadaşın yok. Aşağıdaki kodu paylaş ya da Kişiler'den arkadaş ekle.",
+    noFriends: "Henüz davet edecek arkadaşın yok. Kişiler'den arkadaş ekle.",
     everyoneIn: "Bütün arkadaşların zaten bu Space'te.",
+    otherTab: "Onun yerine bağlantı ya da kod paylaş",
     leftOut: (people: readonly LeftOut[]): string => {
       if (people.length === 1) {
         const { name, reason } = people[0];
@@ -89,6 +96,8 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
           return "Onu engellediğin için davet gönderilmedi.";
         case "invite_not_friend":
           return "Artık arkadaşın değil.";
+        case "invite_revoked":
+          return "Bu daveti gönderilmeden önce iptal ettin.";
         case "scoped_not_found":
           return "Bu Space artık yok.";
         case "scoped_not_member":
@@ -143,7 +152,7 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
     failed > 0 ? "Bazı davetler gitmedi" : "Davetler gönderildi",
 
   share: {
-    heading: "Kendin paylaş",
+    policyLoading: "Bu Space'in kimleri aldığı kontrol ediliyor…",
     preparing: "Davet kodu hazırlanıyor…",
     retry: "Yeniden dene",
     works: (remaining: Remaining, until: string): string => {
@@ -159,7 +168,10 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
       }
     },
     thisSpace: "bu Space",
-    usesAnyone: "Herkes, istediği kadar kullanabilir.",
+    uses: (policy: "open" | "approval"): string =>
+      policy === "open"
+        ? "Kodu olan herkes hemen katılır."
+        : "Kodu olan herkes katılmak için istek gönderebilir.",
     copyText: "Davet metnini kopyala",
     copied: "Kopyalandı",
     copyFailed: "Panoya kopyalanamadı.",
@@ -184,37 +196,62 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
     expiredNotice: "Bu kodun süresi dolmuş.",
   },
 
-  person: {
-    heading: "Tek kişi için kod",
-    hint: "Yalnızca seçtiğin arkadaş, bir kez kullanabilir. İstediğin yolla gönderebilirsin.",
-    fieldLabel: "Arkadaş",
-    placeholder: "Bir arkadaş seç",
-    showFriends: "Arkadaşları göster",
-    make: "Kod oluştur",
-    making: "Kod oluşturuluyor…",
-    pickFirst: "Listeden bir arkadaş seç.",
-    none: "Henüz tek kişilik kod yok.",
-    listLabel: "Tek kişilik kodlar",
-    forPerson: (name: string) => `${name} için`,
-    forSomeone: "Tek kişi için",
-    only: (name: string) => `Yalnızca ${name}, bir kez kullanabilir.`,
-    onlySomeone: "Tek bir kişi, bir kez kullanabilir.",
-    joined: (name: string) => `${name} katıldı.`,
-    joinedSomeone: "Kodun yapıldığı kişi katıldı.",
-    copy: "Kopyala",
+  sent: {
+    heading: "Gönderdiğin davetler",
+    loading: "Gönderdiğin davetler okunuyor…",
+    none: "Bu Space'e henüz kimseye davet göndermedin.",
+    unavailable: "Davetlerin şu an okunamıyor.",
+    partial: "Bazı kayıtlar okunamadı; bu listede eksik davet olabilir.",
+    partialMore: "Şimdiye kadar okunan davetler gösteriliyor. Daha eskileri gelebilir.",
+    more: "Daha fazlasına bak",
+    someone: "Biri",
+    state: (state: SentInviteState): string => {
+      switch (state) {
+        case "available":
+          return "Henüz kullanılmadı.";
+        case "used":
+          return "Katılmak için kullanıldı.";
+        case "revoked":
+          return "İptal edildi.";
+        case "expired":
+          return "Süresi doldu.";
+        case "unusable":
+          return "Artık kullanılamaz.";
+        case "held":
+          return "Burada geçerli değil.";
+        case "unknown":
+          return "Henüz kontrol edilmedi.";
+      }
+    },
+    delivery: (delivery: SentInviteDelivery): string => {
+      switch (delivery) {
+        case "sending":
+          return "Mesaj gönderiliyor…";
+        case "queued":
+          return "Mesaj bu cihazda sırada.";
+        case "delivered":
+          return "Mesaj ulaştı.";
+        case "failed":
+          return "Mesaj gönderilmedi.";
+        case "unknown":
+          return "Ulaşıp ulaşmadığı bilinmiyor.";
+      }
+    },
+    copy: "Kodu kopyala",
     copyLabel: (name: string) => `${name} için kodu kopyala`,
     copyLabelSomeone: "Tek kişilik kodu kopyala",
-    invitation: (spaceName: string, code: string, joinLabel: string): string =>
+    codeInvitation: (spaceName: string, code: string, joinLabel: string): string =>
       [
         `${spaceName} Space'ine Hub'da katıl! Bu kod sadece senin için yapıldı.`,
         `Hub'ı aç, “${joinLabel}” seçeneğini seç ve şunu yaz: ${code}`,
       ].join("\n"),
     revoke: "İptal et",
-    revokeLabel: (name: string) => `${name} için kodu iptal et`,
-    revokeLabelSomeone: "Tek kişilik kodu iptal et",
-    revokeTitle: (name: string) => `${name} için kod iptal edilsin mi?`,
-    revokeTitleSomeone: "Bu kod iptal edilsin mi?",
-    revokeDetail: "Kod ve arkasındaki davet çalışmaz olur. Yenisini oluşturabilirsin.",
-    revokeConfirm: "Kodu iptal et",
+    revokeLabel: (name: string) => `${name} için daveti iptal et`,
+    revokeLabelSomeone: "Bu daveti iptal et",
+    revokeTitle: (name: string) => `${name} için davet iptal edilsin mi?`,
+    revokeTitleSomeone: "Bu davet iptal edilsin mi?",
+    revokeDetail:
+      "Davet ve ona ait her kod çalışmaz olur. Daveti taşıyan bir mesaj olduğu yerde kalır ama artık kimseyi içeri almaz.",
+    revokeConfirm: "Daveti iptal et",
   },
 };

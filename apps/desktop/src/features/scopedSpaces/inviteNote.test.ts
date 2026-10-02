@@ -13,6 +13,7 @@ function row(person: typeof AIKO, kind: "delivered" | "queued" | "failed"): Invi
   return {
     person,
     status: kind === "failed" ? { kind, errorCode: "packet_delivery_failed", retryable: true } : { kind },
+    inviteOperationId: null,
     deliveryId: "delivery",
     attempt: 1,
   };

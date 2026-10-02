@@ -6,6 +6,7 @@
 // forgets the code of a cancelled invite. A join-link code needs the Space's policy to allow links.
 
 import { refuse } from "./scoped-context.mjs";
+import { previewInvite } from "./scoped-spaces.mjs";
 import { findMember } from "./scoped-state.mjs";
 
 /** `ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS`: a code lives as long as an invite. */
@@ -39,7 +40,9 @@ export function shortCodeHandlers(context) {
         code.spaceId === space.spaceId &&
         code.expiresAtMs > now &&
         (code.inviteOperationId === null ||
-          space.invites.some((invite) => invite.inviteOperationId === code.inviteOperationId)),
+          space.invites.some(
+            (invite) => invite.inviteOperationId === code.inviteOperationId && !invite.cancelled,
+          )),
     );
   }
 
@@ -64,8 +67,9 @@ export function shortCodeHandlers(context) {
         if (space.joinPolicy === "invite_only") refuse("scoped_rejected");
       } else {
         if (findMember(space, args.targetAccountId) !== null) refuse("scoped_rejected");
-        inviteOperationId = context.nextId("invite");
-        space.invites.push({ inviteOperationId, targetAccountId: args.targetAccountId });
+        const invite = previewInvite(context, args.targetAccountId);
+        inviteOperationId = invite.inviteOperationId;
+        space.invites.push(invite);
       }
       made += 1;
       const code = {

@@ -1,11 +1,11 @@
 /*
- * Test round 1, wave 3 (T41, T29f): the invite dialog. The picker (a combobox of friends with chips
- * and Cancel and Invite in one box), the sending view it morphs into, the Space's invite code to
- * share, and the codes made for one person. Every rule reads look tokens only; how each look moves
- * and dresses the morph is styles/skins/invite-flow.css. Imported into hub.features by
- * styles/imports/invite-flow.css.
+ * Test round 1, wave 3 (T41), made two plain tabs in T69: the invite dialog. The Friends tab (friends
+ * as checkboxes with one Invite, and the invites you sent under them), the sending view it morphs
+ * into, and the Link or code tab with the Space's invite code. Every rule reads look tokens only;
+ * the tabs and checkboxes are the looks' own primitives; how each look moves and dresses the morph
+ * is styles/skins/invite-flow.css. Imported into hub.features by styles/imports/invite-flow.css.
  *
- * The picker and the sending view are two panes in one grid cell, so the dialog keeps its size
+ * The tabs and the sending view are two panes in one grid cell, so the dialog keeps its size
  * through the morph; the pane that is not showing is invisible, inert and out of the tab order, and
  * the two swap with transform and opacity only.
  */
@@ -95,137 +95,103 @@
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* The picker: chips and the search in one field, Cancel and Invite under it                    */
+/* The tabs, and the Friends tab: friends as checkboxes, Invite under them                      */
 
-[data-scope="invite-picker"][data-part="root"] {
+[data-scope="invite-flow"][data-part="pane"] > [data-scope="tabs"][data-part="root"] {
+  display: grid;
+  gap: var(--hub-space-4);
   min-width: 0;
 }
 
-[data-scope="invite-picker"][data-part="box"] {
-  display: grid;
+[data-scope="invite-flow"]:is([data-part="friends"], [data-part="link-loading"]) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hub-space-5);
   min-width: 0;
+}
+
+[data-scope="invite-flow"][data-part="link-loading"] {
+  min-block-size: var(--hub-space-12);
+}
+
+[data-scope="invite-flow"][data-part="link-error"] {
+  margin: 0;
+  color: var(--hub-danger-ink);
+}
+
+[data-scope="invite-friends"][data-part="root"] {
+  display: grid;
+  gap: var(--hub-space-3);
+  min-width: 0;
+  outline: none;
+}
+
+[data-scope="invite-friends"][data-part="list"] {
+  display: grid;
+  gap: var(--hub-space-0-5, 2px);
+  max-block-size: min(18rem, 40vh);
+  margin: 0;
+  padding: var(--hub-space-1);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
   border: var(--hub-line-width, 1px) solid var(--hub-field-border);
   border-radius: var(--hub-radius-lg);
   background: var(--hub-field-bg);
-  transition:
-    border-color var(--hub-motion-control) var(--hub-ease-standard),
-    background-color var(--hub-motion-control) var(--hub-ease-standard);
 }
 
-[data-scope="invite-picker"][data-part="box"]:hover {
-  border-color: var(--hub-field-border-hover);
-}
-
-[data-scope="invite-picker"][data-part="box"]:focus-within {
-  border-color: var(--hub-line-accent);
-  box-shadow: var(--hub-field-focus);
-}
-
-[data-scope="invite-picker"][data-part="root"][data-disabled] [data-part="box"] {
-  border-color: var(--hub-line-subtle);
-}
-
-[data-scope="invite-picker"][data-part="field"] {
-  position: relative;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--hub-space-1) var(--hub-space-2);
-  min-block-size: var(--hub-control-xl);
-  padding: var(--hub-space-2) calc(var(--hub-control-sm) + var(--hub-space-2)) var(--hub-space-2)
-    var(--hub-space-3);
-  cursor: text;
-}
-
-[data-scope="invite-picker"][data-part="chips"] {
-  display: contents;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-[data-scope="invite-picker"][data-part="chip"] {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--hub-space-1-5, 6px);
-  min-width: 0;
-  max-inline-size: 100%;
-  padding: 2px 4px 2px 6px;
-  border: var(--hub-line-width, 1px) solid var(--hub-line-subtle);
-  border-radius: var(--hub-radius-pill);
-  color: var(--hub-text-primary);
-  background: var(--hub-accent-soft);
-}
-
-[data-scope="invite-picker"][data-part="chip-name"] {
-  min-width: 0;
-  max-inline-size: 16ch;
-  color: inherit;
-}
-
-[data-scope="invite-picker"][data-part="chip-remove"] {
+[data-scope="invite-friends"][data-part="item"] {
   display: grid;
-  flex: none;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  border-radius: var(--hub-radius-pill);
-  color: var(--hub-text-secondary);
-  cursor: pointer;
+  min-width: 0;
+  padding: var(--hub-space-1) var(--hub-space-2);
+  border-radius: var(--hub-radius-md);
   transition: background-color var(--hub-motion-micro) var(--hub-ease-standard);
 }
 
-[data-scope="invite-picker"][data-part="chip-remove"]:hover {
-  background: var(--hub-surface-pressed);
+[data-scope="invite-friends"][data-part="item"]:hover {
+  background-color: var(--hub-surface-hover);
+}
+
+[data-scope="invite-friends"][data-part="item"] > [data-scope="checkbox"][data-part="root"] {
+  align-items: center;
+  min-width: 0;
+}
+
+[data-scope="invite-friends"][data-part="person"] {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-width: 0;
+  max-inline-size: 100%;
+  vertical-align: middle;
+}
+
+[data-scope="invite-friends"][data-part="name"] {
+  min-width: 0;
   color: var(--hub-text-primary);
 }
 
-[data-scope="invite-picker"][data-part="input"] {
-  flex: 1 1 8rem;
-  min-width: 6rem;
-  padding: var(--hub-space-1) 0;
-  border: 0;
-  outline: none;
-  color: var(--hub-text-primary);
-  background: transparent;
-  font: var(--hub-type-nav-item);
-  caret-color: var(--hub-caret);
-}
-
-[data-scope="invite-picker"][data-part="input"]::placeholder {
-  color: var(--hub-text-placeholder);
-}
-
-[data-scope="invite-picker"][data-part="trigger"] {
-  position: absolute;
-  inset-block: 0;
-  inset-inline-end: var(--hub-space-0-5);
-  display: grid;
-  width: var(--hub-control-sm);
-  place-items: center;
-  color: var(--hub-text-tertiary);
-  cursor: pointer;
-}
-
-[data-scope="invite-picker"][data-part="empty"] {
+[data-scope="invite-friends"]:is([data-part="empty"], [data-part="none"]) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--hub-space-2);
+  margin: 0;
+  padding: var(--hub-space-3);
+  border: var(--hub-line-width, 1px) dashed var(--hub-line-subtle);
+  border-radius: var(--hub-radius-lg);
   color: var(--hub-text-secondary);
 }
 
-[data-scope="invite-picker"][data-part="foot"] {
+[data-scope="invite-friends"][data-part="foot"] {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--hub-space-2) var(--hub-space-3);
-  padding: var(--hub-space-2) var(--hub-space-2) var(--hub-space-2) var(--hub-space-3);
-  border-top: var(--hub-line-width, 1px) solid var(--hub-line-subtle);
 }
 
-[data-scope="invite-picker"][data-part="note-row"] {
+[data-scope="invite-friends"][data-part="note-row"] {
   display: flex;
   flex: 1 1 12rem;
   align-items: flex-start;
@@ -233,7 +199,7 @@
   min-width: 0;
 }
 
-[data-scope="invite-picker"][data-part="note"] {
+[data-scope="invite-friends"][data-part="note"] {
   flex: 1 1 auto;
   min-width: 0;
   min-block-size: 2lh;
@@ -242,20 +208,20 @@
 }
 
 /* What Invite did arrives like the rows of the sending view do; a count or a hint just changes. */
-[data-scope="invite-picker"][data-part="note"]:not([data-tone="neutral"]) > [data-part="note-text"] {
+[data-scope="invite-friends"][data-part="note"]:not([data-tone="neutral"]) > [data-part="note-text"] {
   display: inline-block;
   animation: invite-arrive var(--hub-motion-utility) var(--_ease) both;
 }
 
-[data-scope="invite-picker"][data-part="note"][data-tone="positive"] {
+[data-scope="invite-friends"][data-part="note"][data-tone="positive"] {
   color: var(--hub-positive-ink);
 }
 
-[data-scope="invite-picker"][data-part="note"][data-tone="warning"] {
+[data-scope="invite-friends"][data-part="note"][data-tone="warning"] {
   color: var(--hub-warning-ink);
 }
 
-[data-scope="invite-picker"][data-part="note-dismiss"] {
+[data-scope="invite-friends"][data-part="note-dismiss"] {
   display: grid;
   flex: none;
   place-items: center;
@@ -266,23 +232,9 @@
   cursor: pointer;
 }
 
-[data-scope="invite-picker"][data-part="note-dismiss"]:hover {
+[data-scope="invite-friends"][data-part="note-dismiss"]:hover {
   background: var(--hub-surface-pressed);
   color: var(--hub-text-primary);
-}
-
-[data-scope="invite-picker"][data-part="actions"] {
-  display: flex;
-  flex: none;
-  gap: var(--hub-space-2);
-  margin-inline-start: auto;
-}
-
-/* A friend in the list: the avatar, then the name. */
-[data-scope="combobox"][data-part="item"][data-invite-option] {
-  grid-template-columns: auto minmax(0, 1fr);
-  column-gap: var(--hub-space-2-5, 10px);
-  min-block-size: var(--hub-control-md);
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -517,30 +469,36 @@
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Codes made for one person                                                                    */
+/* Invites you sent                                                                            */
 
-[data-scope="invite-person-codes"][data-part="root"] {
+[data-scope="invite-sent"][data-part="root"] {
   display: grid;
-  gap: var(--hub-space-3);
+  gap: var(--hub-space-2);
+  justify-items: start;
   min-width: 0;
 }
 
-[data-scope="invite-person-codes"][data-part="make"] {
-  display: grid;
-  justify-items: start;
-  gap: var(--hub-space-1);
-}
-
-[data-scope="invite-person-codes"][data-part="make"] > [data-scope="field"] {
+[data-scope="invite-sent"][data-part="root"] > :not([data-scope="button"]) {
   justify-self: stretch;
 }
 
-[data-scope="invite-person-codes"][data-part="none"] {
+[data-scope="invite-sent"]:is([data-part="loading"], [data-part="empty"]) {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--hub-space-2);
+}
+
+[data-scope="invite-sent"]:is([data-part="none"], [data-part="partial"], [data-part="message"]) {
   margin: 0;
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="invite-person-codes"][data-part="list"] {
+[data-scope="invite-sent"][data-part="message"][role="alert"] {
+  color: var(--hub-danger-ink);
+}
+
+[data-scope="invite-sent"][data-part="list"] {
   display: flex;
   flex-direction: column;
   gap: var(--hub-space-2);
@@ -549,63 +507,85 @@
   list-style: none;
 }
 
-[data-scope="invite-person-codes"][data-part="item"] {
+[data-scope="invite-sent"][data-part="item"] {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--hub-space-2) var(--hub-space-3);
   min-width: 0;
-  padding: var(--hub-space-3);
+  padding: var(--hub-space-2) var(--hub-space-3);
   border: var(--hub-line-width, 1px) solid var(--hub-line-subtle);
   border-radius: var(--hub-radius-lg);
   background: var(--hub-surface-raised);
 }
 
-/* The person and what the code is for on the first row, the code itself under them. */
-[data-scope="invite-person-codes"][data-part="item"] > :is([data-scope="avatar"], [data-part="blank"]) {
+/* An invite that no longer lets anyone in steps back. */
+[data-scope="invite-sent"][data-part="item"]:is(
+    [data-state="revoked"],
+    [data-state="expired"],
+    [data-state="unusable"],
+    [data-state="held"]
+  ) {
+  background: transparent;
+}
+
+[data-scope="invite-sent"][data-part="item"] > :is([data-scope="avatar"], [data-part="blank"]) {
   grid-column: 1;
   grid-row: 1;
 }
 
-[data-scope="invite-person-codes"][data-part="blank"] {
+[data-scope="invite-sent"][data-part="blank"] {
   display: grid;
   place-items: center;
-  width: var(--hub-control-md);
-  height: var(--hub-control-md);
+  width: var(--hub-control-sm);
+  height: var(--hub-control-sm);
   border-radius: var(--hub-radius-pill);
   color: var(--hub-text-secondary);
   background: var(--hub-surface-sunken);
 }
 
-[data-scope="invite-person-codes"][data-part="who"] {
+[data-scope="invite-sent"][data-part="who"] {
   display: grid;
   grid-column: 2;
   grid-row: 1;
   min-width: 0;
 }
 
-[data-scope="invite-person-codes"][data-part="name"] {
+[data-scope="invite-sent"][data-part="name"] {
   color: var(--hub-text-primary);
 }
 
-[data-scope="invite-person-codes"][data-part="detail"] {
+[data-scope="invite-sent"]:is([data-part="state"], [data-part="delivery"]) {
   color: var(--hub-text-secondary);
 }
 
-[data-scope="invite-person-codes"][data-part="code"] {
+[data-scope="invite-sent"][data-part="item"][data-state="used"] [data-part="state"],
+[data-scope="invite-sent"][data-part="delivery"][data-delivery="delivered"] {
+  color: var(--hub-positive-ink);
+}
+
+[data-scope="invite-sent"][data-part="delivery"][data-delivery="failed"] {
+  color: var(--hub-danger-ink);
+}
+
+[data-scope="invite-sent"][data-part="delivery"][data-delivery="unknown"] {
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="invite-sent"][data-part="code"] {
   grid-column: 2 / -1;
   grid-row: 2;
   margin: 0;
   color: var(--hub-text-primary);
   font-family: var(--hub-font-mono);
-  font-size: calc(var(--hub-type-body-size, 15px) * 1.35);
+  font-size: calc(var(--hub-type-body-size, 15px) * 1.2);
   font-weight: 600;
   line-height: 1.2;
   letter-spacing: 0.08em;
   user-select: all;
 }
 
-[data-scope="invite-person-codes"][data-part="actions"] {
+[data-scope="invite-sent"][data-part="actions"] {
   display: flex;
   grid-column: 3;
   grid-row: 1;

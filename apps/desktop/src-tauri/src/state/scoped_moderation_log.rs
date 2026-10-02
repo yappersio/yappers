@@ -51,7 +51,7 @@ fn row(value: ScopedModerationLogRow) -> Row {
 }
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CursorBinding {
+pub(super) struct CursorBinding {
     room: String,
     account: String,
     device: String,
@@ -60,7 +60,7 @@ struct CursorBinding {
     network: u64,
 }
 impl CursorBinding {
-    fn new(room: &str, context: NetworkOperationContext) -> Self {
+    pub(super) fn new(room: &str, context: NetworkOperationContext) -> Self {
         Self {
             room: room.into(),
             account: encode_id(context.identity.account_id().as_bytes()),
@@ -136,7 +136,7 @@ impl DesktopState {
             .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
             .await?;
         let _operation = self.operations.lock().await;
-        self.moderation_log_binding(context)?;
+        self.readonly_device_binding(context)?;
         let binding = CursorBinding::new(&space_id, context);
         let cursor = cursor
             .as_deref()
@@ -147,7 +147,7 @@ impl DesktopState {
             .scoped_rooms()
             .moderation_log(room, cursor)
             .map_err(map_scoped_room_error)?;
-        self.moderation_log_binding(context)?;
+        self.readonly_device_binding(context)?;
         Ok(ScopedModerationLogResponse {
             account_id: encode_id(context.identity.account_id().as_bytes()),
             local_device_id: encode_id(context.identity.device_id().as_bytes()),
@@ -162,7 +162,9 @@ impl DesktopState {
                 .transpose()?,
         })
     }
-    fn moderation_log_binding(
+    /// The exact active local device of the captured session, read without
+    /// activating the account (also the guard of `scoped_targeted_invites`).
+    pub(super) fn readonly_device_binding(
         &self,
         context: NetworkOperationContext,
     ) -> Result<(), DesktopStateError> {
@@ -172,7 +174,7 @@ impl DesktopState {
         let devices = self
             .app
             .devices()
-            .list()
+            .list_readonly()
             .map_err(|_| DesktopStateError::DeviceProjection)?;
         if devices.account_id != context.identity.account_id()
             || !devices.devices.iter().any(|device| {
@@ -271,6 +273,70 @@ mod tests {
             .await
             .unwrap();
         state.begin_network_generation();
-        assert!(state.moderation_log_binding(context).is_err());
+        assert!(state.readonly_device_binding(context).is_err());
+    }
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn binding_read_never_activates_or_rebuilds_the_account_view() {
+        use hub_viewbase::{ManifestCatalog, validate_complete_governance};
+        const SEED: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let directory = tempfile::tempdir().unwrap();
+        let sibling_directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let sibling = DesktopState::open(Some(sibling_directory.path())).unwrap();
+        state.import_account(SEED.into()).await.unwrap();
+        sibling.import_account(SEED.into()).await.unwrap();
+        let context = state
+            .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
+            .await
+            .unwrap();
+        let account = context.identity.account_id();
+        let load = |from: &DesktopState| {
+            from.app
+                .store()
+                .governance()
+                .load_page(account, None, 512)
+                .unwrap()
+                .operations
+        };
+        let mut operations = load(&state);
+        for op in load(&sibling) {
+            if !operations
+                .iter()
+                .any(|old| old.unsigned.governance_op_id == op.unsigned.governance_op_id)
+            {
+                operations.push(op);
+            }
+        }
+        let complete = validate_complete_governance(account, &operations).unwrap();
+        let manifest = complete.authority_snapshot().unwrap().manifest().clone();
+        let mut catalog = ManifestCatalog::new();
+        catalog.validate_and_insert(&manifest, &operations).unwrap();
+        state
+            .app
+            .store()
+            .merge_governance_with_manifest(
+                &operations,
+                &catalog.validated_manifest(manifest.manifest_id).unwrap(),
+            )
+            .unwrap();
+        // The sibling's enrollment leaves the materialized view stale; an account activation
+        // would rebuild it and make the checkpoint current again.
+        let checkpoint = || {
+            state
+                .app
+                .store()
+                .account_views()
+                .load_current_checkpoint(account)
+                .unwrap()
+        };
+        assert!(checkpoint().is_none());
+        let revision = state.revision();
+        state.readonly_device_binding(context).unwrap();
+        assert!(
+            checkpoint().is_none(),
+            "the binding read must not activate the account or rebuild its view"
+        );
+        assert_eq!(state.revision(), revision);
     }
 }

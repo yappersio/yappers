@@ -1,11 +1,15 @@
-// The invite dialog (test round 1, wave 3, T41 and T29f): the picker that sends each friend their
-// own invite as a message, the view that follows each person's invite, the summary it returns
-// with, the Space's invite code to share yourself, and the code made for one person. The words for
-// a delivery say only what the app can prove: a message is "queued" once this device holds it and
-// "delivered" once a device of theirs confirmed it.
+// The invite dialog (test round 1, wave 3, T41; two tabs since T69): the Friends tab that sends
+// each friend their own invite as a message, the view that follows each person's invite, the
+// summary it returns with, "Invites you sent", and the Link or code tab with the Space's own code.
+// The words for a delivery say only what the app can prove: a message is "queued" once this device
+// holds it and "delivered" once a device of theirs confirmed it; anything else is unknown.
 
 import type { InviteSummary } from "../../../features/scopedSpaces/inviteFlow";
 import type { Remaining } from "../../../features/scopedSpaces/inviteShare";
+import type {
+  SentInviteDelivery,
+  SentInviteState,
+} from "../../../features/scopedSpaces/sentInvites";
 import { platformVaultErrorMessage } from "./feedback";
 import { shortCodeErrorMessage } from "./shortCodes";
 
@@ -21,25 +25,30 @@ export const inviteFlowMessages = {
   description: (spaceName: string) => `Bring people into ${spaceName}.`,
   sendingDescription: "Each person gets their own invite, as a message.",
 
-  // The picker: friends as chips, with Cancel and Invite in the same box.
+  // The two tabs.
+  tabs: {
+    label: "Ways to invite",
+    friends: "Friends",
+    link: "Link or code",
+  },
+
+  // The Friends tab: friends as checkboxes, with one Invite under them.
   picker: {
     label: "Friends to invite",
     search: "Search friends",
-    showFriends: "Show friends",
-    chipsLabel: "Friends picked",
-    removePerson: (name: string) => `Remove ${name}`,
+    clearSearch: "Clear search",
     noMatch: (query: string) => `No friend matches “${query}”.`,
     optionCount: (count: number) => (count === 1 ? "1 friend" : `${count} friends`),
     hint: "Everyone you pick gets their own invite, as a message.",
     pickedCount: (count: number) => (count === 1 ? "1 person picked" : `${count} people picked`),
-    cancel: "Cancel",
     invite: (count: number) =>
       count <= 0 ? "Invite" : count === 1 ? "Invite 1 person" : `Invite ${count} people`,
     checking: "Checking who is already in this Space…",
     checkFailed: "Couldn't check who is already in this Space.",
     checkRetry: "Try again",
-    noFriends: "You have no friends to invite yet. Share the code below, or add friends in People.",
+    noFriends: "You have no friends to invite yet. Add friends in People.",
     everyoneIn: "All your friends are already in this Space.",
+    otherTab: "Share a link or code instead",
     leftOut: (people: readonly LeftOut[]): string => {
       if (people.length === 1) {
         const { name, reason } = people[0];
@@ -94,6 +103,8 @@ export const inviteFlowMessages = {
           return "You blocked them, so no invite was sent.";
         case "invite_not_friend":
           return "They are no longer your friend.";
+        case "invite_revoked":
+          return "You revoked this invite before it was sent.";
         case "scoped_not_found":
           return "This Space is gone.";
         case "scoped_not_member":
@@ -147,9 +158,9 @@ export const inviteFlowMessages = {
   dismissSummary: "Dismiss",
   toastTitle: (failed: number): string => (failed > 0 ? "Some invites didn't go out" : "Invites sent"),
 
-  // Sharing it yourself: the Space's invite code.
+  // The Link or code tab: the Space's own code.
   share: {
-    heading: "Share it yourself",
+    policyLoading: "Checking who this Space lets in…",
     preparing: "Making an invite code…",
     retry: "Try again",
     works: (remaining: Remaining, until: string): string => {
@@ -165,7 +176,10 @@ export const inviteFlowMessages = {
       }
     },
     thisSpace: "this Space",
-    usesAnyone: "Anyone can use it, as many times as they like.",
+    uses: (policy: "open" | "approval"): string =>
+      policy === "open"
+        ? "Anyone with the code joins right away."
+        : "Anyone with the code can ask to join.",
     copyText: "Copy invite text",
     copied: "Copied",
     copyFailed: "Couldn't copy to the clipboard.",
@@ -190,38 +204,63 @@ export const inviteFlowMessages = {
     expiredNotice: "This code has expired.",
   },
 
-  // A code made for one person's invite.
-  person: {
-    heading: "A code for one person",
-    hint: "Only the friend you pick can use it, once. Send it any way you like.",
-    fieldLabel: "Friend",
-    placeholder: "Choose a friend",
-    showFriends: "Show friends",
-    make: "Make a code",
-    making: "Making the code…",
-    pickFirst: "Choose a friend from the list.",
-    none: "No codes for one person yet.",
-    listLabel: "Codes for one person",
-    forPerson: (name: string) => `For ${name}`,
-    forSomeone: "For one person",
-    only: (name: string) => `Only ${name} can use it, once.`,
-    onlySomeone: "One person can use it, once.",
-    joined: (name: string) => `${name} has joined.`,
-    joinedSomeone: "The person it was made for has joined.",
-    copy: "Copy",
+  // Invites you sent, under the Friends tab.
+  sent: {
+    heading: "Invites you sent",
+    loading: "Reading the invites you sent…",
+    none: "You have not sent anyone an invite to this Space yet.",
+    unavailable: "Your invites can't be read right now.",
+    partial: "Some records could not be read, so this list may be missing invites.",
+    partialMore: "Showing the invites read so far. Older ones may follow.",
+    more: "Look for more",
+    someone: "Someone",
+    state: (state: SentInviteState): string => {
+      switch (state) {
+        case "available":
+          return "Not used yet.";
+        case "used":
+          return "Used to join.";
+        case "revoked":
+          return "Revoked.";
+        case "expired":
+          return "Expired.";
+        case "unusable":
+          return "No longer usable.";
+        case "held":
+          return "Not in effect here.";
+        case "unknown":
+          return "Not checked yet.";
+      }
+    },
+    delivery: (delivery: SentInviteDelivery): string => {
+      switch (delivery) {
+        case "sending":
+          return "Message being sent…";
+        case "queued":
+          return "Message queued on this device.";
+        case "delivered":
+          return "Message delivered.";
+        case "failed":
+          return "Message not sent.";
+        case "unknown":
+          return "Delivery unknown.";
+      }
+    },
+    copy: "Copy code",
     copyLabel: (name: string) => `Copy the code for ${name}`,
     copyLabelSomeone: "Copy the code for one person",
-    invitation: (spaceName: string, code: string, joinLabel: string): string =>
+    codeInvitation: (spaceName: string, code: string, joinLabel: string): string =>
       [
         `Join ${spaceName} on Hub! This code is made just for you.`,
         `Open Hub, choose “${joinLabel}” and type it: ${code}`,
       ].join("\n"),
     revoke: "Revoke",
-    revokeLabel: (name: string) => `Revoke the code for ${name}`,
-    revokeLabelSomeone: "Revoke the code for one person",
-    revokeTitle: (name: string) => `Revoke the code for ${name}?`,
-    revokeTitleSomeone: "Revoke this code?",
-    revokeDetail: "The code and the invite behind it stop working. You can make a new one.",
-    revokeConfirm: "Revoke code",
+    revokeLabel: (name: string) => `Revoke the invite for ${name}`,
+    revokeLabelSomeone: "Revoke this invite",
+    revokeTitle: (name: string) => `Revoke the invite for ${name}?`,
+    revokeTitleSomeone: "Revoke this invite?",
+    revokeDetail:
+      "The invite stops working, and so does any code for it. A message that already carried it stays where it is, but it no longer lets anyone in.",
+    revokeConfirm: "Revoke invite",
   },
 } as const;

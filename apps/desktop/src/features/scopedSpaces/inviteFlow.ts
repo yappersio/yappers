@@ -13,7 +13,10 @@
 //   or the outbox's "received" activity says so; the activity's "sent" is not receipt evidence.
 // - `failed`: no invite was made, the message was refused, or the outbox gave up on it.
 // The flow lives in its own store, not in the dialog: closing the dialog while people are being
-// invited leaves the work running, and a summary toast tells how it ended.
+// invited leaves the work running, and a summary toast tells how it ended. What each invite's
+// message did (`delivery`, by the invite's operation id) is kept in memory for the session, so
+// "Invites you sent" can say it; issuing an invite proves nothing about its message, and nothing
+// survives a restart.
 
 import { createStore, type StoreApi } from "zustand/vanilla";
 
@@ -30,6 +33,8 @@ const INVITE_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 export const INVITE_REUSE_MS = INVITE_LIFETIME_MS - 24 * 60 * 60 * 1000;
 /** How many people are handled at once: the backend signs one invite at a time anyway. */
 const CONCURRENT_INVITES = 4;
+/** Invites whose message this session remembers, newest kept. */
+const MAX_DELIVERY_EVIDENCE = 256;
 
 /** The failure codes this flow makes itself, beside the backend's. */
 export const INVITE_SKIPPED_CODES = {
@@ -37,6 +42,9 @@ export const INVITE_SKIPPED_CODES = {
   blocked: "invite_blocked",
   not_friend: "invite_not_friend",
 } as const;
+
+/** The code of a send whose invite was revoked before its message went out. */
+export const INVITE_REVOKED_CODE = "invite_revoked";
 
 export type InviteStatus =
   | { kind: "sending" }
@@ -47,6 +55,8 @@ export type InviteStatus =
 export interface InviteRow {
   person: InvitePerson;
   status: InviteStatus;
+  /** The signed invite the message carries, once it was made. */
+  inviteOperationId: string | null;
   /** The direct message's delivery, once the outbox took it. */
   deliveryId: string | null;
   /** Counts the row's sends; the continuation of an earlier one is ignored. */
@@ -69,6 +79,14 @@ export interface InviteFlowState {
   finished: boolean;
   /** The run ended while the dialog was closed: the next opening keeps its people and summary. */
   carried: boolean;
+  /** This session's own evidence of each invite's message, by the invite's operation id. */
+  delivery: Readonly<Record<string, InviteDelivery>>;
+}
+
+/** What this session saw become of the message that carried one invite. */
+export interface InviteDelivery {
+  status: InviteStatus["kind"];
+  deliveryId: string | null;
 }
 
 export interface InviteSummary {
@@ -80,7 +98,7 @@ export interface InviteSummary {
 }
 
 export type CreateInviteResult =
-  | { ok: true; linkText: string }
+  | { ok: true; linkText: string; inviteOperationId: string }
   | { ok: false; errorCode: string };
 
 export interface InviteFlowDeps {
@@ -119,6 +137,11 @@ export interface InviteFlow {
   /** Clears the summary. */
   dismissSummary(): void;
   /**
+   * The invite was revoked: it is never sent again from the reuse cache, and an answer still on its
+   * way cannot put it back. A send of it that has not reached the outbox fails.
+   */
+  forgetInvite(inviteOperationId: string): void;
+  /**
    * The dialog opened: a picker with nothing from an earlier visit, unless a run ended while the
    * dialog was closed. Returns the call for when it closes.
    */
@@ -133,7 +156,19 @@ export const IDLE_INVITE_FLOW_STATE: InviteFlowState = {
   skipped: [],
   finished: false,
   carried: false,
+  delivery: {},
 };
+
+/** `delivery` with `inviteOperationId`'s evidence set, the oldest dropped past the bound (pure). */
+export function recordDelivery(
+  delivery: Readonly<Record<string, InviteDelivery>>,
+  inviteOperationId: string,
+  evidence: InviteDelivery,
+): Readonly<Record<string, InviteDelivery>> {
+  const kept = Object.entries(delivery).filter(([id]) => id !== inviteOperationId);
+  const room = kept.slice(Math.max(0, kept.length - (MAX_DELIVERY_EVIDENCE - 1)));
+  return { ...Object.fromEntries(room), [inviteOperationId]: evidence };
+}
 
 /** What the run did, counted (pure). */
 export function summarizeInvites(
@@ -185,7 +220,9 @@ const FINAL_CODES: ReadonlySet<string> = new Set([
 export function createInviteFlow(deps: InviteFlowDeps): InviteFlow {
   const store = createStore<InviteFlowState>()(() => IDLE_INVITE_FLOW_STATE);
   /** The invite made for each person, kept so a resend does not make a second one. */
-  const made = new Map<string, { linkText: string; madeAtMs: number }>();
+  const made = new Map<string, { linkText: string; inviteOperationId: string; madeAtMs: number }>();
+  /** Invites revoked in this session: never reused, whatever answer arrives late. */
+  const revoked = new Set<string>();
   const waiting: string[] = [];
   const watchers = new Map<string, () => void>();
   let running = 0;
@@ -198,9 +235,21 @@ export function createInviteFlow(deps: InviteFlowDeps): InviteFlow {
   const read = () => store.getState();
 
   function patchRow(accountId: string, patch: Partial<InviteRow>): void {
-    store.setState((state) => ({
-      rows: state.rows.map((row) => (row.person.accountId === accountId ? { ...row, ...patch } : row)),
-    }));
+    store.setState((state) => {
+      let delivery = state.delivery;
+      const rows = state.rows.map((row) => {
+        if (row.person.accountId !== accountId) return row;
+        const next = { ...row, ...patch };
+        if (next.inviteOperationId !== null) {
+          delivery = recordDelivery(delivery, next.inviteOperationId, {
+            status: next.status.kind,
+            deliveryId: next.deliveryId,
+          });
+        }
+        return next;
+      });
+      return { rows, delivery };
+    });
   }
 
   function rowOf(accountId: string): InviteRow | undefined {
@@ -320,8 +369,12 @@ export function createInviteFlow(deps: InviteFlowDeps): InviteFlow {
   /** The invite for `accountId`: the one already made while it is fresh, else a new one. */
   async function inviteFor(accountId: string): Promise<CreateInviteResult> {
     const kept = made.get(accountId);
-    if (kept !== undefined && deps.now() - kept.madeAtMs < INVITE_REUSE_MS) {
-      return { ok: true, linkText: kept.linkText };
+    if (
+      kept !== undefined &&
+      !revoked.has(kept.inviteOperationId) &&
+      deps.now() - kept.madeAtMs < INVITE_REUSE_MS
+    ) {
+      return { ok: true, linkText: kept.linkText, inviteOperationId: kept.inviteOperationId };
     }
     let result: CreateInviteResult;
     try {
@@ -329,7 +382,13 @@ export function createInviteFlow(deps: InviteFlowDeps): InviteFlow {
     } catch (error) {
       return { ok: false, errorCode: commandErrorCode(error) };
     }
-    if (result.ok) made.set(accountId, { linkText: result.linkText, madeAtMs: deps.now() });
+    if (result.ok && !revoked.has(result.inviteOperationId)) {
+      made.set(accountId, {
+        linkText: result.linkText,
+        inviteOperationId: result.inviteOperationId,
+        madeAtMs: deps.now(),
+      });
+    }
     return result;
   }
 
@@ -342,6 +401,11 @@ export function createInviteFlow(deps: InviteFlowDeps): InviteFlow {
     if (!current(accountId, attempt)) return;
     if (!invite.ok) {
       fail(accountId, attempt, invite.errorCode);
+      return;
+    }
+    patchRow(accountId, { inviteOperationId: invite.inviteOperationId });
+    if (revoked.has(invite.inviteOperationId)) {
+      fail(accountId, attempt, INVITE_REVOKED_CODE);
       return;
     }
     let response: PacketDeliveryResponse;
@@ -449,6 +513,7 @@ export function createInviteFlow(deps: InviteFlowDeps): InviteFlow {
         rows: invitable.map((person) => ({
           person,
           status: { kind: "sending" },
+          inviteOperationId: null,
           deliveryId: null,
           attempt: 0,
         })),
@@ -471,12 +536,18 @@ export function createInviteFlow(deps: InviteFlowDeps): InviteFlow {
     dismissSummary() {
       if (read().phase === "compose") store.setState({ skipped: [], finished: false, carried: false });
     },
+    forgetInvite(inviteOperationId) {
+      revoked.add(inviteOperationId);
+      for (const [accountId, kept] of made) {
+        if (kept.inviteOperationId === inviteOperationId) made.delete(accountId);
+      }
+    },
     attach() {
       attached += 1;
       const state = read();
       if (state.phase === "compose" && !state.carried) {
         releaseAll();
-        store.setState(IDLE_INVITE_FLOW_STATE);
+        store.setState({ ...IDLE_INVITE_FLOW_STATE, delivery: state.delivery });
       } else {
         store.setState({ carried: false });
       }

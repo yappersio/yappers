@@ -1,12 +1,12 @@
-// The line beside Cancel and Invite (test round 1, wave 3, T41), pure: the hint, the count of
-// friends picked, and after Invite what it did -- the summary of a run that ended, and who was left
-// out because they joined or stopped being a friend since they were picked.
+// The line beside Invite on the Friends tab (test round 1, wave 3, T41; T69), pure: the hint, the
+// count of friends picked, and after Invite what it did -- the summary of a run that ended, and who
+// was left out because they joined or stopped being a friend since they were picked.
 
 import type { MessageCatalog } from "../../i18n/types";
 
 import { summarizeInvites, type InviteFlowState } from "./inviteFlow";
 
-/** The line beside Cancel and Invite: the hint, the count, a run's summary or a warning. */
+/** The line beside Invite: the hint, the count, a run's summary or a warning. */
 export interface PickerNote {
   tone: "neutral" | "positive" | "warning";
   text: string;

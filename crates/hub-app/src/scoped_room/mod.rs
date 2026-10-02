@@ -270,6 +270,9 @@ mod sweep_tests;
 mod sync;
 #[cfg(test)]
 mod sync_tests;
+// Test round T69: the local account's own targeted invites and their
+// current lifecycle, for the Invite dialog.
+mod targeted_invites;
 // `pub(crate)`: `account_protocol_server::sibling_protocol_tests` (outside
 // this module) reaches this test-only helper across the same boundary
 // `sync::room_network::test_support` already crosses for its own callers;
@@ -359,6 +362,7 @@ pub use session::{
     ScopedSessionError, ScopedSessionVisibility, scoped_session_accept, scoped_session_initiate,
 };
 pub use space_avatar::ScopedSpaceAvatarImage;
+pub use targeted_invites::{ScopedTargetedInvitePage, ScopedTargetedInviteRow};
 pub use typing::ScopedTypingChange;
 // `pub(crate)`: the avatar-fetch counterpart of `projection::scoped_message_view`
 // -- `crate::scoped_attachment_fetch` (outside `scoped_room`) resolves the

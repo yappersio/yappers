@@ -133,6 +133,8 @@ mod scoped_roles;
 mod scoped_space_settings;
 mod scoped_spaces;
 pub use scoped_dashboard::ScopedSpacesDashboardResponse;
+mod scoped_targeted_invites;
+pub use scoped_targeted_invites::ScopedTargetedInvitesResponse;
 mod scoped_voice;
 mod scoped_word_filter;
 mod screen_share;

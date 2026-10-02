@@ -9,20 +9,9 @@ import { HubChoiceCards } from "../../shared/ui/primitive/HubChoiceCards";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 
-import { SpaceInviteCode } from "./SpaceInviteCode";
 import { createScopedJoinLinkAction, setScopedJoinPolicyAction } from "./scopedSpaceSettingsActions";
 
 const SCOPED_JOIN_POLICIES: readonly ScopedJoinPolicy[] = ["invite_only", "approval", "open"];
-
-/**
- * What the invite flow offers under a join policy (pure): the invite code
- * where the policy allows links; under Invite only, switching to links for
- * a reader who may change the policy, else who can.
- */
-export function inviteLinkStep(policy: ScopedJoinPolicy, canManage: boolean): "link" | "switch" | "ask" {
-  if (policy !== "invite_only") return "link";
-  return canManage ? "switch" : "ask";
-}
 
 /**
  * Who can join (design-system 10.5, ADR 0055 plan slice S7b2c, owner
@@ -32,24 +21,10 @@ export function inviteLinkStep(policy: ScopedJoinPolicy, canManage: boolean): "l
  * copy field. The policy is read straight from the bridge into local state
  * (one scalar, read only while settings are open, with no invalidation
  * scope of its own), guarded by a request generation so an answer for an
- * earlier Space never lands.
- *
- * The invite flow's variant (`"invite"`) shows no cards: the current policy
- * in words and the join link's short code (`SpaceInviteCode`, plan slice
- * FF1, with the long link as its fallback); under Invite only, for a holder
- * of `manage_space` (`canManage`), what Open means and one action that
- * switches to it, after which the code appears in the same place.
+ * earlier Space never lands. The invite dialog words its own code for the
+ * policy (`ScopedInviteDialog`, test round T69); this is where it changes.
  */
-export function ScopedJoinPolicyControls({
-  spaceId,
-  variant = "settings",
-  canManage = true,
-}: {
-  spaceId: string;
-  variant?: "settings" | "invite";
-  /** The reader may change the policy (`manage_space`); settings show only to those who may. */
-  canManage?: boolean;
-}) {
+export function ScopedJoinPolicyControls({ spaceId }: { spaceId: string }) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
   const admin = messages.spaceAdmin;
@@ -94,22 +69,6 @@ export function ScopedJoinPolicyControls({
     }
     setPolicy(next);
     setJoinLink(null);
-  }
-
-  // Invite only to Open in one action (the invite flow); the code follows.
-  async function allowLinks() {
-    if (savingTo !== null) return;
-    const generation = generationRef.current;
-    setSavingTo("open");
-    setSaveErrorCode(null);
-    const result = await setScopedJoinPolicyAction(spaceId, "open");
-    if (generationRef.current !== generation) return;
-    setSavingTo(null);
-    if (!result.ok) {
-      setSaveErrorCode(result.errorCode);
-      return;
-    }
-    setPolicy("open");
   }
 
   async function createLink() {
@@ -162,47 +121,6 @@ export function ScopedJoinPolicyControls({
       </p>
     </div>
   );
-
-  if (variant === "invite") {
-    const step = inviteLinkStep(policy, canManage);
-    return (
-      <div data-scope="space-join-policy" data-part="root" data-variant="invite">
-        <p data-scope="space-join-policy" data-part="note">
-          {admin.joinPolicyDescription(policy)}
-        </p>
-        {step === "link" ? (
-          <SpaceInviteCode spaceId={spaceId} />
-        ) : step === "switch" ? (
-          <div data-scope="space-join-policy" data-part="switch">
-            <p data-scope="space-join-policy" data-part="switch-detail">
-              {admin.inviteSwitchToLinkDetail}
-            </p>
-            <HubButton
-              type="button"
-              variant="secondary"
-              size="sm"
-              busy={savingTo !== null}
-              onClick={() => void allowLinks()}
-            >
-              <Link2 aria-hidden="true" size={14} />
-              {savingTo !== null ? admin.inviteSwitchingToLink : admin.inviteSwitchToLink}
-            </HubButton>
-            <p
-              data-scope="space-join-policy"
-              data-part="message"
-              role={saveErrorCode !== null ? "alert" : undefined}
-            >
-              {saveErrorCode !== null ? text.errorMessage(saveErrorCode) : null}
-            </p>
-          </div>
-        ) : (
-          <p data-scope="space-join-policy" data-part="note">
-            {admin.inviteLinkNeedsManager}
-          </p>
-        )}
-      </div>
-    );
-  }
 
   return (
     <div data-scope="space-join-policy" data-part="root">

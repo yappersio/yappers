@@ -14,6 +14,7 @@ function row(name: string, status: InviteStatus): InviteRow {
   return {
     person: { accountId: name.toLowerCase().padEnd(64, "0").slice(0, 64), name },
     status,
+    inviteOperationId: null,
     deliveryId: null,
     attempt: 1,
   };

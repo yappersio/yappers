@@ -323,7 +323,6 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const canManageChannels = capabilities.manageChannels;
   const canOpenSettings = canOpenSpaceSettings(isOwner, permissions);
   const canInvite = capabilities.invite;
-  const canManageSpace = capabilities.manageSpace;
   const canDeleteOthers = permissions.includes("delete_others_messages");
   const canReact = permissions.includes("add_reactions");
 
@@ -951,7 +950,6 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
           spaceName={name}
           open={inviteOpen}
           onClose={() => setInviteOpen(false)}
-          canManageJoinPolicy={canManageSpace}
           contacts={contacts}
         />
       )}

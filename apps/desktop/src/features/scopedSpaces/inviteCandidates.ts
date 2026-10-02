@@ -1,4 +1,4 @@
-// Who the invite flow can invite (test round 1, wave 3, T41), pure. The people are the account's
+// Who the invite flow can invite (test round 1, wave 3, T41; T69's Friends tab), pure. The people are the account's
 // accepted friends, who are also the people it has direct messages with: an invite goes to each as
 // a direct message, so nobody else can be reached this way. A friend who is already in the Space is
 // left out, and a friend the account blocks stops being a friend, so a blocked person never shows.
@@ -21,13 +21,7 @@ export interface InviteCandidate extends InvitePerson {
   label: string;
 }
 
-/** A candidate the search matches, with the run of its label to mark. */
-export interface InviteMatch {
-  candidate: InviteCandidate;
-  match: readonly [number, number] | null;
-}
-
-/** What the picker can offer now: the friends, or why it cannot. */
+/** What the Friends tab can offer now: the friends, or why it cannot. */
 export type PickerAvailability = "loading" | "failed" | "no_friends" | "everyone_in" | "ready";
 
 /** Why a person cannot be invited now; `ok` when they can. */
@@ -85,34 +79,17 @@ export function pickerAvailability(
   return candidates === 0 ? "everyone_in" : "ready";
 }
 
-/** The candidate whose label is exactly `label` once trimmed (a picked or typed one), else `null`. */
-export function candidateByLabel(
-  candidates: readonly InviteCandidate[],
-  label: string,
-): InviteCandidate | null {
-  const wanted = label.trim();
-  return candidates.find((candidate) => candidate.label === wanted) ?? null;
-}
-
 /**
- * The candidates the search leaves, not yet chosen, in the account's order, each with the run of
- * its label the query matched. An empty query keeps every one; matching ignores case and marks.
+ * The candidates whose label the search matches, in the account's order; an empty query keeps every
+ * one. Matching ignores case and marks. A chosen friend stays listed, ticked.
  */
 export function searchCandidates(
   candidates: readonly InviteCandidate[],
-  chosen: readonly InvitePerson[],
   query: string,
-): InviteMatch[] {
-  const taken = new Set(chosen.map((person) => person.accountId));
+): InviteCandidate[] {
   const wanted = query.trim();
-  const found: InviteMatch[] = [];
-  for (const candidate of candidates) {
-    if (taken.has(candidate.accountId)) continue;
-    const match = matchRange(candidate.label, wanted);
-    if (wanted !== "" && match === null) continue;
-    found.push({ candidate, match });
-  }
-  return found;
+  if (wanted === "") return [...candidates];
+  return candidates.filter((candidate) => matchRange(candidate.label, wanted) !== null);
 }
 
 /** `chosen` with `person` added last; a person already chosen is not added twice. */

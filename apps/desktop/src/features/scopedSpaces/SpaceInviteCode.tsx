@@ -69,6 +69,8 @@ export interface InviteCodeViewProps {
   code: string;
   /** When it stops working, in words. */
   works: string;
+  /** Who it lets in, in words: the join policy's. */
+  uses: string;
   copyState: HubButtonState;
   /** What went wrong with the last copy, else null. */
   problem: string | null;
@@ -82,12 +84,14 @@ export interface InviteCodeViewProps {
 
 /**
  * The code as the dialog shows it (test round 1 T41): large and readable in the look's mono face, its
- * QR beside it, when it stops working and who can use it in plain words, Copy invite text and
+ * QR beside it, when it stops working and what it does under the Space's join policy in plain
+ * words (T69: an open Space lets the holder in, an approval Space lets them ask), Copy invite text and
  * Revoke code, and the long link collapsed behind "Show full link".
  */
 export function InviteCodeView({
   code,
   works,
+  uses,
   copyState,
   problem,
   linkOpen,
@@ -110,7 +114,7 @@ export function InviteCodeView({
             {works}
           </p>
           <p data-scope="invite-code" data-part="uses" data-type="caption">
-            {text.usesAnyone}
+            {uses}
           </p>
           <div data-scope="invite-code" data-part="actions">
             <HubButton
@@ -189,7 +193,14 @@ export function InviteCodeView({
  * and offers a new one. A code this device already shares is reused; one is made only when there
  * is none. Answers for an earlier Space never land.
  */
-export function SpaceInviteCode({ spaceId }: { spaceId: string }) {
+export function SpaceInviteCode({
+  spaceId,
+  policy,
+}: {
+  spaceId: string;
+  /** The Space's join policy; an invite-only Space has no code to show. */
+  policy: "open" | "approval";
+}) {
   const { messages, localeTag } = useI18n();
   const text = messages.inviteFlow.share;
   const spaces = messages.scopedSpaces;
@@ -323,6 +334,7 @@ export function SpaceInviteCode({ spaceId }: { spaceId: string }) {
     <InviteCodeView
       code={code.code}
       works={text.works(remaining, until)}
+      uses={text.uses(policy)}
       copyState={copy.state}
       problem={copy.state === "failed" ? text.copyFailed : note}
       linkOpen={linkOpen}

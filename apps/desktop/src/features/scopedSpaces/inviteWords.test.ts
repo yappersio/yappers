@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { enCatalog } from "../../i18n/catalogs/en";
 import { trCatalog } from "../../i18n/catalogs/tr";
 
-import { INVITE_SKIPPED_CODES } from "./inviteFlow";
+import { INVITE_REVOKED_CODE, INVITE_SKIPPED_CODES } from "./inviteFlow";
 
 const CATALOGS = [
   ["English", enCatalog],
@@ -28,16 +28,26 @@ describe.each(CATALOGS)("the invite dialog's words in %s", (_language, catalog) 
     expect(without.split("\n").length).toBe(lines.length - 2);
   });
 
-  it("names the join button and the code in the text made for one person", () => {
-    const text = words.person.invitation("Istanbul", "ABCD-EF01", "Join it");
+  it("names the join button and the code in the text of an old code for one person", () => {
+    const text = words.sent.codeInvitation("Istanbul", "ABCD-EF01", "Join it");
     expect(text).toContain("ABCD-EF01");
     expect(text).toContain("Join it");
     expect(text).toContain("Istanbul");
   });
 
+  it("says every state of a sent invite, and every delivery, in its own words", () => {
+    const states = ["available", "used", "revoked", "expired", "unusable", "held", "unknown"] as const;
+    expect(new Set(states.map((state) => words.sent.state(state))).size).toBe(states.length);
+    const deliveries = ["sending", "queued", "delivered", "failed", "unknown"] as const;
+    expect(new Set(deliveries.map((delivery) => words.sent.delivery(delivery))).size).toBe(
+      deliveries.length,
+    );
+  });
+
   it("gives every failure the app can meet a sentence of its own", () => {
     const codes = [
       ...Object.values(INVITE_SKIPPED_CODES),
+      INVITE_REVOKED_CODE,
       "scoped_not_found",
       "scoped_not_member",
       "scoped_rejected",

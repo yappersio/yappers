@@ -125,12 +125,6 @@ export const spaceAdminMessages = {
     `Nobody from ${space} is reachable right now. Everything you write is kept on this device and syncs when someone comes online.`,
   // Moderation.
   banTypePrompt: (name: string) => `Type ${name} to ban them.`,
-  // The invite dialog's share section under Invite only (`ScopedJoinPolicyControls`).
-  inviteSwitchToLinkDetail:
-    "To share a code or link, let anyone who has one join: they join right away, without approval. You can change this back in Space settings.",
-  inviteSwitchToLink: "Open to anyone with a code",
-  inviteSwitchingToLink: "Allowing links…",
-  inviteLinkNeedsManager: "Someone who manages this Space can allow joining by code or link.",
   // Space settings.
   sectionTitles: {
     space: "Space",

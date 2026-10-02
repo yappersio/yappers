@@ -255,8 +255,13 @@ included -- until released, for loading, pending and late-arrival shots
   invite stands (cancelling the invite forgets the code, as `scoped_cancel_invite`
   does in the backend); a join-link code is refused while the Space is
   invite-only; a Space holds at most 8 live codes (`space_codes_full`). A listed
-  code names no person, as in the backend: the invite dialog keeps who a code is
-  for on the device (`personCodes.ts`).
+  code names no person, as in the backend: the invite dialog kept who a code was
+  for on the device (`personCodes.ts`), which "Invites you sent" still reads.
+- `scoped_targeted_invites({ spaceId, cursor })` (T69, labelled in-memory
+  preview) lists the invites this preview made in `space.invites`, one page with
+  no cursor: a cancelled one is `revoked`, one whose person joined reads `used`,
+  and nothing signed is invented. `scoped_cancel_invite` marks an invite
+  cancelled (refusing a second cancel), so it stays listed.
 - `dm-backend.mjs` answers `send_direct_message` like `send_packet` (deferred,
   receipt unverified, outbox pending). Mert and Sofia are the two friends it
   cannot reach: a message to them stays `retrying` in the activity list, which is

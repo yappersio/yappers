@@ -1,17 +1,16 @@
-// Who each code for one person is for (test round 1, wave 3, T29f). The backend keeps a Space code
+// Who each code for one person was for (test round 1, wave 3, T29f). The backend keeps a Space code
 // with the invite it stands for but not with the account that invite names, so the device that made
-// the code writes the pair down: one strict JSON document in `hub.spaceCodePeople.v1`, read when the
-// invite dialog lists a Space's codes. It is keyed by the invite's operation id, which the signed
-// Space log holds anyway, so no code sits in storage. An entry ends with its invite (an expired,
-// cancelled or revoked one is dropped the next time its Space's codes are read), and the document
-// is bounded. A code made on another device, or before this document existed, has no entry and is
-// listed without a person.
+// the code wrote the pair down: one strict JSON document in `hub.spaceCodePeople.v1`. Since T69 the
+// dialog makes no such codes; "Invites you sent" (`sentInvites.ts`) reads the document only as a
+// hint for a live code whose signed invite it has not read, and the signed target always wins. It
+// is keyed by the invite's operation id, so no code sits in storage. An entry ends with its invite
+// (an expired, cancelled or revoked one is dropped the next time its Space's codes are read). A code
+// made on another device, or before this document existed, has no entry and stays without a person.
 
 import type { SpaceShortCode } from "../../bridge/shortCodesBridge";
 
 const VERSION = 1;
 const PERSON_CODES_STORAGE_KEY = "hub.spaceCodePeople.v1";
-const MAX_ENTRIES = 256;
 
 /** The person one invite was made for, and which Space's invite it is. */
 export interface PersonCodeEntry {
@@ -22,12 +21,6 @@ export interface PersonCodeEntry {
 
 /** The entries by the invite's operation id. */
 export type PersonCodeBook = Readonly<Record<string, PersonCodeEntry>>;
-
-/** A code for one person as the invite dialog lists it: `accountId` is null when it was not written down. */
-export interface PersonCode {
-  code: SpaceShortCode;
-  accountId: string | null;
-}
 
 export const EMPTY_PERSON_CODE_BOOK: PersonCodeBook = {};
 
@@ -79,27 +72,6 @@ export function serializePersonCodeBook(book: PersonCodeBook): string {
 }
 
 /**
- * `book` with the invite `code` stands for written down for `accountId`; past the bound, the
- * entries that end first go. A code that stands for no invite (a join link's) changes nothing.
- */
-export function rememberPersonCode(
-  book: PersonCodeBook,
-  code: SpaceShortCode,
-  accountId: string,
-): PersonCodeBook {
-  if (code.inviteOperationId === null) return book;
-  const next: Record<string, PersonCodeEntry> = {
-    ...book,
-    [code.inviteOperationId]: { accountId, spaceId: code.spaceId, expiresAtMs: code.expiresAtMs },
-  };
-  const invites = Object.keys(next);
-  if (invites.length <= MAX_ENTRIES) return next;
-  const byEnd = invites.sort((left, right) => next[left].expiresAtMs - next[right].expiresAtMs);
-  for (const dropped of byEnd.slice(0, invites.length - MAX_ENTRIES)) delete next[dropped];
-  return next;
-}
-
-/**
  * `book` after reading `spaceId`'s live codes: its entries that ended by `nowMs`, and its entries
  * for `spaceId` whose invite no live code stands for any more (revoked, or cancelled), are gone.
  */
@@ -117,17 +89,6 @@ export function pruneRecordedPersonCodes(
     kept[operationId] = entry;
   }
   return Object.keys(kept).length === Object.keys(book).length ? book : kept;
-}
-
-/**
- * The live codes that stand for one person's invite, newest first, each with the person written
- * down for it (pure): a join link's code has no invite and is not listed.
- */
-export function personCodesOf(book: PersonCodeBook, live: readonly SpaceShortCode[]): PersonCode[] {
-  return live
-    .filter((code) => code.inviteOperationId !== null)
-    .map((code) => ({ code, accountId: book[code.inviteOperationId ?? ""]?.accountId ?? null }))
-    .sort((left, right) => right.code.expiresAtMs - left.code.expiresAtMs);
 }
 
 function storage(): Storage | null {

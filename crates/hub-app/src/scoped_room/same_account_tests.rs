@@ -2690,3 +2690,46 @@ async fn a_pull_ending_complete_with_operations_pending_notes_no_catch_up_and_st
     assert!(runtime.caught_up(room_id, space), "the catch-up is noted");
     assert!(lost(), "the loss is stated");
 }
+
+/// Test round T69: "Invites you sent" counts an invite a sibling device of
+/// the account signed once this device holds it, and not before.
+#[tokio::test(start_paused = true)]
+async fn targeted_invites_include_a_sibling_devices_invite_once_held() {
+    let seed = fresh_seed();
+    let a = Device::import("t69-sibling-a", &seed).await;
+    let b = Device::import("t69-sibling-b", &seed).await;
+    let base = test_now_ms() - 60_000;
+    let room_id = a
+        .app
+        .scoped_rooms()
+        .create_space(&a.device, "Sent", base)
+        .expect("create the Space")
+        .room_id;
+    pair(&a, &b);
+    import_scope(&a, &b, room_id, authoring::space_scope(room_id));
+    let target = AccountId::from_bytes([0x5a; 32]);
+    let invite = b
+        .app
+        .scoped_rooms()
+        .invite(&b.device, room_id, target, base + 100)
+        .expect("the sibling invites")
+        .invite_operation
+        .unsigned
+        .operation_id;
+    let listed = |device: &Device| {
+        device
+            .app
+            .scoped_rooms()
+            .targeted_invites(room_id, None, base + 1_000)
+            .expect("read the sent invites")
+            .rows
+            .into_iter()
+            .find(|row| row.invite_operation_id == invite)
+    };
+    assert!(listed(&a).is_none(), "not held here yet");
+    import_scope(&b, &a, room_id, authoring::space_scope(room_id));
+    let row = listed(&a).expect("held now");
+    assert_eq!(row.target_account_id, target);
+    assert_eq!(row.lifecycle, "available");
+    assert_eq!(listed(&b).map(|row| row.lifecycle), Some("available"));
+}
