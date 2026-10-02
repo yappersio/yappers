@@ -1,6 +1,6 @@
 //! In-process end-to-end tests for ADR 0055 plan slice S13: "In-memory
 //! two-account end-to-end test, including partition, heal, restart and
-//! delivery permutations." Every test here runs two full
+//! delivery permutations." These tests run multiple full
 //! [`ScopedRoomSessionRuntime`]s over `hub_net::scoped_link::MemoryNetwork`
 //! with a paused clock -- the exact shape `session_runtime_tests.rs`'s own
 //! `two_runtimes_converge_a_message_end_to_end` already proves for a single
@@ -372,6 +372,339 @@ async fn wait_until_ok<T, E: std::fmt::Debug>(mut attempt: impl FnMut() -> Resul
 async fn settle() {
     for _ in 0..200 {
         tokio::task::yield_now().await;
+    }
+}
+
+async fn g1_wait_without_peers(
+    runtime: &ScopedRoomSessionRuntime,
+    room_id: RoomId,
+    excluded: &[AccountId],
+) {
+    tokio::time::timeout(WAIT_FOR_HARD_BOUND, async {
+        loop {
+            let connected = runtime.connected_peers(room_id).await;
+            if excluded.iter().all(|peer| !connected.contains(peer)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("G1 removed or partitioned peers stop having accepted sessions");
+}
+
+/// G1 has five live clients: two Admins and three ordinary members. The
+/// bootstrap Owner is a distinct sixth identity/store and runs no transport.
+/// After bootstrap all message, kick, return and catch-up delivery uses the
+/// five production session runtimes, never a hand-fed sync stream.
+#[tokio::test(start_paused = true)]
+async fn g1_five_clients_two_offline_admins_kick_and_fresh_rejoin_converge() {
+    init_test_logging();
+    let owner = TestAccount::create("g1-bootstrap-owner").await;
+    let admin_one = TestAccount::create("g1-admin-one").await;
+    let admin_two = TestAccount::create("g1-admin-two").await;
+    let member_one = TestAccount::create("g1-member-one").await;
+    let member_two = TestAccount::create("g1-member-two").await;
+    let member_three = TestAccount::create("g1-member-three").await;
+    let clients = [
+        &admin_one,
+        &admin_two,
+        &member_one,
+        &member_two,
+        &member_three,
+    ];
+    let base = test_now_ms().saturating_sub(10_000);
+    let (room_id, incarnations) = space_with_members(&owner, &clients, base);
+    let old_incarnation = incarnations[4];
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(&owner.device, room_id, "general", base + 600)
+        .expect("bootstrap an open channel for all five clients");
+    for (index, admin) in [&admin_one, &admin_two].into_iter().enumerate() {
+        owner
+            .app
+            .scoped_rooms()
+            .appoint_admin(
+                &owner.device,
+                room_id,
+                admin.account_id(),
+                base + 700 + index as u64,
+            )
+            .expect("the separate Owner appoints exactly two Admins");
+    }
+    // Supply the complete bootstrap governance and initial key grants before
+    // taking the Owner offline. No owner-authored chat is injected.
+    let mut scopes = vec![
+        authoring::space_scope(room_id),
+        authoring::channel_scope(room_id, channel_id),
+    ];
+    scopes.extend(authoring::channel_writer_scopes(&owner.app, room_id, channel_id).unwrap());
+    for client in clients {
+        for scope in &scopes {
+            let operations = authoring::fetch_scope_operations(owner.app.store(), *scope).unwrap();
+            let report = client
+                .app
+                .scoped_rooms()
+                .import_operations(room_id, operations, Vec::new())
+                .unwrap();
+            assert!(
+                report.rejected.is_empty(),
+                "valid bootstrap was rejected: {report:?}"
+            );
+        }
+        let state = governance::state(&client.app, room_id).unwrap();
+        assert_eq!(
+            state.members().count(),
+            6,
+            "six identities, not five including the Owner"
+        );
+        assert!(state.is_admin(admin_one.account_id()));
+        assert!(state.is_admin(admin_two.account_id()));
+        assert!(!state.is_admin(owner.account_id()));
+        for member in [&member_one, &member_two, &member_three] {
+            assert!(
+                !state.is_admin(member.account_id()),
+                "ordinary member is not an Admin"
+            );
+        }
+    }
+    let network = MemoryNetwork::new();
+    let runtimes: Vec<_> = clients
+        .into_iter()
+        .map(|client| spawn_runtime(&network, client))
+        .collect();
+    assert_eq!(runtimes.len(), 5);
+    wait_until_ok(|| {
+        member_one.app.scoped_rooms().ensure_writer_lane(
+            &member_one.device,
+            room_id,
+            channel_id,
+            test_now_ms(),
+        )
+    })
+    .await;
+    member_one
+        .app
+        .scoped_rooms()
+        .send_text(
+            &member_one.device,
+            room_id,
+            channel_id,
+            "g1-before-offline",
+            test_now_ms(),
+        )
+        .unwrap();
+    wait_for(|| {
+        clients
+            .iter()
+            .all(|client| has_message_text(client, room_id, channel_id, "g1-before-offline"))
+    })
+    .await;
+
+    let admins = [admin_one.endpoint_id(), admin_two.endpoint_id()];
+    let members = [
+        member_one.endpoint_id(),
+        member_two.endpoint_id(),
+        member_three.endpoint_id(),
+    ];
+    network.partition_between(&admins, &members);
+    network.partition(admins[0], admins[1]);
+    let all_accounts: Vec<_> = clients.iter().map(|client| client.account_id()).collect();
+    for runtime in &runtimes[..2] {
+        g1_wait_without_peers(runtime, room_id, &all_accounts).await;
+        assert!(runtime.connected_peers(room_id).await.is_empty());
+    }
+    let admin_accounts = [admin_one.account_id(), admin_two.account_id()];
+    for runtime in &runtimes[2..] {
+        g1_wait_without_peers(runtime, room_id, &admin_accounts).await;
+    }
+    let offline_texts = [
+        "g1-offline-member-one",
+        "g1-offline-member-two",
+        "g1-offline-member-three",
+    ];
+    for (member, text) in [&member_one, &member_two, &member_three]
+        .into_iter()
+        .zip(offline_texts)
+    {
+        wait_until_ok(|| {
+            member.app.scoped_rooms().ensure_writer_lane(
+                &member.device,
+                room_id,
+                channel_id,
+                test_now_ms(),
+            )
+        })
+        .await;
+        member
+            .app
+            .scoped_rooms()
+            .send_text(&member.device, room_id, channel_id, text, test_now_ms())
+            .expect("an ordinary member can talk without either Admin");
+    }
+    wait_for(|| {
+        [&member_one, &member_two, &member_three]
+            .iter()
+            .all(|member| {
+                offline_texts
+                    .iter()
+                    .all(|text| has_message_text(member, room_id, channel_id, text))
+            })
+    })
+    .await;
+    for admin in [&admin_one, &admin_two] {
+        assert!(
+            offline_texts
+                .iter()
+                .all(|text| !has_message_text(admin, room_id, channel_id, text)),
+            "a genuinely partitioned Admin has not received the offline conversation"
+        );
+    }
+
+    // Only the first Admin returns. It observes all pre-kick messages before
+    // authoring a real kick; the second Admin remains completely isolated.
+    network.heal_between(&[admins[0]], &members);
+    wait_for(|| {
+        offline_texts
+            .iter()
+            .all(|text| has_message_text(&admin_one, room_id, channel_id, text))
+    })
+    .await;
+    assert!(runtimes[1].connected_peers(room_id).await.is_empty());
+    let kicked_account = member_three.account_id();
+    let kick_at = test_now_ms();
+    admin_one
+        .app
+        .scoped_rooms()
+        .kick_member(&admin_one.device, room_id, kicked_account, kick_at)
+        .expect("the returning Admin can kick an ordinary member without the Owner online");
+    wait_for(|| {
+        [&admin_one, &member_one, &member_two].iter().all(|client| {
+            governance::state(&client.app, room_id)
+                .is_ok_and(|state| !state.is_member(kicked_account))
+        })
+    })
+    .await;
+    for index in [0, 2, 3] {
+        g1_wait_without_peers(&runtimes[index], room_id, &[kicked_account]).await;
+    }
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    for index in [0, 2, 3] {
+        assert!(
+            !runtimes[index]
+                .connected_peers(room_id)
+                .await
+                .contains(&kicked_account),
+            "no accepted session with the kicked incarnation returns across reconcile passes"
+        );
+    }
+    assert!(runtimes[1].connected_peers(room_id).await.is_empty());
+    assert_eq!(
+        governance::state(&admin_two.app, room_id)
+            .unwrap()
+            .membership(kicked_account),
+        Some(old_incarnation),
+        "the still-offline Admin has not silently received the kick"
+    );
+
+    let mut ticket = admin_one
+        .app
+        .scoped_rooms()
+        .invite(
+            &admin_one.device,
+            room_id,
+            kicked_account,
+            test_now_ms().max(kick_at),
+        )
+        .expect("a fresh invite is required for the kicked member");
+    ticket.issuer_endpoint_hint = Some(loopback_endpoint_hint(admin_one.endpoint_id()));
+    let joined = tokio::time::timeout(Duration::from_secs(60), runtimes[4].redeem_invite(ticket))
+        .await
+        .expect("the fresh redemption finishes")
+        .expect("the kicked client rejoins through the runtime");
+    assert_eq!(joined, room_id);
+    wait_for(|| {
+        [&admin_one, &member_one, &member_two, &member_three]
+            .iter()
+            .all(|client| {
+                governance::state(&client.app, room_id).is_ok_and(|state| {
+                    state
+                        .membership(kicked_account)
+                        .is_some_and(|id| id != old_incarnation)
+                })
+            })
+    })
+    .await;
+    let new_incarnation = governance::state(&member_three.app, room_id)
+        .unwrap()
+        .membership(kicked_account)
+        .unwrap();
+    assert_ne!(new_incarnation, old_incarnation);
+    wait_until_ok(|| {
+        member_three.app.scoped_rooms().ensure_writer_lane(
+            &member_three.device,
+            room_id,
+            channel_id,
+            test_now_ms(),
+        )
+    })
+    .await;
+    let returned_message = wait_until_ok(|| {
+        member_three.app.scoped_rooms().send_text(
+            &member_three.device,
+            room_id,
+            channel_id,
+            "g1-after-return",
+            test_now_ms(),
+        )
+    })
+    .await;
+    let new_lane = authoring::writer_scope(room_id, channel_id, kicked_account, new_incarnation);
+    let operation = authoring::find_scope_operation(
+        member_three.app.store(),
+        new_lane,
+        returned_message.operation_id,
+    )
+    .unwrap()
+    .expect("the returned message is stored in the new incarnation's writer lane");
+    assert_eq!(
+        operation.unsigned.id_body.scope.authority_grant_id,
+        Some(new_incarnation)
+    );
+
+    network.heal_between(&[admins[1]], &members);
+    network.heal(admins[0], admins[1]);
+    wait_for(|| {
+        clients.iter().all(|client| {
+            has_message_text(client, room_id, channel_id, "g1-after-return")
+                && offline_texts
+                    .iter()
+                    .all(|text| has_message_text(client, room_id, channel_id, text))
+                && governance::state(&client.app, room_id)
+                    .is_ok_and(|state| state.membership(kicked_account) == Some(new_incarnation))
+        })
+    })
+    .await;
+    let expected = message_summaries(&member_one, room_id, channel_id);
+    assert_eq!(
+        expected.len(),
+        5,
+        "baseline, three offline messages and the returned member's message"
+    );
+    for client in clients {
+        assert_eq!(
+            message_summaries(client, room_id, channel_id),
+            expected,
+            "all five clients converge on the same retained history and ordering"
+        );
+        let state = governance::state(&client.app, room_id).unwrap();
+        assert_eq!(state.members().count(), 6);
+        assert!(state.is_admin(admin_one.account_id()) && state.is_admin(admin_two.account_id()));
+        assert!(!state.is_admin(kicked_account));
+    }
+    for runtime in runtimes {
+        let _ = runtime.shutdown().await;
     }
 }
 
