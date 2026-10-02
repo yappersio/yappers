@@ -1,6 +1,6 @@
 import { Save } from "lucide-react";
 import { AlertIcon } from "../../shared/ui/icons/HubIcons";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 
 import {
   commandErrorCode,
@@ -18,8 +18,11 @@ import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { HubSelect, type SelectOption } from "../../shared/ui/overlay/HubSelect";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
+import { useCurrentSession, type CurrentSession } from "../../state/session/currentSession";
+import { matchesSessionIdentity, nativeSessionKey } from "../../bridge/sessionBinding";
+import { previewContentResourceSettings } from "../../bridge/contentResourceBridge";
+import { saveContentPolicyDraft } from "./contentPolicySave";
 import {
-  releasesCopies,
   toDraft,
   toInput,
   type ContentSettingsDraft,
@@ -27,94 +30,109 @@ import {
 import { SettingsGroup, SettingsPage, SettingsResult, SettingsRow } from "./SettingsPage";
 
 export function ContentContributionSection() {
+  const session = useCurrentSession();
+  return session === null ? null : <BoundContentContribution key={session.epoch} session={session} />;
+}
+function BoundContentContribution({ session }: { session: CurrentSession }) {
   const { localeTag, messages } = useI18n();
   const [settings, setSettings] = useState<ContentResourceSettings | null>(null);
-  const [draft, setDraft] = useState<ContentSettingsDraft | null>(null);
+  const [draft, replaceDraft] = useState<ContentSettingsDraft | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [noticeCode, setNoticeCode] = useState<string | null>(null);
   const loadGeneration = useRef(0);
   const actionGeneration = useRef(0);
   const confirm = useConfirm();
-  /** The question of `releasesCopies` is open: a second Enter asks nothing more. */
+  /** Preview/confirmation is in flight: a second Enter asks nothing more. */
   const asking = useRef(false);
+  function setDraft(value: ContentSettingsDraft) {
+    actionGeneration.current += 1;
+    loadGeneration.current += 1;
+    asking.current = false; setChecking(false); setSaving(false);
+    setNoticeCode(null); setErrorCode(null);
+    replaceDraft(value);
+  }
 
   async function loadCurrent(showLoading: boolean) {
     const generation = loadGeneration.current + 1;
     loadGeneration.current = generation;
+    actionGeneration.current += 1;
+    const action = actionGeneration.current;
+    const current = () => loadGeneration.current === generation && actionGeneration.current === action && session.current();
+    asking.current = false; setChecking(false); setSaving(false);
     if (showLoading) setLoading(true);
     try {
       const value = await getContentResourceSettings();
-      if (loadGeneration.current !== generation) return false;
+      if (!current()) return false;
+      if (!matchesSessionIdentity(value.binding, session)) throw new Error("Content settings owner changed");
       setSettings(value);
-      setDraft(toDraft(value));
+      replaceDraft(toDraft(value));
       setErrorCode(null);
       return true;
     } catch (error) {
-      if (loadGeneration.current === generation) {
+      if (current()) {
         setErrorCode(commandErrorCode(error));
       }
       return false;
     } finally {
-      if (loadGeneration.current === generation) setLoading(false);
+      if (current()) setLoading(false);
     }
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     void loadCurrent(true);
     return () => {
       loadGeneration.current += 1;
       actionGeneration.current += 1;
     };
-  }, []);
+  }, [session]);
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (settings === null || draft === null || saving || asking.current) return;
+    if (settings === null || draft === null || saving || asking.current || !session.current()) return;
     const generation = actionGeneration.current + 1;
     actionGeneration.current = generation;
-    // Lower limits let go of copies as they are saved, and a released file comes back only from
-    // someone who has it, so the person says yes first.
-    if (releasesCopies(settings, draft)) {
-      asking.current = true;
-      const answer = await confirm({
-        title: messages.settings.releaseCopiesTitle,
-        description: messages.settings.releaseCopiesDetail,
-        confirmLabel: messages.settings.releaseCopiesConfirm,
-        tone: "danger",
-        target: {
-          key: "content-release-copies",
-          // The page left, or a save began again meanwhile.
-          isCurrent: () => actionGeneration.current === generation,
-          invalidatedMessage: messages.settings.releaseCopiesChanged,
-        },
-      });
-      asking.current = false;
-      if (answer.status !== "confirmed" || actionGeneration.current !== generation) return;
-    }
-    setSaving(true);
+    const input = toInput(settings.policyRevision, draft, settings.binding);
+    const current = () => actionGeneration.current === generation && session.current();
+    asking.current = true; setChecking(true);
     setErrorCode(null);
     setNoticeCode(null);
     try {
-      const updated = await updateContentResourceSettings(
-        toInput(settings.policyRevision, draft),
-      );
-      if (actionGeneration.current !== generation) return;
+      const updated = await saveContentPolicyDraft(input, {
+        current,
+        preview: previewContentResourceSettings,
+        confirm: async (impact) => {
+          const answer = await confirm({
+            title: messages.settings.releaseCopiesTitle,
+            description: messages.settings.releaseCopiesEstimate(impact.releaseCount,
+              formatBytes(impact.releaseBytes, localeTag, messages.common.units)),
+            confirmLabel: messages.settings.releaseCopiesConfirm,
+            tone: "danger",
+            target: { key: `content-release:${session.epoch}:${generation}`, isCurrent: current,
+              invalidatedMessage: messages.settings.releaseCopiesChanged },
+          });
+          return answer.status === "confirmed";
+        },
+        save: async (captured) => { setSaving(true); return updateContentResourceSettings(captured); },
+      });
+      if (!current() || updated === null) return;
+      if (nativeSessionKey(updated.binding) !== nativeSessionKey(input.binding)) throw new Error("Content save owner changed");
       setSettings(updated);
-      setDraft(toDraft(updated));
+      replaceDraft(toDraft(updated));
       setNoticeCode("saved");
     } catch (error) {
-      if (actionGeneration.current !== generation) return;
+      if (!current()) return;
       const code = commandErrorCode(error);
-      if (code === "content_resource_policy_refresh_pending") {
+      if (code === "content_resource_policy_refresh_pending" || code === "content_resource_policy_stale") {
         setNoticeCode(code);
         await loadCurrent(false);
       } else {
         setErrorCode(code);
       }
     } finally {
-      if (actionGeneration.current === generation) setSaving(false);
+      if (current()) { asking.current = false; setChecking(false); setSaving(false); }
     }
   }
 
@@ -143,7 +161,8 @@ export function ContentContributionSection() {
       )}
       {noticeCode !== null && (
         <SettingsResult tone={noticeCode === "saved" ? "success" : "warning"}>
-          {noticeCode === "saved" ? text.contributionSaved : text.contributionRefreshPending}
+          {noticeCode === "saved" ? text.contributionSaved : noticeCode === "content_resource_policy_stale"
+            ? text.contributionStale : text.contributionRefreshPending}
         </SettingsResult>
       )}
       {settings !== null && draft !== null && (
@@ -298,7 +317,7 @@ export function ContentContributionSection() {
             <HubButton
               variant="primary"
               type="submit"
-              busy={saving}
+              busy={saving || checking}
               icon={<Save aria-hidden="true" size={16} />}
             >
               {messages.common.save}

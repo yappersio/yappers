@@ -166,10 +166,10 @@ export const settingsMessages = {
   uploadRateDetail: "Upload speed for copies. 0: never upload copies.",
   retention: "Retention",
   retentionDetail: "Let go of a copy unused this long. 0: never by age.",
-  /** Saving lower limits lets go of copies at once (`releasesCopies`), so it asks first. */
+  /** The native custody preview supplies the estimated release count and bytes. */
   releaseCopiesTitle: "Let go of some copies?",
-  releaseCopiesDetail:
-    "These limits are lower than the copies of others' files this device keeps now. Saving lets go of the least recently used ones until they fit, and of the ones unused for longer than the retention. A released file comes back only while someone who has it is online.",
+  contributionStale: "These settings changed. Review the refreshed values and save again.",
+  releaseCopiesEstimate: (count: number, bytes: string) => `These settings are estimated to release ${count} copies (${bytes}). New copies or recent use can change this estimate; disk space may be reclaimed later. Your own uploads stay. Fetching a released file again needs someone who holds it online.`,
   releaseCopiesConfirm: "Save and let go",
   releaseCopiesChanged: "These settings changed while you were deciding.",
   conditions: "Conditions",

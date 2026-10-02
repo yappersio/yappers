@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { NativeSessionBinding } from "./sessionBinding";
+import { parseContentResourceSettings, validateContentResourceInput } from "./contentResourceBridge";
 
 export type AccountSnapshot =
   | { state: "uninitialized"; pairing: JoinerPairingSnapshot | null }
@@ -256,6 +258,7 @@ export type ContentConditionPolicy =
   "require_allowed" | "allow_unknown" | "allow_constrained";
 
 export interface ContentResourceSettings {
+  binding: NativeSessionBinding;
   revision: number;
   policyRevision: number;
   enabled: boolean;
@@ -287,6 +290,7 @@ export interface ContentResourceSettings {
 }
 
 export interface ContentResourcePolicyInput {
+  binding: NativeSessionBinding;
   expectedRevision: number;
   enabled: boolean;
   paused: boolean;
@@ -638,15 +642,16 @@ export function getRecentActivity(): Promise<RecentActivityResponse> {
 }
 
 export function getContentResourceSettings(): Promise<ContentResourceSettings> {
-  return invoke<ContentResourceSettings>("get_content_resource_settings");
+  return invoke<unknown>("get_content_resource_settings").then(parseContentResourceSettings);
 }
 
 export function updateContentResourceSettings(
   settings: ContentResourcePolicyInput,
 ): Promise<ContentResourceSettings> {
-  return invoke<ContentResourceSettings>("update_content_resource_settings", {
+  validateContentResourceInput(settings);
+  return invoke<unknown>("update_content_resource_settings", {
     settings,
-  });
+  }).then(parseContentResourceSettings);
 }
 
 export function getActivityPage(

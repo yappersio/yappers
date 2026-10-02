@@ -48,6 +48,62 @@ pub async fn enforce_content_custody(
         .map_err(|_| ContentResourcePolicyError::ContentClosed)?;
     let _operation = app.acquire_physical_blob_operation().await;
     let policy = app.store().content_resource_policy().get()?.policy;
+    let copies = copy_entries(app, now_ms)?;
+    let (report, _, _) = walk_copies(copies, policy, now_ms, |blob, releases| {
+        release(app, blob, releases, now_ms).is_ok()
+    })?;
+    Ok(report)
+}
+
+/// Estimated custody released by a draft policy. Physical deletion happens later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContentCustodyPreview {
+    pub policy_revision: u64,
+    pub release_count: u32,
+    pub release_bytes: u64,
+    pub remaining_count: u32,
+    pub remaining_bytes: u64,
+}
+
+/// Reads the same custody and decisions as enforcement, without changing policy,
+/// references, physical ownership, last-use times, signals or network state.
+pub async fn preview_content_custody(
+    app: &HubApp,
+    expected_revision: u64,
+    policy: hub_store::ContentResourcePolicy,
+    now_ms: u64,
+) -> Result<ContentCustodyPreview, ContentResourcePolicyError> {
+    policy.validate()?;
+    let _operation = app.acquire_physical_blob_operation().await;
+    let require_revision = || -> Result<(), ContentResourcePolicyError> {
+        let actual = app.store().content_resource_policy().get()?.revision;
+        if actual != expected_revision {
+            return Err(hub_store::ContentResourcePolicyStoreError::Conflict {
+                expected: expected_revision,
+                actual,
+            }
+            .into());
+        }
+        Ok(())
+    };
+    require_revision()?;
+    let (report, remaining_bytes, remaining_count) =
+        walk_copies(copy_entries(app, now_ms)?, policy, now_ms, |_, _| true)?;
+    require_revision()?;
+    Ok(ContentCustodyPreview {
+        policy_revision: expected_revision,
+        release_count: report.released_count,
+        release_bytes: report.released_bytes,
+        remaining_count: u32::try_from(remaining_count)
+            .map_err(|_| ContentResourcePolicyError::UsageOverflow)?,
+        remaining_bytes,
+    })
+}
+
+fn copy_entries(
+    app: &HubApp,
+    now_ms: u64,
+) -> Result<Vec<(CustodyBlob, Vec<Release>)>, ContentResourcePolicyError> {
     let mut copies = custody_entries(app, now_ms)?
         .into_iter()
         .filter_map(|entry| match entry.holding {
@@ -56,6 +112,17 @@ pub async fn enforce_content_custody(
         })
         .collect::<Vec<_>>();
     copies.sort_by_key(|(blob, _)| (blob.last_used_at_ms, blob.key));
+    Ok(copies)
+}
+
+/// The one eviction decision loop. Failed execution leaves usage unchanged and
+/// considers later candidates, whereas a preview estimates successful releases.
+fn walk_copies(
+    copies: Vec<(CustodyBlob, Vec<Release>)>,
+    policy: hub_store::ContentResourcePolicy,
+    now_ms: u64,
+    mut release_copy: impl FnMut(&CustodyBlob, &[Release]) -> bool,
+) -> Result<(ContentCustodyReport, u64, u64), ContentResourcePolicyError> {
     let mut bytes = copies
         .iter()
         .try_fold(0_u64, |total, (blob, _)| {
@@ -74,7 +141,7 @@ pub async fn enforce_content_custody(
         if !expired && !over {
             break;
         }
-        if release(app, &blob, &releases, now_ms).is_ok() {
+        if release_copy(&blob, &releases) {
             bytes -= blob.exact_bytes;
             count -= 1;
             report.released_count = report.released_count.saturating_add(1);
@@ -83,9 +150,8 @@ pub async fn enforce_content_custody(
             report.deferred_count = report.deferred_count.saturating_add(1);
         }
     }
-    Ok(report)
+    Ok((report, bytes, count))
 }
-
 /// Marks the blob `hash` used now: opening a copy keeps it from being the
 /// least recently used. Best effort.
 pub(crate) fn note_content_use(app: &HubApp, hash: CiphertextBlobHash) {

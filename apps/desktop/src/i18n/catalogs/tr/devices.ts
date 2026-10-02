@@ -4,6 +4,9 @@ import type { MessageCatalog } from "../../types";
 import { platformVaultErrorMessage } from "./feedback";
 
 export const deviceMessages: MessageCatalog["devices"] = {
+  thisDeviceRevokedShort: "Cihaz iptal edildi",
+  thisDeviceRevoked: "Bu cihazın yetkisi iptal edildi",
+  thisDeviceRevokedDetail: "Bu cihazın artık ağa bağlanma veya görüşme yapma yetkisi yok. Yerel hesap verileriniz burada duruyor; erişimi yeniden kazanmak için yetkili başka bir cihazı veya kurtarma kelimelerinizi kullanın.",
   title: "Cihazlar",
   adminState: "Yönetici erişimi",
   fieldTitle: "Cihaz haritası",

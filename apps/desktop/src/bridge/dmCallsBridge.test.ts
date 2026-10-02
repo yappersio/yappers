@@ -29,8 +29,10 @@ vi.mock("@tauri-apps/api/event", () => ({
 
 const PEER_ACCOUNT_ID = "5".repeat(64);
 const CALL_ID = "a".repeat(32);
+const owner = { accountId: "b".repeat(64), localDeviceId: "c".repeat(64), localDeviceGeneration: 1, callSession: "1" };
 
 const idleState = {
+  owner: null,
   call: null,
   mediaActive: false,
   mediaError: null,
@@ -39,6 +41,7 @@ const idleState = {
 };
 
 const ringingState = {
+  owner,
   call: {
     callId: CALL_ID,
     peerAccountId: PEER_ACCOUNT_ID,
@@ -59,6 +62,7 @@ const inCallState = {
   call: { ...ringingState.call, direction: "incoming", phase: "in_call", connectedAtMs: 2_000 },
   muted: true,
 };
+const initiation = { owner, callId: CALL_ID };
 
 const logEntry = {
   callId: CALL_ID,
@@ -78,13 +82,14 @@ beforeEach(() => {
 
 describe("dmCallStart", () => {
   it("passes the friend's account id and returns the ringing state", async () => {
-    vi.mocked(invoke).mockResolvedValue(ringingState);
-    await expect(dmCallStart(PEER_ACCOUNT_ID)).resolves.toEqual(ringingState);
-    expect(invoke).toHaveBeenCalledWith("dm_call_start", { peerAccountId: PEER_ACCOUNT_ID });
+    const response = { state: ringingState, initiation };
+    vi.mocked(invoke).mockResolvedValue(response);
+    await expect(dmCallStart(PEER_ACCOUNT_ID, owner)).resolves.toEqual(response);
+    expect(invoke).toHaveBeenCalledWith("dm_call_start", { peerAccountId: PEER_ACCOUNT_ID, owner });
   });
 
   it("refuses a malformed account id before invoking", async () => {
-    await expect(dmCallStart("short")).rejects.toThrow("peerAccountId is invalid");
+    await expect(dmCallStart("short", owner)).rejects.toThrow("peerAccountId is invalid");
     expect(invoke).not.toHaveBeenCalled();
   });
 
@@ -102,25 +107,32 @@ describe("dmCallStart", () => {
     ["non-boolean muted", { ...ringingState, muted: "no" }],
     ["negative start", { ...ringingState, call: { ...ringingState.call, startedAtMs: -1 } }],
   ])("rejects: %s", async (_label, response) => {
+    vi.mocked(invoke).mockResolvedValue({ state: response, initiation });
+    await expect(dmCallStart(PEER_ACCOUNT_ID, owner)).rejects.toThrow();
+  });
+  it("requires a matching initiation receipt even when the returned state is already idle", async () => {
+    const response = { state: idleState, initiation };
     vi.mocked(invoke).mockResolvedValue(response);
-    await expect(dmCallStart(PEER_ACCOUNT_ID)).rejects.toThrow();
+    await expect(dmCallStart(PEER_ACCOUNT_ID, owner)).resolves.toEqual(response);
+    vi.mocked(invoke).mockResolvedValue({ ...response, initiation: { ...initiation, owner: { ...owner, callSession: "2" } } });
+    await expect(dmCallStart(PEER_ACCOUNT_ID, owner)).rejects.toThrow();
   });
 });
 
 describe("answering a ring", () => {
   it("accepts and declines by call id", async () => {
     vi.mocked(invoke).mockResolvedValue(inCallState);
-    await expect(dmCallAccept(CALL_ID)).resolves.toEqual(inCallState);
-    expect(invoke).toHaveBeenLastCalledWith("dm_call_accept", { callId: CALL_ID });
+    await expect(dmCallAccept(CALL_ID, owner)).resolves.toEqual(inCallState);
+    expect(invoke).toHaveBeenLastCalledWith("dm_call_accept", { callId: CALL_ID, owner });
 
     vi.mocked(invoke).mockResolvedValue(idleState);
-    await expect(dmCallDecline(CALL_ID)).resolves.toEqual(idleState);
-    expect(invoke).toHaveBeenLastCalledWith("dm_call_decline", { callId: CALL_ID });
+    await expect(dmCallDecline(CALL_ID, owner)).resolves.toEqual(idleState);
+    expect(invoke).toHaveBeenLastCalledWith("dm_call_decline", { callId: CALL_ID, owner });
   });
 
   it("refuses a malformed call id before invoking", async () => {
-    await expect(dmCallAccept("A".repeat(32))).rejects.toThrow("callId is invalid");
-    await expect(dmCallDecline("a".repeat(33))).rejects.toThrow("callId is invalid");
+    await expect(dmCallAccept("A".repeat(32), owner)).rejects.toThrow("callId is invalid");
+    await expect(dmCallDecline("a".repeat(33), owner)).rejects.toThrow("callId is invalid");
     expect(invoke).not.toHaveBeenCalled();
   });
 });
@@ -128,14 +140,15 @@ describe("answering a ring", () => {
 describe("state commands", () => {
   it("hangs up, reads the state and sets the flags", async () => {
     vi.mocked(invoke).mockResolvedValue(idleState);
-    await expect(dmCallHangUp()).resolves.toEqual(idleState);
-    expect(invoke).toHaveBeenLastCalledWith("dm_call_hang_up");
+    await expect(dmCallHangUp(CALL_ID, owner)).resolves.toEqual(idleState);
+    expect(invoke).toHaveBeenLastCalledWith("dm_call_hang_up", { callId: CALL_ID, owner });
     await expect(dmCallState()).resolves.toEqual(idleState);
     expect(invoke).toHaveBeenLastCalledWith("dm_call_state");
 
     vi.mocked(invoke).mockResolvedValue(inCallState);
-    await expect(dmCallSetFlags(true, false)).resolves.toEqual(inCallState);
+    await expect(dmCallSetFlags(CALL_ID, true, false, owner)).resolves.toEqual(inCallState);
     expect(invoke).toHaveBeenLastCalledWith("dm_call_set_flags", {
+      callId: CALL_ID, owner,
       muted: true,
       deafened: false,
     });
@@ -166,6 +179,17 @@ describe("dmCallLog", () => {
 });
 
 describe("events", () => {
+  it("accepts explicit local reasons in the transient envelope and refuses bare or forged payloads", async () => {
+    vi.mocked(listen).mockResolvedValue(vi.fn()); const received = vi.fn();
+    await listenForDmCallEnded(received);
+    const handler = registeredHandler(DM_CALL_ENDED_EVENT);
+    handler({ payload: { owner, entry: logEntry, reason: "blocked_locally" } });
+    handler({ payload: logEntry });
+    handler({ payload: { owner, entry: logEntry, reason: "blocked_by_remote" } });
+    handler({ payload: { owner: { ...owner, callSession: "0" }, entry: logEntry, reason: null } });
+    handler({ payload: { owner, entry: { ...logEntry, reason: "blocked_locally" }, reason: null } });
+    expect(received.mock.calls).toEqual([[{ owner, entry: logEntry, reason: "blocked_locally" }]]);
+  });
   /** The handler the bridge registered for `name`, as `listen` received it. */
   function registeredHandler(name: string): (event: { payload: unknown }) => void {
     const call = vi.mocked(listen).mock.calls.find(([event]) => event === name);
@@ -180,7 +204,7 @@ describe("events", () => {
     await expect(listenForDmCallIncoming(onIncoming)).resolves.toBe(unlisten);
 
     const handler = registeredHandler(DM_CALL_INCOMING_EVENT);
-    const ring = { callId: CALL_ID, peerAccountId: PEER_ACCOUNT_ID, ringingSinceMs: 1_000 };
+    const ring = { owner, callId: CALL_ID, peerAccountId: PEER_ACCOUNT_ID, ringingSinceMs: 1_000 };
     handler({ payload: ring });
     handler({ payload: { ...ring, callId: "x" } });
     expect(onIncoming.mock.calls).toEqual([[ring]]);
@@ -204,8 +228,9 @@ describe("events", () => {
     await listenForDmCallEnded(onEnded);
 
     const handler = registeredHandler(DM_CALL_ENDED_EVENT);
-    handler({ payload: logEntry });
+    const envelope = { owner, entry: logEntry, reason: null };
+    handler({ payload: envelope });
     handler({ payload: null });
-    expect(onEnded.mock.calls).toEqual([[logEntry]]);
+    expect(onEnded.mock.calls).toEqual([[envelope]]);
   });
 });

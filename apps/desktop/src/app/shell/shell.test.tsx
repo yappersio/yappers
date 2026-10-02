@@ -259,7 +259,8 @@ describe("status pill", () => {
     const limited = render(<StatusPill network="ready" storageDegraded detail={false} />);
     expect(words(online)).toEqual(words(failed));
     expect(words(online)).toEqual(words(limited));
-    expect(words(online)).toHaveLength(7);
+    expect(words(online)).toHaveLength(8);
+    expect(words(online)).toContain("Device revoked");
     expect([current(online), current(failed), current(limited)]).toEqual(["Online", "Network error", "Storage limited"]);
   });
 

@@ -11,6 +11,9 @@ import { useUtilityStore } from "../../state/utility/utilityStore";
 import { DeviceInspector } from "./DeviceInspector";
 import { DeviceMap } from "./DeviceMap";
 import { ConnectedPeers } from "./ConnectedPeers";
+import { CurrentDeviceRevocationNotice } from "./CurrentDeviceRevocation";
+import { useDeviceRevocation } from "./deviceRevocationState";
+import { deviceRevocationProjection } from "./deviceRevocationProjection";
 import { DevicesNav } from "./DevicesNav";
 import { deviceStateCounts, deviceTargetKey, type DevicesProjection, type DeviceTarget } from "./deviceModel";
 
@@ -22,11 +25,12 @@ import { deviceStateCounts, deviceTargetKey, type DevicesProjection, type Device
  * snapshot fetch rather than a blank screen.
  */
 export function DevicesRoute({
-  projection,
+  projection: canonicalProjection,
 }: {
   projection: DevicesProjection | null;
 }) {
   const { messages } = useI18n();
+  const { projection, revoked } = deviceRevocationProjection(canonicalProjection, useDeviceRevocation());
   const openModal = useUtilityStore((state) => state.openModal);
   const coordinator = useSnapshotCoordinator();
   const context = useContextColumn();
@@ -63,6 +67,7 @@ export function DevicesRoute({
               </HubButton>
             }
           />
+          <CurrentDeviceRevocationNotice />
         </main>
       </>
     );
@@ -82,7 +87,7 @@ export function DevicesRoute({
     context.reveal();
   }
 
-  const primaryAction = projection.isAdmin ? (
+  const primaryAction = revoked ? null : projection.isAdmin ? (
     <HubButton
       type="button"
       variant="primary"
@@ -150,7 +155,7 @@ export function DevicesRoute({
           <span>{messages.devices.revokedCount(counts.revoked)}</span>
         </div>
 
-        {local === undefined ? (
+        {revoked ? <CurrentDeviceRevocationNotice /> : local === undefined ? (
           <HubEmptyState
             className="devices-empty"
             kind="error"
@@ -177,7 +182,7 @@ export function DevicesRoute({
           />
         )}
 
-        {local !== undefined && <ConnectedPeers binding={{ accountId: projection.accountId,
+        {!revoked && local !== undefined && <ConnectedPeers binding={{ accountId: projection.accountId,
           localDeviceId: projection.localDeviceId, localDeviceGeneration: projection.localDeviceGeneration }} />}
 
         <HubDisclosure

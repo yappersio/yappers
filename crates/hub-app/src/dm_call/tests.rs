@@ -219,6 +219,70 @@ async fn every_callee_device_rings_the_first_accept_wins_and_a_hang_up_ends_both
 }
 
 #[tokio::test]
+async fn exact_owner_mutations_cannot_hang_up_or_accept_a_replacement_call() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob = device(&network, 2, 21);
+    let (_first_media, io) = live_audio_media_channel();
+    let first = alice.app.dm_calls().start(account(2), io).unwrap();
+    view_until(&bob, ringing).await;
+    alice
+        .app
+        .dm_calls()
+        .hang_up_for_owner(first.owner, first.call_id)
+        .unwrap();
+    records_until(&alice, 1).await;
+    view_until(&alice, idle).await;
+    view_until(&bob, idle).await;
+    let (_next_media, io) = live_audio_media_channel();
+    let next = alice
+        .app
+        .dm_calls()
+        .start_for_owner(first.owner, account(2), io)
+        .unwrap();
+    let incoming = view_until(&bob, ringing).await.unwrap();
+    assert_eq!(
+        alice
+            .app
+            .dm_calls()
+            .hang_up_for_owner(first.owner, first.call_id),
+        Err(DmCallError::UnknownCall)
+    );
+    assert_eq!(
+        alice.app.dm_calls().current().unwrap().call_id,
+        next.call_id
+    );
+    let (_unused, io) = live_audio_media_channel();
+    assert_eq!(
+        bob.app.dm_calls().accept_for_owner(
+            DmCallOwner {
+                attachment: incoming.owner.attachment + 1,
+                ..incoming.owner
+            },
+            incoming.call_id,
+            io
+        ),
+        Err(DmCallError::UnknownCall)
+    );
+    assert_eq!(
+        bob.app.dm_calls().current().unwrap().phase,
+        DmCallPhase::Ringing
+    );
+    let (_accepted, io) = live_audio_media_channel();
+    bob.app
+        .dm_calls()
+        .accept_for_owner(incoming.owner, incoming.call_id, io)
+        .unwrap();
+    view_until(&alice, in_call).await;
+    alice
+        .app
+        .dm_calls()
+        .hang_up_for_owner(next.owner, next.call_id)
+        .unwrap();
+    records_until(&alice, 2).await;
+}
+
+#[tokio::test]
 async fn a_decline_ends_the_call_for_the_caller_and_the_callees_other_devices() {
     let network = Arc::new(MemoryNetwork::default());
     let alice = device(&network, 1, 11);

@@ -9,6 +9,7 @@ import { toast } from "../../shared/ui/overlay/toast";
 import { requestConfirm } from "../../shared/ui/overlay/useConfirm";
 import { peerNameOf } from "../messages/calls/dmCallPeer";
 import { dmCallStore, nextDmCallGeneration } from "../messages/calls/dmCallStore";
+import { resolveDmCallOwner } from "../messages/calls/dmCallBinding";
 import { shareController } from "../screenShare/shareController";
 import { scopedChannelsKey } from "../scopedSpaces/scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore } from "../scopedSpaces/scopedSpaceQueryStore";
@@ -20,11 +21,15 @@ import { callMessages } from "./callMessages";
 const dmSide: DmSide = {
   read: () => dmCallStore.getState().state,
   subscribe: (listener) => dmCallStore.subscribe(() => listener()),
-  async hangUp() {
-    const accountId = dmCallStore.getState().accountId;
+  async hangUp(callId) {
+    const session = dmCallStore.getState();
+    const current = () => session.current() && dmCallStore.getState().activation === session.activation;
+    if (!current() || session.state.call?.callId !== callId) return;
+    const owner = await resolveDmCallOwner(dmCallStore, current);
+    if (owner === null || !current() || dmCallStore.getState().state.call?.callId !== callId) return;
     const generation = nextDmCallGeneration();
-    const state = await dmCallHangUp();
-    if (dmCallStore.getState().accountId === accountId) {
+    const state = await dmCallHangUp(callId, owner);
+    if (current() && (state.owner === null || session.acceptsOwner(state.owner))) {
       dmCallStore.getState().applyState(generation, state);
     }
   },

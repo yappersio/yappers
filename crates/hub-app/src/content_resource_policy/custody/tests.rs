@@ -213,3 +213,177 @@ async fn a_copy_used_in_the_last_hour_is_kept_and_opening_one_counts_as_use() {
     );
     assert!(held(&app, 1), "the opened copy is still within its hour");
 }
+
+#[tokio::test]
+async fn dry_run_counts_physical_copies_once_preserves_all_rows_and_matches_enforcement() {
+    let (_directory, app) = open();
+    hold_scoped(&app, 1, 100, false, HOUR_MS);
+    // A second owner of the same physical ciphertext must not double the estimate.
+    app.store()
+        .physical_blobs()
+        .add_owner(
+            key(1),
+            100,
+            PhysicalBlobOwner {
+                kind: PhysicalBlobOwnerKind::ScopedAttachmentCopy(ContentId::from_bytes([11; 32])),
+            },
+            HOUR_MS,
+        )
+        .unwrap();
+    hold_scoped(&app, 2, 200, false, HOUR_MS);
+    hold_scoped(&app, 2, 200, true, HOUR_MS); // any own owner protects the entire blob
+    hold_dm_file(&app, 3, 300, ContentPinReason::ReceivedCopy, HOUR_MS);
+    hold_dm_file(&app, 4, 400, ContentPinReason::User, HOUR_MS);
+    hold_scoped(&app, 5, 500, false, 10 * HOUR_MS); // recent-use protection
+    app.store()
+        .physical_blobs()
+        .add_owner(
+            key(6),
+            600,
+            PhysicalBlobOwner {
+                kind: PhysicalBlobOwnerKind::Content(ContentId::from_bytes([6; 32])),
+            },
+            HOUR_MS,
+        )
+        .unwrap();
+    let before = app.store().physical_blobs().custody().unwrap();
+    let pins = app.store().content_pins().list().unwrap();
+    let policy = app.store().content_resource_policy().get().unwrap();
+    let draft = ContentResourcePolicy {
+        max_disk_bytes: 0,
+        max_content_count: 0,
+        retention_ms: 0,
+        ..policy.policy
+    };
+    let preview = super::preview_content_custody(&app, policy.revision, draft, 10 * HOUR_MS)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            preview.release_count,
+            preview.release_bytes,
+            preview.remaining_count,
+            preview.remaining_bytes
+        ),
+        (2, 400, 1, 500)
+    );
+    assert_eq!(app.store().physical_blobs().custody().unwrap(), before);
+    assert_eq!(app.store().content_pins().list().unwrap(), pins);
+    assert_eq!(app.store().content_resource_policy().get().unwrap(), policy);
+    replace_content_resource_policy(&app, policy.revision, draft).unwrap();
+    let actual = enforce_content_custody(&app, 10 * HOUR_MS).await.unwrap();
+    assert_eq!(
+        (actual.released_count, actual.released_bytes),
+        (preview.release_count, preview.release_bytes)
+    );
+    assert!(held(&app, 2) && held(&app, 4) && held(&app, 5) && held(&app, 6));
+}
+
+#[tokio::test]
+async fn dry_run_validates_policy_revision_and_one_hour_boundary_without_writing() {
+    let (_directory, app) = open();
+    hold_scoped(&app, 1, 100, false, HOUR_MS);
+    let draft = ContentResourcePolicy {
+        max_disk_bytes: 0,
+        max_content_count: 0,
+        retention_ms: 0,
+        ..ContentResourcePolicy::default()
+    };
+    assert_eq!(
+        super::preview_content_custody(&app, 0, draft, 2 * HOUR_MS - 1)
+            .await
+            .unwrap()
+            .release_count,
+        0
+    );
+    assert_eq!(
+        super::preview_content_custody(&app, 0, draft, 2 * HOUR_MS)
+            .await
+            .unwrap()
+            .release_count,
+        1
+    );
+    assert!(
+        super::preview_content_custody(&app, 1, draft, 2 * HOUR_MS)
+            .await
+            .is_err()
+    );
+    let invalid = ContentResourcePolicy {
+        max_disk_bytes: u64::MAX,
+        ..draft
+    };
+    assert!(
+        super::preview_content_custody(&app, 0, invalid, 2 * HOUR_MS)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        app.store()
+            .content_resource_policy()
+            .get()
+            .unwrap()
+            .revision,
+        0
+    );
+    assert!(held(&app, 1));
+}
+
+#[test]
+fn shared_custody_decision_keeps_failed_release_in_usage_and_tries_later_candidates() {
+    let (_directory, app) = open();
+    for byte in 1..=3 {
+        hold_scoped(&app, byte, 100, false, HOUR_MS);
+    }
+    let draft = ContentResourcePolicy {
+        max_disk_bytes: 100,
+        max_content_count: 1,
+        retention_ms: 0,
+        ..ContentResourcePolicy::default()
+    };
+    let mut seen = Vec::new();
+    let (report, bytes, count) = super::walk_copies(
+        super::copy_entries(&app, 10 * HOUR_MS).unwrap(),
+        draft,
+        10 * HOUR_MS,
+        |blob, _| {
+            seen.push(blob.key);
+            blob.key != key(1)
+        },
+    )
+    .unwrap();
+    assert_eq!(seen, vec![key(1), key(2), key(3)]);
+    assert_eq!(
+        (report.released_count, report.deferred_count, bytes, count),
+        (2, 1, 100, 1)
+    );
+    assert!(
+        held(&app, 1) && held(&app, 2) && held(&app, 3),
+        "callback-only planner never touches custody"
+    );
+}
+
+#[tokio::test]
+async fn dry_run_checks_policy_again_after_waiting_for_physical_custody() {
+    use std::{future::Future, task::Poll};
+    let (_directory, app) = open();
+    hold_scoped(&app, 1, 100, false, HOUR_MS);
+    let lock = app.acquire_physical_blob_operation().await;
+    let draft = ContentResourcePolicy {
+        max_disk_bytes: 0,
+        ..ContentResourcePolicy::default()
+    };
+    let mut waiting = std::pin::pin!(super::preview_content_custody(&app, 0, draft, 10 * HOUR_MS));
+    assert!(std::future::poll_fn(|cx| Poll::Ready(waiting.as_mut().poll(cx).is_pending())).await);
+    replace_content_resource_policy(&app, 0, ContentResourcePolicy::default()).unwrap();
+    drop(lock);
+    assert!(waiting.await.is_err());
+    assert!(held(&app, 1));
+    assert_eq!(
+        app.store()
+            .content_resource_policy()
+            .get()
+            .unwrap()
+            .revision,
+        1
+    );
+}

@@ -126,6 +126,19 @@ impl<'app> DeviceManagementUseCases<'app> {
         Self::list_from_complete(identity, governance.complete())
     }
 
+    /// Fresh validated governance without account activation, recovery, view
+    /// publication or store writes. Suitable for status and notification reads.
+    pub fn list_readonly(&self) -> Result<AccountDeviceList, DeviceManagementError> {
+        let identity = self
+            .app
+            .store()
+            .local_identity()
+            .map_err(LocalAccountActivationError::from)?
+            .ok_or(DeviceManagementError::AccountNotInitialized)?;
+        let governance = load_current_governance(self.app.store(), identity.account_id())?;
+        Self::list_from_complete(identity, governance.complete())
+    }
+
     pub(crate) fn list_from_projection_source(
         &self,
         identity: hub_store::LocalIdentity,

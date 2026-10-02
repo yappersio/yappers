@@ -10,6 +10,7 @@ import {
   dmCallState,
   type DmCall,
   type DmCallState,
+  type DmCallStartResponse,
 } from "../../../bridge/dmCallsBridge";
 import { enCatalog } from "../../../i18n/catalogs/en";
 import type { ScopedVoiceState } from "../../../bridge/scopedVoiceBridge";
@@ -46,6 +47,7 @@ vi.mock("../../../bridge/dmCallsBridge", async (importOriginal) => ({
 }));
 
 const ACCOUNT_ID = "acc-1";
+const OWNER = { accountId: ACCOUNT_ID, localDeviceId: "b".repeat(64), localDeviceGeneration: 1, callSession: "1" };
 const PEER = "a".repeat(64);
 const CALL_ID = "c".repeat(32);
 
@@ -63,8 +65,10 @@ function call(overrides: Partial<DmCall> = {}): DmCall {
 }
 
 function state(overrides: Partial<DmCallState> = {}): DmCallState {
-  return { ...IDLE_DM_CALL_STATE, call: call(), ...overrides };
+  return { ...IDLE_DM_CALL_STATE, owner: OWNER, call: call(), ...overrides };
 }
+const started = (state: DmCallState): DmCallStartResponse => ({ state,
+  initiation: { owner: OWNER, callId: state.call?.callId ?? CALL_ID } });
 
 const IN_CALL = call({ phase: "in_call", connectedAtMs: 2_000 });
 const RING = call({ direction: "incoming" });
@@ -72,7 +76,7 @@ const RING = call({ direction: "incoming" });
 function activeStore(initial: DmCallState = IDLE_DM_CALL_STATE) {
   const store = createDmCallStore();
   store.getState().activateAccount(ACCOUNT_ID);
-  if (initial !== IDLE_DM_CALL_STATE) store.getState().applyState(nextDmCallGeneration(), initial);
+  store.getState().applyState(nextDmCallGeneration(), { ...initial, owner: initial.owner ?? OWNER });
   return store;
 }
 
@@ -120,30 +124,85 @@ beforeEach(() => {
   }
 });
 
+describe("DM command activation ownership", () => {
+  it("resolves an initially unknown owner before mutation and drops the continuation on ABA", async () => {
+    const store = createDmCallStore(); store.getState().activateAccount(ACCOUNT_ID);
+    let resolve!: (state: DmCallState) => void;
+    vi.mocked(dmCallState).mockImplementation(() => new Promise((yes) => { resolve = yes; }));
+    const pending = startDmCall(store, PEER, deps().deps);
+    expect(dmCallStart).not.toHaveBeenCalled();
+    store.getState().activateAccount("other"); store.getState().activateAccount(ACCOUNT_ID);
+    resolve({ ...IDLE_DM_CALL_STATE, owner: OWNER }); await pending;
+    expect(dmCallStart).not.toHaveBeenCalled();
+  });
+  it("uses a fresh idle owner for start and reports genuinely missing transport", async () => {
+    const store = createDmCallStore(); store.getState().activateAccount(ACCOUNT_ID);
+    vi.mocked(dmCallState).mockResolvedValue({ ...IDLE_DM_CALL_STATE, owner: OWNER });
+    vi.mocked(dmCallStart).mockResolvedValue(started(state()));
+    await startDmCall(store, PEER, deps().deps); expect(dmCallStart).toHaveBeenCalledWith(PEER, OWNER);
+    store.getState().activateAccount(ACCOUNT_ID); vi.mocked(dmCallState).mockResolvedValue(IDLE_DM_CALL_STATE);
+    const context = deps(); await startDmCall(store, PEER, context.deps);
+    expect(context.notices[0]!.title).toBe(enCatalog.calls.errorMessage("dm_call_network_unavailable"));
+  });
+  it.each(["start", "accept"])("does not invoke native %s after a deferred arbiter crosses an ownership ABA", async (kind) => {
+    const store = activeStore(state({ call: RING }));
+    let proceed!: () => void;
+    const gate = new Promise<void>((resolve) => { proceed = resolve; });
+    const arbiter: CallArbiter = { async run(_intent, _voice, act) {
+      await gate; return { status: "done", value: await act() };
+    } };
+    const run = kind === "start" ? startDmCall(store, PEER, deps(arbiter).deps) : acceptDmCall(store, CALL_ID, deps(arbiter).deps);
+    store.getState().activateAccount("other"); store.getState().activateAccount(ACCOUNT_ID);
+    proceed(); await run;
+    expect(dmCallStart).not.toHaveBeenCalled(); expect(dmCallAccept).not.toHaveBeenCalled();
+  });
+  it.each(["success", "error"])("drops an old %s after A-B-A without clearing new pending", async (kind) => {
+    const store = activeStore(); const context = deps();
+    let resolve!: (state: DmCallStartResponse) => void, reject!: (error: unknown) => void;
+    vi.mocked(dmCallStart).mockImplementationOnce(() => new Promise((yes, no) => { resolve = yes; reject = no; }));
+    const old = startDmCall(store, PEER, context.deps);
+    store.getState().activateAccount("other"); store.getState().activateAccount(ACCOUNT_ID);
+    store.getState().begin("accept");
+    if (kind === "success") resolve(started(state())); else reject({ code: "dm_call_unavailable" });
+    await old;
+    expect(store.getState().pending).toBe("accept"); expect(store.getState().state.call).toBeNull();
+    expect(context.notices).toHaveLength(0);
+  });
+  it("drops a late refresh after same-account reactivation and a foreign-device response", async () => {
+    const store = activeStore(); let resolve!: (state: DmCallState) => void;
+    vi.mocked(dmCallState).mockImplementationOnce(() => new Promise((yes) => { resolve = yes; }));
+    const old = refreshDmCallState(store); store.getState().activateAccount(ACCOUNT_ID);
+    resolve(state()); await old; expect(store.getState().state.call).toBeNull();
+    store.getState().activateAccount(ACCOUNT_ID, () => true, (owner) => owner.localDeviceGeneration === 2);
+    vi.mocked(dmCallState).mockResolvedValue(state({ owner: { accountId: ACCOUNT_ID, localDeviceId: "b".repeat(64), localDeviceGeneration: 1, callSession: "1" } }));
+    await refreshDmCallState(store); expect(store.getState().state.call).toBeNull();
+  });
+});
+
 describe("startDmCall", () => {
   it("starts the call through the arbiter and lands the answered state", async () => {
     const store = activeStore();
     const { arbiter, intents } = passThrough();
-    vi.mocked(dmCallStart).mockResolvedValue(state());
+    vi.mocked(dmCallStart).mockResolvedValue(started(state()));
 
     const starting = startDmCall(store, PEER, deps(arbiter).deps);
     expect(store.getState().pending).toBe("start");
     await starting;
 
     expect(intents).toEqual([{ kind: "startDm", peerAccountId: PEER }]);
-    expect(dmCallStart).toHaveBeenCalledWith(PEER);
+    expect(dmCallStart).toHaveBeenCalledWith(PEER, OWNER);
     expect(store.getState().state.call?.peerAccountId).toBe(PEER);
     expect(store.getState().pending).toBeNull();
   });
 
   it("starts one call for a double click: the second press meets the command in flight", async () => {
     const store = activeStore();
-    let answer: (value: DmCallState) => void = () => {};
+    let answer: (value: DmCallStartResponse) => void = () => {};
     vi.mocked(dmCallStart).mockReturnValue(new Promise((resolve) => (answer = resolve)));
 
     const first = startDmCall(store, PEER, deps().deps);
     const second = startDmCall(store, PEER, deps().deps);
-    answer(state());
+    answer(started(state()));
     await Promise.all([first, second]);
 
     expect(dmCallStart).toHaveBeenCalledTimes(1);
@@ -151,18 +210,20 @@ describe("startDmCall", () => {
 
   it("leaves the state alone when the person declines the arbiter's question", async () => {
     const store = activeStore();
+    const before = store.getState().state;
     const { deps: value, notices } = deps(passThrough({ status: "cancelled" }).arbiter);
 
     await startDmCall(store, PEER, value);
 
     expect(dmCallStart).not.toHaveBeenCalled();
-    expect(store.getState().state).toBe(IDLE_DM_CALL_STATE);
+    expect(store.getState().state).toBe(before);
     expect(store.getState().pending).toBeNull();
     expect(notices).toEqual([]);
   });
 
   it("tells a refusal in a notice and frees the controls", async () => {
     const store = activeStore();
+    const before = store.getState().state;
     vi.mocked(dmCallStart).mockRejectedValue({ code: "dm_call_not_a_contact" });
     const { deps: value, notices } = deps();
 
@@ -172,7 +233,7 @@ describe("startDmCall", () => {
       { tone: "warning", title: enCatalog.calls.errorMessage("dm_call_not_a_contact") },
     ]);
     expect(store.getState().pending).toBeNull();
-    expect(store.getState().state).toBe(IDLE_DM_CALL_STATE);
+    expect(store.getState().state).toBe(before);
   });
 
   it("does not start a call without an account", async () => {
@@ -183,12 +244,12 @@ describe("startDmCall", () => {
 
   it("drops an answer that lands after the account changed", async () => {
     const store = activeStore();
-    let answer: (value: DmCallState) => void = () => {};
+    let answer: (value: DmCallStartResponse) => void = () => {};
     vi.mocked(dmCallStart).mockReturnValue(new Promise((resolve) => (answer = resolve)));
 
     const starting = startDmCall(store, PEER, deps().deps);
     store.getState().activateAccount("acc-2");
-    answer(state());
+    answer(started(state()));
     await starting;
 
     expect(store.getState().state).toBe(IDLE_DM_CALL_STATE);
@@ -243,7 +304,7 @@ describe("startDmCall", () => {
     });
     vi.mocked(dmCallStart).mockImplementation(async () => {
       order.push("start");
-      return state();
+      return started(state());
     });
 
     await startDmCall(store, PEER, { ...deps(arbiter).deps, arbiter, voice: voiceSide });
@@ -265,7 +326,7 @@ describe("acceptDmCall", () => {
     await accepting;
 
     expect(intents).toEqual([{ kind: "acceptDm", callId: CALL_ID }]);
-    expect(dmCallAccept).toHaveBeenCalledWith(CALL_ID);
+    expect(dmCallAccept).toHaveBeenCalledWith(CALL_ID, OWNER);
     expect(store.getState().state.call?.phase).toBe("connecting");
   });
 
@@ -303,7 +364,7 @@ describe("declining, hanging up and the flags", () => {
 
     await declineDmCall(store, CALL_ID, deps().deps);
 
-    expect(dmCallDecline).toHaveBeenCalledWith(CALL_ID);
+    expect(dmCallDecline).toHaveBeenCalledWith(CALL_ID, OWNER);
     expect(store.getState().state.call).toBeNull();
   });
 
@@ -323,12 +384,12 @@ describe("declining, hanging up and the flags", () => {
     const store = activeStore(state({ call: IN_CALL }));
     vi.mocked(dmCallSetFlags).mockResolvedValueOnce(state({ call: IN_CALL, muted: true }));
     await toggleDmCallFlag(store, "mute", deps().deps);
-    expect(dmCallSetFlags).toHaveBeenLastCalledWith(true, false);
+    expect(dmCallSetFlags).toHaveBeenLastCalledWith(CALL_ID, true, false, OWNER);
     expect(store.getState().state.muted).toBe(true);
 
     vi.mocked(dmCallSetFlags).mockResolvedValueOnce(state({ call: IN_CALL }));
     await toggleDmCallFlag(store, "mute", deps().deps);
-    expect(dmCallSetFlags).toHaveBeenLastCalledWith(false, false);
+    expect(dmCallSetFlags).toHaveBeenLastCalledWith(CALL_ID, false, false, OWNER);
   });
 
   it("deafens, which also mutes, and restores the mute the device had before", async () => {
@@ -337,11 +398,11 @@ describe("declining, hanging up and the flags", () => {
       state({ call: IN_CALL, muted: true, deafened: true }),
     );
     await toggleDmCallFlag(store, "deafen", deps().deps);
-    expect(dmCallSetFlags).toHaveBeenLastCalledWith(true, true);
+    expect(dmCallSetFlags).toHaveBeenLastCalledWith(CALL_ID, true, true, OWNER);
 
     vi.mocked(dmCallSetFlags).mockResolvedValueOnce(state({ call: IN_CALL }));
     await toggleDmCallFlag(store, "deafen", deps().deps);
-    expect(dmCallSetFlags).toHaveBeenLastCalledWith(false, false);
+    expect(dmCallSetFlags).toHaveBeenLastCalledWith(CALL_ID, false, false, OWNER);
   });
 
   it("changes no flag before the call has media, or while a command runs", async () => {
@@ -407,7 +468,7 @@ describe("the interface sounds of DM calls", () => {
 
   it("hears a call started or answered as a join, and a hang up as a leave", async () => {
     const store = activeStore();
-    vi.mocked(dmCallStart).mockResolvedValue(state());
+    vi.mocked(dmCallStart).mockResolvedValue(started(state()));
     await startDmCall(store, PEER, deps().deps);
     vi.mocked(dmCallHangUp).mockResolvedValue(IDLE_DM_CALL_STATE);
     await hangUpDmCall(store, deps().deps);
@@ -448,11 +509,11 @@ describe("the interface sounds of DM calls", () => {
 
   it("is silent for an answer that lands after the account changed, and for a state read", async () => {
     const store = activeStore();
-    let answer: (value: DmCallState) => void = () => {};
+    let answer: (value: DmCallStartResponse) => void = () => {};
     vi.mocked(dmCallStart).mockReturnValue(new Promise((resolve) => (answer = resolve)));
     const starting = startDmCall(store, PEER, deps().deps);
     store.getState().activateAccount("acc-2");
-    answer(state());
+    answer(started(state()));
     await starting;
     // A call another device of the account started shows up by a read or an event: not heard.
     vi.mocked(dmCallState).mockResolvedValue(state({ call: IN_CALL }));

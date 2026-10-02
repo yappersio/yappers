@@ -8,6 +8,11 @@
 import type { DmCallDirection, DmCallOutcome } from "../../../bridge/dmCallsBridge";
 
 export const callsMessages = {
+  authorizationEnded: {
+    blocked_locally: "The call ended because you blocked this person.",
+    contact_ended: "The call ended because this friendship is no longer active.",
+    authority_changed: "The call ended because its authorization changed.",
+  },
   // The call button in the conversation header.
   startCall: (name: string) => `Start a voice call with ${name}`,
   callingThem: (name: string) => `Calling ${name}…`,
@@ -158,6 +163,8 @@ export const callsMessages = {
         return "Calls need a connection, and Hub isn't connected right now.";
       case "dm_call_unavailable":
         return "Calls aren't available right now. Try again in a moment.";
+      case "dm_call_state_changed":
+        return "The call state changed. Try again.";
       case "dm_call_unknown":
       case "dm_call_invalid_id":
         return "That call has ended.";

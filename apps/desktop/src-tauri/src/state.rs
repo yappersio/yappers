@@ -71,7 +71,11 @@ pub use packet::{
     RecentActivityResponse,
 };
 mod content;
-pub use content::{ContentResourcePolicyInput, ContentResourceSettingsResponse};
+pub use content::{
+    ContentResourcePolicyInput, ContentResourcePreviewResponse, ContentResourceSettingsResponse,
+};
+mod device_revocation;
+pub use device_revocation::{CurrentDeviceRevocationResponse, LocalDeviceBinding};
 mod app_lock;
 pub use app_lock::AppLockStatusResponse;
 use app_lock::DesktopAppLock;
@@ -98,7 +102,7 @@ mod device_book;
 pub(crate) use device_book::{DeviceBook, DeviceDetails};
 use dm_calls::DesktopDmCalls;
 pub(crate) use dm_calls::incoming_ring;
-pub use dm_calls::{DmCallLogResponse, DmCallStateResponse};
+pub use dm_calls::{DmCallLogResponse, DmCallOwnerDto, DmCallStartResponse, DmCallStateResponse};
 mod device_unlock;
 mod dm_attachments;
 use dm_attachments::DmAttachmentTransfers;
@@ -212,6 +216,10 @@ pub struct DesktopState {
     /// T29h; see `state/dm_attachments.rs`).
     dm_attachment_transfers: Mutex<DmAttachmentTransfers>,
     content_resource_signals: tokio::sync::watch::Sender<ContentResourceSignals>,
+    device_revocation_notice: Mutex<Option<LocalDeviceBinding>>,
+    device_revocation_events: tokio::sync::broadcast::Sender<CurrentDeviceRevocationResponse>,
+    #[cfg(test)]
+    content_policy_after_commit: Mutex<Option<NetworkOperationTestGate>>,
     network_condition: Mutex<NetworkCondition>,
     mailbox_status: AtomicU8,
     network_generation_value: AtomicU64,
@@ -436,6 +444,7 @@ enum DesktopNetworkFailure {
     EmbeddedMailboxService,
     EmbeddedMailboxRoute,
     RuntimeUnavailable,
+    DeviceRevoked,
     NetworkGenerationExhausted,
     Supervisor(AccountNetworkFailureClass),
     NetworkShutdown,
@@ -456,6 +465,7 @@ impl DesktopNetworkFailure {
             Self::EmbeddedMailboxService => "embedded_mailbox_service",
             Self::EmbeddedMailboxRoute => "embedded_mailbox_route",
             Self::RuntimeUnavailable => "runtime_unavailable",
+            Self::DeviceRevoked => "device_revoked",
             Self::NetworkGenerationExhausted => "network_generation_exhausted",
             Self::Supervisor(failure) => failure.as_code(),
             Self::NetworkShutdown => "network_shutdown",
@@ -630,6 +640,7 @@ pub enum DesktopStateError {
     /// Test round 1, T20: a DM reply named a DM of another conversation.
     DirectMessageReplyOutsideConversation,
     ContentResourcePolicy,
+    ContentResourcePolicyStale,
     ContentResourcePolicyRefreshPending,
     DeliveryAction,
     DeliveryNotRetryable,
@@ -1135,6 +1146,10 @@ impl DesktopState {
             dropped_paths: Mutex::default(),
             dm_attachment_transfers: Mutex::new(DmAttachmentTransfers::default()),
             content_resource_signals,
+            device_revocation_notice: Mutex::new(None),
+            device_revocation_events: tokio::sync::broadcast::channel(16).0,
+            #[cfg(test)]
+            content_policy_after_commit: Mutex::new(None),
             network_condition: Mutex::new(NetworkCondition::healthy(network_status)),
             mailbox_status: AtomicU8::new(MailboxStatus::Disabled as u8),
             network_generation_value: AtomicU64::new(0),
@@ -2573,25 +2588,88 @@ impl DesktopState {
         if !self.invalidation_is_current(invalidated_account_id) {
             return None;
         }
+        let context = match self
+            .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
+            .await
         {
-            let _operation = self.operations.lock().await;
-            if !self.invalidation_is_current(invalidated_account_id) {
-                return None;
+            Ok(context) => context,
+            Err(_) => {
+                // Recovery states already participated in route refresh before this
+                // notice was added. They cannot prove a Ready-device notice, but
+                // must still retain their existing refresh/recovery behavior.
+                {
+                    let _operation = self.operations.lock().await;
+                    if !self.invalidation_is_current(invalidated_account_id) {
+                        return None;
+                    }
+                }
+                let _transition = self.network_owner_transition.lock().await;
+                if !self.invalidation_is_current(invalidated_account_id) {
+                    return None;
+                }
+                self.refresh_network_for_invalidation().await;
+                if !self.invalidation_is_current(invalidated_account_id) {
+                    return None;
+                }
+                return Some(self.revision.fetch_add(1, Ordering::AcqRel) + 1);
             }
+        };
+        if context.identity.account_id() != invalidated_account_id {
+            return None;
         }
         {
             let _transition = self.network_owner_transition.lock().await;
-            if !self.invalidation_is_current(invalidated_account_id) {
+            if !self.network_operation_is_current(context) {
                 return None;
             }
-            self.refresh_network_for_invalidation().await;
+            let revoked = self
+                .device_revocation_at(context)
+                .is_ok_and(|status| status.revoked);
+            if !revoked {
+                self.refresh_network_for_invalidation().await;
+            }
+            if !self.network_operation_is_current(context) {
+                return None;
+            }
+            if self
+                .device_revocation_at(context)
+                .is_ok_and(|status| status.revoked)
+            {
+                // Exact fresh root-governance proof, never an inferred cause of an error.
+                // Preserve the ready local account and all its data; retire only transport.
+                let stopped = {
+                    let mut network = self.network.lock().await;
+                    if !self.network_operation_is_current(context)
+                        || !self
+                            .device_revocation_at(context)
+                            .is_ok_and(|status| status.revoked)
+                    {
+                        return None;
+                    }
+                    network.shutdown().await
+                };
+                if !self.network_operation_is_current(context) {
+                    return None;
+                }
+                if stopped.is_ok() {
+                    self.set_network_condition_for_generation(
+                        context.network_generation,
+                        NetworkCondition::failed(DesktopNetworkFailure::DeviceRevoked),
+                    );
+                } else {
+                    self.set_network_condition_for_generation(
+                        context.network_generation,
+                        NetworkCondition::failed(DesktopNetworkFailure::NetworkShutdown),
+                    );
+                }
+            }
         }
-        if !self.invalidation_is_current(invalidated_account_id) {
+        if !self.network_operation_is_current(context) {
             return None;
         }
+        self.publish_device_revocation(context);
         Some(self.revision.fetch_add(1, Ordering::AcqRel) + 1)
     }
-
     /// Whether an invalidation of `account_id`'s state still concerns this
     /// state: it is not shutting down, and `account_id` is its own.
     fn invalidation_is_current(&self, account_id: AccountId) -> bool {

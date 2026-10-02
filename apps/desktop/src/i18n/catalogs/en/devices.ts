@@ -3,6 +3,9 @@ import type { DeviceSnapshot } from "../../../bridge/backend";
 import { platformVaultErrorMessage } from "./feedback";
 
 export const deviceMessages = {
+  thisDeviceRevokedShort: "Device revoked",
+  thisDeviceRevoked: "This device was revoked",
+  thisDeviceRevokedDetail: "This device no longer has permission to connect or make calls. Your local account data remains here; use another authorized device or your recovery words to recover access.",
   title: "Devices",
   adminState: "Admin access",
   fieldTitle: "Device map",

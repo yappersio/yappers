@@ -11,14 +11,17 @@
 //!   account and since when it rings;
 //! - `dm-call-changed` with the whole DM call state
 //!   ([`DmCallStateResponse`]) at every change of the call or its media;
-//! - `dm-call-ended` with the call's log entry when it ends, on either side,
-//!   whatever the reason.
+//! - `dm-call-ended` with the call's captured owner, unchanged log entry and
+//!   optional local authority explanation. Only the entry is persisted.
 
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::commands::CommandError;
-use crate::state::{DesktopState, DmCallLogResponse, DmCallStateResponse, incoming_ring};
+use crate::state::{
+    DesktopState, DmCallLogResponse, DmCallOwnerDto, DmCallStartResponse, DmCallStateResponse,
+    incoming_ring,
+};
 
 pub(crate) const DM_CALL_INCOMING_EVENT: &str = "dm-call-incoming";
 pub(crate) const DM_CALL_CHANGED_EVENT: &str = "dm-call-changed";
@@ -27,10 +30,11 @@ pub(crate) const DM_CALL_ENDED_EVENT: &str = "dm-call-ended";
 #[tauri::command]
 pub async fn dm_call_start(
     peer_account_id: String,
+    owner: DmCallOwnerDto,
     state: State<'_, DesktopState>,
-) -> Result<DmCallStateResponse, CommandError> {
+) -> Result<DmCallStartResponse, CommandError> {
     state
-        .dm_call_start(peer_account_id)
+        .dm_call_start(peer_account_id, owner)
         .await
         .map_err(Into::into)
 }
@@ -38,34 +42,49 @@ pub async fn dm_call_start(
 #[tauri::command]
 pub async fn dm_call_accept(
     call_id: String,
+    owner: DmCallOwnerDto,
     state: State<'_, DesktopState>,
 ) -> Result<DmCallStateResponse, CommandError> {
-    state.dm_call_accept(call_id).await.map_err(Into::into)
+    state
+        .dm_call_accept(call_id, owner)
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]
 pub async fn dm_call_decline(
     call_id: String,
+    owner: DmCallOwnerDto,
     state: State<'_, DesktopState>,
 ) -> Result<DmCallStateResponse, CommandError> {
-    state.dm_call_decline(call_id).await.map_err(Into::into)
+    state
+        .dm_call_decline(call_id, owner)
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]
 pub async fn dm_call_hang_up(
+    call_id: String,
+    owner: DmCallOwnerDto,
     state: State<'_, DesktopState>,
 ) -> Result<DmCallStateResponse, CommandError> {
-    state.dm_call_hang_up().await.map_err(Into::into)
+    state
+        .dm_call_hang_up(call_id, owner)
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]
 pub async fn dm_call_set_flags(
+    call_id: String,
+    owner: DmCallOwnerDto,
     muted: bool,
     deafened: bool,
     state: State<'_, DesktopState>,
 ) -> Result<DmCallStateResponse, CommandError> {
     state
-        .dm_call_set_flags(muted, deafened)
+        .dm_call_set_flags(call_id, owner, muted, deafened)
         .await
         .map_err(Into::into)
 }
@@ -119,7 +138,9 @@ pub(crate) fn spawn_events(app: AppHandle) {
                 }
                 entry = ended.recv() => match entry {
                     Ok(entry) => {
-                        let _ = app.emit(DM_CALL_ENDED_EVENT, entry);
+                        if app.state::<DesktopState>().dm_call_notice_is_current(&entry.owner) {
+                            let _ = app.emit(DM_CALL_ENDED_EVENT, entry);
+                        }
                     }
                     Err(RecvError::Lagged(_)) => {}
                     Err(RecvError::Closed) => return,

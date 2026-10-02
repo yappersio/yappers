@@ -26,6 +26,9 @@ use hub_net::{
 };
 use tokio::time::{advance, pause, sleep, timeout};
 
+#[path = "dm_call_authority_tests.rs"]
+mod dm_call_authority_tests;
+
 struct AcceptedPair {
     _sender_dir: tempfile::TempDir,
     _receiver_dir: tempfile::TempDir,
@@ -64,8 +67,18 @@ async fn accepted_pair() -> AcceptedPair {
     let receiver_dir = tempfile::tempdir().unwrap();
     let sender_app = Arc::new(HubApp::open(Some(sender_dir.path())).unwrap());
     let receiver_app = Arc::new(HubApp::open(Some(receiver_dir.path())).unwrap());
-    install_local_account(&sender_app, &sender);
-    install_local_account(&receiver_app, &receiver);
+    install_initial_account(&sender_app, &sender, SENDER_MNEMONIC, 141);
+    install_initial_account(&receiver_app, &receiver, RECEIVER_MNEMONIC, 151);
+    let installed_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    sender_app
+        .install_local_hub_card(&sender_card, installed_at)
+        .unwrap();
+    receiver_app
+        .install_local_hub_card(&receiver_card, installed_at)
+        .unwrap();
     let sender_device = Arc::new(sender.device);
     let receiver_device = Arc::new(receiver.device);
 
@@ -876,6 +889,7 @@ struct DmCallPair {
     caller_account: AccountId,
     callee_account: AccountId,
     caller_device: Arc<DeviceKeyBundle>,
+    callee_device: Arc<DeviceKeyBundle>,
     /// Each side's DM call network, attached while these live.
     _networks: [DmCallNetwork; 2],
 }
@@ -1000,6 +1014,7 @@ async fn dm_call_pair() -> DmCallPair {
         caller_account: sender_account,
         callee_account: receiver_account,
         caller_device: sender_device,
+        callee_device: receiver_device,
         _networks: networks,
     }
 }

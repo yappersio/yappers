@@ -3,12 +3,13 @@ use std::sync::atomic::Ordering;
 use hub_app::{
     ContentResourceCondition, ContentResourceDecision, ContentResourceSignals,
     LocalDiagnosticDirection, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
-    enforce_content_custody, evaluate_content_resource_policy, replace_content_resource_policy,
+    enforce_content_custody, evaluate_content_resource_policy, preview_content_custody,
+    replace_content_resource_policy,
 };
 use hub_store::{ContentResourceConditionPolicy, ContentResourcePolicy};
 use serde::{Deserialize, Serialize};
 
-use super::{DesktopState, DesktopStateError};
+use super::{DesktopState, DesktopStateError, LocalDeviceBinding, NetworkOperationContext};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -21,6 +22,7 @@ pub enum ContentConditionPolicySnapshot {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContentResourcePolicyInput {
+    binding: LocalDeviceBinding,
     expected_revision: u64,
     enabled: bool,
     paused: bool,
@@ -36,6 +38,7 @@ pub struct ContentResourcePolicyInput {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContentResourceSettingsResponse {
+    binding: LocalDeviceBinding,
     revision: u64,
     policy_revision: u64,
     enabled: bool,
@@ -129,46 +132,95 @@ impl DesktopState {
     pub async fn content_resource_settings(
         &self,
     ) -> Result<ContentResourceSettingsResponse, DesktopStateError> {
+        let context = self
+            .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
         let _operation = self.operations.lock().await;
-        self.ready_account()?;
-        self.build_content_resource_settings(self.revision.load(Ordering::Acquire))
+        self.require_content_binding(context, &LocalDeviceBinding::from_context(context))?;
+        self.build_content_resource_settings(self.revision.load(Ordering::Acquire), context)
+    }
+
+    fn require_content_binding(
+        &self,
+        context: NetworkOperationContext,
+        expected: &LocalDeviceBinding,
+    ) -> Result<(), DesktopStateError> {
+        if !self.network_operation_is_current(context)
+            || *expected != LocalDeviceBinding::from_context(context)
+            || self
+                .app
+                .store()
+                .local_identity()
+                .map_err(|_| DesktopStateError::StateUnavailable)?
+                != Some(context.identity)
+        {
+            // The draft's reader lifetime changed; reread settings/binding before retrying.
+            return Err(DesktopStateError::ContentResourcePolicyStale);
+        }
+        Ok(())
+    }
+
+    pub async fn preview_content_resource_settings(
+        &self,
+        input: ContentResourcePolicyInput,
+    ) -> Result<ContentResourcePreviewResponse, DesktopStateError> {
+        let context = self
+            .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
+        let _operation = self.operations.lock().await;
+        self.require_content_binding(context, &input.binding)?;
+        let captured_at_ms = super::now_ms()?;
+        let preview = preview_content_custody(
+            &self.app,
+            input.expected_revision,
+            input.policy(),
+            captured_at_ms,
+        )
+        .await
+        .map_err(map_policy_error)?;
+        self.require_content_binding(context, &input.binding)?;
+        Ok(ContentResourcePreviewResponse {
+            binding: LocalDeviceBinding::from_context(context),
+            policy_revision: preview.policy_revision,
+            captured_at_ms,
+            release_count: preview.release_count,
+            release_bytes: preview.release_bytes,
+            remaining_count: preview.remaining_count,
+            remaining_bytes: preview.remaining_bytes,
+        })
     }
 
     pub async fn replace_content_resource_settings(
         &self,
         input: ContentResourcePolicyInput,
     ) -> Result<ContentResourceSettingsResponse, DesktopStateError> {
+        let context = self
+            .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
         let _operation = self.operations.lock().await;
-        self.ready_account()?;
-        replace_content_resource_policy(
-            &self.app,
-            input.expected_revision,
-            ContentResourcePolicy {
-                enabled: input.enabled,
-                paused: input.paused,
-                max_disk_bytes: input.max_disk_bytes,
-                max_content_count: input.max_content_count,
-                max_serve_concurrency: input.max_serve_concurrency,
-                max_upload_bytes_per_second: input.max_upload_bytes_per_second,
-                network_condition: input.network_condition.into(),
-                battery_condition: input.battery_condition.into(),
-                retention_ms: input.retention_ms,
-            },
-        )
-        .map_err(|_| DesktopStateError::ContentResourcePolicy)?;
+        self.require_content_binding(context, &input.binding)?;
+        replace_content_resource_policy(&self.app, input.expected_revision, input.policy())
+            .map_err(map_policy_error)?;
+        // The policy is durable now, even if enforcement or a later binding read fails.
+        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         let signals = *self.content_resource_signals.borrow();
         self.content_resource_signals.send_replace(signals);
-        // Test round 1, T38: lowered limits release copies at once, so the
-        // usage the page shows next already obeys them. Best effort: the
-        // content maintenance pass retries what this cannot release.
+        // Actual custody is always re-read; the earlier preview was an estimate.
         if let Ok(now_ms) = super::now_ms() {
             let _ = enforce_content_custody(&self.app, now_ms).await;
         }
-        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.build_content_resource_settings(revision)
+        #[cfg(test)]
+        {
+            let gate = self.content_policy_after_commit.lock().unwrap().clone();
+            if let Some(gate) = gate {
+                gate.enter().await;
+            }
+        }
+        self.require_content_binding(context, &input.binding)
+            .map_err(|_| DesktopStateError::ContentResourcePolicyRefreshPending)?;
+        self.build_content_resource_settings(revision, context)
             .map_err(|_| DesktopStateError::ContentResourcePolicyRefreshPending)
     }
-
     /// Records this device's metered-network and battery conditions (test
     /// round 1, T38, `crate::content_signals`), which the content server
     /// reads for every copy it serves. `true` when they changed.
@@ -203,6 +255,7 @@ impl DesktopState {
     fn build_content_resource_settings(
         &self,
         revision: u64,
+        context: NetworkOperationContext,
     ) -> Result<ContentResourceSettingsResponse, DesktopStateError> {
         // The decision is whether this device reshares now, under the
         // settings and conditions; the transfers running at this moment are
@@ -212,6 +265,7 @@ impl DesktopState {
             .map_err(|_| DesktopStateError::ContentResourcePolicy)?;
         let policy = evaluation.policy.policy;
         Ok(ContentResourceSettingsResponse {
+            binding: LocalDeviceBinding::from_context(context),
             revision,
             policy_revision: evaluation.policy.revision,
             enabled: policy.enabled,
@@ -332,3 +386,41 @@ impl From<LocalDiagnosticOutcome> for ContentProviderActivityOutcome {
 fn encode_prefix(prefix: [u8; 8]) -> String {
     data_encoding::HEXLOWER.encode(&prefix)
 }
+
+impl ContentResourcePolicyInput {
+    fn policy(&self) -> ContentResourcePolicy {
+        ContentResourcePolicy {
+            enabled: self.enabled,
+            paused: self.paused,
+            max_disk_bytes: self.max_disk_bytes,
+            max_content_count: self.max_content_count,
+            max_serve_concurrency: self.max_serve_concurrency,
+            max_upload_bytes_per_second: self.max_upload_bytes_per_second,
+            network_condition: self.network_condition.into(),
+            battery_condition: self.battery_condition.into(),
+            retention_ms: self.retention_ms,
+        }
+    }
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentResourcePreviewResponse {
+    binding: LocalDeviceBinding,
+    policy_revision: u64,
+    captured_at_ms: u64,
+    release_count: u32,
+    release_bytes: u64,
+    remaining_count: u32,
+    remaining_bytes: u64,
+}
+fn map_policy_error(error: hub_app::ContentResourcePolicyError) -> DesktopStateError {
+    match error {
+        hub_app::ContentResourcePolicyError::Policy(
+            hub_store::ContentResourcePolicyStoreError::Conflict { .. },
+        ) => DesktopStateError::ContentResourcePolicyStale,
+        _ => DesktopStateError::ContentResourcePolicy,
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -16,6 +16,7 @@ import {
   dmCallStart,
   dmCallState,
   type DmCallState,
+  type DmCallOwner,
 } from "../../../bridge/dmCallsBridge";
 import { commandErrorCode } from "../../../bridge/scopedValidation";
 import { uiSound } from "../../../app/sounds/uiSounds";
@@ -32,6 +33,7 @@ import { scopedVoiceStore } from "../../scopedSpaces/scopedVoiceStore";
 
 import { dmCallHasControls } from "./dmCallModel";
 import { nextDmCallGeneration, type DmCallCommand, type DmCallStore } from "./dmCallStore";
+import { resolveDmCallOwner } from "./dmCallBinding";
 
 /** What the actions reach beyond their store; the tests pass fakes. */
 export interface DmCallActionDeps {
@@ -57,21 +59,28 @@ async function runDmCallCommand(
   store: DmCallStore,
   deps: DmCallActionDeps,
   command: DmCallCommand,
-  call: () => Promise<DmCallState | null>,
+  call: (current: () => boolean, owner: DmCallOwner) => Promise<DmCallState | null>,
 ): Promise<boolean> {
   const session = store.getState();
-  if (session.pending !== null || session.accountId === null) return false;
+  if (session.pending !== null || session.accountId === null || !session.current()) return false;
   const accountId = session.accountId;
+  const activation = session.activation;
+  const current = () => store.getState().accountId === accountId && store.getState().activation === activation && session.current();
   session.begin(command);
-  const generation = nextDmCallGeneration();
   try {
-    const state = await call();
-    if (store.getState().accountId !== accountId) return false;
+    const owner = session.state.owner ?? await resolveDmCallOwner(store, current);
+    if (owner === null || !current()) return false;
+    if (!session.acceptsOwner(owner)) throw { code: "dm_call_state_changed" };
+    store.getState().setPendingOwner(owner);
+    const generation = nextDmCallGeneration();
+    const state = await call(current, owner);
+    if (!current()) return false;
+    if (state?.owner != null && !session.acceptsOwner(state.owner)) { store.getState().finish(); return false; }
     if (state !== null) store.getState().applyState(generation, state);
     store.getState().finish();
-    return state !== null;
+    return state !== null && ((command !== "start" && command !== "accept") || state.call !== null);
   } catch (error) {
-    if (store.getState().accountId !== accountId) return false;
+    if (!current()) return false;
     store.getState().finish();
     deps.notify({
       tone: "warning",
@@ -87,15 +96,24 @@ export async function startDmCall(
   peerAccountId: string,
   deps: DmCallActionDeps = productionDeps,
 ): Promise<void> {
-  const started = await runDmCallCommand(store, deps, "start", async () => {
+  let initiated: string | null = null;
+  const started = await runDmCallCommand(store, deps, "start", async (current, owner) => {
     const result = await deps.arbiter.run(
       { kind: "startDm", peerAccountId },
       deps.voice,
-      () => dmCallStart(peerAccountId),
+      async () => {
+        if (!current()) return null;
+        const response = await dmCallStart(peerAccountId, owner);
+        if (!current()) return null;
+        initiated = response.initiation.callId;
+        store.getState().noteInitiated(response.initiation);
+        return response.state;
+      },
+      current,
     );
     return result.status === "done" ? result.value : null;
   });
-  if (started) uiSound("callJoin");
+  if (started && store.getState().state.call?.callId === initiated && store.getState().state.call?.direction === "outgoing") uiSound("callJoin");
 }
 
 /** Accepts the ring that shows; a voice channel this device is in is left first. */
@@ -104,13 +122,14 @@ export async function acceptDmCall(
   callId: string,
   deps: DmCallActionDeps = productionDeps,
 ): Promise<void> {
-  const accepted = await runDmCallCommand(store, deps, "accept", async () => {
+  const accepted = await runDmCallCommand(store, deps, "accept", async (current, owner) => {
     const result = await deps.arbiter.run({ kind: "acceptDm", callId }, deps.voice, () =>
-      dmCallAccept(callId),
+      current() ? dmCallAccept(callId, owner) : Promise.resolve(null),
+      current,
     );
     return result.status === "done" ? result.value : null;
   });
-  if (accepted) uiSound("callJoin");
+  if (accepted && store.getState().state.call?.callId === callId) uiSound("callJoin");
 }
 
 export async function declineDmCall(
@@ -118,7 +137,7 @@ export async function declineDmCall(
   callId: string,
   deps: DmCallActionDeps = productionDeps,
 ): Promise<void> {
-  await runDmCallCommand(store, deps, "decline", () => dmCallDecline(callId));
+  await runDmCallCommand(store, deps, "decline", (current, owner) => current() ? dmCallDecline(callId, owner) : Promise.resolve(null));
 }
 
 /** Hangs up the current call, whatever its phase: a ring is declined, a ringing-out call ends. */
@@ -126,7 +145,9 @@ export async function hangUpDmCall(
   store: DmCallStore,
   deps: DmCallActionDeps = productionDeps,
 ): Promise<void> {
-  if (await runDmCallCommand(store, deps, "hangUp", dmCallHangUp)) uiSound("callLeave");
+  const callId = store.getState().state.call?.callId;
+  if (callId === undefined) return;
+  if (await runDmCallCommand(store, deps, "hangUp", (current, owner) => current() ? dmCallHangUp(callId, owner) : Promise.resolve(null))) uiSound("callLeave");
 }
 
 /** Toggles mute or deafen as `scopedVoiceToggledFlags` says; nothing before a call has media. */
@@ -136,12 +157,13 @@ export async function toggleDmCallFlag(
   deps: DmCallActionDeps = productionDeps,
 ): Promise<void> {
   const session = store.getState();
-  if (session.pending !== null || !dmCallHasControls(session.state)) return;
+  if (session.pending !== null || !session.current() || !dmCallHasControls(session.state)) return;
   const current = { muted: session.state.muted, deafened: session.state.deafened };
   const next = scopedVoiceToggledFlags(control, current, session.mutedBeforeDeafen);
   if (control === "deafen" && !current.deafened) session.setMutedBeforeDeafen(current.muted);
-  const changed = await runDmCallCommand(store, deps, "flags", () =>
-    dmCallSetFlags(next.muted, next.deafened),
+  const callId = session.state.call!.callId;
+  const changed = await runDmCallCommand(store, deps, "flags", (current, owner) =>
+    current() ? dmCallSetFlags(callId, next.muted, next.deafened, owner) : Promise.resolve(null),
   );
   if (!changed) return;
   const on = control === "mute" ? next.muted : next.deafened;
@@ -150,11 +172,13 @@ export async function toggleDmCallFlag(
 
 /** Reads the call state again, as the owner does on start and when the window comes back. */
 export async function refreshDmCallState(store: DmCallStore): Promise<void> {
-  const accountId = store.getState().accountId;
+  const session = store.getState();
+  if (!session.current()) return;
   const generation = nextDmCallGeneration();
   try {
     const state = await dmCallState();
-    if (store.getState().accountId !== accountId) return;
+    if (store.getState().activation !== session.activation || !session.current()) return;
+    if (state.owner !== null && !session.acceptsOwner(state.owner)) return;
     store.getState().applyState(generation, state);
   } catch {
     // The state stays as last read; the next change event reads it again.

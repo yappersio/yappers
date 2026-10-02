@@ -282,7 +282,7 @@ export interface DmSide {
   read(): DmCallState;
   subscribe(listener: () => void): () => void;
   /** Hangs up (declines a ring); the call itself ends a moment after the backend answered. */
-  hangUp(): Promise<void>;
+  hangUp(callId: string): Promise<void>;
 }
 
 /** The voice session as one arbitration reaches it. */
@@ -336,7 +336,7 @@ export interface CallArbiter {
    * throw: its error is not the arbiter's (in the confirm it shows in the dialog, otherwise it
    * reaches the caller as thrown).
    */
-  run<T>(intent: CallIntent, voice: VoiceSide, act: () => Promise<T>): Promise<ArbiterResult<T>>;
+  run<T>(intent: CallIntent, voice: VoiceSide, act: () => Promise<T>, current?: () => boolean): Promise<ArbiterResult<T>>;
 }
 
 /** What the arbiter also does: ends calls for an action whose own question named them already. */
@@ -374,32 +374,36 @@ function waitUntil(
 export function createCallArbiter(env: CallArbiterEnv): CallArbiter & CallEnder {
   let running = false;
 
-  async function endSlot(slot: CallSlot, voice: VoiceSide): Promise<boolean> {
+  async function endSlot(slot: CallSlot, voice: VoiceSide, current: () => boolean): Promise<boolean> {
+    if (!current()) return false;
     if (slot.kind === "share") {
       if (env.share.sharing()) await env.share.stop();
-      return waitUntil(() => !env.share.sharing(), env.share.subscribe, CALL_END_TIMEOUT_MS);
+      const ended = await waitUntil(() => !current() || !env.share.sharing(), env.share.subscribe, CALL_END_TIMEOUT_MS);
+      return current() && ended;
     }
     if (slot.kind === "voice") {
       // A command in flight (a mute, a move) finishes first: it would refuse the leave.
-      if (!(await waitUntil(() => !voice.busy(), voice.subscribe, CALL_END_TIMEOUT_MS))) {
+      if (!(await waitUntil(() => !current() || !voice.busy(), voice.subscribe, CALL_END_TIMEOUT_MS)) || !current()) {
         return false;
       }
-      return voice.read()?.channel == null || (await voice.leave());
+      const left = voice.read()?.channel == null || (await voice.leave());
+      return current() && left;
     }
     const gone = () => env.dm.read().call?.callId !== slot.callId;
     if (!gone()) {
       try {
-        await env.dm.hangUp();
+        await env.dm.hangUp(slot.callId);
       } catch {
         return false;
       }
     }
-    return waitUntil(gone, env.dm.subscribe, CALL_END_TIMEOUT_MS);
+    const ended = await waitUntil(() => !current() || gone(), env.dm.subscribe, CALL_END_TIMEOUT_MS);
+    return current() && ended;
   }
 
-  async function endSlots(ends: readonly CallSlot[], voice: VoiceSide): Promise<boolean> {
+  async function endSlots(ends: readonly CallSlot[], voice: VoiceSide, current: () => boolean = () => true): Promise<boolean> {
     for (const slot of ends) {
-      if (!(await endSlot(slot, voice))) return false;
+      if (!(await endSlot(slot, voice, current))) return false;
     }
     return true;
   }
@@ -412,6 +416,7 @@ export function createCallArbiter(env: CallArbiterEnv): CallArbiter & CallEnder 
     voice: VoiceSide,
     asked: CallSlot[],
     act: () => Promise<T>,
+    owned: () => boolean,
   ): Promise<ArbiterResult<T>> {
     const text = env.messages().calls;
     const question = callQuestion(text, intent, asked, env.names);
@@ -422,18 +427,20 @@ export function createCallArbiter(env: CallArbiterEnv): CallArbiter & CallEnder 
       tone: "neutral",
       target: {
         key: `call:${JSON.stringify(intent)}`,
-        isCurrent: () => covers(asked, plan(intent, voice)),
+        isCurrent: () => owned() && covers(asked, plan(intent, voice)),
         invalidatedMessage: text.askChanged,
       },
       // The state is read again now: what already ended is not ended, and a slot the person
       // was not asked about stops the action.
       action: async () => {
+        if (!owned()) return { ok: false, message: text.askChanged };
         const current = plan(intent, voice);
         if (!covers(asked, current)) return { ok: false, message: text.askChanged };
         if (current.kind === "same") return { ok: true, value: null };
         if (current.kind === "gone") return { ok: false, message: text.ringGone };
         const ends = current.kind === "ask" || current.kind === "end" ? current.ends : [];
-        if (!(await endSlots(ends, voice))) return { ok: false, message: text.endFailed };
+        if (!(await endSlots(ends, voice, owned))) return { ok: false, message: owned() ? text.endFailed : text.askChanged };
+        if (!owned()) return { ok: false, message: text.askChanged };
         try {
           return { ok: true, value: { value: await act() } };
         } catch (error) {
@@ -451,8 +458,10 @@ export function createCallArbiter(env: CallArbiterEnv): CallArbiter & CallEnder 
     intent: CallIntent,
     voice: VoiceSide,
     act: () => Promise<T>,
+    current: () => boolean,
   ): Promise<ArbiterResult<T>> {
     const text = env.messages().calls;
+    if (!current()) return { status: "cancelled" };
     const first = plan(intent, voice);
     switch (first.kind) {
       case "same":
@@ -463,13 +472,15 @@ export function createCallArbiter(env: CallArbiterEnv): CallArbiter & CallEnder 
       case "go":
         return { status: "done", value: await act() };
       case "ask":
-        return ask(intent, voice, first.ends, act);
+        return ask(intent, voice, first.ends, act, current);
       case "end": {
-        if (!(await endSlots(first.ends, voice))) {
+        if (!(await endSlots(first.ends, voice, current))) {
+          if (!current()) return { status: "cancelled" };
           env.notify({ tone: "warning", title: text.endFailed });
           return { status: "failed" };
         }
         // The ring may have ended, or the calls changed, while the channel was left.
+        if (!current()) return { status: "cancelled" };
         const after = plan(intent, voice);
         if (after.kind !== "go") {
           env.notify({
@@ -484,16 +495,16 @@ export function createCallArbiter(env: CallArbiterEnv): CallArbiter & CallEnder 
   }
 
   return {
-    async run(intent, voice, act) {
+    async run(intent, voice, act, current = () => true) {
       if (running) return { status: "ignored" };
       running = true;
       try {
         // A picker still open belongs to the call being left: it is taken back as the action runs.
         const action = () => {
-          if (env.share.picking()) void env.share.stop();
+          if (current() && env.share.picking()) void env.share.stop();
           return act();
         };
-        return await arbitrate(intent, voice, action);
+        return await arbitrate(intent, voice, action, current);
       } finally {
         running = false;
       }

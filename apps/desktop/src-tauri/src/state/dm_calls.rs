@@ -41,8 +41,8 @@ use std::{
 };
 
 use hub_app::{
-    DmCallDirection, DmCallError, DmCallId, DmCallOutcome, DmCallPhase, DmCallRecord, DmCallView,
-    HubApp, LiveAudioMediaHandle, live_audio_media_channel,
+    DmCallDirection, DmCallEndReason, DmCallError, DmCallId, DmCallOutcome, DmCallOwner,
+    DmCallPhase, DmCallRecord, DmCallView, HubApp, LiveAudioMediaHandle, live_audio_media_channel,
 };
 use hub_core::ids::AudioSessionId;
 use serde::{Deserialize, Serialize};
@@ -52,7 +52,9 @@ use crate::voice_audio::{VoiceAudioError, VoiceAudioStreams, VoiceDeviceSelectio
 
 use super::scoped_voice::shutdown_streams;
 use super::settings_file::{read_settings_file, write_settings_file};
-use super::{DesktopState, DesktopStateError, encode_id, parse_account_id};
+use super::{
+    DesktopState, DesktopStateError, NetworkOperationContext, encode_id, parse_account_id,
+};
 
 /// Where the call log persists, in the data directory.
 const CALL_LOG_FILE: &str = "dm-call-log.json";
@@ -73,10 +75,9 @@ pub(crate) enum DmCallErrorKind {
     NetworkUnavailable,
     /// No such call rings here.
     UnknownCall,
-    /// No call has media to mute or deafen.
-    NotInCall,
     InvalidCallId,
     Unavailable,
+    StateChanged,
 }
 
 impl DmCallErrorKind {
@@ -86,9 +87,9 @@ impl DmCallErrorKind {
             Self::NotAContact => "dm_call_not_a_contact",
             Self::NetworkUnavailable => "dm_call_network_unavailable",
             Self::UnknownCall => "dm_call_unknown",
-            Self::NotInCall => "dm_call_not_in_call",
             Self::InvalidCallId => "dm_call_invalid_id",
             Self::Unavailable => "dm_call_unavailable",
+            Self::StateChanged => "dm_call_state_changed",
         }
     }
 }
@@ -103,6 +104,13 @@ pub(super) const fn map_dm_call_error(error: DmCallError) -> DesktopStateError {
         DmCallError::Unavailable => DmCallErrorKind::Unavailable,
     })
 }
+fn map_dm_call_target_error(error: DmCallError) -> DesktopStateError {
+    if error == DmCallError::UnknownCall {
+        DesktopStateError::DmCall(DmCallErrorKind::StateChanged)
+    } else {
+        map_dm_call_error(error)
+    }
+}
 
 /// This desktop's DM calls (see the module doc), held by [`DesktopState`].
 pub(super) struct DesktopDmCalls {
@@ -113,12 +121,15 @@ pub(super) struct DesktopDmCalls {
     attachments: AtomicU64,
     /// Moves at every change of the call's media.
     changes: watch::Sender<u64>,
+    #[cfg(test)]
+    device_selection_gate: Mutex<Option<super::NetworkOperationTestGate>>,
 }
 
 /// A call's media and the devices open on it.
 struct CallMedia {
     id: u64,
     call_id: DmCallId,
+    owner: DmCallOwner,
     handle: Arc<LiveAudioMediaHandle>,
     /// `None` while the devices did not open, or reopen.
     streams: Option<Box<dyn VoiceAudioStreams>>,
@@ -131,13 +142,19 @@ impl DesktopDmCalls {
     pub(super) fn open(app: &Arc<HubApp>) -> Arc<Self> {
         let log = Arc::new(CallLog::open(app.store().data_dir().join(CALL_LOG_FILE)));
         let sink = Arc::clone(&log);
-        app.dm_calls()
-            .set_record_sink(move |record| sink.append(log_entry(record)));
+        let source = Arc::downgrade(app);
+        app.dm_calls().set_record_sink(move |record| {
+            if let Some(app) = source.upgrade() {
+                sink.append_current(&app, record);
+            }
+        });
         Arc::new(Self {
             log,
             media: AsyncMutex::new(None),
             attachments: AtomicU64::new(0),
             changes: watch::Sender::new(0),
+            #[cfg(test)]
+            device_selection_gate: Mutex::new(None),
         })
     }
 
@@ -166,7 +183,7 @@ impl DesktopDmCalls {
 struct CallLog {
     path: PathBuf,
     entries: Mutex<Vec<DmCallLogEntry>>,
-    ended: broadcast::Sender<DmCallLogEntry>,
+    ended: broadcast::Sender<DmCallEndedDto>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -176,6 +193,17 @@ struct CallLogFile {
 }
 
 impl CallLog {
+    fn append_current(&self, app: &HubApp, record: DmCallRecord) {
+        if app
+            .store()
+            .local_identity()
+            .ok()
+            .flatten()
+            .is_some_and(|identity| identity.account_id() == record.owner.account_id)
+        {
+            self.append(record);
+        }
+    }
     fn open(path: PathBuf) -> Self {
         let entries = match read_settings_file::<CallLogFile>(&path) {
             Ok(file) => file.unwrap_or_default().entries,
@@ -193,9 +221,14 @@ impl CallLog {
     }
 
     /// Logs one ended call and announces it.
-    fn append(&self, entry: DmCallLogEntry) {
+    fn append(&self, record: DmCallRecord) {
+        let notice = ended_dto(record);
+        let entry = notice.entry.clone();
         {
             let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+            if entries.iter().any(|old| old.call_id == entry.call_id) {
+                return;
+            }
             entries.push(entry.clone());
             let excess = entries.len().saturating_sub(MAX_CALL_LOG_ENTRIES);
             entries.drain(..excess);
@@ -206,7 +239,7 @@ impl CallLog {
                 eprintln!("Hub desktop call log was not saved: {error}");
             }
         }
-        let _ = self.ended.send(entry);
+        let _ = self.ended.send(notice);
     }
 
     /// The calls with `peer_account_id`, oldest first.
@@ -234,11 +267,28 @@ impl CallLog {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DmCallStateResponse {
+    owner: Option<DmCallOwnerDto>,
     call: Option<DmCallDto>,
     media_active: bool,
     media_error: Option<&'static str>,
     muted: bool,
     deafened: bool,
+}
+
+/// The caller's receipt survives a call ending during audio-device startup.
+/// It is correlated only inside the initiating UI lifetime and never persisted.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DmCallStartResponse {
+    state: DmCallStateResponse,
+    initiation: DmCallInitiationDto,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DmCallInitiationDto {
+    owner: DmCallOwnerDto,
+    call_id: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -282,8 +332,8 @@ enum DmCallOutcomeDto {
     Failed,
 }
 
-/// One call of the call log, as it persists, as `dm_call_log` lists it and
-/// as the `dm-call-ended` event carries it.
+/// One call of the call log, as it persists and as `dm_call_log` lists it.
+/// Ended events nest this unchanged entry in a transient owner/reason envelope.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DmCallLogEntry {
@@ -298,6 +348,70 @@ pub struct DmCallLogEntry {
     duration_ms: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DmCallOwnerDto {
+    account_id: String,
+    local_device_id: String,
+    local_device_generation: u32,
+    call_session: String,
+}
+impl DmCallOwnerDto {
+    fn parse(&self) -> Result<DmCallOwner, DesktopStateError> {
+        let changed = || DesktopStateError::DmCall(DmCallErrorKind::StateChanged);
+        let id = |value: &str| -> Result<[u8; 32], DesktopStateError> {
+            let bytes = data_encoding::HEXLOWER
+                .decode(value.as_bytes())
+                .map_err(|_| changed())?;
+            let bytes: [u8; 32] = bytes.try_into().map_err(|_| changed())?;
+            if encode_id(&bytes) != value {
+                return Err(changed());
+            }
+            Ok(bytes)
+        };
+        let attachment: u64 = self.call_session.parse().map_err(|_| changed())?;
+        if attachment == 0
+            || attachment.to_string() != self.call_session
+            || self.local_device_generation == 0
+        {
+            return Err(changed());
+        }
+        Ok(DmCallOwner {
+            account_id: hub_core::ids::AccountId::from_bytes(id(&self.account_id)?),
+            device_id: hub_core::ids::DeviceId::from_bytes(id(&self.local_device_id)?),
+            device_generation: self.local_device_generation,
+            attachment,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DmCallEndedDto {
+    pub(crate) owner: DmCallOwnerDto,
+    entry: DmCallLogEntry,
+    reason: Option<&'static str>,
+}
+fn owner_dto(owner: DmCallOwner) -> DmCallOwnerDto {
+    DmCallOwnerDto {
+        account_id: encode_id(owner.account_id.as_bytes()),
+        local_device_id: encode_id(owner.device_id.as_bytes()),
+        local_device_generation: owner.device_generation,
+        call_session: owner.attachment.to_string(),
+    }
+}
+fn ended_dto(record: DmCallRecord) -> DmCallEndedDto {
+    DmCallEndedDto {
+        owner: owner_dto(record.owner),
+        entry: log_entry(record),
+        reason: record.end_reason.map(|reason| match reason {
+            DmCallEndReason::BlockedLocally => "blocked_locally",
+            DmCallEndReason::ContactEnded => "contact_ended",
+            DmCallEndReason::AuthorityChanged => "authority_changed",
+        }),
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DmCallLogResponse {
@@ -308,6 +422,7 @@ pub struct DmCallLogResponse {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DmCallIncomingDto {
+    owner: DmCallOwnerDto,
     call_id: String,
     peer_account_id: String,
     ringing_since_ms: u64,
@@ -342,6 +457,7 @@ pub(crate) fn incoming_ring(view: Option<DmCallView>) -> Option<DmCallIncomingDt
         view.direction == DmCallDirection::Incoming && view.phase == DmCallPhase::Ringing
     })
     .map(|view| DmCallIncomingDto {
+        owner: owner_dto(view.owner),
         call_id: encode_id(view.call_id.as_bytes()),
         peer_account_id: encode_id(view.peer_account_id.as_bytes()),
         ringing_since_ms: view.started_at_ms,
@@ -391,20 +507,26 @@ impl DesktopState {
     pub async fn dm_call_start(
         &self,
         peer_account_id: String,
-    ) -> Result<DmCallStateResponse, DesktopStateError> {
+        owner: DmCallOwnerDto,
+    ) -> Result<DmCallStartResponse, DesktopStateError> {
         let peer_account_id = parse_account_id(&peer_account_id)?;
-        self.dm_call_account().await?;
-        let devices = self.voice.selected_devices().await;
+        let (owner, context) = self.dm_call_context(&owner).await?;
+        let devices = self.selected_dm_devices().await;
+        self.dm_call_context_current(context, owner)?;
         let mut media = self.dm_calls.media.lock().await;
+        self.dm_call_context_current(context, owner)?;
         let (handle, io) = live_audio_media_channel();
-        let view = self
-            .app
-            .dm_calls()
-            .start(peer_account_id, io)
-            .map_err(map_dm_call_error)?;
-        self.dm_call_open_media(&mut media, view.call_id, Arc::new(handle), &devices)
+        let view = {
+            let _operation = self.operations.lock().await;
+            self.dm_call_context_current(context, owner)?;
+            self.app
+                .dm_calls()
+                .start_for_owner(owner, peer_account_id, io)
+                .map_err(map_dm_call_target_error)?
+        };
+        self.dm_call_open_media(&mut media, view, Arc::new(handle), &devices)
             .await;
-        Ok(self.dm_call_state_response(media.as_ref()))
+        self.dm_call_complete_start(&mut media, view, context).await
     }
 
     /// Accepts call `call_id`, which rings here, and opens the selected
@@ -412,37 +534,63 @@ impl DesktopState {
     pub async fn dm_call_accept(
         &self,
         call_id: String,
+        owner: DmCallOwnerDto,
     ) -> Result<DmCallStateResponse, DesktopStateError> {
         let call_id = parse_call_id(&call_id)?;
-        self.dm_call_account().await?;
-        let devices = self.voice.selected_devices().await;
+        let (owner, context) = self.dm_call_context(&owner).await?;
+        let devices = self.selected_dm_devices().await;
+        self.dm_call_context_current(context, owner)?;
         let mut media = self.dm_calls.media.lock().await;
+        self.dm_call_context_current(context, owner)?;
         let (handle, io) = live_audio_media_channel();
-        self.app
-            .dm_calls()
-            .accept(call_id, io)
-            .map_err(map_dm_call_error)?;
-        self.dm_call_open_media(&mut media, call_id, Arc::new(handle), &devices)
+        let view = {
+            let _operation = self.operations.lock().await;
+            self.dm_call_context_current(context, owner)?;
+            self.app
+                .dm_calls()
+                .accept_for_owner(owner, call_id, io)
+                .map_err(map_dm_call_target_error)?
+        };
+        self.dm_call_open_media(&mut media, view, Arc::new(handle), &devices)
             .await;
-        Ok(self.dm_call_state_response(media.as_ref()))
+        self.dm_call_complete_owned(&mut media, view, context).await
     }
 
     /// Declines call `call_id`, which rings here.
     pub async fn dm_call_decline(
         &self,
         call_id: String,
+        owner: DmCallOwnerDto,
     ) -> Result<DmCallStateResponse, DesktopStateError> {
         let call_id = parse_call_id(&call_id)?;
-        self.app
-            .dm_calls()
-            .decline(call_id)
-            .map_err(map_dm_call_error)?;
+        let (owner, context) = self.dm_call_context(&owner).await?;
+        {
+            let _operation = self.operations.lock().await;
+            self.dm_call_context_current(context, owner)?;
+            self.app
+                .dm_calls()
+                .decline_for_owner(owner, call_id)
+                .map_err(map_dm_call_target_error)?;
+        }
         self.dm_call_state().await
     }
 
     /// Hangs up the current call, whatever its phase; nothing without one.
-    pub async fn dm_call_hang_up(&self) -> Result<DmCallStateResponse, DesktopStateError> {
-        self.app.dm_calls().hang_up();
+    pub async fn dm_call_hang_up(
+        &self,
+        call_id: String,
+        owner: DmCallOwnerDto,
+    ) -> Result<DmCallStateResponse, DesktopStateError> {
+        let call_id = parse_call_id(&call_id)?;
+        let (owner, context) = self.dm_call_context(&owner).await?;
+        {
+            let _operation = self.operations.lock().await;
+            self.dm_call_context_current(context, owner)?;
+            self.app
+                .dm_calls()
+                .hang_up_for_owner(owner, call_id)
+                .map_err(map_dm_call_target_error)?;
+        }
         self.dm_call_state().await
     }
 
@@ -450,15 +598,25 @@ impl DesktopState {
     /// without a call that has media.
     pub async fn dm_call_set_flags(
         &self,
+        call_id: String,
+        owner: DmCallOwnerDto,
         muted: bool,
         deafened: bool,
     ) -> Result<DmCallStateResponse, DesktopStateError> {
+        let call_id = parse_call_id(&call_id)?;
+        let (owner, context) = self.dm_call_context(&owner).await?;
         let media = self.dm_calls.media.lock().await;
+        let _operation = self.operations.lock().await;
+        self.dm_call_context_current(context, owner)?;
         let current = self.app.dm_calls().current();
         let call_media = media
             .as_ref()
-            .filter(|media| current.is_some_and(|view| view.call_id == media.call_id))
-            .ok_or(DesktopStateError::DmCall(DmCallErrorKind::NotInCall))?;
+            .filter(|media| {
+                media.call_id == call_id
+                    && media.owner == owner
+                    && current.is_some_and(|view| view.call_id == call_id && view.owner == owner)
+            })
+            .ok_or(DesktopStateError::DmCall(DmCallErrorKind::StateChanged))?;
         call_media.handle.set_muted(muted);
         call_media.handle.set_deafened(deafened);
         self.dm_calls.changed();
@@ -499,8 +657,19 @@ impl DesktopState {
 
     /// Every call's log entry as it ends.
     #[must_use]
-    pub(crate) fn subscribe_dm_call_ended(&self) -> broadcast::Receiver<DmCallLogEntry> {
+    pub(crate) fn subscribe_dm_call_ended(&self) -> broadcast::Receiver<DmCallEndedDto> {
         self.dm_calls.log.ended.subscribe()
+    }
+
+    /// Attachment cleanup may precede the notice. Bind to the same current
+    /// account/device here; the UI additionally requires its tracked call lifetime.
+    pub(crate) fn dm_call_notice_is_current(&self, owner: &DmCallOwnerDto) -> bool {
+        self.ready_account().is_ok_and(|account| {
+            matches!(account,super::StartupAccount::Ready(identity)
+            if encode_id(identity.account_id().as_bytes())==owner.account_id
+                && encode_id(identity.device_id().as_bytes())==owner.local_device_id
+                && identity.device_generation()==owner.local_device_generation)
+        })
     }
 
     /// Opens `devices` anew on the current call's media, after the voice
@@ -527,10 +696,106 @@ impl DesktopState {
         self.dm_calls.changed();
     }
 
-    /// The ready account, checked under `self.operations`.
-    async fn dm_call_account(&self) -> Result<(), DesktopStateError> {
-        let _operation = self.operations.lock().await;
-        self.ready_account().map(|_| ())
+    async fn selected_dm_devices(&self) -> VoiceDeviceSelection {
+        #[cfg(test)]
+        {
+            let gate = self.dm_calls.device_selection_gate.lock().unwrap().clone();
+            if let Some(gate) = gate {
+                gate.enter().await;
+            }
+        }
+        self.voice.selected_devices().await
+    }
+    async fn dm_call_complete_owned(
+        &self,
+        media: &mut Option<CallMedia>,
+        view: DmCallView,
+        context: NetworkOperationContext,
+    ) -> Result<DmCallStateResponse, DesktopStateError> {
+        let stale = {
+            let _operation = self.operations.lock().await;
+            self.dm_call_context_current(context, view.owner).is_err()
+                || self.app.dm_calls().current().is_some_and(|current| {
+                    current.call_id != view.call_id || current.owner != view.owner
+                })
+        };
+        if stale {
+            self.dm_call_rollback(media, view).await;
+            return Err(DesktopStateError::DmCall(DmCallErrorKind::StateChanged));
+        }
+        Ok(self.dm_call_state_response(media.as_ref()))
+    }
+
+    async fn dm_call_complete_start(
+        &self,
+        media: &mut Option<CallMedia>,
+        started: DmCallView,
+        context: NetworkOperationContext,
+    ) -> Result<DmCallStartResponse, DesktopStateError> {
+        let state = self.dm_call_complete_owned(media, started, context).await?;
+        Ok(DmCallStartResponse {
+            state,
+            initiation: DmCallInitiationDto {
+                owner: owner_dto(started.owner),
+                call_id: encode_id(started.call_id.as_bytes()),
+            },
+        })
+    }
+    /// Captures the local command lifetime before any device or media wait.
+    async fn dm_call_context(
+        &self,
+        owner: &DmCallOwnerDto,
+    ) -> Result<(DmCallOwner, NetworkOperationContext), DesktopStateError> {
+        let owner = owner.parse()?;
+        let context = self
+            .capture_network_operation_context(DesktopStateError::DmCall(
+                DmCallErrorKind::StateChanged,
+            ))
+            .await?;
+        self.dm_call_context_current(context, owner)?;
+        Ok((owner, context))
+    }
+    fn dm_call_context_current(
+        &self,
+        context: NetworkOperationContext,
+        owner: DmCallOwner,
+    ) -> Result<(), DesktopStateError> {
+        let changed = || DesktopStateError::DmCall(DmCallErrorKind::StateChanged);
+        if !self.network_operation_is_current(context)
+            || context.identity.account_id() != owner.account_id
+            || context.identity.device_id() != owner.device_id
+            || context.identity.device_generation() != owner.device_generation
+        {
+            return Err(changed());
+        }
+        let local = self
+            .app
+            .store()
+            .local_identity()
+            .map_err(|_| changed())?
+            .ok_or_else(changed)?;
+        if local.account_id() != owner.account_id
+            || local.device_id() != owner.device_id
+            || local.device_generation() != owner.device_generation
+        {
+            return Err(changed());
+        }
+        Ok(())
+    }
+    async fn dm_call_rollback(&self, media: &mut Option<CallMedia>, view: DmCallView) {
+        let _ = self
+            .app
+            .dm_calls()
+            .hang_up_for_owner(view.owner, view.call_id);
+        if let Some(owned) =
+            media.take_if(|media| media.call_id == view.call_id && media.owner == view.owner)
+        {
+            owned.handle.stop();
+            if let Some(streams) = owned.streams {
+                let _ = shutdown_streams(streams).await;
+            }
+            self.dm_calls.changed();
+        }
     }
 
     /// Opens `devices` on `handle`, call `call_id`'s media, replacing any
@@ -539,7 +804,7 @@ impl DesktopState {
     async fn dm_call_open_media(
         &self,
         media: &mut Option<CallMedia>,
-        call_id: DmCallId,
+        view: DmCallView,
         handle: Arc<LiveAudioMediaHandle>,
         devices: &VoiceDeviceSelection,
     ) {
@@ -549,6 +814,9 @@ impl DesktopState {
                 let _ = shutdown_streams(streams).await;
             }
         }
+        if handle.is_stopped() {
+            return;
+        }
         let (streams, error) = match self.voice.open_streams(devices, &handle).await {
             Ok(streams) => (Some(streams), None),
             Err(error) => (None, Some(error)),
@@ -556,7 +824,8 @@ impl DesktopState {
         let id = self.dm_calls.attachments.fetch_add(1, Ordering::AcqRel) + 1;
         *media = Some(CallMedia {
             id,
-            call_id,
+            call_id: view.call_id,
+            owner: view.owner,
             handle: Arc::clone(&handle),
             streams,
             error,
@@ -573,6 +842,10 @@ impl DesktopState {
         let view = self.app.dm_calls().current();
         let media = media.filter(|media| view.is_some_and(|view| view.call_id == media.call_id));
         DmCallStateResponse {
+            owner: view
+                .map(|view| view.owner)
+                .or_else(|| self.app.dm_calls().owner())
+                .map(owner_dto),
             call: view.map(dm_call_dto),
             media_active: media.is_some_and(|media| media.streams.is_some()),
             media_error: media
@@ -591,8 +864,12 @@ mod tests {
     use super::*;
 
     fn record(peer: u8, outcome: DmCallOutcome, ended_at_ms: u64) -> DmCallRecord {
+        let mut call_id = [0; 16];
+        call_id[..8].copy_from_slice(&ended_at_ms.to_le_bytes());
         DmCallRecord {
-            call_id: AudioSessionId::from_bytes([ended_at_ms as u8; 16]),
+            owner: test_owner(),
+            end_reason: None,
+            call_id: AudioSessionId::from_bytes(call_id),
             peer_account_id: AccountId::from_bytes([peer; 32]),
             direction: DmCallDirection::Incoming,
             outcome,
@@ -601,6 +878,119 @@ mod tests {
             ended_at_ms,
             duration_ms: 0,
         }
+    }
+    fn test_owner() -> DmCallOwner {
+        DmCallOwner {
+            account_id: AccountId::from_bytes([1; 32]),
+            device_id: hub_core::ids::DeviceId::from_bytes([2; 32]),
+            device_generation: 1,
+            attachment: 1,
+        }
+    }
+    fn bound_owner(state: &DesktopState) -> DmCallOwnerDto {
+        let identity = state.app.store().local_identity().unwrap().unwrap();
+        owner_dto(DmCallOwner {
+            account_id: identity.account_id(),
+            device_id: identity.device_id(),
+            device_generation: identity.device_generation(),
+            attachment: 1,
+        })
+    }
+
+    #[test]
+    fn dm_call_owner_input_requires_canonical_ids_and_attachment_lifetime() {
+        let owner = owner_dto(test_owner());
+        assert_eq!(owner.parse().unwrap(), test_owner());
+        for session in ["0", "01", "+1", "-1", "18446744073709551616"] {
+            let invalid = DmCallOwnerDto {
+                call_session: session.into(),
+                ..owner.clone()
+            };
+            assert!(matches!(
+                invalid.parse(),
+                Err(DesktopStateError::DmCall(DmCallErrorKind::StateChanged))
+            ));
+        }
+        let invalid = DmCallOwnerDto {
+            local_device_generation: 0,
+            ..owner.clone()
+        };
+        assert!(invalid.parse().is_err());
+        let invalid = DmCallOwnerDto {
+            account_id: "short".into(),
+            ..owner
+        };
+        assert!(invalid.parse().is_err());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn authority_notice_survives_attachment_cleanup_but_cannot_cross_account_or_change_log_shape()
+     {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        let identity = state.app.store().local_identity().unwrap().unwrap();
+        let device = state
+            .app
+            .unlock_local_device_windows()
+            .unwrap()
+            .into_shared_signing_device();
+        let endpoint = hub_net::EndpointConfig::new(
+            hub_net::IrohSecretKey::from_bytes(&[0x9c; 32]),
+            hub_net::EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        let network = state.app.dm_calls().attach_network(
+            endpoint.clone(),
+            identity.account_id(),
+            Arc::clone(&device),
+            Arc::new(|_| None),
+        );
+        let owner = state.app.dm_calls().owner().unwrap();
+        let peer = AccountId::from_bytes([0x9d; 32]);
+        state
+            .app
+            .friend_private_decisions()
+            .block(&device, peer, super::super::now_ms().unwrap())
+            .unwrap();
+        let record = DmCallRecord {
+            owner,
+            end_reason: Some(DmCallEndReason::BlockedLocally),
+            peer_account_id: peer,
+            ..record(1, DmCallOutcome::Cancelled, 100)
+        };
+        let mut events = state.subscribe_dm_call_ended();
+        drop(network);
+        assert!(state.app.dm_calls().owner().is_none());
+        state.dm_calls.log.append_current(&state.app, record);
+        state.dm_calls.log.append_current(&state.app, record);
+        let notice = events.try_recv().unwrap();
+        assert_eq!(notice.reason, Some("blocked_locally"));
+        assert!(
+            state.dm_call_notice_is_current(&notice.owner),
+            "cleanup must not erase a tracked call's valid end reason"
+        );
+        assert!(
+            events.try_recv().is_err(),
+            "one logical call emits one notice"
+        );
+        let mut wrong = record;
+        wrong.owner.account_id = AccountId::from_bytes([0x9e; 32]);
+        wrong.call_id = AudioSessionId::from_bytes([0x9f; 16]);
+        state.dm_calls.log.append_current(&state.app, wrong);
+        assert!(events.try_recv().is_err());
+        assert!(!state.dm_call_notice_is_current(&ended_dto(wrong).owner));
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(state.dm_calls.log.path()).unwrap()).unwrap();
+        assert_eq!(file["entries"].as_array().unwrap().len(), 1);
+        let entry = &file["entries"][0];
+        assert!(entry.get("owner").is_none());
+        assert!(entry.get("reason").is_none());
+        assert_eq!(serde_json::to_value(notice).unwrap()["entry"], *entry);
+        endpoint.close().await;
     }
 
     #[test]
@@ -612,7 +1002,7 @@ mod tests {
             ..record(7, DmCallOutcome::Completed, 70)
         }))
         .unwrap();
-        assert_eq!(entry["callId"], "46".repeat(16));
+        assert_eq!(entry["callId"], format!("46{}", "00".repeat(15)));
         assert_eq!(entry["peerAccountId"], "07".repeat(32));
         assert_eq!(entry["direction"], "outgoing");
         assert_eq!(entry["outcome"], "completed");
@@ -654,11 +1044,11 @@ mod tests {
         let path = directory.path().join(CALL_LOG_FILE);
         let log = CallLog::open(path.clone());
         let mut ended = log.ended.subscribe();
-        log.append(log_entry(record(1, DmCallOutcome::Missed, 100)));
-        log.append(log_entry(record(2, DmCallOutcome::Declined, 200)));
-        log.append(log_entry(record(1, DmCallOutcome::Completed, 300)));
+        log.append(record(1, DmCallOutcome::Missed, 100));
+        log.append(record(2, DmCallOutcome::Declined, 200));
+        log.append(record(1, DmCallOutcome::Completed, 300));
         assert_eq!(
-            ended.try_recv().unwrap(),
+            ended.try_recv().unwrap().entry,
             log_entry(record(1, DmCallOutcome::Missed, 100))
         );
 
@@ -681,7 +1071,7 @@ mod tests {
                 .collect(),
         };
         write_settings_file(reopened.path(), &full).unwrap();
-        let newest = log_entry(record(5, DmCallOutcome::Completed, 9_000));
+        let newest = record(5, DmCallOutcome::Completed, 9_000);
         CallLog::open(reopened.path().to_path_buf()).append(newest);
         let kept = CallLog::open(reopened.path().to_path_buf());
         let busy = kept.with_peer(&"04".repeat(32));
@@ -701,6 +1091,7 @@ mod tests {
     #[test]
     fn an_incoming_ring_is_announced_only_while_it_rings_here() {
         let view = DmCallView {
+            owner: test_owner(),
             call_id: AudioSessionId::from_bytes([10; 16]),
             peer_account_id: AccountId::from_bytes([11; 32]),
             direction: DmCallDirection::Incoming,
@@ -712,6 +1103,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(incoming_ring(Some(view))).unwrap(),
             serde_json::json!({
+                "owner":{"accountId":"01".repeat(32),"localDeviceId":"02".repeat(32),"localDeviceGeneration":1,"callSession":"1"},
                 "callId": "0a".repeat(16),
                 "peerAccountId": "0b".repeat(32),
                 "ringingSinceMs": 1_234,
@@ -733,6 +1125,7 @@ mod tests {
     #[test]
     fn a_call_crosses_the_bridge_by_direction_and_phase() {
         let view = DmCallView {
+            owner: test_owner(),
             call_id: AudioSessionId::from_bytes([10; 16]),
             peer_account_id: AccountId::from_bytes([11; 32]),
             direction: DmCallDirection::Outgoing,
@@ -760,37 +1153,45 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let state = DesktopState::open(Some(directory.path())).unwrap();
         state.create_account().await.unwrap();
+        let owner = bound_owner(&state);
 
         assert!(matches!(
-            state.dm_call_start("short".to_owned()).await,
+            state.dm_call_start("short".to_owned(), owner.clone()).await,
             Err(DesktopStateError::InvalidAccountId)
         ));
         assert!(matches!(
-            state.dm_call_accept("0".repeat(31)).await,
+            state.dm_call_accept("0".repeat(31), owner.clone()).await,
             Err(DesktopStateError::DmCall(DmCallErrorKind::InvalidCallId))
         ));
         assert!(matches!(
-            state.dm_call_decline("G".repeat(32)).await,
+            state.dm_call_decline("G".repeat(32), owner.clone()).await,
             Err(DesktopStateError::DmCall(DmCallErrorKind::InvalidCallId))
         ));
         assert!(matches!(
-            state.dm_call_accept("0a".repeat(16)).await,
-            Err(DesktopStateError::DmCall(DmCallErrorKind::UnknownCall))
+            state.dm_call_accept("0a".repeat(16), owner.clone()).await,
+            Err(DesktopStateError::DmCall(DmCallErrorKind::StateChanged))
         ));
         assert!(matches!(
-            state.dm_call_set_flags(true, false).await,
-            Err(DesktopStateError::DmCall(DmCallErrorKind::NotInCall))
+            state
+                .dm_call_set_flags("0a".repeat(16), owner.clone(), true, false)
+                .await,
+            Err(DesktopStateError::DmCall(DmCallErrorKind::StateChanged))
         ));
         assert!(matches!(
-            state.dm_call_start("0b".repeat(32)).await,
+            state.dm_call_start("0b".repeat(32), owner.clone()).await,
             Err(DesktopStateError::DmCall(
                 DmCallErrorKind::NetworkUnavailable
             ))
         ));
-        let idle = serde_json::to_value(state.dm_call_hang_up().await.unwrap()).unwrap();
+        assert!(matches!(
+            state.dm_call_hang_up("0a".repeat(16), owner).await,
+            Err(DesktopStateError::DmCall(DmCallErrorKind::StateChanged))
+        ));
+        let idle = serde_json::to_value(state.dm_call_state().await.unwrap()).unwrap();
         assert_eq!(
             idle,
             serde_json::json!({
+                "owner":null,
                 "call": null,
                 "mediaActive": false,
                 "mediaError": null,
@@ -805,5 +1206,207 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(DmCallErrorKind::AlreadyInCall.code(), "already_in_call");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn stale_dm_device_selection_and_media_lock_waits_cannot_start_for_a_new_lifetime() {
+        use std::{future::Future, task::Poll};
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        let owner = bound_owner(&state);
+        let gate = super::super::NetworkOperationTestGate::default();
+        *state.dm_calls.device_selection_gate.lock().unwrap() = Some(gate.clone());
+        let mut pending = Box::pin(state.dm_call_start("07".repeat(32), owner.clone()));
+        tokio::select! {
+            result=&mut pending=>panic!("device wait unexpectedly finished: {result:?}"),
+            ()=gate.wait_until_entered()=>{}
+        }
+        state.begin_network_generation();
+        gate.release();
+        assert!(matches!(
+            pending.await,
+            Err(DesktopStateError::DmCall(DmCallErrorKind::StateChanged))
+        ));
+        *state.dm_calls.device_selection_gate.lock().unwrap() = None;
+        let media = state.dm_calls.media.lock().await;
+        let mut pending = Box::pin(state.dm_call_start("07".repeat(32), owner.clone()));
+        assert!(
+            std::future::poll_fn(|cx| Poll::Ready(pending.as_mut().poll(cx).is_pending())).await
+        );
+        state.begin_network_generation();
+        drop(media);
+        assert!(matches!(
+            pending.await,
+            Err(DesktopStateError::DmCall(DmCallErrorKind::StateChanged))
+        ));
+        assert!(matches!(
+            state.dm_call_start("07".repeat(32), owner).await,
+            Err(DesktopStateError::DmCall(
+                DmCallErrorKind::NetworkUnavailable
+            ))
+        ));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn stale_media_completion_stops_only_its_own_handle_and_preserves_replacement_media() {
+        use std::{future::Future, task::Poll};
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        let owner = bound_owner(&state).parse().unwrap();
+        let context = state
+            .capture_network_operation_context(DesktopStateError::DmCall(
+                DmCallErrorKind::StateChanged,
+            ))
+            .await
+            .unwrap();
+        let view = DmCallView {
+            owner,
+            call_id: AudioSessionId::from_bytes([0x51; 16]),
+            peer_account_id: AccountId::from_bytes([0x52; 32]),
+            direction: DmCallDirection::Outgoing,
+            phase: DmCallPhase::Ringing,
+            started_at_ms: 1,
+            connected_at_ms: None,
+            peer_ringing: false,
+        };
+        let (handle, _io) = live_audio_media_channel();
+        let handle = Arc::new(handle);
+        let mut media = Some(CallMedia {
+            id: 1,
+            call_id: view.call_id,
+            owner,
+            handle: Arc::clone(&handle),
+            streams: None,
+            error: None,
+        });
+        let operation = state.operations.lock().await;
+        {
+            let mut pending = Box::pin(state.dm_call_complete_owned(&mut media, view, context));
+            assert!(
+                std::future::poll_fn(|cx| Poll::Ready(pending.as_mut().poll(cx).is_pending()))
+                    .await
+            );
+            state.begin_network_generation();
+            drop(operation);
+            assert!(matches!(
+                pending.await,
+                Err(DesktopStateError::DmCall(DmCallErrorKind::StateChanged))
+            ));
+        }
+        assert!(media.is_none());
+        assert!(handle.is_stopped());
+        let (replacement, _replacement_io) = live_audio_media_channel();
+        let replacement = Arc::new(replacement);
+        media = Some(CallMedia {
+            id: 2,
+            call_id: AudioSessionId::from_bytes([0x53; 16]),
+            owner: DmCallOwner {
+                attachment: 2,
+                ..owner
+            },
+            handle: Arc::clone(&replacement),
+            streams: None,
+            error: None,
+        });
+        assert!(
+            state
+                .dm_call_complete_owned(&mut media, view, context)
+                .await
+                .is_err()
+        );
+        assert!(media.is_some());
+        assert!(!replacement.is_stopped());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn fast_ended_start_completion_keeps_exact_receipt_but_stale_lifetime_returns_no_receipt()
+    {
+        use std::{future::Future, task::Poll};
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        let owner = bound_owner(&state).parse().unwrap();
+        let context = state
+            .capture_network_operation_context(DesktopStateError::DmCall(
+                DmCallErrorKind::StateChanged,
+            ))
+            .await
+            .unwrap();
+        let ended = DmCallRecord {
+            owner,
+            direction: DmCallDirection::Outgoing,
+            end_reason: Some(DmCallEndReason::BlockedLocally),
+            ..record(7, DmCallOutcome::Cancelled, 100)
+        };
+        let started = DmCallView {
+            owner,
+            call_id: ended.call_id,
+            peer_account_id: ended.peer_account_id,
+            direction: DmCallDirection::Outgoing,
+            phase: DmCallPhase::Ringing,
+            started_at_ms: ended.started_at_ms,
+            connected_at_ms: None,
+            peer_ringing: false,
+        };
+        let device = state.app.unlock_local_device_windows().unwrap();
+        state
+            .app
+            .friend_private_decisions()
+            .block(
+                device.signing_device(),
+                ended.peer_account_id,
+                super::super::now_ms().unwrap(),
+            )
+            .unwrap();
+        device.lock();
+        let mut events = state.subscribe_dm_call_ended();
+        let mut media = None;
+        let operation = state.operations.lock().await;
+        let response = {
+            // The production post-device-open path cannot publish its response yet.
+            let mut pending = Box::pin(state.dm_call_complete_start(&mut media, started, context));
+            assert!(
+                std::future::poll_fn(|cx| Poll::Ready(pending.as_mut().poll(cx).is_pending()))
+                    .await
+            );
+            state.dm_calls.log.append_current(&state.app, ended);
+            let notice = events
+                .try_recv()
+                .expect("ended is delivered before the command response");
+            assert_eq!(notice.reason, Some("blocked_locally"));
+            assert!(
+                state.app.dm_calls().current().is_none(),
+                "completion observes idle rather than a current call"
+            );
+            drop(operation);
+            let response = pending.await.unwrap();
+            assert_eq!(response.initiation.owner, notice.owner);
+            assert_eq!(response.initiation.call_id, notice.entry.call_id);
+            response
+        };
+        let value = serde_json::to_value(response).unwrap();
+        assert!(value["state"]["call"].is_null());
+        assert_eq!(
+            value["initiation"]["callId"],
+            encode_id(started.call_id.as_bytes())
+        );
+        assert_eq!(
+            value["initiation"]["owner"]["accountId"],
+            encode_id(owner.account_id.as_bytes())
+        );
+        // Same identity after a lifetime change does not authorize an old receipt.
+        state.begin_network_generation();
+        state.begin_network_generation();
+        assert!(matches!(
+            state
+                .dm_call_complete_start(&mut media, started, context)
+                .await,
+            Err(DesktopStateError::DmCall(DmCallErrorKind::StateChanged))
+        ));
     }
 }

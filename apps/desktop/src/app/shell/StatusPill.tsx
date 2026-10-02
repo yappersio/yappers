@@ -32,6 +32,7 @@ import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { coarseNetworkState } from "./GlobalStatusEdge";
 import { travelStatusStore, type TravelStatus } from "./spaceTravel";
+import { useDeviceRevocation } from "../../features/devices/deviceRevocationState";
 
 type NetworkState = AppSnapshot["backend"]["network"]["state"];
 type PillTone = "positive" | "pending" | "danger" | "warning";
@@ -122,6 +123,8 @@ export function StatusPill({
   const { messages } = useI18n();
   const text = messages.shell.status;
   const details = useStatusDetails(detail);
+  const revoked = useDeviceRevocation()?.revoked === true;
+  const shownDetails = revoked ? [] : details;
   const refreshState = useCanonicalStore((state) => state.refreshState);
   const inspector = useUtilityStore((state) => state.inspector);
   const toggleInspector = useUtilityStore((state) => state.toggleInspector);
@@ -130,8 +133,13 @@ export function StatusPill({
 
   const failed = refreshState.kind === "error";
   const reported = useRef(false);
+  const failureToast = useRef<ReturnType<typeof toast.show> | null>(null);
   useEffect(() => {
-    if (!failed) {
+    if (revoked && failureToast.current !== null) {
+      toast.dismiss(failureToast.current);
+      failureToast.current = null;
+    }
+    if (!failed || revoked) {
       reported.current = false;
       return;
     }
@@ -140,10 +148,10 @@ export function StatusPill({
     // say) usually succeeds on the next: say so only when the failure outlasts a moment.
     const timer = setTimeout(() => {
       reported.current = true;
-      toast.show({ tone: "warning", title: text.refreshFailed, dedupeKey: REFRESH_FAILED_KEY, owner: "shell" });
+      failureToast.current = toast.show({ tone: "warning", title: text.refreshFailed, dedupeKey: REFRESH_FAILED_KEY, owner: "shell" });
     }, REFRESH_FAILED_GRACE_MS);
     return () => clearTimeout(timer);
-  }, [failed, text.refreshFailed]);
+  }, [failed, revoked, text.refreshFailed]);
 
   const coarse = coarseNetworkState(network);
   const words: Record<NetworkState, string> = {
@@ -155,10 +163,10 @@ export function StatusPill({
     stopped: text.offline,
   };
   const tone: PillTone =
-    coarse.tone === "running" ? (storageDegraded ? "warning" : "positive") : coarse.tone === "pending" ? "pending" : "danger";
-  const label = storageDegraded && coarse.tone === "running" ? text.storageLimited : words[network];
-  const stack = [...new Set([...Object.values(words), text.storageLimited])];
-  const spoken = [label, ...details.map((part) => part.spoken)].join(", ");
+    revoked ? "danger" : coarse.tone === "running" ? (storageDegraded ? "warning" : "positive") : coarse.tone === "pending" ? "pending" : "danger";
+  const label = revoked ? messages.devices.thisDeviceRevokedShort : storageDegraded && coarse.tone === "running" ? text.storageLimited : words[network];
+  const stack = [...new Set([...Object.values(words), text.storageLimited, messages.devices.thisDeviceRevokedShort])];
+  const spoken = [label, ...shownDetails.map((part) => part.spoken)].join(", ");
   const pill = (
     <button
       type="button"
@@ -185,7 +193,7 @@ export function StatusPill({
       <span data-scope="status-pill" data-part="label" data-type="meta" data-truncate="" aria-hidden="true">
         <span>{label}</span>
       </span>
-      {details.map((part) => (
+      {shownDetails.map((part) => (
         <span key={part.shown} data-scope="status-pill" data-part="detail" aria-hidden="true">
           <span data-scope="status-pill" data-part="separator">
             {"//"}
@@ -207,7 +215,7 @@ export function StatusPill({
           ))}
         </span>
       </span>
-      <HubTooltip kind="description" content={text.storageLimitedDetail} disabled={!storageDegraded}>
+      <HubTooltip kind="description" content={revoked ? messages.devices.thisDeviceRevokedDetail : text.storageLimitedDetail} disabled={!storageDegraded && !revoked}>
         {pill}
       </HubTooltip>
     </span>

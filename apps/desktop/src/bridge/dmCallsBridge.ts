@@ -12,11 +12,13 @@
 // (`scopedVoiceBridge.ts`).
 //
 // Events carry state: `dm-call-incoming` when a ring starts here, `dm-call-changed` with the
-// whole state at every change, `dm-call-ended` with the call's log entry. A malformed event
-// payload is dropped, never handed on.
+// whole state at every change, `dm-call-ended` with a transient owner/entry/reason envelope.
+// Its nested log entry and the persisted call log keep their existing shape.
+// A malformed event payload is dropped, never handed on.
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { assertNativeCounter, matchesSessionIdentity } from "./sessionBinding";
 
 import {
   array,
@@ -26,6 +28,7 @@ import {
   assertSafeCount,
   exactKeys,
   record,
+  U32_MAX,
 } from "./scopedValidation";
 
 export const DM_CALL_INCOMING_EVENT = "dm-call-incoming";
@@ -47,6 +50,7 @@ export const DM_CALL_ERROR_CODES = [
   "dm_call_not_in_call",
   "dm_call_invalid_id",
   "dm_call_unavailable",
+  "dm_call_state_changed",
 ] as const;
 
 export type DmCallErrorCode = (typeof DM_CALL_ERROR_CODES)[number];
@@ -105,6 +109,7 @@ export interface DmCall {
 }
 
 export interface DmCallState {
+  owner: DmCallOwner | null;
   /** This device's current call, `null` when idle. */
   call: DmCall | null;
   /** Whether the devices are open on the call's media. */
@@ -133,9 +138,41 @@ export interface DmCallLog {
 }
 
 export interface DmCallIncoming {
+  owner: DmCallOwner;
   callId: string;
   peerAccountId: string;
   ringingSinceMs: number;
+}
+
+export interface DmCallOwner {
+  accountId: string;
+  localDeviceId: string;
+  localDeviceGeneration: number;
+  callSession: string;
+}
+export const DM_CALL_END_REASONS = ["blocked_locally", "contact_ended", "authority_changed"] as const;
+export type DmCallEndReason = (typeof DM_CALL_END_REASONS)[number];
+export interface DmCallEnded { owner: DmCallOwner; entry: DmCallLogEntry; reason: DmCallEndReason | null }
+export interface DmCallInitiation { owner: DmCallOwner; callId: string }
+export interface DmCallStartResponse { state: DmCallState; initiation: DmCallInitiation }
+export const dmCallOwnerKey = (owner: DmCallOwner) =>
+  `${owner.accountId}:${owner.localDeviceId}:${owner.localDeviceGeneration}:${owner.callSession}`;
+
+function parseDmCallOwner(value: unknown): DmCallOwner {
+  const owner = record(value, "DM call owner");
+  exactKeys(owner, ["accountId", "localDeviceId", "localDeviceGeneration", "callSession"], "DM call owner");
+  assertScopedId(owner.accountId, "DM owner account"); assertScopedId(owner.localDeviceId, "DM owner device");
+  assertSafeCount(owner.localDeviceGeneration, "DM owner generation", U32_MAX);
+  if (owner.localDeviceGeneration === 0) throw new Error("DM owner generation is zero");
+  assertNativeCounter(owner.callSession, "DM call session", true);
+  return { accountId: owner.accountId, localDeviceId: owner.localDeviceId,
+    localDeviceGeneration: owner.localDeviceGeneration, callSession: owner.callSession };
+}
+function parseDmCallEnded(value: unknown): DmCallEnded {
+  const event = record(value, "DM call ended");
+  exactKeys(event, ["owner", "entry", "reason"], "DM call ended");
+  if (event.reason !== null) assertClosedValue(event.reason, DM_CALL_END_REASONS, "DM call end reason");
+  return { owner: parseDmCallOwner(event.owner), entry: parseDmCallLogEntry(event.entry), reason: event.reason };
 }
 
 const CALL_ID_PATTERN = /^[0-9a-f]{32}$/u;
@@ -188,8 +225,10 @@ function parseDmCall(value: unknown): DmCall {
 
 function parseDmCallState(value: unknown): DmCallState {
   const state = record(value, "DM call state");
-  exactKeys(state, ["call", "mediaActive", "mediaError", "muted", "deafened"], "DM call state");
+  exactKeys(state, ["owner", "call", "mediaActive", "mediaError", "muted", "deafened"], "DM call state");
   const call = state.call === null ? null : parseDmCall(state.call);
+  const owner = state.owner === null ? null : parseDmCallOwner(state.owner);
+  if (call !== null && owner === null) throw new Error("DM call owner is missing");
   assertBoolean(state.mediaActive, "DM call state mediaActive");
   let mediaError: DmCallMediaError | null = null;
   if (state.mediaError !== null) {
@@ -199,12 +238,18 @@ function parseDmCallState(value: unknown): DmCallState {
   assertBoolean(state.muted, "DM call state muted");
   assertBoolean(state.deafened, "DM call state deafened");
   return {
+    owner,
     call,
     mediaActive: state.mediaActive,
     mediaError,
     muted: state.muted,
     deafened: state.deafened,
   };
+}
+function parseOwnedDmCallState(value: unknown, owner: DmCallOwner): DmCallState {
+  const state = parseDmCallState(value);
+  if (state.owner !== null && !matchesSessionIdentity(state.owner, owner)) throw new Error("DM call response owner changed");
+  return state;
 }
 
 function parseDmCallLogEntry(value: unknown): DmCallLogEntry {
@@ -251,11 +296,12 @@ function parseDmCallLog(value: unknown): DmCallLog {
 
 function parseDmCallIncoming(value: unknown): DmCallIncoming {
   const ring = record(value, "DM call incoming");
-  exactKeys(ring, ["callId", "peerAccountId", "ringingSinceMs"], "DM call incoming");
+  exactKeys(ring, ["owner", "callId", "peerAccountId", "ringingSinceMs"], "DM call incoming");
   assertCallId(ring.callId, "callId");
   assertScopedId(ring.peerAccountId, "peerAccountId");
   assertSafeCount(ring.ringingSinceMs, "DM call incoming ringingSinceMs");
   return {
+    owner: parseDmCallOwner(ring.owner),
     callId: ring.callId,
     peerAccountId: ring.peerAccountId,
     ringingSinceMs: ring.ringingSinceMs,
@@ -263,36 +309,48 @@ function parseDmCallIncoming(value: unknown): DmCallIncoming {
 }
 
 /** Calls a friend, ringing every device of theirs. */
-export async function dmCallStart(peerAccountId: string): Promise<DmCallState> {
+export async function dmCallStart(peerAccountId: string, owner: DmCallOwner): Promise<DmCallStartResponse> {
   assertScopedId(peerAccountId, "peerAccountId");
-  return invoke<unknown>("dm_call_start", { peerAccountId }).then(parseDmCallState);
+  parseDmCallOwner(owner);
+  const response = record(await invoke<unknown>("dm_call_start", { peerAccountId, owner }), "DM call start");
+  exactKeys(response, ["state", "initiation"], "DM call start");
+  const initiation = record(response.initiation, "DM call initiation");
+  exactKeys(initiation, ["owner", "callId"], "DM call initiation");
+  const source = parseDmCallOwner(initiation.owner);
+  assertCallId(initiation.callId, "Initiated call id");
+  if (dmCallOwnerKey(source) !== dmCallOwnerKey(owner)) throw new Error("DM initiation owner changed");
+  return { state: parseOwnedDmCallState(response.state, owner), initiation: { owner: source, callId: initiation.callId } };
 }
 
 /** Accepts the call that rings here. */
-export async function dmCallAccept(callId: string): Promise<DmCallState> {
+export async function dmCallAccept(callId: string, owner: DmCallOwner): Promise<DmCallState> {
   assertCallId(callId, "callId");
-  return invoke<unknown>("dm_call_accept", { callId }).then(parseDmCallState);
+  parseDmCallOwner(owner);
+  return invoke<unknown>("dm_call_accept", { callId, owner }).then((state) => parseOwnedDmCallState(state, owner));
 }
 
 /**
  * Declines the call that rings here: the caller hears it declined, and this account's other
  * devices stop ringing.
  */
-export async function dmCallDecline(callId: string): Promise<DmCallState> {
+export async function dmCallDecline(callId: string, owner: DmCallOwner): Promise<DmCallState> {
   assertCallId(callId, "callId");
-  return invoke<unknown>("dm_call_decline", { callId }).then(parseDmCallState);
+  parseDmCallOwner(owner);
+  return invoke<unknown>("dm_call_decline", { callId, owner }).then((state) => parseOwnedDmCallState(state, owner));
 }
 
 /** Hangs up the current call, whatever its phase: a ring here is declined. */
-export async function dmCallHangUp(): Promise<DmCallState> {
-  return invoke<unknown>("dm_call_hang_up").then(parseDmCallState);
+export async function dmCallHangUp(callId: string, owner: DmCallOwner): Promise<DmCallState> {
+  assertCallId(callId, "callId"); parseDmCallOwner(owner);
+  return invoke<unknown>("dm_call_hang_up", { callId, owner }).then((state) => parseOwnedDmCallState(state, owner));
 }
 
 /** Mutes and deafens the current call's media. */
-export async function dmCallSetFlags(muted: boolean, deafened: boolean): Promise<DmCallState> {
+export async function dmCallSetFlags(callId: string, muted: boolean, deafened: boolean, owner: DmCallOwner): Promise<DmCallState> {
+  assertCallId(callId, "callId"); parseDmCallOwner(owner);
   assertBoolean(muted, "muted");
   assertBoolean(deafened, "deafened");
-  return invoke<unknown>("dm_call_set_flags", { muted, deafened }).then(parseDmCallState);
+  return invoke<unknown>("dm_call_set_flags", { callId, muted, deafened, owner }).then((state) => parseOwnedDmCallState(state, owner));
 }
 
 export async function dmCallState(): Promise<DmCallState> {
@@ -337,7 +395,7 @@ export function listenForDmCallChanges(
 
 /** Hands on every well-formed log entry of a call that ended. */
 export function listenForDmCallEnded(
-  onEnded: (entry: DmCallLogEntry) => void,
+  onEnded: (entry: DmCallEnded) => void,
 ): Promise<UnlistenFn> {
-  return listenParsed(DM_CALL_ENDED_EVENT, parseDmCallLogEntry, onEnded);
+  return listenParsed(DM_CALL_ENDED_EVENT, parseDmCallEnded, onEnded);
 }

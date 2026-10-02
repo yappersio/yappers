@@ -1,6 +1,11 @@
 import type { MessageCatalog } from "../../types";
 
 export const callsMessages: MessageCatalog["calls"] = {
+  authorizationEnded: {
+    blocked_locally: "Bu hesabı engellediğiniz için görüşme sona erdi.",
+    contact_ended: "Arkadaşlık artık etkin olmadığı için görüşme sona erdi.",
+    authority_changed: "Görüşmenin yetkileri değiştiği için görüşme sona erdi.",
+  },
   startCall: (name: string) => `${name} ile sesli görüşme başlat`,
   callingThem: (name: string) => `${name} aranıyor…`,
   theyAreCalling: (name: string) => `${name} seni arıyor`,
@@ -147,6 +152,8 @@ export const callsMessages: MessageCatalog["calls"] = {
         return "Görüşmeler için bağlantı gerekir; Hub şu anda bağlı değil.";
       case "dm_call_unavailable":
         return "Görüşmeler şu anda kullanılamıyor. Biraz sonra yeniden dene.";
+      case "dm_call_state_changed":
+        return "Görüşmenin durumu değişti. Yeniden dene.";
       case "dm_call_unknown":
       case "dm_call_invalid_id":
         return "Bu görüşme sona erdi.";

@@ -39,9 +39,17 @@ export function dmCallBackend(context) {
   const log = script === null ? [] : structuredClone(script.log);
   const state = { call: null, mediaActive: false, mediaError: null, muted: false, deafened: false };
   let started = 0;
+  const owner = () => ({ accountId: context.localAccountId(), localDeviceId: context.localDeviceId(),
+    localDeviceGeneration: context.world.snapshot.account.deviceGeneration, callSession: "1" });
+  function checkOwner(args, target = false) {
+    const expected = owner();
+    if (Object.keys(expected).some((key) => args.owner?.[key] !== expected[key]) ||
+      (target && args.callId !== state.call?.callId)) refuse("dm_call_state_changed");
+  }
 
   function view() {
     return {
+      owner: owner(),
       call: state.call === null ? null : { ...state.call },
       mediaActive: state.mediaActive,
       mediaError: state.mediaError,
@@ -82,7 +90,7 @@ export function dmCallBackend(context) {
       durationMs: call.connectedAtMs === null ? 0 : now - call.connectedAtMs,
     };
     log.push(entry);
-    context.emit(DM_CALL_ENDED_EVENT, structuredClone(entry));
+    context.emit(DM_CALL_ENDED_EVENT, { owner: owner(), entry: structuredClone(entry), reason: null });
   }
 
   function end(outcome) {
@@ -151,6 +159,7 @@ export function dmCallBackend(context) {
     }
     const call = startCall("incoming", peerAccountId, "ringing");
     context.emit(DM_CALL_INCOMING_EVENT, {
+      owner: owner(),
       callId: call.callId,
       peerAccountId,
       ringingSinceMs: call.startedAtMs,
@@ -177,6 +186,7 @@ export function dmCallBackend(context) {
 
   const commands = {
     dm_call_start(args) {
+      checkOwner(args);
       if (state.call !== null || context.state.voice.channel !== null) refuse("already_in_call");
       if (context.offline) refuse("dm_call_network_unavailable");
       const contacts = context.world.snapshot?.account?.contacts ?? [];
@@ -190,9 +200,10 @@ export function dmCallBackend(context) {
       state.mediaActive = true;
       friendAnswers(call);
       changed();
-      return view();
+      return { state: view(), initiation: { owner: owner(), callId: call.callId } };
     },
     dm_call_accept(args) {
+      checkOwner(args, true);
       const call = state.call;
       if (call?.callId !== args.callId || call.direction !== "incoming" || call.phase !== "ringing") {
         refuse("dm_call_unknown");
@@ -205,6 +216,7 @@ export function dmCallBackend(context) {
       return view();
     },
     dm_call_decline(args) {
+      checkOwner(args, true);
       const call = state.call;
       if (call?.callId !== args.callId || call.direction !== "incoming" || call.phase !== "ringing") {
         refuse("dm_call_unknown");
@@ -212,7 +224,8 @@ export function dmCallBackend(context) {
       during(call.callId, HANG_UP_SETTLE_MS, () => end("declined"));
       return view();
     },
-    dm_call_hang_up() {
+    dm_call_hang_up(args) {
+      checkOwner(args, true);
       const call = state.call;
       if (call !== null) {
         const outcome =
@@ -226,6 +239,7 @@ export function dmCallBackend(context) {
       return view();
     },
     dm_call_set_flags(args) {
+      checkOwner(args, true);
       if (!holdsSlot()) refuse("dm_call_not_in_call");
       state.muted = args.muted;
       state.deafened = args.deafened;

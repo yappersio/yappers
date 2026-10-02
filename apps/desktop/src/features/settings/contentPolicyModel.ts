@@ -3,6 +3,7 @@ import type {
   ContentResourcePolicyInput,
   ContentResourceSettings,
 } from "../../bridge/backend";
+import type { NativeSessionBinding } from "../../bridge/sessionBinding";
 
 export interface ContentSettingsDraft {
   enabled: boolean;
@@ -33,8 +34,10 @@ export function toDraft(settings: ContentResourceSettings): ContentSettingsDraft
 export function toInput(
   expectedRevision: number,
   draft: ContentSettingsDraft,
+  binding: NativeSessionBinding,
 ): ContentResourcePolicyInput {
   return {
+    binding,
     expectedRevision,
     enabled: draft.enabled,
     paused: draft.paused,
@@ -48,26 +51,6 @@ export function toInput(
     batteryCondition: draft.batteryCondition,
     retentionMs: Math.round(draft.retentionDays * 86_400_000),
   };
-}
-
-/**
- * Whether saving `draft` lets go of copies of other people's files that `settings` keeps now
- * (`enforce_content_custody`, which runs as the settings are saved): the disk or the content limit
- * is under what is kept (0 keeps none), or a retention is new or shorter, which releases the
- * copies unused for that long. Nothing kept, nothing to release.
- */
-export function releasesCopies(
-  settings: ContentResourceSettings,
-  draft: ContentSettingsDraft,
-): boolean {
-  if (settings.contentCount === 0) return false;
-  const input = toInput(settings.policyRevision, draft);
-  if (input.maxDiskBytes < settings.ciphertextBytes) return true;
-  if (input.maxContentCount < settings.contentCount) return true;
-  return (
-    input.retentionMs > 0 &&
-    (settings.retentionMs === 0 || input.retentionMs < settings.retentionMs)
-  );
 }
 
 export function numberValue(raw: string, min: number, max: number): number {

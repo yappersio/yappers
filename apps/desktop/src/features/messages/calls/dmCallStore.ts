@@ -8,7 +8,7 @@
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
-import type { DmCallState } from "../../../bridge/dmCallsBridge";
+import type { DmCallState, DmCallOwner, DmCallInitiation } from "../../../bridge/dmCallsBridge";
 
 import { IDLE_DM_CALL_STATE } from "./dmCallModel";
 
@@ -16,16 +16,23 @@ export type DmCallCommand = "start" | "accept" | "decline" | "hangUp" | "flags";
 
 export interface DmCallSessionState {
   accountId: string | null;
+  activation: number;
+  current(): boolean;
+  acceptsOwner(owner: DmCallOwner): boolean;
   /** The call and its media as the backend last said. */
   state: DmCallState;
   /** The newest generation whose state has landed. */
   appliedGeneration: number;
   /** The command in flight; the call controls wait while one runs. */
   pending: DmCallCommand | null;
+  pendingOwner: DmCallOwner | null;
+  initiated: DmCallInitiation | null;
+  setPendingOwner(owner: DmCallOwner): void;
+  noteInitiated(receipt: DmCallInitiation): void;
   /** Whether the device was muted when it deafened, which undeafening restores. */
   mutedBeforeDeafen: boolean;
   /** Resets the session for `accountId` (`null`: no account), nothing in a call. */
-  activateAccount(accountId: string | null): void;
+  activateAccount(accountId: string | null, current?: () => boolean, acceptsOwner?: (owner: DmCallOwner) => boolean): void;
   applyState(generation: number, state: DmCallState): void;
   begin(command: DmCallCommand): void;
   finish(): void;
@@ -43,26 +50,39 @@ export function nextDmCallGeneration(): number {
 }
 
 export function createDmCallStore(): DmCallStore {
+  let activation = 0;
   return createStore<DmCallSessionState>()((set) => ({
     accountId: null,
+    activation: 0,
+    current: () => false,
+    acceptsOwner: () => false,
     state: IDLE_DM_CALL_STATE,
     appliedGeneration: 0,
     pending: null,
+    pendingOwner: null,
+    initiated: null,
     mutedBeforeDeafen: false,
-    activateAccount: (accountId) =>
+    activateAccount: (accountId, current = () => accountId !== null, acceptsOwner = (owner) => owner.accountId === accountId) =>
       set({
         accountId,
+        activation: ++activation,
+        current,
+        acceptsOwner,
         state: IDLE_DM_CALL_STATE,
         appliedGeneration: 0,
         pending: null,
+        pendingOwner: null,
+        initiated: null,
         mutedBeforeDeafen: false,
       }),
     applyState: (generation, state) =>
       set((current) =>
         generation > current.appliedGeneration ? { state, appliedGeneration: generation } : current,
       ),
-    begin: (pending) => set({ pending }),
-    finish: () => set({ pending: null }),
+    begin: (pending) => set({ pending, pendingOwner: null, initiated: null }),
+    setPendingOwner: (pendingOwner) => set({ pendingOwner }),
+    noteInitiated: (initiated) => set({ initiated }),
+    finish: () => set({ pending: null, pendingOwner: null }),
     setMutedBeforeDeafen: (mutedBeforeDeafen) => set({ mutedBeforeDeafen }),
   }));
 }

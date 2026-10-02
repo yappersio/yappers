@@ -6,6 +6,8 @@
 // (`callMessages.ts`).
 
 import { useEffect, useRef } from "react";
+import { currentDeviceSessions } from "../../../state/session/currentSession";
+import { matchesSessionIdentity } from "../../../bridge/sessionBinding";
 
 import { notificationPreferencesStore } from "../../../app/notifications/notificationPreferences";
 import { soundPlayer } from "../../../app/notifications/notificationSounds";
@@ -90,8 +92,14 @@ export function useDmCallOwner(accountId: string): void {
   useEffect(() => {
     const owner = ownerRef.current;
     if (owner === null) return;
-    owner.start(accountId);
-    return () => owner.stop();
+    const update = () => {
+      const session = currentDeviceSessions.getSnapshot();
+      if (session === null || session.accountId !== accountId) owner.stop();
+      else owner.start(accountId, { current: session.current, locked: session.locked,
+        accepts: (binding) => matchesSessionIdentity(binding, session) });
+    };
+    const stop = currentDeviceSessions.subscribe(update); update();
+    return () => { stop(); owner.stop(); };
   }, [accountId]);
 
   useEffect(

@@ -15,6 +15,7 @@ import type {
 import type { MessageCatalog } from "../../../i18n/types";
 
 export const IDLE_DM_CALL_STATE: DmCallState = {
+  owner: null,
   call: null,
   mediaActive: false,
   mediaError: null,

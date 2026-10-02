@@ -157,6 +157,8 @@ pub fn run() {
             commands::clear_conversation_history,
             commands::get_recent_activity,
             commands::get_content_resource_settings,
+            commands::preview_content_resource_settings,
+            commands::current_device_revocation,
             commands::update_content_resource_settings,
             commands::get_activity_page,
             commands::retry_delivery,

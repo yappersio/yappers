@@ -41,6 +41,8 @@
 //! one DM call at a time: a ring that arrives while it holds a DM call or
 //! rings for another is answered busy.
 
+#[cfg(test)]
+mod authority_tests;
 mod link;
 #[cfg(test)]
 mod memory;
@@ -54,7 +56,7 @@ use std::{
 };
 
 use hub_core::{
-    ids::{AccountId, AudioSessionId, IrohEndpointId},
+    ids::{AccountId, AudioSessionId, DeviceId, IrohEndpointId},
     manifest::ActiveDeviceEntry,
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
@@ -63,7 +65,7 @@ use hub_net::{
     live_audio::{CallSignal, LiveAudioClient, LiveAudioSession},
 };
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{broadcast, mpsc, watch},
     task::JoinHandle,
     time::{Instant, sleep_until, timeout},
 };
@@ -72,8 +74,10 @@ use tokio_util::sync::CancellationToken;
 use link::{LinkCommand, LinkEvent, LinkId, RingSession};
 
 use crate::{
-    HubApp, HubAudioAuthority, LiveAudioMediaIo,
-    audio_runtime::{RingTargetsError, dm_call_ring_targets, prepare_ring},
+    HubApp, HubAudioAuthority, LiveAudioMediaIo, StateInvalidation, StateInvalidationScope,
+    audio_runtime::{
+        RingTargetsError, dm_call_current_authority, dm_call_ring_targets, prepare_ring,
+    },
 };
 
 /// How long a call rings before its caller gives up.
@@ -88,6 +92,23 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// A DM call's id: the live-audio session id every device it rings shares.
 pub type DmCallId = AudioSessionId;
+
+/// A local transport attachment lifetime, never signed or persisted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmCallOwner {
+    pub account_id: AccountId,
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    pub attachment: u64,
+}
+
+/// A local explanation only; a remote private block is never inferred.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmCallEndReason {
+    BlockedLocally,
+    ContactEnded,
+    AuthorityChanged,
+}
 
 /// Where this device's DM calls dial a callee device, by its endpoint id.
 pub type DmCallAddresses = Arc<dyn Fn(IrohEndpointId) -> Option<IrohEndpointAddr> + Send + Sync>;
@@ -112,6 +133,7 @@ pub enum DmCallPhase {
 /// This device's current DM call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DmCallView {
+    pub owner: DmCallOwner,
     pub call_id: DmCallId,
     pub peer_account_id: AccountId,
     pub direction: DmCallDirection,
@@ -153,6 +175,8 @@ pub enum DmCallOutcome {
 /// One ended DM call, for this device's call log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DmCallRecord {
+    pub owner: DmCallOwner,
+    pub end_reason: Option<DmCallEndReason>,
     pub call_id: DmCallId,
     pub peer_account_id: AccountId,
     pub direction: DmCallDirection,
@@ -206,6 +230,30 @@ pub(crate) enum RingTarget {
 }
 
 impl DmCallTransport {
+    fn owner(&self, attachment: u64) -> DmCallOwner {
+        match self {
+            Self::Live(live) => DmCallOwner {
+                account_id: live.account_id,
+                device_id: live.device.device_id(),
+                device_generation: live.device.generation(),
+                attachment,
+            },
+            #[cfg(test)]
+            Self::Memory(memory) => DmCallOwner {
+                account_id: memory.account_id(),
+                device_id: memory.device_id(),
+                device_generation: 1,
+                attachment,
+            },
+        }
+    }
+    fn authority(&self) -> Option<(AccountId, Arc<DeviceKeyBundle>)> {
+        match self {
+            Self::Live(live) => Some((live.account_id, Arc::clone(&live.device))),
+            #[cfg(test)]
+            Self::Memory(_) => None,
+        }
+    }
     const fn account_id(&self) -> AccountId {
         match self {
             Self::Live(live) => live.account_id,
@@ -493,6 +541,15 @@ impl DmCallUseCases {
         *self.runtime().view.borrow()
     }
 
+    #[must_use]
+    pub fn owner(&self) -> Option<DmCallOwner> {
+        let state = self.runtime().state();
+        state
+            .transport
+            .as_ref()
+            .map(|(attachment, transport)| transport.owner(*attachment))
+    }
+
     /// Follows this device's current DM call.
     #[must_use]
     pub fn subscribe(&self) -> watch::Receiver<Option<DmCallView>> {
@@ -519,22 +576,51 @@ impl DmCallUseCases {
         peer_account_id: AccountId,
         media: LiveAudioMediaIo,
     ) -> Result<DmCallView, DmCallError> {
-        let transport = {
+        let owner = self.owner().ok_or(DmCallError::NetworkUnavailable)?;
+        self.start_for_owner(owner, peer_account_id, media)
+    }
+
+    pub fn start_for_owner(
+        &self,
+        expected: DmCallOwner,
+        peer_account_id: AccountId,
+        media: LiveAudioMediaIo,
+    ) -> Result<DmCallView, DmCallError> {
+        // Listen before the first authority read: a decision racing it remains queued.
+        let invalidations = self.app.subscribe_state_invalidations();
+        let peer_authority = self.app.subscribe_peer_authority_changes();
+        let (attachment, transport) = {
             let state = self.runtime().state();
             self.require_free_slot(&state)?;
             state
                 .transport
                 .as_ref()
-                .map(|(_, transport)| Arc::clone(transport))
-                .filter(|transport| !transport.is_closed())
+                .map(|(attachment, transport)| (*attachment, Arc::clone(transport)))
+                .filter(|(_, transport)| !transport.is_closed())
                 .ok_or(DmCallError::NetworkUnavailable)?
         };
+        let owner = transport.owner(attachment);
+        if owner != expected {
+            return Err(DmCallError::UnknownCall);
+        }
+        let authority = transport.authority();
+        if let Some((account, device)) = &authority {
+            dm_call_current_authority(&self.app, *account, device, peer_account_id).map_err(
+                |reason| match reason {
+                    DmCallEndReason::BlockedLocally | DmCallEndReason::ContactEnded => {
+                        DmCallError::NotAContact
+                    }
+                    DmCallEndReason::AuthorityChanged => DmCallError::Unavailable,
+                },
+            )?;
+        }
         if peer_account_id == transport.account_id() {
             return Err(DmCallError::NotAContact);
         }
         let targets = transport.targets(&self.app, peer_account_id)?;
         let call_id = fresh_call_id()?;
         let view = DmCallView {
+            owner,
             call_id,
             peer_account_id,
             direction: DmCallDirection::Outgoing,
@@ -547,6 +633,13 @@ impl DmCallUseCases {
         {
             let mut state = self.runtime().state();
             self.require_free_slot(&state)?;
+            if !state
+                .transport
+                .as_ref()
+                .is_some_and(|(current, _)| *current == attachment)
+            {
+                return Err(DmCallError::NetworkUnavailable);
+            }
             state.call = Some(ActiveCall {
                 view,
                 holds_slot: true,
@@ -554,7 +647,14 @@ impl DmCallUseCases {
             });
             self.runtime().publish(&state);
         }
-        let call = Call::new(&self.app, view, Some(media));
+        let call = Call::new(
+            &self.app,
+            view,
+            Some(media),
+            authority,
+            invalidations,
+            peer_authority,
+        );
         tokio::spawn(call.run_outgoing(transport, targets, receiver));
         Ok(view)
     }
@@ -566,12 +666,37 @@ impl DmCallUseCases {
         call_id: DmCallId,
         media: LiveAudioMediaIo,
     ) -> Result<DmCallView, DmCallError> {
+        let owner = self
+            .current()
+            .filter(|view| view.call_id == call_id)
+            .map(|view| view.owner)
+            .ok_or(DmCallError::UnknownCall)?;
+        self.accept_for_owner(owner, call_id, media)
+    }
+
+    pub fn accept_for_owner(
+        &self,
+        owner: DmCallOwner,
+        call_id: DmCallId,
+        media: LiveAudioMediaIo,
+    ) -> Result<DmCallView, DmCallError> {
         let mut state = self.runtime().state();
+        if !state
+            .transport
+            .as_ref()
+            .is_some_and(|(attachment, transport)| transport.owner(*attachment) == owner)
+        {
+            return Err(DmCallError::UnknownCall);
+        }
         let in_voice_channel = self.app.scoped_rooms().local_voice_channel().is_some();
         let call = state
             .call
             .as_mut()
-            .filter(|call| call.view.call_id == call_id && is_ringing_here(call.view))
+            .filter(|call| {
+                call.view.call_id == call_id
+                    && call.view.owner == owner
+                    && is_ringing_here(call.view)
+            })
             .ok_or(DmCallError::UnknownCall)?;
         if in_voice_channel {
             return Err(DmCallError::AlreadyInCall);
@@ -588,11 +713,27 @@ impl DmCallUseCases {
 
     /// Declines call `call_id`, which rings here.
     pub fn decline(&self, call_id: DmCallId) -> Result<(), DmCallError> {
+        let owner = self
+            .current()
+            .filter(|view| view.call_id == call_id)
+            .map(|view| view.owner)
+            .ok_or(DmCallError::UnknownCall)?;
+        self.decline_for_owner(owner, call_id)
+    }
+    pub fn decline_for_owner(
+        &self,
+        owner: DmCallOwner,
+        call_id: DmCallId,
+    ) -> Result<(), DmCallError> {
         let state = self.runtime().state();
         state
             .call
             .as_ref()
-            .filter(|call| call.view.call_id == call_id && is_ringing_here(call.view))
+            .filter(|call| {
+                call.view.call_id == call_id
+                    && call.view.owner == owner
+                    && is_ringing_here(call.view)
+            })
             .ok_or(DmCallError::UnknownCall)?
             .commands
             .send(CallCommand::Decline)
@@ -605,6 +746,24 @@ impl DmCallUseCases {
         if let Some(call) = self.runtime().state().call.as_ref() {
             let _ = call.commands.send(CallCommand::HangUp);
         }
+    }
+
+    /// IPC rollback/user actions target one captured call, never whichever call
+    /// replaced it while a platform device operation was outstanding.
+    pub fn hang_up_for_owner(
+        &self,
+        owner: DmCallOwner,
+        call_id: DmCallId,
+    ) -> Result<(), DmCallError> {
+        let state = self.runtime().state();
+        let call = state
+            .call
+            .as_ref()
+            .filter(|call| call.view.owner == owner && call.view.call_id == call_id)
+            .ok_or(DmCallError::UnknownCall)?;
+        call.commands
+            .send(CallCommand::HangUp)
+            .map_err(|_| DmCallError::UnknownCall)
     }
 
     fn require_free_slot(&self, state: &DmCallState) -> Result<(), DmCallError> {
@@ -640,9 +799,40 @@ fn incoming_ring(
     peer_account_id: AccountId,
     call_id: DmCallId,
 ) {
+    let invalidations = app.subscribe_state_invalidations();
+    let peer_authority = app.subscribe_peer_authority_changes();
+    if session
+        .authority()
+        .is_some_and(|authority| authority.revalidate().is_err())
+    {
+        drop(session);
+        return;
+    }
+    let authority = session
+        .authority()
+        .map(|authority| (authority.local_account_id(), authority.local_device()));
+    if let Some((account, device)) = &authority
+        && dm_call_current_authority(app, *account, device, peer_account_id).is_err()
+    {
+        drop(session);
+        return;
+    }
     let runtime = &app.dm_calls;
+    let Some(owner) = app.dm_calls().owner() else {
+        drop(session);
+        return;
+    };
+    if authority.as_ref().is_some_and(|(account, device)| {
+        *account != owner.account_id
+            || device.device_id() != owner.device_id
+            || device.generation() != owner.device_generation
+    }) {
+        drop(session);
+        return;
+    }
     let now_ms = wall_ms();
     let view = DmCallView {
+        owner,
         call_id,
         peer_account_id,
         direction: DmCallDirection::Incoming,
@@ -653,6 +843,15 @@ fn incoming_ring(
     };
     let receiver = {
         let mut state = runtime.state();
+        if !state
+            .transport
+            .as_ref()
+            .is_some_and(|(current, _)| *current == owner.attachment)
+        {
+            drop(state);
+            drop(session);
+            return;
+        }
         // Busy only for a DM call this device holds or rings for: a Space voice channel it is in
         // does not answer the ring busy (accepting it leaves the channel first).
         if state.call.is_some() {
@@ -671,6 +870,8 @@ fn incoming_ring(
     let Some(receiver) = receiver else {
         link::answer_busy(session);
         runtime.record(DmCallRecord {
+            owner,
+            end_reason: None,
             call_id,
             peer_account_id,
             direction: DmCallDirection::Incoming,
@@ -682,7 +883,7 @@ fn incoming_ring(
         });
         return;
     };
-    let call = Call::new(app, view, None);
+    let call = Call::new(app, view, None, authority, invalidations, peer_authority);
     tokio::spawn(call.run_incoming(session, receiver));
 }
 
@@ -708,10 +909,26 @@ struct Call {
     /// Outgoing: whether a callee device rang, and whether one was busy.
     rang: bool,
     busy: bool,
+    authority: Option<(AccountId, Arc<DeviceKeyBundle>)>,
+    invalidations: broadcast::Receiver<StateInvalidation>,
+    invalidations_open: bool,
+    peer_authority: broadcast::Receiver<AccountId>,
+    peer_authority_open: bool,
+    link_authorities: BTreeMap<LinkId, HubAudioAuthority>,
+    end_reason: Option<DmCallEndReason>,
+    pending_dials: usize,
+    lost_ring_authority: bool,
 }
 
 impl Call {
-    fn new(app: &Arc<HubApp>, view: DmCallView, media: Option<LiveAudioMediaIo>) -> Self {
+    fn new(
+        app: &Arc<HubApp>,
+        view: DmCallView,
+        media: Option<LiveAudioMediaIo>,
+        authority: Option<(AccountId, Arc<DeviceKeyBundle>)>,
+        invalidations: broadcast::Receiver<StateInvalidation>,
+        peer_authority: broadcast::Receiver<AccountId>,
+    ) -> Self {
         let (event_sender, events) = mpsc::unbounded_channel();
         Self {
             app: Arc::clone(app),
@@ -727,12 +944,24 @@ impl Call {
             dials: Vec::new(),
             rang: false,
             busy: false,
+            authority,
+            invalidations,
+            invalidations_open: true,
+            peer_authority,
+            peer_authority_open: true,
+            link_authorities: BTreeMap::new(),
+            end_reason: None,
+            pending_dials: 0,
+            lost_ring_authority: false,
         }
     }
 
     fn add_link(&mut self, session: RingSession) -> LinkId {
         let id = self.next_link;
         self.next_link += 1;
+        if let Some(authority) = session.authority() {
+            self.link_authorities.insert(id, authority.clone());
+        }
         let commands = link::spawn(id, session, self.event_sender.clone());
         self.links.insert(id, commands);
         id
@@ -751,6 +980,113 @@ impl Call {
         }
     }
 
+    fn recheck(&mut self, link: Option<LinkId>) -> Result<(), DmCallOutcome> {
+        let mut reason = self.authority.as_ref().and_then(|(account, device)| {
+            dm_call_current_authority(&self.app, *account, device, self.view.peer_account_id).err()
+        });
+        if reason.is_none()
+            && link
+                .or(self.winner)
+                .and_then(|link| self.link_authorities.get(&link))
+                .is_some_and(|authority| authority.revalidate().is_err())
+        {
+            reason = Some(DmCallEndReason::AuthorityChanged);
+        }
+        if reason.is_none() && self.winner.is_none() && link.is_none() {
+            let invalid: Vec<_> = self
+                .link_authorities
+                .iter()
+                .filter(|(id, authority)| {
+                    self.links.contains_key(id) && authority.revalidate().is_err()
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            let removed = !invalid.is_empty();
+            self.retire_ring_links(&invalid);
+            if removed && self.links.is_empty() && self.pending_dials == 0 {
+                reason = Some(DmCallEndReason::AuthorityChanged);
+            }
+        }
+        if let Some(reason) = reason {
+            self.end_reason = Some(reason);
+            if self.winner.is_none() {
+                self.signal_all(if self.view.direction == DmCallDirection::Outgoing {
+                    CallSignal::Cancel
+                } else {
+                    CallSignal::Decline
+                });
+            }
+            Err(if self.connected.is_some() {
+                DmCallOutcome::Completed
+            } else {
+                DmCallOutcome::Cancelled
+            })
+        } else {
+            Ok(())
+        }
+    }
+
+    fn retire_ring_links(&mut self, invalid: &[LinkId]) {
+        for id in invalid {
+            self.links.remove(id);
+            self.link_authorities.remove(id);
+        }
+        self.lost_ring_authority |= !invalid.is_empty();
+    }
+    fn dial_finished(&mut self, session: Option<RingSession>) {
+        self.pending_dials -= 1;
+        if let Some(session) = session {
+            if session
+                .authority()
+                .is_some_and(|authority| authority.revalidate().is_err())
+            {
+                self.lost_ring_authority = true;
+                return;
+            }
+            self.add_link(session);
+        }
+    }
+
+    fn invalidated(
+        &mut self,
+        event: Result<StateInvalidation, broadcast::error::RecvError>,
+    ) -> Result<(), DmCallOutcome> {
+        match event {
+            Ok(event)
+                if event.account_id == self.view.owner.account_id
+                    && event.scopes.as_slice().iter().any(|scope| {
+                        matches!(
+                            scope,
+                            StateInvalidationScope::AccountProjection
+                                | StateInvalidationScope::NetworkRoutes
+                        )
+                    }) =>
+            {
+                self.recheck(None)
+            }
+            Err(broadcast::error::RecvError::Lagged(_)) => self.recheck(None),
+            Err(broadcast::error::RecvError::Closed) => {
+                self.invalidations_open = false;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+    fn peer_changed(
+        &mut self,
+        event: Result<AccountId, broadcast::error::RecvError>,
+    ) -> Result<(), DmCallOutcome> {
+        match event {
+            Ok(peer) if peer == self.view.peer_account_id => self.recheck(None),
+            Err(broadcast::error::RecvError::Lagged(_)) => self.recheck(None),
+            Err(broadcast::error::RecvError::Closed) => {
+                self.peer_authority_open = false;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn update(&mut self, change: impl FnOnce(&mut DmCallView)) {
         change(&mut self.view);
         let view = self.view;
@@ -766,6 +1102,7 @@ impl Call {
         link: LinkId,
         command: fn(LiveAudioMediaIo) -> LinkCommand,
     ) -> Result<(), DmCallOutcome> {
+        self.recheck(Some(link))?;
         let media = self.media.take().ok_or(DmCallOutcome::Failed)?;
         self.media_stop = Some(media.stop_token().clone());
         self.send(link, command(media));
@@ -784,8 +1121,12 @@ impl Call {
         targets: Vec<RingTarget>,
         mut commands: mpsc::UnboundedReceiver<CallCommand>,
     ) {
+        if let Err(outcome) = self.recheck(None) {
+            self.finish(outcome);
+            return;
+        }
         let (dialed_sender, mut dialed) = mpsc::unbounded_channel();
-        let mut dialing = targets.len();
+        self.pending_dials = targets.len();
         for target in targets {
             let dial = Arc::clone(&transport).dial(
                 Arc::clone(&self.app),
@@ -802,7 +1143,10 @@ impl Call {
         drop(transport);
         let deadline = Instant::now() + DM_CALL_RING_TIMEOUT;
         let outcome = loop {
-            if self.winner.is_none() && dialing == 0 && self.links.is_empty() {
+            if self.winner.is_none() && self.pending_dials == 0 && self.links.is_empty() {
+                if self.lost_ring_authority {
+                    self.end_reason = Some(DmCallEndReason::AuthorityChanged);
+                }
                 break if self.busy {
                     DmCallOutcome::Busy
                 } else if self.rang {
@@ -812,19 +1156,25 @@ impl Call {
                 };
             }
             tokio::select! {
-                session = dialed.recv(), if dialing > 0 => {
-                    dialing -= 1;
-                    if let Some(Some(session)) = session {
-                        self.add_link(session);
-                    }
+                peer=self.peer_authority.recv(),if self.peer_authority_open=>{
+                    if let Err(outcome)=self.peer_changed(peer){break outcome;}
+                }
+                event=self.invalidations.recv(),if self.invalidations_open=>{
+                    if let Err(outcome)=self.invalidated(event){break outcome;}
+                }
+                session = dialed.recv(), if self.pending_dials > 0 => {
+                    if let Err(outcome)=self.recheck(None){break outcome;}
+                    self.dial_finished(session.flatten());
                 }
                 Some((link, event)) = self.events.recv() => {
+                    if let Err(outcome)=self.recheck(None){break outcome;}
                     if let Some(outcome) = self.outgoing_event(link, event) {
                         break outcome;
                     }
                 }
                 command = commands.recv() => match command {
                     Some(CallCommand::HangUp | CallCommand::Shutdown) | None => {
+                        if let Err(outcome)=self.recheck(None){break outcome;}
                         break self.hang_up();
                     }
                     Some(CallCommand::Accept(_) | CallCommand::Decline) => {}
@@ -835,6 +1185,9 @@ impl Call {
                 }
             }
         };
+        // Queued successful dials own connections too; release them before the
+        // record sink performs any filesystem work.
+        drop(dialed);
         self.finish(outcome);
     }
 
@@ -843,11 +1196,20 @@ impl Call {
             return None;
         }
         if self.winner == Some(link) {
+            if matches!(
+                event,
+                LinkEvent::MediaEnded {
+                    authority_changed: true,
+                    ..
+                }
+            ) {
+                self.end_reason = Some(DmCallEndReason::AuthorityChanged);
+            }
             return match event {
-                LinkEvent::MediaEnded { failed: true } | LinkEvent::Closed => {
+                LinkEvent::MediaEnded { failed: true, .. } | LinkEvent::Closed => {
                     Some(DmCallOutcome::Failed)
                 }
-                LinkEvent::MediaEnded { failed: false } => Some(DmCallOutcome::Completed),
+                LinkEvent::MediaEnded { failed: false, .. } => Some(DmCallOutcome::Completed),
                 LinkEvent::Signal(_) => None,
             };
         }
@@ -896,24 +1258,39 @@ impl Call {
         session: RingSession,
         mut commands: mpsc::UnboundedReceiver<CallCommand>,
     ) {
+        if let Err(outcome) = self.recheck(None) {
+            self.finish(outcome);
+            return;
+        }
         let link = self.add_link(session);
         self.send(link, LinkCommand::Signal(CallSignal::Ringing));
         let deadline = Instant::now() + DM_CALL_RING_TIMEOUT + CALLEE_RING_GRACE;
         let outcome = loop {
             tokio::select! {
+                peer=self.peer_authority.recv(),if self.peer_authority_open=>{
+                    if let Err(outcome)=self.peer_changed(peer){break outcome;}
+                }
+                event=self.invalidations.recv(),if self.invalidations_open=>{
+                    if let Err(outcome)=self.invalidated(event){break outcome;}
+                }
                 Some((link, event)) = self.events.recv() => {
+                    if let Err(outcome)=self.recheck(Some(link)){break outcome;}
                     if let Some(outcome) = self.incoming_event(link, event) {
                         break outcome;
                     }
                 }
-                command = commands.recv() => match (command, self.view.phase) {
+                command = commands.recv() => {
+                    if let Err(outcome)=self.recheck(Some(link)){break outcome;}
+                    match (command, self.view.phase) {
                     (Some(CallCommand::Accept(media)), DmCallPhase::Ringing) => {
+                        if let Err(outcome)=self.recheck(Some(link)){break outcome;}
                         self.send(link, LinkCommand::Signal(CallSignal::Accept));
                         self.media = Some(media);
                         self.update(|view| view.phase = DmCallPhase::Connecting);
                     }
                     // The caller hears the connection close.
                     (Some(CallCommand::Shutdown), DmCallPhase::Ringing) => {
+                        if let Err(outcome)=self.recheck(Some(link)){break outcome;}
                         break DmCallOutcome::Missed;
                     }
                     (Some(CallCommand::Decline | CallCommand::HangUp) | None, DmCallPhase::Ringing) => {
@@ -933,7 +1310,7 @@ impl Call {
                         break DmCallOutcome::Completed;
                     }
                     (Some(CallCommand::Accept(_) | CallCommand::Decline), _) => {}
-                },
+                }},
                 () = sleep_until(deadline), if self.winner.is_none() => {
                     break if matches!(self.view.phase, DmCallPhase::Ringing) {
                         DmCallOutcome::Missed
@@ -959,11 +1336,19 @@ impl Call {
             LinkEvent::Signal(CallSignal::AnsweredElsewhere) => {
                 Some(DmCallOutcome::AnsweredElsewhere)
             }
-            LinkEvent::MediaEnded { failed } if self.winner == Some(link) => Some(if failed {
-                DmCallOutcome::Failed
-            } else {
-                DmCallOutcome::Completed
-            }),
+            LinkEvent::MediaEnded {
+                failed,
+                authority_changed,
+            } if self.winner == Some(link) => {
+                if authority_changed {
+                    self.end_reason = Some(DmCallEndReason::AuthorityChanged);
+                }
+                Some(if failed {
+                    DmCallOutcome::Failed
+                } else {
+                    DmCallOutcome::Completed
+                })
+            }
             // The caller vanished, or sent what a caller never sends.
             _ => Some(match self.view.phase {
                 DmCallPhase::Ringing => DmCallOutcome::Missed,
@@ -984,6 +1369,8 @@ impl Call {
         self.media = None;
         self.links.clear();
         let record = DmCallRecord {
+            owner: self.view.owner,
+            end_reason: self.end_reason,
             call_id: self.view.call_id,
             peer_account_id: self.view.peer_account_id,
             direction: self.view.direction,

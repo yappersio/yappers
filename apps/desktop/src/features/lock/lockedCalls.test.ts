@@ -25,7 +25,7 @@ function call(overrides: Partial<DmCall> = {}): DmCall {
 }
 
 function dm(overrides: Partial<DmCallState> = {}): DmCallState {
-  return { call: null, mediaActive: false, mediaError: null, muted: false, deafened: false, ...overrides };
+  return { owner: null, call: null, mediaActive: false, mediaError: null, muted: false, deafened: false, ...overrides };
 }
 
 function voice(muted = false): ScopedVoiceState {

@@ -731,6 +731,7 @@ async fn content_resource_settings_update_unknown_overrides_and_persist() {
 
     let input = serde_json::from_value(serde_json::json!({
         "expectedRevision": 0,
+        "binding": initial["binding"],
         "enabled": true,
         "paused": false,
         "maxDiskBytes": 1_073_741_824_u64,
@@ -761,6 +762,7 @@ async fn content_resource_settings_update_unknown_overrides_and_persist() {
     // Test round 1, T38: 0 concurrent transfers means never.
     let input = serde_json::from_value(serde_json::json!({
         "expectedRevision": 1,
+        "binding": reloaded["binding"],
         "enabled": true,
         "paused": false,
         "maxDiskBytes": 1_073_741_824_u64,

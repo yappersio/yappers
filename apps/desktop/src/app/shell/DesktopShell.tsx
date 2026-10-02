@@ -12,6 +12,7 @@ import type { AccountSnapshot, AppSnapshot } from "../../bridge/backend";
 import { ManagedBackgroundLifecycleOwner } from "../../features/messages/appearance/ManagedBackgroundLifecycleOwner";
 import { DmCallIncomingHost } from "../../features/messages/calls/DmCallIncomingCard";
 import { useDmCallOwner } from "../../features/messages/calls/useDmCallOwner";
+import { CurrentDeviceRevocationOwner } from "../../features/devices/CurrentDeviceRevocation";
 import { conversationStore } from "../../features/messages/conversationStore";
 import { ScreenShareNoticeHost } from "../../features/screenShare/ScreenShareNoticeHost";
 import { useScreenShareOwner } from "../../features/screenShare/screenShareOwner";
@@ -136,6 +137,7 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
   return (
     <>
       <ManagedBackgroundLifecycleOwner />
+      <CurrentDeviceRevocationOwner />
       <NotificationOwner accountId={account.accountId} />
       <OpenIntentDispatcher accountId={account.accountId} revision={revision} />
       <DmCallIncomingHost accountId={account.accountId} />

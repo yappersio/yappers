@@ -219,6 +219,25 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("captured owner during arbitration", () => {
+  it("does not end the source call or act after ownership changes in confirmation", async () => {
+    let current = true;
+    const h = harness({ dm: callState(IN_CALL), whileAsking: () => { current = false; } });
+    const act = vi.fn(async () => "new call");
+    expect(await h.arbiter.run(CALL_KENJI, h.voiceSide, act, () => current)).toEqual({ status: "cancelled" });
+    expect(h.order).toEqual([]); expect(act).not.toHaveBeenCalled();
+  });
+  it("rechecks ownership after waiting for a source voice command, before leaving it", async () => {
+    let current = true;
+    const h = harness({ voice: voiceIn(LOUNGE), dm: callState(RING), voicePending: true });
+    const act = vi.fn(async () => "new call");
+    const running = h.arbiter.run(ACCEPT, h.voiceSide, act, () => current);
+    current = false; h.setVoicePending(false);
+    expect(await running).toEqual({ status: "cancelled" });
+    expect(h.order).toEqual([]); expect(act).not.toHaveBeenCalled(); expect(h.notices).toEqual([]);
+  });
+});
+
 describe("planCall: what an intent finds in the way", () => {
   const voice = voiceIn(LOUNGE);
 

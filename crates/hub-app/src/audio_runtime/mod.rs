@@ -35,7 +35,9 @@ pub use media_settings::VoiceMediaSettings;
 pub use responder::{
     HubLiveAudioResponder, IncomingAudioSession, IncomingAudioSessions, incoming_audio_responder,
 };
-pub(crate) use ring_admission::{RingTargetsError, dm_call_ring_targets, prepare_ring};
+pub(crate) use ring_admission::{
+    RingTargetsError, dm_call_current_authority, dm_call_ring_targets, prepare_ring,
+};
 pub use screen_share::{
     AnnouncedStream, EncodedVideoFrame, EncoderTargets, LiveShare, LiveViewer, LockStopped,
     PushOutcome, RelaySettings, ScreenShareError, ScreenShareState, ScreenShareUseCases, ShareEnd,

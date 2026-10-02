@@ -32,7 +32,9 @@ use crate::HubApp;
 mod custody;
 
 pub(crate) use custody::note_content_use;
-pub use custody::{ContentCustodyReport, enforce_content_custody};
+pub use custody::{
+    ContentCustodyPreview, ContentCustodyReport, enforce_content_custody, preview_content_custody,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContentResourceCondition {

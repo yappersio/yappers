@@ -351,6 +351,13 @@ mod inbound_admission;
 use inbound_admission::{InboundAcceptPool, KnownInboundEndpoints, PendingInboundAccept};
 
 impl HubApp {
+    /// DM calls share the same verified peer-authority wakeups as room sessions.
+    pub(crate) fn subscribe_peer_authority_changes(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<AccountId> {
+        self.scoped_room_runtime.authority_changes().subscribe()
+    }
+
     /// Pure contact imports may not publish an account projection. Wake room
     /// admission only when their successful commit changed peer authority.
     pub(crate) fn notify_scoped_peer_authority_changed(

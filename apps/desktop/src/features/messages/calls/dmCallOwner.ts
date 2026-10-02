@@ -12,9 +12,11 @@
 
 import type {
   DmCallIncoming,
-  DmCallLogEntry,
+  DmCallEnded,
+  DmCallOwner as DmCallSourceOwner,
   DmCallState,
 } from "../../../bridge/dmCallsBridge";
+import { dmCallOwnerKey } from "../../../bridge/dmCallsBridge";
 import type { NotificationPreferences } from "../../../app/notifications/notificationPreferences";
 import type { OsNotifier } from "../../../app/notifications/osNotifier";
 import type { MessageCatalog } from "../../../i18n/types";
@@ -34,7 +36,7 @@ export interface DmCallOwnerDependencies {
   logStore: DmCallLogStore;
   listenChanged(onChanged: (state: DmCallState) => void): Promise<() => void>;
   listenIncoming(onIncoming: (ring: DmCallIncoming) => void): Promise<() => void>;
-  listenEnded(onEnded: (entry: DmCallLogEntry) => void): Promise<() => void>;
+  listenEnded(onEnded: (entry: DmCallEnded) => void): Promise<() => void>;
   /** Reads the call state again into the store. */
   refresh(): Promise<void>;
   ringer: DmCallRinger;
@@ -51,7 +53,7 @@ export interface DmCallOwnerDependencies {
 }
 
 export interface DmCallOwner {
-  start(accountId: string): void;
+  start(accountId: string, ownership?: { current(): boolean; accepts(owner: DmCallSourceOwner): boolean; locked?: boolean }): void;
   stop(): void;
 }
 
@@ -68,20 +70,24 @@ export function createDmCallOwner(deps: DmCallOwnerDependencies): DmCallOwner {
     deps.logStore.getState().activateAccount(null);
   }
 
-  function handleIncoming(ring: DmCallIncoming) {
+  function handleIncoming(ring: DmCallIncoming, locked = false) {
     const preferences = deps.preferences();
     if (!incomingCallToast(preferences, deps.attended())) return;
     deps.notifier.show(
       incomingCallNotice(
         deps.messages().calls,
         deps.peerName(ring.peerAccountId),
-        preferences.showContent,
+        preferences.showContent && !locked,
       ),
     );
   }
 
-  function handleEnded(entry: DmCallLogEntry) {
+  function handleEnded({ entry, reason }: DmCallEnded) {
     recordDmCallEnded(deps.logStore, entry);
+    if (reason !== null) {
+      deps.notify({ tone: "warning", title: deps.messages().calls.authorizationEnded[reason], dedupeKey: `dm-call:${entry.callId}` });
+      return;
+    }
     const kind = dmCallEndNotice(entry);
     if (kind === null) return;
     deps.notify({
@@ -91,13 +97,39 @@ export function createDmCallOwner(deps: DmCallOwnerDependencies): DmCallOwner {
     });
   }
 
-  function start(accountId: string) {
+  function start(accountId: string, ownership: { current(): boolean; accepts(owner: DmCallSourceOwner): boolean; locked?: boolean } =
+    { current: () => true, accepts: (owner: DmCallSourceOwner) => owner.accountId === accountId }) {
+    const previous = deps.store.getState();
+    const preserved = previous.accountId === accountId && previous.state.owner !== null &&
+      ownership.accepts(previous.state.owner) ? previous.state : null;
     stop();
     const runGeneration = generation;
-    const active = () => generation === runGeneration;
+    const active = () => generation === runGeneration && ownership.current();
     const { store } = deps;
-    store.getState().activateAccount(accountId);
+    store.getState().activateAccount(accountId, active, ownership.accepts);
+    // Preserve the anonymous lock-screen chip, but do not track old notices until a fresh event/read.
+    if (preserved !== null) store.getState().applyState(nextDmCallGeneration(), preserved);
     deps.logStore.getState().activateAccount(accountId);
+    const tracked = new Set<string>(), ended = new Set<string>();
+    const pendingEnds = new Map<string, DmCallEnded>();
+    let lastReceipt: string | null = null;
+    let newestAttachment = BigInt(preserved?.owner?.callSession ?? "0");
+    const currentAttachment = (owner: DmCallSourceOwner) => {
+      if (!ownership.accepts(owner) || BigInt(owner.callSession) < newestAttachment) return false;
+      newestAttachment = BigInt(owner.callSession); return true;
+    };
+    const key = (owner: DmCallSourceOwner, callId: string) => `${dmCallOwnerKey(owner)}:${callId}`;
+    function track(owner: DmCallSourceOwner, callId: string) {
+      const id = key(owner, callId); tracked.add(id);
+      if (tracked.size > 64) tracked.delete(tracked.values().next().value!);
+    }
+    function finish(event: DmCallEnded) {
+      const id = key(event.owner, event.entry.callId);
+      if (!tracked.has(id) || ended.has(id)) return;
+      ended.add(id); if (ended.size > 64) ended.delete(ended.values().next().value!);
+      if (ownership.locked) recordDmCallEnded(deps.logStore, event.entry);
+      else handleEnded(event);
+    }
 
     function keep(subscription: Promise<() => void>): Promise<void> {
       return subscription.then((unlisten) => {
@@ -110,7 +142,22 @@ export function createDmCallOwner(deps: DmCallOwnerDependencies): DmCallOwner {
       const call = store.getState().state.call;
       return call === null ? null : dmCallStage(call);
     };
-    unlisteners.push(store.subscribe(() => deps.ringer.follow(stage())));
+    unlisteners.push(store.subscribe(() => {
+      if (!active()) return;
+      const session = store.getState(), state = session.state;
+      if (session.initiated !== null && ownership.accepts(session.initiated.owner)) {
+        const receipt = key(session.initiated.owner, session.initiated.callId);
+        if (receipt !== lastReceipt) {
+          lastReceipt = receipt;
+          track(session.initiated.owner, session.initiated.callId);
+          const event = pendingEnds.get(receipt); pendingEnds.delete(receipt);
+          if (event !== undefined) finish(event);
+        }
+      }
+      if (session.pending !== "start") pendingEnds.clear();
+      if (state.owner !== null && currentAttachment(state.owner) && state.call !== null) track(state.owner, state.call.callId);
+      deps.ringer.follow(stage());
+    }));
     unlisteners.push(
       deps.onShown(() => {
         if (active()) void deps.refresh();
@@ -120,17 +167,30 @@ export function createDmCallOwner(deps: DmCallOwnerDependencies): DmCallOwner {
     void Promise.allSettled([
       keep(
         deps.listenChanged((state) => {
-          if (active()) store.getState().applyState(nextDmCallGeneration(), state);
+          if (!active()) return;
+          if (state.owner === null) { void deps.refresh(); return; }
+          if (currentAttachment(state.owner)) store.getState().applyState(nextDmCallGeneration(), state);
         }),
       ),
       keep(
         deps.listenIncoming((ring) => {
-          if (active()) handleIncoming(ring);
+          if (active() && currentAttachment(ring.owner)) { track(ring.owner, ring.callId); handleIncoming(ring, ownership.locked); }
         }),
       ),
       keep(
-        deps.listenEnded((entry) => {
-          if (active()) handleEnded(entry);
+        deps.listenEnded((event) => {
+          if (!active() || !ownership.accepts(event.owner)) return;
+          const id = key(event.owner, event.entry.callId);
+          if (!tracked.has(id)) {
+            const session = store.getState();
+            if (session.pending === "start" && session.pendingOwner !== null && event.entry.direction === "outgoing" &&
+              dmCallOwnerKey(session.pendingOwner) === dmCallOwnerKey(event.owner)) {
+              pendingEnds.set(id, event);
+              if (pendingEnds.size > 64) pendingEnds.delete(pendingEnds.keys().next().value!);
+            }
+            return;
+          }
+          finish(event);
         }),
       ),
     ]).then(() => {

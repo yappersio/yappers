@@ -59,6 +59,7 @@ pub(crate) struct AppInvalidatedEvent {
 }
 
 pub(crate) fn spawn(app: AppHandle) {
+    spawn_device_revocations(app.clone());
     let mut invalidations = app.state::<DesktopState>().subscribe_state_invalidations();
     let network_refresh = spawn_network_refresh(app.clone());
     tauri::async_runtime::spawn(async move {
@@ -667,4 +668,29 @@ mod tests {
             })
         );
     }
+}
+
+/// Separate transient cause event; the fresh readonly query repairs missed events.
+fn spawn_device_revocations(app: AppHandle) {
+    let mut events = app.state::<DesktopState>().subscribe_device_revocation();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match events.recv().await {
+                Ok(event) => {
+                    // An event queued before a device/account transition is never attributed to the new one.
+                    if let Ok(current) = app
+                        .state::<DesktopState>()
+                        .current_device_revocation()
+                        .await
+                    {
+                        if current == event && current.revoked {
+                            let _ = app.emit("current-device-revoked", &current);
+                        }
+                    }
+                }
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => return,
+            }
+        }
+    });
 }

@@ -32,6 +32,15 @@ pub(crate) enum RingSession {
     #[cfg(test)]
     Memory(super::memory::MemoryRing),
 }
+impl RingSession {
+    pub(super) fn authority(&self) -> Option<&HubAudioAuthority> {
+        match self {
+            Self::Live(session) => Some(session.authorization()),
+            #[cfg(test)]
+            Self::Memory(_) => None,
+        }
+    }
+}
 
 pub(super) enum LinkCommand {
     Signal(CallSignal),
@@ -49,6 +58,7 @@ pub(super) enum LinkEvent {
     /// still had another voice session.
     MediaEnded {
         failed: bool,
+        authority_changed: bool,
     },
 }
 
@@ -103,6 +113,9 @@ async fn run_live(
         tokio::select! {
             command = commands.recv() => match command {
                 Some(LinkCommand::Signal(signal)) => {
+                    if matches!(signal,CallSignal::Accept) && authority_lost(&session,id,&events) {
+                        close(&session);return;
+                    }
                     let written = match session.control_mut() {
                         Some(control) => write_call_signal(control, signal).await,
                         None => Err(CallSignalError::Finished),
@@ -119,6 +132,7 @@ async fn run_live(
                     }
                 }
                 Some(LinkCommand::Connect(media)) => {
+                    if authority_lost(&session,id,&events) {close(&session);return;}
                     let written = match session.control_mut() {
                         Some(control) => write_call_signal(control, CallSignal::Connect).await,
                         None => Err(CallSignalError::Finished),
@@ -130,7 +144,10 @@ async fn run_live(
                     }
                     break media;
                 }
-                Some(LinkCommand::Media(media)) => break media,
+                Some(LinkCommand::Media(media)) => {
+                    if authority_lost(&session,id,&events) {close(&session);return;}
+                    break media;
+                }
                 None => {
                     close(&session);
                     return;
@@ -149,7 +166,10 @@ async fn run_live(
                 }
                 if signal == CallSignal::Connect {
                     match commands.recv().await {
-                        Some(LinkCommand::Media(media)) => break media,
+                        Some(LinkCommand::Media(media)) => {
+                            if authority_lost(&session,id,&events) {close(&session);return;}
+                            break media;
+                        }
                         _ => {
                             close(&session);
                             return;
@@ -161,7 +181,32 @@ async fn run_live(
     };
     let outcome = run_live_audio_session(session, media).await;
     let failed = matches!(outcome, Err(LiveAudioTransportError::VoiceSessionActive));
-    let _ = events.send((id, LinkEvent::MediaEnded { failed }));
+    let authority_changed = matches!(outcome,Ok(ref report) if report.end==crate::LiveAudioSessionEnd::AuthorityChanged);
+    let _ = events.send((
+        id,
+        LinkEvent::MediaEnded {
+            failed,
+            authority_changed,
+        },
+    ));
+}
+
+fn authority_lost(
+    session: &LiveAudioSession<HubAudioAuthority>,
+    id: LinkId,
+    events: &LinkEvents,
+) -> bool {
+    if session.authorization().revalidate().is_ok() {
+        return false;
+    }
+    let _ = events.send((
+        id,
+        LinkEvent::MediaEnded {
+            failed: false,
+            authority_changed: true,
+        },
+    ));
+    true
 }
 
 /// The next signal on `session`'s control stream; cancel-safe.

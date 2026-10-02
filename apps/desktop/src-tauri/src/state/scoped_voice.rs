@@ -1645,11 +1645,18 @@ mod tests {
     #[tokio::test]
     async fn a_dm_call_cannot_start_while_the_device_is_in_a_voice_channel() {
         let (_directory, state, _audio) = voice_state().await;
+        let identity = state.app.store().local_identity().unwrap().unwrap();
+        let owner: crate::state::DmCallOwnerDto = serde_json::from_value(serde_json::json!({
+            "accountId":super::super::encode_id(identity.account_id().as_bytes()),
+            "localDeviceId":super::super::encode_id(identity.device_id().as_bytes()),
+            "localDeviceGeneration":identity.device_generation(),"callSession":"1",
+        }))
+        .unwrap();
         let (space_id, lounge, _, _) = voice_space(&state).await;
         state.scoped_voice_join(space_id, lounge).await.unwrap();
 
         assert!(matches!(
-            state.dm_call_start("0b".repeat(32)).await,
+            state.dm_call_start("0b".repeat(32), owner.clone()).await,
             Err(DesktopStateError::DmCall(
                 super::super::dm_calls::DmCallErrorKind::AlreadyInCall
             ))
@@ -1659,7 +1666,7 @@ mod tests {
 
         state.scoped_voice_leave().await.unwrap();
         assert!(matches!(
-            state.dm_call_start("0b".repeat(32)).await,
+            state.dm_call_start("0b".repeat(32), owner).await,
             Err(DesktopStateError::DmCall(
                 super::super::dm_calls::DmCallErrorKind::NetworkUnavailable
             ))

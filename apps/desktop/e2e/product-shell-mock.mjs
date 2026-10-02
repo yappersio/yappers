@@ -177,6 +177,14 @@ export function installTauriMock(initial) {
   let activityPages = structuredClone(initial.activityPages ?? []);
   let conversationPages = structuredClone(initial.conversationPages ?? []);
   let settings = structuredClone(initial.settings);
+  const resourceBinding = () => ({ accountId: snapshot.account.accountId, localDeviceId: snapshot.account.deviceId,
+    localDeviceGeneration: snapshot.account.deviceGeneration, sessionId: "1", networkGeneration: "1" });
+  function checkResourceDraft(input) {
+    const binding = resourceBinding();
+    if (Object.keys(binding).some((key) => input.binding?.[key] !== binding[key]) || input.expectedRevision !== settings.policyRevision) {
+      throw { code: "content_resource_policy_stale" };
+    }
+  }
   // The profile photos (test round 1, T9): the local account's, kept as raw bytes by
   // `update_profile`, and the others', which the world hands in as base64 by account id
   // (`initial.photos`); `profile_avatar` answers either as raw bytes, empty for none.
@@ -678,11 +686,25 @@ export function installTauriMock(initial) {
         }
         case "get_content_resource_settings":
           contentSettingsCalls += 1;
-          return structuredClone(settings);
+          return { ...structuredClone(settings), binding: resourceBinding() };
+        case "current_device_revocation":
+          return { accountId: snapshot.account.accountId, localDeviceId: snapshot.account.deviceId,
+            localDeviceGeneration: snapshot.account.deviceGeneration, sessionId: "1", networkGeneration: "1",
+            revoked: false, reason: null };
+        case "preview_content_resource_settings": {
+          checkResourceDraft(args.settings);
+          const releaseCount = Math.max(0, settings.contentCount - args.settings.maxContentCount);
+          const releaseBytes = releaseCount === 0 ? 0 : Math.round(settings.ciphertextBytes * releaseCount / Math.max(1, settings.contentCount));
+          return { binding: structuredClone(args.settings.binding), policyRevision: settings.policyRevision, capturedAtMs: Date.now(),
+            releaseCount, releaseBytes, remainingCount: settings.contentCount - releaseCount,
+            remainingBytes: settings.ciphertextBytes - releaseBytes };
+        }
         case "update_content_resource_settings": {
+          checkResourceDraft(args.settings);
           contentPolicyCalls.push(structuredClone(args.settings));
           settings = {
             ...settings,
+            binding: structuredClone(args.settings.binding),
             enabled: args.settings.enabled,
             paused: args.settings.paused,
             maxDiskBytes: args.settings.maxDiskBytes,

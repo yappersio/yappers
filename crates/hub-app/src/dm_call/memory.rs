@@ -22,7 +22,7 @@ pub(crate) struct MemoryRing {
 }
 
 impl MemoryRing {
-    fn pair() -> (Self, Self) {
+    pub(super) fn pair() -> (Self, Self) {
         let (first_out, second_in) = mpsc::unbounded_channel();
         let (second_out, first_in) = mpsc::unbounded_channel();
         (
@@ -76,6 +76,7 @@ impl MemoryNetwork {
             .attach(DmCallTransport::Memory(MemoryTransport {
                 network: Arc::clone(self),
                 account_id,
+                device_id,
             }))
     }
 
@@ -100,9 +101,13 @@ impl MemoryNetwork {
 pub(crate) struct MemoryTransport {
     network: Arc<MemoryNetwork>,
     account_id: AccountId,
+    device_id: DeviceId,
 }
 
 impl MemoryTransport {
+    pub(super) const fn device_id(&self) -> DeviceId {
+        self.device_id
+    }
     pub(super) const fn account_id(&self) -> AccountId {
         self.account_id
     }
@@ -176,5 +181,11 @@ pub(super) async fn run(
     }
     drop(ring);
     drop(media);
-    let _ = events.send((id, LinkEvent::MediaEnded { failed: false }));
+    let _ = events.send((
+        id,
+        LinkEvent::MediaEnded {
+            failed: false,
+            authority_changed: false,
+        },
+    ));
 }

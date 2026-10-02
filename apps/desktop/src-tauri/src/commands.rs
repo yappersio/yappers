@@ -5,11 +5,12 @@ use tauri::{AppHandle, Manager, State};
 use crate::state::{
     AccountBackupResponse, ActivityCursorSnapshot, ActivityPageResponse, AppSnapshot,
     ApprovedPairingResponse, ClearConversationHistoryResponse, ContentResourcePolicyInput,
-    ContentResourceSettingsResponse, ConversationAroundResponse, ConversationPageResponse,
-    DeliveryActionResponse, DesktopState, DesktopStateError, DeviceRevokeResponse,
-    DiscardSpaceAttachmentSelectionResponse, FriendControlResponse, JoinerPairingAction,
-    JoinerPairingAttemptError, MarkConversationReadResponse, PacketDeliveryResponse,
-    PickSpaceAttachmentsResponse, RecentActivityResponse, StartedJoinerPairing,
+    ContentResourcePreviewResponse, ContentResourceSettingsResponse, ConversationAroundResponse,
+    ConversationPageResponse, CurrentDeviceRevocationResponse, DeliveryActionResponse,
+    DesktopState, DesktopStateError, DeviceRevokeResponse, DiscardSpaceAttachmentSelectionResponse,
+    FriendControlResponse, JoinerPairingAction, JoinerPairingAttemptError,
+    MarkConversationReadResponse, PacketDeliveryResponse, PickSpaceAttachmentsResponse,
+    RecentActivityResponse, StartedJoinerPairing,
 };
 
 #[derive(Debug, Serialize)]
@@ -103,6 +104,7 @@ impl From<DesktopStateError> for CommandError {
                 "direct_message_reply_outside_conversation"
             }
             DesktopStateError::ContentResourcePolicy => "content_resource_policy_failed",
+            DesktopStateError::ContentResourcePolicyStale => "content_resource_policy_stale",
             DesktopStateError::ContentResourcePolicyRefreshPending => {
                 "content_resource_policy_refresh_pending"
             }
@@ -1226,6 +1228,24 @@ pub async fn get_content_resource_settings(
     state: State<'_, DesktopState>,
 ) -> Result<ContentResourceSettingsResponse, CommandError> {
     state.content_resource_settings().await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn preview_content_resource_settings(
+    settings: ContentResourcePolicyInput,
+    state: State<'_, DesktopState>,
+) -> Result<ContentResourcePreviewResponse, CommandError> {
+    state
+        .preview_content_resource_settings(settings)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn current_device_revocation(
+    state: State<'_, DesktopState>,
+) -> Result<CurrentDeviceRevocationResponse, CommandError> {
+    state.current_device_revocation().await.map_err(Into::into)
 }
 
 #[tauri::command]

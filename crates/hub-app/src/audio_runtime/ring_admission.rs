@@ -146,6 +146,60 @@ pub(crate) enum RingTargetsError {
     Unavailable,
 }
 
+/// Fresh call-level authority, shared by ringing and connected calls. Only a
+/// proved local private-policy block gets a specific block explanation.
+pub(crate) fn dm_call_current_authority(
+    app: &HubApp,
+    local_account_id: AccountId,
+    local_device: &DeviceKeyBundle,
+    peer_account_id: AccountId,
+) -> Result<(), crate::dm_call::DmCallEndReason> {
+    use crate::dm_call::DmCallEndReason as Reason;
+    let identity = app
+        .store()
+        .local_identity()
+        .map_err(|_| Reason::AuthorityChanged)?
+        .ok_or(Reason::AuthorityChanged)?;
+    if identity.account_id() != local_account_id
+        || identity.device_id() != local_device.device_id()
+        || identity.device_generation() != local_device.generation()
+    {
+        return Err(Reason::AuthorityChanged);
+    }
+    let (checkpoint, manifest) =
+        current_local_authority(app, local_account_id).map_err(|_| Reason::AuthorityChanged)?;
+    if checkpoint
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .any(|contact| {
+            contact.peer_account == peer_account_id
+                && contact.state == hub_core::wire::ContactState::BLOCKED
+                && contact.private_policy_operation_id.is_some()
+        })
+    {
+        return Err(Reason::BlockedLocally);
+    }
+    require_accepted_contact(&checkpoint, peer_account_id).map_err(|_| Reason::ContactEnded)?;
+    let entry = exact_active_device(
+        &manifest,
+        participant(
+            &manifest,
+            local_device.device_id(),
+            local_device.generation(),
+        ),
+    )
+    .map_err(|_| Reason::AuthorityChanged)?;
+    if entry.signing_public_key != local_device.signing_key().public_key()
+        || entry.encryption_public_key != local_device.encryption_key().public_key()
+    {
+        return Err(Reason::AuthorityChanged);
+    }
+    Ok(())
+}
+
 /// The devices a DM call to `peer_account_id` rings: every active device of
 /// the peer account's current manifest, while it is an accepted contact.
 pub(crate) fn dm_call_ring_targets(

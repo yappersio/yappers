@@ -9,9 +9,13 @@ import type {
   DmCall,
   DmCallIncoming,
   DmCallLogEntry,
+  DmCallEnded,
   DmCallOutcome,
   DmCallState,
+  DmCallStartResponse,
 } from "../../../bridge/dmCallsBridge";
+import { dmCallStart } from "../../../bridge/dmCallsBridge";
+import { uiSound } from "../../../app/sounds/uiSounds";
 import { enCatalog } from "../../../i18n/catalogs/en";
 
 import type { DmCallRinger } from "./dmCallAlerts";
@@ -19,13 +23,19 @@ import { createDmCallLogStore, loadDmCallLog } from "./dmCallLogStore";
 import { IDLE_DM_CALL_STATE, type DmCallStage } from "./dmCallModel";
 import { createDmCallOwner, type DmCallOwnerDependencies } from "./dmCallOwner";
 import { createDmCallStore } from "./dmCallStore";
+import { startDmCall, type DmCallActionDeps } from "./dmCallActions";
 
-vi.mock("../../../bridge/dmCallsBridge", () => ({
+vi.mock("../../../app/sounds/uiSounds", () => ({ uiSound: vi.fn() }));
+
+vi.mock("../../../bridge/dmCallsBridge", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../bridge/dmCallsBridge")>()),
   dmCallLog: vi.fn(async () => ({ entries: [] })),
+  dmCallStart: vi.fn(),
 }));
 
 const PEER = "a".repeat(64);
 const CALL_ID = "c".repeat(32);
+const OWNER = { accountId: "acc-1", localDeviceId: "b".repeat(64), localDeviceGeneration: 1, callSession: "1" };
 
 function call(overrides: Partial<DmCall> = {}): DmCall {
   return {
@@ -41,15 +51,15 @@ function call(overrides: Partial<DmCall> = {}): DmCall {
 }
 
 function state(overrides: Partial<DmCall> | null): DmCallState {
-  return { ...IDLE_DM_CALL_STATE, call: overrides === null ? null : call(overrides) };
+  return { ...IDLE_DM_CALL_STATE, owner: OWNER, call: overrides === null ? null : call(overrides) };
 }
 
 function ended(
   outcome: DmCallOutcome,
   direction: "incoming" | "outgoing",
   overrides: Partial<DmCallLogEntry> = {},
-): DmCallLogEntry {
-  return {
+): DmCallEnded {
+  return { owner: OWNER, reason: null, entry: {
     callId: CALL_ID,
     peerAccountId: PEER,
     direction,
@@ -59,7 +69,7 @@ function ended(
     endedAtMs: 2_000,
     durationMs: 0,
     ...overrides,
-  };
+  } };
 }
 
 function harness(
@@ -70,7 +80,7 @@ function harness(
   const handlers: {
     changed?: (value: DmCallState) => void;
     incoming?: (ring: DmCallIncoming) => void;
-    ended?: (entry: DmCallLogEntry) => void;
+    ended?: (entry: DmCallEnded) => void;
   } = {};
   const removed = { changed: 0, incoming: 0, ended: 0, shown: 0 };
   const stages: (DmCallStage | null)[] = [];
@@ -154,7 +164,8 @@ describe("starting and stopping", () => {
     expect(h.stages.at(-1)).toBeNull();
 
     h.handlers.changed?.(state({ direction: "outgoing" }));
-    h.handlers.incoming?.({ callId: CALL_ID, peerAccountId: PEER, ringingSinceMs: 1 });
+    h.handlers.incoming?.({ owner: OWNER, callId: CALL_ID, peerAccountId: PEER, ringingSinceMs: 1 });
+    h.handlers.changed?.(state({}));
     h.handlers.ended?.(ended("missed", "incoming"));
     h.showWindow();
     expect(h.store.getState().state).toBe(IDLE_DM_CALL_STATE);
@@ -185,7 +196,7 @@ describe("what the events do", () => {
     h.handlers.changed?.(state({ direction: "incoming", phase: "connecting" }));
     h.handlers.changed?.(state({ direction: "incoming", phase: "in_call", connectedAtMs: 9 }));
     // The link drops: the backend reports the end, and no panel stays behind.
-    h.handlers.changed?.(IDLE_DM_CALL_STATE);
+    h.handlers.changed?.({ ...IDLE_DM_CALL_STATE, owner: OWNER });
 
     expect(h.store.getState().state.call).toBeNull();
     expect(h.stages.slice(-5)).toEqual([null, "incoming", "connecting", "in_call", null]);
@@ -214,7 +225,7 @@ describe("what the events do", () => {
 });
 
 describe("the system notification of a ring", () => {
-  const ring: DmCallIncoming = { callId: CALL_ID, peerAccountId: PEER, ringingSinceMs: 5 };
+  const ring: DmCallIncoming = { owner: OWNER, callId: CALL_ID, peerAccountId: PEER, ringingSinceMs: 5 };
 
   it("names the caller when the window is unseen", async () => {
     const h = harness({ attended: false });
@@ -258,12 +269,87 @@ describe("the system notification of a ring", () => {
 });
 
 describe("a call that ended", () => {
+  it("correlates a real start action's early end with its later receipt without a join sound", async () => {
+    const h = harness(); h.owner.start("acc-1"); await h.settle();
+    h.handlers.changed?.({ ...IDLE_DM_CALL_STATE, owner: OWNER }); await loadDmCallLog(h.logStore, PEER);
+    vi.mocked(uiSound).mockClear();
+    let answer!: (response: DmCallStartResponse) => void;
+    vi.mocked(dmCallStart).mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const deps: DmCallActionDeps = { arbiter: { run: async (_intent, _voice, act) => ({ status: "done", value: await act() }) },
+      voice: { read: () => null, busy: () => false, subscribe: () => () => {}, leave: async () => true },
+      messages: () => enCatalog, notify: vi.fn() };
+    const starting = startDmCall(h.store, PEER, deps);
+    const event = { ...ended("unavailable", "outgoing"), reason: "authority_changed" as const };
+    h.handlers.ended?.(event); expect(h.notices).toHaveLength(0);
+    answer({ state: { ...IDLE_DM_CALL_STATE, owner: OWNER }, initiation: { owner: OWNER, callId: CALL_ID } });
+    await starting; h.handlers.ended?.(event);
+    expect(h.notices).toHaveLength(1); expect(h.notices[0]!.title).toBe(enCatalog.calls.authorizationEnded.authority_changed);
+    expect(h.logStore.getState().peers[PEER]).toHaveLength(1);
+    expect(vi.mocked(uiSound).mock.calls.map((call) => call[0])).not.toContain("callJoin");
+    expect(deps.notify).not.toHaveBeenCalled();
+  });
+  it.each(["account", "lock"])("drops a delayed initiation and its buffered reason across %s ABA", async (boundary) => {
+    const h = harness(); h.owner.start("acc-1"); await h.settle();
+    h.handlers.changed?.({ ...IDLE_DM_CALL_STATE, owner: OWNER }); vi.mocked(uiSound).mockClear();
+    let answer!: (response: DmCallStartResponse) => void;
+    vi.mocked(dmCallStart).mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const deps: DmCallActionDeps = { arbiter: { run: async (_intent, _voice, act) => ({ status: "done", value: await act() }) },
+      voice: { read: () => null, busy: () => false, subscribe: () => () => {}, leave: async () => true },
+      messages: () => enCatalog, notify: vi.fn() };
+    const starting = startDmCall(h.store, PEER, deps);
+    h.handlers.ended?.({ ...ended("failed", "outgoing"), reason: "contact_ended" });
+    if (boundary === "account") { h.owner.start("acc-2"); h.owner.start("acc-1"); }
+    else { h.owner.start("acc-1", { current: () => true, accepts: () => true, locked: true }); h.owner.start("acc-1"); }
+    h.store.getState().begin("accept");
+    answer({ state: { ...IDLE_DM_CALL_STATE, owner: OWNER }, initiation: { owner: OWNER, callId: CALL_ID } });
+    await starting;
+    expect(h.notices).toHaveLength(0); expect(h.store.getState().pending).toBe("accept");
+    expect(h.store.getState().initiated).toBeNull();
+    expect(vi.mocked(uiSound).mock.calls.map((call) => call[0])).not.toContain("callJoin");
+  });
+  it("prefers one transient reason, preserves log shape, and leaves a newer call intact", async () => {
+    const h = harness(); h.owner.start("acc-1"); await h.settle();
+    await loadDmCallLog(h.logStore, PEER); h.handlers.changed?.(state({}));
+    h.handlers.changed?.({ ...state({ callId: "e".repeat(32) }), owner: { ...OWNER, callSession: "2" } });
+    const event = { ...ended("failed", "outgoing"), reason: "blocked_locally" as const };
+    h.handlers.ended?.(event); h.handlers.ended?.(event);
+    expect(h.notices).toHaveLength(1); expect(h.notices[0]!.title).toBe(enCatalog.calls.authorizationEnded.blocked_locally);
+    expect(h.store.getState().state.call?.callId).toBe("e".repeat(32));
+    expect(h.logStore.getState().peers[PEER]?.[0]).not.toHaveProperty("reason");
+  });
+  it("rejects an untracked reason after same-account ABA and an untracked busy event", async () => {
+    const h = harness(); h.owner.start("acc-1"); await h.settle(); h.handlers.changed?.(state({}));
+    const oldEnded = h.handlers.ended!;
+    h.owner.start("acc-2"); h.owner.start("acc-1"); await h.settle();
+    const event = { ...ended("failed", "outgoing"), reason: "authority_changed" as const };
+    oldEnded(event); h.handlers.ended?.(event); h.handlers.ended?.(ended("busy", "incoming"));
+    expect(h.notices).toHaveLength(0);
+  });
+  it("an expired device/lock owner neither announces nor hangs up calls", async () => {
+    const h = harness(); let live = true;
+    h.owner.start("acc-1", { current: () => live, accepts: (owner) => owner.localDeviceGeneration === 1 });
+    await h.settle(); h.handlers.changed?.(state({})); live = false;
+    h.handlers.ended?.({ ...ended("failed", "outgoing"), reason: "contact_ended" });
+    expect(h.notices).toHaveLength(0); expect(h.store.getState().state.call?.callId).toBe(CALL_ID);
+  });
+  it("preserves anonymous active-call controls through a lock epoch and hides incoming names/reason toasts", async () => {
+    const h = harness(); h.owner.start("acc-1"); await h.settle();
+    h.handlers.changed?.(state({ phase: "in_call", connectedAtMs: 9 }));
+    h.owner.start("acc-1", { current: () => true, accepts: () => true, locked: true });
+    expect(h.store.getState().state.call?.phase).toBe("in_call");
+    await h.settle();
+    h.handlers.incoming?.({ owner: OWNER, callId: CALL_ID, peerAccountId: PEER, ringingSinceMs: 5 });
+    expect(h.notifier.show).toHaveBeenLastCalledWith({ title: enCatalog.calls.notificationTitleHidden, body: enCatalog.calls.notificationBody });
+    h.handlers.ended?.({ ...ended("failed", "incoming"), reason: "authority_changed" });
+    expect(h.notices).toHaveLength(0);
+  });
   it("adds its line to the conversation's log once that log is held", async () => {
     const h = harness();
     h.owner.start("acc-1");
     await h.settle();
     await loadDmCallLog(h.logStore, PEER);
 
+    h.handlers.changed?.(state({}));
     h.handlers.ended?.(ended("completed", "outgoing", { durationMs: 724_000 }));
 
     expect(h.logStore.getState().peers[PEER]).toHaveLength(1);
@@ -274,6 +360,7 @@ describe("a call that ended", () => {
     h.owner.start("acc-1");
     await h.settle();
 
+    h.handlers.changed?.(state({}));
     h.handlers.ended?.(ended("busy", "incoming"));
 
     expect(h.notices).toEqual([
@@ -299,6 +386,7 @@ describe("a call that ended", () => {
     h.owner.start("acc-1");
     await h.settle();
 
+    h.handlers.changed?.(state({}));
     h.handlers.ended?.(ended(outcome, direction));
 
     expect(h.notices).toEqual([{ tone, title, dedupeKey: `dm-call:${CALL_ID}` }]);
@@ -314,6 +402,7 @@ describe("a call that ended", () => {
     h.owner.start("acc-1");
     await h.settle();
 
+    h.handlers.changed?.(state({}));
     h.handlers.ended?.(ended(outcome, direction));
 
     expect(h.notices).toEqual([]);
