@@ -32,8 +32,8 @@ use super::{
     },
     retention::{
         all_record_metadata_in_write, load_affected_conversation_usage, load_global_usage_in_read,
-        load_global_usage_in_write, persist_conversation_updates, persist_global_usage,
-        remove_record_in_write, select_evictions,
+        load_global_usage_in_write, no_eviction_needed, persist_conversation_updates,
+        persist_global_usage, remove_record_in_write, select_evictions,
     },
 };
 
@@ -154,17 +154,38 @@ pub(crate) fn apply_prepared_in_write(
         .archive_seq
         .checked_add(1)
         .ok_or(MessageArchiveStoreError::SequenceExhausted)?;
-    let existing = all_record_metadata_in_write(write)?;
-    let evictions = select_evictions(
-        &existing,
+    let target_only = load_affected_conversation_usage(write, &[], message)?;
+    let target = *target_only
+        .get(&conversation_key(
+            message.account_id,
+            message.peer_account_id,
+        ))
+        .ok_or(MessageArchiveStoreError::Corrupt(
+            "target conversation usage update is missing",
+        ))?;
+    let (evictions, mut conversation_updates) = if no_eviction_needed(
+        write,
         global,
-        message.account_id,
-        message.peer_account_id,
+        target,
         message.admitted_at_ms,
         encoded_bytes,
         limits,
-    )?;
-    let mut conversation_updates = load_affected_conversation_usage(write, &evictions, message)?;
+    )? {
+        (Vec::new(), target_only)
+    } else {
+        let existing = all_record_metadata_in_write(write)?;
+        let evictions = select_evictions(
+            &existing,
+            global,
+            message.account_id,
+            message.peer_account_id,
+            message.admitted_at_ms,
+            encoded_bytes,
+            limits,
+        )?;
+        let updates = load_affected_conversation_usage(write, &evictions, message)?;
+        (evictions, updates)
+    };
     for evicted in &evictions {
         remove_record_in_write(write, evicted)?;
         global.remove(evicted.encoded_bytes)?;
@@ -376,9 +397,9 @@ pub(super) fn insert_in_write_with_limits(
         return Ok(outcome);
     }
 
-    let mut global = load_global_usage_in_write(write)?;
+    let global = load_global_usage_in_write(write)?;
     let archive_seq = global.next_seq;
-    let next_seq = archive_seq
+    archive_seq
         .checked_add(1)
         .ok_or(MessageArchiveStoreError::SequenceExhausted)?;
     let admitted_at_ms = admitted_at_ms.max(global.last_admitted_at_ms);
@@ -410,77 +431,8 @@ pub(super) fn insert_in_write_with_limits(
         sealed,
     };
     let encoded = encode_record(&message)?;
-    let encoded_bytes =
-        u64::try_from(encoded.len()).map_err(|_| MessageArchiveStoreError::QuotaExceeded)?;
-    if encoded_bytes > limits.total_bytes
-        || limits.total_records == 0
-        || limits.conversation_records == 0
-    {
-        return Err(MessageArchiveStoreError::QuotaExceeded);
-    }
-
-    let existing = all_record_metadata_in_write(write)?;
-    let evictions = select_evictions(
-        &existing,
-        global,
-        account_id,
-        peer_account_id,
-        admitted_at_ms,
-        encoded_bytes,
-        limits,
-    )?;
-    let mut conversation_updates = load_affected_conversation_usage(write, &evictions, &message)?;
-    for evicted in &evictions {
-        remove_record_in_write(write, evicted)?;
-        global.remove(evicted.encoded_bytes)?;
-        conversation_updates
-            .get_mut(&conversation_key(
-                evicted.account_id,
-                evicted.peer_account_id,
-            ))
-            .ok_or(MessageArchiveStoreError::Corrupt(
-                "conversation usage update is missing",
-            ))?
-            .remove(evicted.encoded_bytes)?;
-    }
-
-    write
-        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-        .map_err(StoreError::from)?
-        .insert(
-            record_key(account_id, archive_seq).as_slice(),
-            encoded.as_slice(),
-        )
-        .map_err(StoreError::from)?;
-    write
-        .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)
-        .map_err(StoreError::from)?
-        .insert(
-            conversation_index_key(account_id, peer_account_id, archive_seq).as_slice(),
-            envelope.delivery_id.as_bytes().as_slice(),
-        )
-        .map_err(StoreError::from)?;
-    write
-        .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
-        .map_err(StoreError::from)?
-        .insert(
-            delivery_index_key(account_id, envelope.delivery_id).as_slice(),
-            archive_seq.to_be_bytes().as_slice(),
-        )
-        .map_err(StoreError::from)?;
-
-    global.next_seq = next_seq;
-    global.last_admitted_at_ms = admitted_at_ms;
-    global.add(encoded_bytes)?;
-    conversation_updates
-        .get_mut(&conversation_key(account_id, peer_account_id))
-        .ok_or(MessageArchiveStoreError::Corrupt(
-            "target conversation usage update is missing",
-        ))?
-        .add(encoded_bytes)?;
-    persist_conversation_updates(write, conversation_updates)?;
-    persist_global_usage(write, global)?;
-    Ok(MessageArchiveInsertOutcome::Inserted { archive_seq })
+    let prepared = PreparedMessageArchiveInsert::insert(global, message, encoded);
+    apply_prepared_in_write(write, &prepared, limits)
 }
 
 /// What one archived DM keeps of its packet's plaintext (test round 1, T20):

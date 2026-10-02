@@ -1,5 +1,11 @@
 use std::fs;
 
+#[path = "cr11_tests.rs"]
+mod cr11_tests;
+
+#[path = "cr11_correctness_tests.rs"]
+mod cr11_correctness_tests;
+
 use hub_core::{
     bounded::BoundedVec,
     codec::encode_canonical_body,
