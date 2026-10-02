@@ -1810,6 +1810,13 @@ impl DesktopState {
                 }
             }
         }
+        // R2-04: a device revoked elsewhere keeps its network stopped across app starts.
+        if crate::network::local_device_revoked(&self.app) {
+            return self.set_network_condition_for_generation(
+                generation,
+                NetworkCondition::failed(DesktopNetworkFailure::DeviceRevoked),
+            );
+        }
         let mut generation_changes = self.network_generation.subscribe();
         let mut revision = None;
         loop {

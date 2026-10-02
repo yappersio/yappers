@@ -28,9 +28,14 @@ fn admit(into: &DesktopState, operations: &[hub_core::governance::RootGovernance
         .unwrap();
 }
 async fn revoked_on_sibling() -> (tempfile::TempDir, DesktopState, NetworkOperationContext) {
+    revoked_on_sibling_with(None).await
+}
+async fn revoked_on_sibling_with(
+    network: Option<crate::network::DesktopNetworkConfig>,
+) -> (tempfile::TempDir, DesktopState, NetworkOperationContext) {
     let directory = tempfile::tempdir().unwrap();
     let sibling_directory = tempfile::tempdir().unwrap();
-    let local = DesktopState::open(Some(directory.path())).unwrap();
+    let local = DesktopState::open_with_network(Some(directory.path()), network).unwrap();
     let sibling = DesktopState::open(Some(sibling_directory.path())).unwrap();
     local.import_account(SEED.into()).await.unwrap();
     sibling.import_account(SEED.into()).await.unwrap();
@@ -235,4 +240,53 @@ async fn recovering_and_recovery_required_invalidations_keep_the_existing_refres
             NetworkStatus::Unconfigured
         );
     }
+}
+
+/// R2-04: the one-shot shutdown is not undone by a lazy start (the join preview, the scoped and
+/// short-code commands) or by the app's own network start.
+#[tokio::test]
+async fn a_revoked_device_never_starts_its_network_again_lazily_or_at_startup() {
+    use hub_mailbox::{MailboxService, MailboxServiceConfig};
+    let mailbox_directory = tempfile::tempdir().unwrap();
+    let mailbox = MailboxService::start(
+        MailboxServiceConfig::load_or_create(
+            Some(mailbox_directory.path()),
+            hub_net::EndpointMode::LocalOnly,
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+    let config = crate::network::DesktopNetworkConfig::local(route);
+    let (_directory, state, context) = revoked_on_sibling_with(Some(config)).await;
+    state.initialize_content_storage().await.unwrap();
+    assert!(
+        state
+            .refresh_network_after_invalidation(context.identity.account_id())
+            .await
+            .is_some()
+    );
+    assert_eq!(
+        state.network_diagnostic_condition().1,
+        Some("device_revoked")
+    );
+    {
+        let mut network = state.network.lock().await;
+        assert!(
+            network
+                .ensure_running(std::sync::Arc::clone(&state.app))
+                .await
+                .is_err()
+        );
+        assert!(!network.is_running());
+    }
+    state.start_network().await;
+    assert!(!state.network.lock().await.is_running());
+    assert_eq!(
+        state.network_diagnostic_condition().1,
+        Some("device_revoked")
+    );
+    state.shutdown_network().await;
+    mailbox.shutdown().await.unwrap();
 }

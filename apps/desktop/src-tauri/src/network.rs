@@ -760,6 +760,11 @@ impl DesktopNetwork {
                 let Some(content) = self.content.clone() else {
                     return Err(AccountNetworkSupervisorError::Stopped);
                 };
+                // R2-04: a lazy start (the join preview, scoped and short-code commands) never
+                // brings back the network a revocation stopped.
+                if local_device_revoked(&app) {
+                    return Err(AccountNetworkSupervisorError::Stopped);
+                }
                 if !run_before_full_network_start_hook(&app, session) {
                     return Err(AccountNetworkSupervisorError::Stopped);
                 }
@@ -1384,6 +1389,23 @@ pub(crate) fn clear_before_full_network_start_hook(account_id: AccountId, sessio
         .lock()
         .expect("full network start hook lock")
         .remove(&(account_id, session));
+}
+
+/// Whether fresh root governance proves this device's own generation revoked, read without
+/// activating the account. A revoked device never starts a network again, whichever path asks.
+pub(crate) fn local_device_revoked(app: &HubApp) -> bool {
+    let Ok(Some(identity)) = app.store().local_identity() else {
+        return false;
+    };
+    app.devices().list_readonly().is_ok_and(|devices| {
+        devices.account_id == identity.account_id()
+            && devices.devices.iter().any(|device| {
+                device.is_local
+                    && device.device_id == identity.device_id()
+                    && device.device_generation == identity.device_generation()
+                    && device.status == hub_app::DeviceAuthorityStatus::Revoked
+            })
+    })
 }
 
 #[cfg(test)]
