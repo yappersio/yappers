@@ -123,6 +123,7 @@ impl EndpointConfig {
 
     /// Binds without silently replacing the caller-owned stable endpoint key.
     pub async fn bind(self) -> Result<Endpoint, BindError> {
+        let observer = crate::connection_observer::ConnectionObserverHook::new();
         let relay_mode = self.relay_mode();
         let builder = match self.mode {
             EndpointMode::Public => pin_ip_port(
@@ -146,9 +147,12 @@ impl EndpointConfig {
                 ))
                 .expect("the static loopback bind address is valid"),
         };
-        with_relay_mode(self.tls.apply(builder), relay_mode)
+        let endpoint = with_relay_mode(self.tls.apply(builder), relay_mode)
+            .hooks(observer.clone())
             .bind()
-            .await
+            .await?;
+        observer.register(endpoint.id());
+        Ok(endpoint)
     }
 }
 

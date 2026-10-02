@@ -90,7 +90,9 @@ pub use attachment_selections::{
 };
 mod composer_attachments;
 pub use composer_attachments::AttachmentSelectionBase;
+mod connected_peers;
 mod device;
+pub use connected_peers::ConnectedPeersResponse;
 pub use device::DeviceRevokeResponse;
 mod device_book;
 pub(crate) use device_book::{DeviceBook, DeviceDetails};

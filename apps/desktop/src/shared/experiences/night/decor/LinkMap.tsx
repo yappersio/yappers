@@ -28,6 +28,7 @@ import {
   truncateLinkLabel,
 } from "../../../theme/linkMapModel";
 import { userTextLang } from "../../../theme/userTextLang";
+import { layoutLinkMap, type LinkMapFrame } from "../../../theme/linkMapLayout";
 import { ambientMode, registerAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { HubVisuallyHidden } from "../../../ui/primitive/HubVisuallyHidden";
 import { pulseAnimation } from "../portal/layers";
@@ -195,7 +196,59 @@ function usePulses(container: RefObject<HTMLDivElement | null>, lanes: readonly 
   }, [container, mode, signature]);
 }
 
-export function LinkMap({ nodes, edges, focusId }: DecorSlotProps["LinkMap"]) {
+export function LinkMap(props: DecorSlotProps["LinkMap"]) {
+  return props.layout === "centre" ? <CentreLinkMap {...props} /> : <TransitLinkMap {...props} />;
+}
+
+export const LINK_MAP_FRAME: LinkMapFrame = {
+  box: { w: 240, h: 168 }, nodeR: 6, selfR: 9, labelGap: 4, labelH: 12,
+  labelChars: 9, selfChars: 5, charW: 6,
+};
+
+/** Static metro rails around a central local device; voice keeps its original transit lanes. */
+function CentreLinkMap({ nodes, edges, focusId }: DecorSlotProps["LinkMap"]) {
+  const { messages } = useI18n();
+  const text = messages.experienceNight.linkMap;
+  const placed = layoutLinkMap(nodes, LINK_MAP_FRAME, "centre").nodes;
+  const byId = new Map(placed.filter((node) => node.kind === "node").map((node) => [node.id, node]));
+  const words = { direct: text.pathDirect, relayed: text.pathRelayed, connecting: text.pathConnecting,
+    online: text.pathOnline, device: text.yourDevice, state: messages.dock.deviceState };
+  return <figure data-scope="link-map" data-part="root" data-map="night" data-layout="centre">
+    <svg data-scope="link-map" data-part="drawing" viewBox="0 0 240 168" aria-hidden="true" focusable="false">
+      {edges.map((edge, index) => {
+        const from = byId.get(edge.from), to = byId.get(edge.to);
+        if (from === undefined || to === undefined) return null;
+        const x = (from.x + to.x) / 2, y = (from.y + to.y) / 2;
+        const d = "M" + from.x + " " + from.y + " H" + x + " V" + to.y + " H" + to.x;
+        return <g key={index} data-scope="link-map" data-part="line" data-path={edge.path ?? "unknown"}>
+          <path data-part="line-glow" d={d} /><path data-part="line-rail" d={d} />
+          {edge.path === "relayed" && <g data-scope="link-map" data-part="relay">
+            <rect x={x - 5} y={y - 5} width="10" height="10" rx="2" transform={"rotate(45 " + x + " " + y + ")"} />
+          </g>}
+        </g>;
+      })}
+      {placed.map((at) => {
+        if (at.kind === "more") return <g key="more" data-scope="link-map" data-part="node" data-kind="more">
+          <circle cx={at.x} cy={at.y} r="6" /><text x={at.x} y={at.y + 22} textAnchor="middle">+{at.count}</text>
+        </g>;
+        const self = at.node.kind === "self";
+        return <g key={at.id} data-scope="link-map" data-part="node" data-kind={at.node.kind}
+          data-path={nodePath(at.node, edges) ?? "unknown"} data-state={at.node.state}
+          data-focused={at.id === focusId ? "" : undefined}>
+          <circle data-part={self ? "self-ring" : undefined} cx={at.x} cy={at.y} r={self ? 9 : 6} />
+          {self && <circle data-part="self-core" cx={at.x} cy={at.y} r="3.5" />}
+          <text x={at.x} y={at.y + (self ? 25 : 22)} textAnchor="middle" lang={userTextLang(at.node.label)}>
+            {self ? text.you : stationSign(at.node)}
+          </text>
+        </g>;
+      })}
+    </svg>
+    <HubVisuallyHidden as="ul">{linkMapFacts(nodes, edges, words).map((fact) =>
+      <li key={fact.id}><span lang={userTextLang(fact.label)}>{fact.label}</span>{fact.note !== "" && ", " + fact.note}</li>)}</HubVisuallyHidden>
+  </figure>;
+}
+
+function TransitLinkMap({ nodes, edges, focusId }: DecorSlotProps["LinkMap"]) {
   const { messages } = useI18n();
   const text = messages.experienceNight.linkMap;
   const words = {

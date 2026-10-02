@@ -62,8 +62,9 @@ describe("layoutLinkMap", () => {
     expect(grid.mode).toBe("grid");
     const columns = new Set(grid.nodes.slice(1).map((node) => node.x));
     expect([...columns].sort((a, b) => a - b)).toEqual([70, 210]);
-    expect(grid.nodes[0]).toMatchObject({ id: "me", x: 140 });
-    expect(grid.nodes.slice(1).every((node) => node.y > grid.nodes[0].y)).toBe(true);
+    expect(grid.nodes[0]).toMatchObject({ id: "me", x: 140, y: 220 });
+    expect(grid.nodes.slice(1).some((node) => node.y < 220)).toBe(true);
+    expect(grid.nodes.slice(1).some((node) => node.y > 220)).toBe(true);
   });
 
   it("keeps the ring where a grid would hold less than twice as many", () => {

@@ -504,6 +504,13 @@ pub async fn get_network_diagnostic(
     })
 }
 
+#[tauri::command]
+pub async fn get_connected_peers(
+    state: State<'_, DesktopState>,
+) -> Result<crate::state::ConnectedPeersResponse, CommandError> {
+    state.connected_peers().await.map_err(Into::into)
+}
+
 const fn friend_packet_failure_family(
     failure: hub_app::LocalDiagnosticFriendPacketFailure,
 ) -> &'static str {

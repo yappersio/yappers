@@ -133,6 +133,7 @@ pub fn run() {
             commands::get_app_snapshot,
             commands::get_account_sync_diagnostic,
             commands::get_network_diagnostic,
+            commands::get_connected_peers,
             commands::create_account,
             commands::resume_account_backup,
             commands::confirm_account_backup,

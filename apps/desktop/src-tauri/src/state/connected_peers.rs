@@ -1,0 +1,416 @@
+//! Read-only current device connections. No network operation/mutex or vault prompt.
+use super::{DesktopState, DesktopStateError, StartupAccount, encode_id, now_ms};
+use hub_app::{DeviceAuthorityStatus, ScopedConnectedPeerIdentity};
+use hub_core::ids::IrohEndpointId;
+use hub_net::{
+    ConnectedEndpointObservation, EndpointConnectionSnapshot, HubTransportPath,
+    endpoint_connection_snapshot,
+};
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectedPeersResponse {
+    account_id: String,
+    local_device_id: String,
+    local_device_generation: u32,
+    captured_at_ms: u64,
+    available: bool,
+    partial: bool,
+    peers: Vec<ConnectedPeerDto>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectedPeerDto {
+    endpoint_id: String,
+    account_id: Option<String>,
+    device_id: Option<String>,
+    device_generation: Option<u32>,
+    is_sibling: bool,
+    display_name: Option<String>,
+    paths: Vec<&'static str>,
+    connection_count: u16,
+    rtt_ms: Option<u32>,
+}
+
+fn peer_dto(
+    peer: ConnectedEndpointObservation,
+    identity: Option<&ScopedConnectedPeerIdentity>,
+    local_account: hub_core::ids::AccountId,
+) -> ConnectedPeerDto {
+    ConnectedPeerDto {
+        endpoint_id: encode_id(peer.endpoint_id.as_bytes()),
+        account_id: identity.map(|identity| encode_id(identity.account_id.as_bytes())),
+        device_id: identity.map(|identity| encode_id(identity.device_id.as_bytes())),
+        device_generation: identity.map(|identity| identity.device_generation),
+        is_sibling: identity.is_some_and(|identity| identity.account_id == local_account),
+        display_name: identity
+            .and_then(|identity| identity.display_name.clone())
+            .map(|name| name.chars().take(128).collect()),
+        paths: peer
+            .paths
+            .iter()
+            .map(|path| match path {
+                HubTransportPath::Direct => "direct",
+                HubTransportPath::Relay => "relayed",
+                HubTransportPath::Unknown => "unknown",
+            })
+            .collect(),
+        connection_count: peer.connection_count,
+        rtt_ms: peer.rtt_ms,
+    }
+}
+
+fn own_endpoint_labels(
+    devices: &[hub_app::AccountDevice],
+    account: hub_core::ids::AccountId,
+) -> (
+    BTreeMap<IrohEndpointId, ScopedConnectedPeerIdentity>,
+    BTreeSet<IrohEndpointId>,
+) {
+    let mut labels: BTreeMap<IrohEndpointId, ScopedConnectedPeerIdentity> = BTreeMap::new();
+    let mut ambiguous = BTreeSet::new();
+    let mut retired = BTreeSet::new();
+    let mut active = BTreeSet::new();
+    for device in devices {
+        let Some(endpoint) = device.iroh_endpoint_id else {
+            continue;
+        };
+        if device.status == DeviceAuthorityStatus::Revoked {
+            retired.insert(endpoint);
+        }
+        if device.status != DeviceAuthorityStatus::Active {
+            continue;
+        }
+        active.insert(endpoint);
+        let identity = ScopedConnectedPeerIdentity {
+            account_id: account,
+            device_id: device.device_id,
+            device_generation: device.device_generation,
+            display_name: None,
+        };
+        if labels.get(&endpoint).is_some_and(|old| {
+            old.device_id != identity.device_id
+                || old.device_generation != identity.device_generation
+        }) {
+            ambiguous.insert(endpoint);
+        } else {
+            labels.insert(endpoint, identity);
+        }
+    }
+    for endpoint in ambiguous {
+        labels.remove(&endpoint);
+    }
+    retired.retain(|endpoint| !active.contains(endpoint));
+    (labels, retired)
+}
+
+impl DesktopState {
+    pub async fn connected_peers(&self) -> Result<ConnectedPeersResponse, DesktopStateError> {
+        let _operation = self.operations.lock().await;
+        if self
+            .shutting_down
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(DesktopStateError::FriendNetworkUnavailable);
+        }
+        let StartupAccount::Ready(identity) = self.ready_account()? else {
+            return Err(DesktopStateError::FriendNetworkUnavailable);
+        };
+        let context = super::NetworkOperationContext {
+            session_id: self.session_id,
+            network_generation: self
+                .network_generation_value
+                .load(std::sync::atomic::Ordering::Acquire),
+            identity,
+        };
+        let devices = self
+            .app
+            .devices()
+            .list()
+            .map_err(|_| DesktopStateError::DeviceProjection)?;
+        if devices.account_id != identity.account_id()
+            || !devices.devices.iter().any(|device| {
+                device.is_local
+                    && device.status == DeviceAuthorityStatus::Active
+                    && device.device_id == identity.device_id()
+                    && device.device_generation == identity.device_generation()
+            })
+        {
+            return Err(DesktopStateError::DeviceProjection);
+        }
+        let endpoint = hub_net::IrohEndpointId::from_bytes(identity.iroh_endpoint_id().as_bytes())
+            .map_err(|_| DesktopStateError::DeviceProjection)?;
+        let observed = endpoint_connection_snapshot(endpoint);
+        let available = observed.is_some();
+        let snapshot = observed.unwrap_or_else(|| EndpointConnectionSnapshot {
+            peers: Vec::new(),
+            partial: false,
+        });
+        let wanted: BTreeSet<IrohEndpointId> = snapshot
+            .peers
+            .iter()
+            .map(|peer| IrohEndpointId::from_bytes(*peer.endpoint_id.as_bytes()))
+            .collect();
+        let mut labels = if wanted.is_empty() {
+            Default::default()
+        } else {
+            self.app
+                .scoped_rooms()
+                .connected_peer_identities(&wanted)
+                .map_err(|_| DesktopStateError::DeviceProjection)?
+        };
+        let (own_labels, own_retired) =
+            own_endpoint_labels(&devices.devices, identity.account_id());
+        for (endpoint, label) in own_labels {
+            labels.identities.entry(endpoint).or_insert(label);
+        }
+        let peers = snapshot
+            .peers
+            .into_iter()
+            .filter_map(|peer| {
+                let endpoint = IrohEndpointId::from_bytes(*peer.endpoint_id.as_bytes());
+                let label = labels.identities.get(&endpoint);
+                if labels.revoked_endpoints.contains(&endpoint)
+                    || (own_retired.contains(&endpoint) && label.is_none())
+                {
+                    return None;
+                }
+                Some(peer_dto(peer, label, identity.account_id()))
+            })
+            .collect();
+        if !self.network_operation_is_current(context) {
+            return Err(DesktopStateError::FriendNetworkUnavailable);
+        }
+        Ok(ConnectedPeersResponse {
+            account_id: encode_id(identity.account_id().as_bytes()),
+            local_device_id: encode_id(identity.device_id().as_bytes()),
+            local_device_generation: identity.device_generation(),
+            captured_at_ms: now_ms()?.min(9_007_199_254_740_991),
+            available,
+            partial: snapshot.partial,
+            peers,
+        })
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::{sync::atomic::Ordering, time::Duration};
+
+    #[tokio::test]
+    async fn connected_peers_refuses_without_current_ready_device() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        assert!(state.connected_peers().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn connected_peers_refuses_a_reader_identity_that_does_not_match_the_current_store() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        let other_directory = tempfile::tempdir().unwrap();
+        let other = DesktopState::open(Some(other_directory.path())).unwrap();
+        other.create_account().await.unwrap();
+        let StartupAccount::Ready(identity) = other.ready_account().unwrap() else {
+            panic!("other ready");
+        };
+        *state.account.lock().unwrap() = StartupAccount::Ready(identity);
+        assert!(matches!(
+            state.connected_peers().await,
+            Err(DesktopStateError::DeviceProjection)
+        ));
+    }
+
+    #[tokio::test]
+    async fn connected_peers_is_bound_and_read_only_without_network_lock_or_vault_prompt() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        let StartupAccount::Ready(identity) = state.ready_account().unwrap() else {
+            panic!("ready");
+        };
+        let revision = state.revision.load(Ordering::Acquire);
+        let frontier = state
+            .app
+            .store()
+            .governance()
+            .frontier(identity.account_id())
+            .unwrap();
+        let _held_network = state.network.lock().await;
+        for _ in 0..2 {
+            let response = tokio::time::timeout(Duration::from_secs(2), state.connected_peers())
+                .await
+                .expect("connection query never waits for transport or keychain")
+                .unwrap();
+            assert_eq!(
+                response.account_id,
+                encode_id(identity.account_id().as_bytes())
+            );
+            assert_eq!(
+                response.local_device_id,
+                encode_id(identity.device_id().as_bytes())
+            );
+            assert_eq!(
+                response.local_device_generation,
+                identity.device_generation()
+            );
+            assert!(response.peers.is_empty());
+            assert!(!response.partial);
+        }
+        assert_eq!(state.revision.load(Ordering::Acquire), revision);
+        assert_eq!(
+            state
+                .app
+                .store()
+                .governance()
+                .frontier(identity.account_id())
+                .unwrap(),
+            frontier
+        );
+    }
+
+    #[tokio::test]
+    async fn current_device_query_observes_actual_raw_transport_then_removes_closed_peer() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        let node = state
+            .app
+            .unlock_local_device_windows()
+            .unwrap()
+            .bind(hub_net::EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        let remote = hub_net::EndpointConfig::new(
+            hub_net::IrohSecretKey::from_bytes(&[0x9a; 32]),
+            hub_net::EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        remote.set_alpns(vec![b"desktop/diagnostic-test".to_vec()]);
+        let accept = async { remote.accept().await.unwrap().await.unwrap() };
+        let dial = node
+            .endpoint()
+            .connect(remote.addr(), b"desktop/diagnostic-test");
+        let (incoming, outgoing) =
+            tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(accept, dial) })
+                .await
+                .unwrap();
+        let outgoing = outgoing.unwrap();
+        let response = state.connected_peers().await.unwrap();
+        assert!(response.available);
+        assert_eq!(response.peers.len(), 1);
+        assert_eq!(
+            response.peers[0].endpoint_id,
+            encode_id(remote.id().as_bytes())
+        );
+        assert_eq!(response.peers[0].paths, vec!["direct"]);
+        assert_eq!(
+            response.peers[0].account_id, None,
+            "TLS endpoint alone does not invent a foreign account identity"
+        );
+        outgoing.close(0_u32.into(), b"test closed");
+        tokio::time::timeout(Duration::from_secs(5), incoming.closed())
+            .await
+            .unwrap();
+        assert!(state.connected_peers().await.unwrap().peers.is_empty());
+        drop((outgoing, incoming));
+        node.endpoint().close().await;
+        remote.close().await;
+    }
+
+    #[test]
+    fn unknown_and_changed_path_dtos_do_not_invent_identity_or_address_secrets() {
+        let endpoint = hub_net::IrohSecretKey::from_bytes(&[0x95; 32]).public();
+        let account = hub_core::ids::AccountId::from_bytes([0x96; 32]);
+        let observation = |path, rtt| ConnectedEndpointObservation {
+            endpoint_id: endpoint,
+            paths: vec![path],
+            connection_count: 1,
+            rtt_ms: rtt,
+        };
+        let unknown = serde_json::to_value(peer_dto(
+            observation(HubTransportPath::Unknown, None),
+            None,
+            account,
+        ))
+        .unwrap();
+        assert_eq!(unknown["paths"], serde_json::json!(["unknown"]));
+        assert_eq!(unknown["accountId"], serde_json::Value::Null);
+        assert_eq!(unknown["deviceId"], serde_json::Value::Null);
+        assert!(unknown.get("directIp").is_none());
+        assert!(unknown.get("relayUrl").is_none());
+        let direct = peer_dto(
+            observation(HubTransportPath::Direct, Some(20)),
+            None,
+            account,
+        );
+        let relay = peer_dto(
+            observation(HubTransportPath::Relay, Some(50)),
+            None,
+            account,
+        );
+        assert_eq!(direct.paths, vec!["direct"]);
+        assert_eq!(relay.paths, vec!["relayed"]);
+        assert_eq!(relay.rtt_ms, Some(50));
+    }
+
+    #[test]
+    fn only_current_unique_roster_devices_label_a_connection_and_only_proved_revokes_hide_it() {
+        let account = hub_core::ids::AccountId::from_bytes([0x97; 32]);
+        let endpoint = IrohEndpointId::from_bytes([0x98; 32]);
+        let mut device = hub_app::AccountDevice {
+            device_id: hub_core::ids::DeviceId::from_bytes([0x99; 32]),
+            device_generation: 1,
+            status: DeviceAuthorityStatus::Active,
+            is_local: false,
+            iroh_endpoint_id: Some(endpoint),
+        };
+        assert_eq!(
+            own_endpoint_labels(&[device], account).0[&endpoint].device_generation,
+            1
+        );
+        device.status = DeviceAuthorityStatus::Revoked;
+        let (labels, retired) = own_endpoint_labels(&[device], account);
+        assert!(labels.is_empty());
+        assert!(retired.contains(&endpoint));
+        for status in [
+            DeviceAuthorityStatus::Inactive,
+            DeviceAuthorityStatus::Conflict,
+        ] {
+            device.status = status;
+            assert!(own_endpoint_labels(&[device], account).0.is_empty());
+            assert!(
+                own_endpoint_labels(&[device], account).1.is_empty(),
+                "unknown authority is not a proved revoke"
+            );
+        }
+        device.status = DeviceAuthorityStatus::Active;
+        let replacement = hub_app::AccountDevice {
+            device_generation: 2,
+            ..device
+        };
+        assert!(
+            own_endpoint_labels(&[device, replacement], account)
+                .0
+                .is_empty(),
+            "ambiguous endpoint has no invented generation"
+        );
+        device.status = DeviceAuthorityStatus::Revoked;
+        assert_eq!(
+            own_endpoint_labels(&[device, replacement], account).0[&endpoint].device_generation,
+            2
+        );
+        assert!(
+            own_endpoint_labels(&[device, replacement], account)
+                .1
+                .is_empty()
+        );
+    }
+}

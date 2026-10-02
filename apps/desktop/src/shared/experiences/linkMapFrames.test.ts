@@ -16,6 +16,7 @@ import { LINK_MAP_FRAME as LENS_FRAME } from "./lens/decor/LinkMap";
 import { LINK_MAP_FRAME as PIXEL_FRAME } from "./pixel/decor/LinkMap";
 import { LINK_MAP_FRAME as RELAY_FRAME } from "./relay/decor/LinkMap";
 import { LINK_MAP_FRAME as SKY_FRAME } from "./sky/decor/LinkMap";
+import { LINK_MAP_FRAME as NIGHT_FRAME } from "./night/decor/LinkMap";
 
 const FRAMES: Record<string, LinkMapFrame> = {
   default: DEFAULT_FRAME,
@@ -24,6 +25,7 @@ const FRAMES: Record<string, LinkMapFrame> = {
   horizon: HORIZON_FRAME,
   pixel: PIXEL_FRAME,
   relay: RELAY_FRAME,
+  night: NIGHT_FRAME,
 };
 
 /** Relay's state row (to y 19.5) and its legend (from y 139.5): nothing else stands there. */
@@ -77,6 +79,10 @@ describe.each(Object.entries(FRAMES))("the %s link map in a crowd", (_name, fram
     it(`keeps every block apart and inside the drawing, with ${self} layout`, () => {
       for (const count of CROWDS) {
         const layout = layoutLinkMap([SELF, ...crowd(count)], frame, self);
+        if (self === "centre") {
+          const field = frame.field ?? { x: 0, y: 0, w: frame.box.w, h: frame.box.h };
+          expect(layout.nodes.find((node) => node.id === SELF.id)).toMatchObject({ x: field.x + field.w / 2, y: field.y + field.h / 2 });
+        }
         const rects = layout.nodes.map((node) => rectOf(node, frame));
         for (let a = 0; a < rects.length; a += 1) {
           const p = rects[a];

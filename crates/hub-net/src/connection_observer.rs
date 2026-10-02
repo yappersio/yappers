@@ -1,0 +1,378 @@
+//! Current, bounded transport observations. The endpoint owns its hook and
+//! the hook keeps only weak connection handles, preserving close-on-drop.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex, OnceLock, PoisonError, Weak},
+};
+
+use iroh::{
+    EndpointId,
+    endpoint::{AfterHandshakeOutcome, Connection, EndpointHooks, WeakConnectionHandle},
+};
+
+use crate::resources::HubTransportPath;
+
+const MAX_ENDPOINT_REGISTRIES: usize = 512;
+const MAX_OBSERVED_CONNECTIONS: usize = 1024;
+type Registries = BTreeMap<EndpointId, Weak<ConnectionObserver>>;
+static REGISTRIES: OnceLock<Mutex<Registries>> = OnceLock::new();
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectedEndpointObservation {
+    pub endpoint_id: EndpointId,
+    pub paths: Vec<HubTransportPath>,
+    pub connection_count: u16,
+    pub rtt_ms: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndpointConnectionSnapshot {
+    pub peers: Vec<ConnectedEndpointObservation>,
+    /// Capacity was reached. Observations are a lower bound for this endpoint lifetime.
+    pub partial: bool,
+}
+
+#[derive(Debug)]
+struct Entry {
+    ordinal: u64,
+    stable_id: usize,
+    connection: WeakConnectionHandle,
+}
+
+#[derive(Debug, Default)]
+struct Observations {
+    entries: Vec<Entry>,
+    ordinal: u64,
+    partial: bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct ConnectionObserver {
+    state: Mutex<Observations>,
+    capacity: usize,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ConnectionObserverHook(pub(crate) Arc<ConnectionObserver>);
+
+impl ConnectionObserverHook {
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(ConnectionObserver {
+            state: Mutex::new(Observations::default()),
+            capacity: MAX_OBSERVED_CONNECTIONS,
+        }))
+    }
+
+    /// Called only after a successful bind. A replacement endpoint with the
+    /// same key replaces the lookup without retaining its previous endpoint.
+    pub(crate) fn register(&self, endpoint_id: EndpointId) {
+        let mut registries = REGISTRIES
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        registries.retain(|_, observer| observer.strong_count() > 0);
+        if registries.len() < MAX_ENDPOINT_REGISTRIES || registries.contains_key(&endpoint_id) {
+            registries.insert(endpoint_id, Arc::downgrade(&self.0));
+        }
+    }
+}
+
+impl EndpointHooks for ConnectionObserverHook {
+    fn after_handshake<'a>(
+        &'a self,
+        connection: &'a Connection,
+    ) -> impl Future<Output = AfterHandshakeOutcome> + Send + 'a {
+        async move {
+            self.0.observe(connection);
+            // Observation capacity never changes transport admission.
+            AfterHandshakeOutcome::Accept
+        }
+    }
+}
+
+impl ConnectionObserver {
+    fn observe(&self, connection: &Connection) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.entries.retain(|entry| {
+            entry
+                .connection
+                .upgrade()
+                .is_some_and(|connection| connection.close_reason().is_none())
+        });
+        if state
+            .entries
+            .iter()
+            .any(|entry| entry.stable_id == connection.stable_id())
+        {
+            return;
+        }
+        let Some(ordinal) = state.ordinal.checked_add(1) else {
+            state.partial = true;
+            return;
+        };
+        if state.entries.len() >= self.capacity {
+            state.partial = true;
+            return;
+        }
+        state.ordinal = ordinal;
+        state.entries.push(Entry {
+            ordinal,
+            stable_id: connection.stable_id(),
+            connection: connection.weak_handle(),
+        });
+    }
+
+    fn snapshot(&self) -> EndpointConnectionSnapshot {
+        let (entries, partial) = {
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            (
+                state
+                    .entries
+                    .iter()
+                    .map(|entry| (entry.ordinal, entry.connection.clone()))
+                    .collect::<Vec<_>>(),
+                state.partial,
+            )
+        };
+        // The registry lock is released before reading live transport paths.
+        let mut peers: BTreeMap<EndpointId, ConnectedEndpointObservation> = BTreeMap::new();
+        let mut dead = BTreeSet::new();
+        for (ordinal, handle) in entries {
+            let Some(connection) = handle
+                .upgrade()
+                .filter(|connection| connection.close_reason().is_none())
+            else {
+                dead.insert(ordinal);
+                continue;
+            };
+            let paths = connection.paths();
+            let selected = paths.iter().find(|path| path.is_selected());
+            let path = match &selected {
+                Some(path) if path.is_ip() => HubTransportPath::Direct,
+                Some(path) if path.is_relay() => HubTransportPath::Relay,
+                _ => HubTransportPath::Unknown,
+            };
+            let rtt_ms = selected
+                .and_then(|path| connection.rtt(path.id()))
+                .map(|rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX));
+            let peer = peers.entry(connection.remote_id()).or_insert_with(|| {
+                ConnectedEndpointObservation {
+                    endpoint_id: connection.remote_id(),
+                    paths: Vec::new(),
+                    connection_count: 0,
+                    rtt_ms: None,
+                }
+            });
+            if !peer.paths.contains(&path) {
+                peer.paths.push(path);
+            }
+            peer.connection_count = peer.connection_count.saturating_add(1);
+            peer.rtt_ms = match (peer.rtt_ms, rtt_ms) {
+                (Some(left), Some(right)) => Some(left.min(right)),
+                (left, right) => left.or(right),
+            };
+        }
+        if !dead.is_empty() {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            // Ordinals distinguish a newly registered connection from a dead
+            // observation even if the transport allocator reuses its stable id.
+            state.entries.retain(|entry| !dead.contains(&entry.ordinal));
+        }
+        EndpointConnectionSnapshot {
+            peers: peers.into_values().collect(),
+            partial,
+        }
+    }
+}
+
+/// Current connections of the newly bound endpoint with this local identity.
+/// `None` means observations are unavailable, not that the endpoint has no peers.
+#[must_use]
+pub fn endpoint_connection_snapshot(
+    local_endpoint: EndpointId,
+) -> Option<EndpointConnectionSnapshot> {
+    let observer = {
+        let mut registries = REGISTRIES
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        registries.retain(|_, observer| observer.strong_count() > 0);
+        registries.get(&local_endpoint)?.upgrade()?
+    };
+    Some(observer.snapshot())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{EndpointConfig, EndpointMode};
+    use iroh::{Endpoint, SecretKey, endpoint::VarInt};
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    async fn endpoint(marker: u8) -> Endpoint {
+        EndpointConfig::new(
+            SecretKey::from_bytes(&[marker; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap()
+    }
+
+    async fn connect(
+        client: &Endpoint,
+        server: &Endpoint,
+        alpn: &'static [u8],
+    ) -> (Connection, Connection) {
+        let accept = async {
+            server
+                .accept()
+                .await
+                .expect("receive actual connection")
+                .await
+                .expect("complete TLS")
+        };
+        let dial = client.connect(server.addr(), alpn);
+        let (accepted, outgoing) =
+            timeout(Duration::from_secs(5), async { tokio::join!(accept, dial) })
+                .await
+                .unwrap();
+        (outgoing.unwrap(), accepted)
+    }
+
+    #[tokio::test]
+    async fn raw_alpns_are_observed_both_ways_and_dedup_by_endpoint_not_connection() {
+        let client = endpoint(0x81).await;
+        let server = endpoint(0x82).await;
+        let other = endpoint(0x83).await;
+        server.set_alpns(vec![b"raw/one".to_vec(), b"raw/two".to_vec()]);
+        other.set_alpns(vec![b"raw/one".to_vec()]);
+        let (first, inbound) = connect(&client, &server, b"raw/one").await;
+        let (second, second_inbound) = connect(&client, &server, b"raw/two").await;
+        let (third, third_inbound) = connect(&client, &other, b"raw/one").await;
+        let snapshot = endpoint_connection_snapshot(client.id()).unwrap();
+        assert_eq!(
+            snapshot.peers.len(),
+            2,
+            "separate authenticated endpoints remain distinct"
+        );
+        let peer = snapshot
+            .peers
+            .iter()
+            .find(|peer| peer.endpoint_id == server.id())
+            .unwrap();
+        assert_eq!(peer.connection_count, 2);
+        assert!(peer.paths.contains(&HubTransportPath::Direct));
+        let reverse = endpoint_connection_snapshot(server.id()).unwrap();
+        assert_eq!(reverse.peers.len(), 1);
+        assert_eq!(reverse.peers[0].endpoint_id, client.id());
+        assert_eq!(reverse.peers[0].connection_count, 2);
+        first.close(VarInt::from_u32(0), b"closed");
+        inbound.closed().await;
+        assert_eq!(
+            endpoint_connection_snapshot(client.id())
+                .unwrap()
+                .peers
+                .iter()
+                .find(|peer| peer.endpoint_id == server.id())
+                .unwrap()
+                .connection_count,
+            1
+        );
+        drop((first, inbound, second, second_inbound, third, third_inbound));
+        client.close().await;
+        server.close().await;
+        other.close().await;
+    }
+
+    #[tokio::test]
+    async fn observational_weak_handles_do_not_keep_ownerless_transport_alive() {
+        let client = endpoint(0x84).await;
+        let server = endpoint(0x85).await;
+        server.set_alpns(vec![b"weak/drop".to_vec()]);
+        let (outgoing, incoming) = connect(&client, &server, b"weak/drop").await;
+        let closed = outgoing.weak_handle().closed();
+        assert_eq!(
+            endpoint_connection_snapshot(client.id())
+                .unwrap()
+                .peers
+                .len(),
+            1
+        );
+        drop(outgoing);
+        assert!(
+            timeout(Duration::from_secs(5), closed)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        timeout(Duration::from_secs(5), incoming.closed())
+            .await
+            .unwrap();
+        assert!(
+            endpoint_connection_snapshot(client.id())
+                .unwrap()
+                .peers
+                .is_empty()
+        );
+        drop(incoming);
+        client.close().await;
+        server.close().await;
+    }
+
+    #[tokio::test]
+    async fn capacity_only_limits_observation_and_does_not_reject_transport() {
+        let client = endpoint(0x86).await;
+        let server = endpoint(0x87).await;
+        server.set_alpns(vec![b"cap/one".to_vec(), b"cap/two".to_vec()]);
+        let (first, inbound) = connect(&client, &server, b"cap/one").await;
+        let (second, other_inbound) = connect(&client, &server, b"cap/two").await;
+        let hook = ConnectionObserverHook(Arc::new(ConnectionObserver {
+            state: Mutex::new(Observations::default()),
+            capacity: 1,
+        }));
+        assert!(matches!(
+            hook.after_handshake(&first).await,
+            AfterHandshakeOutcome::Accept
+        ));
+        assert!(matches!(
+            hook.after_handshake(&second).await,
+            AfterHandshakeOutcome::Accept
+        ));
+        let snapshot = hook.0.snapshot();
+        assert!(snapshot.partial);
+        assert_eq!(snapshot.peers[0].connection_count, 1);
+        first.close(VarInt::from_u32(0), b"closed");
+        inbound.closed().await;
+        hook.0.observe(&second);
+        assert_eq!(hook.0.snapshot().peers[0].connection_count, 1);
+        assert_eq!(hook.0.state.lock().unwrap().entries.len(), 1);
+        drop((first, inbound, second, other_inbound));
+        client.close().await;
+        server.close().await;
+    }
+
+    #[tokio::test]
+    async fn endpoint_replacement_starts_fresh_observation_lifetime() {
+        let client = endpoint(0x88).await;
+        let server = endpoint(0x89).await;
+        server.set_alpns(vec![b"replace".to_vec()]);
+        let (outgoing, incoming) = connect(&client, &server, b"replace").await;
+        let local = client.id();
+        assert_eq!(endpoint_connection_snapshot(local).unwrap().peers.len(), 1);
+        client.close().await;
+        drop((outgoing, incoming, client));
+        let replacement = endpoint(0x88).await;
+        assert_eq!(replacement.id(), local);
+        assert!(
+            endpoint_connection_snapshot(local)
+                .unwrap()
+                .peers
+                .is_empty()
+        );
+        replacement.close().await;
+        server.close().await;
+    }
+}

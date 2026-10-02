@@ -1180,6 +1180,8 @@
 .hub-exp-night [data-scope="link-map"][data-part="root"][data-map="night"] {
   --night-line: var(--space-accent, var(--hub-accent));
   position: relative;
+  inline-size: 264px;
+  max-inline-size: 100%;
   height: 178px;
   margin: 0;
   border-block-end: 1px solid var(--hub-line-subtle);
@@ -1190,9 +1192,16 @@
   position: absolute;
   inset-inline-start: 12px;
   inset-block-start: 6px;
-  width: 240px;
+  width: min(240px, calc(100% - 24px));
   height: 168px;
   overflow: visible;
+}
+
+/* Static device maps centre the whole drawing; voice keeps its transit lanes. */
+.hub-exp-night [data-map="night"][data-layout="centre"] [data-part="drawing"] {
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  max-inline-size: 100%;
 }
 
 .hub-exp-night [data-map="night"] [data-part="line"] {

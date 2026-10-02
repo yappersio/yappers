@@ -172,7 +172,9 @@ mod moderation;
 mod objects;
 // ADR 0055 plan slice S42c, owner decision 76: pinning, unpinning and listing
 // a channel's pinned messages.
+mod connected_peers;
 mod dashboard;
+pub use connected_peers::{ScopedConnectedPeerIdentities, ScopedConnectedPeerIdentity};
 mod pins;
 mod projection;
 pub use dashboard::{ScopedDashboardChannel, ScopedDashboardParticipant, ScopedSpaceDashboard};

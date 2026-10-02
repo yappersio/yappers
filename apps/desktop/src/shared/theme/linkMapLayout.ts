@@ -176,7 +176,22 @@ export function layoutLinkMap(
   const rowPitch = block.up + block.down + BLOCK_GAP;
   const gridRows =
     block.w * 2 + BLOCK_GAP > field.w ? 0 : Math.floor(field.h / rowPitch) - 1 - leading;
-  const gridCapacity = Math.max(0, Math.min(LINK_MAP_MAX_NODES - leading, gridRows * 2));
+  // A centre map keeps its self node central even in a crowd. Leave the
+  // rows whose blocks would touch it empty; voice/ring keeps its old rows.
+  const centreRows: number[] = [];
+  if (self === "centre" && selfNode !== null && block.w * 2 + BLOCK_GAP <= field.w) {
+    const rows = Math.max(0, Math.floor((field.h - block.up - block.down) / rowPitch) + 1);
+    const occupiedH = rows > 0 ? (rows - 1) * rowPitch + block.up + block.down : 0;
+    const top = field.y + (field.h - occupiedH) / 2 + block.up;
+    for (let row = 0; row < rows; row += 1) {
+      const y = round(top + row * rowPitch);
+      if (![field.x + field.w / 4, field.x + field.w * 3 / 4].some((x) =>
+        overlaps({ x, y }, block, { x: cx, y: cy }, selfBlock))) centreRows.push(y);
+    }
+  }
+  const centredGrid = self === "centre" && selfNode !== null;
+  const gridCapacity = Math.max(0, Math.min(LINK_MAP_MAX_NODES - leading,
+    centredGrid ? Math.min(centreRows.length * 2, gridRows * 2) : gridRows * 2));
 
   if (others.length <= ringSlots || gridCapacity < ringSlots * GRID_GAIN) {
     const overflow = others.length > ringSlots;
@@ -207,13 +222,20 @@ export function layoutLinkMap(
   // Row slots from the top: the self node's row (if any), then the grid rows.
   const slots = Math.ceil(cells / 2) + leading;
   const pitch = Math.min(GRID_ROW_PITCH_MAX, field.h / (slots + 1));
+  const centreRowCount = Math.ceil(cells / 2);
+  const usedCentreRows = centredGrid ? Array.from({ length: centreRowCount }, (_, index) => {
+    const position = centreRowCount === 1 ? Math.floor((centreRows.length - 1) / 2) :
+      Math.round(index * (centreRows.length - 1) / (centreRowCount - 1));
+    return centreRows[position];
+  }) : [];
   const cellX = (index: number) =>
     round(field.x + (index % 2 === 0 ? field.w / 4 : (field.w * 3) / 4));
-  const cellY = (index: number) => round(field.y + pitch * (Math.floor(index / 2) + leading + 1));
+  const cellY = (index: number) => centredGrid ? usedCentreRows[Math.floor(index / 2)] :
+    round(field.y + pitch * (Math.floor(index / 2) + leading + 1));
 
   const placed: PlacedLinkNode[] = [];
   if (selfNode !== null) {
-    const at = { x: round(cx), y: round(field.y + pitch) };
+    const at = { x: round(cx), y: round(centredGrid ? cy : field.y + pitch) };
     placed.push({ kind: "node", id: selfNode.id, node: selfNode, ...at });
   }
   shown.forEach((node, index) => {

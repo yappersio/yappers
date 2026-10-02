@@ -26,6 +26,14 @@ const WORDS: LinkMapWords = {
 };
 
 describe("summariseLinkMap", () => {
+  it("keeps physical unknown/mixed connections live without claiming a direct path or voice pulse", () => {
+    const nodes = [me, peer("unknown", { detail: "Connected · Path unknown" })];
+    const edges: LinkEdge[] = [{ ...edge("unknown", null), connected: true }];
+    expect(summariseLinkMap(nodes, edges)).toMatchObject({ direct: 0, relayed: 0, unlinked: 0,
+      status: { kind: "live", links: 1 } });
+    expect(linkMapFacts(nodes, edges, WORDS)[1].note).toBe("Connected · Path unknown");
+    expect(edges[0].live).toBe(false);
+  });
   it("counts direct, relayed and opening links, and the people without one", () => {
     const summary = summariseLinkMap(
       [me, peer("a"), peer("b"), peer("c"), peer("d"), peer("e")],

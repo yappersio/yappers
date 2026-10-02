@@ -249,7 +249,7 @@
 }
 
 [data-scope="home-devices"][data-part="root"]:not([data-alone]) {
-  grid-template-columns: minmax(180px, 220px) minmax(0, 1fr);
+  grid-template-columns: 264px minmax(0, 1fr);
 }
 
 @container hub-stage (min-width: 1080px) {
@@ -259,8 +259,13 @@
 }
 
 [data-scope="home-devices"][data-part="map"] {
-  max-inline-size: 240px;
+  display: grid;
+  place-items: center;
+  grid-template-columns: minmax(0, 1fr);
+  max-inline-size: 264px;
 }
+
+[data-scope="home-devices"][data-part="map"] > [data-scope="link-map"][data-part="root"] { margin: 0; }
 
 [data-scope="home-devices"][data-part="rows"] {
   display: grid;

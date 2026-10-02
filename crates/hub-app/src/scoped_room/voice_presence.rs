@@ -502,6 +502,32 @@ impl ScopedVoicePresence {
         link.transport()
     }
 
+    /// Authenticated sync-session identities, independent of presence sharing
+    /// and expiry. Only live writer owners count; path reads happen elsewhere.
+    pub(super) fn connected_identity_candidates(
+        &self,
+        limit: usize,
+    ) -> Vec<(RoomId, AccountId, hub_core::ids::IrohEndpointId)> {
+        let sessions = {
+            let state = self.state();
+            state
+                .rooms
+                .iter()
+                .flat_map(|(room_id, room)| {
+                    room.sessions
+                        .iter()
+                        .filter(|session| session.queue.upgrade().is_some())
+                        .map(|session| (*room_id, session.peer, Arc::clone(&session.link)))
+                })
+                .take(limit)
+                .collect::<Vec<_>>()
+        };
+        sessions
+            .into_iter()
+            .map(|(room, peer, link)| (room, peer, link.remote().endpoint_id()))
+            .collect()
+    }
+
     /// This device's own last state in `room_id` and its channel's topic,
     /// while it takes part there.
     fn own_state(&self, room_id: RoomId) -> Option<(RoomScopeId, SignedVoiceState)> {

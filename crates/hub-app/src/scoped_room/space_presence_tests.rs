@@ -56,6 +56,9 @@ const LIVE_BOUND: Duration = Duration::from_secs(10);
 /// here runs.
 const FRAME_BOUND: Duration = Duration::from_secs(900);
 
+#[path = "space_presence_tests/connected_identity_tests.rs"]
+mod connected_identity_tests;
+
 /// One locally created account plus its data directory, closed over its own
 /// `HubApp`, with an owned `Arc<DeviceKeyBundle>` moved out of its vault
 /// session by binding one throwaway `LocalOnly` endpoint.

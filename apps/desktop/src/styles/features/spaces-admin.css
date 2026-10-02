@@ -102,8 +102,12 @@
 }
 
 [data-scope="space-members"][data-part="map"] {
+  display: grid;
+  place-items: center;
   flex: none;
 }
+
+[data-scope="space-members"][data-part="map"] > [data-scope="link-map"][data-part="root"] { margin: 0; }
 
 [data-scope="space-members"][data-part="notice"] {
   flex: none;

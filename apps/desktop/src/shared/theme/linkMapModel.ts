@@ -58,6 +58,11 @@ export function nodePath(node: LinkNode, edges: readonly LinkEdge[]): LinkPath |
   return bestPath(node, edges) ?? node.path ?? null;
 }
 
+function connectedNode(node: LinkNode, edges: readonly LinkEdge[]): boolean {
+  return edges.some((edge) => (edge.connected === true || edge.live) &&
+    (edge.from === node.id || edge.to === node.id));
+}
+
 /**
  * The counts and the state of a map (pure); every node counts once, by its best path. A peer
  * that just left, held in place, still counts as somebody on the map: the map waits once it is
@@ -72,16 +77,18 @@ export function summariseLinkMap(
   let relayed = 0;
   let connecting = 0;
   let unlinked = 0;
+  let unknownLive = 0;
   for (const node of others) {
     const path = bestPath(node, edges);
     if (path === "direct") direct += 1;
     else if (path === "relayed") relayed += 1;
     else if (path === "connecting") connecting += 1;
+    else if (connectedNode(node, edges)) unknownLive += 1;
     else if (node.kind === "peer") unlinked += 1;
   }
   const peers = others.filter((node) => node.kind === "peer").length;
   const devices = others.length - peers;
-  const links = direct + relayed;
+  const links = direct + relayed + unknownLive;
   let status: LinkMapStatus;
   if (links > 0) status = { kind: "live", links };
   else if (connecting > 0) status = { kind: "connecting", links: connecting };
@@ -133,7 +140,7 @@ export function linkMapFacts(
     }
     const path = nodePath(node, edges);
     if (path !== null) said.push(words[path]);
-    else if (node.kind === "peer") said.push(words.online);
+    else if (node.kind === "peer" && !connectedNode(node, edges)) said.push(words.online);
     if (node.detail !== undefined) said.push(node.detail);
     return [{ id: node.id, label: node.label, note: said.join(", ") }];
   });

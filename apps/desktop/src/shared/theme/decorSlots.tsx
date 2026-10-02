@@ -62,6 +62,8 @@ export interface LinkEdge {
   to: string;
   path: LinkPath | null;
   live: boolean;
+  /** A held physical connection, without enabling voice/decor pulses. */
+  connected?: boolean;
 }
 
 // ---------------------------------------------------------------------------

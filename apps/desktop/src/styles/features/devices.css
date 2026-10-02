@@ -123,12 +123,25 @@
 }
 
 .device-map-canvas {
+  display: grid;
+  place-items: center;
   block-size: 260px;
   border-radius: var(--hub-radius-panel);
   background: var(--hub-surface-sunken);
   overflow: hidden;
 }
 
+.device-map-canvas > [data-scope="link-map"][data-part="root"] { margin: 0; }
+[data-scope="connected-peers"][data-part="root"] { display: grid; gap: var(--hub-space-3); min-inline-size: 0; }
+[data-scope="connected-peers"] .device-section-heading { flex-wrap: wrap; }
+[data-scope="connected-peers"] .device-section-heading p { margin: var(--hub-space-1) 0 0; color: var(--hub-text-secondary); }
+.connected-peers-status { min-block-size: 1.5em; margin: 0; color: var(--hub-text-secondary); }
+.connected-peers-placeholder { display: block; block-size: 260px; }
+.connected-peers-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: var(--hub-space-3); padding: 0; margin: 0; list-style: none; }
+.connected-peers-list li { display: grid; gap: var(--hub-space-1); min-inline-size: 0; overflow-wrap: anywhere; }
+.connected-peers-list span { color: var(--hub-text-secondary); font: var(--hub-type-caption); }
+[data-scope="connected-peers"] p { margin-block: 0; }
 .device-map-archive {
   display: flex;
   flex-direction: column;

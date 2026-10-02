@@ -145,6 +145,17 @@ describe("Night's station signs", () => {
 });
 
 describe("Night's link map", () => {
+  it("centres the local device for small and crowded static maps without changing voice transit", () => {
+    for (const count of [0, 4, 12, 60]) {
+      const html = render(<LinkMap nodes={[me, ...Array.from({ length: count }, (_, i) => peer(String(i)))]}
+        edges={[]} layout="centre" />);
+      const self = findAll(parseMarkup(html), { "data-part": "self-ring" })[0];
+      expect(self.attrs.cx).toBe("120"); expect(self.attrs.cy).toBe("84");
+      expect(html).not.toContain('data-part="pulse"');
+    }
+    const voice = render(<LinkMap nodes={[me, peer("Aiko")]} edges={[edge("Aiko", "direct", true)]} layout="ring" />);
+    expect(findAll(parseMarkup(voice), { "data-part": "self-ring" })[0].attrs.cx).toBe("22");
+  });
   const nodes = [
     me,
     peer("Aiko", { path: "direct", detail: "37 ms" }),

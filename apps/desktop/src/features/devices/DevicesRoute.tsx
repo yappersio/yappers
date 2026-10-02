@@ -10,6 +10,7 @@ import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { DeviceInspector } from "./DeviceInspector";
 import { DeviceMap } from "./DeviceMap";
+import { ConnectedPeers } from "./ConnectedPeers";
 import { DevicesNav } from "./DevicesNav";
 import { deviceStateCounts, deviceTargetKey, type DevicesProjection, type DeviceTarget } from "./deviceModel";
 
@@ -161,7 +162,7 @@ export function DevicesRoute({
           <HubEmptyState
             className="devices-empty"
             kind="only-this-device"
-            size="page"
+            size="panel"
             title={messages.devices.onlyThisDeviceTitle}
             description={messages.devices.onlyThisDeviceDescription}
             actions={primaryAction}
@@ -175,6 +176,9 @@ export function DevicesRoute({
             onSelect={inspect}
           />
         )}
+
+        {local !== undefined && <ConnectedPeers binding={{ accountId: projection.accountId,
+          localDeviceId: projection.localDeviceId, localDeviceGeneration: projection.localDeviceGeneration }} />}
 
         <HubDisclosure
           open={detailsOpen}

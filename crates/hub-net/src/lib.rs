@@ -7,6 +7,7 @@ mod authenticated_peer;
 mod blob_gc;
 mod blob_protocol;
 pub mod blobs;
+mod connection_observer;
 mod diagnostics;
 pub mod endpoint;
 pub mod frame_io;
@@ -51,6 +52,9 @@ pub use blobs::{
     MAX_SCOPED_ATTACHMENT_PINS, PhysicalBlobHash, PhysicalBlobPin, PreparedSpaceBlobFetch,
     ScopedAttachmentPin, SpaceAttachmentPinInstall, SpaceBlobFetchPreparation,
     StoredCiphertextBlob, VerifiedSpaceBlobDownload,
+};
+pub use connection_observer::{
+    ConnectedEndpointObservation, EndpointConnectionSnapshot, endpoint_connection_snapshot,
 };
 pub use diagnostics::{
     HubTransportDiagnosticEvent, HubTransportDiagnosticEvents, HubTransportDiagnosticOutcome,

@@ -349,6 +349,23 @@ export function installTauriMock(initial) {
           }
           return structuredClone(snapshot);
         }
+        // Labelled preview transport observations; no real endpoint/path claim.
+        case "get_connected_peers": {
+          if (snapshot.account.state !== "ready") throw { code: "friend_network_unavailable" };
+          const fixture = initial.connectedPeers ?? {
+            available: snapshot.backend.network?.state === "ready", partial: false,
+            peers: [
+              { endpointId: "10".repeat(32), paths: ["direct"], rttMs: 24 },
+              { endpointId: "20".repeat(32), paths: ["relayed"], rttMs: 52 },
+              { endpointId: "30".repeat(32), paths: ["unknown"], rttMs: null },
+            ].map((peer) => ({ accountId: null, deviceId: null, deviceGeneration: null,
+              isSibling: false, displayName: null, connectionCount: 1, ...peer })),
+          };
+          return { accountId: snapshot.account.accountId, localDeviceId: snapshot.account.deviceId,
+            localDeviceGeneration: snapshot.account.deviceGeneration, capturedAtMs: Date.now(),
+            available: fixture.available, partial: fixture.partial,
+            peers: fixture.available ? structuredClone(fixture.peers) : [] };
+        }
         case "create_account":
           snapshot = {
             ...snapshot,
