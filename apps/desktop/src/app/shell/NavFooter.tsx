@@ -20,11 +20,6 @@ export interface NavFooterProps {
 }
 
 export function NavFooter({ accountId, profile, spaces }: NavFooterProps) {
-  const deviceId = useCanonicalStore((state) =>
-    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
-      ? state.loadState.snapshot.account.deviceId
-      : null,
-  );
   const online = useCanonicalStore((state) =>
     state.loadState.kind === "ready"
       ? coarseNetworkState(state.loadState.snapshot.backend.network.state).tone === "running"
@@ -36,7 +31,7 @@ export function NavFooter({ accountId, profile, spaces }: NavFooterProps) {
         <ScopedVoicePanelContainer accountId={accountId} spaces={spaces} />
         <DmCallPanelContainer accountId={accountId} />
       </div>
-      <IdentityStrip accountId={accountId} profile={profile} deviceId={deviceId} online={online} />
+      <IdentityStrip accountId={accountId} profile={profile} online={online} />
     </>
   );
 }

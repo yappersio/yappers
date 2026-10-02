@@ -11,12 +11,15 @@
 import { Settings } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { useStore } from "zustand";
 
 import type { ProfileSnapshot } from "../../bridge/backend";
 import { LockButton } from "../../features/lock/LockButton";
-import { currentFriendCodes, useCurrentFriendCode, type CurrentFriendCodeEntry } from "../../features/people/currentFriendCodeStore";
-import { screenShareStore } from "../../features/screenShare/screenShareStore";
+import {
+  currentFriendCodes,
+  useCurrentFriendCode,
+  type CurrentFriendCodeEntry,
+} from "../../features/people/currentFriendCodeStore";
+import { friendCodeMasked, useFriendCodeMasked } from "../../features/people/friendCodeMask";
 import { useI18n } from "../../i18n/I18nProvider";
 import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
@@ -29,8 +32,6 @@ import { copyIdentityFriendCode } from "./identityFriendCodeActions";
 export interface IdentityStripProps {
   accountId: string;
   profile: ProfileSnapshot | null;
-  /** Retained in the caller's device context; the strip shows a friend code instead. */
-  deviceId: string | null;
   /** Whether this device's network runs (the presence square); `null` while unknown. */
   online: boolean | null;
 }
@@ -53,7 +54,8 @@ export function IdentityFriendCodeControl({ entry, masked, copying = false, onAc
       ? "absent" : entry?.phase ?? "loading"}
     data-type="meta" data-truncate="" translate={code === null ? undefined : "no"}
     disabled={masked || busy} aria-busy={!masked && busy ? true : undefined}
-    aria-label={code === null ? label : copying ? text.copyingFriendCode : text.copyFriendCode} onClick={onAction}>
+    aria-label={code === null ? label : copying ? text.copyingFriendCode : text.copyFriendCode(code)}
+    onClick={onAction}>
     {label}
   </button>;
 }
@@ -64,7 +66,7 @@ export function IdentityStrip({ accountId, profile, online }: IdentityStripProps
   const openModal = useUtilityStore((state) => state.openModal);
   const text = messages.shell.identity;
   const entry = useCurrentFriendCode(accountId);
-  const masked = useStore(screenShareStore, (state) => state.state.live !== null);
+  const masked = useFriendCodeMasked();
   const [copying, setCopying] = useState(false);
   const busy = useRef(false);
   const mounted = useRef(true);
@@ -73,7 +75,7 @@ export function IdentityStrip({ accountId, profile, online }: IdentityStripProps
   activeAccount.current = accountId;
   const readCode = () => {
     const current = currentFriendCodes.store.getState().entry;
-    return { accountId: mounted.current ? activeAccount.current : "", sharing: screenShareStore.getState().state.live !== null,
+    return { accountId: mounted.current ? activeAccount.current : "", sharing: friendCodeMasked(),
       code: current?.accountId === accountId && current.phase === "ready" ? current.code : null };
   };
   const codeAction = () => {
@@ -92,9 +94,9 @@ export function IdentityStrip({ accountId, profile, online }: IdentityStripProps
       void currentFriendCodes.read(accountId, true);
     } else if (current.phase === "ready" || current.phase === "failed") {
       void currentFriendCodes.get(accountId, () => mounted.current && activeAccount.current === accountId &&
-        screenShareStore.getState().state.live === null).then((result) => {
+        !friendCodeMasked()).then((result) => {
         if (result === "failed" && mounted.current && activeAccount.current === accountId &&
-          screenShareStore.getState().state.live === null) toast.show({ tone: "warning",
+          !friendCodeMasked()) toast.show({ tone: "warning",
           title: text.friendCodeGetFailed, dedupeKey: "shell:friend-code-create", owner: "shell" });
       });
     }

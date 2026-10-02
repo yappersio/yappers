@@ -11,6 +11,7 @@ import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { ShortCodeCard } from "../shortCodes/ShortCodeCard";
 
+import { useFriendCodeMasked } from "./friendCodeMask";
 import { loadFriendCode, rotateFriendCode, useFriendCode } from "./friendCodeStore";
 
 const QR_DIALOG_SIZE = 240;
@@ -43,7 +44,9 @@ export function changeFriendCodeRequest(
  * account (which also lets Space member cards carry it); a failure says why
  * with Try again. `showTitle` false leaves the title to a surrounding panel
  * (Home); `compact` (People's narrow nav) keeps every action on one line,
- * Show QR and Change code as labelled icon buttons.
+ * Show QR and Change code as labelled icon buttons. While this device shares
+ * its screen (`useFriendCodeMasked`) the code, its actions and an open QR
+ * dialog give way to one line saying it is hidden.
  */
 export function FriendCodeCard({
   accountId,
@@ -59,6 +62,7 @@ export function FriendCodeCard({
   const confirm = useConfirm();
   const entry = useFriendCode(accountId);
   const [qrOpen, setQrOpen] = useState(false);
+  const masked = useFriendCodeMasked();
   const changeCode = () =>
     void confirm(
       changeFriendCodeRequest(text, messages.people.error, () => rotateFriendCode(accountId)),
@@ -68,8 +72,19 @@ export function FriendCodeCard({
     void loadFriendCode(accountId);
   }, [accountId]);
 
+  // A share closes the QR dialog for good: it does not come back by itself when the share ends.
+  useEffect(() => {
+    if (masked) setQrOpen(false);
+  }, [masked]);
+
   let body: ReactNode;
-  if (entry === null || entry.phase === "loading") {
+  if (masked) {
+    body = (
+      <p data-scope="short-code" data-part="masked" data-type="caption">
+        {messages.shell.identity.friendCodeHidden}
+      </p>
+    );
+  } else if (entry === null || entry.phase === "loading") {
     body = (
       <div data-scope="short-code" data-part="loading" role="status" aria-label={text.friendCodePreparing}>
         <HubSkeleton shape="line" width="medium" />

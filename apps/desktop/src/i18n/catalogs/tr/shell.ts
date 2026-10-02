@@ -120,7 +120,7 @@ export const shellMessages: MessageCatalog["shell"] = {
     gettingFriendCode: "Arkada\u015fl\u0131k kodu al\u0131n\u0131yor\u2026",
     getFriendCode: "Arkada\u015fl\u0131k kodu al",
     retryFriendCode: "Arkada\u015fl\u0131k kodunu yeniden dene",
-    copyFriendCode: "Arkada\u015fl\u0131k kodunu kopyala",
+    copyFriendCode: (code: string) => `Arkada\u015fl\u0131k kodunu kopyala: ${code}`,
     copyingFriendCode: "Arkada\u015fl\u0131k kodu kopyalan\u0131yor\u2026",
     friendCodeHidden: "Payla\u015f\u0131rken arkada\u015fl\u0131k kodu gizli",
     friendCodeCopied: "Arkada\u015fl\u0131k kodu kopyaland\u0131",

@@ -447,7 +447,7 @@ describe("identity strip", () => {
   const profile: ProfileSnapshot = { displayName: "Deniz", about: null, status: null, hasAvatar: false, revision: 1 };
 
   it("shows the profile and a separate friend-code control, then only settings", () => {
-    const html = render(<IdentityStrip accountId="account-a" profile={profile} deviceId="7f3a9c21ab" online />);
+    const html = render(<IdentityStrip accountId="account-a" profile={profile} online />);
     expect(hasPart(html, "identity-strip", "root")).toBe(true);
     expect(html).toContain('aria-label="Your account"');
     expect(html).toContain("This device");
@@ -464,7 +464,7 @@ describe("identity strip", () => {
   });
 
   it("asks to set up a profile before one exists, and claims no presence it does not know", () => {
-    const html = render(<IdentityStrip accountId="account-a" profile={null} deviceId={null} online={null} />, "tr");
+    const html = render(<IdentityStrip accountId="account-a" profile={null} online={null} />, "tr");
     expect(html).toContain("Profilini olu\u015ftur");
     expect(hasPart(html, "avatar", "presence")).toBe(false);
     expect(hasPart(html, "identity-strip", "node")).toBe(false);

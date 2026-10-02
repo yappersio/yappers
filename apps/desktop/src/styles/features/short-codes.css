@@ -66,6 +66,15 @@
   color: var(--hub-text-secondary);
 }
 
+/* The friend code while this device shares its screen: one line in the code's place. */
+[data-scope="short-code"][data-part="masked"] {
+  display: flex;
+  align-items: center;
+  min-block-size: var(--hub-space-12);
+  margin: 0;
+  color: var(--hub-text-secondary);
+}
+
 [data-scope="short-code"]:is([data-part="loading"], [data-part="empty"]) {
   display: flex;
   flex-direction: column;

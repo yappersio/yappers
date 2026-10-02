@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { currentFriendCodes } from "../../features/people/currentFriendCodeStore";
 import { NO_SCREEN_SHARE, screenShareStore } from "../../features/screenShare/screenShareStore";
+import { shareController } from "../../features/screenShare/shareController";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, parseMarkup, type MarkupNode } from "../../test/markup";
 import { IdentityFriendCodeControl, IdentityStrip } from "./IdentityStrip";
@@ -16,7 +17,7 @@ function draw(node: React.ReactElement, locale: "en" | "tr" = "en") {
     <MemoryRouter>{node}</MemoryRouter>
   </I18nProvider>);
 }
-const strip = () => <IdentityStrip accountId={ACCOUNT} deviceId="7f3a9c21ab" online
+const strip = () => <IdentityStrip accountId={ACCOUNT} online
   profile={{ displayName: "Deniz", about: null, status: null, hasAvatar: false, revision: 1 }} />;
 
 beforeEach(() => {
@@ -35,7 +36,7 @@ afterEach(() => {
 describe("the identity strip friend code", () => {
   it("shows a copyable friend code as a sibling of the profile action, with no node id", () => {
     const html = draw(strip());
-    expect(byRole(html, "button", "Copy friend code")).not.toBeNull();
+    expect(byRole(html, "button", `Copy friend code ${CODE}`)).not.toBeNull();
     expect(html).toContain(CODE);
     expect(html).not.toContain("Node");
     const findNestedButton = (node: MarkupNode, inButton = false): boolean =>
@@ -65,6 +66,16 @@ describe("the identity strip friend code", () => {
     expect(hidden?.attrs.title).toBeUndefined();
   });
 
+  it("masks from the local start of a share, before the backend's live arrives (R3-06)", () => {
+    for (const phase of ["picking", "starting", "live", "stopping"] as const) {
+      vi.spyOn(shareController, "getState").mockReturnValue({ ...shareController.getState(), phase });
+      const html = draw(strip());
+      expect(html, phase).not.toContain(CODE);
+      expect(byRole(html, "button", "Friend code hidden while sharing"), phase).not.toBeNull();
+      vi.mocked(shareController.getState).mockRestore();
+    }
+  });
+
   it("keeps the code visible when another device of the same account is sharing", () => {
     screenShareStore.getState().applyEvent({ ...NO_SCREEN_SHARE, streams: [{
       sharer: { accountId: ACCOUNT, deviceId: "b".repeat(64) },
@@ -72,7 +83,7 @@ describe("the identity strip friend code", () => {
     }] });
     const html = draw(strip());
     expect(html).toContain(CODE);
-    expect(byRole(html, "button", "Copy friend code")?.attrs.disabled).toBeUndefined();
+    expect(byRole(html, "button", `Copy friend code ${CODE}`)?.attrs.disabled).toBeUndefined();
   });
 
   it("keeps the ready code visible during copy and offers a stable read Retry after failure", () => {
@@ -87,7 +98,8 @@ describe("the identity strip friend code", () => {
   });
 
   it("speaks Turkish and masks the code without translating or exposing its secret value", () => {
-    expect(byRole(draw(strip(), "tr"), "button", "Arkada\u015fl\u0131k kodunu kopyala")).not.toBeNull();
+    expect(byRole(draw(strip(), "tr"), "button", `Arkada\u015fl\u0131k kodunu kopyala: ${CODE}`))
+      .not.toBeNull();
     const html = draw(<IdentityFriendCodeControl entry={{ accountId: ACCOUNT, phase: "ready", code: CODE }}
       masked onAction={() => {}} />, "tr");
     expect(html).not.toContain(CODE);

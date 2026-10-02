@@ -123,7 +123,7 @@ export const shellMessages = {
     gettingFriendCode: "Getting friend code\u2026",
     getFriendCode: "Get a friend code",
     retryFriendCode: "Retry friend code",
-    copyFriendCode: "Copy friend code",
+    copyFriendCode: (code: string) => `Copy friend code ${code}`,
     copyingFriendCode: "Copying friend code\u2026",
     friendCodeHidden: "Friend code hidden while sharing",
     friendCodeCopied: "Friend code copied",
