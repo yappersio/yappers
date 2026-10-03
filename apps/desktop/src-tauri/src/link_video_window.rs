@@ -11,6 +11,9 @@
 //! - is built here from a checked video id and start, never from an address
 //!   the page names; it gets no capability, so its page reaches no command;
 //! - keeps no cookie or storage past its close (a non-persistent store);
+//! - never gets the microphone or the camera: wry's UI delegate grants every
+//!   media request without a prompt, so the window gets its own, which
+//!   refuses them, before it leaves `about:blank` for YouTube;
 //! - stays on YouTube's own pages: any other navigation, in a frame too, is
 //!   cancelled;
 //! - belongs to one embed (its owner): one window at a time, a new one closes
@@ -36,6 +39,18 @@ pub(crate) mod macos {
         atomic::{AtomicU64, Ordering},
     };
 
+    use std::{cell::RefCell, collections::HashMap};
+
+    use block2::DynBlock;
+    use objc2::{
+        MainThreadMarker, MainThreadOnly, define_class, msg_send,
+        rc::Retained,
+        runtime::{NSObject, NSObjectProtocol, ProtocolObject},
+    };
+    use objc2_web_kit::{
+        WKFrameInfo, WKMediaCaptureType, WKPermissionDecision, WKSecurityOrigin, WKUIDelegate,
+        WKWebView,
+    };
     use serde::Serialize;
     use tauri::{
         AppHandle, Emitter, Manager, State, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent,
@@ -61,6 +76,85 @@ pub(crate) mod macos {
 
     /// The open window's label and its owner.
     static OPEN: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+    thread_local! {
+        /// Each window's UI delegate, by its label: a web view holds its
+        /// delegate weakly. Used on the main thread only, as the delegates
+        /// are; a window's goes when it is destroyed.
+        static DELEGATES: RefCell<HashMap<String, Retained<NoMediaDelegate>>> =
+            RefCell::default();
+    }
+
+    define_class!(
+        /// The window's UI delegate: it refuses the page the microphone and
+        /// the camera, and offers nothing else (no new windows, no file
+        /// panels).
+        // SAFETY: NSObject has no subclassing requirements, and the class
+        // implements no `Drop`.
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "HubLinkVideoUIDelegate"]
+        struct NoMediaDelegate;
+
+        // SAFETY: NSObject's protocol, which NSObject implements.
+        unsafe impl NSObjectProtocol for NoMediaDelegate {}
+
+        // SAFETY: the selector and argument types are WKUIDelegate's, as
+        // WebKit declares them; WebKit calls it on the main thread with a
+        // decision handler valid for the call.
+        unsafe impl WKUIDelegate for NoMediaDelegate {
+            #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
+            fn request_media_capture_permission(
+                &self,
+                _web_view: &WKWebView,
+                _origin: &WKSecurityOrigin,
+                _frame: &WKFrameInfo,
+                _kind: WKMediaCaptureType,
+                decision: &DynBlock<dyn Fn(WKPermissionDecision)>,
+            ) {
+                decision.call((MEDIA_DECISION,));
+            }
+        }
+    );
+
+    /// What the window answers every page that asks for the microphone or
+    /// the camera.
+    const MEDIA_DECISION: WKPermissionDecision = WKPermissionDecision::Deny;
+
+    impl NoMediaDelegate {
+        fn new(mtm: MainThreadMarker) -> Retained<Self> {
+            let this = Self::alloc(mtm).set_ivars(());
+            // SAFETY: NSObject's `init` on a freshly allocated instance.
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+
+    /// Gives the window's web view a [`NoMediaDelegate`], kept under
+    /// `label`, then loads `url`. Both go through the event loop in this
+    /// order, so the page never runs before the delegate is in place; the
+    /// load is not asked for inside the delegate's closure, which holds the
+    /// window store the load needs.
+    fn guard_then_load(window: &tauri::WebviewWindow, label: &str, url: Url) {
+        let label = label.to_owned();
+        let installed = window.with_webview(move |webview| {
+            let Some(mtm) = MainThreadMarker::new() else {
+                return;
+            };
+            let delegate = NoMediaDelegate::new(mtm);
+            // SAFETY: on macOS the platform web view is the window's
+            // WKWebView, alive while the window is; its delegate is set on
+            // the main thread, and kept alive in DELEGATES until the window
+            // is destroyed.
+            unsafe {
+                let web_view = &*webview.inner().cast::<WKWebView>();
+                web_view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+            }
+            DELEGATES.with_borrow_mut(|delegates| delegates.insert(label, delegate));
+        });
+        if installed.is_err() || window.navigate(url).is_err() {
+            let _ = window.close();
+        }
+    }
     static NEXT: AtomicU64 = AtomicU64::new(1);
 
     /// A refusal, in the `{ code }` shape every command's error takes:
@@ -159,7 +253,10 @@ pub(crate) mod macos {
         }
         close(&app, None);
         let label = format!("{LABEL_PREFIX}{}", NEXT.fetch_add(1, Ordering::Relaxed));
-        let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url))
+        // The window opens blank and goes to YouTube once its own UI
+        // delegate is in place (`guard_then_load`).
+        let blank = Url::parse("about:blank").map_err(|_| unavailable())?;
+        let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(blank))
             .title("YouTube")
             .inner_size(800.0, 500.0)
             .min_inner_size(400.0, 260.0)
@@ -171,9 +268,11 @@ pub(crate) mod macos {
         }
         let window = builder.build().map_err(|_| unavailable())?;
         *OPEN.lock().unwrap_or_else(PoisonError::into_inner) = Some((label.clone(), owner.clone()));
+        guard_then_load(&window, &label, url);
         let closed = app.clone();
         window.on_window_event(move |event| {
             if matches!(event, WindowEvent::Destroyed) {
+                DELEGATES.with_borrow_mut(|delegates| delegates.remove(&label));
                 let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
                 if open.as_ref().is_some_and(|(held, _)| *held == label) {
                     *open = None;
@@ -246,6 +345,20 @@ pub(crate) mod macos {
             ] {
                 assert!(!allowed(&Url::parse(other).unwrap()), "{other}");
             }
+        }
+
+        /// R08: the window's UI delegate takes WebKit's media request, and
+        /// refuses it. Registering the class checks, in a debug build, that
+        /// the method is the protocol's own.
+        #[test]
+        fn the_windows_delegate_refuses_the_microphone_and_the_camera() {
+            use objc2::{ClassType, ProtocolType, sel};
+            let class = NoMediaDelegate::class();
+            assert!(class.conforms_to(<dyn WKUIDelegate>::protocol().unwrap()));
+            assert!(class.responds_to(sel!(
+                webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:
+            )));
+            assert_eq!(MEDIA_DECISION, WKPermissionDecision::Deny);
         }
 
         #[test]
