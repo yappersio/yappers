@@ -1,19 +1,27 @@
-import { Search } from "lucide-react";
+import { FloatingPortal } from "@floating-ui/react";
+import { Search, TriangleAlert } from "lucide-react";
 import {
   forwardRef,
+  useEffect,
   useId,
   useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
+  type FocusEvent,
   type KeyboardEvent,
 } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import { useHubFloating } from "../../shared/ui/overlay/useHubFloating";
+import { useLayerRoot } from "../../shared/ui/overlay/useLayerRoot";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 
 import { validateScopedSearchQuery, type ScopedSearchQueryRejectionReason } from "./scopedSearchModel";
 import { scopedSearchStore, searchScopedChannelMessages, useScopedSearchQuery } from "./scopedSearchQuery";
+
+/** How long a rejected query's message stays before it goes on its own (owner 2026-10-03). */
+export const REJECTION_SHOWN_MS = 4000;
 
 export interface ScopedChannelSearchFieldHandle {
   /** Opens the field (if closed) and focuses it: Ctrl+F, Escape from the results. */
@@ -41,7 +49,11 @@ export interface ScopedChannelSearchFieldProps {
  * backend, never live -- and a rejected query says why in the field's
  * reserved message line, leaving the results panel as it was. Escape
  * clears, then closes the field (clearing the search) and returns focus to
- * the button; Down enters the results.
+ * the button; Down enters the results. The rejection shows under the field
+ * in the tooltip layer, above the header's neighbours, and goes after
+ * `REJECTION_SHOWN_MS`, when focus leaves the field, or as the query
+ * changes; the field's own status line, which the input names, is visually
+ * hidden and takes no box.
  */
 export const ScopedChannelSearchField = forwardRef<ScopedChannelSearchFieldHandle, ScopedChannelSearchFieldProps>(
   function ScopedChannelSearchField(
@@ -58,6 +70,26 @@ export const ScopedChannelSearchField = forwardRef<ScopedChannelSearchFieldHandl
     const focusOnOpen = useRef(false);
     const fieldId = useId();
     const messageId = useId();
+    const fieldRef = useRef<HTMLDivElement>(null);
+    const layerRoot = useLayerRoot("tooltip");
+    const showing = open && rejection !== null;
+    const floating = useHubFloating("tooltip", {
+      open: showing,
+      onOpenChange: (next) => {
+        if (!next) setRejection(null);
+      },
+      placement: "bottom-start",
+    });
+
+    useLayoutEffect(() => {
+      floating.refs.setReference(fieldRef.current);
+    }, [floating.refs, open]);
+
+    useEffect(() => {
+      if (rejection === null) return undefined;
+      const timer = window.setTimeout(() => setRejection(null), REJECTION_SHOWN_MS);
+      return () => window.clearTimeout(timer);
+    }, [rejection]);
 
     useImperativeHandle(
       ref,
@@ -122,9 +154,14 @@ export const ScopedChannelSearchField = forwardRef<ScopedChannelSearchFieldHandl
         data-part="root"
         data-state={open ? "open" : "closed"}
         onKeyDownCapture={open ? handleKeyDownCapture : undefined}
+        onBlurCapture={(event: FocusEvent<HTMLDivElement>) => {
+          if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+            setRejection(null);
+          }
+        }}
       >
         {open ? (
-          <div data-scope="space-search-field" data-part="field">
+          <div ref={fieldRef} data-scope="space-search-field" data-part="field">
             <HubSearchField
               id={fieldId}
               value={value}
@@ -141,9 +178,28 @@ export const ScopedChannelSearchField = forwardRef<ScopedChannelSearchFieldHandl
               aria-describedby={messageId}
               aria-invalid={rejection !== null || undefined}
             />
-            <span id={messageId} data-scope="space-search-field" data-part="message" data-type="caption" role="status">
+            <span id={messageId} className="hub-visually-hidden" role="status">
               {rejection === null ? "" : text.searchQueryRejectionMessage(rejection)}
             </span>
+            {floating.mounted && rejection !== null && (
+              <FloatingPortal root={layerRoot}>
+                <div {...floating.positionerProps} data-scope="tooltip" data-part="positioner">
+                  <div
+                    aria-hidden="true"
+                    data-scope="tooltip"
+                    data-part="content"
+                    data-kind="error"
+                    data-status={floating.status}
+                    data-side={floating.side}
+                  >
+                    <TriangleAlert aria-hidden="true" size={14} />
+                    <span data-scope="tooltip" data-part="label">
+                      {text.searchQueryRejectionMessage(rejection)}
+                    </span>
+                  </div>
+                </div>
+              </FloatingPortal>
+            )}
           </div>
         ) : (
           <button

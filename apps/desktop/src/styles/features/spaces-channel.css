@@ -391,16 +391,11 @@
   min-block-size: var(--hub-control-md);
 }
 
-[data-scope="space-search-field"][data-part="message"] {
-  position: absolute;
-  inset-block-start: calc(100% + var(--hub-space-1));
-  inset-inline-start: 0;
-  color: var(--hub-danger-ink);
-  white-space: nowrap;
-}
-
-[data-scope="space-search-field"][data-part="message"]:empty {
-  display: none;
+/* A rejected query's message: the tooltip layer's surface under the field, marked as a problem by
+   its icon (the text keeps the tooltip's own ink, which every look sets for that surface). */
+[data-scope="tooltip"][data-part="content"][data-kind="error"] > svg {
+  flex: none;
+  color: var(--hub-danger);
 }
 
 @keyframes space-search-open {
