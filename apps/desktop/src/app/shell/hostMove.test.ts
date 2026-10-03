@@ -60,6 +60,9 @@ function scroller() {
     leave() {
       connected = false;
     },
+    reconnect() {
+      connected = true;
+    },
     reads: () => reads,
   };
 }
@@ -188,6 +191,37 @@ describe("host moves", () => {
       captureHostState(hostHolding(element));
       captureHostState(hostHolding(element));
       expect(element.reads()).toBe(reads);
+    } finally {
+      retire(fire)(element);
+    }
+  });
+
+  it("records new scrolls after the same element reconnects, once and without reading layout", () => {
+    const { fire } = documentWithScrolling();
+    const element = scroller();
+    const holding = hostHolding(element);
+    try {
+      element.scrollTo(40, 0);
+      fire(element.node);
+      expect(captureHostState(holding).scrolls).toEqual([[element.node, 40, 0]]);
+
+      element.leave();
+      expect(captureHostState(holding).scrolls).toEqual([]);
+      element.reconnect();
+      element.scrollTo(80, 12);
+      fire(element.node);
+      fire(element.node);
+      const reads = element.reads();
+      expect(captureHostState(holding).scrolls).toEqual([[element.node, 80, 12]]);
+      expect(captureHostState(holding).scrolls).toEqual([[element.node, 80, 12]]);
+      expect(element.reads()).toBe(reads);
+
+      element.scrollTo(0, 0);
+      fire(element.node);
+      expect(captureHostState(holding).scrolls).toEqual([]);
+      element.scrollTo(15, 3);
+      fire(element.node);
+      expect(captureHostState(holding).scrolls).toEqual([[element.node, 15, 3]]);
     } finally {
       retire(fire)(element);
     }

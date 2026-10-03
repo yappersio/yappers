@@ -43,6 +43,9 @@ function recordScroll(event: Event): void {
     const created = new WeakRef(element);
     handles.set(element, created);
     scrolled.add(created);
+  } else {
+    // Capture may have pruned this handle while the same element was detached.
+    scrolled.add(handle);
   }
 }
 
