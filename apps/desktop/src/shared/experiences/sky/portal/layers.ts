@@ -23,6 +23,7 @@ import type { LayerAnimation } from "../../../ui/motion/choreograph";
 import { EXPERIENCE_SPRINGS } from "../../../ui/motion/springs";
 import { requestQuietIdle } from "../../../ui/portal/appQuiet";
 import { textureKey } from "../../../ui/portal/textureCache";
+import { worldDpr } from "../../../ui/portal/worldBakeQueue";
 import { PORTAL_LAYER_ATTRIBUTE } from "../../../ui/portal/types";
 import {
   PAL_DAY,
@@ -51,6 +52,21 @@ const SOFT_FROM = 0.44;
 
 /** What each slot shows now: its world texture key, so a repaint of the same world is skipped. */
 const paintedSlots = new WeakMap<HTMLElement, string>();
+const paintGeneration = new WeakMap<HTMLElement, number>();
+
+export function worldSlotGeneration(slot: HTMLElement): number {
+  return paintGeneration.get(slot) ?? 0;
+}
+
+/** The slot owns these canvas pixels; cached bitmaps remain owned by the cache. */
+export function clearWorldSlot(slot: HTMLElement): void {
+  paintGeneration.set(slot, worldSlotGeneration(slot) + 1);
+  paintedSlots.delete(slot);
+  for (const canvas of slot.querySelectorAll<HTMLCanvasElement>("canvas")) {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
 
 /** Dusk grade of an artwork (design-system 11.10): the day painting at golden hour turning to night. */
 function gradeDusk(ctx: CanvasRenderingContext2D, width: number, height: number): void {
@@ -96,6 +112,8 @@ export function paintWorldSlot(
   artwork: boolean,
   dpr: number,
 ): boolean {
+  // A same-key preparation still claims the slot, invalidating a previous local fade's cleanup.
+  paintGeneration.set(slot, worldSlotGeneration(slot) + 1);
   if (paintedSlots.get(slot) === key) return true;
   const bitmap = textures.get(key);
   if (bitmap === null) return false;
@@ -108,7 +126,7 @@ export function paintWorldSlot(
     main.drawImage(bitmap, 0, 0);
     if (dusk) gradeDusk(main, bitmap.width, bitmap.height);
   }
-  paintSoft(soft, bitmap, dpr, dusk);
+  paintSoft(soft, bitmap, worldDpr(dpr), dusk);
   paintedSlots.set(slot, key);
   return true;
 }

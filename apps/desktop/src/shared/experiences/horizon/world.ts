@@ -26,7 +26,7 @@ import { ARTWORK_SIZE, ARTWORK_SOURCE, type ArtworkId } from "../../ui/art/artwo
 import { derivePlace, placeKey } from "../../ui/art/placeModel";
 import { bake } from "../../ui/portal/effectsClient";
 import { textureKey } from "../../ui/portal/textureCache";
-import { currentWorldTarget, type WorldTarget } from "../../ui/portal/worldBakeQueue";
+import { currentWorldTarget, normalizeWorldTarget, type WorldTarget } from "../../ui/portal/worldBakeQueue";
 import { HORIZON_ART_VERSION } from "./artVersion";
 import { renderScene } from "./art/renderPlace";
 import { APEX_Y, WORLD_BLEED, placeScene } from "./geometry";
@@ -104,6 +104,7 @@ export function horizonKey(
   target: WorldTarget,
   apexY = APEX_Y,
 ): string {
+  target = normalizeWorldTarget(target);
   const region = worldRegion(target);
   const base =
     place.kind === "generated" ? `${placeKey(place)}@${HORIZON_ART_VERSION}` : placeKey(place);
@@ -195,7 +196,7 @@ async function bakeFrost(
     { kind: "blur", width, height, downscale: GLASS_DOWNSCALE, radius, output: "reduced" },
     [clone],
   );
-  if (stillCurrent(target)) textures.put(glassKey, glass);
+  if (stillCurrent(target)) textures.put(glassKey, glass, { worldGroup: worldKey });
   else glass.close();
 }
 
@@ -213,10 +214,13 @@ export function bakeHorizonWorld(
   target: WorldTarget = currentWorldTarget(),
   apexY = APEX_Y,
 ): Promise<{ world: string; glass: string } | null> {
+  target = normalizeWorldTarget(target);
   const world = horizonKey("horizon-world", place, target, apexY);
   const glass = horizonKey("horizon-glass", place, target, apexY);
   const running = inFlight.get(world);
   if (running !== undefined) return running;
+  const unpinWorld = textures.pin(world);
+  const unpinGlass = textures.pin(glass);
   const promise = (async () => {
     if (!textures.has(world)) {
       const bitmap = await renderWorld(place, target, apexY);
@@ -224,13 +228,17 @@ export function bakeHorizonWorld(
         bitmap.close();
         return null;
       }
-      textures.put(world, bitmap);
+      textures.put(world, bitmap, { worldGroup: world });
     }
     if (!textures.has(glass)) {
       await bakeFrost(world, glass, target, textures).catch(() => undefined);
     }
-    return { world, glass };
-  })().finally(() => inFlight.delete(world));
+    return stillCurrent(target) ? { world, glass } : null;
+  })().finally(() => {
+    inFlight.delete(world);
+    unpinWorld();
+    unpinGlass();
+  });
   inFlight.set(world, promise);
   return promise;
 }
@@ -240,6 +248,19 @@ export function bakeHorizonWorld(
 
 /** What each slot's world canvas shows now: its texture key. */
 const painted = new WeakMap<HTMLCanvasElement, string>();
+const paintGeneration = new WeakMap<HTMLCanvasElement, number>();
+
+export function worldCanvasGeneration(canvas: HTMLCanvasElement): number {
+  return paintGeneration.get(canvas) ?? 0;
+}
+
+/** Invalidate pending clones before releasing this canvas's own backing, never a cache original. */
+export function clearWorldCanvas(canvas: HTMLCanvasElement): void {
+  paintGeneration.set(canvas, (paintGeneration.get(canvas) ?? 0) + 1);
+  painted.delete(canvas);
+  canvas.width = 0;
+  canvas.height = 0;
+}
 
 /** Whether `canvas` shows the world `key` (or is being given it). */
 export function canvasShows(canvas: HTMLCanvasElement, key: string): boolean {
@@ -261,17 +282,28 @@ export async function paintWorld(
   key: string,
   textures: TextureCache,
 ): Promise<boolean> {
+  const generation = (paintGeneration.get(canvas) ?? 0) + 1;
+  paintGeneration.set(canvas, generation);
   if (painted.get(canvas) === key) return true;
   const clone = await textures.cloneForRenderer(key);
   if (clone === null) return false;
-  const renderer = canvas.getContext("bitmaprenderer");
-  if (renderer === null) {
+  if (paintGeneration.get(canvas) !== generation) {
     clone.close();
     return false;
   }
-  renderer.transferFromImageBitmap(clone);
-  painted.set(canvas, key);
-  return true;
+  let transferred = false;
+  try {
+    if (canvas.width !== clone.width) canvas.width = clone.width;
+    if (canvas.height !== clone.height) canvas.height = clone.height;
+    const renderer = canvas.getContext("bitmaprenderer");
+    if (renderer === null) return false;
+    renderer.transferFromImageBitmap(clone);
+    transferred = true;
+    painted.set(canvas, key);
+    return true;
+  } finally {
+    if (!transferred) clone.close();
+  }
 }
 
 /** A frost pane's box in window CSS px, and its corner radius. */
@@ -294,6 +326,7 @@ export function paintFrost(
   box: FrostBox,
   target: { width: number; height: number; dpr: number },
 ): boolean {
+  target = normalizeWorldTarget(target);
   const bitmap = textures.get(glassKey);
   if (bitmap === null) return false;
   const region = worldRegion(target);

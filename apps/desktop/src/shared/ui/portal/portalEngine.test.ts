@@ -179,14 +179,23 @@ function harness(options: HarnessOptions = {}): Harness {
   const root = node("root");
   const shield = node("shield");
   const element = node("element");
+  let front = node("world-front");
+  let back = node("world-back");
   const rect = {} as DOMRect;
   const context = (): PortalContext => ({
     root: root as unknown as HTMLElement,
     world: {
-      slotA: () => element as unknown as HTMLElement,
-      slotB: () => element as unknown as HTMLElement,
+      slotA: () => front as unknown as HTMLElement,
+      slotB: () => back as unknown as HTMLElement,
       swap: () => {
         swaps += 1;
+        [front, back] = [back, front];
+        log.push(["world:swap", clock.t]);
+      },
+      clearSpare: (retired) => {
+        expect(retired).toBe(back);
+        expect(retired).not.toBe(front);
+        log.push(["world:clearSpare", clock.t]);
       },
       pause: () => undefined,
       resume: () => undefined,
@@ -522,6 +531,18 @@ describe("portal engine: failures", () => {
 });
 
 describe("portal engine: the world", () => {
+  it.each([false, true])("releases the exact retired spare after director disposal (dispose throws: %s)", async (disposeThrows) => {
+    const { engine, clock, log } = harness({ full: { disposeThrows } });
+    void engine.travel(request(log, clock, "spare"));
+    engine.arrive("spare");
+    await clock.advance(1_000);
+    const index = (name: string) => log.findIndex(([entry]) => entry === name);
+    expect(index("world:swap")).toBeGreaterThan(-1);
+    expect(index("full:dispose")).toBeGreaterThan(index("world:swap"));
+    expect(index("world:clearSpare")).toBeGreaterThan(index("full:dispose"));
+    expect(log.filter(([entry]) => entry === "world:clearSpare")).toHaveLength(1);
+  });
+
   it("swaps the world slots after a Space portal, never after a peer portal", async () => {
     const space = harness();
     void space.engine.travel(request(space.log, space.clock, "tokyo"));

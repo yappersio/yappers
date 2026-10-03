@@ -40,15 +40,17 @@ import type { WorldHandle } from "../../../theme/themePack";
 import { portalStore } from "../../../ui/portal/portalStore";
 import { textures } from "../../../ui/portal/textureCache";
 import { windowSizeStore, type WindowSize } from "../../../ui/portal/worldBakeQueue";
-import { createWorldHandle } from "../../../ui/portal/worldSlots";
+import { createWorldHandle, retireCanceledSpare } from "../../../ui/portal/worldSlots";
 import { GLASS_PANES, crossfadeWorld, slotView, type GlassPane } from "../portal/layers";
 import {
   bakeHorizonWorld,
   canvasPainted,
   canvasShows,
+  clearWorldCanvas,
   horizonKey,
   paintFrost,
   paintWorld,
+  worldCanvasGeneration,
   type FrostBox,
 } from "../world";
 import { Glint, Limb } from "./Limb";
@@ -214,6 +216,14 @@ function Slot({ slot, width }: { slot: RefObject<HTMLDivElement | null>; width: 
   );
 }
 
+/** The paint's completion may update frost/start a fade only while its exact slot lease still holds. */
+export function isCurrentLocalWorldPaint(
+  world: WorldHandle, front: HTMLElement, slot: HTMLElement, canvas: HTMLCanvasElement, generation: number,
+): boolean {
+  return worldCanvasGeneration(canvas) === generation && world.slotA() === front &&
+    (slot === front || world.slotB() === slot);
+}
+
 export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
   const root = useRef<HTMLDivElement>(null);
   const slotA = useRef<HTMLDivElement>(null);
@@ -245,6 +255,10 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
   useLayoutEffect(() => {
     if (slotA.current === null || slotB.current === null) return undefined;
     const created = createWorldHandle([slotA.current, slotB.current], {
+      clearSpare: (slot) => {
+        frost.current.glassKeys.delete(slot);
+        for (const canvas of slot.querySelectorAll<HTMLCanvasElement>("canvas")) clearWorldCanvas(canvas);
+      },
       bitmap: () => {
         const key = shown.current;
         const front = handle.current?.slotA();
@@ -255,6 +269,10 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
     handle.current = created;
     handleRef(created);
     return () => {
+      for (const slot of [created.slotA(), created.slotB()]) {
+        frost.current.glassKeys.delete(slot);
+        for (const canvas of slot.querySelectorAll<HTMLCanvasElement>("canvas")) clearWorldCanvas(canvas);
+      }
       handle.current = null;
       handleRef(null);
     };
@@ -295,6 +313,7 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
     const current = handle.current;
     if (!ready || current === null) return undefined;
     let cancelled = false;
+    let crossfadeMarked = false;
     let fade: Animation | null = null;
     const front = current.slotA();
     const frontPlace = slotView(front).place;
@@ -305,19 +324,30 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
     }
     const running = portalStore.getState().phase !== "idle";
     const slot = !canvasPainted(frontPlace) ? front : current.slotB();
-    void paintWorld(slotView(slot).place, worldKey, textures).then((painted) => {
-      if (cancelled || !painted) return;
+    const canvas = slotView(slot).place;
+    const painting = paintWorld(canvas, worldKey, textures);
+    const generation = worldCanvasGeneration(canvas);
+    void painting.then((painted) => {
+      if (cancelled || !painted || !isCurrentLocalWorldPaint(current, front, slot, canvas, generation)) return;
       frost.current.glassKeys.set(slot, glassKey);
       repaintFrost.current();
       if (slot === front || running) return;
       slot.dataset.crossfade = "";
+      crossfadeMarked = true;
       fade = crossfadeWorld(slot);
       void fade.finished.then(
         () => {
-          delete slot.dataset.crossfade;
           if (cancelled) return;
+          if (current.slotA() !== front || current.slotB() !== slot ||
+            worldCanvasGeneration(canvas) !== generation || !canvasShows(canvas, worldKey)) {
+            fade?.cancel();
+            return;
+          }
+          delete slot.dataset.crossfade;
+          crossfadeMarked = false;
           current.swap();
           fade?.cancel();
+          current.clearSpare?.(front);
         },
         () => undefined,
       );
@@ -325,7 +355,8 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
     return () => {
       cancelled = true;
       fade?.cancel();
-      delete current.slotB().dataset.crossfade;
+      if (crossfadeMarked) delete slot.dataset.crossfade;
+      retireCanceledSpare(current, slot, () => worldCanvasGeneration(canvas) === generation);
     };
   }, [glassKey, ready, worldKey]);
 

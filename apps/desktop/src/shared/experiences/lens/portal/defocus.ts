@@ -15,6 +15,7 @@
 // frame.
 
 import { PORTAL_BOKEH, drawBokeh } from "../art/bokeh";
+import { releaseBakeSurface } from "../../../ui/portal/bakeSurfaceScope";
 
 /** How many elements and text runs a snapshot visits at most (a very long page is cut short). */
 const ELEMENT_LIMIT = 2_500;
@@ -66,8 +67,13 @@ export function defocusSnapshot(
   const width = Math.max(1, Math.round(viewport.w * DEFOCUS_SCALE));
   const height = Math.max(1, Math.round(viewport.h * DEFOCUS_SCALE));
   const sharp = new OffscreenCanvas(width, height);
+  let returned = false;
+  try {
   const ctx = sharp.getContext("2d");
-  if (ctx === null) return canvas;
+  if (ctx === null) {
+    returned = true;
+    return canvas;
+  }
   const k = DEFOCUS_SCALE / zoom;
   ctx.fillStyle = background;
   ctx.fillRect(0, 0, width, height);
@@ -166,7 +172,10 @@ export function defocusSnapshot(
   canvas.width = width + 2 * mx;
   canvas.height = height + 2 * my;
   const out = canvas.getContext("2d");
-  if (out === null) return canvas;
+  if (out === null) {
+    returned = true;
+    return canvas;
+  }
   // The blur's reach pulls the edges in: the frame colour first, so they stay the frame's.
   out.fillStyle = background;
   out.fillRect(0, 0, canvas.width, canvas.height);
@@ -191,5 +200,11 @@ export function defocusSnapshot(
     ([x, y, r, colour, opacity]) => [(x * viewport.w) / 1_440, (y * viewport.h) / 900, r, colour, opacity] as const,
   );
   drawBokeh(out, discs, scale, BOKEH_BLUR, "source-over");
+  returned = true;
   return canvas;
+  } finally {
+    // The returned DOM canvas is the live portal layer; only its sharp scratch is ours to release.
+    releaseBakeSurface(sharp);
+    if (!returned) releaseBakeSurface(canvas);
+  }
 }

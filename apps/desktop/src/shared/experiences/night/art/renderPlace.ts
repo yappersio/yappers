@@ -22,6 +22,7 @@ import type { PlaceModel } from "../../../theme/themePack";
 import { ARTWORK_SOURCE } from "../../../ui/art/artworks";
 import { decodeImage, rasterizeSvg } from "../../../ui/art/artRaster";
 import { fnv1a32, mulberry32 } from "../../../ui/art/seed";
+import { createBakeSurfaceScope, releaseBakeSurface } from "../../../ui/portal/bakeSurfaceScope";
 import { lineColor } from "../palettes";
 
 // ---------------------------------------------------------------------------
@@ -400,9 +401,14 @@ function surface(width: number, height: number): { canvas: HTMLCanvasElement; ct
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(width));
   canvas.height = Math.max(1, Math.round(height));
-  const ctx = canvas.getContext("2d");
-  if (ctx === null) throw new Error("no 2D canvas");
-  return { canvas, ctx };
+  try {
+    const ctx = canvas.getContext("2d");
+    if (ctx === null) throw new Error("no 2D canvas");
+    return { canvas, ctx };
+  } catch (error) {
+    releaseBakeSurface(canvas);
+    throw error;
+  }
 }
 
 /** The mockup's `#nt-lamp` filter, kept once in the document so a canvas filter can read it by url. */
@@ -446,7 +452,9 @@ export async function paintLiteMaster(id: "tokyo" | "istanbul"): Promise<ImageBi
   const image = await artworkImage(id);
   ensureLampFilter(document);
   const grade = GRADES[id];
-  const { canvas, ctx } = surface(MASTER.w, MASTER.h);
+  const scratch = createBakeSurfaceScope(surface);
+  try {
+  const { canvas, ctx } = scratch.surface(MASTER.w, MASTER.h);
   const { w, h } = MASTER;
   ctx.filter = "brightness(.55) saturate(1.1) contrast(1.2)";
   ctx.drawImage(image, 0, 0, w, h);
@@ -471,7 +479,10 @@ export async function paintLiteMaster(id: "tokyo" | "istanbul"): Promise<ImageBi
   ctx.filter = "none";
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = "source-over";
-  return createImageBitmap(canvas);
+  return await createImageBitmap(canvas);
+  } finally {
+    scratch.close();
+  }
 }
 
 /**
@@ -484,11 +495,13 @@ export async function paintLightsMaster(id: "tokyo" | "istanbul"): Promise<Image
   const image = await artworkImage(id);
   const grade = GRADES[id];
   const { w, h } = MASTER;
-  const { canvas, ctx } = surface(w, h);
+  const scratch = createBakeSurfaceScope(surface);
+  try {
+  const { canvas, ctx } = scratch.surface(w, h);
   ctx.filter = "grayscale(1) brightness(.8) contrast(12)";
   ctx.drawImage(image, 0, 0, w, h);
   ctx.filter = "none";
-  const tint = surface(w, h);
+  const tint = scratch.surface(w, h);
   tint.ctx.fillStyle = vertical(tint.ctx, h, [
     [0, "#ffb45e"],
     [1, "#ff8a2a"],
@@ -522,7 +535,10 @@ export async function paintLightsMaster(id: "tokyo" | "istanbul"): Promise<Image
     ctx.restore();
   }
   ctx.globalCompositeOperation = "source-over";
-  return createImageBitmap(canvas);
+  return await createImageBitmap(canvas);
+  } finally {
+    scratch.close();
+  }
 }
 
 /** The art canvas inside a region, in the region's CSS px. */
@@ -541,10 +557,15 @@ export interface RegionSpec {
   dpr: number;
 }
 
-function regionSurface(region: RegionSpec): { canvas: HTMLCanvasElement; ctx: Ctx } {
-  const target = surface(region.w * region.dpr, region.h * region.dpr);
-  target.ctx.scale(target.canvas.width / region.w, target.canvas.height / region.h);
-  return target;
+function regionSurface(region: RegionSpec, make: typeof surface = surface): { canvas: HTMLCanvasElement; ctx: Ctx } {
+  const target = make(region.w * region.dpr, region.h * region.dpr);
+  try {
+    target.ctx.scale(target.canvas.width / region.w, target.canvas.height / region.h);
+    return target;
+  } catch (error) {
+    releaseBakeSurface(target.canvas);
+    throw error;
+  }
 }
 
 let gridTiles: { rows: HTMLCanvasElement; columns: HTMLCanvasElement } | null = null;
@@ -576,15 +597,21 @@ export function paintArtworkRegion(
   const grade = GRADES[id];
   const { art } = region;
   const { canvas, ctx } = regionSurface(region);
+  const scratch = createBakeSurfaceScope(surface);
+  let returned = false;
+  try {
   ctx.drawImage(masters.lite, art.left, art.top, art.width, art.height);
-  if (masters.lights === null) return canvas;
+  if (masters.lights === null) {
+    returned = true;
+    return canvas;
+  }
   ctx.save();
   ctx.translate(art.left, art.top);
   ctx.globalCompositeOperation = "screen";
   for (const ellipse of [...grade.glow].reverse()) paintEllipse(ctx, art.width, art.height, ellipse);
   for (const ellipse of [...grade.landmarks].reverse()) paintEllipse(ctx, art.width, art.height, ellipse);
   ctx.restore();
-  const lights = regionSurface(region);
+  const lights = regionSurface(region, scratch.surface);
   lights.ctx.drawImage(masters.lights, art.left, art.top, art.width, art.height);
   lights.ctx.imageSmoothingEnabled = false;
   lights.ctx.globalCompositeOperation = "destination-in";
@@ -603,15 +630,29 @@ export function paintArtworkRegion(
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.drawImage(lights.canvas, 0, 0);
   ctx.globalCompositeOperation = "source-over";
+  returned = true;
   return canvas;
+  } finally {
+    scratch.close();
+    // A successfully returned region belongs to its consumer through that consumer's snapshot.
+    if (!returned) releaseBakeSurface(canvas);
+  }
 }
 
 /** A region of a generated place: the drawn city rasterised at the art's size, placed in the region. */
 export async function paintDrawnRegion(model: PlaceModel, lite: boolean, region: RegionSpec): Promise<HTMLCanvasElement> {
   const { art } = region;
   const city = await rasterizeSvg(drawnSvg(model, lite), art.width * region.dpr, art.height * region.dpr);
-  const { canvas, ctx } = regionSurface(region);
-  ctx.drawImage(city, art.left, art.top, art.width, art.height);
-  city.close();
-  return canvas;
+  let owned: HTMLCanvasElement | null = null;
+  try {
+    const { canvas, ctx } = regionSurface(region);
+    owned = canvas;
+    ctx.drawImage(city, art.left, art.top, art.width, art.height);
+    return canvas;
+  } catch (error) {
+    if (owned !== null) releaseBakeSurface(owned);
+    throw error;
+  } finally {
+    city.close();
+  }
 }

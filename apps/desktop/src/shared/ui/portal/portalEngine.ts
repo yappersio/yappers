@@ -521,9 +521,11 @@ export function createPortalEngine(host: PortalEngineHost): PortalEngine {
     guard(() => ctx.world.resume());
     if (session.committed) eachParticipant("settle");
     guard(() => session.log?.end(host.now()));
+    const retired = changesWorld ? ctx.world.slotA() : ctx.world.slotB();
     if (changesWorld) guard(() => ctx.world.swap());
     guard(() => session.portal?.dispose());
     if (preparation !== null) guard(() => preparation.container.remove());
+    guard(() => ctx.world.clearSpare?.(retired));
   };
 
   /**

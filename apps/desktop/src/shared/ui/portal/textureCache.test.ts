@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { bitmapBytes, createTextureCache, textureKey, textures } from "./textureCache";
+import { bitmapBytes, createTextureCache, textureBudgetForPlatform, textureKey, texturePlatformForAgent, textures } from "./textureCache";
 import { bakeWorld, currentWorldTarget, worldKey } from "./worldBakeQueue";
 
 // World bakes run against fakes of the persistent cache, the worker and the
@@ -25,6 +25,7 @@ interface FakeBitmap {
   width: number;
   height: number;
   closed: boolean;
+  closeCount: number;
   close(): void;
 }
 
@@ -33,8 +34,10 @@ function bitmap(width: number, height: number): ImageBitmap & FakeBitmap {
     width,
     height,
     closed: false,
+    closeCount: 0,
     close() {
       fake.closed = true;
+      fake.closeCount += 1;
     },
   };
   return fake as ImageBitmap & FakeBitmap;
@@ -173,6 +176,269 @@ describe("texture cache (design-system 5.3.4)", () => {
     expect(cache.get(key("world-0"))).toBe(world);
     expect(cache.get(key("glass-0"))).toBe(glass);
     for (const unpin of unpins) unpin();
+  });
+});
+
+describe("texture ownership and world residency", () => {
+  it("counts all pinned retired originals until the last idempotent unpin", () => {
+    const cache = createTextureCache();
+    const first = bitmap(2, 2);
+    const second = bitmap(3, 2);
+    const third = bitmap(4, 2);
+    cache.put(key("a"), first);
+    const unpin = cache.pin(key("a"));
+    cache.put(key("a"), second);
+    cache.put(key("a"), third);
+    expect(cache.bytes()).toBe(16 + 24 + 32);
+    cache.release(key("a"));
+    expect(cache.bytes()).toBe(72);
+    expect([first.closeCount, second.closeCount, third.closeCount]).toEqual([0, 0, 0]);
+    unpin();
+    unpin();
+    expect(cache.bytes()).toBe(0);
+    expect([first.closeCount, second.closeCount, third.closeCount]).toEqual([1, 1, 1]);
+  });
+
+  it("keeps retired bytes until both holders leave", () => {
+    const cache = createTextureCache();
+    const source = bitmap(2, 2);
+    cache.put(key("a"), source);
+    const first = cache.pin(key("a"));
+    const second = cache.pin(key("a"));
+    cache.release(key("a"));
+    first();
+    expect(cache.bytes()).toBe(16);
+    expect(source.closeCount).toBe(0);
+    second();
+    expect(cache.bytes()).toBe(0);
+    expect(source.closeCount).toBe(1);
+  });
+
+  it("holds an asynchronous clone source across replacement, release and budget pressure", async () => {
+    let finish!: (value: ImageBitmap) => void;
+    const source = bitmap(2, 2);
+    const copy = bitmap(2, 2);
+    const cache = createTextureCache({ budgetBytes: 16, clone: (input) => {
+      expect(input).toBe(source);
+      return new Promise((resolve) => { finish = resolve; });
+    } });
+    cache.put(key("a"), source);
+    const cloning = cache.cloneForRenderer(key("a"));
+    const replacement = bitmap(2, 2);
+    cache.put(key("a"), replacement);
+    cache.release(key("a"));
+    const latest = bitmap(1, 1);
+    cache.put(key("b"), latest);
+    expect(cache.bytes()).toBe(36);
+    expect(source.closeCount).toBe(0);
+    expect(replacement.closeCount).toBe(0);
+    finish(copy);
+    expect(await cloning).toBe(copy);
+    expect(cache.bytes()).toBe(4);
+    expect([source.closeCount, replacement.closeCount, copy.closeCount, latest.closeCount]).toEqual([1, 1, 0, 0]);
+  });
+
+  it("releases a temporary clone pin on rejection after a deferred look release", async () => {
+    let reject!: (error: Error) => void;
+    const error = new Error("snapshot failed");
+    const cache = createTextureCache({ clone: () => new Promise((_resolve, fail) => { reject = fail; }) });
+    const source = bitmap(2, 2);
+    cache.put(key("a"), source);
+    const cloning = cache.cloneForRenderer(key("a"));
+    const rejected = expect(cloning).rejects.toBe(error);
+    cache.releaseExcept("night-dark");
+    expect(cache.get(key("a"))).toBe(source);
+    reject(error);
+    await rejected;
+    expect(cache.get(key("a"))).toBeNull();
+    expect(cache.bytes()).toBe(0);
+    expect(source.closeCount).toBe(1);
+  });
+
+  it("releases a clone pin when the clone implementation throws synchronously", async () => {
+    const error = new Error("snapshot refused");
+    const cache = createTextureCache({ clone: () => { throw error; } });
+    const source = bitmap(2, 2);
+    cache.put(key("a"), source);
+    await expect(cache.cloneForRenderer(key("a"))).rejects.toBe(error);
+    cache.release(key("a"));
+    expect(source.closeCount).toBe(1);
+    expect(cache.bytes()).toBe(0);
+  });
+
+  it("finishes a deferred obsolete-look release below budget and notifies at final unpin", () => {
+    const cache = createTextureCache();
+    const source = bitmap(2, 2);
+    cache.put(key("a"), source);
+    const unpin = cache.pin(key("a"));
+    let changes = 0;
+    cache.subscribe(() => { changes += 1; });
+    cache.releaseExcept("night-dark");
+    expect(cache.get(key("a"))).toBe(source);
+    const drawImage = vi.fn();
+    expect(cache.draw(key("a"), { canvas: { width: 2, height: 2 }, drawImage } as unknown as CanvasRenderingContext2D)).toBe(true);
+    expect(drawImage).toHaveBeenCalledWith(source, 0, 0, 2, 2);
+    expect(changes).toBe(0);
+    unpin();
+    expect(source.closeCount).toBe(1);
+    expect(cache.has(key("a"))).toBe(false);
+    expect(cache.bytes()).toBe(0);
+    expect(changes).toBe(1);
+  });
+
+  it("cancels a pending look release when that look returns, without retaining displaced originals", () => {
+    const cache = createTextureCache();
+    const source = bitmap(2, 2);
+    const replacement = bitmap(2, 2);
+    cache.put(key("a"), source);
+    const unpin = cache.pin(key("a"));
+    cache.releaseExcept("night-dark");
+    cache.put(key("a"), replacement);
+    cache.releaseExcept("sky-light");
+    unpin();
+    expect(source.closeCount).toBe(1);
+    expect(replacement.closeCount).toBe(0);
+    expect(cache.get(key("a"))).toBe(replacement);
+    expect(cache.bytes()).toBe(16);
+  });
+
+  it("evicts full explicit world groups by use, including glass with an opaque pipe key", () => {
+    const cache = createTextureCache();
+    const putWorld = (id: string) => {
+      const world = bitmap(4, 4);
+      const glass = bitmap(1, 1);
+      const worldKey = key(`${id}|frame`);
+      cache.put(worldKey, world, { worldGroup: worldKey });
+      cache.put(`${worldKey}|glass-deep`, glass, { worldGroup: worldKey });
+      return { worldKey, world, glass };
+    };
+    const a = putWorld("a");
+    const b = putWorld("b");
+    expect(cache.get(`${a.worldKey}|glass-deep`)).toBe(a.glass);
+    const c = putWorld("c");
+    expect([b.world.closeCount, b.glass.closeCount]).toEqual([1, 1]);
+    expect(cache.has(b.worldKey)).toBe(false);
+    expect(cache.has(`${b.worldKey}|glass-deep`)).toBe(false);
+    expect([a.world.closeCount, a.glass.closeCount, c.world.closeCount, c.glass.closeCount]).toEqual([0, 0, 0, 0]);
+    expect(cache.bytes()).toBe(136);
+  });
+
+  it("a missing-key producer pin and any glass member pin protect the entire world group", () => {
+    const cache = createTextureCache({ budgetBytes: 36 });
+    const firstKey = key("a");
+    const secondKey = key("b");
+    const unpinFirst = cache.pin(firstKey);
+    const unpinGlass = cache.pin(`${secondKey}|glass`);
+    const first = bitmap(2, 2);
+    const second = bitmap(2, 2);
+    const glass = bitmap(1, 1);
+    cache.put(firstKey, first, { worldGroup: firstKey });
+    cache.put(secondKey, second, { worldGroup: secondKey });
+    cache.put(`${secondKey}|glass`, glass, { worldGroup: secondKey });
+    const third = bitmap(2, 2);
+    cache.put(key("c"), third, { worldGroup: key("c") });
+    expect([first.closeCount, second.closeCount, glass.closeCount, third.closeCount]).toEqual([0, 0, 0, 0]);
+    unpinFirst();
+    expect(first.closeCount).toBe(1);
+    expect(second.closeCount).toBe(0);
+    expect(glass.closeCount).toBe(0);
+    unpinGlass();
+    expect(cache.bytes()).toBe(36);
+  });
+
+  it("keeps a newly inserted world and its glass together under a soft byte cap", () => {
+    const cache = createTextureCache({ budgetBytes: 16 });
+    const old = bitmap(2, 2);
+    cache.put(key("a"), old, { worldGroup: key("a") });
+    const current = bitmap(2, 2);
+    const glass = bitmap(1, 1);
+    cache.put(key("b"), current, { worldGroup: key("b") });
+    cache.put(`${key("b")}|glass`, glass, { worldGroup: key("b") });
+    expect(old.closeCount).toBe(1);
+    expect([current.closeCount, glass.closeCount]).toEqual([0, 0]);
+    expect(cache.bytes()).toBe(20);
+    const unpin = cache.pin(key("b"));
+    unpin();
+    expect([current.closeCount, glass.closeCount]).toEqual([1, 1]);
+    expect(cache.bytes()).toBe(0);
+  });
+
+  it("a pin on another group member keeps a released original counted until the group is free", () => {
+    const cache = createTextureCache();
+    const world = bitmap(2, 2);
+    const glass = bitmap(1, 1);
+    cache.put(key("a"), world, { worldGroup: key("a") });
+    cache.put(`${key("a")}|glass`, glass, { worldGroup: key("a") });
+    const unpin = cache.pin(`${key("a")}|glass`);
+    cache.release(key("a"));
+    expect(world.closeCount).toBe(0);
+    expect(cache.bytes()).toBe(20);
+    cache.releaseExcept("night-dark");
+    expect(cache.get(`${key("a")}|glass`)).toBe(glass);
+    unpin();
+    expect([world.closeCount, glass.closeCount]).toEqual([1, 1]);
+    expect(cache.bytes()).toBe(0);
+  });
+
+  it("same-bitmap puts neither double-count nor double-close and preserve explicit group metadata", () => {
+    const cache = createTextureCache();
+    const world = bitmap(2, 2);
+    cache.put(key("a"), world, { worldGroup: key("a") });
+    cache.put(key("a"), world);
+    expect(cache.bytes()).toBe(16);
+    cache.put(key("b"), bitmap(2, 2), { worldGroup: key("b") });
+    cache.put(key("c"), bitmap(2, 2), { worldGroup: key("c") });
+    expect(world.closeCount).toBe(1);
+    expect(cache.has(key("a"))).toBe(false);
+    expect(cache.bytes()).toBe(32);
+  });
+
+  it("missing-key clone is null and a producer intent pin still protects its later insertion", async () => {
+    const cache = createTextureCache({ budgetBytes: 16 });
+    const clone = vi.fn(async () => bitmap(2, 2));
+    const absent = createTextureCache({ budgetBytes: 16, clone });
+    expect(await absent.cloneForRenderer(key("missing"))).toBeNull();
+    expect(clone).not.toHaveBeenCalled();
+    const formerlyMissing = bitmap(2, 2);
+    absent.put(key("missing"), formerlyMissing);
+    absent.put(key("other"), bitmap(1, 1));
+    expect(formerlyMissing.closeCount).toBe(1);
+    expect(absent.bytes()).toBe(4);
+    const unpin = cache.pin(key("a"));
+    const source = bitmap(2, 2);
+    cache.put(key("a"), source);
+    cache.put(key("b"), bitmap(2, 2));
+    expect(source.closeCount).toBe(0);
+    unpin();
+    expect(source.closeCount).toBe(1);
+    expect(cache.bytes()).toBe(16);
+  });
+
+  it("selects explicit UA evidence, with desktop defaults for SSR and desktop touch devices", () => {
+    expect(texturePlatformForAgent()).toBe("desktop");
+    expect(texturePlatformForAgent({ userAgent: "Windows NT 10.0; Touch" })).toBe("desktop");
+    expect(texturePlatformForAgent({ userAgent: "Macintosh; Intel Mac OS X" })).toBe("desktop");
+    for (const userAgent of ["Android 15", "iPhone", "iPad", "iPod"]) {
+      expect(texturePlatformForAgent({ userAgent })).toBe("mobile");
+    }
+    expect(texturePlatformForAgent({ userAgent: "Unknown", userAgentData: { mobile: true } })).toBe("mobile");
+    expect(texturePlatformForAgent({ userAgent: "Unknown", userAgentData: { mobile: false } })).toBe("desktop");
+    expect(textureBudgetForPlatform("desktop")).toBe(64 * 1024 * 1024);
+    expect(textureBudgetForPlatform("mobile")).toBe(32 * 1024 * 1024);
+  });
+
+  it("applies the injected mobile32 and desktop64 budgets at the owned pixel boundary", () => {
+    for (const platform of ["mobile", "desktop"] as const) {
+      const cache = createTextureCache({ platform });
+      const full = bitmap(4096, platform === "mobile" ? 2048 : 4096);
+      cache.put(key("full"), full);
+      expect(cache.bytes()).toBe(textureBudgetForPlatform(platform));
+      const extra = bitmap(1, 1);
+      cache.put(key("extra"), extra);
+      expect(full.closeCount).toBe(1);
+      expect(extra.closeCount).toBe(0);
+      expect(cache.bytes()).toBe(4);
+    }
   });
 });
 

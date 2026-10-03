@@ -23,6 +23,8 @@ import { derivePlace, placeKey } from "../../../ui/art/placeModel";
 import { mulberry32 } from "../../../ui/art/seed";
 import { portalStore } from "../../../ui/portal/portalStore";
 import { textureKey, textures } from "../../../ui/portal/textureCache";
+import { currentWorldTarget, worldDpr } from "../../../ui/portal/worldBakeQueue";
+import { releaseBakeSurface } from "../../../ui/portal/bakeSurfaceScope";
 import {
   ARTWORK_LIFE,
   LIFE_COLORS,
@@ -70,6 +72,8 @@ interface Job {
   waiters: ((key: string | null) => void)[];
   /** A picture about to show (a portal's Prepare): it runs even while a portal flies. */
   soon: boolean;
+  worldGroup?: string;
+  current?: () => boolean;
 }
 
 const queue: Job[] = [];
@@ -113,7 +117,11 @@ function schedule(): void {
         .run()
         .then(
           (bitmap) => {
-            if (bitmap !== null) textures.put(job.key, bitmap);
+            if (bitmap !== null && job.current?.() === false) {
+              bitmap.close();
+              bitmap = null;
+            }
+            if (bitmap !== null) textures.put(job.key, bitmap, { worldGroup: job.worldGroup });
             for (const waiter of job.waiters) waiter(bitmap === null ? null : job.key);
           },
           () => {
@@ -147,7 +155,14 @@ function releaseMastersWhenDrained(): void {
  * The texture `key`: at once when cached, else painted by `run` in an idle
  * callback of its own (`soon` puts it at the front: a picture about to show).
  */
-function requestTexture(key: string, run: () => Promise<ImageBitmap | null>, soon: boolean): Promise<string | null> {
+function requestTexture(
+  key: string,
+  run: () => Promise<ImageBitmap | null>,
+  soon: boolean,
+  worldGroup?: string,
+  current?: () => boolean,
+): Promise<string | null> {
+  if (current?.() === false) return Promise.resolve(null);
   if (textures.get(key) !== null) return Promise.resolve(key);
   return new Promise((resolve) => {
     const waiting = queue.find((job) => job.key === key);
@@ -159,7 +174,7 @@ function requestTexture(key: string, run: () => Promise<ImageBitmap | null>, soo
         queue.unshift(waiting);
       }
     } else {
-      const job: Job = { key, run, waiters: [resolve], soon };
+      const job: Job = { key, run, waiters: [resolve], soon, worldGroup, current };
       if (soon) queue.unshift(job);
       else queue.push(job);
     }
@@ -197,9 +212,10 @@ export interface PlaceRequest {
  * rest. Drawn places are vector and keep the window's ratio.
  */
 export function paintDpr(request: PlaceRequest): number {
-  if (request.place.kind !== "artwork") return request.dpr;
+  const dpr = request.kind === "world" ? worldDpr(request.dpr) : request.dpr;
+  if (request.place.kind !== "artwork") return dpr;
   const art = placeBox(request.w, request.h, request.framing);
-  return Math.min(request.dpr, MASTER.w / art.width);
+  return Math.min(dpr, MASTER.w / art.width);
 }
 
 /** The region a request paints: a world's whole art canvas, or a box with the art placed in it. */
@@ -227,13 +243,33 @@ export function placeTextureKey(request: PlaceRequest): string {
 async function paintRequest(request: PlaceRequest): Promise<ImageBitmap | null> {
   const region = regionOf(request);
   const { place } = request;
-  if (place.kind === "generated") {
-    return createImageBitmap(await paintDrawnRegion(derivePlace(place), request.lite, region));
+  let canvas: HTMLCanvasElement | null = null;
+  try {
+    if (place.kind === "generated") {
+      canvas = await paintDrawnRegion(derivePlace(place), request.lite, region);
+    } else {
+      const lite = textures.get(masterKey(place.id, "lite"));
+      const lights = request.lite ? null : textures.get(masterKey(place.id, "lights"));
+      if (lite === null || (!request.lite && lights === null)) return null;
+      canvas = paintArtworkRegion(place.id, { lite, lights }, region);
+    }
+    return await createImageBitmap(canvas);
+  } finally {
+    if (canvas !== null) releaseBakeSurface(canvas);
   }
-  const lite = textures.get(masterKey(place.id, "lite"));
-  const lights = request.lite ? null : textures.get(masterKey(place.id, "lights"));
-  if (lite === null || (!request.lite && lights === null)) return null;
-  return createImageBitmap(paintArtworkRegion(place.id, { lite, lights }, region));
+}
+
+/** A world result is stale after its look or normalized viewport moved on. Box/thumbnail policy is separate. */
+function requestCurrent(request: PlaceRequest): boolean {
+  if (request.kind !== "world") return true;
+  const now = currentWorldTarget();
+  const zoom = rootZoom();
+  return now.look === LOOK && request.w === now.width / zoom && request.h === now.height / zoom &&
+    paintDpr(request) === paintDpr({ ...request, dpr: now.dpr });
+}
+
+function worldGroupFor(request: PlaceRequest): string | undefined {
+  return request.kind === "world" ? placeTextureKey({ ...request, lite: false }) : undefined;
 }
 
 /**
@@ -250,15 +286,20 @@ export async function requestPlace(request: PlaceRequest, soon = false): Promise
       const needs = [master(place.id, "lite", soon), ...(request.lite ? [] : [master(place.id, "lights", soon)])];
       if ((await Promise.all(needs)).includes(null)) return null;
     }
-    const painted = await requestTexture(key, () => paintRequest(request), soon);
+    const painted = await requestTexture(key, () => paintRequest(request), soon, worldGroupFor(request), () => requestCurrent(request));
     if (painted !== null) return painted;
   }
   return null;
 }
 
 /** A texture derived from another (the glass and the portal's copies), at `scale` of its size, through `filter`. */
-function requestDerived(source: string, kind: string, scale: number, filter: string, soon: boolean): Promise<string | null> {
+function requestDerived(
+  source: string, kind: string, scale: number, filter: string, soon: boolean,
+  worldGroup?: string, current?: () => boolean,
+): Promise<string | null> {
   const key = `${source}|${kind}`;
+  const unpinSource = textures.pin(source);
+  const unpinOutput = textures.pin(key);
   return requestTexture(
     key,
     async () => {
@@ -267,14 +308,23 @@ function requestDerived(source: string, kind: string, scale: number, filter: str
       const canvas = document.createElement("canvas");
       canvas.width = Math.max(1, Math.round(bitmap.width * scale));
       canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-      const ctx = canvas.getContext("2d");
-      if (ctx === null) return null;
-      ctx.filter = filter;
-      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      return createImageBitmap(canvas);
+      try {
+        const ctx = canvas.getContext("2d");
+        if (ctx === null) return null;
+        ctx.filter = filter;
+        ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        return await createImageBitmap(canvas);
+      } finally {
+        releaseBakeSurface(canvas);
+      }
     },
     soon,
-  );
+    worldGroup,
+    current,
+  ).finally(() => {
+    unpinSource();
+    unpinOutput();
+  });
 }
 
 /** The glass copies (T2): 1/8 size, the mockup's glass blur and saturation (nav and peers 18 px, 1.3; stage 32 px, 1.2). */
@@ -286,13 +336,21 @@ const GLASS_FILTER: Readonly<Record<GlassDepth, (dpr: number) => string>> = {
   deep: (dpr) => `blur(${((32 * dpr) / 8).toFixed(2)}px) saturate(1.2)`,
 };
 
-export function requestGlass(worldKey: string, depth: GlassDepth, dpr: number, soon = false): Promise<string | null> {
-  return requestDerived(worldKey, `glass-${depth}`, GLASS_SCALE, GLASS_FILTER[depth](dpr), soon);
+export function requestGlass(
+  worldKey: string, depth: GlassDepth, dpr: number, soon = false,
+  worldGroup?: string, current?: () => boolean,
+): Promise<string | null> {
+  return requestDerived(worldKey, `glass-${depth}`, GLASS_SCALE, GLASS_FILTER[depth](dpr), soon, worldGroup, current);
 }
 
 /** The portal's blurred copy of the world it leaves (4.5 px, half size). */
-export function requestWorldBlur(worldKey: string, dpr: number, soon = false): Promise<string | null> {
-  return requestDerived(worldKey, "portal-blur", 0.5, `blur(${((4.5 * dpr) / 2).toFixed(2)}px)`, soon);
+export function requestWorldBlur(worldKey: string, dpr: number, soon = false, request?: PlaceRequest): Promise<string | null> {
+  const sourceDpr = request === undefined ? worldDpr(dpr) : paintDpr(request);
+  return requestDerived(
+    worldKey, "portal-blur", 0.5, `blur(${((4.5 * sourceDpr) / 2).toFixed(2)}px)`, soon,
+    request === undefined ? undefined : worldGroupFor(request),
+    request === undefined ? undefined : () => requestCurrent(request),
+  );
 }
 
 /** The mockup's two zoom ghosts (1.07x at .32 and 1.15x at .2) relative to each other. */
@@ -314,45 +372,76 @@ export async function requestWorldGhost(
   if (lite === null) return null;
   const dpr = paintDpr(request);
   const [cx, cy] = center.map((value) => Math.round(value * dpr));
-  return requestTexture(
-    `${lite}|portal-ghost|${cx},${cy}`,
+  const key = `${lite}|portal-ghost|${cx},${cy}`;
+  const unpinLite = textures.pin(lite);
+  const unpinGhost = textures.pin(key);
+  try {
+  return await requestTexture(
+    key,
     async () => {
       const bitmap = textures.get(lite);
       if (bitmap === null) return null;
       const canvas = document.createElement("canvas");
       canvas.width = Math.max(1, Math.round(bitmap.width / 2));
       canvas.height = Math.max(1, Math.round(bitmap.height / 2));
-      const ctx = canvas.getContext("2d");
-      if (ctx === null) return null;
-      ctx.scale(0.5, 0.5);
-      ctx.drawImage(bitmap, 0, 0);
-      ctx.globalCompositeOperation = "screen";
-      ctx.globalAlpha = GHOST_SECOND;
-      ctx.translate(cx, cy);
-      ctx.scale(GHOST_RATIO, GHOST_RATIO);
-      ctx.translate(-cx, -cy);
-      ctx.drawImage(bitmap, 0, 0);
-      // The full-size lite world served only this copy.
-      textures.release(lite);
-      return createImageBitmap(canvas);
+      try {
+        const ctx = canvas.getContext("2d");
+        if (ctx === null) return null;
+        ctx.scale(0.5, 0.5);
+        ctx.drawImage(bitmap, 0, 0);
+        ctx.globalCompositeOperation = "screen";
+        ctx.globalAlpha = GHOST_SECOND;
+        ctx.translate(cx, cy);
+        ctx.scale(GHOST_RATIO, GHOST_RATIO);
+        ctx.translate(-cx, -cy);
+        ctx.drawImage(bitmap, 0, 0);
+        return await createImageBitmap(canvas);
+      } finally {
+        releaseBakeSurface(canvas);
+      }
     },
     soon,
+    worldGroupFor(request),
+    () => requestCurrent(request),
   );
+  } finally {
+    // The full-size lite world served only this copy; a borrowed input is never closed directly.
+    textures.release(lite);
+    unpinLite();
+    unpinGhost();
+  }
 }
 
 /** Shows a cached texture in a canvas through `bitmaprenderer` (one copy, no redraw); false when it is not cached. */
-export async function showTexture(canvas: HTMLCanvasElement, key: string): Promise<boolean> {
+const paintGeneration = new WeakMap<HTMLCanvasElement, number>();
+
+function clearTextureCanvas(canvas: HTMLCanvasElement): void {
+  paintGeneration.set(canvas, (paintGeneration.get(canvas) ?? 0) + 1);
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
+export async function showTexture(canvas: HTMLCanvasElement, key: string, current: () => boolean = () => true): Promise<boolean> {
+  const generation = (paintGeneration.get(canvas) ?? 0) + 1;
+  paintGeneration.set(canvas, generation);
   const bitmap = await textures.cloneForRenderer(key);
   if (bitmap === null) return false;
-  canvas.width = bitmap.width;
-  canvas.height = bitmap.height;
-  const context = canvas.getContext("bitmaprenderer");
-  if (context === null) {
+  if (paintGeneration.get(canvas) !== generation || !current()) {
     bitmap.close();
     return false;
   }
-  context.transferFromImageBitmap(bitmap);
-  return true;
+  let transferred = false;
+  try {
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext("bitmaprenderer");
+    if (context === null) return false;
+    context.transferFromImageBitmap(bitmap);
+    transferred = true;
+    return true;
+  } finally {
+    if (!transferred) bitmap.close();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -405,6 +494,19 @@ function part(doc: Document, tag: string, scope: string, name: string, style: Pa
 }
 
 const views = new WeakMap<HTMLElement, PlaceView>();
+const viewPins = new WeakMap<PlaceView, () => void>();
+const viewGeneration = new WeakMap<PlaceView, number>();
+
+export function placeViewGeneration(view: PlaceView): number {
+  return viewGeneration.get(view) ?? 0;
+}
+
+/** A portal that reuses a view takes it from an older local crossfade, even for the same key. */
+export function claimPlaceView(view: PlaceView): number {
+  const generation = placeViewGeneration(view) + 1;
+  viewGeneration.set(view, generation);
+  return generation;
+}
 
 /** The view a slot or box holds, when `buildPlace` filled it. */
 export function placeViewIn(container: HTMLElement): PlaceView | null {
@@ -540,14 +642,19 @@ export function buildPlace(container: HTMLElement, request: PlaceRequest, option
       glassCanvases.push([depth, glassCanvas]);
     }
   }
+  clearPlace(container);
   container.replaceChildren(...children);
 
+  const current = () => views.get(container) === view;
+  const key = placeTextureKey(request);
+  const unpins = world ? [textures.pin(key), ...glassCanvases.map(([depth]) => textures.pin(`${key}|glass-${depth}`))] : [];
   const ready = requestPlace(request, soon).then(async (key) => {
-    if (key === null) return false;
-    const shown = await showTexture(canvas, key);
+    if (key === null || !current()) return false;
+    const shown = await showTexture(canvas, key, current);
+    if (!current()) return false;
     for (const [depth, glassCanvas] of glassCanvases) {
-      void requestGlass(key, depth, paintDpr(request), soon).then((glassKey) => {
-        if (glassKey !== null) void showTexture(glassCanvas, glassKey);
+      void requestGlass(key, depth, paintDpr(request), soon, worldGroupFor(request), () => requestCurrent(request)).then((glassKey) => {
+        if (glassKey !== null && current()) void showTexture(glassCanvas, glassKey, current);
       });
     }
     return shown;
@@ -555,12 +662,21 @@ export function buildPlace(container: HTMLElement, request: PlaceRequest, option
   ready.catch(() => false);
   const view: PlaceView = { key: placeTextureKey(request), request, root, art: artBox, glass, beacons, trails, ready };
   views.set(container, view);
+  viewPins.set(view, () => { for (const unpin of unpins) unpin(); });
   return view;
 }
 
 /** Empties a container `buildPlace` filled. */
-export function clearPlace(container: HTMLElement): void {
+export function clearPlace(container: HTMLElement, expected?: PlaceView): void {
+  const view = views.get(container);
+  if (expected !== undefined && view !== expected) return;
   views.delete(container);
+  if (view !== undefined) {
+    viewPins.get(view)?.();
+    viewPins.delete(view);
+  }
+  for (const animation of container.getAnimations({ subtree: true })) animation.cancel();
+  for (const canvas of container.querySelectorAll<HTMLCanvasElement>("canvas")) clearTextureCanvas(canvas);
   container.replaceChildren();
 }
 

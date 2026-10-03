@@ -9,6 +9,7 @@
 
 import type { ExperienceId } from "../../theme/experiences";
 import { runBake, type BakeRecipe, type BakeSurface } from "./bakeRecipes";
+import { createBakeSurfaceScope, releaseBakeSurface } from "./bakeSurfaceScope";
 import type { WorkerDrawInput, WorkerFrame, WorkerProgram } from "./workerDrawRegistry";
 
 export interface WorkerProgramRef {
@@ -53,6 +54,8 @@ export interface EffectsWorkerScope {
 }
 
 interface Animated {
+  /** This canvas has transferred to the worker; only its worker lifecycle releases the backing. */
+  canvas: OffscreenCanvas;
   frame: WorkerFrame;
   /** The bitmaps the program was given; the worker owns them and closes them on dispose. */
   bitmaps: readonly ImageBitmap[];
@@ -82,10 +85,14 @@ export function createWorkerRuntime(
   const supported = () => {
     const Offscreen = scope.OffscreenCanvas;
     if (Offscreen === undefined) return false;
+    let probe: OffscreenCanvas | null = null;
     try {
-      return new Offscreen(1, 1).getContext("2d") !== null;
+      probe = new Offscreen(1, 1);
+      return probe.getContext("2d") !== null;
     } catch {
       return false;
+    } finally {
+      if (probe !== null) releaseBakeSurface(probe);
     }
   };
 
@@ -93,9 +100,14 @@ export function createWorkerRuntime(
     const Offscreen = scope.OffscreenCanvas;
     if (Offscreen === undefined) throw new Error("OffscreenCanvas is not available");
     const canvas = new Offscreen(width, height);
-    const ctx = canvas.getContext("2d");
-    if (ctx === null) throw new Error("OffscreenCanvas 2D is not available");
-    return { canvas, ctx };
+    try {
+      const ctx = canvas.getContext("2d");
+      if (ctx === null) throw new Error("OffscreenCanvas 2D is not available");
+      return { canvas, ctx };
+    } catch (error) {
+      releaseBakeSurface(canvas);
+      throw error;
+    }
   };
 
   /** The nominal time of a canvas now, or null while it has not started. */
@@ -169,46 +181,54 @@ export function createWorkerRuntime(
           scope.postMessage({ type: "probe", id: message.id, supported: supported() });
           return;
         case "bake": {
+          const scratch = createBakeSurfaceScope(surface);
+          let unposted: ImageBitmap | null = null;
           try {
-            const baked = runBake(message.recipe, message.inputs, surface).canvas as OffscreenCanvas;
+            const baked = runBake(message.recipe, message.inputs, scratch.surface).canvas as OffscreenCanvas;
             const bitmap = baked.transferToImageBitmap();
+            unposted = bitmap;
             scope.postMessage({ type: "bitmap", id: message.id, bitmap }, [bitmap]);
+            unposted = null;
           } catch (error) {
+            unposted?.close();
             fail(message.id, error);
           } finally {
+            scratch.close();
             for (const input of message.inputs) input.close();
           }
           return;
         }
         case "encode": {
+          const scratch = createBakeSurfaceScope(surface);
           try {
-            const target = surface(message.bitmap.width, message.bitmap.height);
+            const target = scratch.surface(message.bitmap.width, message.bitmap.height);
             target.ctx.drawImage(message.bitmap, 0, 0);
             const blob = await target.canvas.convertToBlob({ type: "image/webp", quality: message.quality });
             scope.postMessage({ type: "blob", id: message.id, blob });
           } catch (error) {
             fail(message.id, error);
           } finally {
+            scratch.close();
             message.bitmap.close();
           }
           return;
         }
         case "attach": {
-          const program = lookup(message.ref.experience, message.ref.program);
-          const ctx = message.canvas.getContext("2d");
           const bitmaps = message.input.bitmaps;
-          if (program === null || ctx === null) {
-            close(bitmaps);
-            fail(message.id, new Error(`no worker program ${message.ref.experience}/${message.ref.program}`));
-            return;
-          }
           try {
+            const program = lookup(message.ref.experience, message.ref.program);
+            const ctx = message.canvas.getContext("2d");
+            if (program === null || ctx === null) {
+              throw new Error(`no worker program ${message.ref.experience}/${message.ref.program}`);
+            }
             const frame = program.create({ ...message.input, params: message.ref.params ?? {} });
             frame(ctx, 0);
-            canvases.set(message.id, { frame, bitmaps, program, ctx, startA: null, startB: null, done: false });
+            canvases.set(message.id, { canvas: message.canvas, frame, bitmaps, program, ctx, startA: null, startB: null, done: false });
             scope.postMessage({ type: "attached", id: message.id });
           } catch (error) {
+            canvases.delete(message.id);
             close(bitmaps);
+            releaseBakeSurface(message.canvas);
             fail(message.id, error);
           }
           return;
@@ -239,7 +259,10 @@ export function createWorkerRuntime(
         case "dispose": {
           const animated = canvases.get(message.canvasId);
           canvases.delete(message.canvasId);
-          if (animated !== undefined) close(animated.bitmaps);
+          if (animated !== undefined) {
+            close(animated.bitmaps);
+            releaseBakeSurface(animated.canvas);
+          }
           return;
         }
       }

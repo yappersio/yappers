@@ -108,6 +108,8 @@ export interface WorldHandle {
   slotA(): HTMLElement;
   slotB(): HTMLElement;
   swap(): void;
+  /** After director disposal, releases only the exact retired back slot's owned pixels. */
+  clearSpare?(retired?: HTMLElement): void;
   pause(): void;
   resume(): void;
   bitmap(): ImageBitmap | null;

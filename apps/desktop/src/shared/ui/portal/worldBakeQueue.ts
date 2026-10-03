@@ -38,6 +38,19 @@ export interface WorldTarget {
   dpr: number;
 }
 
+/** Full-world pixels are bounded independently of the shell, text and Pixel grid. */
+export const WORLD_DPR_MAX = 1.5;
+
+export function worldDpr(dpr: number): number {
+  return Number.isFinite(dpr) && dpr > 0 ? Math.min(dpr, WORLD_DPR_MAX) : 1;
+}
+
+/** All explicit and current world targets must share the same key and source pixel ratio. */
+export function normalizeWorldTarget<T extends { dpr: number }>(target: T): Omit<T, "dpr"> & { dpr: number } {
+  const dpr = worldDpr(target.dpr);
+  return dpr === target.dpr ? target : { ...target, dpr };
+}
+
 /** `resident`: into the texture cache (shown now); `stored`: into `hub-art-cache` only (idle bakes). */
 export type WorldBakeMode = "resident" | "stored";
 
@@ -91,7 +104,7 @@ export const windowSizeStore = {
 export function currentWorldTarget(): WorldTarget {
   const effective = appliedAppearanceStore.getState().effective;
   const size = windowSizeStore.getSnapshot();
-  return { look: effective.look, width: size.width, height: size.height, dpr: effective.dpr };
+  return normalizeWorldTarget({ look: effective.look, width: size.width, height: size.height, dpr: effective.dpr });
 }
 
 function deviceSize(target: WorldTarget): { w: number; h: number } {
@@ -104,6 +117,7 @@ function deviceSize(target: WorldTarget): { w: number; h: number } {
  * place's key carries its pack's generator version (`ThemePack.artVersion`).
  */
 export function worldKey(place: PlaceRef, target: WorldTarget, kind: "world" | "world-glass" = "world"): string {
+  target = normalizeWorldTarget(target);
   const size = deviceSize(target);
   const version = place.kind === "generated" ? getThemePack(LOOKS[target.look].experience).artVersion : undefined;
   const id = version === undefined ? placeKey(place) : `${placeKey(place)}@${version}`;
@@ -136,7 +150,7 @@ async function bakeGlass(place: PlaceRef, target: WorldTarget, key: string): Pro
     { kind: "blur", width: size.w, height: size.h, downscale: GLASS_DOWNSCALE, radius: GLASS_BLUR_PX, output: "reduced" },
     [clone],
   );
-  if (stillCurrent(target)) textures.put(worldKey(place, target, "world-glass"), glass);
+  if (stillCurrent(target)) textures.put(worldKey(place, target, "world-glass"), glass, { worldGroup: key });
   else glass.close();
 }
 
@@ -154,27 +168,35 @@ async function bakeStored(place: PlaceRef, target: WorldTarget, key: string): Pr
 }
 
 async function bakeResident(place: PlaceRef, target: WorldTarget, key: string): Promise<string | null> {
-  if (textures.get(key) === null) {
-    const stored = await artCacheDb.get(key);
-    let bitmap = stored === null ? null : await createImageBitmap(stored).catch(() => null);
-    const fresh = bitmap === null;
-    bitmap ??= await render(place, target);
-    if (bitmap === null) return null;
-    if (!stillCurrent(target)) {
-      bitmap.close();
-      return null;
+  const glassKey = worldKey(place, target, "world-glass");
+  const unpinWorld = textures.pin(key);
+  const unpinGlass = textures.pin(glassKey);
+  try {
+    if (textures.get(key) === null) {
+      const stored = await artCacheDb.get(key);
+      let bitmap = stored === null ? null : await createImageBitmap(stored).catch(() => null);
+      const fresh = bitmap === null;
+      bitmap ??= await render(place, target);
+      if (bitmap === null) return null;
+      if (!stillCurrent(target)) {
+        bitmap.close();
+        return null;
+      }
+      textures.put(key, bitmap, { worldGroup: key });
+      if (fresh) {
+        const clone = await textures.cloneForRenderer(key);
+        if (clone !== null) void effects.encode(clone).then((blob) => artCacheDb.put(key, blob), () => undefined);
+      }
     }
-    textures.put(key, bitmap);
-    if (fresh) {
-      const clone = await textures.cloneForRenderer(key);
-      if (clone !== null) void effects.encode(clone).then((blob) => artCacheDb.put(key, blob), () => undefined);
+    // The glass copy can be evicted on its own; it is rebuilt from the world on demand.
+    if (textures.get(glassKey) === null) {
+      await bakeGlass(place, target, key).catch(() => undefined);
     }
+    return stillCurrent(target) ? key : null;
+  } finally {
+    unpinWorld();
+    unpinGlass();
   }
-  // The glass copy can be evicted on its own; it is rebuilt from the world on demand.
-  if (textures.get(worldKey(place, target, "world-glass")) === null) {
-    await bakeGlass(place, target, key).catch(() => undefined);
-  }
-  return key;
 }
 
 const inFlight = new Map<string, Promise<string | null>>();
@@ -190,6 +212,7 @@ export function bakeWorld(
   target: WorldTarget = currentWorldTarget(),
   mode: WorldBakeMode = "resident",
 ): Promise<string | null> {
+  target = normalizeWorldTarget(target);
   const key = worldKey(place, target);
   const flight = `${mode}|${key}`;
   const running = inFlight.get(flight);
@@ -198,6 +221,7 @@ export function bakeWorld(
   const promise = Promise.resolve(other)
     .catch(() => null)
     .then(() => (mode === "resident" ? bakeResident(place, target, key) : bakeStored(place, target, key)))
+    .then((result) => stillCurrent(target) ? result : null)
     .finally(() => inFlight.delete(flight));
   inFlight.set(flight, promise);
   return promise;
@@ -235,6 +259,7 @@ export function queueWorldBakes(
   target: WorldTarget = currentWorldTarget(),
   mode: WorldBakeMode = "stored",
 ): void {
+  target = normalizeWorldTarget(target);
   for (const place of places) {
     const key = `${mode}|${worldKey(place, target)}`;
     if (!pending.has(key)) pending.set(key, { place, target, mode });

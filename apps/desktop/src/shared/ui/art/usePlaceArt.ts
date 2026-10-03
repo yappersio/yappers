@@ -16,6 +16,7 @@ import type { PlaceRef } from "../../../state/appearance/spaceArtStore";
 import { appliedAppearanceStore } from "../../theme/applyAppearance";
 import { textures } from "../portal/textureCache";
 import {
+  normalizeWorldTarget,
   queueWorldBakes,
   windowSizeStore,
   worldKey,
@@ -89,7 +90,7 @@ function useWorld(place: PlaceRef, enabled: boolean): PlaceArt {
     windowSizeStore.getSnapshot,
     () => SERVER_SIZE,
   );
-  const target: WorldTarget = { look, dpr, width: size.width, height: size.height };
+  const target: WorldTarget = normalizeWorldTarget({ look, dpr, width: size.width, height: size.height });
   const key = enabled ? worldKey(place, target) : null;
   const glassKey = enabled ? worldKey(place, target, "world-glass") : null;
   const ready = useSyncExternalStore(

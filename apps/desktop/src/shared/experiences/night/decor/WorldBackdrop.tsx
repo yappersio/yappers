@@ -28,8 +28,8 @@ import type { WorldHandle } from "../../../theme/themePack";
 import { ambientMode, registerAmbientLoop, type AmbientMode } from "../../../ui/motion/ambientPolicy";
 import { portalStore } from "../../../ui/portal/portalStore";
 import { textures } from "../../../ui/portal/textureCache";
-import { windowSizeStore } from "../../../ui/portal/worldBakeQueue";
-import { createWorldHandle } from "../../../ui/portal/worldSlots";
+import { windowSizeStore, worldDpr } from "../../../ui/portal/worldBakeQueue";
+import { createWorldHandle, retireCanceledSpare } from "../../../ui/portal/worldSlots";
 import { framingOf, type FramingUse } from "../art/renderPlace";
 import {
   bakePortalAtIdle,
@@ -38,6 +38,7 @@ import {
   placeLoops,
   placeTextureKey,
   placeViewIn,
+  placeViewGeneration,
   rootZoom,
   worldFadeAnimation,
   type PlaceRequest,
@@ -87,7 +88,7 @@ export function worldRequest(place: PlaceRef, dpr: number): PlaceRequest {
     kind: "world",
     w: size.width / zoom,
     h: size.height / zoom,
-    dpr,
+    dpr: worldDpr(dpr),
     framing: framingOf(place, "world"),
     lite: false,
   };
@@ -174,6 +175,11 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
   useLayoutEffect(() => {
     if (slotA.current === null || slotB.current === null) return undefined;
     const slots = createWorldHandle([slotA.current, slotB.current], {
+      clearSpare: (slot) => {
+        const view = placeViewIn(slot);
+        if (view !== null) clearPlace(slot, view);
+        if (retired.current === view) retired.current = null;
+      },
       bitmap: () => {
         const view = placeViewIn(slots.slotA());
         return view === null ? null : textures.get(view.key);
@@ -190,6 +196,8 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
     handle.current = world;
     handleRef(world);
     return () => {
+      clearPlace(slots.slotA());
+      clearPlace(slots.slotB());
       handle.current = null;
       handleRef(null);
     };
@@ -208,6 +216,7 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
       retired.current = null;
     }
     const shown = placeViewIn(world.slotA());
+    const outgoing = world.slotA();
     if (shown !== null && shown.key === key) {
       setFront(shown);
       return undefined;
@@ -223,17 +232,21 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
       return undefined;
     }
     const incoming = held !== null && held.key === key ? held : buildPlace(back, request, { soon: true });
+    const generation = placeViewGeneration(incoming);
     let fade: Animation | null = null;
     let cancelled = false;
     void incoming.ready.then((painted) => {
-      if (cancelled || !painted || placeViewIn(back) !== incoming) return;
+      if (cancelled || !painted || world.slotA() !== outgoing || world.slotB() !== back ||
+        placeViewGeneration(incoming) !== generation || placeViewIn(back) !== incoming) return;
       const animation = worldFadeAnimation(back);
       fade = animation;
       void animation.finished.then(
         () => {
-          if (cancelled) return;
+          if (cancelled || world.slotA() !== outgoing || world.slotB() !== back ||
+            placeViewGeneration(incoming) !== generation || placeViewIn(back) !== incoming) return;
           world.swap();
           animation.cancel();
+          world.clearSpare?.(outgoing);
         },
         () => undefined,
       );
@@ -241,6 +254,7 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
     return () => {
       cancelled = true;
       fade?.cancel();
+      retireCanceledSpare(world, back, () => placeViewIn(back) === incoming && placeViewGeneration(incoming) === generation);
     };
   }, [dpr, place, running, size, swaps]);
 

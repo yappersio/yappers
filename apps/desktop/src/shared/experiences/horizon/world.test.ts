@@ -1,0 +1,223 @@
+import { describe, expect, it, vi } from "vitest";
+
+const deps = vi.hoisted(() => ({
+  target: { look: "horizon-dark" as const, width: 100, height: 80, dpr: 2 },
+  raster: vi.fn(), glass: vi.fn(),
+}));
+vi.mock("../../ui/portal/worldBakeQueue", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../ui/portal/worldBakeQueue")>();
+  return { ...actual, currentWorldTarget: () => actual.normalizeWorldTarget(deps.target) };
+});
+vi.mock("../../ui/art/artRaster", () => ({ rasterizeSvg: deps.raster, decodeImage: vi.fn() }));
+vi.mock("../../ui/portal/effectsClient", () => ({ bake: deps.glass, effects: {} }));
+
+import type { TextureCache } from "../../theme/themePack";
+import { createTextureCache } from "../../ui/portal/textureCache";
+import { createWorldHandle, retireCanceledSpare } from "../../ui/portal/worldSlots";
+import { isCurrentLocalWorldPaint } from "./decor/WorldBackdrop";
+import { bakeHorizonWorld, canvasPainted, canvasShows, clearWorldCanvas, horizonKey, paintWorld, worldCanvasGeneration } from "./world";
+
+function bitmap(width: number, height = 20) {
+  return { width, height, close: vi.fn() } as unknown as ImageBitmap;
+}
+
+function canvas() {
+  const transfer = vi.fn();
+  return { node: { width: 100, height: 20, getContext: () => ({ transferFromImageBitmap: transfer }) } as unknown as HTMLCanvasElement, transfer };
+}
+
+describe("Horizon world pixels", () => {
+  it("a fulfilled local B paint superseded before its continuation cannot write frost or start a fade", async () => {
+    const a = canvas();
+    const b = canvas();
+    const front = {setAttribute:vi.fn()} as unknown as HTMLElement;
+    const back = {setAttribute:vi.fn()} as unknown as HTMLElement;
+    const world = createWorldHandle([front, back]);
+    const textures = {cloneForRenderer:async () => bitmap(200)} as unknown as TextureCache;
+    await paintWorld(a.node, "A", textures);
+    expect(isCurrentLocalWorldPaint(world, front, front, a.node, worldCanvasGeneration(a.node))).toBe(true);
+    const painting = paintWorld(b.node, "B", textures);
+    const generation = worldCanvasGeneration(b.node);
+    const frostWrite = vi.fn();
+    const startFade = vi.fn();
+    const completion = painting.then((painted) => {
+      if (painted && isCurrentLocalWorldPaint(world, front, back, b.node, generation)) {
+        frostWrite();
+        startFade();
+      }
+    });
+    // Its clone transfers first. A newer same-key owner then claims B before the .then subscriber.
+    await Promise.resolve();
+    expect(b.transfer).toHaveBeenCalledTimes(1);
+    const newer = paintWorld(b.node, "B", textures);
+    await newer;
+    await completion;
+    expect(frostWrite).not.toHaveBeenCalled();
+    expect(startFade).not.toHaveBeenCalled();
+    expect(canvasShows(b.node, "B")).toBe(true);
+    const current = worldCanvasGeneration(b.node);
+    expect(isCurrentLocalWorldPaint(world, front, back, b.node, current)).toBe(true);
+    world.swap();
+    expect(isCurrentLocalWorldPaint(world, front, back, b.node, current)).toBe(false);
+  });
+  it("A→pending local B→cached A retires B's generation before its late clone resolves", async () => {
+    const a = canvas();
+    const b = canvas();
+    const front = {setAttribute:vi.fn()} as unknown as HTMLElement;
+    const back = {setAttribute:vi.fn()} as unknown as HTMLElement;
+    const world = createWorldHandle([front, back], {clearSpare:() => clearWorldCanvas(b.node)});
+    let finish!: (value: ImageBitmap) => void;
+    const clone = vi.fn().mockResolvedValueOnce(bitmap(100))
+      .mockImplementationOnce(() => new Promise<ImageBitmap>((resolve) => { finish = resolve; }));
+    const textures = {cloneForRenderer:clone} as unknown as TextureCache;
+    await paintWorld(a.node, "A", textures);
+    const pending = paintWorld(b.node, "B", textures);
+    const generation = worldCanvasGeneration(b.node);
+    expect(canvasShows(a.node, "A")).toBe(true);
+    expect(retireCanceledSpare(world, back, () => worldCanvasGeneration(b.node) === generation)).toBe(true);
+    const late = bitmap(200);
+    finish(late);
+    expect(await pending).toBe(false);
+    expect(late.close).toHaveBeenCalledTimes(1);
+    expect(b.transfer).not.toHaveBeenCalled();
+    expect([b.node.width, b.node.height]).toEqual([0, 0]);
+    expect(canvasShows(a.node, "A")).toBe(true);
+    expect([a.node.width, a.node.height]).toEqual([100, 20]);
+  });
+
+  it("a newer same-key B preparation survives the old local cancellation lease", async () => {
+    const {node, transfer} = canvas();
+    const front = {setAttribute:vi.fn()} as unknown as HTMLElement;
+    const back = {setAttribute:vi.fn()} as unknown as HTMLElement;
+    const world = createWorldHandle([front, back], {clearSpare:() => clearWorldCanvas(node)});
+    const textures = {cloneForRenderer:async () => bitmap(200)} as unknown as TextureCache;
+    await paintWorld(node, "B", textures);
+    const old = worldCanvasGeneration(node);
+    await paintWorld(node, "B", textures);
+    expect(retireCanceledSpare(world, back, () => worldCanvasGeneration(node) === old)).toBe(false);
+    expect(canvasShows(node, "B")).toBe(true);
+    expect([node.width, node.height]).toEqual([200, 20]);
+    expect(transfer).toHaveBeenCalledTimes(1);
+  });
+  it("explicit DPR2 world and frost keys normalize to DPR1.5 without changing CSS framing", () => {
+    const target = { look: "horizon-dark", width: 1440, height: 900, dpr: 2 } as const;
+    const place = { kind: "generated", seed: "a", variant: 0 } as const;
+    for (const kind of ["horizon-world", "horizon-glass"] as const) {
+      const key = horizonKey(kind, place, target);
+      expect(key).toBe(horizonKey(kind, place, { ...target, dpr: 1.5 }));
+      expect(key).toMatch(/@1\.5$/);
+      expect(key).not.toBe(horizonKey(kind, place, { ...target, dpr: 1 }));
+    }
+  });
+
+  it("clearing a canvas invalidates an awaited clone and closes it without transfer", async () => {
+    let resolve!: (value: ImageBitmap) => void;
+    const pending = new Promise<ImageBitmap>((done) => { resolve = done; });
+    const textures = { cloneForRenderer: () => pending } as unknown as TextureCache;
+    const { node, transfer } = canvas();
+    const paint = paintWorld(node, "old", textures);
+    clearWorldCanvas(node);
+    const old = bitmap(100);
+    resolve(old);
+    expect(await paint).toBe(false);
+    expect(transfer).not.toHaveBeenCalled();
+    expect(old.close).toHaveBeenCalledTimes(1);
+    expect([node.width, node.height]).toEqual([0, 0]);
+    expect(canvasPainted(node)).toBe(false);
+  });
+
+  it("a newer paint wins over a delayed old clone, and a cleared same key paints again", async () => {
+    let resolve!: (value: ImageBitmap) => void;
+    const old = bitmap(100);
+    const newest = bitmap(200);
+    const again = bitmap(200);
+    const clone = vi.fn()
+      .mockImplementationOnce(() => new Promise<ImageBitmap>((done) => { resolve = done; }))
+      .mockResolvedValueOnce(newest)
+      .mockResolvedValueOnce(again);
+    const textures = { cloneForRenderer: clone } as unknown as TextureCache;
+    const { node, transfer } = canvas();
+    const delayed = paintWorld(node, "old", textures);
+    expect(await paintWorld(node, "new", textures)).toBe(true);
+    resolve(old);
+    expect(await delayed).toBe(false);
+    expect(transfer).toHaveBeenCalledExactlyOnceWith(newest);
+    expect(old.close).toHaveBeenCalledTimes(1);
+    expect(canvasShows(node, "new")).toBe(true);
+    clearWorldCanvas(node);
+    expect(canvasShows(node, "new")).toBe(false);
+    expect(await paintWorld(node, "new", textures)).toBe(true);
+    expect(transfer).toHaveBeenLastCalledWith(again);
+    expect([node.width, node.height]).toEqual([200, 20]);
+    expect(newest.close).not.toHaveBeenCalled();
+  });
+
+  it("requesting already-painted A invalidates pending B before the cached A fast path", async () => {
+    const a = bitmap(100);
+    const b = bitmap(200);
+    let finish!: (value: ImageBitmap) => void;
+    const clone = vi.fn().mockResolvedValueOnce(a)
+      .mockImplementationOnce(() => new Promise<ImageBitmap>((resolve) => { finish = resolve; }));
+    const textures = { cloneForRenderer: clone } as unknown as TextureCache;
+    const { node, transfer } = canvas();
+    expect(await paintWorld(node, "A", textures)).toBe(true);
+    const pendingB = paintWorld(node, "B", textures);
+    expect(await paintWorld(node, "A", textures)).toBe(true);
+    finish(b);
+    expect(await pendingB).toBe(false);
+    expect(transfer).toHaveBeenCalledExactlyOnceWith(a);
+    expect(b.close).toHaveBeenCalledTimes(1);
+    expect(canvasShows(node, "A")).toBe(true);
+    expect([node.width, node.height]).toEqual([100, 20]);
+  });
+
+  it("a renderer failure closes the untransferred clone once", async () => {
+    const clone = bitmap(100);
+    const node = { width: 100, height: 20, getContext: () => { throw new Error("renderer failed"); } } as unknown as HTMLCanvasElement;
+    const textures = { cloneForRenderer: async () => clone } as unknown as TextureCache;
+    await expect(paintWorld(node, "A", textures)).rejects.toThrow("renderer failed");
+    expect(clone.close).toHaveBeenCalledTimes(1);
+    expect(canvasPainted(node)).toBe(false);
+  });
+
+  it.each([false, true])("normalizes an explicit bake and keeps its producer pins through frost (target becomes stale: %s)", async (stale) => {
+    deps.target.width = 100;
+    deps.target.dpr = 2;
+    deps.raster.mockReset();
+    deps.glass.mockReset();
+    const original = bitmap(150);
+    deps.raster.mockResolvedValue(original);
+    let finish!: (value: ImageBitmap) => void;
+    deps.glass.mockImplementation((_recipe, inputs: ImageBitmap[]) => {
+      inputs.forEach((input) => input.close());
+      return new Promise<ImageBitmap>((resolve) => { finish = resolve; });
+    });
+    const cache = createTextureCache({ clone: async (source) => bitmap(source.width, source.height) });
+    const puts = vi.spyOn(cache, "put");
+    const place = { kind: "generated", seed: `producer-${stale}`, variant: 0 } as const;
+    const target = { ...deps.target };
+    const key = horizonKey("horizon-world", place, target);
+    const glassKey = horizonKey("horizon-glass", place, target);
+    const result = bakeHorizonWorld(place, cache, target);
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    expect(deps.raster).toHaveBeenCalledWith(expect.any(String), 150, expect.any(Number));
+    expect(deps.glass.mock.calls[0][0].radius).toBe(5.625);
+    cache.put("horizon-dark|pressure", bitmap(10_000, 10_000), { worldGroup: "pressure" });
+    expect(cache.get(key)).toBe(original);
+    expect(original.close).not.toHaveBeenCalled();
+    if (stale) deps.target.width = 101;
+    else deps.target.dpr = 3;
+    const glass = bitmap(19, 3);
+    finish(glass);
+    expect(await result).toEqual(stale ? null : { world: key, glass: glassKey });
+    expect(puts).toHaveBeenCalledWith(key, original, { worldGroup: key });
+    if (stale) {
+      expect(glass.close).toHaveBeenCalledTimes(1);
+      expect(puts).not.toHaveBeenCalledWith(glassKey, glass, { worldGroup: key });
+    } else {
+      expect(puts).toHaveBeenCalledWith(glassKey, glass, { worldGroup: key });
+    }
+    cache.release(key);
+    expect(original.close).toHaveBeenCalledTimes(1);
+  });
+});

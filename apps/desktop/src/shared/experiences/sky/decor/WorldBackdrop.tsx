@@ -38,19 +38,21 @@ import { useAmbientLoop, type AmbientLayer } from "../../../ui/motion/ambientPol
 import { portalStore } from "../../../ui/portal/portalStore";
 import { textures } from "../../../ui/portal/textureCache";
 import { windowSizeStore, worldKey } from "../../../ui/portal/worldBakeQueue";
-import { createWorldHandle } from "../../../ui/portal/worldSlots";
+import { createWorldHandle, retireCanceledSpare } from "../../../ui/portal/worldSlots";
 import {
   CLOUD_SHADOWS,
   WORLD_PARTS,
   bakeSkyTexturesAtIdle,
   birdAnimations,
   cloudShadowAnimations,
+  clearWorldSlot,
   crossfadeWorld,
   driftAnimations,
   paintGlass,
   paintWorldSlot,
   slotPainted,
   slotShows,
+  worldSlotGeneration,
 } from "../portal/layers";
 
 /** The title strip's glass pills (the mockup's `.glass`), inside the title bar: the baked glass shows through them. */
@@ -240,6 +242,7 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
   useLayoutEffect(() => {
     if (slotA.current === null || slotB.current === null) return undefined;
     const created = createWorldHandle([slotA.current, slotB.current], {
+      clearSpare: clearWorldSlot,
       bitmap: () => {
         const current = shownKey.current;
         const front = handle.current?.slotA();
@@ -249,6 +252,8 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
     handle.current = created;
     handleRef(created);
     return () => {
+      clearWorldSlot(created.slotA());
+      clearWorldSlot(created.slotB());
       handle.current = null;
       handleRef(null);
     };
@@ -273,18 +278,30 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
     }
     const back = current.slotB();
     if (!paintWorldSlot(back, key, textures, look, artwork, dpr)) return undefined;
+    const generation = worldSlotGeneration(back);
     const fade = crossfadeWorld(back);
     let done = false;
+    let cancelled = false;
     void fade.finished.then(
       () => {
+        if (cancelled || current.slotA() !== front || current.slotB() !== back ||
+          worldSlotGeneration(back) !== generation || !slotShows(back, key)) {
+          fade.cancel();
+          return;
+        }
         done = true;
         current.swap();
         fade.cancel();
+        current.clearSpare?.(front);
       },
       () => undefined,
     );
     return () => {
-      if (!done) fade.cancel();
+      cancelled = true;
+      if (!done) {
+        fade.cancel();
+        retireCanceledSpare(current, back, () => worldSlotGeneration(back) === generation && slotShows(back, key));
+      }
     };
   }, [artwork, dpr, key, look]);
 

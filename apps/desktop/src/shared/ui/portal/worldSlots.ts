@@ -7,6 +7,15 @@
 // a missing world.
 
 import type { WorldHandle } from "../../theme/themePack";
+import { portalStore } from "./portalStore";
+
+/** A canceled local paint may retire its own back only before a portal takes ownership. */
+export function retireCanceledSpare(world: WorldHandle, slot: HTMLElement, ownsPaint: () => boolean): boolean {
+  if (portalStore.getState().phase !== "idle" || world.slotA() === slot || world.slotB() !== slot ||
+    !ownsPaint() || world.clearSpare === undefined) return false;
+  world.clearSpare(slot);
+  return true;
+}
 
 /** `data-world-slot` on the slot elements: `front` is on screen, `back` is the destination. */
 export const WORLD_SLOT_ATTRIBUTE = "data-world-slot";
@@ -14,6 +23,8 @@ export const WORLD_SLOT_ATTRIBUTE = "data-world-slot";
 export interface WorldHandleOptions {
   /** The bitmap of the world on screen (from the texture cache), when one is drawn. */
   bitmap?: () => ImageBitmap | null;
+  /** Pack-specific fingerprint/paint invalidation and owned canvas release, after disposal. */
+  clearSpare?: (slot: HTMLElement) => void;
   /**
    * Pauses and resumes the world's own loops. The drift is an ambient loop,
    * which the policy already holds through every portal, so these are only
@@ -40,6 +51,10 @@ export function createWorldHandle(
       [front, back] = [back, front];
       front.setAttribute(WORLD_SLOT_ATTRIBUTE, "front");
       back.setAttribute(WORLD_SLOT_ATTRIBUTE, "back");
+    },
+    clearSpare(retired = back) {
+      if (retired !== back || retired === front) return;
+      options.clearSpare?.(retired);
     },
     pause: () => options.pause?.(),
     resume: () => options.resume?.(),

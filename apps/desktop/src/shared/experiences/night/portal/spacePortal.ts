@@ -75,10 +75,12 @@ import {
   STREAK_EXTENT,
   buildPlace,
   clearPlace,
+  claimPlaceView,
   paintRadial,
   placeTextureKey,
   paintDpr,
   placeViewIn,
+  placeViewGeneration,
   requestPlace,
   requestRing,
   requestStreaks,
@@ -665,7 +667,7 @@ export function createRingFlight(options: RingFlightOptions): PortalDirector {
       const [blurKey, ghostKey, streakKey, ...ringKeys] = options.quick
         ? await Promise.all([null, null, null, requestRing(RING_LODS[0], true)])
         : await Promise.all([
-            shown === null ? null : requestWorldBlur(shown.key, paintDpr(shown.request), true),
+            shown === null ? null : requestWorldBlur(shown.key, paintDpr(shown.request), true, shown.request),
             shown === null ? null : requestWorldGhost(shown.request, ghostCenter(shown.request), true),
             requestStreaks(true),
             ...RING_LODS.map((lod) => requestRing(lod, true)),
@@ -678,7 +680,7 @@ export function createRingFlight(options: RingFlightOptions): PortalDirector {
         held !== null && held.key === placeTextureKey(worldRequest)
           ? held
           : buildPlace(slotB, worldRequest, { soon: true });
-      const builtB = worldB !== held;
+      const worldGeneration = claimPlaceView(worldB);
       const extras: HTMLElement[] = [];
       let blurred: HTMLCanvasElement | null = null;
       let ghost: HTMLElement | null = null;
@@ -969,9 +971,10 @@ export function createRingFlight(options: RingFlightOptions): PortalDirector {
           for (const wrapper of glass) wrapper.style.display = "";
           for (const element of life) element.style.visibility = "";
           for (const extra of extras) extra.remove();
-          // A destination world this flight built and the engine did not swap to the front goes too.
-          if (builtB && slotB.getAttribute("data-world-slot") === "back" && placeViewIn(slotB) === worldB) {
-            clearPlace(slotB);
+          // A destination this preparation owns goes too unless a later owner claimed it or it is front.
+          if (slotB.getAttribute("data-world-slot") === "back" && placeViewIn(slotB) === worldB &&
+            placeViewGeneration(worldB) === worldGeneration) {
+            clearPlace(slotB, worldB);
           }
         },
       };

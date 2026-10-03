@@ -28,6 +28,7 @@ import { artworkBitmap } from "../../../ui/art/artworks";
 import { placeKey } from "../../../ui/art/placeModel";
 import { requestQuietIdle } from "../../../ui/portal/appQuiet";
 import { textureKey } from "../../../ui/portal/textureCache";
+import { createBakeSurfaceScope, releaseBakeSurface } from "../../../ui/portal/bakeSurfaceScope";
 import { sceneSvg } from "../art/renderPlace";
 import { SCENE_H, SCENE_W } from "../art/scenes";
 import { LENS_ART_VERSION } from "../artVersion";
@@ -78,9 +79,14 @@ export function lensTextureKey(kind: LensTextureKind, look: LookId, dpr: number)
 
 function surface(width: number, height: number): { canvas: OffscreenCanvas; ctx: OffscreenCanvasRenderingContext2D } {
   const canvas = new OffscreenCanvas(Math.max(1, Math.round(width)), Math.max(1, Math.round(height)));
-  const ctx = canvas.getContext("2d");
-  if (ctx === null) throw new Error("no 2D context");
-  return { canvas, ctx };
+  try {
+    const ctx = canvas.getContext("2d");
+    if (ctx === null) throw new Error("no 2D context");
+    return { canvas, ctx };
+  } catch (error) {
+    releaseBakeSurface(canvas);
+    throw error;
+  }
 }
 
 type Stops = readonly (readonly [number, string])[];
@@ -131,9 +137,9 @@ function strokeCircle(ctx: OffscreenCanvasRenderingContext2D, cx: number, cy: nu
 }
 
 /** The barrel (the mockup's `.lb-shadow`, `.lb-bevel`, `.lb-ridge` and the SVG's grip, rings, ticks and index). */
-function paintBarrel(scale: number): ImageBitmap {
+function paintBarrel(scale: number, make: typeof surface): ImageBitmap {
   const size = TEXTURE_UNITS["lens-barrel"].w;
-  const { canvas, ctx } = surface(size * scale, size * scale);
+  const { canvas, ctx } = make(size * scale, size * scale);
   ctx.scale(scale, scale);
   const c = size / 2;
   // `.lb-shadow`: 0 70px 150px -36px rgba(12,16,34,.55), 0 26px 60px -22px rgba(12,16,34,.42), outside the lens only.
@@ -211,8 +217,8 @@ function paintBarrel(scale: number): ImageBitmap {
  * opening's bright edge and soft shade along the 110 degree ray; the twin
  * carries the alternate blades' faint sheen (`#lbBladesAlt`).
  */
-function paintBlade(scale: number, alt: boolean): ImageBitmap {
-  const { canvas, ctx } = surface(BLADE_BOX.w * scale, BLADE_BOX.h * scale);
+function paintBlade(scale: number, alt: boolean, make: typeof surface): ImageBitmap {
+  const { canvas, ctx } = make(BLADE_BOX.w * scale, BLADE_BOX.h * scale);
   ctx.scale(scale, scale);
   ctx.translate(-BLADE_BOX.left, -BLADE_BOX.top);
   const ray = (degrees: number, length: number): [number, number] => [
@@ -274,9 +280,9 @@ function paintBlade(scale: number, alt: boolean): ImageBitmap {
 }
 
 /** `.lb-coat`: the coating's glints, alone. */
-function paintCoat(scale: number): ImageBitmap {
+function paintCoat(scale: number, make: typeof surface): ImageBitmap {
   const size = 2 * RIN;
-  const { canvas, ctx } = surface(size * scale, size * scale);
+  const { canvas, ctx } = make(size * scale, size * scale);
   ctx.scale(scale, scale);
   const c = RIN;
   ctx.fillStyle = conic(ctx, 214, c, c, [
@@ -311,9 +317,9 @@ function paintCoat(scale: number): ImageBitmap {
  * them over the picture; at their strength the difference cannot be seen,
  * and the portal keeps no blend surface).
  */
-function paintGlass(scale: number): ImageBitmap {
+function paintGlass(scale: number, make: typeof surface): ImageBitmap {
   const size = 2 * RIN;
-  const { canvas, ctx } = surface(size * scale, size * scale);
+  const { canvas, ctx } = make(size * scale, size * scale);
   ctx.scale(scale, scale);
   const c = RIN;
   ctx.beginPath();
@@ -351,24 +357,32 @@ function paintGlass(scale: number): ImageBitmap {
   ctx.fillStyle = inner;
   ctx.fillRect(0, 0, size, size);
   strokeCircle(ctx, c, c, RIN - 0.75, 1.5, "rgba(0,0,0,.6)");
-  const coat = paintCoat(scale);
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.globalAlpha = 0.9;
-  ctx.drawImage(coat, 0, 0);
-  coat.close();
+  const coat = paintCoat(scale, make);
+  try {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 0.9;
+    ctx.drawImage(coat, 0, 0);
+  } finally {
+    coat.close();
+  }
   return canvas.transferToImageBitmap();
 }
 
 function paint(kind: LensTextureKind, scale: number): ImageBitmap {
-  switch (kind) {
-    case "lens-barrel":
-      return paintBarrel(scale);
-    case "lens-blade":
-      return paintBlade(scale, false);
-    case "lens-blade-alt":
-      return paintBlade(scale, true);
-    case "lens-glass":
-      return paintGlass(scale);
+  const scratch = createBakeSurfaceScope(surface);
+  try {
+    switch (kind) {
+      case "lens-barrel":
+        return paintBarrel(scale, scratch.surface);
+      case "lens-blade":
+        return paintBlade(scale, false, scratch.surface);
+      case "lens-blade-alt":
+        return paintBlade(scale, true, scratch.surface);
+      case "lens-glass":
+        return paintGlass(scale, scratch.surface);
+    }
+  } finally {
+    scratch.close();
   }
 }
 
@@ -515,16 +529,29 @@ export function ensurePortalPicture(
   const width = Math.round(cssW * scale);
   const height = Math.round((cssW / aspect) * scale);
   const made = (async () => {
-    const bitmap =
-      place.kind === "artwork"
-        ? await artworkBitmap(place.id, width, height)
-        : await rasterizeSvg(sceneSvg(placeKey(place), { w: width, h: height }, { x: 0, y: 0, w: SCENE_W, h: SCENE_H }), width, height);
-    const small = surface(width / 4, height / 4);
-    small.ctx.filter = `blur(${((15 * scale) / 4).toFixed(2)}px) saturate(1.08) brightness(1.02)`;
-    small.ctx.drawImage(bitmap, 0, 0, small.canvas.width, small.canvas.height);
-    textures.put(key, bitmap);
-    textures.put(blurKey, small.canvas.transferToImageBitmap());
-    return key;
+    const scratch = createBakeSurfaceScope(surface);
+    let unadopted: ImageBitmap | null = null;
+    let blur: ImageBitmap | null = null;
+    try {
+      const bitmap =
+        place.kind === "artwork"
+          ? await artworkBitmap(place.id, width, height)
+          : await rasterizeSvg(sceneSvg(placeKey(place), { w: width, h: height }, { x: 0, y: 0, w: SCENE_W, h: SCENE_H }), width, height);
+      unadopted = bitmap;
+      const small = scratch.surface(width / 4, height / 4);
+      small.ctx.filter = `blur(${((15 * scale) / 4).toFixed(2)}px) saturate(1.08) brightness(1.02)`;
+      small.ctx.drawImage(bitmap, 0, 0, small.canvas.width, small.canvas.height);
+      textures.put(key, bitmap);
+      unadopted = null;
+      blur = small.canvas.transferToImageBitmap();
+      textures.put(blurKey, blur);
+      blur = null;
+      return key;
+    } finally {
+      scratch.close();
+      unadopted?.close();
+      blur?.close();
+    }
   })()
     .catch(() => null)
     .finally(() => pictureFlights.delete(key));

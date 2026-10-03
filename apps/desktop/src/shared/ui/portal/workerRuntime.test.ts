@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { WorkerProgram } from "./workerDrawRegistry";
 import { createEffectsClient } from "./effectsClient";
@@ -44,7 +44,7 @@ function harness() {
     if (name === "space") return program;
     return name === "broken" ? broken : null;
   });
-  const canvas = { getContext: () => ({}) } as unknown as OffscreenCanvas;
+  const canvas = { width: 10, height: 10, getContext: () => ({}) } as unknown as OffscreenCanvas;
   return {
     runtime,
     posted,
@@ -158,6 +158,94 @@ describe("effects worker runtime (design-system 5.3.5)", () => {
       input: { width: 10, height: 10, dpr: 1, bitmaps: bitmaps() },
     });
     expect(closed).toBe(4);
+  });
+});
+
+describe("effects worker owned backings", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function recording(failPost = false) {
+    const canvases: FakeCanvas[] = [];
+    const snapshots: ImageBitmap[] = [];
+    const posted: EffectsResponse[] = [];
+    let finishBlob!: (blob: Blob) => void;
+    let rejectBlob!: (error: Error) => void;
+    let encodeEntered!: () => void;
+    const encoding = new Promise<void>((resolve) => { encodeEntered = resolve; });
+    class FakeCanvas {
+      constructor(public width: number, public height: number) { canvases.push(this); }
+      getContext() { return { drawImage: vi.fn() }; }
+      transferToImageBitmap() {
+        const bitmap = { width: this.width, height: this.height, close: vi.fn() } as unknown as ImageBitmap;
+        snapshots.push(bitmap);
+        return bitmap;
+      }
+      convertToBlob() {
+        encodeEntered();
+        return new Promise<Blob>((resolve, reject) => { finishBlob = resolve; rejectBlob = reject; });
+      }
+    }
+    const scope: EffectsWorkerScope = {
+      OffscreenCanvas: FakeCanvas as unknown as typeof OffscreenCanvas,
+      performance: { now: () => 0, timeOrigin: 0 },
+      setTimeout: () => 0,
+      addEventListener: () => undefined,
+      postMessage(message) {
+        if (failPost && message.type === "bitmap") throw new Error("worker post failed");
+        posted.push(message);
+      },
+    };
+    return { runtime: createWorkerRuntime(scope, () => null), canvases, snapshots, posted, encoding,
+      resolveBlob: (blob: Blob) => finishBlob(blob), rejectBlob: (error: Error) => rejectBlob(error) };
+  }
+  const inputBitmap = () => ({ width: 40, height: 20, close: vi.fn() }) as unknown as ImageBitmap;
+
+  it.each([false, true])("releases every bake scratch backing and only an unposted output (post failure=%s)", async (failPost) => {
+    const h = recording(failPost), input = inputBitmap();
+    await h.runtime.handle({ type: "bake", id: 20, recipe: { kind: "blur", width: 40, height: 20, downscale: 2, radius: 1 }, inputs: [input] });
+    expect(h.canvases).toHaveLength(4);
+    expect(h.canvases.map(canvas => [canvas.width, canvas.height])).toEqual([[0, 0], [0, 0], [0, 0], [0, 0]]);
+    expect(input.close).toHaveBeenCalledTimes(1);
+    expect(h.snapshots[0].close).toHaveBeenCalledTimes(failPost ? 1 : 0);
+    expect([h.snapshots[0].width, h.snapshots[0].height]).toEqual([40, 20]);
+    expect(h.posted.at(-1)?.type).toBe(failPost ? "error" : "bitmap");
+  });
+
+  it.each([false, true])("retains encode scratch until its awaited blob settles (failure=%s)", async (fail) => {
+    const h = recording(), input = inputBitmap();
+    const task = h.runtime.handle({ type: "encode", id: 21, bitmap: input, quality: 0.9 });
+    await h.encoding;
+    expect(h.canvases[0]).toMatchObject({ width: 40, height: 20 });
+    expect(input.close).not.toHaveBeenCalled();
+    if (fail) h.rejectBlob(new Error("blob failed")); else h.resolveBlob(new Blob(["encoded"]));
+    await task;
+    expect(h.canvases[0]).toMatchObject({ width: 0, height: 0 });
+    expect(input.close).toHaveBeenCalledTimes(1);
+    expect(h.posted.at(-1)?.type).toBe(fail ? "error" : "blob");
+  });
+
+  it("keeps an attached backing through finish and releases it only on worker dispose, once", async () => {
+    const h = harness(), input = inputBitmap();
+    await h.runtime.handle({ type: "attach", id: 22, canvas: h.canvas, ref: { experience: "pixel", program: "space" }, input: { width: 10, height: 10, dpr: 1, bitmaps: [input] } });
+    await h.runtime.handle({ type: "start", canvasId: 22, startTime: 1000 });
+    await h.runtime.handle({ type: "finish", canvasId: 22 });
+    expect([h.canvas.width, h.canvas.height]).toEqual([10, 10]);
+    expect(input.close).not.toHaveBeenCalled();
+    await h.runtime.handle({ type: "dispose", canvasId: 22 });
+    await h.runtime.handle({ type: "dispose", canvasId: 22 });
+    const count = h.drawn.length;
+    h.frameAt(2000);
+    expect(h.drawn).toHaveLength(count);
+    expect([h.canvas.width, h.canvas.height]).toEqual([0, 0]);
+    expect(input.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases the worker-owned canvas and inputs on rejected attachment", async () => {
+    const h = harness(), input = inputBitmap();
+    await h.runtime.handle({ type: "attach", id: 23, canvas: h.canvas, ref: { experience: "pixel", program: "missing" }, input: { width: 10, height: 10, dpr: 1, bitmaps: [input] } });
+    expect([h.canvas.width, h.canvas.height]).toEqual([0, 0]);
+    expect(input.close).toHaveBeenCalledTimes(1);
+    expect(h.posted.at(-1)).toMatchObject({ type: "error", id: 23 });
   });
 });
 
