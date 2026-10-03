@@ -345,7 +345,7 @@ impl DesktopScreenShare {
                 ScreenShareSettingsFile::default()
             }
         };
-        Self {
+        let screen = Self {
             path,
             help_relay: AtomicBool::new(settings.help_relay),
             stream_volume: Mutex::new(settings.stream_volume.volume()),
@@ -355,7 +355,12 @@ impl DesktopScreenShare {
             sound: Arc::new(SoundSupport::system()),
             #[cfg(target_os = "macos")]
             native: native::NativeCapturer::system().map_or_else(Default::default, From::from),
-        }
+        };
+        // macOS's probe asks the system's version only: asked at once, the
+        // first Go Live already offers sound.
+        #[cfg(target_os = "macos")]
+        let _ = screen.sound.available();
+        screen
     }
 
     /// How this device captures the screen: natively, in the webview behind
@@ -425,8 +430,8 @@ impl DesktopScreenShare {
 
 impl DesktopState {
     /// The screen share settings, how this device captures the screen, and
-    /// whether it can capture the system's sound: a native capture carries
-    /// it, a webview's needs the platform's own capture.
+    /// whether it can capture the system's sound, which the platform's own
+    /// capture does for a webview's capture and a native one alike.
     #[must_use]
     pub fn screen_share_settings(&self) -> ScreenShareSettingsResponse {
         let relay = RelaySettings {
@@ -434,7 +439,7 @@ impl DesktopState {
             ..self.app.screen_share().relay_settings()
         };
         let capture = self.screen_share.capture_kind();
-        let stream_audio = capture.is_native() || self.screen_share.sound.available();
+        let stream_audio = self.screen_share.sound.available();
         ScreenShareSettingsResponse::new(
             relay,
             capture,

@@ -57,10 +57,13 @@ fn main() {
     );
     tauri_build::build();
     // T13 SS8: the native screen capture uses ScreenCaptureKit (macOS 12.3,
-    // its picker 14), linked weakly so an older macOS still starts Hub, only
-    // without screen sharing; nothing of it is touched before the check.
+    // its picker 14), and a share's sound Core Audio's process taps (14.2),
+    // both linked weakly so an older macOS still starts Hub, only without
+    // screen sharing or its sound; nothing of either is touched before the
+    // version check.
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
+        println!("cargo:rustc-link-arg=-Wl,-weak_framework,CoreAudio");
     }
 }
 

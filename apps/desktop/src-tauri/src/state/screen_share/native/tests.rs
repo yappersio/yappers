@@ -5,7 +5,6 @@ use std::{
 };
 
 use hub_app::{ShareFrameRate, ShareResolution};
-use hub_audio_platform::{FrameAssembler, SystemAudioSink};
 use serde_json::json;
 use tokio::{sync::oneshot, time::timeout};
 
@@ -102,13 +101,8 @@ impl CapturePlatform for FakePlatform {
     ) -> BoxFuture<Result<Box<dyn RunningCapture>, CaptureFailure>> {
         let number = self.next.fetch_add(1, Ordering::AcqRel) + 1;
         lock(&self.log).push(format!(
-            "start {number} {}x{} of {}x{} at {} fps{}",
-            config.width,
-            config.height,
-            source.width,
-            source.height,
-            config.capture_fps,
-            if config.sound { " with sound" } else { "" }
+            "start {number} {}x{} of {}x{} at {} fps",
+            config.width, config.height, source.width, source.height, config.capture_fps,
         ));
         lock(&self.sinks).push(sink);
         let answer = lock(&self.starts).pop_front().unwrap_or(Ok(()));
@@ -123,7 +117,6 @@ impl CapturePlatform for FakePlatform {
 /// `verdict`.
 struct FakeLink {
     frames: Mutex<Vec<NativeFrame>>,
-    sound: Mutex<Vec<u64>>,
     changes: Mutex<Vec<ShareSettings>>,
     ends: Mutex<Vec<CaptureEnd>>,
     verdict: Mutex<FrameVerdict>,
@@ -133,7 +126,6 @@ impl Default for FakeLink {
     fn default() -> Self {
         Self {
             frames: Mutex::default(),
-            sound: Mutex::default(),
             changes: Mutex::default(),
             ends: Mutex::default(),
             verdict: Mutex::new(FrameVerdict::Taken),
@@ -145,10 +137,6 @@ impl ShareLink for FakeLink {
     fn push_video(&self, frame: NativeFrame) -> FrameVerdict {
         lock(&self.frames).push(frame);
         *lock(&self.verdict)
-    }
-
-    fn push_audio(&self, frame: SystemAudioFrame) {
-        lock(&self.sound).push(frame.capture_timestamp_us());
     }
 
     fn stream_changed(&self, settings: ShareSettings) -> BoxFuture<Result<(), DesktopStateError>> {
@@ -179,21 +167,6 @@ fn quality(resolution: ShareResolution, frame_rate: ShareFrameRate) -> ShareQual
 
 fn p1080_30() -> ShareQuality {
     quality(ShareResolution::P1080, ShareFrameRate::Fps30)
-}
-
-/// One 20 ms frame of silence captured at `at_us`, as the capture cuts it.
-fn audio_frame(at_us: u64) -> SystemAudioFrame {
-    struct Keep(Arc<Mutex<Vec<SystemAudioFrame>>>);
-    impl SystemAudioSink for Keep {
-        fn frame(&mut self, frame: SystemAudioFrame) -> bool {
-            lock(&self.0).push(frame);
-            true
-        }
-    }
-    let kept = Arc::new(Mutex::new(Vec::new()));
-    let mut assembler = FrameAssembler::default();
-    assembler.push(&[0; 1_920], at_us, &mut Keep(Arc::clone(&kept)));
-    lock(&kept).remove(0)
 }
 
 fn frame(keyframe: bool) -> NativeFrame {
@@ -237,7 +210,7 @@ async fn a_share_captures_the_picked_source_fitted_into_its_quality() {
     let share = started(&platform, &link, p1080_30(), true).await;
     assert_eq!(
         entries(&platform.log),
-        ["start 1 1662x1080 of 3024x1964 at 30 fps with sound"]
+        ["start 1 1662x1080 of 3024x1964 at 30 fps"]
     );
     let settings = share.settings();
     assert_eq!(settings.quality, p1080_30());
@@ -283,9 +256,7 @@ async fn frames_of_the_running_capture_reach_the_share_with_its_answer() {
     assert_eq!(sink.video(frame(true)), FrameVerdict::Taken);
     *lock(&link.verdict) = FrameVerdict::KeyframeNext;
     assert_eq!(sink.video(frame(false)), FrameVerdict::KeyframeNext);
-    sink.audio(audio_frame(40_000));
     assert_eq!(lock(&link.frames).len(), 2);
-    assert_eq!(*lock(&link.sound), [40_000]);
 }
 
 #[tokio::test]
@@ -356,7 +327,7 @@ async fn a_cancelled_picker_or_a_new_source_that_fails_keeps_the_old_capture() {
 }
 
 #[tokio::test]
-async fn a_new_quality_or_the_sound_starts_the_capture_over() {
+async fn a_new_quality_starts_the_capture_over_and_the_sound_alone_only_tells_the_share() {
     let platform = Arc::new(FakePlatform::default());
     let link = Arc::new(FakeLink::default());
     let share = started(&platform, &link, p1080_30(), false).await;
@@ -375,8 +346,6 @@ async fn a_new_quality_or_the_sound_starts_the_capture_over() {
             "start 1 1662x1080 of 3024x1964 at 30 fps",
             "start 2 1108x720 of 3024x1964 at 60 fps",
             "stop 1",
-            "start 3 1108x720 of 3024x1964 at 60 fps with sound",
-            "stop 2",
         ]
     );
     let changes = lock(&link.changes);
@@ -387,7 +356,9 @@ async fn a_new_quality_or_the_sound_starts_the_capture_over() {
     );
     assert_eq!(changes[0].stream.fps, 60);
     assert!(!changes[0].stream.audio);
+    assert_eq!(changes[1].stream.width, 1_108, "the same capture");
     assert!(changes[1].stream.audio);
+    assert!(share.settings().stream.audio);
 }
 
 #[tokio::test]
@@ -445,10 +416,8 @@ async fn closing_stops_the_capture_and_turns_back_whatever_it_still_hands_on() {
     assert_eq!(entries(&platform.log)[1..], ["stop 1"]);
     let sink = platform.sink(0);
     assert_eq!(sink.video(frame(true)), FrameVerdict::KeyframeNext);
-    sink.audio(audio_frame(40_000));
     sink.ended(CaptureEnd::Failed);
     assert!(lock(&link.frames).is_empty());
-    assert!(lock(&link.sound).is_empty());
     assert!(lock(&link.ends).is_empty(), "a closed share tells nothing");
     assert_eq!(
         kind_of(share.update(p1080_30(), false).await),
@@ -518,7 +487,11 @@ async fn a_capture_that_starts_after_its_share_closed_is_stopped_at_once() {
     *lock(&platform.gate) = Some(gate);
     let updating = tokio::spawn({
         let share = Arc::clone(&share);
-        async move { share.update(p1080_30(), true).await }
+        async move {
+            share
+                .update(quality(ShareResolution::P720, ShareFrameRate::Fps30), false)
+                .await
+        }
     });
     timeout(Duration::from_secs(5), async {
         while entries(&platform.inner.log).len() < 2 {
@@ -537,7 +510,7 @@ async fn a_capture_that_starts_after_its_share_closed_is_stopped_at_once() {
         entries(&platform.inner.log),
         [
             "start 1 1920x1080 of 1920x1080 at 30 fps",
-            "start 2 1920x1080 of 1920x1080 at 30 fps with sound",
+            "start 2 1280x720 of 1920x1080 at 30 fps",
             "stop 1",
             "stop 2",
         ]
@@ -605,12 +578,13 @@ async fn without_a_native_capture_the_native_commands_are_refused() {
 }
 
 #[tokio::test]
-async fn the_settings_say_a_native_capture_carries_sound() {
+async fn the_settings_offer_sound_only_where_the_platform_captures_it() {
     let (_directory, state) = open_state();
     with_platform(&state);
     let value = serde_json::to_value(state.screen_share_settings()).unwrap();
     assert_eq!(value["capture"], json!("native"));
-    assert_eq!(value["streamAudio"], json!(true));
+    // These tests' sound probe answers no.
+    assert_eq!(value["streamAudio"], json!(false));
 }
 
 #[tokio::test]
@@ -664,7 +638,7 @@ async fn without_a_call_the_capture_that_started_stops_again() {
     assert_eq!(
         kind_of(
             state
-                .screen_share_start_native(start_input("monitor", true), sink())
+                .screen_share_start_native(start_input("monitor", false), sink())
                 .await
         ),
         ScreenShareErrorKind::NotInCall
@@ -673,7 +647,31 @@ async fn without_a_call_the_capture_that_started_stops_again() {
         entries(&platform.log),
         [
             "pick Monitor",
-            "start 1 1920x1080 of 1920x1080 at 30 fps with sound",
+            "start 1 1920x1080 of 1920x1080 at 30 fps",
+            "stop 1",
+        ]
+    );
+    assert!(lock(&state.screen_share.share).is_none());
+}
+
+#[tokio::test]
+async fn sound_that_cannot_be_captured_stops_the_capture_that_started() {
+    let (_directory, state) = open_state();
+    let platform = with_platform(&state);
+    platform.queue_pick(Ok(PickOutcome::Picked(source(1_920, 1_080))));
+    assert_eq!(
+        kind_of(
+            state
+                .screen_share_start_native(start_input("monitor", true), sink())
+                .await
+        ),
+        ScreenShareErrorKind::SoundUnavailable
+    );
+    assert_eq!(
+        entries(&platform.log),
+        [
+            "pick Monitor",
+            "start 1 1920x1080 of 1920x1080 at 30 fps",
             "stop 1",
         ]
     );
@@ -760,10 +758,10 @@ async fn the_live_native_share_changes_source_and_quality_through_its_commands()
     assert_eq!(
         entries(&platform.log),
         [
-            "start 1 1920x1080 of 1920x1080 at 30 fps with sound",
+            "start 1 1920x1080 of 1920x1080 at 30 fps",
             "pick Monitor",
             "pick Monitor",
-            "start 2 1280x720 of 1280x720 at 30 fps with sound",
+            "start 2 1280x720 of 1280x720 at 30 fps",
             "stop 1",
             "start 3 1280x720 of 1280x720 at 15 fps",
             "stop 2",

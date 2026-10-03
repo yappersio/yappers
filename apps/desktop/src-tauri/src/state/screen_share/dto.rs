@@ -240,16 +240,6 @@ pub enum CaptureDto {
     None,
 }
 
-impl CaptureDto {
-    pub(super) const fn is_native(self) -> bool {
-        #[cfg(target_os = "macos")]
-        if matches!(self, Self::Native) {
-            return true;
-        }
-        false
-    }
-}
-
 /// The screen share settings (`screen_share_settings`).
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

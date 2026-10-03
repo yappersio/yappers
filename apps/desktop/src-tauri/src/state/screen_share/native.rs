@@ -1,10 +1,13 @@
 //! The native screen capture on macOS (T13, SS8; `docs/design/screen-share.md`,
 //! "Capture: webview or native"). WKWebView cannot capture the screen, so on
 //! macOS 14 and later Rust does it all: ScreenCaptureKit's system picker
-//! chooses the source, an `SCStream` captures it with its sound, VideoToolbox
-//! encodes H.264 in hardware, and every encoded frame goes straight into
-//! hub-app's share through the push gate, never through the webview
-//! (`macos.rs` holds the platform's side).
+//! chooses the source, an `SCStream` captures it, VideoToolbox encodes H.264
+//! in hardware, and every encoded frame goes straight into hub-app's share
+//! through the push gate, never through the webview (`macos.rs` holds the
+//! platform's side). The share's sound is not the stream's: a picker's
+//! display stream gets silence for its sound on macOS 26 without the Screen
+//! Recording permission. It is the share's sound capture (`sound.rs`, a Core
+//! Audio tap on macOS 14.2 and later), as for a webview capture.
 //!
 //! ## Going live
 //!
@@ -28,8 +31,9 @@
 //! - Change source shows the picker again. The new source's capture starts,
 //!   then the old one stops; its first frame is a keyframe. A cancelled picker
 //!   changes nothing.
-//! - A new quality, or the sound turned on or off, starts the capture over the
-//!   same way, and the viewers get the new stream info.
+//! - A new quality starts the capture over the same way, and the viewers get
+//!   the new stream info. The sound turned on or off starts or stops the
+//!   sound capture only.
 //!
 //! One change runs at a time ([`NativeShare`]); a frame of a capture that is
 //! not the current one is turned back.
@@ -46,7 +50,6 @@
 
 mod annex_b;
 mod macos;
-mod pcm;
 mod plan;
 #[cfg(test)]
 mod tests;
@@ -61,10 +64,7 @@ use std::{
     },
 };
 
-use hub_app::{
-    HubApp, ShareQuality, ShareResolution, ShareSettings, StreamAudioFrame, StreamSettings,
-};
-use hub_audio_platform::SystemAudioFrame;
+use hub_app::{HubApp, ShareQuality, ShareResolution, ShareSettings, StreamSettings};
 use hub_core::wire::AudioCodecProfile;
 use serde::Deserialize;
 
@@ -74,7 +74,7 @@ use super::{
     DesktopScreenShare, PushOutcomeDto, ScreenShareErrorKind, ScreenShareStartedResponse,
     ShareSlot, SharerSink, forward_sharer_events, lock, map_screen_share_error, push_into,
 };
-use super::{ForwardEnd, PushGate};
+use super::{ForwardEnd, PushGate, SoundCapture};
 use crate::state::{AppLockErrorKind, DesktopState, DesktopStateError};
 pub(super) use plan::{CaptureConfig, RateTargets};
 
@@ -183,7 +183,6 @@ pub(super) enum FrameVerdict {
 /// Where a capture hands what it makes, on the capture's own threads.
 pub(super) trait CaptureSink: Send + Sync {
     fn video(&self, frame: NativeFrame) -> FrameVerdict;
-    fn audio(&self, frame: SystemAudioFrame);
     fn ended(&self, end: CaptureEnd);
 }
 
@@ -214,7 +213,6 @@ pub(super) trait CapturePlatform: Send + Sync {
 /// [`DesktopLink`]; a fake in the tests).
 pub(super) trait ShareLink: Send + Sync {
     fn push_video(&self, frame: NativeFrame) -> FrameVerdict;
-    fn push_audio(&self, frame: SystemAudioFrame);
     /// What the encoder produces changed: the share and its viewers hear it.
     fn stream_changed(&self, settings: ShareSettings) -> BoxFuture<Result<(), DesktopStateError>>;
     /// The capture stopped on its own: the webview hears why, then the share
@@ -281,12 +279,6 @@ impl CaptureSink for SerialSink {
         }
     }
 
-    fn audio(&self, frame: SystemAudioFrame) {
-        if let Some(share) = self.current() {
-            share.link.push_audio(frame);
-        }
-    }
-
     fn ended(&self, end: CaptureEnd) {
         if let Some(share) = self.current() {
             share.end(end);
@@ -294,8 +286,9 @@ impl CaptureSink for SerialSink {
     }
 }
 
-/// The stream settings a capture at `config` produces, at `quality`.
-fn settings_of(quality: ShareQuality, config: &CaptureConfig) -> ShareSettings {
+/// The stream settings a capture at `config` produces, at `quality`, with
+/// or without the sound.
+fn settings_of(quality: ShareQuality, config: &CaptureConfig, sound: bool) -> ShareSettings {
     ShareSettings {
         quality,
         stream: StreamSettings {
@@ -303,7 +296,7 @@ fn settings_of(quality: ShareQuality, config: &CaptureConfig) -> ShareSettings {
             width: config.width,
             height: config.height,
             fps: config.capture_fps,
-            audio: config.sound,
+            audio: sound,
         },
     }
 }
@@ -321,18 +314,10 @@ fn config_of(
     quality: ShareQuality,
     resolution: ShareResolution,
     rate: RateTargets,
-    sound: bool,
 ) -> Result<CaptureConfig, DesktopStateError> {
-    CaptureConfig::of(
-        (source.width, source.height),
-        quality,
-        resolution,
-        rate,
-        sound,
+    CaptureConfig::of((source.width, source.height), quality, resolution, rate).ok_or(
+        DesktopStateError::ScreenShare(ScreenShareErrorKind::InvalidSettings),
     )
-    .ok_or(DesktopStateError::ScreenShare(
-        ScreenShareErrorKind::InvalidSettings,
-    ))
 }
 
 const fn not_live() -> DesktopStateError {
@@ -354,7 +339,7 @@ impl NativeShare {
         sound: bool,
     ) -> Result<Arc<Self>, DesktopStateError> {
         let rate = rate_of(quality);
-        let config = config_of(&source, quality, quality.resolution, rate, sound)?;
+        let config = config_of(&source, quality, quality.resolution, rate)?;
         let share = Arc::new(Self {
             platform,
             link,
@@ -380,7 +365,7 @@ impl NativeShare {
     /// The settings the share goes live with, and is at now.
     pub(super) fn settings(&self) -> ShareSettings {
         let state = lock(&self.state);
-        settings_of(state.quality, &state.config)
+        settings_of(state.quality, &state.config, state.sound)
     }
 
     fn is_closed(&self) -> bool {
@@ -447,15 +432,13 @@ impl NativeShare {
             };
             change(&mut plan);
             let source = source.unwrap_or_else(|| state.source.clone());
-            (source, plan, settings_of(state.quality, &state.config))
+            (
+                source,
+                plan,
+                settings_of(state.quality, &state.config, state.sound),
+            )
         };
-        let config = config_of(
-            &source,
-            plan.quality,
-            plan.resolution,
-            plan.rate,
-            plan.sound,
-        )?;
+        let config = config_of(&source, plan.quality, plan.resolution, plan.rate)?;
         self.run(&source, config).await?;
         {
             let mut state = lock(&self.state);
@@ -464,7 +447,7 @@ impl NativeShare {
             state.rate = config.rate;
             state.sound = plan.sound;
         }
-        let after = settings_of(plan.quality, &config);
+        let after = settings_of(plan.quality, &config, plan.sound);
         if after != before {
             self.link.stream_changed(after).await?;
         }
@@ -487,13 +470,31 @@ impl NativeShare {
         }
     }
 
-    /// Captures at `quality`, with or without the sound, from now on.
+    /// Captures at `quality`, with or without the sound, from now on: a new
+    /// quality starts the capture over, the sound alone only tells the share.
     pub(super) async fn update(
         self: &Arc<Self>,
         quality: ShareQuality,
         sound: bool,
     ) -> Result<(), DesktopStateError> {
         let _turn = self.changes.lock().await;
+        if self.is_closed() {
+            return Err(not_live());
+        }
+        let sound_only = {
+            let mut state = lock(&self.state);
+            (state.quality == quality).then(|| {
+                let before = settings_of(state.quality, &state.config, state.sound);
+                state.sound = sound;
+                (before, settings_of(state.quality, &state.config, sound))
+            })
+        };
+        if let Some((before, after)) = sound_only {
+            if after != before {
+                self.link.stream_changed(after).await?;
+            }
+            return Ok(());
+        }
         self.restart(
             |plan| {
                 if plan.quality != quality {
@@ -654,16 +655,6 @@ impl ShareLink for DesktopLink {
         }
     }
 
-    fn push_audio(&self, frame: SystemAudioFrame) {
-        if self.with_slot(|_| ()).is_none() {
-            return;
-        }
-        let (pcm, capture_timestamp_us) = frame.into_parts();
-        if let Ok(frame) = StreamAudioFrame::new(pcm, capture_timestamp_us) {
-            let _ = self.app.screen_share().push_audio(frame);
-        }
-    }
-
     fn stream_changed(&self, settings: ShareSettings) -> BoxFuture<Result<(), DesktopStateError>> {
         let app = Arc::clone(&self.app);
         Box::pin(async move {
@@ -792,6 +783,19 @@ impl DesktopState {
             request.sound,
         )
         .await?;
+        // The sound's capture runs before the share goes live, as a webview
+        // capture's does, and stops if it does not.
+        let sound = if request.sound {
+            match SoundCapture::start(&self.screen_share.sound, &self.app).await {
+                Ok(sound) => Some(sound),
+                Err(error) => {
+                    share.close();
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
         let session = match self.app.screen_share().start(share.settings()).await {
             Ok(session) => session,
             Err(error) => {
@@ -802,7 +806,7 @@ impl DesktopState {
         let generation = session.generation;
         *lock(&self.screen_share.share) = Some(ShareSlot {
             gate: PushGate::new(generation),
-            sound: None,
+            sound,
             native: Some(NativeSlot {
                 id,
                 share: Arc::clone(&share),
@@ -852,7 +856,8 @@ impl DesktopState {
     }
 
     /// Captures the live native share at a new quality, or with or without
-    /// its sound, from now on.
+    /// its sound, from now on: a sound capture starts first, or the running
+    /// one stops first. Refused with sound where it cannot be captured.
     pub(crate) async fn screen_share_update_native(
         &self,
         request: NativeUpdateInput,
@@ -860,7 +865,31 @@ impl DesktopState {
         self.require_app_unlocked()?;
         let quality = request.quality.into_hub()?;
         let share = self.screen_share.native_share()?;
-        share.update(quality, request.sound).await
+        let has_sound = lock(&self.screen_share.share)
+            .as_ref()
+            .is_some_and(|slot| slot.sound.is_some());
+        let started = if request.sound && !has_sound {
+            Some(SoundCapture::start(&self.screen_share.sound, &self.app).await?)
+        } else {
+            if !request.sound
+                && let Some(slot) = lock(&self.screen_share.share).as_mut()
+            {
+                slot.sound = None;
+            }
+            None
+        };
+        share.update(quality, request.sound).await?;
+        // The capture joins its share only while that share is still held.
+        if let Some(capture) = started
+            && let Some(slot) = lock(&self.screen_share.share).as_mut().filter(|slot| {
+                slot.native
+                    .as_ref()
+                    .is_some_and(|native| Arc::ptr_eq(&native.share, &share))
+            })
+        {
+            slot.sound = Some(capture);
+        }
+        Ok(())
     }
 }
 

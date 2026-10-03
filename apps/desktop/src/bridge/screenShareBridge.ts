@@ -30,7 +30,7 @@
 //     own -- a closed window, the system's "Stop sharing" -- says so first (`onCaptureEnded`).
 //   - A share's sound (SS7) is Rust's own: `stream.audio` in the share's settings turns the
 //     capture of what the system plays, less Hub's own sound, on and off, where the platform can
-//     (`ScreenShareSettings.streamAudio`, Windows for now). A viewer hears it in its voice mix at
+//     (`ScreenShareSettings.streamAudio`, Windows and macOS 14.2+). A viewer hears it in its voice mix at
 //     the stream volume (`setScreenShareStreamVolume`), which no person's volume touches.
 //   - Locking the app, leaving the call, a Listen standing and the like end a share or a watch
 //     from the Rust side, with the reason in the `ended` event.

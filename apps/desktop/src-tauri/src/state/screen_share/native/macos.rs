@@ -12,18 +12,18 @@
 //! ## The capture
 //!
 //! One `SCStream` per capture, at the plan's size and frame rate, in the
-//! hardware encoder's 4:2:0 format, with the system's sound when the share
-//! carries it: 48 kHz stereo without this app's own sound
-//! (`excludesCurrentProcessAudio`), so viewers never hear their own voices
-//! again. Its pictures and its sound arrive on a serial dispatch queue of the
+//! hardware encoder's 4:2:0 format, without sound: a picker's display stream
+//! gets silence for its sound on macOS 26 without the Screen Recording
+//! permission, so a share's sound comes from a Core Audio tap
+//! (`hub_audio_platform::SystemAudioCapture`, as on Windows). Its pictures
+//! arrive on a serial dispatch queue of the
 //! capture's own (`stream.rs`), where everything that touches the
 //! encoder runs: each picture is encoded there, paced to the share's frame
 //! rate; a keyframe request encodes the last picture again; a new rate is
 //! applied. VideoToolbox's hardware H.264 encoder -- High profile at the
 //! preset's level, real time, no frame reordering, no periodic keyframes --
 //! hands each frame back as AVCC, which goes on as Annex B (`encoder.rs`,
-//! [`super::annex_b`]). The sound is cut into the share's 20 ms frames
-//! (`hub_audio_platform::FrameAssembler`).
+//! [`super::annex_b`]).
 //!
 //! ## Lifetimes
 //!

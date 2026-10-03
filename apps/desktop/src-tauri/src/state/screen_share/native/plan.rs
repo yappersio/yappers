@@ -111,8 +111,6 @@ pub(crate) struct CaptureConfig {
     pub(crate) capture_fps: u8,
     pub(crate) rate: RateTargets,
     pub(crate) level: AvcLevel,
-    /// The capture carries the system's sound.
-    pub(crate) sound: bool,
 }
 
 impl CaptureConfig {
@@ -125,7 +123,6 @@ impl CaptureConfig {
         quality: ShareQuality,
         resolution: ShareResolution,
         rate: RateTargets,
-        sound: bool,
     ) -> Option<Self> {
         let (width, height) = fit_size(source, resolution.size_cap());
         let capture_fps = quality.frame_rate.fps();
@@ -138,7 +135,6 @@ impl CaptureConfig {
                 fps: rate.fps.clamp(1, capture_fps),
             },
             level: AvcLevel::of(width, height, capture_fps)?,
-            sound,
         })
     }
 }
@@ -232,7 +228,6 @@ mod tests {
                 bitrate_bps: 2_500_000,
                 fps: 90,
             },
-            true,
         )
         .unwrap();
         assert_eq!((config.width, config.height), (1_920, 1_080));
@@ -240,7 +235,6 @@ mod tests {
         assert_eq!(config.rate.fps, 60, "never above the capture's");
         assert_eq!(config.level, AvcLevel::L4_2);
         assert_eq!(config.rate.ceiling_bps(), 4_000_000);
-        assert!(config.sound);
     }
 
     #[test]
