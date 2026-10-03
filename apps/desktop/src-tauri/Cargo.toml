@@ -97,6 +97,11 @@ libc.workspace = true
 # sample buffers between them -- without their default features, which pull in
 # frameworks nothing here uses and the lockfile does not hold. The other objc2
 # crates are the versions Tauri already locks.
+# Every one is pinned exactly (`=`): the owner approved these versions and no
+# other may be fetched, and all objc2 crates in the app share one runtime and
+# one class registry with Tauri's, wry's and cpal's, so a newer one that
+# `cargo update` picked on its own could split them. A bump is a decision,
+# made for all of them at once.
 objc2-screen-capture-kit = { version = "=0.3.2", default-features = false, features = [
     "std",
     "bitflags",
