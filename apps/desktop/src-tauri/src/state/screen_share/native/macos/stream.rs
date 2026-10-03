@@ -38,6 +38,32 @@ use super::{failure_of, first_attachment, lock, micros};
 /// the last picture.
 const KEYFRAME_RETRY: Duration = Duration::from_millis(250);
 
+/// How many pictures ScreenCaptureKit keeps in flight for a capture: below
+/// its default of 8, so a picture the encoder is late with ages less and
+/// fewer surfaces are held, and above its minimum of 3, so the encoder's
+/// one and the last picture kept for keyframes leave room for new ones.
+const QUEUE_DEPTH: isize = 5;
+
+/// The stream's configuration for a capture at `config`: its size and frame
+/// rate, the hardware encoder's 4:2:0 format, the cursor, and no sound
+/// (the share's sound is a Core Audio tap's).
+fn stream_configuration(config: CaptureConfig) -> Retained<SCStreamConfiguration> {
+    // SAFETY: a new configuration object, set up before any stream uses it.
+    unsafe {
+        let configuration = SCStreamConfiguration::new();
+        configuration.setWidth(usize::from(config.width));
+        configuration.setHeight(usize::from(config.height));
+        configuration.setMinimumFrameInterval(CMTime::new(1, i32::from(config.capture_fps)));
+        configuration.setPixelFormat(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+        configuration.setShowsCursor(true);
+        configuration.setScalesToFit(true);
+        configuration.setPreservesAspectRatio(true);
+        configuration.setQueueDepth(QUEUE_DEPTH);
+        configuration.setCapturesAudio(false);
+        configuration
+    }
+}
+
 /// What a capture's callbacks share.
 pub(super) struct CaptureShared {
     sink: Arc<dyn CaptureSink>,
@@ -289,19 +315,7 @@ impl MacCapture {
             encoder: Mutex::new(Encoder::new(config)),
             window,
         });
-        // SAFETY: a new configuration object, set up before any stream uses
-        // it.
-        let configuration = unsafe {
-            let configuration = SCStreamConfiguration::new();
-            configuration.setWidth(usize::from(config.width));
-            configuration.setHeight(usize::from(config.height));
-            configuration.setMinimumFrameInterval(CMTime::new(1, i32::from(config.capture_fps)));
-            configuration.setPixelFormat(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
-            configuration.setShowsCursor(true);
-            configuration.setScalesToFit(true);
-            configuration.setPreservesAspectRatio(true);
-            configuration
-        };
+        let configuration = stream_configuration(config);
         let output = StreamOutput::new(Arc::clone(&shared));
         // SAFETY: a valid filter and configuration; the output object is the
         // delegate, which the capture keeps alive while the stream runs.
@@ -575,6 +589,34 @@ mod tests {
             assert!(frame.keyframe);
         }
         assert!(!shared.keyframe_next.load(Ordering::Acquire));
+    }
+
+    /// R13: the stream keeps five pictures in flight, at the capture's size
+    /// and rate, and captures no sound.
+    #[test]
+    fn the_stream_is_configured_for_the_capture() {
+        let config = CaptureConfig {
+            width: 1_280,
+            height: 720,
+            capture_fps: 60,
+            rate: RateTargets {
+                bitrate_bps: 2_000_000,
+                fps: 60,
+            },
+            level: AvcLevel::L3_2,
+        };
+        let configuration = stream_configuration(config);
+        // SAFETY: reads a configuration object's properties.
+        unsafe {
+            assert_eq!(configuration.queueDepth(), 5);
+            assert!(!configuration.capturesAudio());
+            assert_eq!(
+                (configuration.width(), configuration.height()),
+                (1_280, 720)
+            );
+            assert_eq!(configuration.minimumFrameInterval().timescale, 60);
+            assert!(configuration.showsCursor());
+        }
     }
 
     #[test]
