@@ -32,7 +32,7 @@ use super::super::{
     RunningCapture,
 };
 use super::encoder::{Encoder, annex_b_frame};
-use super::{ThreadSafe, failure_of, first_attachment, lock, micros};
+use super::{failure_of, first_attachment, lock, micros};
 
 /// How long a still screen waits before its owed keyframe is encoded from
 /// the last picture.
@@ -367,7 +367,7 @@ impl Drop for MacCapture {
         // The stream may still call the output object until it stopped: the
         // stop's completion holds both, and releases them after the call.
         // Retain and release are thread-safe.
-        let held = Mutex::new(Some(ThreadSafe((self.stream.clone(), self.output.clone()))));
+        let held = Mutex::new(Some((self.stream.clone(), self.output.clone())));
         let done = RcBlock::new(move |_error: *mut NSError| {
             drop(lock(&held).take());
         });

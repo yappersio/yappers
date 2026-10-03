@@ -75,16 +75,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Lets an Objective-C or CoreFoundation object cross threads; each use
-/// says why the framework allows it.
-struct ThreadSafe<T>(T);
-
-// SAFETY: only built around objects the framework allows the use made of
-// them on other threads, as each construction says.
-unsafe impl<T> Send for ThreadSafe<T> {}
-// SAFETY: as above.
-unsafe impl<T> Sync for ThreadSafe<T> {}
-
 /// The native capture on this Mac: macOS 14 and later, whose system picker
 /// it needs.
 pub(super) fn platform() -> Option<Arc<dyn CapturePlatform>> {
@@ -247,7 +237,7 @@ fn failure_of(error: &NSError) -> CaptureFailure {
 /// The open pick: its number and its observer.
 #[derive(Default)]
 struct Picks {
-    open: Option<(u64, ThreadSafe<Retained<PickerObserver>>)>,
+    open: Option<(u64, Retained<PickerObserver>)>,
     next: u64,
 }
 
@@ -265,14 +255,14 @@ fn close_pick(picks: &Mutex<Picks>, serial: Option<u64>) {
     let Some((_, observer)) = open else {
         return;
     };
-    observer.0.answer(PickerAnswer::Cancelled);
+    observer.answer(PickerAnswer::Cancelled);
     DispatchQueue::main().exec_async(move || {
         // SAFETY: the shared picker is used on the main thread, as the
         // system's UI is. The observer was added there and lives until this
         // closure, which owns it, ends.
         unsafe {
             let picker = SCContentSharingPicker::sharedPicker();
-            picker.removeObserver(ProtocolObject::from_ref(&*observer.0));
+            picker.removeObserver(ProtocolObject::from_ref(&*observer));
             picker.setActive(false);
         }
     });
@@ -293,9 +283,9 @@ impl CapturePlatform for MacPlatform {
             let mut picks = lock(&self.picks);
             picks.next += 1;
             let serial = picks.next;
-            // The observer's only state is a mutex: it may be answered and
-            // released on any thread.
-            picks.open = Some((serial, ThreadSafe(observer.clone())));
+            // The observer's only state is a mutex, so objc2 lets it be
+            // answered and released on any thread.
+            picks.open = Some((serial, observer.clone()));
             serial
         };
         let (mode, style) = match surface {
@@ -308,7 +298,6 @@ impl CapturePlatform for MacPlatform {
                 SCShareableContentStyle::Window,
             ),
         };
-        let shown = ThreadSafe(observer);
         DispatchQueue::main().exec_async(move || {
             // SAFETY: the shared picker and its configuration are used on the
             // main thread. The picker holds the observer weakly; the open
@@ -319,7 +308,7 @@ impl CapturePlatform for MacPlatform {
                 configuration.setAllowedPickerModes(mode);
                 configuration.setAllowsChangingSelectedContent(false);
                 picker.setDefaultConfiguration(&configuration);
-                picker.addObserver(ProtocolObject::from_ref(&*shown.0));
+                picker.addObserver(ProtocolObject::from_ref(&*observer));
                 picker.setActive(true);
                 picker.presentPickerUsingContentStyle(style);
             }
