@@ -4151,7 +4151,13 @@ async fn member_learns_a_channel_went_private_and_receives_none_of_its_later_con
     let mut earlier = Vec::new();
     for (index, text) in ["public one", "public two"].into_iter().enumerate() {
         let sent = rooms
-            .send_text(owner.device(), room_id, channel_id, text, 1_100 + index as u64)
+            .send_text(
+                owner.device(),
+                room_id,
+                channel_id,
+                text,
+                1_100 + index as u64,
+            )
             .expect("owner sends a public message");
         earlier.push(sent.operation_id);
     }
@@ -4203,7 +4209,13 @@ async fn member_learns_a_channel_went_private_and_receives_none_of_its_later_con
         .enumerate()
     {
         let sent = rooms
-            .send_text(owner.device(), room_id, channel_id, text, 2_200 + index as u64)
+            .send_text(
+                owner.device(),
+                room_id,
+                channel_id,
+                text,
+                2_200 + index as u64,
+            )
             .expect("owner sends a private message");
         later.push(sent.operation_id);
     }
@@ -4217,7 +4229,9 @@ async fn member_learns_a_channel_went_private_and_receives_none_of_its_later_con
         .channels(room_id)
         .expect("member lists the Space's channels");
     assert!(
-        !listed.iter().any(|channel| channel.channel_id == channel_id),
+        !listed
+            .iter()
+            .any(|channel| channel.channel_id == channel_id),
         "the member still lists the channel it lost"
     );
     let member_state = governance::state(&member.app, room_id).expect("member governance");
@@ -4318,7 +4332,13 @@ async fn member_learns_its_grant_to_a_private_channel_was_revoked_and_receives_n
         .revoke_channel_access(owner.device(), room_id, channel_id, grant, 2_100)
         .expect("revoke the member's grant");
     let after = rooms
-        .send_text(owner.device(), room_id, channel_id, "after revocation", 2_200)
+        .send_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            "after revocation",
+            2_200,
+        )
         .expect("owner sends after the revocation")
         .operation_id;
 
@@ -4330,7 +4350,9 @@ async fn member_learns_its_grant_to_a_private_channel_was_revoked_and_receives_n
         .channels(room_id)
         .expect("member lists the Space's channels");
     assert!(
-        !listed.iter().any(|channel| channel.channel_id == channel_id),
+        !listed
+            .iter()
+            .any(|channel| channel.channel_id == channel_id),
         "the member still lists the channel it lost"
     );
     assert!(
