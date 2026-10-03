@@ -1,6 +1,5 @@
 //! Cutting what a capture delivers into the 20 ms frames of a share's sound
-//! (see the parent module). macOS's capture, ScreenCaptureKit's sound in the
-//! desktop's native screen capture, cuts its sound with it too.
+//! (see the parent module), for Windows's loopback and macOS's tap alike.
 
 use hub_audio::{STREAM_AUDIO_CHANNELS, STREAM_AUDIO_FRAME_SAMPLES};
 

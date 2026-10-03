@@ -1,0 +1,798 @@
+//! macOS: what the system plays, from a Core Audio process tap of every
+//! process but this one (macOS 14.2 and later; see the parent module).
+//!
+//! - The tap leaves out this process, which plays the call's voices, so a
+//!   viewer never hears itself again. The page's own sounds play from
+//!   WebKit's processes, which a tap cannot tell from another app's, and are
+//!   captured.
+//! - The tap feeds a private aggregate device clocked by the default output
+//!   device. The device's IO block runs inside its IO cycle, so it only
+//!   copies the samples into a lock-free ring: anything slower there makes
+//!   every app's sound crackle.
+//! - A thread of this module's own drains the ring every 10 ms, resamples to
+//!   48 kHz where the device runs at another rate, and cuts 20 ms frames on a
+//!   clock that starts with the tap and moves with its samples.
+//! - A new default output device sets the tap up again, and a tap that could
+//!   not be set up is tried again, once a second.
+//! - The first tap asks the person once for "System Audio Recording Only"
+//!   (`NSAudioCaptureUsageDescription` in the app's Info.plist). Refused, the
+//!   tap delivers silence, which a share does not send.
+//!
+//! The symbols are macOS 14.2's: the app links Core Audio weakly, and
+//! nothing here runs before [`probe`] said yes.
+
+use std::{
+    ffi::{CStr, c_void},
+    mem::MaybeUninit,
+    ptr::{self, NonNull},
+    slice,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::sync_channel,
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use block2::RcBlock;
+use hub_audio::{SAMPLE_RATE_HZ, STREAM_AUDIO_CHANNELS};
+use objc2::{AnyThread, available};
+use objc2_core_audio::{
+    AudioConvertHostTimeToNanos, AudioDeviceCreateIOProcIDWithBlock, AudioDeviceDestroyIOProcID,
+    AudioDeviceIOProcID, AudioDeviceStart, AudioDeviceStop, AudioGetCurrentHostTime,
+    AudioHardwareCreateAggregateDevice, AudioHardwareCreateProcessTap,
+    AudioHardwareDestroyAggregateDevice, AudioHardwareDestroyProcessTap,
+    AudioObjectGetPropertyData, AudioObjectID, AudioObjectPropertyAddress,
+    AudioObjectPropertySelector, CATapDescription, kAudioAggregateDeviceIsPrivateKey,
+    kAudioAggregateDeviceIsStackedKey, kAudioAggregateDeviceMainSubDeviceKey,
+    kAudioAggregateDeviceNameKey, kAudioAggregateDeviceSubDeviceListKey,
+    kAudioAggregateDeviceTapAutoStartKey, kAudioAggregateDeviceTapListKey,
+    kAudioAggregateDeviceUIDKey, kAudioDevicePropertyDeviceUID,
+    kAudioHardwarePropertyDefaultSystemOutputDevice,
+    kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioObjectPropertyElementMain,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject, kAudioObjectUnknown,
+    kAudioSubDeviceUIDKey, kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey,
+    kAudioTapPropertyFormat,
+};
+use objc2_core_audio_types::{
+    AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp,
+    kAudioFormatFlagIsFloat, kAudioFormatLinearPCM,
+};
+use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFType};
+use objc2_foundation::{NSArray, NSNumber, NSString, NSUUID};
+
+use super::{SystemAudioError, SystemAudioSink, assembler::FrameAssembler};
+use crate::{callback_ring::CallbackRing, resampler::MonoResampler};
+
+/// How often the thread drains the ring.
+const DRAIN_EVERY: Duration = Duration::from_millis(10);
+/// How often the thread checks the default output device, and tries again
+/// a tap that could not be set up.
+const CHECK_EVERY: Duration = Duration::from_secs(1);
+/// The ring holds about a second of stereo, at up to 96 kHz.
+const RING_SAMPLES: usize = 96_000 * STREAM_AUDIO_CHANNELS;
+/// The IO block copies this many frames at a time, from its stack.
+const COPY_FRAMES: usize = 256;
+/// How long a start waits for the tap to run.
+const START_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The system object, which answers the hardware's properties.
+#[allow(clippy::cast_sign_loss)]
+const SYSTEM_OBJECT: AudioObjectID = kAudioObjectSystemObject as AudioObjectID;
+
+/// Whether this macOS has process taps.
+pub(super) fn probe() -> bool {
+    available!(macos = 14.2)
+}
+
+/// A running capture: its thread, stopped by setting `stop` and joined, so
+/// the tap and its device are gone before the handle is.
+pub(super) struct Capture {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Capture {
+    /// Starts the capture thread and waits until the tap runs, or failed to.
+    pub(super) fn start(sink: Box<dyn SystemAudioSink>) -> Result<Self, SystemAudioError> {
+        if !probe() {
+            return Err(SystemAudioError::Unsupported);
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let (ready, started) = sync_channel(1);
+        let thread_stop = Arc::clone(&stop);
+        let thread = thread::Builder::new()
+            .name("hub-system-audio".to_owned())
+            .spawn(move || {
+                run(&thread_stop, sink, |result| {
+                    let _ = ready.send(result);
+                });
+            })
+            .map_err(|_| SystemAudioError::Thread)?;
+        match started.recv_timeout(START_TIMEOUT) {
+            Ok(Ok(())) => Ok(Self {
+                stop,
+                thread: Some(thread),
+            }),
+            Ok(Err(error)) => {
+                let _ = thread.join();
+                Err(error)
+            }
+            Err(_) => {
+                // A thread that answers late finds itself stopped.
+                stop.store(true, Ordering::Release);
+                Err(SystemAudioError::Setup)
+            }
+        }
+    }
+}
+
+impl Drop for Capture {
+    /// Stops the thread and waits for it: within one drain it tears the tap
+    /// down.
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The capture thread: sets the tap up, says whether it runs, then drains it
+/// until `stop` is set or the sink refuses a frame (see the module doc).
+fn run(
+    stop: &AtomicBool,
+    mut sink: Box<dyn SystemAudioSink>,
+    ready: impl FnOnce(Result<(), SystemAudioError>),
+) {
+    let ring = Arc::new(CallbackRing::new(RING_SAMPLES));
+    let mut running = match Running::open(&ring) {
+        Ok(running) => Some(running),
+        Err(error) => return ready(Err(error)),
+    };
+    ready(Ok(()));
+    let mut checked = Instant::now();
+    while !stop.load(Ordering::Acquire) {
+        thread::sleep(DRAIN_EVERY);
+        if let Some(tap) = running.as_mut()
+            && !tap.drain(&ring, &mut *sink)
+        {
+            return;
+        }
+        if checked.elapsed() < CHECK_EVERY {
+            continue;
+        }
+        checked = Instant::now();
+        let output = default_output();
+        if running
+            .as_ref()
+            .is_some_and(|tap| Some(tap.stream.output) == output)
+        {
+            continue;
+        }
+        // The old tap is gone before the new one is set up; what it left in
+        // the ring goes with it.
+        drop(running.take());
+        let _ = ring.drain(usize::MAX);
+        running = Running::open(&ring).ok();
+    }
+}
+
+/// A tap that runs, and what turns its samples into frames.
+struct Running {
+    stream: TapStream,
+    convert: Converter,
+}
+
+impl Running {
+    fn open(ring: &Arc<CallbackRing>) -> Result<Self, SystemAudioError> {
+        let stream = TapStream::open(ring)?;
+        let convert = Converter::new(stream.rate_hz)?;
+        Ok(Self { stream, convert })
+    }
+
+    /// Hands on what the ring holds; `false` once the sink refused a frame.
+    fn drain(&mut self, ring: &CallbackRing, sink: &mut dyn SystemAudioSink) -> bool {
+        self.convert.feed(&ring.drain(usize::MAX), sink)
+    }
+}
+
+/// The tap, the aggregate device it feeds and the IO block on that device,
+/// let go in the reverse order of their making when dropped.
+struct TapStream {
+    tap: AudioObjectID,
+    device: AudioObjectID,
+    io: AudioDeviceIOProcID,
+    /// The output device whose clock the aggregate device runs on.
+    output: AudioObjectID,
+    /// The tap's sample rate.
+    rate_hz: u32,
+}
+
+impl TapStream {
+    /// Sets up a tap of every process but this one, and starts its device's
+    /// IO into `ring`.
+    fn open(ring: &Arc<CallbackRing>) -> Result<Self, SystemAudioError> {
+        let setup = |status: i32| (status == 0).then_some(()).ok_or(SystemAudioError::Setup);
+        // Without this process's own object its voices would be captured:
+        // no tap then, as there is no plain loopback (the parent module).
+        let own = own_process().ok_or(SystemAudioError::Setup)?;
+        let output = default_output().ok_or(SystemAudioError::Setup)?;
+        let output_uid = device_uid(output).ok_or(SystemAudioError::Setup)?;
+        let mut stream = Self {
+            tap: kAudioObjectUnknown,
+            device: kAudioObjectUnknown,
+            io: None,
+            output,
+            rate_hz: 0,
+        };
+        // SAFETY: a new description of a private stereo tap of every process
+        // but `own`; Core Audio copies what it needs from it.
+        let description = unsafe {
+            let description = CATapDescription::initStereoGlobalTapButExcludeProcesses(
+                CATapDescription::alloc(),
+                &NSArray::from_retained_slice(&[NSNumber::new_u32(own)]),
+            );
+            description.setUUID(&NSUUID::new());
+            description.setPrivate(true);
+            description
+        };
+        // SAFETY: a valid description and out-pointer; the tap is destroyed
+        // when `stream` drops, on every path from here.
+        setup(unsafe { AudioHardwareCreateProcessTap(Some(&description), &raw mut stream.tap) })?;
+        // SAFETY: a tap's format is an AudioStreamBasicDescription.
+        let format: AudioStreamBasicDescription =
+            unsafe { property(stream.tap, kAudioTapPropertyFormat, None::<&()>) }
+                .ok_or(SystemAudioError::Setup)?;
+        stream.rate_hz = float_rate(&format).ok_or(SystemAudioError::Setup)?;
+        // SAFETY: reads the description's own UUID.
+        let tap_uid = unsafe { description.UUID().UUIDString() };
+        let aggregate = aggregate_description(&tap_uid, &output_uid);
+        // SAFETY: a valid description and out-pointer; the device is
+        // destroyed when `stream` drops.
+        setup(unsafe {
+            AudioHardwareCreateAggregateDevice(
+                (*aggregate).as_ref(),
+                NonNull::from(&mut stream.device),
+            )
+        })?;
+        let ring = Arc::clone(ring);
+        let block = RcBlock::new(
+            move |_now: NonNull<AudioTimeStamp>,
+                  input: NonNull<AudioBufferList>,
+                  _input_time: NonNull<AudioTimeStamp>,
+                  _output: NonNull<AudioBufferList>,
+                  _output_time: NonNull<AudioTimeStamp>| {
+                // SAFETY: Core Audio hands the cycle's input list, valid for
+                // the call.
+                copy_in(&ring, unsafe { input.as_ref() });
+            },
+        );
+        // SAFETY: a valid device and out-pointer; with no queue the block
+        // runs on the device's IO thread. Core Audio copies the block, with
+        // the ring it holds, and lets go of it when the IO proc is destroyed
+        // as `stream` drops.
+        setup(unsafe {
+            AudioDeviceCreateIOProcIDWithBlock(
+                NonNull::from(&mut stream.io),
+                stream.device,
+                None,
+                RcBlock::as_ptr(&block),
+            )
+        })?;
+        // SAFETY: the IO proc was just made on this device.
+        setup(unsafe { AudioDeviceStart(stream.device, stream.io) })?;
+        Ok(stream)
+    }
+}
+
+impl Drop for TapStream {
+    fn drop(&mut self) {
+        // SAFETY: each object was made by this stream and is let go once, in
+        // the reverse order of its making. A stop from outside the IO thread
+        // returns once the block no longer runs; a stop of an IO proc that
+        // never started fails harmlessly.
+        unsafe {
+            if self.io.is_some() {
+                AudioDeviceStop(self.device, self.io);
+                AudioDeviceDestroyIOProcID(self.device, self.io);
+            }
+            if self.device != kAudioObjectUnknown {
+                AudioHardwareDestroyAggregateDevice(self.device);
+            }
+            if self.tap != kAudioObjectUnknown {
+                AudioHardwareDestroyProcessTap(self.tap);
+            }
+        }
+    }
+}
+
+/// The description of a private aggregate device that runs on `output`'s
+/// clock and carries the tap `tap_uid`, whose drift it makes up for.
+fn aggregate_description(
+    tap_uid: &NSString,
+    output_uid: &CFString,
+) -> CFRetained<CFDictionary<CFString, CFType>> {
+    let key = |key: &CStr| CFString::from_str(&key.to_string_lossy());
+    let yes = CFBoolean::new(true);
+    let no = CFBoolean::new(false);
+    let sub_device = CFDictionary::<CFString, CFType>::from_slices(
+        &[&*key(kAudioSubDeviceUIDKey)],
+        &[output_uid],
+    );
+    // An NSString is toll-free bridged to CFString.
+    let tap_uid = CFString::from_str(&tap_uid.to_string());
+    let sub_tap = CFDictionary::<CFString, CFType>::from_slices(
+        &[
+            &*key(kAudioSubTapUIDKey),
+            &*key(kAudioSubTapDriftCompensationKey),
+        ],
+        &[&*tap_uid, yes],
+    );
+    let own_uid = CFString::from_str(&format!(
+        "computer.iroh.hub.system-audio.{}",
+        NSUUID::new().UUIDString()
+    ));
+    let name = CFString::from_str("Hub screen share sound");
+    let sub_devices = CFArray::from_objects(&[&*sub_device]);
+    let sub_taps = CFArray::from_objects(&[&*sub_tap]);
+    CFDictionary::from_slices(
+        &[
+            &*key(kAudioAggregateDeviceUIDKey),
+            &*key(kAudioAggregateDeviceNameKey),
+            &*key(kAudioAggregateDeviceMainSubDeviceKey),
+            &*key(kAudioAggregateDeviceIsPrivateKey),
+            &*key(kAudioAggregateDeviceIsStackedKey),
+            &*key(kAudioAggregateDeviceTapAutoStartKey),
+            &*key(kAudioAggregateDeviceSubDeviceListKey),
+            &*key(kAudioAggregateDeviceTapListKey),
+        ],
+        &[
+            &*own_uid,
+            &*name,
+            output_uid,
+            yes,
+            no,
+            yes,
+            &*sub_devices,
+            &*sub_taps,
+        ],
+    )
+}
+
+/// The tap's sample rate, for 32-bit float samples; `None` for any other
+/// format.
+fn float_rate(format: &AudioStreamBasicDescription) -> Option<u32> {
+    let float = format.mFormatID == kAudioFormatLinearPCM
+        && format.mFormatFlags & kAudioFormatFlagIsFloat != 0
+        && format.mBitsPerChannel == 32
+        && format.mChannelsPerFrame > 0;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let rate = format.mSampleRate.round() as u32;
+    (float && rate > 0).then_some(rate)
+}
+
+/// One channel of an IO cycle's samples: its buffer, and where the
+/// channel's samples sit in it.
+#[derive(Clone, Copy)]
+struct Lane<'a> {
+    samples: &'a [f32],
+    offset: usize,
+    step: usize,
+}
+
+impl Lane<'_> {
+    fn frames(&self) -> usize {
+        self.samples.len() / self.step
+    }
+
+    fn at(&self, frame: usize) -> Option<f32> {
+        self.samples.get(frame * self.step + self.offset).copied()
+    }
+}
+
+/// A buffer's samples and its channel count; `None` for a disabled stream.
+fn lane_buffer(buffer: &AudioBuffer) -> Option<(&[f32], usize)> {
+    if buffer.mData.is_null() {
+        return None;
+    }
+    let count = usize::try_from(buffer.mDataByteSize).ok()? / size_of::<f32>();
+    let channels = usize::try_from(buffer.mNumberChannels).ok()?.max(1);
+    // SAFETY: the buffer holds `mDataByteSize` bytes of 32-bit floats (the
+    // tap's format), alive for the IO block's call.
+    Some((
+        unsafe { slice::from_raw_parts(buffer.mData.cast::<f32>(), count) },
+        channels,
+    ))
+}
+
+/// The left and right channels of an IO cycle's input: one interleaved
+/// buffer, or one buffer a channel. A single channel plays on both sides.
+fn lanes(list: &AudioBufferList) -> Option<(Lane<'_>, Lane<'_>)> {
+    let count = usize::try_from(list.mNumberBuffers).ok()?;
+    // SAFETY: `mNumberBuffers` buffers follow the list's head, as Core Audio
+    // lays it out.
+    let buffers =
+        unsafe { slice::from_raw_parts((&raw const list.mBuffers).cast::<AudioBuffer>(), count) };
+    match buffers {
+        [] => None,
+        [one] => {
+            let (samples, step) = lane_buffer(one)?;
+            let left = Lane {
+                samples,
+                offset: 0,
+                step,
+            };
+            let right = Lane {
+                offset: usize::from(step > 1),
+                ..left
+            };
+            Some((left, right))
+        }
+        [first, second, ..] => {
+            let lane = |buffer| {
+                lane_buffer(buffer).map(|(samples, step)| Lane {
+                    samples,
+                    offset: 0,
+                    step,
+                })
+            };
+            Some((lane(first)?, lane(second)?))
+        }
+    }
+}
+
+/// Copies one IO cycle's input into `ring` as interleaved stereo, whole
+/// frames only: what does not fit is dropped. Runs in the device's IO cycle,
+/// so it takes no lock and allocates nothing.
+fn copy_in(ring: &CallbackRing, list: &AudioBufferList) {
+    let Some((left, right)) = lanes(list) else {
+        return;
+    };
+    let frames = left.frames().min(right.frames());
+    let mut chunk = [0.0_f32; COPY_FRAMES * STREAM_AUDIO_CHANNELS];
+    let mut done = 0;
+    while done < frames {
+        let count = (frames - done).min(COPY_FRAMES);
+        if RING_SAMPLES.saturating_sub(ring.len()) < count * STREAM_AUDIO_CHANNELS {
+            return;
+        }
+        for (index, pair) in chunk.chunks_exact_mut(2).take(count).enumerate() {
+            let (Some(l), Some(r)) = (left.at(done + index), right.at(done + index)) else {
+                return;
+            };
+            pair[0] = l;
+            pair[1] = r;
+        }
+        ring.push(&chunk[..count * STREAM_AUDIO_CHANNELS]);
+        done += count;
+    }
+}
+
+/// Turns the tap's samples into the share's frames: 48 kHz, 16-bit, cut
+/// into 20 ms on a clock that starts with the tap.
+struct Converter {
+    /// Left and right, where the tap runs at another rate than 48 kHz.
+    resample: Option<(MonoResampler, MonoResampler)>,
+    left: Vec<f32>,
+    right: Vec<f32>,
+    out: Output,
+}
+
+/// The frames handed on so far.
+struct Output {
+    assembler: FrameAssembler,
+    start_us: u64,
+    frames: u64,
+}
+
+impl Converter {
+    fn new(rate_hz: u32) -> Result<Self, SystemAudioError> {
+        let resample = if rate_hz == SAMPLE_RATE_HZ {
+            None
+        } else {
+            let resampler = || MonoResampler::capture_to_hub(rate_hz);
+            Some((
+                resampler().map_err(|_| SystemAudioError::Setup)?,
+                resampler().map_err(|_| SystemAudioError::Setup)?,
+            ))
+        };
+        Ok(Self {
+            resample,
+            left: Vec::new(),
+            right: Vec::new(),
+            out: Output {
+                assembler: FrameAssembler::default(),
+                start_us: host_now_us().max(1),
+                frames: 0,
+            },
+        })
+    }
+
+    /// Takes interleaved stereo at the tap's rate; `false` once the sink
+    /// refused a frame.
+    fn feed(&mut self, samples: &[f32], sink: &mut dyn SystemAudioSink) -> bool {
+        for pair in samples.chunks_exact(STREAM_AUDIO_CHANNELS) {
+            self.left.push(pair[0]);
+            self.right.push(pair[1]);
+        }
+        let Self {
+            resample,
+            left,
+            right,
+            out,
+        } = self;
+        let Some((left_resampler, right_resampler)) = resample else {
+            let handed = out.hand_on(left, right, sink);
+            left.clear();
+            right.clear();
+            return handed;
+        };
+        let needed = left_resampler.input_frames_next();
+        let mut taken = 0;
+        while left.len() - taken >= needed {
+            let input = taken..taken + needed;
+            taken += needed;
+            let (Ok(l), Ok(r)) = (
+                left_resampler.process(&left[input.clone()]),
+                right_resampler.process(&right[input]),
+            ) else {
+                continue;
+            };
+            if !out.hand_on(l, r, sink) {
+                return false;
+            }
+        }
+        left.drain(..taken);
+        right.drain(..taken);
+        true
+    }
+}
+
+impl Output {
+    /// Hands on `left` and `right` at 48 kHz as 16-bit stereo, at the
+    /// capture time of their first frame.
+    fn hand_on(&mut self, left: &[f32], right: &[f32], sink: &mut dyn SystemAudioSink) -> bool {
+        let pcm: Vec<i16> = left
+            .iter()
+            .zip(right)
+            .flat_map(|(&l, &r)| [pcm16(l), pcm16(r)])
+            .collect();
+        let at_us = self
+            .start_us
+            .saturating_add(self.frames.saturating_mul(1_000_000) / u64::from(SAMPLE_RATE_HZ));
+        self.frames = self
+            .frames
+            .saturating_add(u64::try_from(left.len().min(right.len())).unwrap_or(u64::MAX));
+        self.assembler.push(&pcm, at_us, sink)
+    }
+}
+
+fn pcm16(sample: f32) -> i16 {
+    (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16
+}
+
+/// Now, on the host clock, in microseconds.
+fn host_now_us() -> u64 {
+    // SAFETY: reads the host clock.
+    unsafe { AudioConvertHostTimeToNanos(AudioGetCurrentHostTime()) / 1_000 }
+}
+
+/// Reads `selector` of `object`, with `qualifier` if given.
+///
+/// # Safety
+///
+/// `T` must be the property's type, and `Q` its qualifier's.
+unsafe fn property<T: Copy, Q>(
+    object: AudioObjectID,
+    selector: AudioObjectPropertySelector,
+    qualifier: Option<&Q>,
+) -> Option<T> {
+    let address = AudioObjectPropertyAddress {
+        mSelector: selector,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain,
+    };
+    let (qualifier_size, qualifier) = match qualifier {
+        Some(qualifier) => (
+            u32::try_from(size_of::<Q>()).ok()?,
+            ptr::from_ref(qualifier).cast::<c_void>(),
+        ),
+        None => (0, ptr::null()),
+    };
+    let mut size = u32::try_from(size_of::<T>()).ok()?;
+    let mut value = MaybeUninit::<T>::uninit();
+    // SAFETY: the address, the qualifier and the value's room are valid for
+    // the call, and sized as the caller vouched.
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            object,
+            NonNull::from(&address),
+            qualifier_size,
+            qualifier,
+            NonNull::from(&mut size),
+            NonNull::from(&mut value).cast(),
+        )
+    };
+    let filled = usize::try_from(size).is_ok_and(|size| size == size_of::<T>());
+    // SAFETY: a call that succeeded filled the whole value in.
+    (status == 0 && filled).then(|| unsafe { value.assume_init() })
+}
+
+/// This process's audio object; `None` while it plays and records nothing.
+fn own_process() -> Option<AudioObjectID> {
+    let pid = own_pid();
+    // SAFETY: the property is an AudioObjectID, its qualifier a pid_t.
+    unsafe {
+        property::<AudioObjectID, i32>(
+            SYSTEM_OBJECT,
+            kAudioHardwarePropertyTranslatePIDToProcessObject,
+            Some(&pid),
+        )
+    }
+    .filter(|object| *object != kAudioObjectUnknown)
+}
+
+/// This process's id, as a pid_t.
+fn own_pid() -> i32 {
+    i32::try_from(std::process::id()).unwrap_or(0)
+}
+
+/// The device that plays the system's sounds now.
+fn default_output() -> Option<AudioObjectID> {
+    // SAFETY: the property is an AudioObjectID.
+    unsafe {
+        property::<AudioObjectID, ()>(
+            SYSTEM_OBJECT,
+            kAudioHardwarePropertyDefaultSystemOutputDevice,
+            None,
+        )
+    }
+    .filter(|device| *device != kAudioObjectUnknown)
+}
+
+/// `device`'s unique id.
+fn device_uid(device: AudioObjectID) -> Option<CFRetained<CFString>> {
+    // SAFETY: the property is a CFStringRef, handed over retained once.
+    let uid =
+        unsafe { property::<*const CFString, ()>(device, kAudioDevicePropertyDeviceUID, None) }?;
+    // SAFETY: the reference came retained, and is released once, when the
+    // returned value drops.
+    NonNull::new(uid.cast_mut()).map(|uid| unsafe { CFRetained::from_raw(uid) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system_audio::SystemAudioFrame;
+
+    struct Recorder(Vec<SystemAudioFrame>);
+
+    impl SystemAudioSink for Recorder {
+        fn frame(&mut self, frame: SystemAudioFrame) -> bool {
+            self.0.push(frame);
+            true
+        }
+    }
+
+    fn list_of(buffers: &mut [AudioBuffer]) -> Vec<u64> {
+        // Room for the head and every buffer, aligned as the list needs.
+        let bytes = size_of::<AudioBufferList>() + size_of_val(buffers);
+        let mut storage = vec![0_u64; bytes.div_ceil(size_of::<u64>())];
+        let list = storage.as_mut_ptr().cast::<AudioBufferList>();
+        // SAFETY: `storage` is large and aligned enough for the head and
+        // `buffers.len()` buffers after it.
+        unsafe {
+            (*list).mNumberBuffers = u32::try_from(buffers.len()).unwrap();
+            ptr::copy_nonoverlapping(
+                buffers.as_ptr(),
+                (&raw mut (*list).mBuffers).cast::<AudioBuffer>(),
+                buffers.len(),
+            );
+        }
+        storage
+    }
+
+    fn buffer(samples: &mut [f32], channels: u32) -> AudioBuffer {
+        AudioBuffer {
+            mNumberChannels: channels,
+            mDataByteSize: u32::try_from(size_of_val(samples)).unwrap(),
+            mData: samples.as_mut_ptr().cast(),
+        }
+    }
+
+    fn copied(storage: &[u64]) -> Vec<f32> {
+        let ring = CallbackRing::new(RING_SAMPLES);
+        // SAFETY: `storage` holds a list built by `list_of`.
+        copy_in(&ring, unsafe {
+            &*storage.as_ptr().cast::<AudioBufferList>()
+        });
+        ring.drain(usize::MAX)
+    }
+
+    #[test]
+    fn interleaved_planar_and_mono_input_all_become_interleaved_stereo() {
+        let mut interleaved = [0.1, -0.1, 0.2, -0.2];
+        let storage = list_of(&mut [buffer(&mut interleaved, 2)]);
+        assert_eq!(copied(&storage), [0.1, -0.1, 0.2, -0.2]);
+
+        let (mut left, mut right) = ([0.1, 0.2], [-0.1, -0.2]);
+        let storage = list_of(&mut [buffer(&mut left, 1), buffer(&mut right, 1)]);
+        assert_eq!(copied(&storage), [0.1, -0.1, 0.2, -0.2]);
+
+        let mut mono = [0.5, 0.25];
+        let storage = list_of(&mut [buffer(&mut mono, 1)]);
+        assert_eq!(copied(&storage), [0.5, 0.5, 0.25, 0.25]);
+    }
+
+    #[test]
+    fn a_full_ring_takes_whole_frames_only() {
+        let ring = CallbackRing::new(RING_SAMPLES);
+        ring.push(&vec![0.0; RING_SAMPLES - 3]);
+        let mut samples = [0.5_f32; 8];
+        let storage = list_of(&mut [buffer(&mut samples, 2)]);
+        // SAFETY: as in `copied`.
+        copy_in(&ring, unsafe {
+            &*storage.as_ptr().cast::<AudioBufferList>()
+        });
+        assert_eq!(ring.len(), RING_SAMPLES - 3, "no partial frame");
+    }
+
+    #[test]
+    fn the_tap_at_44_1_khz_becomes_20_ms_frames_at_48_khz_on_its_own_clock() {
+        let mut convert = Converter::new(44_100).unwrap();
+        let mut sink = Recorder(Vec::new());
+        let start = convert.out.start_us;
+        // One second of a quiet tone, in 10 ms packets as the thread drains.
+        for packet in 0..100 {
+            let samples: Vec<f32> = (0..441)
+                .flat_map(|index| {
+                    let at = f64::from(packet * 441 + index) / 44_100.0;
+                    #[allow(clippy::cast_possible_truncation)]
+                    let value = (at * 440.0 * std::f64::consts::TAU).sin() as f32 * 0.25;
+                    [value, value]
+                })
+                .collect();
+            assert!(convert.feed(&samples, &mut sink));
+        }
+        let frames = &sink.0;
+        assert!((48..=50).contains(&frames.len()), "{} frames", frames.len());
+        for (index, frame) in frames.iter().enumerate() {
+            assert_eq!(frame.pcm().len(), 1_920);
+            assert_eq!(
+                frame.capture_timestamp_us(),
+                start + u64::try_from(index).unwrap() * 20_000
+            );
+        }
+        let loudest = frames[10].pcm().iter().map(|s| s.unsigned_abs()).max();
+        assert!(loudest.is_some_and(|peak| (7_000..=9_000).contains(&peak)));
+    }
+
+    #[test]
+    fn the_tap_at_48_khz_is_handed_on_as_it_is() {
+        let mut convert = Converter::new(48_000).unwrap();
+        let mut sink = Recorder(Vec::new());
+        assert!(convert.feed(&[0.5; 960 * 2], &mut sink));
+        assert_eq!(sink.0.len(), 1);
+        assert!(sink.0[0].pcm().iter().all(|&sample| sample == 16_384));
+    }
+
+    #[test]
+    fn a_float_format_says_its_rate_and_any_other_none() {
+        let mut format = AudioStreamBasicDescription {
+            mSampleRate: 44_100.0,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat,
+            mBytesPerPacket: 8,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 8,
+            mChannelsPerFrame: 2,
+            mBitsPerChannel: 32,
+            mReserved: 0,
+        };
+        assert_eq!(float_rate(&format), Some(44_100));
+        format.mBitsPerChannel = 16;
+        assert_eq!(float_rate(&format), None);
+    }
+}

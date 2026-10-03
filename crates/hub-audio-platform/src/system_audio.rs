@@ -12,6 +12,10 @@
 //! process loopback (before 10 2004), and every other platform, captures
 //! nothing ([`SystemAudioCapture::probe`] says so), so sound is not offered.
 //!
+//! On macOS 14.2 and later it is a Core Audio process tap of every process
+//! but this one (`tap.rs`), handed on the same way. A macOS before 14.2
+//! captures nothing.
+//!
 //! The capture stops when its handle is stopped or dropped, or when its
 //! sink refuses a frame. A capture that fails once it ran -- the audio
 //! device it follows disabled, unplugged or changed -- is set up again after
@@ -23,6 +27,8 @@
 mod assembler;
 #[cfg(target_os = "windows")]
 mod loopback;
+#[cfg(target_os = "macos")]
+mod tap;
 
 #[cfg(target_os = "macos")]
 pub use assembler::FrameAssembler;
@@ -72,19 +78,26 @@ pub struct SystemAudioCapture {
     /// Held for its drop, which stops the capture's thread.
     #[cfg(target_os = "windows")]
     _running: loopback::Capture,
+    #[cfg(target_os = "macos")]
+    _running: tap::Capture,
 }
 
 impl SystemAudioCapture {
     /// Whether this system captures its sound without this process's own:
     /// on Windows it sets a capture up and lets it go again, which takes a
-    /// moment, so ask once, off the thread that draws the window.
+    /// moment, so ask once, off the thread that draws the window. On macOS
+    /// it asks the system's version only.
     #[must_use]
     pub fn probe() -> bool {
         #[cfg(target_os = "windows")]
         {
             loopback::probe()
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
+        {
+            tap::probe()
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
             false
         }
@@ -99,7 +112,13 @@ impl SystemAudioCapture {
                 _running: loopback::Capture::start(Box::new(sink))?,
             })
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
+        {
+            Ok(Self {
+                _running: tap::Capture::start(Box::new(sink))?,
+            })
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
             drop(sink);
             Err(SystemAudioError::Unsupported)
