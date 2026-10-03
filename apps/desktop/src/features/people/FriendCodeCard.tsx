@@ -46,7 +46,8 @@ export function changeFriendCodeRequest(
  * (Home); `compact` (People's narrow nav) keeps every action on one line,
  * Show QR and Change code as labelled icon buttons. While this device shares
  * its screen (`useFriendCodeMasked`) the code, its actions and an open QR
- * dialog give way to one line saying it is hidden.
+ * dialog are simply gone, the card keeping its height; only a screen reader
+ * hears why (owner 2026-10-03: no caption about it).
  */
 export function FriendCodeCard({
   accountId,
@@ -80,8 +81,8 @@ export function FriendCodeCard({
   let body: ReactNode;
   if (masked) {
     body = (
-      <p data-scope="short-code" data-part="masked" data-type="caption">
-        {messages.shell.identity.friendCodeHidden}
+      <p data-scope="short-code" data-part="masked">
+        <span className="hub-visually-hidden">{messages.shell.identity.friendCodeHidden}</span>
       </p>
     );
   } else if (entry === null || entry.phase === "loading") {

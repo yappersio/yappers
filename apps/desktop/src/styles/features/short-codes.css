@@ -66,7 +66,8 @@
   color: var(--hub-text-secondary);
 }
 
-/* The friend code while this device shares its screen: one line in the code's place. */
+/* The friend code while this device shares its screen: an empty line in the code's place, so the
+   card keeps its height; its only text is the screen readers' hint. */
 [data-scope="short-code"][data-part="masked"] {
   display: flex;
   align-items: center;

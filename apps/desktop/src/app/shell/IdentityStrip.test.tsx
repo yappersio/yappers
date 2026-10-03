@@ -12,6 +12,15 @@ import { IdentityFriendCodeControl, IdentityStrip } from "./IdentityStrip";
 const ACCOUNT = "a".repeat(64);
 const CODE = "4XH2K-9MQ7R";
 
+/** The strip's element of `part`. */
+function parseMarkupPart(html: string, part: string): MarkupNode | null {
+  const visit = (node: MarkupNode): MarkupNode | null =>
+    node.attrs["data-scope"] === "identity-strip" && node.attrs["data-part"] === part
+      ? node
+      : node.children.reduce<MarkupNode | null>((found, child) => found ?? visit(child), null);
+  return visit(parseMarkup(html));
+}
+
 function draw(node: React.ReactElement, locale: "en" | "tr" = "en") {
   return renderToStaticMarkup(<I18nProvider initialPreference={locale} systemLanguages={[locale]}>
     <MemoryRouter>{node}</MemoryRouter>
@@ -60,8 +69,11 @@ describe("the identity strip friend code", () => {
     } });
     const html = draw(strip());
     expect(html).not.toContain(CODE);
-    const hidden = byRole(html, "button", "Friend code hidden while sharing");
-    expect(hidden?.attrs.disabled).toBe("");
+    // No caption says why: the line is simply empty, with a hint for screen readers only.
+    expect(byRole(html, "button", "Friend code hidden while sharing")).toBeNull();
+    expect(html).toContain('<span class="hub-visually-hidden">Friend code hidden while sharing</span>');
+    const hidden = parseMarkupPart(html, "friend-code");
+    expect(hidden?.tag).toBe("span");
     expect(hidden?.attrs["data-state"]).toBe("masked");
     expect(hidden?.attrs.title).toBeUndefined();
   });
@@ -71,7 +83,7 @@ describe("the identity strip friend code", () => {
       vi.spyOn(shareController, "getState").mockReturnValue({ ...shareController.getState(), phase });
       const html = draw(strip());
       expect(html, phase).not.toContain(CODE);
-      expect(byRole(html, "button", "Friend code hidden while sharing"), phase).not.toBeNull();
+      expect(html, phase).toContain('<span class="hub-visually-hidden">Friend code hidden while sharing</span>');
       vi.mocked(shareController.getState).mockRestore();
     }
   });
@@ -103,6 +115,6 @@ describe("the identity strip friend code", () => {
     const html = draw(<IdentityFriendCodeControl entry={{ accountId: ACCOUNT, phase: "ready", code: CODE }}
       masked onAction={() => {}} />, "tr");
     expect(html).not.toContain(CODE);
-    expect(byRole(html, "button", "Payla\u015f\u0131rken arkada\u015fl\u0131k kodu gizli")).not.toBeNull();
+    expect(html).toContain('<span class="hub-visually-hidden">Payla\u015f\u0131rken arkada\u015fl\u0131k kodu gizli</span>');
   });
 });

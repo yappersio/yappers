@@ -49,6 +49,12 @@ export function IdentityFriendCodeControl({ entry, masked, copying = false, onAc
     entry.phase === "creating" ? text.gettingFriendCode :
     entry.phase === "failed" && entry.action === "peek" ? text.retryFriendCode :
     text.getFriendCode;
+  // Masked, the line keeps its height and says nothing; only a screen reader hears why.
+  if (masked) {
+    return <span data-scope="identity-strip" data-part="friend-code" data-state="masked" data-type="meta">
+      <span className="hub-visually-hidden">{text.friendCodeHidden}</span>
+    </span>;
+  }
   return <button type="button" data-scope="identity-strip" data-part="friend-code"
     data-state={masked ? "masked" : copying ? "copying" : entry?.phase === "ready" && code === null
       ? "absent" : entry?.phase ?? "loading"}
