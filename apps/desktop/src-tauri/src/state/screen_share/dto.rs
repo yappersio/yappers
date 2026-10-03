@@ -515,6 +515,10 @@ pub enum SharerEventDto {
     /// The native capture stopped on its own; the share stops next (SS8).
     #[cfg(target_os = "macos")]
     CaptureEnded { reason: CaptureEndDto },
+    /// The share's sound heard nothing while other apps played: most likely
+    /// "System Audio Recording Only" refused or taken back (macOS).
+    #[cfg(target_os = "macos")]
+    SoundBlocked,
     /// The share ended; the channel closes after it.
     Ended { reason: ShareEndDto },
 }

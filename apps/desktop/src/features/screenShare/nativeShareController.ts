@@ -15,6 +15,8 @@
 //     system's "Stop sharing", a failure -- ends the share with that reason.
 //   - There is no local preview (`preview` stays `null`) and no encoder in the page (`encoding`
 //     stays `null`).
+//   - A share's sound that hears nothing while other apps play is a `sound_blocked` notice: most
+//     likely the System Audio Recording permission was refused or taken back.
 //
 // `createRoutedShareController` puts the two controllers behind the app's one `shareController`.
 
@@ -153,6 +155,11 @@ export function createNativeShareController(
       if (running(candidate)) update({ viewers });
     },
     onCaptureEnded: (reason) => void teardown(candidate, endOf(reason), true),
+    onSoundBlocked: () => {
+      if (!running(candidate)) return;
+      noticeSeq += 1;
+      update({ notice: { kind: "sound_blocked", seq: noticeSeq } });
+    },
     onEnded: (reason) => void teardown(candidate, reason, false),
   });
 

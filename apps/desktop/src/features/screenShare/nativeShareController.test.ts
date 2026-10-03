@@ -301,6 +301,19 @@ describe("a live native share", () => {
   });
 });
 
+describe("a native share's blocked sound (R04)", () => {
+  it("is a numbered notice while the share runs, and nothing after it", async () => {
+    const { rust, controller } = await live();
+    rust.events().onSoundBlocked?.();
+    expect(controller.getState().notice).toEqual({ kind: "sound_blocked", seq: 1 });
+    rust.events().onSoundBlocked?.();
+    expect(controller.getState().notice).toEqual({ kind: "sound_blocked", seq: 2 });
+    await controller.stop();
+    rust.events().onSoundBlocked?.();
+    expect(controller.getState().notice).toBeNull();
+  });
+});
+
 describe("a native capture that stops on its own", () => {
   it.each([
     ["source_closed", { reason: "source_closed" }],

@@ -27,8 +27,10 @@
 //!   once: the share goes live, and its sound comes when the tap does. A stop
 //!   waits for the thread [`STOP_WAIT`] at most; one held by the prompt
 //!   tears its tap down by itself once the prompt is answered, and hands
-//!   nothing on. Refused, the tap delivers silence, which a share does not
-//!   send.
+//!   nothing on. Refused or taken back, the tap delivers silence, which a
+//!   share does not send: silence for [`BLOCKED_AFTER`] while another
+//!   process plays is told to the sink ([`SystemAudioSink::sound_blocked`]),
+//!   once until sound comes again. No public call reads that permission.
 //!
 //! The symbols are macOS 14.2's: the app links Core Audio weakly, and
 //! nothing here runs before [`probe`] said yes.
@@ -60,10 +62,12 @@ use objc2_core_audio::{
     CATapDescription, kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceNameKey,
     kAudioAggregateDeviceTapAutoStartKey, kAudioAggregateDeviceTapListKey,
     kAudioAggregateDeviceUIDKey, kAudioDevicePropertyStreams,
-    kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput, kAudioObjectSystemObject,
-    kAudioObjectUnknown, kAudioStreamPropertyVirtualFormat, kAudioSubTapDriftCompensationKey,
-    kAudioSubTapUIDKey, kAudioTapPropertyFormat,
+    kAudioHardwarePropertyProcessObjectList, kAudioHardwarePropertyTranslatePIDToProcessObject,
+    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyScopeInput, kAudioObjectSystemObject, kAudioObjectUnknown,
+    kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID,
+    kAudioStreamPropertyVirtualFormat, kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey,
+    kAudioTapPropertyFormat,
 };
 use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp,
@@ -84,6 +88,9 @@ const CHECK_EVERY: Duration = Duration::from_secs(1);
 const RING_SAMPLES: usize = 96_000 * STREAM_AUDIO_CHANNELS;
 /// The IO block copies this many frames at a time, from its stack.
 const COPY_FRAMES: usize = 256;
+/// How long the tap may hear nothing while another process plays before the
+/// sink is told its sound looks blocked.
+const BLOCKED_AFTER: Duration = Duration::from_secs(10);
 /// How long a stop waits for the thread, which a pending permission prompt
 /// may hold.
 const STOP_WAIT: Duration = Duration::from_secs(1);
@@ -173,6 +180,8 @@ trait Taps {
     ) -> Result<(Self::Tap, InputFormat), SystemAudioError>;
     /// What `tap` delivers now; `None` once it cannot say.
     fn format(&self, tap: &Self::Tap) -> Option<InputFormat>;
+    /// Whether another process plays sound now.
+    fn others_playing(&self) -> bool;
 }
 
 /// The system's process taps.
@@ -193,6 +202,64 @@ impl Taps for SystemTaps {
     fn format(&self, tap: &TapStream) -> Option<InputFormat> {
         input_format(tap.input)
     }
+
+    fn others_playing(&self) -> bool {
+        let own = own_pid();
+        let processes = objects(
+            SYSTEM_OBJECT,
+            kAudioHardwarePropertyProcessObjectList,
+            kAudioObjectPropertyScopeGlobal,
+        );
+        processes.unwrap_or_default().into_iter().any(|process| {
+            // SAFETY: a process's id is a pid_t, its running output a UInt32.
+            let (pid, playing) = unsafe {
+                (
+                    property::<i32, ()>(process, kAudioProcessPropertyPID, None),
+                    property::<u32, ()>(process, kAudioProcessPropertyIsRunningOutput, None),
+                )
+            };
+            pid.is_some_and(|pid| pid != own) && playing.is_some_and(|playing| playing != 0)
+        })
+    }
+}
+
+/// Whether a tap's silence looks like a refused permission: nothing heard
+/// for [`BLOCKED_AFTER`] while other processes kept playing all along.
+struct SilenceWatch {
+    heard_at: Instant,
+    playing_since: Option<Instant>,
+    told: bool,
+}
+
+impl SilenceWatch {
+    fn new(now: Instant) -> Self {
+        Self {
+            heard_at: now,
+            playing_since: None,
+            told: false,
+        }
+    }
+
+    /// Sound came: a later silence may be told again.
+    fn heard(&mut self, now: Instant) {
+        self.heard_at = now;
+        self.told = false;
+    }
+
+    /// Whether to tell the sink now, at a check that saw whether others play.
+    fn check(&mut self, others_playing: bool, now: Instant) -> bool {
+        if !others_playing {
+            self.playing_since = None;
+            return false;
+        }
+        let since = *self.playing_since.get_or_insert(now);
+        let quiet = now.saturating_duration_since(self.heard_at.max(since));
+        if self.told || quiet < BLOCKED_AFTER {
+            return false;
+        }
+        self.told = true;
+        true
+    }
 }
 
 /// The capture thread: sets the tap up -- again once a second while it
@@ -202,9 +269,13 @@ fn run<T: Taps>(stop: &AtomicBool, mut sink: Box<dyn SystemAudioSink>, mut taps:
     let ring = Arc::new(CallbackRing::new(RING_SAMPLES));
     let mut running: Option<Running<T::Tap>> = None;
     let mut checked: Option<Instant> = None;
+    let mut silence = SilenceWatch::new(Instant::now());
     while !stop.load(Ordering::Acquire) {
         if checked.is_none_or(|at| at.elapsed() >= CHECK_EVERY) {
             checked = Some(Instant::now());
+            if silence.check(taps.others_playing(), Instant::now()) {
+                sink.sound_blocked();
+            }
             let current = running
                 .as_ref()
                 .is_some_and(|running| taps.format(&running.tap) == Some(running.format));
@@ -222,8 +293,12 @@ fn run<T: Taps>(stop: &AtomicBool, mut sink: Box<dyn SystemAudioSink>, mut taps:
             }
         }
         thread::sleep(DRAIN_EVERY);
+        let samples = ring.drain(usize::MAX);
+        if samples.iter().any(|&sample| sample != 0.0) {
+            silence.heard(Instant::now());
+        }
         if let Some(tap) = running.as_mut()
-            && !tap.drain(&ring, &mut *sink)
+            && !tap.convert.feed(&samples, &mut *sink)
         {
             return;
         }
@@ -249,11 +324,6 @@ impl<Tap> Running<Tap> {
             format,
             convert,
         })
-    }
-
-    /// Hands on what the ring holds; `false` once the sink refused a frame.
-    fn drain(&mut self, ring: &CallbackRing, sink: &mut dyn SystemAudioSink) -> bool {
-        self.convert.feed(&ring.drain(usize::MAX), sink)
     }
 }
 
@@ -465,12 +535,25 @@ fn input_format(stream: AudioObjectID) -> Option<InputFormat> {
 
 /// `device`'s input streams.
 fn input_streams(device: AudioObjectID) -> Option<Vec<AudioObjectID>> {
-    let address = address(kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput);
+    objects(
+        device,
+        kAudioDevicePropertyStreams,
+        kAudioObjectPropertyScopeInput,
+    )
+}
+
+/// The list of audio objects `object` holds as `selector` in `scope`.
+fn objects(
+    object: AudioObjectID,
+    selector: AudioObjectPropertySelector,
+    scope: AudioObjectPropertyScope,
+) -> Option<Vec<AudioObjectID>> {
+    let address = address(selector, scope);
     let mut size = 0_u32;
     // SAFETY: asks for the size of the list, into a valid out-pointer.
     let status = unsafe {
         AudioObjectGetPropertyDataSize(
-            device,
+            object,
             NonNull::from(&address),
             0,
             ptr::null(),
@@ -481,21 +564,21 @@ fn input_streams(device: AudioObjectID) -> Option<Vec<AudioObjectID>> {
         return None;
     }
     let count = usize::try_from(size).ok()? / size_of::<AudioObjectID>();
-    let mut streams = vec![kAudioObjectUnknown; count];
-    let mut size = u32::try_from(size_of_val(streams.as_slice())).ok()?;
-    // SAFETY: room for `size` bytes of stream ids.
+    let mut objects = vec![kAudioObjectUnknown; count];
+    let mut size = u32::try_from(size_of_val(objects.as_slice())).ok()?;
+    // SAFETY: room for `size` bytes of object ids.
     let status = unsafe {
         AudioObjectGetPropertyData(
-            device,
+            object,
             NonNull::from(&address),
             0,
             ptr::null(),
             NonNull::from(&mut size),
-            NonNull::from(streams.as_mut_slice()).cast(),
+            NonNull::from(objects.as_mut_slice()).cast(),
         )
     };
-    streams.truncate(usize::try_from(size).ok()? / size_of::<AudioObjectID>());
-    (status == 0).then_some(streams)
+    objects.truncate(usize::try_from(size).ok()? / size_of::<AudioObjectID>());
+    (status == 0).then_some(objects)
 }
 
 /// The tap's sample rate, for 32-bit float samples; `None` for any other
@@ -987,6 +1070,10 @@ mod tests {
         fn format(&self, _tap: &FakeTap) -> Option<InputFormat> {
             Some(self.0.format())
         }
+
+        fn others_playing(&self) -> bool {
+            false
+        }
     }
 
     fn capture(script: &Script) -> Capture {
@@ -1052,6 +1139,52 @@ mod tests {
         let expected = ["refused", "open 44100"];
         assert_eq!(script.wait_for(&expected), expected);
         drop(running);
+    }
+
+    /// R04: silence while others play all along is told once, after
+    /// `BLOCKED_AFTER`.
+    #[test]
+    fn silence_while_others_play_is_told_once() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut watch = SilenceWatch::new(start);
+        assert!(!watch.check(true, at(1)));
+        assert!(!watch.check(true, at(10)), "playing for nine seconds only");
+        assert!(watch.check(true, at(11)));
+        assert!(!watch.check(true, at(12)), "once");
+        assert!(!watch.check(true, at(60)));
+    }
+
+    /// R04: silence while nothing plays is no sign of a refused permission,
+    /// and a pause in the others' playing starts the count over.
+    #[test]
+    fn silence_while_nothing_plays_is_not_told() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut watch = SilenceWatch::new(start);
+        assert!(!watch.check(false, at(30)));
+        assert!(!watch.check(true, at(31)));
+        assert!(!watch.check(false, at(38)));
+        assert!(!watch.check(true, at(39)));
+        assert!(
+            !watch.check(true, at(48)),
+            "nine seconds since playing again"
+        );
+        assert!(watch.check(true, at(49)));
+    }
+
+    /// R04: sound coming back ends the silence; a later silence -- the
+    /// permission taken back -- is told again.
+    #[test]
+    fn sound_again_lets_a_later_silence_be_told() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut watch = SilenceWatch::new(start);
+        assert!(!watch.check(true, at(0)));
+        assert!(watch.check(true, at(10)));
+        watch.heard(at(20));
+        assert!(!watch.check(true, at(25)));
+        assert!(watch.check(true, at(30)));
     }
 
     /// R01, on a Mac with macOS 14.2 or later (`cargo test -- --ignored`):

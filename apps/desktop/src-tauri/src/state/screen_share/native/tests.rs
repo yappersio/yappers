@@ -147,6 +147,8 @@ impl ShareLink for FakeLink {
     fn capture_ended(&self, end: CaptureEnd) {
         lock(&self.ends).push(end);
     }
+
+    fn sound_blocked(&self) {}
 }
 
 /// A platform whose next start, once a gate is set, waits for the test.
@@ -860,6 +862,32 @@ async fn the_live_native_share_changes_source_and_quality_through_its_commands()
             "stop 2",
         ]
     );
+}
+
+/// R04: a share's sound that looks blocked reaches the webview as
+/// `sound_blocked`, and only while the native share's slot is the live one.
+#[tokio::test]
+async fn a_blocked_sound_is_told_to_the_webview_while_the_share_is_live() {
+    let (_directory, state) = open_state();
+    let platform = with_platform(&state);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&events);
+    let link = DesktopLink {
+        id: 9,
+        screen: Arc::downgrade(&state.screen_share),
+        app: Arc::clone(&state.app),
+        sequence: AtomicU64::new(0),
+        sink: Arc::new(move |event| {
+            lock(&kept).push(serde_json::to_value(event).unwrap());
+            true
+        }),
+        runtime: tokio::runtime::Handle::current(),
+    };
+    link.sound_blocked();
+    assert!(lock(&events).is_empty(), "no live share");
+    let _share = hold_native_share(&state, &platform, 7).await;
+    link.sound_blocked();
+    assert_eq!(*lock(&events), [json!({ "type": "sound_blocked" })]);
 }
 
 #[tokio::test]

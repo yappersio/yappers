@@ -112,6 +112,7 @@ export const screenShareMessages = {
   // macOS refused the capture (SS8).
   captureDenied: "Allow Hub in System Settings > Privacy > Screen Recording.",
   openSettings: "Open Settings",
+  soundBlocked: "No sound reaches your viewers. Allow Hub to record system audio in System Settings.",
   qualityFailed: "That quality isn't available while you're live.",
   soundFailed: "The sound couldn't be changed. Your stream goes on as it was.",
 

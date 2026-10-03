@@ -461,6 +461,7 @@ export type SharerEvent =
   | { type: "notice"; notice: ShareNotice }
   | { type: "viewers"; viewers: StreamPeer[] }
   | { type: "capture_ended"; reason: CaptureEndReason }
+  | { type: "sound_blocked" }
   | { type: "ended"; reason: ShareEndReason };
 
 /** The event a share's channel carried, or `null` when it is malformed. */
@@ -498,6 +499,9 @@ export function parseSharerEvent(value: unknown): SharerEvent | null {
         exactKeys(event, ["type", "reason"], "Sharer event");
         assertClosedValue(event.reason, CAPTURE_END_REASONS, "Sharer event reason");
         return { type: "capture_ended", reason: event.reason };
+      case "sound_blocked":
+        exactKeys(event, ["type"], "Sharer event");
+        return { type: "sound_blocked" };
       case "ended":
         exactKeys(event, ["type", "reason"], "Sharer event");
         assertClosedValue(event.reason, SHARE_END_REASONS, "Sharer event reason");
@@ -683,6 +687,11 @@ export interface SharerHandlers {
   onViewers(viewers: StreamPeer[]): void;
   /** A native capture stopped on its own; the share's `onEnded` follows. */
   onCaptureEnded?(reason: CaptureEndReason): void;
+  /**
+   * The share's sound heard nothing while other apps played: on macOS most likely "System Audio
+   * Recording Only" refused or taken back. Told once until sound comes again.
+   */
+  onSoundBlocked?(): void;
   /** The share is over, whichever way; no other handler is called after it. */
   onEnded(reason: ShareEndReason): void;
 }
@@ -721,6 +730,9 @@ function dispatchSharerEvent(event: SharerEvent, handlers: SharerHandlers): void
       return;
     case "capture_ended":
       handlers.onCaptureEnded?.(event.reason);
+      return;
+    case "sound_blocked":
+      handlers.onSoundBlocked?.();
       return;
     case "ended":
       handlers.onEnded(event.reason);

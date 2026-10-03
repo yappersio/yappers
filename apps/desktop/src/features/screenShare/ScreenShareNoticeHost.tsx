@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 
+import { openScreenRecordingSettings } from "../../bridge/screenShareBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useAppLockCovers } from "../lock/appLockStore";
@@ -9,11 +10,20 @@ import { shareController } from "./shareController";
 import { watchController } from "./watchController";
 
 function showNotice(notice: ScreenShareNotice): void {
+  const label = notice.openSettings;
   toast.show({
     tone: notice.tone,
     title: notice.title,
     dedupeKey: notice.key,
     owner: "screen-share",
+    ...(label === undefined
+      ? {}
+      : {
+          action: {
+            label,
+            onAction: () => void openScreenRecordingSettings().catch(() => undefined),
+          },
+        }),
   });
 }
 

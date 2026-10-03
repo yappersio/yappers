@@ -5,7 +5,8 @@
 //   - A share or a watch that ended for a reason worth knowing is told once: a stop by the person
 //     and a call that ended are not news (`shareEndedNotice`, `watchEndedNotice`).
 //   - The sharer's "quality lowered" notices come with a `seq` that grows with each; the desk
-//     raises one toast per `seq`, however often the state is read.
+//     raises one toast per `seq`, however often the state is read. So does a native share's
+//     "no sound reaches your viewers", with a button to System Settings.
 //   - A watch's ending shows on the stage while a stage shows; only when none does, a toast tells
 //     it. The app lock is the exception: it stops the share and the watch behind the lock screen,
 //     so it is told after the unlock, whichever stage shows.
@@ -24,6 +25,8 @@ export interface ScreenShareNotice {
   title: string;
   /** A notice with the same key while one waits or shows replaces it. */
   key: string;
+  /** The notice offers to open where macOS allows Hub to record (its button's label). */
+  openSettings?: string;
 }
 
 /** The sharer's ending as a notice; `null` for a stop by the person and for a call that ended. */
@@ -47,6 +50,16 @@ export function shareLoweredNotice(
   kind: "slow_upload" | "relay_budget",
 ): ScreenShareNotice {
   return { tone: "warning", title: text.shareNotice(kind), key: `share-lowered:${kind}` };
+}
+
+/** The share's sound heard nothing while other apps played (macOS). */
+export function soundBlockedNotice(text: Text): ScreenShareNotice {
+  return {
+    tone: "warning",
+    title: text.soundBlocked,
+    key: "share-sound-blocked",
+    openSettings: text.openSettings,
+  };
 }
 
 /** Why going live, or changing a live share, did not happen; `null` when it is no news. */
@@ -124,7 +137,8 @@ export function createNoticeDesk(dependencies: NoticeDeskDependencies): NoticeDe
       }
       if (share.notice !== null && share.notice.seq !== lastLoweredSeq) {
         lastLoweredSeq = share.notice.seq;
-        raise(shareLoweredNotice(text, share.notice.kind));
+        const { kind } = share.notice;
+        raise(kind === "sound_blocked" ? soundBlockedNotice(text) : shareLoweredNotice(text, kind));
       }
       if (share.ended !== lastShareEnded) {
         lastShareEnded = share.ended;

@@ -74,6 +74,7 @@ use serde::Deserialize;
 
 use super::dto::{CaptureEndDto, ShareQualityInput, SharerEventDto};
 use super::frame::FrameHeader;
+use super::sound::SoundNotice;
 use super::{
     DesktopScreenShare, PushOutcomeDto, ScreenShareErrorKind, ScreenShareStartedResponse,
     ShareSlot, SharerSink, forward_sharer_events, lock, map_screen_share_error, push_into,
@@ -222,6 +223,8 @@ pub(super) trait ShareLink: Send + Sync {
     /// The capture stopped on its own: the webview hears why, then the share
     /// stops.
     fn capture_ended(&self, end: CaptureEnd);
+    /// The share's sound looks blocked: the webview hears it.
+    fn sound_blocked(&self);
 }
 
 /// What a capture is asked for, apart from its source.
@@ -340,6 +343,11 @@ async fn pick_within(
             Ok(PickOutcome::Cancelled)
         }
     }
+}
+
+/// Tells `link` when the share's sound looks blocked.
+fn sound_notice(link: Arc<dyn ShareLink>) -> SoundNotice {
+    Arc::new(move || link.sound_blocked())
 }
 
 const fn not_live() -> DesktopStateError {
@@ -682,6 +690,12 @@ impl ShareLink for DesktopLink {
         })
     }
 
+    fn sound_blocked(&self) {
+        if self.with_slot(|_| ()).is_some() {
+            let _ = (self.sink)(SharerEventDto::SoundBlocked);
+        }
+    }
+
     fn capture_ended(&self, end: CaptureEnd) {
         if self.with_slot(|_| ()).is_none() {
             return;
@@ -788,6 +802,7 @@ impl DesktopState {
             sink: Arc::clone(&sink),
             runtime: tokio::runtime::Handle::current(),
         });
+        let notices: Arc<dyn ShareLink> = Arc::clone(&link) as Arc<dyn ShareLink>;
         let share = NativeShare::start(
             Arc::clone(&capturer.platform),
             link,
@@ -805,7 +820,10 @@ impl DesktopState {
         // The sound's capture runs before the share goes live, as a webview
         // capture's does, and stops if it does not.
         let sound = if request.sound {
-            match SoundCapture::start(&self.screen_share.sound, &self.app).await {
+            let blocked = sound_notice(notices);
+            match SoundCapture::start_with_notice(&self.screen_share.sound, &self.app, blocked)
+                .await
+            {
                 Ok(sound) => Some(sound),
                 Err(error) => {
                     share.close();
@@ -902,7 +920,11 @@ impl DesktopState {
             .as_ref()
             .is_some_and(|slot| slot.sound.is_some());
         let started = if request.sound && !has_sound {
-            Some(SoundCapture::start(&self.screen_share.sound, &self.app).await?)
+            let blocked = sound_notice(Arc::clone(&share.link));
+            Some(
+                SoundCapture::start_with_notice(&self.screen_share.sound, &self.app, blocked)
+                    .await?,
+            )
         } else {
             if !request.sound
                 && let Some(slot) = lock(&self.screen_share.share).as_mut()

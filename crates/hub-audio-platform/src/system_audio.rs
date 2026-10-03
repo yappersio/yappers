@@ -62,6 +62,11 @@ impl SystemAudioFrame {
 /// Where a capture hands its frames, on its own thread: `false` stops it.
 pub trait SystemAudioSink: Send + 'static {
     fn frame(&mut self, frame: SystemAudioFrame) -> bool;
+
+    /// The capture heard nothing for a while as other apps kept playing: on
+    /// macOS most likely "System Audio Recording Only" refused or taken
+    /// back. Told once until sound comes again; Windows never tells it.
+    fn sound_blocked(&mut self) {}
 }
 
 impl<F> SystemAudioSink for F

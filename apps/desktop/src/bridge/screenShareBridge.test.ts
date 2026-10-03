@@ -401,6 +401,7 @@ describe("the events of a share", () => {
         reason,
       });
     }
+    expect(parseSharerEvent({ type: "sound_blocked" })).toEqual({ type: "sound_blocked" });
   });
 
   it.each([
@@ -423,6 +424,7 @@ describe("the events of a share", () => {
     ["an unknown end", { type: "ended", reason: "eaten" }],
     ["an unknown capture end", { type: "capture_ended", reason: "eaten" }],
     ["a capture end with a key", { type: "capture_ended", reason: "failed", x: 1 }],
+    ["a blocked sound with a key", { type: "sound_blocked", x: 1 }],
   ])("takes %s for nothing", (_label, message) => {
     expect(parseSharerEvent(message)).toBeNull();
   });

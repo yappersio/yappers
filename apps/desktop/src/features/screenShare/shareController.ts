@@ -98,7 +98,8 @@ export interface ShareControllerState {
   /** Everyone who watches now, relayed viewers included. */
   viewers: StreamPeer[];
   /** The latest lowering of the quality; `seq` grows with each, so a toast fires once. */
-  notice: { kind: ShareNotice; seq: number } | null;
+  /** The last notice, numbered: the share's own, or `sound_blocked` from a native capture. */
+  notice: { kind: ShareNotice | "sound_blocked"; seq: number } | null;
   /** Why the last share ended, `null` after a stop by the user. */
   ended: { reason: ShareEndedReason } | null;
   /** A change of source, quality or sound is in flight. */

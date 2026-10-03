@@ -105,6 +105,8 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   changeSourceFailed: "Yeni kaynak paylaşılamadı. Yayın eski kaynakla sürüyor.",
   captureDenied: "Sistem Ayarları > Gizlilik > Ekran Kaydı'nda Hub'a izin ver.",
   openSettings: "Ayarları aç",
+  soundBlocked:
+    "İzleyicilere ses gitmiyor. Sistem Ayarları'nda Hub'ın sistem sesini kaydetmesine izin ver.",
   qualityFailed: "Yayındayken bu kalite kullanılamıyor.",
   soundFailed: "Ses değiştirilemedi. Yayın olduğu gibi sürüyor.",
 
