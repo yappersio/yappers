@@ -28,6 +28,7 @@
 //     the Screen Recording permission is `screen_share_capture_denied`, and
 //     `openScreenRecordingSettings` opens the place to allow it. A native capture that stops on its
 //     own -- a closed window, the system's "Stop sharing" -- says so first (`onCaptureEnded`).
+//     `cancelNativeScreenSharePick` closes an open picker as cancelled: a Stop while it is open.
 //   - A share's sound (SS7) is Rust's own: `stream.audio` in the share's settings turns the
 //     capture of what the system plays, less Hub's own sound, on and off, where the platform can
 //     (`ScreenShareSettings.streamAudio`, Windows and macOS 14.2+). A viewer hears it in its voice mix at
@@ -876,6 +877,14 @@ export async function startNativeScreenShare(
     },
     stop: stopShare,
   };
+}
+
+/**
+ * Closes the system's picker as cancelled, if one is open: the start or the change of source that
+ * waits on it is refused as `screen_share_capture_cancelled`.
+ */
+export async function cancelNativeScreenSharePick(): Promise<void> {
+  await invoke<unknown>("screen_share_cancel_pick_native");
 }
 
 /** Opens System Settings where Hub may be allowed to record the screen (macOS). */

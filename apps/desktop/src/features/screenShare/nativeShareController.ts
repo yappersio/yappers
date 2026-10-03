@@ -6,7 +6,8 @@
 //
 //   - `start` asks Rust to show the system's picker with the chosen kind preselected and to go live
 //     with what is picked. A closed picker is `cancelled`; a capture macOS refuses for want of the
-//     Screen Recording permission is `capture_denied`.
+//     Screen Recording permission is `capture_denied`. A `stop` while the picker is open closes it,
+//     and the start ends as `cancelled`.
 //   - `changeSource` shows the picker again, `setQuality` and `setSound` start the capture over
 //     with the new choice: Rust keeps the stream going and the viewers get a keyframe.
 //   - The share's targets and keyframe requests reach the capture in Rust; here they only update
@@ -19,6 +20,7 @@
 
 import { commandErrorCode } from "../../bridge/backend";
 import {
+  cancelNativeScreenSharePick,
   startNativeScreenShare,
   type CaptureEndReason,
   type NativeShareHandle,
@@ -40,6 +42,8 @@ import type {
 /** What the controller needs of the bridge, so a test can stand in for it. */
 export interface NativeShareDependencies {
   start(request: NativeShareRequest, handlers: SharerHandlers): Promise<NativeShareHandle>;
+  /** Closes the system's picker, if one is open, as cancelled. */
+  cancelPick(): Promise<void>;
   errorCode(error: unknown): string;
 }
 
@@ -292,6 +296,8 @@ export function createNativeShareController(
     async stop() {
       if (attempt !== null) {
         attempt.cancelRequested = true;
+        // An open picker closes; one already answered leaves the start to stop what it began.
+        await dependencies.cancelPick().catch(() => undefined);
         return;
       }
       if (session !== null) await teardown(session, "stopped", true);
@@ -304,7 +310,11 @@ export function createNativeShareController(
 
 /** The native controller's view of the real bridge. */
 export function nativeShareDependencies(): NativeShareDependencies {
-  return { start: startNativeScreenShare, errorCode: commandErrorCode };
+  return {
+    start: startNativeScreenShare,
+    cancelPick: cancelNativeScreenSharePick,
+    errorCode: commandErrorCode,
+  };
 }
 
 /**

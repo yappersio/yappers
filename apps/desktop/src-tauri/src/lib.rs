@@ -320,6 +320,8 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             screen_share_native_commands::screen_share_change_source_native,
             #[cfg(target_os = "macos")]
+            screen_share_native_commands::screen_share_cancel_pick_native,
+            #[cfg(target_os = "macos")]
             screen_share_native_commands::screen_share_update_native,
             #[cfg(target_os = "macos")]
             screen_share_native_commands::screen_share_open_capture_settings,

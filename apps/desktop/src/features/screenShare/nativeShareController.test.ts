@@ -73,16 +73,19 @@ function fakeRust() {
     stop: vi.fn(async () => undefined),
   } satisfies NativeShareHandle;
   let answer: () => Promise<NativeShareHandle> = async () => handle;
+  const cancelPick = vi.fn(async () => undefined);
   const dependencies: NativeShareDependencies = {
     start: (next, events) => {
       asked.push(next);
       handlers = events;
       return answer();
     },
+    cancelPick,
     errorCode: (error) => (error as { code: string }).code,
   };
   return {
     dependencies,
+    cancelPick,
     asked,
     handle,
     answer(next: () => Promise<NativeShareHandle>) {
@@ -190,6 +193,29 @@ describe("going live natively", () => {
     expect(await starting).toEqual({ ok: false, reason: "cancelled" });
     expect(rust.handle.stop).toHaveBeenCalledOnce();
     expect(controller.getState()).toMatchObject({ phase: "idle", ended: null });
+  });
+
+  it("closes an open picker on stop, and a later start is not busy (R03)", async () => {
+    const rust = fakeRust();
+    let close!: () => void;
+    rust.answer(
+      () =>
+        new Promise((_resolve, reject) => {
+          close = () => reject({ code: "screen_share_capture_cancelled" });
+        }),
+    );
+    rust.cancelPick.mockImplementation(async () => {
+      close();
+      return undefined;
+    });
+    const controller = createNativeShareController(rust.dependencies);
+    const starting = controller.start(request());
+    await controller.stop();
+    expect(rust.cancelPick).toHaveBeenCalledOnce();
+    expect(await starting).toEqual({ ok: false, reason: "cancelled" });
+    expect(controller.getState().phase).toBe("idle");
+    rust.answer(async () => rust.handle);
+    expect(await controller.start(request())).toEqual({ ok: true });
   });
 });
 

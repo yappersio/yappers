@@ -14,7 +14,10 @@
 //! [`DesktopState::screen_share_start_native`] takes the Go Live modal's
 //! choice -- a screen or a window, the quality, the sound -- and shows the
 //! system picker for that kind. A picker the person closes is no error
-//! (`screen_share_capture_cancelled`). Once a source is picked the capture
+//! (`screen_share_capture_cancelled`), nor is one the webview closes
+//! ([`DesktopState::screen_share_cancel_pick_native`], its Stop while the
+//! picker is open) or one left open for [`PICK_TIMEOUT`], which would hold
+//! every later start. Once a source is picked the capture
 //! starts (a missing Screen Recording permission refuses it as
 //! `screen_share_capture_denied`), and only then does the share go live, so no
 //! viewer sees a badge before there is a picture. The share's events go to the
@@ -62,6 +65,7 @@ use std::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use hub_app::{HubApp, ShareQuality, ShareResolution, ShareSettings, StreamSettings};
@@ -320,6 +324,24 @@ fn config_of(
     )
 }
 
+/// How long the system's picker may stay open: one that never answers is
+/// closed as cancelled.
+const PICK_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The picker's answer for `surface`, cancelled once [`PICK_TIMEOUT`] passed.
+async fn pick_within(
+    platform: &Arc<dyn CapturePlatform>,
+    surface: SurfaceDto,
+) -> Result<PickOutcome, DesktopStateError> {
+    match tokio::time::timeout(PICK_TIMEOUT, platform.pick(surface)).await {
+        Ok(answer) => answer.map_err(CaptureFailure::error),
+        Err(_) => {
+            platform.cancel_pick();
+            Ok(PickOutcome::Cancelled)
+        }
+    }
+}
+
 const fn not_live() -> DesktopStateError {
     DesktopStateError::ScreenShare(ScreenShareErrorKind::NotLive)
 }
@@ -459,12 +481,7 @@ impl NativeShare {
     pub(super) async fn change_source(self: &Arc<Self>) -> Result<(), DesktopStateError> {
         let _turn = self.changes.lock().await;
         let surface = lock(&self.state).source.surface;
-        match self
-            .platform
-            .pick(surface)
-            .await
-            .map_err(CaptureFailure::error)?
-        {
+        match pick_within(&self.platform, surface).await? {
             PickOutcome::Cancelled => Err(cancelled()),
             PickOutcome::Picked(source) => self.restart(|_| {}, Some(source)).await,
         }
@@ -756,11 +773,7 @@ impl DesktopState {
                 ScreenShareErrorKind::AlreadyLive,
             ));
         }
-        let picked = capturer
-            .platform
-            .pick(request.surface)
-            .await
-            .map_err(CaptureFailure::error)?;
+        let picked = pick_within(&capturer.platform, request.surface).await?;
         // The app locked while the picker was open, which closed it.
         self.require_app_unlocked()?;
         let PickOutcome::Picked(source) = picked else {
@@ -852,6 +865,14 @@ impl DesktopState {
             return Err(CaptureFailure::Failed.error());
         }
         Ok(ScreenShareStartedResponse::of(generation))
+    }
+
+    /// Closes an open picker as cancelled: the webview's Stop while a start
+    /// or a change of source waits on it.
+    pub fn screen_share_cancel_pick_native(&self) {
+        if let Some(capturer) = self.screen_share.native.get() {
+            capturer.cancel_pick();
+        }
     }
 
     /// Shows the picker again and shares what is picked (see the module

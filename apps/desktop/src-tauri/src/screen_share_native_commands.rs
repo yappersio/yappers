@@ -9,6 +9,8 @@
 //!   events, as `screen_share_start`'s does, and `capture_ended` when the
 //!   capture stops on its own.
 //! - `screen_share_change_source_native` shows the picker again.
+//! - `screen_share_cancel_pick_native` closes an open picker as cancelled:
+//!   the webview's Stop while a start or a change of source waits on it.
 //! - `screen_share_update_native` takes a new quality, or the sound turned on
 //!   or off.
 //! - `screen_share_open_capture_settings` opens System Settings at Privacy &
@@ -51,6 +53,11 @@ pub async fn screen_share_change_source_native(
         .screen_share_change_source_native()
         .await
         .map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn screen_share_cancel_pick_native(state: State<'_, DesktopState>) {
+    state.screen_share_cancel_pick_native();
 }
 
 #[tauri::command]

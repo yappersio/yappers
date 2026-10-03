@@ -449,6 +449,9 @@ export function screenShareBackend(context, options = {}) {
       if (state.live === null) refuse("screen_share_not_live");
       return null;
     },
+    screen_share_cancel_pick_native() {
+      return null;
+    },
     screen_share_update_native(args) {
       const live = state.live;
       if (live === null) refuse("screen_share_not_live");

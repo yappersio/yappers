@@ -685,6 +685,44 @@ async fn sound_that_cannot_be_captured_stops_the_capture_that_started() {
     assert!(lock(&state.screen_share.share).is_none());
 }
 
+/// R03: the webview's Stop while the picker is open closes the picker, and
+/// the start that waited on it is cancelled with nothing started.
+#[tokio::test]
+async fn the_webviews_stop_closes_an_open_picker_and_cancels_the_start() {
+    let (_directory, state) = open_state();
+    let platform = with_platform(&state);
+    let stopping = async {
+        timeout(Duration::from_secs(5), async {
+            while entries(&platform.log).is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the picker is open");
+        state.screen_share_cancel_pick_native();
+    };
+    let (started, ()) = tokio::join!(
+        state.screen_share_start_native(start_input("window", false), sink()),
+        stopping
+    );
+    assert_eq!(kind_of(started), ScreenShareErrorKind::CaptureCancelled);
+    assert_eq!(entries(&platform.log), ["pick Window", "cancel"]);
+    assert!(lock(&state.screen_share.share).is_none());
+}
+
+/// R03: a picker that never answers is closed after `PICK_TIMEOUT`, so it
+/// cannot hold every later start.
+#[tokio::test(start_paused = true)]
+async fn a_picker_that_never_answers_is_closed_as_cancelled() {
+    let (_directory, state) = open_state();
+    let platform = with_platform(&state);
+    let started = state
+        .screen_share_start_native(start_input("monitor", false), sink())
+        .await;
+    assert_eq!(kind_of(started), ScreenShareErrorKind::CaptureCancelled);
+    assert_eq!(entries(&platform.log), ["pick Monitor", "cancel"]);
+}
+
 #[tokio::test]
 async fn while_live_another_start_is_refused_before_any_picker() {
     let (_directory, state) = open_state();
