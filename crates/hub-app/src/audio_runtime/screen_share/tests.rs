@@ -745,6 +745,207 @@ async fn fifty_viewers_with_capacity_eight_land_within_depth_three() {
     }
 }
 
+/// A viewer that relays nothing: its stage takes no children.
+fn no_relay() -> RelaySettings {
+    RelaySettings {
+        help_relay: false,
+        ..relay(WIDE_UPLOAD)
+    }
+}
+
+/// How a watch begins, read as its events come: when its first frame or
+/// its end came, and which.
+fn first_outcome(mut watch: WatchSession) -> JoinHandle<(Instant, Result<u64, WatchEnd>)> {
+    tokio::spawn(async move {
+        loop {
+            match timeout(BOUND, watch.events.recv()).await {
+                Ok(Some(ViewerEvent::Frame(frame))) => return (Instant::now(), Ok(frame.sequence)),
+                Ok(Some(ViewerEvent::Ended(end))) => return (Instant::now(), Err(end)),
+                Ok(Some(ViewerEvent::Info(_) | ViewerEvent::Notice(_))) => {}
+                Ok(None) => panic!("the watch went away without an end"),
+                Err(_) => panic!("neither a frame nor an end in time"),
+            }
+        }
+    })
+}
+
+/// Every viewer of `viewers` watches `sharer` in the same instant; returns
+/// how each watch began, in order, and when they all asked.
+async fn herd(sharer: &Node, viewers: &[Node]) -> (Instant, Vec<(Instant, Result<u64, WatchEnd>)>) {
+    let asked = Instant::now();
+    let mut outcomes = Vec::new();
+    for viewer in viewers {
+        outcomes.push(first_outcome(viewer.watch(sharer).await));
+    }
+    let mut began = Vec::new();
+    for outcome in outcomes {
+        began.push(outcome.await.expect("the watch is read"));
+    }
+    (asked, began)
+}
+
+#[tokio::test(start_paused = true)]
+async fn ten_viewers_watching_at_once_before_any_capacity_report_are_all_placed() {
+    let sharer = Node::new(0, RelaySettings::default());
+    let viewers: Vec<Node> = (1..=10)
+        .map(|index| Node::new(index, relay(WIDE_UPLOAD)))
+        .collect();
+    let mut everyone: Vec<&Node> = vec![&sharer];
+    everyone.extend(viewers.iter());
+    mesh(&everyone);
+    let (_, _encoder) = go_live(&sharer, 1_000).await;
+
+    // Nobody measured the stream yet, so no viewer offers a place: the
+    // ones the sharer cannot feed itself wait for one rather than hear
+    // "full".
+    let (asked, began) = herd(&sharer, &viewers).await;
+    for (index, (at, outcome)) in began.iter().enumerate() {
+        assert!(
+            outcome.is_ok(),
+            "viewer {} began with {outcome:?}",
+            index + 1
+        );
+        assert!(
+            at.duration_since(asked) <= Duration::from_secs(10),
+            "viewer {} waited {:?}",
+            index + 1,
+            at.duration_since(asked)
+        );
+    }
+    until_state(&sharer, |state| {
+        state
+            .live
+            .as_ref()
+            .is_some_and(|live| live.viewers.len() == 10)
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restarted_share_takes_back_ten_viewers_rewatching_at_once_without_full() {
+    let sharer = Node::new(0, RelaySettings::default());
+    let viewers: Vec<Node> = (1..=10)
+        .map(|index| Node::new(index, relay(WIDE_UPLOAD)))
+        .collect();
+    let mut everyone: Vec<&Node> = vec![&sharer];
+    everyone.extend(viewers.iter());
+    mesh(&everyone);
+    let (_, _encoder) = go_live(&sharer, 1_000).await;
+    // The first share fills one viewer at a time, so it has its relays.
+    let mut watches = Vec::new();
+    for viewer in &viewers {
+        let mut watch = keeping_up(viewer.watch(&sharer).await);
+        next_frame(&mut watch).await;
+        sleep(Duration::from_secs(2)).await;
+        watches.push(watch);
+    }
+    until_state(&sharer, |state| {
+        state
+            .live
+            .as_ref()
+            .is_some_and(|live| live.viewers.len() == 10)
+    })
+    .await;
+
+    // The sharer goes live again: every viewer saw the stream end, and
+    // all of them come back the moment the new one is announced.
+    sharer
+        .runtime
+        .stop(ShareEnd::Stopped)
+        .await
+        .expect("the share stops");
+    for watch in &mut watches {
+        assert_eq!(ended(watch).await, WatchEnd::StreamEnded);
+    }
+    let (generation, _restarted) = go_live(&sharer, 1_000).await;
+    for viewer in &viewers {
+        until_state(viewer, |state| {
+            state
+                .streams
+                .iter()
+                .any(|stream| stream.sharer == sharer.peer && stream.info.generation == generation)
+        })
+        .await;
+    }
+    let (asked, began) = herd(&sharer, &viewers).await;
+    for (index, (at, outcome)) in began.iter().enumerate() {
+        assert!(
+            outcome.is_ok(),
+            "viewer {} began with {outcome:?}",
+            index + 1
+        );
+        assert!(
+            at.duration_since(asked) <= Duration::from_secs(10),
+            "viewer {} waited {:?}",
+            index + 1,
+            at.duration_since(asked)
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_viewer_no_node_can_place_waits_its_bounded_time_before_full() {
+    let sharer = Node::new(0, RelaySettings::default());
+    let viewers: Vec<Node> = (1..=10).map(|index| Node::new(index, no_relay())).collect();
+    for viewer in &viewers {
+        connect(&sharer, viewer);
+    }
+    let (_, _encoder) = go_live(&sharer, 1_000).await;
+
+    // The sharer feeds eight at its lowest bitrate and nobody relays: two
+    // wait in vain, and hear "full" only once their wait is over.
+    let (asked, began) = herd(&sharer, &viewers).await;
+    let placed = began.iter().filter(|(_, outcome)| outcome.is_ok()).count();
+    assert_eq!(placed, 8);
+    let refused: Vec<Duration> = began
+        .iter()
+        .filter(|(_, outcome)| *outcome == Err(WatchEnd::Full))
+        .map(|(at, _)| at.duration_since(asked))
+        .collect();
+    assert_eq!(refused.len(), 2, "{began:?}");
+    for waited in refused {
+        assert!(
+            (Duration::from_secs(5)..=Duration::from_secs(15)).contains(&waited),
+            "refused after {waited:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_admission_queue_refuses_the_overflow_at_once() {
+    let sharer = Node::new(0, RelaySettings::default());
+    let viewers: Vec<Node> = (1..=50).map(|index| Node::new(index, no_relay())).collect();
+    for viewer in &viewers {
+        connect(&sharer, viewer);
+    }
+    let (_, _encoder) = go_live(&sharer, 1_000).await;
+
+    // Eight are fed; of the 42 others, the queue holds what it can and
+    // refuses the rest at once, and the ones it held hear "full" after
+    // their wait.
+    let (asked, began) = herd(&sharer, &viewers).await;
+    let placed = began.iter().filter(|(_, outcome)| outcome.is_ok()).count();
+    assert_eq!(placed, 8);
+    let refused: Vec<Duration> = began
+        .iter()
+        .filter(|(_, outcome)| *outcome == Err(WatchEnd::Full))
+        .map(|(at, _)| at.duration_since(asked))
+        .collect();
+    assert_eq!(refused.len(), 42, "{began:?}");
+    assert!(
+        refused
+            .iter()
+            .any(|waited| *waited <= Duration::from_secs(1)),
+        "an overflow is refused at once"
+    );
+    assert!(
+        refused
+            .iter()
+            .any(|waited| *waited >= Duration::from_secs(5)),
+        "a queued viewer waits before it is refused"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_relaying_viewer_leaving_reparents_its_children_with_one_keyframe() {
     let sharer = Node::new(0, relay(NARROW_UPLOAD));

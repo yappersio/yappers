@@ -7,7 +7,8 @@
 //! sharer's wall-clock capture stamps, one-way latency. Once a second it
 //! reads its own place in the relay tree and its parent link's path and
 //! round-trip time. A watch that ends full, lost or with the stream is
-//! started again after a growing pause, until the run's end.
+//! started again after a random moment and a growing pause, until the run's
+//! end.
 
 use std::{
     collections::BTreeMap,
@@ -24,6 +25,7 @@ use hub_app::{
     WatchStatus,
 };
 use hub_core::wire::AudioCodecProfile;
+use hub_crypto::{EntropySource, OsEntropy};
 use hub_net::HubTransportPath;
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -46,6 +48,9 @@ const TRACE_FILE: &str = "frames.csv";
 /// got no frame, up to the most.
 const REWATCH_FIRST: Duration = Duration::from_secs(1);
 const REWATCH_MOST: Duration = Duration::from_secs(16);
+/// A watch again first waits a random moment below this many
+/// milliseconds, so bots that lost their watch together come back apart.
+const REWATCH_JITTER_MS: u64 = 1_500;
 /// A capture stamp this close to this machine's clock is taken for a wall
 /// clock one, so the frame's one-way latency counts.
 const WALL_CLOCK_WINDOW_US: u64 = 60_000_000;
@@ -653,9 +658,14 @@ async fn wait_stream(
     }
 }
 
-/// Waits before the next watch: `pause`, which starts over after a watch
-/// that `delivered` frames and doubles otherwise. `false` once the run
-/// ends first.
+/// A moment below [`REWATCH_JITTER_MS`], from `random`.
+fn jitter(random: [u8; 4]) -> Duration {
+    Duration::from_millis(u64::from(u32::from_le_bytes(random)) % REWATCH_JITTER_MS)
+}
+
+/// Waits before the next watch: a random moment (see [`jitter`]), then
+/// `pause`, which starts over after a watch that `delivered` frames and
+/// doubles otherwise. `false` once the run ends first.
 async fn rest(
     pause: &mut Duration,
     delivered: bool,
@@ -665,7 +675,10 @@ async fn rest(
     if delivered {
         *pause = REWATCH_FIRST;
     }
-    let wait = *pause;
+    let mut random = [0_u8; 4];
+    // Without entropy the pause alone stands.
+    let _ = OsEntropy.fill(&mut random);
+    let wait = jitter(random) + *pause;
     *pause = (*pause * 2).min(REWATCH_MOST);
     tokio::select! {
         biased;
@@ -777,6 +790,19 @@ mod tests {
             WatchEnd::CallLeft,
         ] {
             assert!(!rewatches(end), "{end:?}");
+        }
+    }
+
+    #[test]
+    fn g4_watch_rewatch_jitter_stays_below_one_and_a_half_seconds() {
+        assert_eq!(jitter([0; 4]), Duration::ZERO);
+        assert_eq!(
+            jitter(1_499_u32.to_le_bytes()),
+            Duration::from_millis(1_499)
+        );
+        assert_eq!(jitter(1_500_u32.to_le_bytes()), Duration::ZERO);
+        for random in [[0xff; 4], [0x12, 0x34, 0x56, 0x78], [0, 0, 0, 0x80]] {
+            assert!(jitter(random) < Duration::from_millis(1_500), "{random:?}");
         }
     }
 

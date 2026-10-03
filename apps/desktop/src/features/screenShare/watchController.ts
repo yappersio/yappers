@@ -29,6 +29,12 @@
 //   - A watch that ends with `link_lost` while the sharer is still live is made again, once on
 //     its own (owner decision): the person sees "Reconnecting" meanwhile. A second loss before a
 //     picture was drawn again is not chased.
+//   - A stream that ends (`stream_ended`, `not_live`) is watched again on its own when the same
+//     sharer announces a new one within a minute (owner decision 2026-10-03): a share that
+//     restarts keeps its viewers. Another sharer, a longer gap, a watch of another stream, a stop,
+//     the stage closed or the call left takes that back. A refusal as full waits for a click.
+//   - A watch made again on its own first waits a random moment of up to 1.5 s, so the viewers
+//     that lost a stream together do not all ask the sharer in the same instant.
 //   - `state.ended` says why the last watch ended, until it is dismissed, the next watch starts or
 //     a few seconds pass; a stop by the person and a call that ended are no news and leave it
 //     `null`. `seq` grows with each, so a toast fires once.
@@ -38,6 +44,7 @@ import {
   getScreenShareState,
   getScreenShareStreamers,
   watchScreenShare,
+  type AnnouncedStream,
   type ScreenShareCodec,
   type StreamInfo,
   type StreamPeer,
@@ -48,8 +55,12 @@ import {
   type WatchHandlers,
 } from "../../bridge/screenShareBridge";
 
+import { dmCallStore } from "../messages/calls/dmCallStore";
+import { scopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
+
 import { screenShareCapabilities } from "./capabilityProbe";
 import type { DecodeFailure } from "./decodeRuntime";
+import { screenShareStore } from "./screenShareStore";
 import { createStreamDecoder, type StreamDecoder, type StreamDecoderHooks } from "./streamDecoder";
 import { loadedStreamerChannels } from "./streamersStore";
 
@@ -119,10 +130,17 @@ export interface WatchControllerDependencies {
   createCanvas(): HTMLCanvasElement;
   /** Whether `sharer` is live in the call now, asked after a lost link. */
   isSharerLive(sharer: StreamPeer): Promise<boolean>;
+  /** The streams the call's peers announced now. */
+  streams(): readonly AnnouncedStream[];
+  onStreams(listener: () => void): () => void;
+  /** The call this device is in now, `null` in none; another value is another call. */
+  callKey(): string | null;
   windowVisible(): boolean;
   onWindowVisibility(listener: () => void): () => void;
   errorCode(error: unknown): string;
   now(): number;
+  /** A random number in [0, 1). */
+  random(): number;
   setTimeout(callback: () => void, ms: number): number;
   clearTimeout(timer: number): void;
 }
@@ -138,6 +156,10 @@ export const ENDED_LINGER_MS = 8_000;
 /** A sharer without a link yet is asked again this often, for this long. */
 export const UNREACHABLE_RETRY_MS = 750;
 export const UNREACHABLE_GIVE_UP_MS = 12_000;
+/** A watch made again on its own first waits a random moment below this. */
+export const REWATCH_JITTER_MS = 1_500;
+/** How long after a stream ended a new one of the same sharer is watched again on its own. */
+export const RESTART_WAIT_MS = 60_000;
 
 const UNREACHABLE = "screen_share_sharer_unreachable";
 
@@ -168,6 +190,8 @@ interface Session {
   auto: boolean;
   /** A picture was drawn. */
   healthy: boolean;
+  /** The share the stream's info named, once it came. */
+  generation: string | null;
   /** The watch is over: nothing of it is used any more. */
   over: boolean;
   decoder: StreamDecoder | null;
@@ -190,6 +214,8 @@ export function createWatchController(dependencies: WatchControllerDependencies)
   let pauseTimer: number | null = null;
   let endedTimer: number | null = null;
   let noticeAt = 0;
+  /** Waiting for a stream that ended to start again, while it may. */
+  let restartWait: { timer: number; unsubscribe: () => void } | null = null;
 
   const update = (change: Partial<WatchState>) => {
     state = { ...state, ...change };
@@ -275,6 +301,49 @@ export function createWatchController(dependencies: WatchControllerDependencies)
     }, ENDED_LINGER_MS);
   };
 
+  const endRestartWait = () => {
+    if (restartWait === null) return;
+    dependencies.clearTimeout(restartWait.timer);
+    restartWait.unsubscribe();
+    restartWait = null;
+  };
+
+  /**
+   * The stream of `sharer` this device watched ended: a new one the sharer announces in the same
+   * call within `RESTART_WAIT_MS` is watched again on its own. `generation` is the share that
+   * ended; unknown, every share the sharer announces now counts as the old one.
+   */
+  const awaitRestart = (sharer: StreamPeer, generation: string | null) => {
+    endRestartWait();
+    const announced = (stream: AnnouncedStream) => samePeer(stream.sharer, sharer);
+    const old =
+      generation !== null
+        ? [generation]
+        : dependencies
+            .streams()
+            .filter(announced)
+            .map((stream) => stream.info.generation);
+    const call = dependencies.callKey();
+    const check = () => {
+      if (dependencies.callKey() !== call) {
+        endRestartWait();
+        return;
+      }
+      const restarted = dependencies
+        .streams()
+        .some((stream) => announced(stream) && !old.includes(stream.info.generation));
+      if (!restarted) return;
+      endRestartWait();
+      clearEndedTimer();
+      void rewatch(sharer);
+    };
+    restartWait = {
+      timer: dependencies.setTimeout(endRestartWait, RESTART_WAIT_MS),
+      unsubscribe: dependencies.onStreams(check),
+    };
+    check();
+  };
+
   const frameClearsNotice = (frame: ViewerFrame): boolean => {
     if (state.notice === null) return false;
     const shown = dependencies.now() - noticeAt;
@@ -302,6 +371,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
   const handlersOf = (session: Session): WatchHandlers => ({
     onInfo: (info) => {
       if (session.over) return;
+      session.generation = info.generation;
       session.decoder?.configure(info);
       update({ info });
     },
@@ -319,11 +389,16 @@ export function createWatchController(dependencies: WatchControllerDependencies)
       if (session.over) return;
       closeSession(session);
       // A lost link may only be a passing one: made again once, unless the last try never drew.
-      if (reason === "link_lost" && (!session.auto || session.healthy)) {
+      const chased = !session.auto || session.healthy;
+      if (reason === "link_lost" && chased) {
         void rewatch(session.sharer);
         return;
       }
       finish(session.sharer, reason);
+      // The share may start again: its new stream is watched on its own, as a lost link is.
+      if ((reason === "stream_ended" || reason === "not_live") && chased) {
+        awaitRestart(session.sharer, session.generation);
+      }
     },
   });
 
@@ -342,6 +417,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
       sharer,
       auto,
       healthy: false,
+      generation: null,
       over: false,
       decoder: null,
       handle: null,
@@ -403,11 +479,19 @@ export function createWatchController(dependencies: WatchControllerDependencies)
     }
   };
 
-  /** The link to the sharer was lost: watch again once, if the sharer is still live. */
+  /**
+   * The link to the sharer was lost, or its share started again: watch again once, after a random
+   * moment, if the sharer is still live.
+   */
   const rewatch = async (sharer: StreamPeer): Promise<void> => {
     attempts += 1;
     const attempt = attempts;
     update({ ...IDLE, phase: "starting", sharer, notice: "reconnecting" });
+    const wait = Math.floor(dependencies.random() * REWATCH_JITTER_MS);
+    if (wait > 0) {
+      await new Promise<void>((resolve) => dependencies.setTimeout(resolve, wait));
+      if (attempt !== attempts) return;
+    }
     const live = await dependencies.isSharerLive(sharer).catch(() => false);
     if (attempt !== attempts) return;
     if (!live) {
@@ -430,6 +514,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
       attempts += 1;
       const attempt = attempts;
       clearEndedTimer();
+      endRestartWait();
       update({ ...IDLE, phase: "starting", sharer });
       await endCurrent();
       if (attempt !== attempts) return CANCELLED;
@@ -439,6 +524,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
       attempts += 1;
       const attempt = attempts;
       clearEndedTimer();
+      endRestartWait();
       await endCurrent();
       if (attempt === attempts) update(IDLE);
     },
@@ -461,6 +547,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
     },
     dismissEnded() {
       clearEndedTimer();
+      endRestartWait();
       update({ ended: null });
     },
   };
@@ -483,6 +570,14 @@ export async function isPeerLive(sharer: StreamPeer): Promise<boolean> {
   return false;
 }
 
+/** The call this device is in: a Space's voice channel or a DM call, `null` in none. */
+function currentCallKey(): string | null {
+  const channel = scopedVoiceStore.getState().voice?.channel ?? null;
+  if (channel !== null) return `voice:${channel.spaceId}:${channel.channelId}`;
+  const call = dmCallStore.getState().state.call;
+  return call === null ? null : `dm:${call.callId}`;
+}
+
 /** The controller's view of the real webview and bridge. */
 function browserDependencies(): WatchControllerDependencies {
   return {
@@ -491,6 +586,9 @@ function browserDependencies(): WatchControllerDependencies {
     createDecoder: (hooks) => createStreamDecoder(hooks),
     createCanvas: () => document.createElement("canvas"),
     isSharerLive: isPeerLive,
+    streams: () => screenShareStore.getState().state.streams,
+    onStreams: (listener) => screenShareStore.subscribe(() => listener()),
+    callKey: currentCallKey,
     windowVisible: () => document.visibilityState !== "hidden",
     onWindowVisibility(listener) {
       document.addEventListener("visibilitychange", listener);
@@ -498,6 +596,7 @@ function browserDependencies(): WatchControllerDependencies {
     },
     errorCode: commandErrorCode,
     now: () => performance.now(),
+    random: () => Math.random(),
     setTimeout: (callback, ms) => window.setTimeout(callback, ms),
     clearTimeout: (timer) => window.clearTimeout(timer),
   };

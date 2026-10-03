@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type {
+  AnnouncedStream,
   ScreenShareCodec,
   StreamInfo,
   StreamPeer,
@@ -16,6 +17,7 @@ import {
   HIDDEN_PAUSE_MS,
   NOTICE_MAX_MS,
   NOTICE_MIN_MS,
+  RESTART_WAIT_MS,
   UNREACHABLE_GIVE_UP_MS,
   UNREACHABLE_RETRY_MS,
   createWatchController,
@@ -83,7 +85,7 @@ function frame(sequence: number, keyframe = false): ViewerFrame {
   };
 }
 
-function setup(options: { live?: boolean } = {}) {
+function setup(options: { live?: boolean; random?: () => number } = {}) {
   let now = 0;
   const timers: { id: number; at: number; callback: () => void }[] = [];
   let timerIds = 0;
@@ -92,6 +94,9 @@ function setup(options: { live?: boolean } = {}) {
   const visibility: (() => void)[] = [];
   let visible = true;
   let live = options.live ?? true;
+  let streams: AnnouncedStream[] = [];
+  const streamListeners: (() => void)[] = [];
+  let call: string | null = "voice:space:channel";
   /** What the next `watch` does: answer with a handle, or fail with a code, or wait. */
   let script: (call: { sharer: StreamPeer; index: number }) => Promise<void> | void = () =>
     undefined;
@@ -120,6 +125,12 @@ function setup(options: { live?: boolean } = {}) {
       liveChecks.push(sharer);
       return live;
     },
+    streams: () => streams,
+    onStreams(listener) {
+      streamListeners.push(listener);
+      return () => void streamListeners.splice(streamListeners.indexOf(listener), 1);
+    },
+    callKey: () => call,
     windowVisible: () => visible,
     onWindowVisibility(listener) {
       visibility.push(listener);
@@ -127,6 +138,7 @@ function setup(options: { live?: boolean } = {}) {
     },
     errorCode: (error) => (error as { code?: string }).code ?? "unknown",
     now: () => now,
+    random: options.random ?? (() => 0),
     setTimeout(callback, ms) {
       timerIds += 1;
       timers.push({ id: timerIds, at: now + ms, callback });
@@ -164,6 +176,15 @@ function setup(options: { live?: boolean } = {}) {
     setLive(value: boolean) {
       live = value;
     },
+    /** The call's announced streams change to `next`. */
+    setStreams(next: AnnouncedStream[]) {
+      streams = next;
+      for (const listener of [...streamListeners]) listener();
+    },
+    setCall(value: string | null) {
+      call = value;
+    },
+    streamWatchers: () => streamListeners.length,
     setVisible(value: boolean) {
       visible = value;
       for (const listener of [...visibility]) listener();
@@ -171,6 +192,11 @@ function setup(options: { live?: boolean } = {}) {
     pendingTimers: () => timers.length,
     visibilityWatchers: () => visibility.length,
   };
+}
+
+/** `sharer`'s announced stream of share `generation`. */
+function announced(sharer: StreamPeer, generation: string): AnnouncedStream {
+  return { sharer, info: { ...INFO, generation } };
 }
 
 async function flush() {
@@ -267,10 +293,14 @@ describe("starting a watch", () => {
       createDecoder: () => new FakeDecoder({} as StreamDecoderHooks),
       createCanvas: () => ({}) as HTMLCanvasElement,
       isSharerLive: async () => false,
+      streams: () => [],
+      onStreams: () => () => undefined,
+      callKey: () => null,
       windowVisible: () => true,
       onWindowVisibility: () => () => undefined,
       errorCode: (error) => (error as { code: string }).code,
       now: () => 0,
+      random: () => 0,
       setTimeout: () => 0,
       clearTimeout: () => undefined,
     });
@@ -606,6 +636,38 @@ describe("a lost link", () => {
     expect(world.controller.getState()).toMatchObject({ playing: true, notice: null });
   });
 
+  it("waits a random moment of up to 1.5 s first, so viewers lost together come back apart", async () => {
+    for (const [random, wait] of [
+      [0.5, 750],
+      [0.999, 1_498],
+    ] as const) {
+      const world = setup({ random: () => random });
+      await world.controller.watch(AIKO);
+      world.watches[0]?.handlers.onEnded("link_lost");
+      await flush();
+      expect(world.watches).toHaveLength(1);
+      expect(world.controller.getState()).toMatchObject({
+        phase: "starting",
+        notice: "reconnecting",
+      });
+      await world.advance(wait - 1);
+      expect(world.watches).toHaveLength(1);
+      await world.advance(1);
+      expect(world.watches).toHaveLength(2);
+    }
+  });
+
+  it("does not watch again when the person stops during the wait", async () => {
+    const world = setup({ random: () => 0.5 });
+    await world.controller.watch(AIKO);
+    world.watches[0]?.handlers.onEnded("link_lost");
+    await world.advance(100);
+    await world.controller.stop();
+    await world.advance(2_000);
+    expect(world.watches).toHaveLength(1);
+    expect(world.controller.getState().phase).toBe("idle");
+  });
+
   it("tells the stream is gone when the sharer is not live any more", async () => {
     const world = await started();
     world.setLive(false);
@@ -678,5 +740,136 @@ describe("a lost link", () => {
     await flush();
     expect(kenji).toEqual({ ok: true });
     expect(world.controller.getState()).toMatchObject({ phase: "watching", sharer: KENJI });
+  });
+});
+
+describe("a stream that starts again", () => {
+  /** Watches AIKO's share "77" until it ends with `reason`. */
+  async function endedWith(reason: WatchEndReason, random?: () => number) {
+    const world = setup({ random });
+    world.setStreams([announced(AIKO, "77")]);
+    await world.controller.watch(AIKO);
+    world.watches[0]?.handlers.onInfo(INFO);
+    world.watches[0]?.handlers.onEnded(reason);
+    world.setStreams([]);
+    return world;
+  }
+
+  it("watches the same sharer's new stream again on its own, after the random moment", async () => {
+    const world = await endedWith("stream_ended", () => 0.5);
+    expect(world.controller.getState().ended).toMatchObject({ reason: "stream_ended" });
+    await world.advance(30_000);
+    world.setStreams([announced(AIKO, "78")]);
+    expect(world.controller.getState()).toMatchObject({
+      phase: "starting",
+      sharer: AIKO,
+      notice: "reconnecting",
+      ended: null,
+    });
+    await world.advance(749);
+    expect(world.watches).toHaveLength(1);
+    await world.advance(1);
+    expect(world.watches).toHaveLength(2);
+    expect(world.controller.getState()).toMatchObject({ phase: "watching", sharer: AIKO });
+    expect(world.streamWatchers()).toBe(0);
+  });
+
+  it("takes a new stream that was announced before the old one ended", async () => {
+    const world = setup();
+    world.setStreams([announced(AIKO, "77")]);
+    await world.controller.watch(AIKO);
+    world.watches[0]?.handlers.onInfo(INFO);
+    world.setStreams([announced(AIKO, "78")]);
+    world.watches[0]?.handlers.onEnded("stream_ended");
+    await flush();
+    expect(world.watches).toHaveLength(2);
+  });
+
+  it("watches again after a refusal as not live once the sharer's next stream comes", async () => {
+    const world = setup();
+    world.setStreams([announced(AIKO, "77")]);
+    await world.controller.watch(AIKO);
+    world.watches[0]?.handlers.onEnded("not_live");
+    await flush();
+    // The stream still listed is the one that ended.
+    expect(world.watches).toHaveLength(1);
+    world.setStreams([announced(AIKO, "78")]);
+    await flush();
+    expect(world.watches).toHaveLength(2);
+  });
+
+  it("does not take another sharer's stream, the old one again or one after a minute", async () => {
+    const world = await endedWith("stream_ended");
+    world.setStreams([announced(KENJI, "90"), announced(AIKO, "77")]);
+    await flush();
+    expect(world.watches).toHaveLength(1);
+    await world.advance(RESTART_WAIT_MS);
+    expect(world.streamWatchers()).toBe(0);
+    world.setStreams([announced(AIKO, "78")]);
+    await flush();
+    expect(world.watches).toHaveLength(1);
+    expect(world.controller.getState().phase).toBe("idle");
+  });
+
+  it("waits for a click after a refusal as full", async () => {
+    const world = await endedWith("full");
+    world.setStreams([announced(AIKO, "78")]);
+    await flush();
+    expect(world.watches).toHaveLength(1);
+    expect(world.controller.getState().ended).toMatchObject({ reason: "full" });
+  });
+
+  it("does not chase a stream made again on its own that ended before it drew anything", async () => {
+    const world = await endedWith("stream_ended");
+    world.setStreams([announced(AIKO, "78")]);
+    await flush();
+    expect(world.watches).toHaveLength(2);
+    world.watches[1]?.handlers.onInfo({ ...INFO, generation: "78" });
+    world.watches[1]?.handlers.onEnded("stream_ended");
+    world.setStreams([announced(AIKO, "79")]);
+    await flush();
+    expect(world.watches).toHaveLength(2);
+  });
+
+  it("gives the wait up when the person watches another stream", async () => {
+    const world = await endedWith("stream_ended");
+    await world.controller.watch(KENJI);
+    world.setStreams([announced(AIKO, "78"), announced(KENJI, "90")]);
+    await flush();
+    expect(world.watches.map((watch) => watch.sharer)).toEqual([AIKO, KENJI]);
+    expect(world.controller.getState()).toMatchObject({ phase: "watching", sharer: KENJI });
+  });
+
+  it("gives the wait up when the person closes the stage or stops", async () => {
+    for (const act of ["dismiss", "stop"] as const) {
+      const world = await endedWith("stream_ended");
+      if (act === "dismiss") world.controller.dismissEnded();
+      else await world.controller.stop();
+      expect(world.streamWatchers()).toBe(0);
+      world.setStreams([announced(AIKO, "78")]);
+      await flush();
+      expect(world.watches).toHaveLength(1);
+    }
+  });
+
+  it("gives the wait up when the person leaves the call", async () => {
+    const world = await endedWith("stream_ended");
+    world.setCall(null);
+    world.setStreams([]);
+    expect(world.streamWatchers()).toBe(0);
+    world.setCall("voice:space:other");
+    world.setStreams([announced(AIKO, "78")]);
+    await flush();
+    expect(world.watches).toHaveLength(1);
+  });
+
+  it("does not watch again when the person stops during the random moment", async () => {
+    const world = await endedWith("stream_ended", () => 0.5);
+    world.setStreams([announced(AIKO, "78")]);
+    await world.advance(100);
+    await world.controller.stop();
+    await world.advance(2_000);
+    expect(world.watches).toHaveLength(1);
+    expect(world.controller.getState().phase).toBe("idle");
   });
 });

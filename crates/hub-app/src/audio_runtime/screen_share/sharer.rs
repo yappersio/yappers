@@ -4,7 +4,7 @@
 //! children keep up with.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
     time::Duration,
 };
@@ -34,6 +34,20 @@ use super::{
 
 /// A queue never holds less than this, whatever the bitrate.
 const MIN_QUEUE_BYTES: usize = 256 * 1024;
+/// How many viewers wait for a place at most; one more is refused as full
+/// at once.
+const ADMISSION_QUEUE: usize = 16;
+/// How long a viewer waits for a place before it is refused as full: less
+/// than the viewer's own wait for an answer to its watch.
+const ADMISSION_WAIT: Duration = Duration::from_secs(10);
+
+/// A viewer in the admission queue: no node had a place for it yet.
+struct Queued {
+    viewer: StreamPeer,
+    decoders: VideoDecoders,
+    paused: bool,
+    since: Instant,
+}
 
 /// This device's live share.
 pub(super) struct Sharer {
@@ -57,6 +71,8 @@ pub(super) struct Sharer {
     lagging: BTreeSet<StreamPeer>,
     /// The share's sound, while it carries sound.
     audio: Option<ShareAudio>,
+    /// The viewers waiting for a place, the oldest first.
+    queue: VecDeque<Queued>,
 }
 
 impl Sharer {
@@ -137,6 +153,7 @@ impl ShareHub {
             paused: BTreeSet::new(),
             lagging: BTreeSet::new(),
             audio: settings.stream.audio.then(ShareAudio::new).flatten(),
+            queue: VecDeque::new(),
         };
         sharer.emit(SharerEvent::Targets(sharer.rate.targets()));
         let info = sharer.info();
@@ -167,6 +184,12 @@ impl ShareHub {
         let unsupported: Vec<StreamPeer> = sharer
             .decoders
             .iter()
+            .chain(
+                sharer
+                    .queue
+                    .iter()
+                    .map(|queued| (&queued.viewer, &queued.decoders)),
+            )
             .filter(|(_, decoders)| !decoders.decodes(codec))
             .map(|(viewer, _)| *viewer)
             .collect();
@@ -325,7 +348,9 @@ impl ShareHub {
         sharer.emit(SharerEvent::Targets(sharer.rate.targets()));
     }
 
-    /// A watch from `from`.
+    /// A watch from `from`. One no node has a place for yet waits in the
+    /// admission queue; its watch sent again while it waits is the same
+    /// request.
     pub(super) fn sharer_watch(&mut self, from: StreamPeer, watch: StreamWatch) {
         let Some(sharer) = self.sharer.as_ref() else {
             self.send_to(from, StreamControl::Refused(StreamRefusal::NOT_LIVE));
@@ -336,6 +361,9 @@ impl ShareHub {
             return;
         }
         if !watch.decoders.decodes(sharer.settings.stream.codec) {
+            if let Some(sharer) = self.sharer.as_mut() {
+                sharer.queue.retain(|queued| queued.viewer != from);
+            }
             self.send_to(
                 from,
                 StreamControl::Refused(StreamRefusal::UNSUPPORTED_CODEC),
@@ -346,30 +374,83 @@ impl ShareHub {
             self.sharer_pause(from, !watch.video);
             return;
         }
-        let info = sharer.info();
-        let (relayed, rtt) = self.path_of(from);
+        let paused = !watch.video;
         let Some(sharer) = self.sharer.as_mut() else {
             return;
         };
-        sharer.tree.add(from, relayed, rtt);
-        sharer.decoders.insert(from, watch.decoders);
-        if !watch.video {
-            sharer.paused.insert(from);
-            sharer.tree.set_paused(from, true);
+        if let Some(queued) = sharer.queue.iter_mut().find(|queued| queued.viewer == from) {
+            queued.decoders = watch.decoders;
+            queued.paused = paused;
+            return;
         }
-        match self.place_viewer(from) {
-            Some(placement) => {
-                self.send_to(from, StreamControl::Info(info));
-                self.assign(from, placement);
-                self.viewers_changed();
-            }
-            None => {
-                if let Some(sharer) = self.sharer.as_mut() {
-                    sharer.tree.remove(from);
-                    sharer.decoders.remove(&from);
-                    sharer.paused.remove(&from);
-                }
-                self.send_to(from, StreamControl::Refused(StreamRefusal::FULL));
+        if self.admit(from, watch.decoders, paused) {
+            self.viewers_changed();
+        } else {
+            self.enqueue(from, watch.decoders, paused);
+        }
+    }
+
+    /// Adds `viewer` to the tree and places it, telling it the stream and
+    /// its place; `false`, with the tree as it was, when no node has a
+    /// place for it.
+    fn admit(&mut self, viewer: StreamPeer, decoders: VideoDecoders, paused: bool) -> bool {
+        let (relayed, rtt) = self.path_of(viewer);
+        let Some(sharer) = self.sharer.as_mut() else {
+            return false;
+        };
+        let info = sharer.info();
+        sharer.tree.add(viewer, relayed, rtt);
+        sharer.decoders.insert(viewer, decoders);
+        if paused {
+            sharer.paused.insert(viewer);
+            sharer.tree.set_paused(viewer, true);
+        }
+        if let Some(placement) = self.place_viewer(viewer) {
+            self.send_to(viewer, StreamControl::Info(info));
+            self.assign(viewer, placement);
+            return true;
+        }
+        if let Some(sharer) = self.sharer.as_mut() {
+            sharer.tree.remove(viewer);
+            sharer.decoders.remove(&viewer);
+            sharer.paused.remove(&viewer);
+        }
+        false
+    }
+
+    /// Puts `viewer`, which no node has a place for yet, in the admission
+    /// queue; with the queue full it is refused as full at once.
+    fn enqueue(&mut self, viewer: StreamPeer, decoders: VideoDecoders, paused: bool) {
+        let Some(sharer) = self.sharer.as_mut() else {
+            return;
+        };
+        if sharer.queue.len() < ADMISSION_QUEUE {
+            sharer.queue.push_back(Queued {
+                viewer,
+                decoders,
+                paused,
+                since: Instant::now(),
+            });
+            return;
+        }
+        self.send_to(viewer, StreamControl::Refused(StreamRefusal::FULL));
+    }
+
+    /// Places the viewers of the admission queue, the oldest first; one
+    /// that waited [`ADMISSION_WAIT`] without a place is refused as full.
+    fn admit_queued(&mut self) {
+        let now = Instant::now();
+        let Some(sharer) = self.sharer.as_mut() else {
+            return;
+        };
+        let queue = std::mem::take(&mut sharer.queue);
+        for queued in queue {
+            if now.duration_since(queued.since) >= ADMISSION_WAIT {
+                self.send_to(queued.viewer, StreamControl::Refused(StreamRefusal::FULL));
+            } else if !self.admit(queued.viewer, queued.decoders, queued.paused)
+                && let Some(sharer) = self.sharer.as_mut()
+            {
+                sharer.queue.push_back(queued);
             }
         }
     }
@@ -487,12 +568,14 @@ impl ShareHub {
         }
     }
 
-    /// Takes `viewer` out of the share: its feed stops, and its children,
-    /// each with its subtree, are placed again.
+    /// Takes `viewer` out of the share, or out of the admission queue: its
+    /// feed stops, its children, each with its subtree, are placed again,
+    /// and the queue gets the place it left.
     pub(super) fn remove_viewer(&mut self, viewer: StreamPeer) {
         let Some(sharer) = self.sharer.as_mut() else {
             return;
         };
+        sharer.queue.retain(|queued| queued.viewer != viewer);
         if !sharer.tree.contains(viewer) {
             return;
         }
@@ -519,27 +602,31 @@ impl ShareHub {
             );
         }
         self.place_again(orphans);
+        self.admit_queued();
         self.viewers_changed();
     }
 
     /// Places each of `waiting` again, with its subtree; one no node has a
-    /// place for is refused as full, and its own children wait in turn.
+    /// place for waits in the admission queue, and its own children wait in
+    /// turn.
     fn place_again(&mut self, mut waiting: Vec<StreamPeer>) {
         while let Some(viewer) = waiting.pop() {
-            match self.place_viewer(viewer) {
-                Some(placement) => self.assign(viewer, placement),
-                None => {
-                    let Some(sharer) = self.sharer.as_mut() else {
-                        return;
-                    };
-                    waiting.extend(sharer.tree.remove(viewer));
-                    sharer.decoders.remove(&viewer);
-                    sharer.paused.remove(&viewer);
-                    if let Some(link) = self.link_of_mut(viewer) {
-                        link.share_sender = None;
-                    }
-                    self.send_to(viewer, StreamControl::Refused(StreamRefusal::FULL));
-                }
+            if let Some(placement) = self.place_viewer(viewer) {
+                self.assign(viewer, placement);
+                continue;
+            }
+            let Some(sharer) = self.sharer.as_mut() else {
+                return;
+            };
+            waiting.extend(sharer.tree.remove(viewer));
+            let decoders = sharer.decoders.remove(&viewer);
+            let paused = sharer.paused.remove(&viewer);
+            if let Some(link) = self.link_of_mut(viewer) {
+                link.share_sender = None;
+            }
+            match decoders {
+                Some(decoders) => self.enqueue(viewer, decoders, paused),
+                None => self.send_to(viewer, StreamControl::Refused(StreamRefusal::FULL)),
             }
         }
     }
@@ -564,6 +651,7 @@ impl ShareHub {
             .tree
             .viewers()
             .into_iter()
+            .chain(sharer.queue.iter().map(|queued| queued.viewer))
             .filter(|viewer| newly.contains(&viewer.account_id))
             .collect();
         for viewer in blocked {
@@ -607,6 +695,8 @@ impl ShareHub {
             },
             bitrate,
         );
+        self.admit_queued();
+        self.viewers_changed();
     }
 
     /// `from` asks for another parent than the relaying viewer it names,
@@ -720,6 +810,12 @@ impl ShareHub {
             sharer.emit(SharerEvent::Notice(SharerNotice::RelayBudget));
         }
 
+        // The viewers waiting for a place.
+        self.admit_queued();
+        let Some(sharer) = self.sharer.as_mut() else {
+            return;
+        };
+
         // What the sharer's own children kept up with.
         let children = sharer.tree.root_children();
         let lagging = std::mem::take(&mut sharer.lagging);
@@ -738,10 +834,12 @@ impl ShareHub {
         let Some(sharer) = self.sharer.as_mut() else {
             return;
         };
-        let may_climb = sharer
-            .rate
-            .bitrate_after_climb()
-            .is_none_or(|next| sharer.tree.fits_at(next, root_capacity(&relay, next)));
+        // No climb while viewers wait: it would only take their places.
+        let may_climb = sharer.queue.is_empty()
+            && sharer
+                .rate
+                .bitrate_after_climb()
+                .is_none_or(|next| sharer.tree.fits_at(next, root_capacity(&relay, next)));
         match sharer.rate.tick(majority, may_climb, now) {
             Some(RateChange::Down) => {
                 sharer.emit(SharerEvent::Notice(SharerNotice::SlowUpload));
