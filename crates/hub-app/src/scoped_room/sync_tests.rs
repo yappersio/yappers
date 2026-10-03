@@ -4119,3 +4119,240 @@ async fn delivery_evidence_from_the_local_account_itself_is_ignored() {
         sent.operation_id
     ));
 }
+
+// Cause (2026-10-03): `sync::visible_scopes_for_peer` stops serving a channel's authority scope to
+// a peer the moment the server's state shows it without access, and the revocation is signed into
+// that scope, so the revocation never reaches the ex-member, who keeps its stale grant. The fix is
+// an access-loss protocol signal, a wire-format decision for Batch 3.
+/// Real-network privacy test, 2026-10-03: a member who read a public channel loses access when its
+/// owner makes it private. Over a normal live session the member learns of the loss -- the channel
+/// leaves its list, as a channel it cannot read always does (`ScopedRoomUseCases::channels`) --
+/// while still receiving none of what the owner writes there afterwards; what it held before stays
+/// held.
+#[tokio::test(start_paused = true)]
+#[ignore = "needs the access-loss signal: wire format decision for Batch 3 (owner 2026-10-03)"]
+async fn member_learns_a_channel_went_private_and_receives_none_of_its_later_content() {
+    let owner = TestAccount::create("privatize-owner").await;
+    let member = TestAccount::create("privatize-member").await;
+    let (room_id, _) = join_space(&owner, &member, 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let channel_id = rooms
+        .create_channel(owner.device(), room_id, "caner-3", 1_040)
+        .expect("create a public channel");
+    rooms
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_050)
+        .expect("open the owner's writer lane");
+    let owner_lane = authoring::writer_scope(
+        room_id,
+        channel_id,
+        owner.account_id(),
+        channel_lane(&owner, room_id, channel_id, owner.account_id()),
+    );
+    let mut earlier = Vec::new();
+    for (index, text) in ["public one", "public two"].into_iter().enumerate() {
+        let sent = rooms
+            .send_text(owner.device(), room_id, channel_id, text, 1_100 + index as u64)
+            .expect("owner sends a public message");
+        earlier.push(sent.operation_id);
+    }
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 90, 91).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    let member_handle = sync::spawn_scoped_sync(
+        Arc::clone(&member.app),
+        dialer_link,
+        init.expect("member initiates"),
+        member.device_arc(),
+    );
+    let owner_handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        acceptor_link,
+        acc.expect("owner accepts"),
+        owner.device_arc(),
+    );
+    wait_for(|| {
+        has_message_text(&member, room_id, channel_id, "public one")
+            && has_message_text(&member, room_id, channel_id, "public two")
+    })
+    .await;
+
+    // Owner only: the grant to everyone goes, and the owner reads every channel anyway.
+    let everyone = governance::state(&owner.app, room_id)
+        .expect("read the owner's governance")
+        .live_access_grants(channel_id)
+        .into_iter()
+        .find(|(_, (grantee, _))| *grantee == RoomChannelAccessGrantee::Everyone)
+        .map(|(grant, _)| grant)
+        .expect("a public channel holds a grant to everyone");
+    rooms
+        .revoke_channel_access(owner.device(), room_id, channel_id, everyone, 2_100)
+        .expect("make the channel private");
+    let mut later = Vec::new();
+    for (index, text) in ["private one", "private two", "private three"]
+        .into_iter()
+        .enumerate()
+    {
+        let sent = rooms
+            .send_text(owner.device(), room_id, channel_id, text, 2_200 + index as u64)
+            .expect("owner sends a private message");
+        later.push(sent.operation_id);
+    }
+
+    // Three anti-entropy rounds: "promptly" is at most one, the rest is margin.
+    tokio::time::sleep(sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL * 3).await;
+
+    let listed = member
+        .app
+        .scoped_rooms()
+        .channels(room_id)
+        .expect("member lists the Space's channels");
+    assert!(
+        !listed.iter().any(|channel| channel.channel_id == channel_id),
+        "the member still lists the channel it lost"
+    );
+    let member_state = governance::state(&member.app, room_id).expect("member governance");
+    assert!(
+        member_state
+            .channel_access(member.account_id(), channel_id)
+            .is_none(),
+        "the member still holds access in its own governance"
+    );
+    for operation in &earlier {
+        assert!(
+            authoring::find_scope_operation(member.app.store(), owner_lane, *operation)
+                .expect("read the member's store")
+                .is_some(),
+            "what the member held before stays held"
+        );
+    }
+    for operation in &later {
+        assert!(
+            authoring::find_scope_operation(member.app.store(), owner_lane, *operation)
+                .expect("read the member's store")
+                .is_none(),
+            "the member received content written after it lost access"
+        );
+    }
+
+    let _ = member_handle.stop().await;
+    let _ = owner_handle.stop().await;
+}
+
+/// Real-network privacy test, 2026-10-03, second case: a member granted a private channel and then
+/// revoked learns over a normal live session that it no longer reads it -- the channel leaves its
+/// list -- and receives nothing the owner writes there after the revocation.
+#[tokio::test(start_paused = true)]
+#[ignore = "needs the access-loss signal: wire format decision for Batch 3 (owner 2026-10-03)"]
+async fn member_learns_its_grant_to_a_private_channel_was_revoked_and_receives_nothing_after() {
+    let owner = TestAccount::create("revoke-grant-owner").await;
+    let member = TestAccount::create("revoke-grant-member").await;
+    let (room_id, accept_operation_id) = join_space(&owner, &member, 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let channel_id = rooms
+        .create_channel_with_access(owner.device(), room_id, "caner-3", &[], 1_040)
+        .expect("create a private channel");
+    rooms
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_050)
+        .expect("open the owner's writer lane");
+    let owner_lane = authoring::writer_scope(
+        room_id,
+        channel_id,
+        owner.account_id(),
+        channel_lane(&owner, room_id, channel_id, owner.account_id()),
+    );
+    let grant = rooms
+        .grant_channel_access(
+            owner.device(),
+            room_id,
+            channel_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: member.account_id(),
+                membership_operation_id: accept_operation_id,
+            },
+            RoomChannelAccessMode::READ_WRITE,
+            1_060,
+        )
+        .expect("grant the member the private channel");
+    let held = rooms
+        .send_text(owner.device(), room_id, channel_id, "while granted", 1_100)
+        .expect("owner sends while the member reads")
+        .operation_id;
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 92, 93).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    let member_handle = sync::spawn_scoped_sync(
+        Arc::clone(&member.app),
+        dialer_link,
+        init.expect("member initiates"),
+        member.device_arc(),
+    );
+    let owner_handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        acceptor_link,
+        acc.expect("owner accepts"),
+        owner.device_arc(),
+    );
+    wait_for(|| has_message_text(&member, room_id, channel_id, "while granted")).await;
+
+    rooms
+        .revoke_channel_access(owner.device(), room_id, channel_id, grant, 2_100)
+        .expect("revoke the member's grant");
+    let after = rooms
+        .send_text(owner.device(), room_id, channel_id, "after revocation", 2_200)
+        .expect("owner sends after the revocation")
+        .operation_id;
+
+    tokio::time::sleep(sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL * 3).await;
+
+    let listed = member
+        .app
+        .scoped_rooms()
+        .channels(room_id)
+        .expect("member lists the Space's channels");
+    assert!(
+        !listed.iter().any(|channel| channel.channel_id == channel_id),
+        "the member still lists the channel it lost"
+    );
+    assert!(
+        governance::state(&member.app, room_id)
+            .expect("member governance")
+            .channel_access(member.account_id(), channel_id)
+            .is_none(),
+        "the member still holds access in its own governance"
+    );
+    assert!(
+        authoring::find_scope_operation(member.app.store(), owner_lane, held)
+            .expect("read the member's store")
+            .is_some(),
+        "what the member held before stays held"
+    );
+    assert!(
+        authoring::find_scope_operation(member.app.store(), owner_lane, after)
+            .expect("read the member's store")
+            .is_none(),
+        "the member received content written after its revocation"
+    );
+
+    let _ = member_handle.stop().await;
+    let _ = owner_handle.stop().await;
+}
