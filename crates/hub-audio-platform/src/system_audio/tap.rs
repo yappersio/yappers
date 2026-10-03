@@ -5,10 +5,14 @@
 //!   viewer never hears itself again. The page's own sounds play from
 //!   WebKit's processes, which a tap cannot tell from another app's, and are
 //!   captured.
-//! - The tap feeds a private aggregate device clocked by the default output
-//!   device. The device's IO block runs inside its IO cycle, so it only
-//!   copies the samples into a lock-free ring: anything slower there makes
-//!   every app's sound crackle.
+//! - The tap is the only member of a private aggregate device, as Apple's
+//!   sample makes it: no output device joins, so neither a device's
+//!   microphone nor a Bluetooth headset's hands-free mode ever comes into
+//!   it. The aggregate must show exactly one input stream, the tap's, and an
+//!   IO cycle whose buffers are not laid out as that stream is dropped.
+//! - The device's IO block runs inside its IO cycle, so it only copies the
+//!   samples into a lock-free ring: anything slower there makes every app's
+//!   sound crackle.
 //! - A thread of this module's own drains the ring every 10 ms, resamples to
 //!   48 kHz where the device runs at another rate, and cuts 20 ms frames on a
 //!   clock that starts with the tap and moves with its samples.
@@ -43,21 +47,20 @@ use objc2_core_audio::{
     AudioDeviceIOProcID, AudioDeviceStart, AudioDeviceStop, AudioGetCurrentHostTime,
     AudioHardwareCreateAggregateDevice, AudioHardwareCreateProcessTap,
     AudioHardwareDestroyAggregateDevice, AudioHardwareDestroyProcessTap,
-    AudioObjectGetPropertyData, AudioObjectID, AudioObjectPropertyAddress,
-    AudioObjectPropertySelector, CATapDescription, kAudioAggregateDeviceIsPrivateKey,
-    kAudioAggregateDeviceIsStackedKey, kAudioAggregateDeviceMainSubDeviceKey,
-    kAudioAggregateDeviceNameKey, kAudioAggregateDeviceSubDeviceListKey,
+    AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
+    AudioObjectPropertyAddress, AudioObjectPropertyScope, AudioObjectPropertySelector,
+    CATapDescription, kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceNameKey,
     kAudioAggregateDeviceTapAutoStartKey, kAudioAggregateDeviceTapListKey,
-    kAudioAggregateDeviceUIDKey, kAudioDevicePropertyDeviceUID,
+    kAudioAggregateDeviceUIDKey, kAudioDevicePropertyStreams,
     kAudioHardwarePropertyDefaultSystemOutputDevice,
     kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject, kAudioObjectUnknown,
-    kAudioSubDeviceUIDKey, kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey,
-    kAudioTapPropertyFormat,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput, kAudioObjectSystemObject,
+    kAudioObjectUnknown, kAudioStreamPropertyVirtualFormat, kAudioSubTapDriftCompensationKey,
+    kAudioSubTapUIDKey, kAudioTapPropertyFormat,
 };
 use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp,
-    kAudioFormatFlagIsFloat, kAudioFormatLinearPCM,
+    kAudioFormatFlagIsFloat, kAudioFormatFlagIsNonInterleaved, kAudioFormatLinearPCM,
 };
 use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFType};
 use objc2_foundation::{NSArray, NSNumber, NSString, NSUUID};
@@ -165,10 +168,7 @@ fn run(
         }
         checked = Instant::now();
         let output = default_output();
-        if running
-            .as_ref()
-            .is_some_and(|tap| Some(tap.stream.output) == output)
-        {
+        if running.as_ref().is_some_and(|tap| tap.output == output) {
             continue;
         }
         // The old tap is gone before the new one is set up; what it left in
@@ -181,15 +181,22 @@ fn run(
 
 /// A tap that runs, and what turns its samples into frames.
 struct Running {
-    stream: TapStream,
+    _stream: TapStream,
     convert: Converter,
+    /// The default output device when the tap was set up.
+    output: Option<AudioObjectID>,
 }
 
 impl Running {
     fn open(ring: &Arc<CallbackRing>) -> Result<Self, SystemAudioError> {
+        let output = default_output();
         let stream = TapStream::open(ring)?;
         let convert = Converter::new(stream.rate_hz)?;
-        Ok(Self { stream, convert })
+        Ok(Self {
+            _stream: stream,
+            convert,
+            output,
+        })
     }
 
     /// Hands on what the ring holds; `false` once the sink refused a frame.
@@ -204,8 +211,8 @@ struct TapStream {
     tap: AudioObjectID,
     device: AudioObjectID,
     io: AudioDeviceIOProcID,
-    /// The output device whose clock the aggregate device runs on.
-    output: AudioObjectID,
+    /// How the tap's samples sit in each IO cycle's input.
+    layout: Layout,
     /// The tap's sample rate.
     rate_hz: u32,
 }
@@ -214,25 +221,61 @@ impl TapStream {
     /// Sets up a tap of every process but this one, and starts its device's
     /// IO into `ring`.
     fn open(ring: &Arc<CallbackRing>) -> Result<Self, SystemAudioError> {
-        let setup = |status: i32| (status == 0).then_some(()).ok_or(SystemAudioError::Setup);
         // Without this process's own object its voices would be captured:
         // no tap then, as there is no plain loopback (the parent module).
         let own = own_process().ok_or(SystemAudioError::Setup)?;
-        let output = default_output().ok_or(SystemAudioError::Setup)?;
-        let output_uid = device_uid(output).ok_or(SystemAudioError::Setup)?;
+        let mut stream = Self::build(&[own])?;
+        let ring = Arc::clone(ring);
+        let layout = stream.layout;
+        let block = RcBlock::new(
+            move |_now: NonNull<AudioTimeStamp>,
+                  input: NonNull<AudioBufferList>,
+                  _input_time: NonNull<AudioTimeStamp>,
+                  _output: NonNull<AudioBufferList>,
+                  _output_time: NonNull<AudioTimeStamp>| {
+                // SAFETY: Core Audio hands the cycle's input list, valid for
+                // the call.
+                copy_in(&ring, unsafe { input.as_ref() }, layout);
+            },
+        );
+        // SAFETY: a valid device and out-pointer; with no queue the block
+        // runs on the device's IO thread. Core Audio copies the block, with
+        // the ring it holds, and lets go of it when the IO proc is destroyed
+        // as `stream` drops.
+        setup(unsafe {
+            AudioDeviceCreateIOProcIDWithBlock(
+                NonNull::from(&mut stream.io),
+                stream.device,
+                None,
+                RcBlock::as_ptr(&block),
+            )
+        })?;
+        // SAFETY: the IO proc was just made on this device. Its first start
+        // asks the person for "System Audio Recording Only".
+        setup(unsafe { AudioDeviceStart(stream.device, stream.io) })?;
+        Ok(stream)
+    }
+
+    /// The tap of every process but `exclude`, in its aggregate device, not
+    /// started: refused unless the device shows the tap's stream alone.
+    fn build(exclude: &[AudioObjectID]) -> Result<Self, SystemAudioError> {
         let mut stream = Self {
             tap: kAudioObjectUnknown,
             device: kAudioObjectUnknown,
             io: None,
-            output,
+            layout: Layout {
+                channels: 0,
+                interleaved: true,
+            },
             rate_hz: 0,
         };
+        let processes: Vec<_> = exclude.iter().map(|&id| NSNumber::new_u32(id)).collect();
         // SAFETY: a new description of a private stereo tap of every process
-        // but `own`; Core Audio copies what it needs from it.
+        // but `exclude`; Core Audio copies what it needs from it.
         let description = unsafe {
             let description = CATapDescription::initStereoGlobalTapButExcludeProcesses(
                 CATapDescription::alloc(),
-                &NSArray::from_retained_slice(&[NSNumber::new_u32(own)]),
+                &NSArray::from_retained_slice(&processes),
             );
             description.setUUID(&NSUUID::new());
             description.setPrivate(true);
@@ -248,7 +291,7 @@ impl TapStream {
         stream.rate_hz = float_rate(&format).ok_or(SystemAudioError::Setup)?;
         // SAFETY: reads the description's own UUID.
         let tap_uid = unsafe { description.UUID().UUIDString() };
-        let aggregate = aggregate_description(&tap_uid, &output_uid);
+        let aggregate = aggregate_description(&tap_uid);
         // SAFETY: a valid description and out-pointer; the device is
         // destroyed when `stream` drops.
         setup(unsafe {
@@ -257,34 +300,14 @@ impl TapStream {
                 NonNull::from(&mut stream.device),
             )
         })?;
-        let ring = Arc::clone(ring);
-        let block = RcBlock::new(
-            move |_now: NonNull<AudioTimeStamp>,
-                  input: NonNull<AudioBufferList>,
-                  _input_time: NonNull<AudioTimeStamp>,
-                  _output: NonNull<AudioBufferList>,
-                  _output_time: NonNull<AudioTimeStamp>| {
-                // SAFETY: Core Audio hands the cycle's input list, valid for
-                // the call.
-                copy_in(&ring, unsafe { input.as_ref() });
-            },
-        );
-        // SAFETY: a valid device and out-pointer; with no queue the block
-        // runs on the device's IO thread. Core Audio copies the block, with
-        // the ring it holds, and lets go of it when the IO proc is destroyed
-        // as `stream` drops.
-        setup(unsafe {
-            AudioDeviceCreateIOProcIDWithBlock(
-                NonNull::from(&mut stream.io),
-                stream.device,
-                None,
-                RcBlock::as_ptr(&block),
-            )
-        })?;
-        // SAFETY: the IO proc was just made on this device.
-        setup(unsafe { AudioDeviceStart(stream.device, stream.io) })?;
+        stream.layout = tap_input(stream.device, &format).ok_or(SystemAudioError::Setup)?;
         Ok(stream)
     }
+}
+
+/// `Ok` for a Core Audio call that succeeded.
+fn setup(status: i32) -> Result<(), SystemAudioError> {
+    (status == 0).then_some(()).ok_or(SystemAudioError::Setup)
 }
 
 impl Drop for TapStream {
@@ -308,19 +331,11 @@ impl Drop for TapStream {
     }
 }
 
-/// The description of a private aggregate device that runs on `output`'s
-/// clock and carries the tap `tap_uid`, whose drift it makes up for.
-fn aggregate_description(
-    tap_uid: &NSString,
-    output_uid: &CFString,
-) -> CFRetained<CFDictionary<CFString, CFType>> {
+/// The description of a private aggregate device whose only member is the
+/// tap `tap_uid`, started with the device.
+fn aggregate_description(tap_uid: &NSString) -> CFRetained<CFDictionary<CFString, CFType>> {
     let key = |key: &CStr| CFString::from_str(&key.to_string_lossy());
     let yes = CFBoolean::new(true);
-    let no = CFBoolean::new(false);
-    let sub_device = CFDictionary::<CFString, CFType>::from_slices(
-        &[&*key(kAudioSubDeviceUIDKey)],
-        &[output_uid],
-    );
     // An NSString is toll-free bridged to CFString.
     let tap_uid = CFString::from_str(&tap_uid.to_string());
     let sub_tap = CFDictionary::<CFString, CFType>::from_slices(
@@ -335,30 +350,84 @@ fn aggregate_description(
         NSUUID::new().UUIDString()
     ));
     let name = CFString::from_str("Hub screen share sound");
-    let sub_devices = CFArray::from_objects(&[&*sub_device]);
     let sub_taps = CFArray::from_objects(&[&*sub_tap]);
     CFDictionary::from_slices(
         &[
             &*key(kAudioAggregateDeviceUIDKey),
             &*key(kAudioAggregateDeviceNameKey),
-            &*key(kAudioAggregateDeviceMainSubDeviceKey),
             &*key(kAudioAggregateDeviceIsPrivateKey),
-            &*key(kAudioAggregateDeviceIsStackedKey),
             &*key(kAudioAggregateDeviceTapAutoStartKey),
-            &*key(kAudioAggregateDeviceSubDeviceListKey),
             &*key(kAudioAggregateDeviceTapListKey),
         ],
-        &[
-            &*own_uid,
-            &*name,
-            output_uid,
-            yes,
-            no,
-            yes,
-            &*sub_devices,
-            &*sub_taps,
-        ],
+        &[&*own_uid, &*name, yes, yes, &*sub_taps],
     )
+}
+
+/// How the tap's stream lays out an IO cycle's input: one buffer of
+/// interleaved channels, or one buffer a channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Layout {
+    channels: usize,
+    interleaved: bool,
+}
+
+impl Layout {
+    /// The layout of 32-bit float `format`; `None` for any other.
+    fn of(format: &AudioStreamBasicDescription) -> Option<Self> {
+        float_rate(format)?;
+        Some(Self {
+            channels: usize::try_from(format.mChannelsPerFrame).ok()?,
+            interleaved: format.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0,
+        })
+    }
+}
+
+/// The layout of `device`'s input, which must be one stream with the tap's
+/// channels: anything beside it would not be the tap's.
+fn tap_input(device: AudioObjectID, tap_format: &AudioStreamBasicDescription) -> Option<Layout> {
+    let [stream] = input_streams(device)?[..] else {
+        return None;
+    };
+    // SAFETY: a stream's virtual format is an AudioStreamBasicDescription.
+    let format: AudioStreamBasicDescription =
+        unsafe { property(stream, kAudioStreamPropertyVirtualFormat, None::<&()>) }?;
+    let layout = Layout::of(&format)?;
+    (layout.channels == usize::try_from(tap_format.mChannelsPerFrame).ok()?).then_some(layout)
+}
+
+/// `device`'s input streams.
+fn input_streams(device: AudioObjectID) -> Option<Vec<AudioObjectID>> {
+    let address = address(kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput);
+    let mut size = 0_u32;
+    // SAFETY: asks for the size of the list, into a valid out-pointer.
+    let status = unsafe {
+        AudioObjectGetPropertyDataSize(
+            device,
+            NonNull::from(&address),
+            0,
+            ptr::null(),
+            NonNull::from(&mut size),
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let count = usize::try_from(size).ok()? / size_of::<AudioObjectID>();
+    let mut streams = vec![kAudioObjectUnknown; count];
+    let mut size = u32::try_from(size_of_val(streams.as_slice())).ok()?;
+    // SAFETY: room for `size` bytes of stream ids.
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            device,
+            NonNull::from(&address),
+            0,
+            ptr::null(),
+            NonNull::from(&mut size),
+            NonNull::from(streams.as_mut_slice()).cast(),
+        )
+    };
+    streams.truncate(usize::try_from(size).ok()? / size_of::<AudioObjectID>());
+    (status == 0).then_some(streams)
 }
 
 /// The tap's sample rate, for 32-bit float samples; `None` for any other
@@ -407,47 +476,59 @@ fn lane_buffer(buffer: &AudioBuffer) -> Option<(&[f32], usize)> {
     ))
 }
 
-/// The left and right channels of an IO cycle's input: one interleaved
-/// buffer, or one buffer a channel. A single channel plays on both sides.
-fn lanes(list: &AudioBufferList) -> Option<(Lane<'_>, Lane<'_>)> {
+/// The left and right channels of an IO cycle's input laid out as
+/// `layout`; `None` for a cycle laid out otherwise. A single channel plays
+/// on both sides.
+fn lanes(list: &AudioBufferList, layout: Layout) -> Option<(Lane<'_>, Lane<'_>)> {
     let count = usize::try_from(list.mNumberBuffers).ok()?;
     // SAFETY: `mNumberBuffers` buffers follow the list's head, as Core Audio
     // lays it out.
     let buffers =
         unsafe { slice::from_raw_parts((&raw const list.mBuffers).cast::<AudioBuffer>(), count) };
-    match buffers {
-        [] => None,
-        [one] => {
-            let (samples, step) = lane_buffer(one)?;
-            let left = Lane {
-                samples,
-                offset: 0,
-                step,
-            };
-            let right = Lane {
-                offset: usize::from(step > 1),
-                ..left
-            };
-            Some((left, right))
-        }
-        [first, second, ..] => {
-            let lane = |buffer| {
-                lane_buffer(buffer).map(|(samples, step)| Lane {
-                    samples,
-                    offset: 0,
-                    step,
-                })
-            };
-            Some((lane(first)?, lane(second)?))
-        }
+    let channels_of = |buffer: &AudioBuffer| usize::try_from(buffer.mNumberChannels).ok();
+    if layout.channels == 0 {
+        return None;
     }
+    if layout.interleaved {
+        let [one] = buffers else {
+            return None;
+        };
+        if channels_of(one)? != layout.channels {
+            return None;
+        }
+        let (samples, step) = lane_buffer(one)?;
+        let left = Lane {
+            samples,
+            offset: 0,
+            step,
+        };
+        let right = Lane {
+            offset: usize::from(step > 1),
+            ..left
+        };
+        return Some((left, right));
+    }
+    if buffers.len() != layout.channels || buffers.iter().any(|b| channels_of(b) != Some(1)) {
+        return None;
+    }
+    let lane = |buffer| {
+        lane_buffer(buffer).map(|(samples, step)| Lane {
+            samples,
+            offset: 0,
+            step,
+        })
+    };
+    let left = lane(buffers.first()?)?;
+    let right = buffers.get(1).map_or(Some(left), lane)?;
+    Some((left, right))
 }
 
 /// Copies one IO cycle's input into `ring` as interleaved stereo, whole
-/// frames only: what does not fit is dropped. Runs in the device's IO cycle,
-/// so it takes no lock and allocates nothing.
-fn copy_in(ring: &CallbackRing, list: &AudioBufferList) {
-    let Some((left, right)) = lanes(list) else {
+/// frames only: what does not fit is dropped, and so is a cycle not laid out
+/// as `layout`. Runs in the device's IO cycle, so it takes no lock and
+/// allocates nothing.
+fn copy_in(ring: &CallbackRing, list: &AudioBufferList, layout: Layout) {
+    let Some((left, right)) = lanes(list, layout) else {
         return;
     };
     let frames = left.frames().min(right.frames());
@@ -579,6 +660,18 @@ fn host_now_us() -> u64 {
     unsafe { AudioConvertHostTimeToNanos(AudioGetCurrentHostTime()) / 1_000 }
 }
 
+/// The main element's `selector` in `scope`.
+const fn address(
+    selector: AudioObjectPropertySelector,
+    scope: AudioObjectPropertyScope,
+) -> AudioObjectPropertyAddress {
+    AudioObjectPropertyAddress {
+        mSelector: selector,
+        mScope: scope,
+        mElement: kAudioObjectPropertyElementMain,
+    }
+}
+
 /// Reads `selector` of `object`, with `qualifier` if given.
 ///
 /// # Safety
@@ -589,11 +682,7 @@ unsafe fn property<T: Copy, Q>(
     selector: AudioObjectPropertySelector,
     qualifier: Option<&Q>,
 ) -> Option<T> {
-    let address = AudioObjectPropertyAddress {
-        mSelector: selector,
-        mScope: kAudioObjectPropertyScopeGlobal,
-        mElement: kAudioObjectPropertyElementMain,
-    };
+    let address = address(selector, kAudioObjectPropertyScopeGlobal);
     let (qualifier_size, qualifier) = match qualifier {
         Some(qualifier) => (
             u32::try_from(size_of::<Q>()).ok()?,
@@ -652,16 +741,6 @@ fn default_output() -> Option<AudioObjectID> {
     .filter(|device| *device != kAudioObjectUnknown)
 }
 
-/// `device`'s unique id.
-fn device_uid(device: AudioObjectID) -> Option<CFRetained<CFString>> {
-    // SAFETY: the property is a CFStringRef, handed over retained once.
-    let uid =
-        unsafe { property::<*const CFString, ()>(device, kAudioDevicePropertyDeviceUID, None) }?;
-    // SAFETY: the reference came retained, and is released once, when the
-    // returned value drops.
-    NonNull::new(uid.cast_mut()).map(|uid| unsafe { CFRetained::from_raw(uid) })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -702,12 +781,23 @@ mod tests {
         }
     }
 
-    fn copied(storage: &[u64]) -> Vec<f32> {
+    const STEREO: Layout = Layout {
+        channels: 2,
+        interleaved: true,
+    };
+    const PLANAR: Layout = Layout {
+        channels: 2,
+        interleaved: false,
+    };
+
+    fn copied(storage: &[u64], layout: Layout) -> Vec<f32> {
         let ring = CallbackRing::new(RING_SAMPLES);
         // SAFETY: `storage` holds a list built by `list_of`.
-        copy_in(&ring, unsafe {
-            &*storage.as_ptr().cast::<AudioBufferList>()
-        });
+        copy_in(
+            &ring,
+            unsafe { &*storage.as_ptr().cast::<AudioBufferList>() },
+            layout,
+        );
         ring.drain(usize::MAX)
     }
 
@@ -715,15 +805,63 @@ mod tests {
     fn interleaved_planar_and_mono_input_all_become_interleaved_stereo() {
         let mut interleaved = [0.1, -0.1, 0.2, -0.2];
         let storage = list_of(&mut [buffer(&mut interleaved, 2)]);
-        assert_eq!(copied(&storage), [0.1, -0.1, 0.2, -0.2]);
+        assert_eq!(copied(&storage, STEREO), [0.1, -0.1, 0.2, -0.2]);
 
         let (mut left, mut right) = ([0.1, 0.2], [-0.1, -0.2]);
         let storage = list_of(&mut [buffer(&mut left, 1), buffer(&mut right, 1)]);
-        assert_eq!(copied(&storage), [0.1, -0.1, 0.2, -0.2]);
+        assert_eq!(copied(&storage, PLANAR), [0.1, -0.1, 0.2, -0.2]);
 
         let mut mono = [0.5, 0.25];
         let storage = list_of(&mut [buffer(&mut mono, 1)]);
-        assert_eq!(copied(&storage), [0.5, 0.5, 0.25, 0.25]);
+        let layout = Layout {
+            channels: 1,
+            interleaved: true,
+        };
+        assert_eq!(copied(&storage, layout), [0.5, 0.5, 0.25, 0.25]);
+    }
+
+    /// R01: a microphone's stream beside the tap's -- an output device with
+    /// inputs in the aggregate -- never reaches the ring.
+    #[test]
+    fn a_cycle_not_laid_out_as_the_taps_stream_is_dropped() {
+        let (mut tap, mut mic) = ([0.1_f32, -0.1, 0.2, -0.2], [0.9_f32, 0.9]);
+        let storage = list_of(&mut [buffer(&mut tap, 2), buffer(&mut mic, 1)]);
+        assert!(
+            copied(&storage, STEREO).is_empty(),
+            "two buffers, one stream"
+        );
+
+        let (mut left, mut right, mut mic) = ([0.1_f32], [-0.1_f32], [0.9_f32]);
+        let storage = list_of(&mut [
+            buffer(&mut mic, 1),
+            buffer(&mut left, 1),
+            buffer(&mut right, 1),
+        ]);
+        assert!(
+            copied(&storage, PLANAR).is_empty(),
+            "three planes, two channels"
+        );
+
+        let mut mono = [0.9_f32, 0.9];
+        let storage = list_of(&mut [buffer(&mut mono, 1)]);
+        assert!(
+            copied(&storage, STEREO).is_empty(),
+            "one channel, two expected"
+        );
+    }
+
+    /// R01, on a Mac with macOS 14.2 or later (`cargo test -- --ignored`):
+    /// the aggregate a tap is built into shows the tap's stereo stream and
+    /// nothing else, whatever the default output device is. It is not
+    /// started, so nothing is recorded and no permission is asked.
+    #[test]
+    #[ignore = "makes a Core Audio tap: run by hand on a Mac"]
+    fn the_taps_aggregate_shows_the_taps_stream_alone() {
+        assert!(probe(), "macOS 14.2 or later");
+        let stream = TapStream::build(&[]).expect("a tap and its aggregate");
+        assert_eq!(input_streams(stream.device).map(|s| s.len()), Some(1));
+        assert_eq!(stream.layout.channels, 2);
+        assert!(stream.rate_hz > 0);
     }
 
     #[test]
@@ -733,9 +871,11 @@ mod tests {
         let mut samples = [0.5_f32; 8];
         let storage = list_of(&mut [buffer(&mut samples, 2)]);
         // SAFETY: as in `copied`.
-        copy_in(&ring, unsafe {
-            &*storage.as_ptr().cast::<AudioBufferList>()
-        });
+        copy_in(
+            &ring,
+            unsafe { &*storage.as_ptr().cast::<AudioBufferList>() },
+            STEREO,
+        );
         assert_eq!(ring.len(), RING_SAMPLES - 3, "no partial frame");
     }
 
