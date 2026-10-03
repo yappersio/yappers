@@ -1,0 +1,4 @@
+/* Establish the order before bundled component styles can introduce a layer.
+ * Keep this blocking entry stylesheet in parity with src/styles/layers.css.
+ */
+@layer hub.legacy, hub.reset, hub.tokens, hub.base, hub.components, hub.features, hub.skins, hub.a11y;
