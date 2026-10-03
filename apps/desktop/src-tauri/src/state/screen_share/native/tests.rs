@@ -120,6 +120,8 @@ struct FakeLink {
     changes: Mutex<Vec<ShareSettings>>,
     ends: Mutex<Vec<CaptureEnd>>,
     verdict: Mutex<FrameVerdict>,
+    /// The share refuses every new stream info.
+    refuse: AtomicBool,
 }
 
 impl Default for FakeLink {
@@ -129,6 +131,7 @@ impl Default for FakeLink {
             changes: Mutex::default(),
             ends: Mutex::default(),
             verdict: Mutex::new(FrameVerdict::Taken),
+            refuse: AtomicBool::new(false),
         }
     }
 }
@@ -140,6 +143,9 @@ impl ShareLink for FakeLink {
     }
 
     fn stream_changed(&self, settings: ShareSettings) -> BoxFuture<Result<(), DesktopStateError>> {
+        if self.refuse.load(Ordering::Acquire) {
+            return Box::pin(async { Err(not_live()) });
+        }
         lock(&self.changes).push(settings);
         Box::pin(async { Ok(()) })
     }
@@ -446,6 +452,82 @@ async fn targets_aim_the_running_capture_and_a_smaller_preset_starts_it_over() {
         (changes[0].stream.width, changes[0].stream.height),
         (1_108, 720)
     );
+}
+
+/// R07: a new stream the share refuses stops the new capture, and the one
+/// running goes on as it was, its frames still taken.
+#[tokio::test]
+async fn a_refused_stream_change_keeps_the_running_capture() {
+    let platform = Arc::new(FakePlatform::default());
+    let link = Arc::new(FakeLink::default());
+    let share = started(&platform, &link, p1080_30(), false).await;
+    link.refuse.store(true, Ordering::Release);
+    assert_eq!(
+        kind_of(
+            share
+                .update(quality(ShareResolution::P720, ShareFrameRate::Fps60), false)
+                .await
+        ),
+        ScreenShareErrorKind::NotLive
+    );
+    assert_eq!(
+        kind_of(share.update(p1080_30(), true).await),
+        ScreenShareErrorKind::NotLive
+    );
+    assert_eq!(
+        entries(&platform.log),
+        [
+            "start 1 1662x1080 of 3024x1964 at 30 fps",
+            "start 2 1108x720 of 3024x1964 at 60 fps",
+            "stop 2",
+        ]
+    );
+    assert_eq!(platform.sink(0).video(frame(true)), FrameVerdict::Taken);
+    assert_eq!(
+        platform.sink(1).video(frame(true)),
+        FrameVerdict::KeyframeNext
+    );
+    let settings = share.settings();
+    assert_eq!(settings.quality, p1080_30());
+    assert_eq!(settings.stream.width, 1_662);
+    assert!(!settings.stream.audio, "the refused sound did not stick");
+}
+
+/// R07: targets for a smaller preset that come while the capture starts
+/// over at it start it over once.
+#[tokio::test]
+async fn targets_that_repeat_a_pending_resize_start_the_capture_over_once() {
+    let platform = Arc::new(FakePlatform::default());
+    let link = Arc::new(FakeLink::default());
+    let share = started(&platform, &link, p1080_30(), false).await;
+    let smaller = SharerEventDto::Targets {
+        bitrate_bps: 1_000_000,
+        fps: 30,
+        resolution: ResolutionDto::P720,
+    };
+    share.observe(&smaller);
+    share.observe(&smaller);
+    share.observe(&smaller);
+    timeout(Duration::from_secs(5), async {
+        while lock(&link.changes).is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the capture started over");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let starts: Vec<String> = entries(&platform.log)
+        .into_iter()
+        .filter(|entry| entry.starts_with("start"))
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            "start 1 1662x1080 of 3024x1964 at 30 fps",
+            "start 2 1108x720 of 3024x1964 at 30 fps",
+        ]
+    );
+    assert_eq!(lock(&link.changes).len(), 1);
 }
 
 #[tokio::test]
@@ -840,8 +922,8 @@ async fn the_live_native_share_changes_source_and_quality_through_its_commands()
         ScreenShareErrorKind::CaptureCancelled
     );
     platform.queue_pick(Ok(PickOutcome::Picked(source(1_280, 720))));
-    // Hub-app has no call, so it refuses the new stream info: the capture
-    // changed, and the refusal is told.
+    // Hub-app has no call, so it refuses the new stream info: the refusal is
+    // told, the new capture stops, and the one running goes on (R07).
     assert_eq!(
         kind_of(state.screen_share_change_source_native().await),
         ScreenShareErrorKind::NotInCall
@@ -857,9 +939,9 @@ async fn the_live_native_share_changes_source_and_quality_through_its_commands()
             "pick Monitor",
             "pick Monitor",
             "start 2 1280x720 of 1280x720 at 30 fps",
-            "stop 1",
-            "start 3 1280x720 of 1280x720 at 15 fps",
             "stop 2",
+            "start 3 1280x720 of 1920x1080 at 15 fps",
+            "stop 3",
         ]
     );
 }

@@ -237,6 +237,13 @@ struct Plan {
     sound: bool,
 }
 
+/// A capture that started and is not the current one yet; dropping it stops
+/// it.
+struct Started {
+    serial: u64,
+    capture: Box<dyn RunningCapture>,
+}
+
 /// What a native share captures now.
 struct NativeState {
     source: PickedSource,
@@ -413,6 +420,18 @@ impl NativeShare {
         source: &PickedSource,
         config: CaptureConfig,
     ) -> Result<(), DesktopStateError> {
+        let started = self.launch(source, config).await?;
+        self.commit(started, source, config, None)
+    }
+
+    /// Starts a capture of `source` at `config`, which is not the current one
+    /// until committed: its frames are turned back meanwhile. Refused once
+    /// closed.
+    async fn launch(
+        self: &Arc<Self>,
+        source: &PickedSource,
+        config: CaptureConfig,
+    ) -> Result<Started, DesktopStateError> {
         if self.closed.load(Ordering::Acquire) {
             return Err(not_live());
         }
@@ -426,27 +445,45 @@ impl NativeShare {
             .start(source, config, sink)
             .await
             .map_err(CaptureFailure::error)?;
+        Ok(Started { serial, capture })
+    }
+
+    /// Makes `started` the current capture, of `source` at `config` and, if
+    /// given, `plan`; the one it replaces stops. A share closed meanwhile
+    /// keeps nothing of it.
+    fn commit(
+        &self,
+        started: Started,
+        source: &PickedSource,
+        config: CaptureConfig,
+        plan: Option<Plan>,
+    ) -> Result<(), DesktopStateError> {
         let replaced = {
             let mut state = lock(&self.state);
-            // A share closed while the capture started keeps nothing of it.
             if self.closed.load(Ordering::Acquire) {
                 drop(state);
-                drop(capture);
+                drop(started);
                 return Err(not_live());
             }
-            self.current.store(serial, Ordering::Release);
+            self.current.store(started.serial, Ordering::Release);
             state.source = source.clone();
             state.config = config;
-            state.capture.replace(capture)
+            if let Some(plan) = plan {
+                state.quality = plan.quality;
+                state.resolution = plan.resolution;
+                state.rate = config.rate;
+                state.sound = plan.sound;
+            }
+            state.capture.replace(started.capture)
         };
         drop(replaced);
         Ok(())
     }
 
     /// Starts the capture over with `change` applied to what it captures now
-    /// -- and on `source`, if given -- and tells the share when what the
-    /// encoder produces changed. The capture running now goes on if the new
-    /// one does not start.
+    /// -- and on `source`, if given. The share hears of a new stream before
+    /// the new capture counts: refused, the new capture stops and the one
+    /// running now goes on, as it does if the new one does not start.
     async fn restart(
         self: &Arc<Self>,
         change: impl FnOnce(&mut Plan),
@@ -469,19 +506,15 @@ impl NativeShare {
             )
         };
         let config = config_of(&source, plan.quality, plan.resolution, plan.rate)?;
-        self.run(&source, config).await?;
-        {
-            let mut state = lock(&self.state);
-            state.quality = plan.quality;
-            state.resolution = plan.resolution;
-            state.rate = config.rate;
-            state.sound = plan.sound;
-        }
+        let started = self.launch(&source, config).await?;
         let after = settings_of(plan.quality, &config, plan.sound);
-        if after != before {
-            self.link.stream_changed(after).await?;
+        if after != before
+            && let Err(error) = self.link.stream_changed(after).await
+        {
+            drop(started);
+            return Err(error);
         }
-        Ok(())
+        self.commit(started, &source, config, Some(plan))
     }
 
     /// Shows the picker again and shares what is picked; a cancelled picker
@@ -507,17 +540,20 @@ impl NativeShare {
             return Err(not_live());
         }
         let sound_only = {
-            let mut state = lock(&self.state);
+            let state = lock(&self.state);
             (state.quality == quality).then(|| {
-                let before = settings_of(state.quality, &state.config, state.sound);
-                state.sound = sound;
-                (before, settings_of(state.quality, &state.config, sound))
+                (
+                    settings_of(state.quality, &state.config, state.sound),
+                    settings_of(state.quality, &state.config, sound),
+                )
             })
         };
         if let Some((before, after)) = sound_only {
+            // The share hears of it first; refused, nothing changed.
             if after != before {
                 self.link.stream_changed(after).await?;
             }
+            lock(&self.state).sound = sound;
             return Ok(());
         }
         self.restart(
@@ -577,6 +613,11 @@ impl NativeShare {
             let share = Arc::clone(self);
             runtime.spawn(async move {
                 let _turn = share.changes.lock().await;
+                // Targets that came while another change ran may find the
+                // capture at that size already.
+                if lock(&share.state).resolution == resolution {
+                    return;
+                }
                 let resized = share
                     .restart(|plan| plan.resolution = resolution, None)
                     .await;
