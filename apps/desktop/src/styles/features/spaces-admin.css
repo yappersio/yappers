@@ -1011,24 +1011,19 @@
   padding: 0 16px 16px;
 }
 
-[data-scope="space-channel-access"][data-part="root"],
-[data-scope="space-channel-access"][data-part="add"] {
+[data-scope="space-channel-access"][data-part="root"] {
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
-[data-scope="space-channel-access"]:is([data-part="title"], [data-part="add-title"]) {
+[data-scope="space-channel-access"][data-part="title"] {
   margin: 0;
   color: var(--hub-text-tertiary);
   font: var(--hub-type-section-label);
   font-stretch: var(--hub-type-section-label-stretch);
   letter-spacing: var(--hub-type-section-label-tracking);
   text-transform: var(--hub-type-section-label-case);
-}
-
-[data-scope="space-channel-access"][data-part="add-title"] {
-  margin-top: 8px;
 }
 
 [data-scope="space-channel-access"][data-part="note"] {
@@ -1070,7 +1065,8 @@
   font: var(--hub-type-caption);
 }
 
-[data-scope="space-channel-access"][data-part="add"] > [data-scope="button"] {
+/* "Add rule": the section's one action under the rules (the rule dialog holds the fields). */
+[data-scope="space-channel-access"][data-part="root"] > [data-scope="button"] {
   align-self: flex-start;
 }
 

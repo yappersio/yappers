@@ -328,6 +328,8 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
 
   // -- the side panel ---------------------------------------------------------
   const [panel, setPanel] = useState<ScenePanel>({ kind: "auto" });
+  const panelRef = useRef(panel);
+  panelRef.current = panel;
   // The search field is open for one channel; another channel starts closed.
   const [searchOpenFor, setSearchOpenFor] = useState<string | null>(null);
   const searchOpen = shownId !== null && searchOpenFor === shownId;
@@ -573,13 +575,16 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const [inviteOpen, setInviteOpen] = useState(false);
 
   // -- stable handlers for the channel list and the channel view ----------------------
-  const openChannelSettings = useCallback((target: string) => {
-    setPanel((current) =>
-      current.kind === "channel" && current.channelId === target
-        ? { kind: "auto" }
-        : { kind: "channel", channelId: target },
-    );
-  }, []);
+  // Opening settings reveals the column too: below the docking width the overlay sheet is closed
+  // until something opens it, and "Channel settings" did nothing visible there (owner 2026-10-03).
+  const openChannelSettings = useCallback(
+    (target: string) => {
+      const closing = panelRef.current.kind === "channel" && panelRef.current.channelId === target;
+      setPanel(closing ? { kind: "auto" } : { kind: "channel", channelId: target });
+      if (!closing) contextColumn.reveal();
+    },
+    [contextColumn],
+  );
   const openStage = useCallback(
     (target: string) =>
       void navigate(buildSpaceChannelRoute(spaceId, target), { state: productLocationState(accountId) }),

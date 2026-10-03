@@ -328,7 +328,6 @@ export const scopedSpacesMessages = {
   channelAccessPrivateNote:
     "Private: only these grants, the owner and Admins can read this channel.",
   channelAccessOpenNote: "Every member can read this channel.",
-  channelAccessModeHint: "To change a permission, remove the grant and add it again.",
   revokeAccess: "Remove",
   revokeAccessLabel: (name: string) => `Remove access for ${name}`,
   revokeAccessTitle: (name: string) => `Remove access for ${name}?`,
@@ -341,8 +340,13 @@ export const scopedSpacesMessages = {
   addAccessGranteeRequired: "Choose a member or role.",
   addAccessModeLabel: "Permission",
   addAccess: "Add",
-  addingAccess: "Adding…",
   addAccessNoneLeft: "Everyone who could be added already has access.",
+  addAccessRule: "Add rule",
+  editAccessLabel: (name: string) => `Edit access for ${name}`,
+  editAccessTitle: (name: string) => `Access for ${name}`,
+  saveAccess: "Save",
+  editAccessRegrantFailed: (message: string) =>
+    `The old rule was removed, but the new one was not added. ${message} Save again to add it.`,
   addAccessHistoryLabel: "Can see earlier messages",
 
   copyLink: "Copy link",

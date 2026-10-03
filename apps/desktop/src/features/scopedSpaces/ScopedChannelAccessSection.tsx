@@ -1,16 +1,25 @@
-import { Globe, Lock, Tags, UserRound } from "lucide-react";
+import { Globe, Lock, Pencil, Plus, Tags, Trash2, UserRound } from "lucide-react";
+import { useMemo, useState } from "react";
 
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { userTextLang } from "../../shared/theme/userTextLang";
-import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 
-import { ScopedChannelAccessAddForm } from "./ScopedChannelAccessAddForm";
+import {
+  granteeChoices,
+  ScopedChannelAccessRuleDialog,
+  type ScopedChannelAccessEditTarget,
+} from "./ScopedChannelAccessRuleDialog";
 import { useScopedRevokeAccess } from "./ScopedChannelAccessRevokeDialog";
-import { orderedScopedChannelGrants, scopedChannelGrantsPrivate, scopedGranteeName } from "./scopedChannelAccessModel";
+import {
+  orderedScopedChannelGrants,
+  scopedChannelGrantsPrivate,
+  scopedGranteeName,
+} from "./scopedChannelAccessModel";
 import { fetchScopedChannelAccess } from "./scopedSpaceQueries";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
@@ -20,9 +29,10 @@ import { useScopedNaming } from "./useScopedNaming";
  * A channel's Access section (design-system 10.6, ADR 0055 plan slice S36c,
  * owner decisions 32 and 34), for an account holding `manage_channels`:
  * whether the channel is open or private, every live grant -- everyone,
- * then roles, then members -- with its mode and a danger Remove behind the
- * confirmation naming the grantee (`useScopedRevokeAccess`), the mode hint,
- * and `ScopedChannelAccessAddForm`. `entry` is the channel's access entry,
+ * then roles, then members -- with its mode, Edit, and a danger Remove behind
+ * the confirmation naming the grantee (`useScopedRevokeAccess`), then "Add
+ * rule". Adding and editing happen in `ScopedChannelAccessRuleDialog`, so the
+ * section grows only by its rules (owner 2026-10-03). `entry` is the channel's access entry,
  * which every `spaceChannel` invalidation of the channel refetches; a
  * failed refresh keeps the list with its error line.
  */
@@ -47,6 +57,27 @@ export function ScopedChannelAccessSection({
   const grants = data?.grants ?? [];
   const phase = scopedListPhase(entry, grants.length);
   const isPrivate = scopedChannelGrantsPrivate(grants);
+  const admin = messages.spaceAdmin;
+  const canAdd = useMemo(
+    () =>
+      granteeChoices(
+        grants,
+        members,
+        roles,
+        (grantee) => scopedGranteeName(grantee, members, roles, text, naming),
+        (grantee) => admin.granteeKinds[grantee.kind],
+      ).length > 0,
+    [admin, grants, members, naming, roles, text],
+  );
+  // The dialog's rule (null: a new one), and a fresh dialog for every opening.
+  const [dialog, setDialog] = useState<{ editing: ScopedChannelAccessEditTarget | null; serial: number } | null>(
+    null,
+  );
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const openDialog = (editing: ScopedChannelAccessEditTarget | null) => {
+    setDialog((current) => ({ editing, serial: (current?.serial ?? 0) + 1 }));
+    setDialogOpen(true);
+  };
 
   return (
     <section data-scope="space-channel-access" data-part="root" aria-label={text.channelAccessHeading}>
@@ -108,29 +139,53 @@ export function ScopedChannelAccessSection({
                   <span data-scope="space-channel-access" data-part="mode" data-mode={grant.mode}>
                     {text.channelModeLabel(grant.mode)}
                   </span>
-                  <HubButton
-                    type="button"
-                    variant="danger"
+                  <HubIconButton
                     size="sm"
-                    aria-label={text.revokeAccessLabel(name)}
+                    label={text.editAccessLabel(name)}
+                    aria-haspopup="dialog"
+                    icon={<Pencil aria-hidden="true" size={14} />}
+                    onClick={() => openDialog({ grant, name })}
+                  />
+                  <HubIconButton
+                    size="sm"
+                    tone="danger"
+                    label={text.revokeAccessLabel(name)}
+                    icon={<Trash2 aria-hidden="true" size={14} />}
                     onClick={() => revoke({ grantId: grant.grantId, name })}
-                  >
-                    {text.revokeAccess}
-                  </HubButton>
+                  />
                 </li>
               );
             })}
           </ul>
-          <p data-scope="space-channel-access" data-part="hint">
-            {text.channelAccessModeHint}
-          </p>
-          <ScopedChannelAccessAddForm
-            spaceId={spaceId}
-            channelId={channelId}
-            grants={grants}
-            members={members}
-            roles={roles}
-          />
+          {canAdd ? (
+            <HubButton
+              type="button"
+              variant="secondary"
+              size="sm"
+              icon={<Plus aria-hidden="true" size={14} />}
+              aria-haspopup="dialog"
+              onClick={() => openDialog(null)}
+            >
+              {text.addAccessRule}
+            </HubButton>
+          ) : (
+            <p data-scope="space-channel-access" data-part="hint">
+              {text.addAccessNoneLeft}
+            </p>
+          )}
+          {dialog !== null && (
+            <ScopedChannelAccessRuleDialog
+              key={dialog.serial}
+              open={dialogOpen}
+              onClose={() => setDialogOpen(false)}
+              spaceId={spaceId}
+              channelId={channelId}
+              grants={grants}
+              members={members}
+              roles={roles}
+              editing={dialog.editing}
+            />
+          )}
         </>
       )}
     </section>

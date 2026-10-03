@@ -6,8 +6,9 @@ import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { enCatalog } from "../../i18n/catalogs/en";
 import { I18nProvider } from "../../i18n/I18nProvider";
+import { byRole } from "../../test/markup";
 
-import { granteeChoices } from "./ScopedChannelAccessAddForm";
+import { granteeChoices, ScopedChannelAccessRuleDialog } from "./ScopedChannelAccessRuleDialog";
 import { scopedRevokeRequest } from "./ScopedChannelAccessRevokeDialog";
 import { ScopedChannelAccessSection } from "./ScopedChannelAccessSection";
 import { scopedGranteeName } from "./scopedChannelAccessModel";
@@ -113,6 +114,24 @@ function render(entry: ScopedQueryEntry | null) {
   );
 }
 
+function renderDialog(editing: { grant: ScopedChannelAccessGrant; name: string } | null) {
+  return renderToStaticMarkup(
+    <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+      <ScopedChannelAccessRuleDialog
+        open
+        portal={false}
+        onClose={() => {}}
+        spaceId={SPACE_ID}
+        channelId={CHANNEL_ID}
+        grants={[FOUNDING, WRITERS_GRANT]}
+        members={MEMBERS}
+        roles={ROLES}
+        editing={editing}
+      />
+    </I18nProvider>,
+  );
+}
+
 const NAMING = { localAccountId: "", localName: null, youLabel: "You", contacts: [], memberNames: new Map() };
 
 /** The add form's grantee labels for a list of grants. */
@@ -141,12 +160,14 @@ describe("ScopedChannelAccessSection", () => {
     expect(html).toContain('data-mode="read_only">Read only<');
     expect(html).toContain('data-mode="read_write">Read and write<');
     expect(html).toContain("Every member can read this channel.");
-    expect(html).toContain("To change a permission, remove the grant and add it again.");
+    // Each rule is edited in the dialog now: no "remove and add again" hint (owner 2026-10-03).
+    expect(html).not.toContain("To change a permission");
   });
 
   it("offers Remove on each grant, naming its grantee, with no confirmation open yet", () => {
     const html = render(accessEntry([FOUNDING, WRITERS_GRANT]));
     expect(html).toContain('aria-label="Remove access for Writers"');
+    expect(html).toContain('aria-label="Edit access for Writers"');
     expect(html).toContain(`aria-label="Remove access for ${"1".repeat(12)} (you)"`);
     expect(html).not.toContain("Remove access for Writers?");
   });
@@ -157,27 +178,42 @@ describe("ScopedChannelAccessSection", () => {
     expect(html).not.toContain("Every member can read this channel.");
   });
 
-  it("adds access for everyone, a role or a member no live grant names yet, in either mode", () => {
+  it("adds a rule from a button that opens a dialog, the list growing only by its rules (owner 2026-10-03)", () => {
     const html = render(accessEntry([FOUNDING, WRITERS_GRANT, ALICE_GRANT]));
-    expect(html).toContain("Add access");
-    expect(html).toContain("Member or role");
+    expect(byRole(html, "button", "Add rule")?.attrs["aria-haspopup"]).toBe("dialog");
+    // No inline form under the list: the fields live in the dialog.
+    expect(html).not.toContain("Choose who");
+    expect(html).not.toContain("Can see earlier messages");
+    expect(html).not.toContain('data-part="add"');
     expect(granteeLabels([FOUNDING, WRITERS_GRANT, ALICE_GRANT])).toEqual([
       "Everyone",
       "Readers",
       "4".repeat(12),
     ]);
-    // The mode select shows its choice; the combobox lists the grantees once opened.
-    expect(html).toContain("Permission");
+  });
+
+  it("asks in the dialog for who, the permission and earlier messages, with no caption restating them", () => {
+    const html = renderDialog(null);
+    expect(html).toContain(">Add access<");
+    expect(html).toContain('placeholder="Choose who');
+    // The combobox and the select are named for assistive technology, not captioned.
+    expect(html).toContain('aria-label="Member or role"');
+    expect(html).not.toContain(">Member or role<");
+    expect(html).toMatch(/data-part="label"[^>]*data-visibility="hidden"[^>]*>Permission</);
     expect(html).toContain("Read and write");
-    expect(html).toContain(">Add<");
-    // The history choice (ADR 0055 plan slice S35d, owner decision 55):
-    // shown while no grantee is picked yet, checked by default -- the
-    // Space's own history policy is read once the form mounts, and this
-    // static render only ever reaches the state before that read settles
-    // (see `ScopedHistoryPolicyControls.test.tsx`'s own note on this
-    // project's vitest tier having no jsdom/effect execution).
+    // The history choice (ADR 0055 plan slice S35d, owner decision 55), checked by default before
+    // the Space's own history policy is read (no effects run in this markup tier).
     expect(html).toContain("Can see earlier messages");
     expect(html).toContain('checked=""');
+    expect(html).toContain(">Add<");
+  });
+
+  it("edits a rule in the same dialog: its grantee fixed, its permission chosen", () => {
+    const html = renderDialog({ grant: WRITERS_GRANT, name: "Writers" });
+    expect(html).toContain(">Access for Writers<");
+    expect(html).not.toContain("Choose who");
+    expect(html).toContain("Read and write");
+    expect(html).toContain(">Save<");
   });
 
   it("says when everyone who could be added already has access", () => {

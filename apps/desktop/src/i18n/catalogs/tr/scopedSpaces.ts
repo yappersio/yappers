@@ -306,7 +306,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   channelAccessPrivateNote:
     "Özel: bu kanalı yalnızca bu izinler, sahip ve yöneticiler okuyabilir.",
   channelAccessOpenNote: "Bu kanalı her üye okuyabilir.",
-  channelAccessModeHint: "Bir izni değiştirmek için onu kaldırıp yeniden ekle.",
   revokeAccess: "Kaldır",
   revokeAccessLabel: (name: string) => `${name} için erişimi kaldır`,
   revokeAccessTitle: (name: string) => `${name} için erişim kaldırılsın mı?`,
@@ -319,8 +318,13 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   addAccessGranteeRequired: "Bir üye veya rol seç.",
   addAccessModeLabel: "İzin",
   addAccess: "Ekle",
-  addingAccess: "Ekleniyor…",
   addAccessNoneLeft: "Eklenebilecek herkesin zaten erişimi var.",
+  addAccessRule: "Kural ekle",
+  editAccessLabel: (name: string) => `${name} i\u00e7in eri\u015fimi d\u00fczenle`,
+  editAccessTitle: (name: string) => `${name} i\u00e7in eri\u015fim`,
+  saveAccess: "Kaydet",
+  editAccessRegrantFailed: (message: string) =>
+    `Eski kural kald\u0131r\u0131ld\u0131 ama yenisi eklenemedi. ${message} Eklemek i\u00e7in yeniden kaydet.`,
   addAccessHistoryLabel: "Önceki mesajları görebilir",
 
   copyLink: "Bağlantıyı kopyala",
