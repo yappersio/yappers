@@ -22,8 +22,13 @@
 //!   the tap up again, and a tap that could not be set up is tried again,
 //!   once a second.
 //! - The first tap asks the person once for "System Audio Recording Only"
-//!   (`NSAudioCaptureUsageDescription` in the app's Info.plist). Refused, the
-//!   tap delivers silence, which a share does not send.
+//!   (`NSAudioCaptureUsageDescription` in the app's Info.plist), and its
+//!   start waits on the answer. So a capture starts its thread and returns at
+//!   once: the share goes live, and its sound comes when the tap does. A stop
+//!   waits for the thread [`STOP_WAIT`] at most; one held by the prompt
+//!   tears its tap down by itself once the prompt is answered, and hands
+//!   nothing on. Refused, the tap delivers silence, which a share does not
+//!   send.
 //!
 //! The symbols are macOS 14.2's: the app links Core Audio weakly, and
 //! nothing here runs before [`probe`] said yes.
@@ -36,7 +41,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::sync_channel,
+        mpsc::{Receiver, RecvTimeoutError, sync_channel},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -79,8 +84,9 @@ const CHECK_EVERY: Duration = Duration::from_secs(1);
 const RING_SAMPLES: usize = 96_000 * STREAM_AUDIO_CHANNELS;
 /// The IO block copies this many frames at a time, from its stack.
 const COPY_FRAMES: usize = 256;
-/// How long a start waits for the tap to run.
-const START_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a stop waits for the thread, which a pending permission prompt
+/// may hold.
+const STOP_WAIT: Duration = Duration::from_secs(1);
 
 /// The system object, which answers the hardware's properties.
 #[allow(clippy::cast_sign_loss)]
@@ -95,50 +101,55 @@ pub(super) fn probe() -> bool {
 /// the tap and its device are gone before the handle is.
 pub(super) struct Capture {
     stop: Arc<AtomicBool>,
+    /// Closed once the thread ended.
+    done: Receiver<()>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Capture {
-    /// Starts the capture thread and waits until the tap runs, or failed to.
+    /// Starts the capture thread, which sets the tap up: this returns at
+    /// once, as the tap's first start waits on the person's permission.
     pub(super) fn start(sink: Box<dyn SystemAudioSink>) -> Result<Self, SystemAudioError> {
         if !probe() {
             return Err(SystemAudioError::Unsupported);
         }
+        Self::start_with(sink, SystemTaps)
+    }
+
+    fn start_with<T: Taps + Send + 'static>(
+        sink: Box<dyn SystemAudioSink>,
+        taps: T,
+    ) -> Result<Self, SystemAudioError> {
         let stop = Arc::new(AtomicBool::new(false));
-        let (ready, started) = sync_channel(1);
+        let (ended, done) = sync_channel::<()>(1);
         let thread_stop = Arc::clone(&stop);
         let thread = thread::Builder::new()
             .name("hub-system-audio".to_owned())
             .spawn(move || {
-                run(&thread_stop, sink, SystemTaps, |result| {
-                    let _ = ready.send(result);
-                });
+                run(&thread_stop, sink, taps);
+                drop(ended);
             })
             .map_err(|_| SystemAudioError::Thread)?;
-        match started.recv_timeout(START_TIMEOUT) {
-            Ok(Ok(())) => Ok(Self {
-                stop,
-                thread: Some(thread),
-            }),
-            Ok(Err(error)) => {
-                let _ = thread.join();
-                Err(error)
-            }
-            Err(_) => {
-                // A thread that answers late finds itself stopped.
-                stop.store(true, Ordering::Release);
-                Err(SystemAudioError::Setup)
-            }
-        }
+        Ok(Self {
+            stop,
+            done,
+            thread: Some(thread),
+        })
     }
 }
 
 impl Drop for Capture {
-    /// Stops the thread and waits for it: within one drain it tears the tap
-    /// down.
+    /// Stops the thread and waits for it, within one drain, to tear the tap
+    /// down; one a pending permission prompt holds is left to end by itself.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.take() {
+        let ended = matches!(
+            self.done.recv_timeout(STOP_WAIT),
+            Err(RecvTimeoutError::Disconnected) | Ok(())
+        );
+        if let Some(thread) = self.thread.take()
+            && ended
+        {
             let _ = thread.join();
         }
     }
@@ -184,43 +195,38 @@ impl Taps for SystemTaps {
     }
 }
 
-/// The capture thread: sets the tap up, says whether it runs, then drains it
-/// until `stop` is set or the sink refuses a frame (see the module doc).
-fn run<T: Taps>(
-    stop: &AtomicBool,
-    mut sink: Box<dyn SystemAudioSink>,
-    mut taps: T,
-    ready: impl FnOnce(Result<(), SystemAudioError>),
-) {
+/// The capture thread: sets the tap up -- again once a second while it
+/// cannot, or when its stream's format changed -- and drains it until `stop`
+/// is set or the sink refuses a frame (see the module doc).
+fn run<T: Taps>(stop: &AtomicBool, mut sink: Box<dyn SystemAudioSink>, mut taps: T) {
     let ring = Arc::new(CallbackRing::new(RING_SAMPLES));
-    let mut running = match Running::open(&mut taps, &ring) {
-        Ok(running) => Some(running),
-        Err(error) => return ready(Err(error)),
-    };
-    ready(Ok(()));
-    let mut checked = Instant::now();
+    let mut running: Option<Running<T::Tap>> = None;
+    let mut checked: Option<Instant> = None;
     while !stop.load(Ordering::Acquire) {
+        if checked.is_none_or(|at| at.elapsed() >= CHECK_EVERY) {
+            checked = Some(Instant::now());
+            let current = running
+                .as_ref()
+                .is_some_and(|running| taps.format(&running.tap) == Some(running.format));
+            if !current {
+                // The old tap is gone before the new one is set up; what it
+                // left in the ring goes with it.
+                drop(running.take());
+                let _ = ring.drain(usize::MAX);
+                running = Running::open(&mut taps, &ring).ok();
+                // A stop while the tap was set up -- a pending permission
+                // prompt holds that -- hands nothing on.
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
+            }
+        }
         thread::sleep(DRAIN_EVERY);
         if let Some(tap) = running.as_mut()
             && !tap.drain(&ring, &mut *sink)
         {
             return;
         }
-        if checked.elapsed() < CHECK_EVERY {
-            continue;
-        }
-        checked = Instant::now();
-        if running
-            .as_ref()
-            .is_some_and(|running| taps.format(&running.tap) == Some(running.format))
-        {
-            continue;
-        }
-        // The old tap is gone before the new one is set up; what it left in
-        // the ring goes with it.
-        drop(running.take());
-        let _ = ring.drain(usize::MAX);
-        running = Running::open(&mut taps, &ring).ok();
     }
 }
 
@@ -899,70 +905,153 @@ mod tests {
         );
     }
 
-    /// Taps that open with the rate `rate` holds now, each open counted.
-    struct FakeTaps {
+    /// What the fake taps do: the rate their stream has, how many opens they
+    /// refuse first, and a gate the next open waits on, as a pending
+    /// permission prompt holds a tap's start. Every open and close is logged.
+    #[derive(Clone)]
+    struct Script {
         rate: Arc<std::sync::atomic::AtomicU32>,
-        opened: Arc<std::sync::Mutex<Vec<u32>>>,
+        refuse: Arc<std::sync::atomic::AtomicUsize>,
+        gate: Arc<std::sync::Mutex<Option<Receiver<()>>>>,
+        log: Arc<std::sync::Mutex<Vec<String>>>,
     }
 
-    impl FakeTaps {
+    impl Script {
+        fn new() -> Self {
+            Self {
+                rate: Arc::new(std::sync::atomic::AtomicU32::new(44_100)),
+                refuse: Arc::default(),
+                gate: Arc::default(),
+                log: Arc::default(),
+            }
+        }
+
         fn format(&self) -> InputFormat {
             InputFormat {
                 layout: STEREO,
                 rate_hz: self.rate.load(Ordering::Acquire),
             }
         }
+
+        fn log(&self) -> Vec<String> {
+            self.log.lock().unwrap().clone()
+        }
+
+        /// Waits up to five seconds for the log to hold `entries`.
+        fn wait_for(&self, entries: &[&str]) -> Vec<String> {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while self.log() != entries && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            self.log()
+        }
+    }
+
+    struct FakeTaps(Script);
+
+    /// A fake tap: its close is logged.
+    struct FakeTap(Script);
+
+    impl Drop for FakeTap {
+        fn drop(&mut self) {
+            self.0.log.lock().unwrap().push("close".to_owned());
+        }
     }
 
     impl Taps for FakeTaps {
-        type Tap = ();
+        type Tap = FakeTap;
 
         fn open(
             &mut self,
             _ring: &Arc<CallbackRing>,
-        ) -> Result<((), InputFormat), SystemAudioError> {
-            let format = Taps::format(self, &()).unwrap();
-            self.opened.lock().unwrap().push(format.rate_hz);
-            Ok(((), format))
+        ) -> Result<(FakeTap, InputFormat), SystemAudioError> {
+            let gate = self.0.gate.lock().unwrap().take();
+            if let Some(gate) = gate {
+                let _ = gate.recv();
+            }
+            let refuse = self.0.refuse.load(Ordering::Acquire);
+            if refuse > 0 {
+                self.0.refuse.store(refuse - 1, Ordering::Release);
+                self.0.log.lock().unwrap().push("refused".to_owned());
+                return Err(SystemAudioError::Setup);
+            }
+            let format = self.0.format();
+            self.0
+                .log
+                .lock()
+                .unwrap()
+                .push(format!("open {}", format.rate_hz));
+            Ok((FakeTap(self.0.clone()), format))
         }
 
-        fn format(&self, (): &()) -> Option<InputFormat> {
-            Some(FakeTaps::format(self))
+        fn format(&self, _tap: &FakeTap) -> Option<InputFormat> {
+            Some(self.0.format())
         }
+    }
+
+    fn capture(script: &Script) -> Capture {
+        Capture::start_with(Box::new(Recorder(Vec::new())), FakeTaps(script.clone())).unwrap()
     }
 
     /// R06: the tap's stream moving to another rate -- a new output device
     /// -- sets the tap up again at that rate.
     #[test]
     fn a_new_stream_rate_sets_the_tap_up_again_at_that_rate() {
-        let rate = Arc::new(std::sync::atomic::AtomicU32::new(44_100));
-        let opened = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let taps = FakeTaps {
-            rate: Arc::clone(&rate),
-            opened: Arc::clone(&opened),
-        };
-        let stop = Arc::new(AtomicBool::new(false));
-        let (ready, started) = sync_channel(1);
-        let thread_stop = Arc::clone(&stop);
-        let thread = thread::spawn(move || {
-            run(
-                &thread_stop,
-                Box::new(Recorder(Vec::new())),
-                taps,
-                |result| {
-                    let _ = ready.send(result);
-                },
-            );
-        });
-        assert_eq!(started.recv_timeout(Duration::from_secs(5)), Ok(Ok(())));
-        rate.store(48_000, Ordering::Release);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while opened.lock().unwrap().len() < 2 && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(20));
-        }
-        stop.store(true, Ordering::Release);
-        thread.join().unwrap();
-        assert_eq!(*opened.lock().unwrap(), [44_100, 48_000]);
+        let script = Script::new();
+        let running = capture(&script);
+        assert_eq!(script.wait_for(&["open 44100"]), ["open 44100"]);
+        script.rate.store(48_000, Ordering::Release);
+        let expected = ["open 44100", "close", "open 48000"];
+        assert_eq!(script.wait_for(&expected), expected);
+        drop(running);
+        assert_eq!(script.log(), ["open 44100", "close", "open 48000", "close"]);
+    }
+
+    /// R05: the first tap's start waits on the permission prompt; the
+    /// capture's start does not, and the tap comes up once it is answered.
+    #[test]
+    fn a_start_does_not_wait_for_the_permission_prompt() {
+        let script = Script::new();
+        let (answer, prompt) = sync_channel(0);
+        *script.gate.lock().unwrap() = Some(prompt);
+        let asked = Instant::now();
+        let running = capture(&script);
+        assert!(asked.elapsed() < Duration::from_millis(500));
+        assert!(script.log().is_empty(), "the tap waits on the prompt");
+        answer.send(()).unwrap();
+        assert_eq!(script.wait_for(&["open 44100"]), ["open 44100"]);
+        drop(running);
+        assert_eq!(script.log(), ["open 44100", "close"]);
+    }
+
+    /// R05: a stop while the prompt is pending does not wait for it; the
+    /// tap that comes up later is torn down at once.
+    #[test]
+    fn a_stop_does_not_wait_for_a_pending_prompt() {
+        let script = Script::new();
+        let (answer, prompt) = sync_channel(0);
+        *script.gate.lock().unwrap() = Some(prompt);
+        let running = capture(&script);
+        thread::sleep(Duration::from_millis(50));
+        let stopping = Instant::now();
+        drop(running);
+        assert!(stopping.elapsed() < STOP_WAIT + Duration::from_millis(500));
+        answer.send(()).unwrap();
+        assert_eq!(
+            script.wait_for(&["open 44100", "close"]),
+            ["open 44100", "close"]
+        );
+    }
+
+    /// R05: a tap that could not be set up is tried again.
+    #[test]
+    fn a_tap_that_could_not_be_set_up_is_tried_again() {
+        let script = Script::new();
+        script.refuse.store(1, Ordering::Release);
+        let running = capture(&script);
+        let expected = ["refused", "open 44100"];
+        assert_eq!(script.wait_for(&expected), expected);
+        drop(running);
     }
 
     /// R01, on a Mac with macOS 14.2 or later (`cargo test -- --ignored`):

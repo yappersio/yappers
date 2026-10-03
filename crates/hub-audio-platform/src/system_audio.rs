@@ -104,7 +104,9 @@ impl SystemAudioCapture {
     }
 
     /// Starts capturing, handing each frame to `sink` on the capture's own
-    /// thread, and returns once the capture runs.
+    /// thread, and returns once the capture runs. On macOS it returns at
+    /// once: the tap's first start waits on the person's permission, and the
+    /// frames come once it runs.
     pub fn start(sink: impl SystemAudioSink) -> Result<Self, SystemAudioError> {
         #[cfg(target_os = "windows")]
         {
