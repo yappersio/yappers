@@ -783,6 +783,12 @@ impl DesktopState {
             request.sound,
         )
         .await?;
+        // The app locked while the capture started: nothing captures behind
+        // the lock.
+        if let Err(error) = self.require_app_unlocked() {
+            share.close();
+            return Err(error);
+        }
         // The sound's capture runs before the share goes live, as a webview
         // capture's does, and stops if it does not.
         let sound = if request.sound {
@@ -796,6 +802,12 @@ impl DesktopState {
         } else {
             None
         };
+        // The app locked while the sound's capture started.
+        if let Err(error) = self.require_app_unlocked() {
+            drop(sound);
+            share.close();
+            return Err(error);
+        }
         let session = match self.app.screen_share().start(share.settings()).await {
             Ok(session) => session,
             Err(error) => {

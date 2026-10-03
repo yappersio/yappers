@@ -149,6 +149,46 @@ impl ShareLink for FakeLink {
     }
 }
 
+/// A platform whose next start, once a gate is set, waits for the test.
+#[derive(Default)]
+struct Gated {
+    inner: FakePlatform,
+    gate: Mutex<Option<oneshot::Receiver<()>>>,
+}
+
+impl Gated {
+    /// The next start waits until the returned sender is used or dropped.
+    fn hold_next_start(&self) -> oneshot::Sender<()> {
+        let (open, gate) = oneshot::channel();
+        *lock(&self.gate) = Some(gate);
+        open
+    }
+}
+
+impl CapturePlatform for Gated {
+    fn pick(&self, surface: SurfaceDto) -> BoxFuture<Result<PickOutcome, CaptureFailure>> {
+        self.inner.pick(surface)
+    }
+    fn cancel_pick(&self) {
+        self.inner.cancel_pick();
+    }
+    fn start(
+        &self,
+        source: &PickedSource,
+        config: CaptureConfig,
+        sink: Arc<dyn CaptureSink>,
+    ) -> BoxFuture<Result<Box<dyn RunningCapture>, CaptureFailure>> {
+        let started = self.inner.start(source, config, sink);
+        let gate = lock(&self.gate).take();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
+            started.await
+        })
+    }
+}
+
 fn source(width: u32, height: u32) -> PickedSource {
     PickedSource {
         surface: SurfaceDto::Monitor,
@@ -440,39 +480,7 @@ async fn a_capture_that_stops_on_its_own_closes_the_share_and_says_why_once() {
 
 #[tokio::test]
 async fn a_capture_that_starts_after_its_share_closed_is_stopped_at_once() {
-    /// A platform whose second start waits for the test.
-    struct Gated {
-        inner: FakePlatform,
-        gate: Mutex<Option<oneshot::Receiver<()>>>,
-    }
-    impl CapturePlatform for Gated {
-        fn pick(&self, surface: SurfaceDto) -> BoxFuture<Result<PickOutcome, CaptureFailure>> {
-            self.inner.pick(surface)
-        }
-        fn cancel_pick(&self) {
-            self.inner.cancel_pick();
-        }
-        fn start(
-            &self,
-            source: &PickedSource,
-            config: CaptureConfig,
-            sink: Arc<dyn CaptureSink>,
-        ) -> BoxFuture<Result<Box<dyn RunningCapture>, CaptureFailure>> {
-            let started = self.inner.start(source, config, sink);
-            let gate = lock(&self.gate).take();
-            Box::pin(async move {
-                if let Some(gate) = gate {
-                    let _ = gate.await;
-                }
-                started.await
-            })
-        }
-    }
-
-    let platform = Arc::new(Gated {
-        inner: FakePlatform::default(),
-        gate: Mutex::new(None),
-    });
+    let platform = Arc::new(Gated::default());
     let link: Arc<dyn ShareLink> = Arc::new(FakeLink::default());
     let share = NativeShare::start(
         Arc::clone(&platform) as Arc<dyn CapturePlatform>,
@@ -483,8 +491,7 @@ async fn a_capture_that_starts_after_its_share_closed_is_stopped_at_once() {
     )
     .await
     .unwrap();
-    let (open, gate) = oneshot::channel();
-    *lock(&platform.gate) = Some(gate);
+    let open = platform.hold_next_start();
     let updating = tokio::spawn({
         let share = Arc::clone(&share);
         async move {
@@ -696,6 +703,54 @@ async fn while_live_another_start_is_refused_before_any_picker() {
         ScreenShareErrorKind::AlreadyLive
     );
     assert!(entries(&platform.log).is_empty(), "no picker opened");
+}
+
+/// R02: the app locks while the capture starts: the capture stops before
+/// the share would go live, and nothing is held.
+#[tokio::test]
+async fn a_lock_while_the_capture_starts_stops_it_before_going_live() {
+    let (_directory, state) = open_state();
+    state
+        .create_account_with_password(Some("native lock password".to_owned()))
+        .await
+        .unwrap();
+    let platform = Arc::new(Gated::default());
+    let installed = state.screen_share.native.set(NativeCapturer::new(
+        Arc::clone(&platform) as Arc<dyn CapturePlatform>
+    ));
+    assert!(installed.is_ok());
+    platform
+        .inner
+        .queue_pick(Ok(PickOutcome::Picked(source(1_920, 1_080))));
+    let open = platform.hold_next_start();
+    let locking = async {
+        timeout(Duration::from_secs(5), async {
+            while entries(&platform.inner.log).len() < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the capture is starting");
+        state.app_lock().unwrap();
+        open.send(()).unwrap();
+    };
+    let (started, ()) = tokio::join!(
+        state.screen_share_start_native(start_input("monitor", false), sink()),
+        locking
+    );
+    assert!(matches!(
+        started,
+        Err(DesktopStateError::AppLock(AppLockErrorKind::Locked))
+    ));
+    assert_eq!(
+        entries(&platform.inner.log),
+        [
+            "pick Monitor",
+            "start 1 1920x1080 of 1920x1080 at 30 fps",
+            "stop 1",
+        ]
+    );
+    assert!(lock(&state.screen_share.share).is_none());
 }
 
 /// A live native share in `state`'s slot, numbered `generation`, fed by the
