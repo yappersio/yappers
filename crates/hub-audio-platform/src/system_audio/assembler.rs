@@ -19,7 +19,7 @@ const FRAME_US: u64 = 20_000;
 /// the frame under way, filled up with silence, and starts the next frame at
 /// its own time. Less than one frame ever waits.
 #[derive(Debug, Default)]
-pub struct FrameAssembler {
+pub(crate) struct FrameAssembler {
     pending: Vec<i16>,
     /// The capture time of the frame under way.
     start_us: u64,
@@ -28,15 +28,21 @@ pub struct FrameAssembler {
 }
 
 impl FrameAssembler {
-    /// Where the last packet ended, if one came.
-    pub const fn expected_us(&self) -> Option<u64> {
+    /// Where the last packet ended, if one came (the Windows loopback's).
+    #[cfg(any(target_os = "windows", test))]
+    pub(crate) const fn expected_us(&self) -> Option<u64> {
         self.next_us
     }
 
     /// Takes `samples`, interleaved stereo, captured from `at_us` on, and
     /// hands every frame they complete to `sink`. `false` once the sink
     /// refused one.
-    pub fn push(&mut self, samples: &[i16], at_us: u64, sink: &mut dyn SystemAudioSink) -> bool {
+    pub(crate) fn push(
+        &mut self,
+        samples: &[i16],
+        at_us: u64,
+        sink: &mut dyn SystemAudioSink,
+    ) -> bool {
         let follows = self
             .next_us
             .is_some_and(|next| next.abs_diff(at_us) <= GAP_TOLERANCE_US);

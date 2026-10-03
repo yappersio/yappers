@@ -25,8 +25,6 @@ pub use streams::{
     AudioCallbackReport, AudioDeviceSelection, AudioPlatformError, AudioSampleFormat,
     AudioStreamFault, DesktopAudioStreams, SelectedAudioDevices,
 };
-#[cfg(target_os = "macos")]
-pub use system_audio::FrameAssembler;
 pub use system_audio::{SystemAudioCapture, SystemAudioError, SystemAudioFrame, SystemAudioSink};
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 pub use worker::{

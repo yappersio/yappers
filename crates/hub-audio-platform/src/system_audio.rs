@@ -30,9 +30,6 @@ mod loopback;
 #[cfg(target_os = "macos")]
 mod tap;
 
-#[cfg(target_os = "macos")]
-pub use assembler::FrameAssembler;
-
 /// One 20 ms frame of what the system plays: 960 samples a channel at
 /// 48 kHz, left and right interleaved, at its capture time in microseconds,
 /// never zero.
