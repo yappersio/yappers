@@ -1,3 +1,4 @@
+import { anatomyClass } from "../anatomy";
 import type { ReactNode } from "react";
 
 import { HubVisuallyHidden } from "./HubVisuallyHidden";
@@ -24,7 +25,7 @@ export interface HubSkeletonProps {
 export function HubSkeleton({ shape = "line", width = "full", className }: HubSkeletonProps) {
   return (
     <span
-      className={["hub-skeleton", `hub-skeleton-${shape}`, `hub-skeleton-${width}`, className].filter(Boolean).join(" ")}
+      className={anatomyClass("skeleton", "item", ["hub-skeleton", `hub-skeleton-${shape}`, `hub-skeleton-${width}`, className].filter(Boolean).join(" "))}
       aria-hidden="true"
       data-scope="skeleton"
       data-part="item"
@@ -51,7 +52,7 @@ export interface HubSkeletonGroupProps {
 /** Wraps several `HubSkeleton` items so they share one opacity loop and one `aria-busy` region. */
 export function HubSkeletonGroup({ label, children, className }: HubSkeletonGroupProps) {
   return (
-    <span className={["hub-skeleton-group", className].filter(Boolean).join(" ")} aria-busy="true" data-scope="skeleton" data-part="group">
+    <span className={anatomyClass("skeleton", "group", ["hub-skeleton-group", className].filter(Boolean).join(" "))} aria-busy="true" data-scope="skeleton" data-part="group">
       <HubVisuallyHidden>{label}</HubVisuallyHidden>
       {children}
     </span>

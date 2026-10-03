@@ -51,8 +51,12 @@ export function ScopedChannelIconSection({
   }
 
   return (
-    <section data-scope="channel-icon" data-part="root" aria-label={form.channelIconLabel}>
-      <h3 data-scope="channel-icon" data-part="title">
+    <section data-scope="channel-icon" data-part="root" aria-label={form.channelIconLabel}
+      className="hub-has-scope hub-scope-channel-icon hub-has-part hub-part-root"
+    >
+      <h3 data-scope="channel-icon" data-part="title"
+        className="hub-has-scope hub-scope-channel-icon hub-has-part hub-part-title"
+      >
         {form.channelIconLabel}
       </h3>
       <ScopedIconField
@@ -72,6 +76,7 @@ export function ScopedChannelIconSection({
         data-part="message"
         data-type="caption"
         role={errorCode === null ? "status" : "alert"}
+        className="hub-has-scope hub-scope-channel-icon hub-has-part hub-part-message"
       >
         {saving !== null
           ? form.channelIconSaving

@@ -99,17 +99,17 @@ export function ScopedChannelHeader({
       data-scope="channel-header"
       data-part="root"
       data-private={channel.isPrivate ? "" : undefined}
-      data-read-only={readOnly ? "" : undefined}
+      data-read-only={readOnly ? "" : undefined} className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-root"
     >
       {effective.experience === "lens" && <ChannelPlace place={place} />}
-      <div data-scope="channel-header" data-part="heading">
-        <p data-scope="channel-header" data-part="kicker" data-type="micro">
+      <div data-scope="channel-header" data-part="heading" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-heading">
+        <p data-scope="channel-header" data-part="kicker" data-type="micro" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-kicker">
           <span data-numeric="" aria-hidden="true">
             {text.channelKicker(ordinal)}
           </span>
           {categoryName !== null && (
             <>
-              <span data-scope="channel-header" data-part="kicker-rule" aria-hidden="true">
+              <span data-scope="channel-header" data-part="kicker-rule" aria-hidden="true" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-kicker-rule">
                 {" // "}
               </span>
               <span lang={userTextLang(categoryName)} aria-hidden="true">
@@ -118,48 +118,48 @@ export function ScopedChannelHeader({
             </>
           )}
           {/* Relay's kicker ends with the channel's encryption. */}
-          <span data-scope="channel-header" data-part="kicker-rule" aria-hidden="true">
+          <span data-scope="channel-header" data-part="kicker-rule" aria-hidden="true" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-kicker-rule">
             {" // "}
           </span>
-          <Lock aria-hidden="true" size={10} data-scope="channel-header" data-part="kicker-icon" />
-          <span data-scope="channel-header" data-part="kicker-e2ee">
+          <Lock aria-hidden="true" size={10} data-scope="channel-header" data-part="kicker-icon" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-kicker-icon" />
+          <span data-scope="channel-header" data-part="kicker-e2ee" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-kicker-e2ee">
             {text.e2eeStatement}
           </span>
         </p>
-        <div data-scope="channel-header" data-part="title-row">
+        <div data-scope="channel-header" data-part="title-row" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-title-row">
           {ownIcon === null ? (
-            <Icon aria-hidden="true" size={20} data-scope="channel-header" data-part="icon" />
+            <Icon aria-hidden="true" size={20} data-scope="channel-header" data-part="icon" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-icon" />
           ) : (
-            <span data-scope="channel-header" data-part="icon" data-custom="" aria-hidden="true">
+            <span data-scope="channel-header" data-part="icon" data-custom="" aria-hidden="true" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-icon">
               <GameIcon id={ownIcon} size={20} />
             </span>
           )}
           {/* The typeface's own "#", for the skins whose concept sets it in type (Relay). */}
           {ownIcon === null && !channel.isPrivate && !readOnly && (
-            <span data-scope="channel-header" data-part="glyph" aria-hidden="true">
+            <span data-scope="channel-header" data-part="glyph" aria-hidden="true" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-glyph">
               #
             </span>
           )}
-          <h1 data-scope="channel-header" data-part="title" data-type="channel-title" data-truncate="" lang={lang}>
+          <h1 data-scope="channel-header" data-part="title" data-type="channel-title" data-truncate="" lang={lang} className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-title">
             {channel.name}
           </h1>
           {channel.isPrivate && (
-            <span data-scope="channel-header" data-part="label" data-kind="private" data-type="badge">
+            <span data-scope="channel-header" data-part="label" data-kind="private" data-type="badge" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-label">
               {text.privateLabel}
             </span>
           )}
           {readOnly && (
-            <span data-scope="channel-header" data-part="label" data-kind="read-only" data-type="badge">
+            <span data-scope="channel-header" data-part="label" data-kind="read-only" data-type="badge" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-label">
               {text.readOnlyLabel}
             </span>
           )}
         </div>
         {channel.topic !== null && <ScopedChannelTopic channelName={channel.name} topic={channel.topic} />}
       </div>
-      <div data-scope="channel-header" data-part="actions">
+      <div data-scope="channel-header" data-part="actions" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-actions">
         {effective.experience === "sky" && (
           <HubTooltip kind="description" content={text.channelE2eeTooltip}>
-            <span data-scope="channel-header" data-part="e2ee" role="img" tabIndex={0} aria-label={text.e2eeStatement}>
+            <span data-scope="channel-header" data-part="e2ee" role="img" tabIndex={0} aria-label={text.e2eeStatement} className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-e2ee">
               <Lock aria-hidden="true" size={12} />
               <span aria-hidden="true">{text.e2eeAbbreviation}</span>
             </span>
@@ -167,7 +167,7 @@ export function ScopedChannelHeader({
         )}
         {effective.experience === "pixel" && (
           <HubTooltip kind="label" content={text.e2eeStatement}>
-            <span data-scope="channel-header" data-part="e2ee" role="img" tabIndex={0} aria-label={text.e2eeStatement}>
+            <span data-scope="channel-header" data-part="e2ee" role="img" tabIndex={0} aria-label={text.e2eeStatement} className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-e2ee">
               <ShieldCheck aria-hidden="true" size={14} />
               <span aria-hidden="true">{text.e2eeShort}</span>
             </span>
@@ -183,11 +183,11 @@ export function ScopedChannelHeader({
           onSubmitted={onSearchSubmitted}
           onEnterResults={onEnterResults}
         />
-        <span data-scope="channel-header" data-part="tool" data-tool="mute">
+        <span data-scope="channel-header" data-part="tool" data-tool="mute" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool">
           <ChannelMuteToggle spaceId={spaceId} channelId={channel.channelId} />
         </span>
         {(channel.pinnedCount > 0 || pinsOpen) && (
-          <span data-scope="channel-header" data-part="tool" data-tool="pins">
+          <span data-scope="channel-header" data-part="tool" data-tool="pins" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool">
             <HubIconButton
               label={text.pinnedMessages}
               size="md"
@@ -197,7 +197,7 @@ export function ScopedChannelHeader({
             />
           </span>
         )}
-        <span data-scope="channel-header" data-part="tool" data-tool="shared">
+        <span data-scope="channel-header" data-part="tool" data-tool="shared" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool">
           <HubIconButton
             label={messages.sharedContent.open}
             size="md"
@@ -207,7 +207,7 @@ export function ScopedChannelHeader({
             onClick={onToggleShared}
           />
         </span>
-        <span data-scope="channel-header" data-part="tool" data-tool="members">
+        <span data-scope="channel-header" data-part="tool" data-tool="members" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool">
           <HubIconButton
             label={text.members}
             size="md"
@@ -224,8 +224,8 @@ export function ScopedChannelHeader({
 /** The header's shape while the Space's channel list loads (design-system 10.2). */
 export function ScopedChannelHeaderSkeleton() {
   return (
-    <div data-scope="channel-header" data-part="root" data-skeleton="">
-      <span data-scope="channel-header" data-part="skeleton">
+    <div data-scope="channel-header" data-part="root" data-skeleton="" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-root">
+      <span data-scope="channel-header" data-part="skeleton" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-skeleton">
         <HubSkeleton shape="circle" />
         <HubSkeleton width="medium" />
       </span>
@@ -237,7 +237,7 @@ export function ScopedChannelHeaderSkeleton() {
 function ChannelPlace({ place }: { place: PlaceRef }) {
   const art = usePlaceArt({ place, kind: "thumb", size: 176 });
   return (
-    <span data-scope="channel-header" data-part="place" aria-hidden="true">
+    <span data-scope="channel-header" data-part="place" aria-hidden="true" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-place">
       {art.status === "url" && <img src={art.url} alt="" draggable={false} />}
     </span>
   );

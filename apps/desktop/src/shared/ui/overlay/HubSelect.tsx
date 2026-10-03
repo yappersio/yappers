@@ -1,3 +1,4 @@
+import { anatomyProps } from "../anatomy";
 // Select (design-system 6.16): replaces every `<select>`. An APG select-only
 // combobox: DOM focus stays on the trigger, the highlighted option is
 // virtual focus, and `aria-selected` marks only the committed option. The
@@ -257,24 +258,24 @@ export function HubSelect({
       }}
       onPointerUp={(event) => {
         if (event.button === 0 && option.disabled !== true) commit(index);
-      }}
+      }} className="hub-has-scope hub-scope-select hub-has-part hub-part-item"
     >
       {hasLeading && (
-        <span data-scope="select" data-part="item-icon" aria-hidden="true">
+        <span data-scope="select" data-part="item-icon" aria-hidden="true" className="hub-has-scope hub-scope-select hub-has-part hub-part-item-icon">
           {option.leading}
         </span>
       )}
-      <span data-scope="select" data-part="item-text">
-        <span data-scope="select" data-part="item-label" data-truncate="">
+      <span data-scope="select" data-part="item-text" className="hub-has-scope hub-scope-select hub-has-part hub-part-item-text">
+        <span data-scope="select" data-part="item-label" data-truncate="" className="hub-has-scope hub-scope-select hub-has-part hub-part-item-label">
           {option.labelNode ?? option.label}
         </span>
         {option.description !== undefined && (
-          <span data-scope="select" data-part="item-description">
+          <span data-scope="select" data-part="item-description" className="hub-has-scope hub-scope-select hub-has-part hub-part-item-description">
             {option.description}
           </span>
         )}
       </span>
-      <span data-scope="select" data-part="item-indicator" aria-hidden="true">
+      <span data-scope="select" data-part="item-indicator" aria-hidden="true" className="hub-has-scope hub-scope-select hub-has-part hub-part-item-indicator">
         {index === selectedIndex && <Check size={16} />}
       </span>
     </div>
@@ -282,11 +283,13 @@ export function HubSelect({
 
   const content = (
     <div
-      {...(staticSpecimen ? { "data-side": "bottom", "data-align": "start", "data-positioned": "" } : floating.positionerProps)}
-      data-scope="select"
-      data-part="positioner"
-      data-width={width}
-      data-static={staticSpecimen ? "" : undefined}
+      {...anatomyProps("div", {
+...((staticSpecimen ? { "data-side": "bottom", "data-align": "start", "data-positioned": "" } : floating.positionerProps)),
+"data-scope": "select",
+"data-part": "positioner",
+"data-width": width,
+"data-static": staticSpecimen ? "" : undefined
+})}
     >
       <div
         id={listId}
@@ -301,17 +304,17 @@ export function HubSelect({
         data-align={staticSpecimen ? "start" : floating.align}
         data-icons={hasLeading ? "" : undefined}
         tabIndex={-1}
-        onPointerDown={(event) => event.preventDefault()}
+        onPointerDown={(event) => event.preventDefault()} className="hub-has-scope hub-scope-select hub-has-part hub-part-content"
       >
-        <div ref={viewportRef} data-scope="select" data-part="viewport">
+        <div ref={viewportRef} data-scope="select" data-part="viewport" className="hub-has-scope hub-scope-select hub-has-part hub-part-viewport">
           {loading ? (
-            <div data-scope="select" data-part="loading" aria-label={loadingLabel}>
+            <div data-scope="select" data-part="loading" aria-label={loadingLabel} className="hub-has-scope hub-scope-select hub-has-part hub-part-loading">
               {SKELETON_ROWS.map((row) => (
-                <span key={row} data-scope="select" data-part="skeleton" aria-hidden="true" />
+                <span key={row} data-scope="select" data-part="skeleton" aria-hidden="true" className="hub-has-scope hub-scope-select hub-has-part hub-part-skeleton" />
               ))}
             </div>
           ) : options.length === 0 ? (
-            <div data-scope="select" data-part="empty">
+            <div data-scope="select" data-part="empty" className="hub-has-scope hub-scope-select hub-has-part hub-part-empty">
               {emptyLabel}
             </div>
           ) : (
@@ -320,9 +323,9 @@ export function HubSelect({
                 item(row.option, row.index)
               ) : (
                 <Fragment key={`group-${row.label}`}>
-                  {index > 0 && <div data-scope="select" data-part="separator" role="separator" />}
-                  <div role="group" aria-labelledby={`${listId}-group-${index}`} data-scope="select" data-part="group">
-                    <div id={`${listId}-group-${index}`} data-scope="select" data-part="group-label">
+                  {index > 0 && <div data-scope="select" data-part="separator" role="separator" className="hub-has-scope hub-scope-select hub-has-part hub-part-separator" />}
+                  <div role="group" aria-labelledby={`${listId}-group-${index}`} data-scope="select" data-part="group" className="hub-has-scope hub-scope-select hub-has-part hub-part-group">
+                    <div id={`${listId}-group-${index}`} data-scope="select" data-part="group-label" className="hub-has-scope hub-scope-select hub-has-part hub-part-group-label">
                       {row.label}
                     </div>
                     {row.items.map((entry) => item(entry.option, entry.index))}
@@ -337,12 +340,12 @@ export function HubSelect({
   );
 
   return (
-    <div data-scope="select" data-part="root" data-size={size} data-stale={stale === undefined ? undefined : ""}>
+    <div data-scope="select" data-part="root" data-size={size} data-stale={stale === undefined ? undefined : ""} className="hub-has-scope hub-scope-select hub-has-part hub-part-root">
       <span
         id={labelId}
         data-scope="select"
         data-part="label"
-        data-visibility={labelVisibility === "hidden" ? "hidden" : undefined}
+        data-visibility={labelVisibility === "hidden" ? "hidden" : undefined} className="hub-has-scope hub-scope-select hub-has-part hub-part-label"
       >
         {label}
       </span>
@@ -398,20 +401,20 @@ export function HubSelect({
             setHighlighted(selectedIndex);
             setOpen(!open);
           }}
-          onKeyDown={onKeyDown}
+          onKeyDown={onKeyDown} className="hub-has-scope hub-scope-select hub-has-part hub-part-trigger"
         >
-          <span data-scope="select" data-part="value-icon" aria-hidden="true">
+          <span data-scope="select" data-part="value-icon" aria-hidden="true" className="hub-has-scope hub-scope-select hub-has-part hub-part-value-icon">
             {stale !== undefined ? <TriangleAlert size={16} /> : selected?.leading}
           </span>
-          <span data-scope="select" data-part="value" data-truncate="" data-placeholder={placeholderShown ? "" : undefined}>
+          <span data-scope="select" data-part="value" data-truncate="" data-placeholder={placeholderShown ? "" : undefined} className="hub-has-scope hub-scope-select hub-has-part hub-part-value">
             {valueNode}
             {stale !== undefined && (
-              <span data-scope="select" data-part="value-description">
+              <span data-scope="select" data-part="value-description" className="hub-has-scope hub-scope-select hub-has-part hub-part-value-description">
                 {stale.description}
               </span>
             )}
           </span>
-          <span data-scope="select" data-part="indicator" aria-hidden="true">
+          <span data-scope="select" data-part="indicator" aria-hidden="true" className="hub-has-scope hub-scope-select hub-has-part hub-part-indicator">
             <ChevronsUpDown size={16} />
           </span>
         </button>

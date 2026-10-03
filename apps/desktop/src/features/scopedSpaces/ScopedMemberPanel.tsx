@@ -244,16 +244,16 @@ export function ScopedMemberPanel({
       data-part="root"
       data-kind={dialect.kind}
       data-collapsed={collapsed ? "" : undefined}
-      aria-label={title}
+      aria-label={title} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-root"
     >
-      <header data-scope="space-members" data-part="header">
-        <div data-scope="space-members" data-part="heading">
+      <header data-scope="space-members" data-part="header" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-header">
+        <div data-scope="space-members" data-part="heading" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-heading">
           {experience === "relay" && spaceName !== "" && <SpaceKicker name={spaceName} />}
           {/* The overlay sheet already titles itself "Members": the echo steps aside there. */}
           <h2
             data-scope="space-members"
             data-part="title"
-            data-echo={title === text.memberPanelTitle ? "" : undefined}
+            data-echo={title === text.memberPanelTitle ? "" : undefined} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-title"
           >
             {title}
           </h2>
@@ -291,7 +291,7 @@ export function ScopedMemberPanel({
       </header>
 
       {finding && (
-        <div data-scope="space-members" data-part="find">
+        <div data-scope="space-members" data-part="find" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-find">
           <HubSearchField
             value={query}
             onValueChange={setQuery}
@@ -307,13 +307,13 @@ export function ScopedMemberPanel({
       )}
 
       {experience === "relay" && phase === "ready" && showPeersNote && (
-        <p data-scope="space-members" data-part="note">
+        <p data-scope="space-members" data-part="note" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-note">
           <b>{admin.waitingForPeers}</b> {admin.waitingForPeersDetail(spaceName)}
         </p>
       )}
 
       {phase === "ready" && moderationData?.status === "error" && (
-        <div data-scope="space-members" data-part="notice">
+        <div data-scope="space-members" data-part="notice" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-notice">
           <HubCallout tone="danger" icon={<TriangleAlert size={16} />} title={admin.moderationUnavailable}>
             {text.errorMessage(moderationData.errorCode)}
           </HubCallout>
@@ -321,7 +321,7 @@ export function ScopedMemberPanel({
       )}
 
       {relation.failure !== null && (
-        <div data-scope="space-members" data-part="notice">
+        <div data-scope="space-members" data-part="notice" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-notice">
           <HubCallout
             tone="danger"
             icon={<TriangleAlert size={16} />}
@@ -338,9 +338,9 @@ export function ScopedMemberPanel({
       )}
 
       {phase === "loading" && (
-        <div data-scope="space-members" data-part="skeleton" role="status" aria-label={text.memberPanelLoading}>
+        <div data-scope="space-members" data-part="skeleton" role="status" aria-label={text.memberPanelLoading} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-skeleton">
           {Array.from({ length: SKELETON_ROWS }, (_unused, index) => (
-            <div key={index} data-scope="space-members" data-part="skeleton-row" style={{ height: metrics.row }}>
+            <div key={index} data-scope="space-members" data-part="skeleton-row" style={{ height: metrics.row }} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-skeleton-row">
               <HubSkeleton shape="circle" />
               <HubSkeleton shape="line" width={index % 2 === 0 ? "medium" : "short"} />
             </div>
@@ -380,12 +380,12 @@ export function ScopedMemberPanel({
           after={
             <>
               {finding && items.length === 0 && (
-                <p data-scope="space-members" data-part="alone">
+                <p data-scope="space-members" data-part="alone" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-alone">
                   {admin.findNone}
                 </p>
               )}
               {!finding && members.length === 1 && (
-                <p data-scope="space-members" data-part="alone">
+                <p data-scope="space-members" data-part="alone" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-alone">
                   {admin.onlyYou}
                 </p>
               )}
@@ -424,9 +424,9 @@ export function ScopedMemberPanel({
 function SpaceKicker({ name }: { name: string }) {
   const { messages } = useI18n();
   return (
-    <p data-scope="space-members" data-part="kicker" aria-hidden="true">
+    <p data-scope="space-members" data-part="kicker" aria-hidden="true" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-kicker">
       <span>{messages.spaceAdmin.spaceKicker}</span>
-      <span data-scope="space-members" data-part="kicker-sep">
+      <span data-scope="space-members" data-part="kicker-sep" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-kicker-sep">
         //
       </span>
       <span lang={userTextLang(name)}>{name}</span>
@@ -482,7 +482,7 @@ function MembersCount({ experience, tally }: { experience: ExperienceId; tally: 
       data-scope="space-members"
       data-part="count"
       data-numeric=""
-      aria-label={online === null ? admin.membersCount(total) : admin.onlineAndTotal(online, total)}
+      aria-label={online === null ? admin.membersCount(total) : admin.onlineAndTotal(online, total)} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-count"
     >
       {content}
     </span>
@@ -515,10 +515,10 @@ function SectionHead({ experience, head }: { experience: ExperienceId; head: Mem
         data-part="head-glyph"
         data-section={section}
         style={roleColor === undefined ? undefined : { background: roleColor }}
-        aria-hidden="true"
+        aria-hidden="true" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-head-glyph"
       />
       {role?.badge != null && (
-        <span data-scope="space-members" data-part="head-badge">
+        <span data-scope="space-members" data-part="head-badge" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-head-badge">
           <ScopedRoleBadge badge={role.badge} roleName={role.name} color={roleColor} decorative />
         </span>
       )}
@@ -526,12 +526,12 @@ function SectionHead({ experience, head }: { experience: ExperienceId; head: Mem
         data-scope="space-members"
         data-part="head-text"
         data-role={role === null ? undefined : ""}
-        lang={role === null ? undefined : userTextLang(role.name)}
+        lang={role === null ? undefined : userTextLang(role.name)} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-head-text"
       >
         {word}
       </span>
-      <span data-scope="space-members" data-part="head-rule" aria-hidden="true" />
-      <span data-scope="space-members" data-part="head-count" data-numeric="">
+      <span data-scope="space-members" data-part="head-rule" aria-hidden="true" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-head-rule" />
+      <span data-scope="space-members" data-part="head-count" data-numeric="" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-head-count">
         {experience === "relay" ? pad2(count) : count}
       </span>
     </>
@@ -552,7 +552,7 @@ function PeersMap({ views, tally }: { views: readonly MemberView[]; tally: Membe
       data-scope="space-members"
       data-part="map"
       data-direct={tally.direct}
-      data-relayed={tally.relayed}
+      data-relayed={tally.relayed} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-map"
     >
       <LinkMap nodes={map.nodes} edges={map.edges} focusId={PEER_MAP_SELF_NODE} />
     </div>
@@ -589,15 +589,15 @@ function MembersFoot({
     case "offline": {
       const offline = views.filter((view) => view.presence === "offline");
       return (
-        <footer data-scope="space-members" data-part="foot" data-foot="offline">
+        <footer data-scope="space-members" data-part="foot" data-foot="offline" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-foot">
           {collapsed && offline.length > 0 && (
-            <div data-scope="space-members" data-part="offline-card">
-              <span data-scope="space-members" data-part="offline-faces" aria-hidden="true">
+            <div data-scope="space-members" data-part="offline-card" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-offline-card">
+              <span data-scope="space-members" data-part="offline-faces" aria-hidden="true" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-offline-faces">
                 {offline.slice(0, OFFLINE_FACES).map((view) => (
                   <HubAvatar key={view.accountId} seed={view.accountId} name={view.name} size="md" standalone={false} />
                 ))}
               </span>
-              <span data-scope="space-members" data-part="offline-text">
+              <span data-scope="space-members" data-part="offline-text" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-offline-text">
                 <b>{admin.offlineCount(offline.length)}</b>
                 {admin.offlineReach}
               </span>
@@ -613,14 +613,14 @@ function MembersFoot({
     }
     case "facts":
       return (
-        <footer data-scope="space-members" data-part="foot" data-foot="facts">
-          <p data-scope="space-members" data-part="foot-row" data-row="e2ee">
+        <footer data-scope="space-members" data-part="foot" data-foot="facts" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-foot">
+          <p data-scope="space-members" data-part="foot-row" data-row="e2ee" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-foot-row">
             <ShieldCheck aria-hidden="true" size={14} />
             <span>{admin.endToEnd}</span>
           </p>
-          <p data-scope="space-members" data-part="foot-row" data-row="space-id">
+          <p data-scope="space-members" data-part="foot-row" data-row="space-id" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-foot-row">
             <span>{admin.spaceIdLabel}</span>
-            <span data-scope="space-members" data-part="foot-mono" aria-label={spaceId}>
+            <span data-scope="space-members" data-part="foot-mono" aria-label={spaceId} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-foot-mono">
               {spaceIdGroups(spaceId)}
             </span>
           </p>
@@ -634,13 +634,13 @@ function MembersFoot({
     case "shelf":
       if (tally.online === null) return null;
       return (
-        <footer data-scope="space-members" data-part="foot" data-foot="shelf">
-          <section data-scope="space-members" data-part="sync-card" aria-label={admin.linkedPeers(linked)}>
-            <p data-scope="space-members" data-part="sync-title">
+        <footer data-scope="space-members" data-part="foot" data-foot="shelf" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-foot">
+          <section data-scope="space-members" data-part="sync-card" aria-label={admin.linkedPeers(linked)} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sync-card">
+            <p data-scope="space-members" data-part="sync-title" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sync-title">
               <RefreshCw aria-hidden="true" size={14} />
               <span>{admin.linkedPeers(linked)}</span>
             </p>
-            <p data-scope="space-members" data-part="sync-line">
+            <p data-scope="space-members" data-part="sync-line" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sync-line">
               {admin.shelfNote(tally.direct, tally.relayed)}
             </p>
           </section>
@@ -682,7 +682,7 @@ function ServiceFoot() {
   );
   const summary = useMemo(() => ({ network, mailbox, storageDegraded }), [mailbox, network, storageDegraded]);
   return (
-    <footer data-scope="space-members" data-part="foot" data-foot="service">
+    <footer data-scope="space-members" data-part="foot" data-foot="service" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-foot">
       <ContextCard network={summary} voiceLinks={null} devices={devices} />
     </footer>
   );
@@ -705,12 +705,12 @@ function NodeFoot({ spaceId, spaces }: { spaceId: string; spaces: readonly Scope
     [spaceId, spaces],
   );
   return (
-    <footer data-scope="space-members" data-part="foot" data-foot="node">
-      <span data-scope="space-members" data-part="foot-node" data-numeric="">
+    <footer data-scope="space-members" data-part="foot" data-foot="node" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-foot">
+      <span data-scope="space-members" data-part="foot-node" data-numeric="" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-foot-node">
         <span lang="en">{messages.spaceAdmin.relayBrand}</span>
         {code !== null && (
           <>
-            <span data-scope="space-members" data-part="kicker-sep">
+            <span data-scope="space-members" data-part="kicker-sep" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-kicker-sep">
               //
             </span>
             <span>{code}</span>
@@ -718,7 +718,7 @@ function NodeFoot({ spaceId, spaces }: { spaceId: string; spaces: readonly Scope
         )}
         {deviceId !== null && (
           <>
-            <span data-scope="space-members" data-part="kicker-sep">
+            <span data-scope="space-members" data-part="kicker-sep" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-kicker-sep">
               //
             </span>
             <span>{messages.voice.nodeLabel(voiceDeviceCode(deviceId))}</span>
@@ -756,7 +756,7 @@ export function MeshFoot({
       data-scope="space-members"
       data-part="foot"
       data-foot="mesh"
-      data-open={open ? "" : undefined}
+      data-open={open ? "" : undefined} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-foot"
     >
       <button
         type="button"
@@ -764,24 +764,24 @@ export function MeshFoot({
         data-part="mesh-summary"
         aria-expanded={open}
         aria-controls={open ? cardId : undefined}
-        onClick={onToggle}
+        onClick={onToggle} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-mesh-summary"
       >
         <MeshArt direct={direct} relayed={relayed} glyph />
-        <span data-scope="space-members" data-part="mesh-text">
-          <span data-scope="space-members" data-part="mesh-title">
+        <span data-scope="space-members" data-part="mesh-text" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-mesh-text">
+          <span data-scope="space-members" data-part="mesh-title" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-mesh-title">
             {admin.linkedPeers(linked)}
           </span>
           {linked > 0 && (
-            <span data-scope="space-members" data-part="mesh-fact">
+            <span data-scope="space-members" data-part="mesh-fact" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-mesh-fact">
               {admin.directCount(direct)}
             </span>
           )}
           {relayed > 0 && (
-            <span data-scope="space-members" data-part="mesh-fact" data-tone="relay">
+            <span data-scope="space-members" data-part="mesh-fact" data-tone="relay" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-mesh-fact">
               {admin.relayedCount(relayed)}
             </span>
           )}
-          <abbr data-scope="space-members" data-part="mesh-fact" title={admin.endToEnd}>
+          <abbr data-scope="space-members" data-part="mesh-fact" title={admin.endToEnd} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-mesh-fact">
             {messages.scopedSpaces.e2eeAbbreviation}
           </abbr>
         </span>
@@ -789,7 +789,7 @@ export function MeshFoot({
           aria-hidden="true"
           size={14}
           data-scope="space-members"
-          data-part="mesh-chevron"
+          data-part="mesh-chevron" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-mesh-chevron"
         />
       </button>
       {open && (
@@ -797,21 +797,21 @@ export function MeshFoot({
           id={cardId}
           data-scope="space-members"
           data-part="sync-card"
-          aria-label={admin.linkedPeers(linked)}
+          aria-label={admin.linkedPeers(linked)} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sync-card"
         >
           <MeshArt direct={direct} relayed={relayed} />
-          <div data-scope="space-members" data-part="sync-body">
-            <p data-scope="space-members" data-part="sync-line">
+          <div data-scope="space-members" data-part="sync-body" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sync-body">
+            <p data-scope="space-members" data-part="sync-line" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sync-line">
               <Zap aria-hidden="true" size={12} />
               {admin.directCount(direct)}
             </p>
             {relayed > 0 && (
-              <p data-scope="space-members" data-part="sync-line" data-tone="relay">
+              <p data-scope="space-members" data-part="sync-line" data-tone="relay" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sync-line">
                 <TriangleAlert aria-hidden="true" size={12} />
                 {admin.relayedCount(relayed)}
               </p>
             )}
-            <p data-scope="space-members" data-part="sync-line">
+            <p data-scope="space-members" data-part="sync-line" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sync-line">
               <ShieldCheck aria-hidden="true" size={12} />
               {admin.endToEnd}
             </p>
@@ -859,14 +859,14 @@ function MeshArt({
       data-size={glyph ? "glyph" : undefined}
       viewBox="0 0 100 104"
       aria-hidden="true"
-      focusable="false"
+      focusable="false" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-mesh"
     >
       {nodes.map((node, index) => (
         <path
           key={`edge-${index}`}
           d={`M50 52 L${node.x} ${node.y}`}
           data-part="mesh-edge"
-          data-relay={node.relay ? "" : undefined}
+          data-relay={node.relay ? "" : undefined} className="hub-has-part hub-part-mesh-edge"
         />
       ))}
       {nodes.map((node, index) => (
@@ -876,14 +876,14 @@ function MeshArt({
           cy={node.y}
           r={node.relay ? 4 : 4.5}
           data-part="mesh-node"
-          data-relay={node.relay ? "" : undefined}
+          data-relay={node.relay ? "" : undefined} className="hub-has-part hub-part-mesh-node"
         />
       ))}
-      <circle cx={50} cy={52} r={11} data-part="mesh-halo" />
-      <circle cx={50} cy={52} r={6.5} data-part="mesh-you" />
-      <circle cx={50} cy={52} r={2.6} data-part="mesh-core" />
+      <circle cx={50} cy={52} r={11} data-part="mesh-halo" className="hub-has-part hub-part-mesh-halo" />
+      <circle cx={50} cy={52} r={6.5} data-part="mesh-you" className="hub-has-part hub-part-mesh-you" />
+      <circle cx={50} cy={52} r={2.6} data-part="mesh-core" className="hub-has-part hub-part-mesh-core" />
       {!glyph && linked > count && (
-        <text x={98} y={102} textAnchor="end" data-part="mesh-more">
+        <text x={98} y={102} textAnchor="end" data-part="mesh-more" className="hub-has-part hub-part-mesh-more">
           {`+${linked - count}`}
         </text>
       )}
@@ -907,7 +907,7 @@ function InviteButton({
     <>
       <button
         type="button"
-        className="hub-icon-button"
+        className="hub-icon-button hub-has-scope hub-scope-icon-button hub-has-part hub-part-root"
         data-scope="icon-button"
         data-part="root"
         data-size="sm"
@@ -917,7 +917,7 @@ function InviteButton({
         aria-haspopup="dialog"
         onClick={() => setOpen(true)}
       >
-        <span data-scope="icon-button" data-part="icon" aria-hidden="true">
+        <span data-scope="icon-button" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-icon-button hub-has-part hub-part-icon">
           <UserPlus size={18} />
         </span>
       </button>

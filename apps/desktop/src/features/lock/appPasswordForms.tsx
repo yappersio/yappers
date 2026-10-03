@@ -119,7 +119,9 @@ export function SetPasswordForm({ onDone }: { onDone(message: string): void }) {
   }
 
   return (
-    <form noValidate onSubmit={(event) => void submit(event)} data-scope="app-password" data-part="form">
+    <form noValidate onSubmit={(event) => void submit(event)} data-scope="app-password" data-part="form"
+      className="hub-has-scope hub-scope-app-password hub-has-part hub-part-form"
+    >
       <NewPasswordFields
         password={password}
         repeat={repeat}
@@ -136,7 +138,9 @@ export function SetPasswordForm({ onDone }: { onDone(message: string): void }) {
         disabled={pending}
       />
       <OutcomeLine line={outcome.line} announced={outcome.announced} />
-      <div data-scope="app-password" data-part="actions">
+      <div data-scope="app-password" data-part="actions"
+        className="hub-has-scope hub-scope-app-password hub-has-part hub-part-actions"
+      >
         <HubButton type="submit" variant="primary" busy={pending} disabled={outcome.waitMs > 0}>
           {text.settings.setAction}
         </HubButton>
@@ -174,7 +178,9 @@ export function ChangePasswordForm({ onDone }: { onDone(message: string): void }
   }
 
   return (
-    <form noValidate onSubmit={(event) => void submit(event)} data-scope="app-password" data-part="form">
+    <form noValidate onSubmit={(event) => void submit(event)} data-scope="app-password" data-part="form"
+      className="hub-has-scope hub-scope-app-password hub-has-part hub-part-form"
+    >
       <HubField label={text.fields.currentLabel} messageLines={1}>
         <HubSecretField
           value={current}
@@ -203,7 +209,9 @@ export function ChangePasswordForm({ onDone }: { onDone(message: string): void }
         disabled={pending}
       />
       <OutcomeLine line={outcome.line} announced={outcome.announced} />
-      <div data-scope="app-password" data-part="actions">
+      <div data-scope="app-password" data-part="actions"
+        className="hub-has-scope hub-scope-app-password hub-has-part hub-part-actions"
+      >
         <HubButton type="submit" variant="primary" busy={pending} disabled={outcome.waitMs > 0}>
           {text.settings.changeAction}
         </HubButton>
@@ -231,7 +239,9 @@ export function RemovePasswordForm({ onDone }: { onDone(message: string): void }
   }
 
   return (
-    <form noValidate onSubmit={(event) => void submit(event)} data-scope="app-password" data-part="form">
+    <form noValidate onSubmit={(event) => void submit(event)} data-scope="app-password" data-part="form"
+      className="hub-has-scope hub-scope-app-password hub-has-part hub-part-form"
+    >
       <HubField label={text.fields.currentLabel} messageLines={1}>
         <HubSecretField
           value={current}
@@ -245,7 +255,9 @@ export function RemovePasswordForm({ onDone }: { onDone(message: string): void }
         />
       </HubField>
       <OutcomeLine line={outcome.line} announced={outcome.announced} />
-      <div data-scope="app-password" data-part="actions">
+      <div data-scope="app-password" data-part="actions"
+        className="hub-has-scope hub-scope-app-password hub-has-part hub-part-actions"
+      >
         <HubButton type="submit" variant="danger" busy={pending} disabled={outcome.waitMs > 0}>
           {text.settings.removeAction}
         </HubButton>

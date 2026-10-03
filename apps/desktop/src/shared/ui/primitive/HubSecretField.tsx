@@ -53,7 +53,9 @@ export const HubSecretField = forwardRef<HTMLInputElement, HubSecretFieldProps>(
         // anatomy (data-scope="icon-button") stays intact for its own skin
         // rules, and `[data-scope="secret-field"] [data-part="reveal"]`
         // still reaches this exact button for the ones that need to.
-        <span data-scope="secret-field" data-part="reveal">
+        <span data-scope="secret-field" data-part="reveal"
+          className="hub-has-scope hub-scope-secret-field hub-has-part hub-part-reveal"
+        >
           <HubIconButton
             label={revealLabel}
             pressed={revealed}

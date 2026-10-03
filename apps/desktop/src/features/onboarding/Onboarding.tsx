@@ -163,14 +163,19 @@ export function Onboarding({
       }
       feedbackLines={3}
     >
-      <div data-scope="onboarding" data-part="choices">
+      <div data-scope="onboarding" data-part="choices"
+        className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choices"
+      >
         <section
           data-scope="onboarding"
           data-part="choice"
           data-kind="create"
           aria-labelledby={createTitleId}
+          className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice"
         >
-          <span data-scope="onboarding" data-part="choice-icon" aria-hidden="true">
+          <span data-scope="onboarding" data-part="choice-icon" aria-hidden="true"
+            className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice-icon"
+          >
             <Plus size={22} />
           </span>
           <h2
@@ -178,13 +183,18 @@ export function Onboarding({
             data-scope="onboarding"
             data-part="choice-title"
             data-type="panel-title"
+            className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice-title"
           >
             {copy.createTitle}
           </h2>
-          <p data-scope="onboarding" data-part="choice-copy" data-type="body">
+          <p data-scope="onboarding" data-part="choice-copy" data-type="body"
+            className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice-copy"
+          >
             {copy.createDescription}
           </p>
-          <div data-scope="onboarding" data-part="choice-actions">
+          <div data-scope="onboarding" data-part="choice-actions"
+            className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice-actions"
+          >
             <HubButton variant="primary" size="lg" disabled={busy} onClick={create}>
               {copy.createAccount}
             </HubButton>
@@ -195,8 +205,11 @@ export function Onboarding({
           data-part="choice"
           data-kind="existing"
           aria-labelledby={existingTitleId}
+          className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice"
         >
-          <span data-scope="onboarding" data-part="choice-icon" aria-hidden="true">
+          <span data-scope="onboarding" data-part="choice-icon" aria-hidden="true"
+            className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice-icon"
+          >
             <KeyRound size={22} />
           </span>
           <h2
@@ -204,13 +217,18 @@ export function Onboarding({
             data-scope="onboarding"
             data-part="choice-title"
             data-type="panel-title"
+            className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice-title"
           >
             {copy.existingTitle}
           </h2>
-          <p data-scope="onboarding" data-part="choice-copy" data-type="body">
+          <p data-scope="onboarding" data-part="choice-copy" data-type="body"
+            className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice-copy"
+          >
             {copy.existingDescription}
           </p>
-          <div data-scope="onboarding" data-part="choice-actions">
+          <div data-scope="onboarding" data-part="choice-actions"
+            className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-choice-actions"
+          >
             <HubButton
               size="lg"
               icon={<KeyRound aria-hidden="true" size={18} />}

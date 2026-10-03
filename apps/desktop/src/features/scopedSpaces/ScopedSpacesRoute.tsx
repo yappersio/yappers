@@ -223,7 +223,9 @@ export function ScopedSpacesRoute({
   }, [accountId, showDashboard]);
 
   return (
-    <div data-scope="spaces-route" data-part="root" data-edge={showDashboard ? "dashboard" : edge?.kind}>
+    <div data-scope="spaces-route" data-part="root" data-edge={showDashboard ? "dashboard" : edge?.kind}
+      className="hub-has-scope hub-scope-spaces-route hub-has-part hub-part-root"
+    >
       {showDashboard && <ScopedSpacesDashboard accountId={accountId} spaces={dashboardSpaces}
         contacts={contacts} localName={localName}
         loading={dashboardEntry === null || dashboardEntry.status === "loading" || dashboardEntry.status === "refreshing"}
@@ -234,7 +236,9 @@ export function ScopedSpacesRoute({
         <>
           <NavSlot label={text.railTitle}>
             {edge.kind === "no-spaces" && (
-              <p data-scope="spaces-route" data-part="nav-note" data-type="body">
+              <p data-scope="spaces-route" data-part="nav-note" data-type="body"
+                className="hub-has-scope hub-scope-spaces-route hub-has-part hub-part-nav-note"
+              >
                 {text.noSpacesNavNote}
               </p>
             )}
@@ -242,7 +246,9 @@ export function ScopedSpacesRoute({
           <ScopedSpacesEmpty edge={edge} accountId={accountId} />
         </>
       )}
-      <div ref={setParking} data-scope="spaces-route" data-part="parking" hidden />
+      <div ref={setParking} data-scope="spaces-route" data-part="parking" hidden
+        className="hub-has-scope hub-scope-spaces-route hub-has-part hub-part-parking"
+      />
       <SceneParkingContext.Provider value={parking}>
         {selection.kind !== "invalid" && scenes.map(sceneFor)}
       </SceneParkingContext.Provider>

@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../shared/ui/anatomy";
 import { useLayoutEffect, useState } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -50,14 +51,14 @@ export function ScopedChannelTopic({ channelName, topic }: { channelName: string
   const [element, setElement] = useState<HTMLElement | null>(null);
   const clipped = useClipped(element, line);
   const text = (
-    <span ref={setElement} data-scope="channel-header" data-part="topic-text">
+    <span ref={setElement} data-scope="channel-header" data-part="topic-text" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-topic-text">
       {line}
     </span>
   );
 
   if (!scopedTopicNeedsExpanding(topic, clipped)) {
     return (
-      <p data-scope="channel-header" data-part="topic" data-type="caption" lang={lang}>
+      <p data-scope="channel-header" data-part="topic" data-type="caption" lang={lang} className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-topic">
         {text}
       </p>
     );
@@ -71,20 +72,22 @@ export function ScopedChannelTopic({ channelName, topic }: { channelName: string
       trigger={{
         render: (props) => (
           <button
-            {...props}
-            data-scope="channel-header"
-            data-part="topic"
-            data-type="caption"
-            data-expandable=""
-            lang={lang}
-            aria-label={`${line}. ${manage.channelTopicShow}`}
+            {...anatomyProps("button", {
+...(props),
+"data-scope": "channel-header",
+"data-part": "topic",
+"data-type": "caption",
+"data-expandable": "",
+"lang": lang,
+"aria-label": `${line}. ${manage.channelTopicShow}`
+})}
           >
             {text}
           </button>
         ),
       }}
       renderContent={() => (
-        <p data-scope="channel-header" data-part="topic-full" data-type="body" lang={lang}>
+        <p data-scope="channel-header" data-part="topic-full" data-type="body" lang={lang} className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-topic-full">
           {topic}
         </p>
       )}

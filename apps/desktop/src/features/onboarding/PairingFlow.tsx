@@ -162,7 +162,9 @@ export function PairingFlow({
 function ErrorLine({ error }: { error: string | null }) {
   if (error === null) return null;
   return (
-    <p data-scope="onboarding" data-part="error" data-type="caption" role="alert">
+    <p data-scope="onboarding" data-part="error" data-type="caption" role="alert"
+      className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-error"
+    >
       {error}
     </p>
   );
@@ -224,9 +226,13 @@ function WaitingPairing({
       feedback={<ErrorLine error={error} />}
       actions={cancel}
     >
-      <div data-scope="pairing" data-part="code" data-state={expired ? "expired" : "live"}>
+      <div data-scope="pairing" data-part="code" data-state={expired ? "expired" : "live"}
+        className="hub-has-scope hub-scope-pairing hub-has-part hub-part-code"
+      >
         {expired ? (
-          <div data-scope="pairing" data-part="expired" role="status">
+          <div data-scope="pairing" data-part="expired" role="status"
+            className="hub-has-scope hub-scope-pairing hub-has-part hub-part-expired"
+          >
             <span data-type="panel-title">{copy.codeExpired}</span>
             <span data-type="caption">{copy.waitingForNewState}</span>
           </div>
@@ -234,10 +240,14 @@ function WaitingPairing({
           <HubQrFrame value={code} label={copy.pairingQrCode} size={QR_SIZE} />
         )}
       </div>
-      <div data-scope="pairing" data-part="meta">
+      <div data-scope="pairing" data-part="meta"
+        className="hub-has-scope hub-scope-pairing hub-has-part hub-part-meta"
+      >
         {expired ? null : (
           <>
-            <p data-scope="pairing" data-part="countdown" data-type="meta" data-numeric="">
+            <p data-scope="pairing" data-part="countdown" data-type="meta" data-numeric=""
+              className="hub-has-scope hub-scope-pairing hub-has-part hub-part-countdown"
+            >
               {copy.expiresIn(formatPairingCountdown(secondsLeft))}
             </p>
             <HubCopyField
@@ -253,7 +263,7 @@ function WaitingPairing({
       <p
         data-scope="pairing"
         data-part="announce"
-        className="hub-visually-hidden"
+        className="hub-visually-hidden hub-has-scope hub-scope-pairing hub-has-part hub-part-announce"
         aria-live="polite"
       >
         {announcement === null ? "" : copy.pairingExpiryAnnouncement(announcement)}
@@ -299,16 +309,32 @@ function PairingProgress({
  */
 function PairingMotif({ state }: { state: "running" | "paused" }) {
   return (
-    <div data-scope="pairing-motif" data-part="root" data-state={state} aria-hidden="true">
-      <span data-scope="pairing-motif" data-part="track" />
-      <span data-scope="pairing-motif" data-part="end" data-end="this">
-        <i data-scope="pairing-motif" data-part="focus" />
+    <div data-scope="pairing-motif" data-part="root" data-state={state} aria-hidden="true"
+      className="hub-has-scope hub-scope-pairing-motif hub-has-part hub-part-root"
+    >
+      <span data-scope="pairing-motif" data-part="track"
+        className="hub-has-scope hub-scope-pairing-motif hub-has-part hub-part-track"
+      />
+      <span data-scope="pairing-motif" data-part="end" data-end="this"
+        className="hub-has-scope hub-scope-pairing-motif hub-has-part hub-part-end"
+      >
+        <i data-scope="pairing-motif" data-part="focus"
+          className="hub-has-scope hub-scope-pairing-motif hub-has-part hub-part-focus"
+        />
       </span>
-      <span data-scope="pairing-motif" data-part="end" data-end="other">
-        <i data-scope="pairing-motif" data-part="focus" />
+      <span data-scope="pairing-motif" data-part="end" data-end="other"
+        className="hub-has-scope hub-scope-pairing-motif hub-has-part hub-part-end"
+      >
+        <i data-scope="pairing-motif" data-part="focus"
+          className="hub-has-scope hub-scope-pairing-motif hub-has-part hub-part-focus"
+        />
       </span>
-      <span data-scope="pairing-motif" data-part="traveller" />
-      <span data-scope="pairing-motif" data-part="base" />
+      <span data-scope="pairing-motif" data-part="traveller"
+        className="hub-has-scope hub-scope-pairing-motif hub-has-part hub-part-traveller"
+      />
+      <span data-scope="pairing-motif" data-part="base"
+        className="hub-has-scope hub-scope-pairing-motif hub-has-part hub-part-base"
+      />
     </div>
   );
 }
@@ -335,7 +361,9 @@ function PairingResult({
       lead={<p>{detail}</p>}
       feedback={
         <>
-          <p data-scope="onboarding" data-part="code" data-type="micro">
+          <p data-scope="onboarding" data-part="code" data-type="micro"
+            className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-code"
+          >
             {messages.onboarding.diagnosticCode(code)}
           </p>
           <ErrorLine error={error} />

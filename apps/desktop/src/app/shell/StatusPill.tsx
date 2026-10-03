@@ -186,16 +186,27 @@ export function StatusPill({
           origin: "activity-trigger",
         })
       }
+      className="hub-has-scope hub-scope-status-pill hub-has-part hub-part-root"
     >
-      <span data-scope="status-pill" data-part="indicator" aria-hidden="true">
-        {refreshing ? <HubSpinner size={12} /> : <span data-scope="status-pill" data-part="dot" />}
+      <span data-scope="status-pill" data-part="indicator" aria-hidden="true"
+        className="hub-has-scope hub-scope-status-pill hub-has-part hub-part-indicator"
+      >
+        {refreshing ? <HubSpinner size={12} /> : <span data-scope="status-pill" data-part="dot"
+          className="hub-has-scope hub-scope-status-pill hub-has-part hub-part-dot"
+        />}
       </span>
-      <span data-scope="status-pill" data-part="label" data-type="meta" data-truncate="" aria-hidden="true">
+      <span data-scope="status-pill" data-part="label" data-type="meta" data-truncate="" aria-hidden="true"
+        className="hub-has-scope hub-scope-status-pill hub-has-part hub-part-label"
+      >
         <span>{label}</span>
       </span>
       {shownDetails.map((part) => (
-        <span key={part.shown} data-scope="status-pill" data-part="detail" aria-hidden="true">
-          <span data-scope="status-pill" data-part="separator">
+        <span key={part.shown} data-scope="status-pill" data-part="detail" aria-hidden="true"
+          className="hub-has-scope hub-scope-status-pill hub-has-part hub-part-detail"
+        >
+          <span data-scope="status-pill" data-part="separator"
+            className="hub-has-scope hub-scope-status-pill hub-has-part hub-part-separator"
+          >
             {"//"}
           </span>
           {part.shown}
@@ -204,12 +215,22 @@ export function StatusPill({
     </button>
   );
   return (
-    <span data-scope="status-pill" data-part="cell">
-      <span data-scope="status-pill" data-part="sizer" aria-hidden="true">
-        <span data-scope="status-pill" data-part="indicator" />
-        <span data-scope="status-pill" data-part="label" data-type="meta">
+    <span data-scope="status-pill" data-part="cell"
+      className="hub-has-scope hub-scope-status-pill hub-has-part hub-part-cell"
+    >
+      <span data-scope="status-pill" data-part="sizer" aria-hidden="true"
+        className="hub-has-scope hub-scope-status-pill hub-has-part hub-part-sizer"
+      >
+        <span data-scope="status-pill" data-part="indicator"
+          className="hub-has-scope hub-scope-status-pill hub-has-part hub-part-indicator"
+        />
+        <span data-scope="status-pill" data-part="label" data-type="meta"
+          className="hub-has-scope hub-scope-status-pill hub-has-part hub-part-label"
+        >
           {stack.map((word) => (
-            <span key={word} data-scope="status-pill" data-part="word">
+            <span key={word} data-scope="status-pill" data-part="word"
+              className="hub-has-scope hub-scope-status-pill hub-has-part hub-part-word"
+            >
               {word}
             </span>
           ))}

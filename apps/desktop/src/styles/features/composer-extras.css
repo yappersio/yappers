@@ -9,7 +9,7 @@
 /* ------------------------------------------------------------------------------------------ */
 /* Shared local emoji artwork: one reserved text advance, with copyable Unicode beneath it. */
 
-[data-scope="emoji-glyph"][data-part="root"] {
+.hub-scope-emoji-glyph.hub-part-root {
   position: relative;
   display: inline-block;
   flex: none;
@@ -19,7 +19,7 @@
   line-height: 1;
 }
 
-[data-scope="emoji-glyph"][data-part="unicode"] {
+.hub-scope-emoji-glyph.hub-part-unicode {
   display: inline-block;
   inline-size: 100%;
   block-size: 100%;
@@ -29,9 +29,9 @@
   line-height: 1;
 }
 
-[data-scope="emoji-glyph"]:is([data-state="text"], [data-state="failed"]) > [data-part="unicode"] { opacity: 1; }
+.hub-scope-emoji-glyph:is([data-state="text"], [data-state="failed"]) > .hub-part-unicode { opacity: 1; }
 
-[data-scope="emoji-glyph"]:is([data-part="art"], [data-part="swatch"]) {
+.hub-scope-emoji-glyph:is(.hub-part-art, .hub-part-swatch) {
   position: absolute;
   inset: 0;
   display: block;
@@ -41,12 +41,12 @@
   user-select: none;
 }
 
-[data-scope="emoji-glyph"][data-part="swatch"] {
+.hub-scope-emoji-glyph.hub-part-swatch {
   border-radius: 0.15em;
   box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
 }
 
-[data-scope="emoji-glyph"][data-part="root"]:is([data-state="idle"], [data-state="loading"])::before {
+.hub-scope-emoji-glyph.hub-part-root:is([data-state="idle"], [data-state="loading"])::before {
   content: "";
   position: absolute;
   inset: 0.1em;
@@ -58,11 +58,11 @@
 /* ------------------------------------------------------------------------------------------ */
 /* After the input: the emoji button between the input and the send box                        */
 
-[data-scope="composer"][data-part="bar"][data-trailing] {
+.hub-scope-composer.hub-part-bar[data-trailing] {
   grid-template-columns: auto minmax(0, 1fr) auto auto;
 }
 
-[data-scope="composer"][data-part="trailing"] {
+.hub-scope-composer.hub-part-trailing {
   grid-column: 3;
   display: grid;
   place-items: center;
@@ -70,65 +70,65 @@
   block-size: var(--hub-composer-send-size);
 }
 
-[data-scope="composer"][data-part="bar"][data-trailing] > [data-part="send-slot"] {
+.hub-scope-composer.hub-part-bar[data-trailing] > .hub-part-send-slot {
   grid-column: 4;
 }
 
-[data-scope="composer"][data-part="trailing"] [data-scope="icon-button"][data-part="root"] {
+.hub-scope-composer.hub-part-trailing .hub-scope-icon-button.hub-part-root {
   inline-size: 100%;
   block-size: 100%;
   color: var(--hub-text-secondary);
 }
 
-[data-scope="composer"][data-part="trailing"] [data-scope="icon-button"][data-part="root"]:is(:hover, [data-state="open"]) {
+.hub-scope-composer.hub-part-trailing .hub-scope-icon-button.hub-part-root:is(:hover, [data-state="open"]) {
   color: var(--hub-text-primary);
 }
 
 /* The concepts that write their encryption statement beside Send keep it clear of the emoji button. */
-[data-scope="space-composer"][data-part="root"]:has([data-scope="composer"][data-part="bar"][data-trailing])
-  [data-scope="chat-security"][data-part="root"][data-placement="bar"] {
+.hub-scope-space-composer.hub-part-root:has(.hub-scope-composer.hub-part-bar[data-trailing])
+  .hub-scope-chat-security.hub-part-root[data-placement="bar"] {
   inset-inline-end: calc(var(--chat-security-bar-end, 60px) + var(--hub-composer-send-size, 36px) + 4px);
 }
 
 /* ------------------------------------------------------------------------------------------ */
 /* The reply strip: the edit strip's shape, told apart by its icon and a quiet accent edge      */
 
-[data-scope="composer"][data-part="context"][data-kind="reply"] [data-part="context-title"] {
+.hub-scope-composer.hub-part-context[data-kind="reply"] .hub-part-context-title {
   color: var(--hub-accent-ink);
 }
 
 /* ------------------------------------------------------------------------------------------ */
 /* The @mention list: the combobox surface, with a picture in each row                          */
 
-[data-scope="combobox"][data-part="content"][data-variant="mention"] {
+.hub-scope-combobox.hub-part-content[data-variant="mention"] {
   min-width: min(var(--hub-anchor-width, 22rem), 26rem);
   max-width: min(28rem, var(--hub-available-width, 28rem));
 }
 
-[data-scope="combobox"][data-part="item"][data-variant="mention"] {
+.hub-scope-combobox.hub-part-item[data-variant="mention"] {
   grid-template-columns: auto minmax(0, 1fr) auto;
   column-gap: var(--hub-space-2-5);
 }
 
-[data-scope="combobox"][data-part="item-avatar"] {
+.hub-scope-combobox.hub-part-item-avatar {
   display: grid;
   place-items: center;
 }
 
-[data-scope="combobox"][data-variant="mention"] [data-part="item-text"] {
+.hub-scope-combobox[data-variant="mention"] .hub-part-item-text {
   color: var(--hub-text-primary);
 }
 
-[data-scope="combobox"][data-part="item-status"] {
+.hub-scope-combobox.hub-part-item-status {
   color: var(--hub-positive-ink);
   white-space: nowrap;
 }
 
-[data-scope="combobox"][data-suggestion-kind="emoji"] [data-part="item-text"] {
+.hub-scope-combobox[data-suggestion-kind="emoji"] .hub-part-item-text {
   display: block;
 }
 
-[data-scope="combobox"][data-part="item-emoji"] {
+.hub-scope-combobox.hub-part-item-emoji {
   display: grid;
   place-items: center;
   inline-size: var(--hub-space-8);
@@ -136,7 +136,7 @@
   font: 24px/1 var(--hub-font-emoji, sans-serif);
 }
 
-[data-scope="combobox"][data-part="item-emoji-name"] {
+.hub-scope-combobox.hub-part-item-emoji-name {
   display: block;
   color: var(--hub-text-tertiary);
   overflow: hidden;
@@ -144,7 +144,7 @@
   white-space: nowrap;
 }
 
-[data-scope="combobox"][data-part="emoji-loading"] {
+.hub-scope-combobox.hub-part-emoji-loading {
   display: grid;
   place-items: center;
   gap: var(--hub-space-2);
@@ -157,19 +157,19 @@
 /* The emoji picker: a search field over the recent emoji and the whole set, in rows of eight   */
 
 /* Dense emoji surfaces need an opaque sheet; skins keep their borders and clipped surfaces. */
-[data-scope="popover"][data-part="content"]:has([data-scope="emoji-picker"][data-part="root"]),
-[data-scope="combobox"][data-part="content"][data-suggestion-kind="emoji"] {
+.hub-scope-popover.hub-part-content:has(.hub-scope-emoji-picker.hub-part-root),
+.hub-scope-combobox.hub-part-content[data-suggestion-kind="emoji"] {
   --hub-surface-overlay: var(--hub-surface-overlay-solid);
 }
 
-[data-scope="emoji-picker"][data-part="root"] {
+.hub-scope-emoji-picker.hub-part-root {
   display: grid;
   gap: var(--hub-space-2-5);
   min-inline-size: 0;
 }
 
 /* The count of results, for assistive technology only. */
-[data-scope="emoji-picker"][data-part="results"] {
+.hub-scope-emoji-picker.hub-part-results {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
@@ -178,7 +178,7 @@
   white-space: nowrap;
 }
 
-[data-scope="emoji-picker"][data-part="scroll"] {
+.hub-scope-emoji-picker.hub-part-scroll {
   block-size: 252px;
   max-block-size: clamp(126px, calc(var(--hub-available-height, 500px) - 200px), 252px);
   overflow-y: auto;
@@ -187,9 +187,9 @@
   contain: layout paint;
 }
 
-[data-scope="emoji-picker"][data-part="virtual-space"] { position: relative; }
+.hub-scope-emoji-picker.hub-part-virtual-space { position: relative; }
 
-[data-scope="emoji-picker"][data-part="row"] {
+.hub-scope-emoji-picker.hub-part-row {
   position: absolute;
   inset-block-start: 0;
   inset-inline: 0;
@@ -198,9 +198,9 @@
   gap: 2px;
 }
 
-[data-scope="emoji-picker"][data-part="cell"] { min-inline-size: 0; padding: 1px; }
+.hub-scope-emoji-picker.hub-part-cell { min-inline-size: 0; padding: 1px; }
 
-[data-scope="emoji-picker"][data-part="categories"] {
+.hub-scope-emoji-picker.hub-part-categories {
   display: flex;
   align-items: center;
   min-block-size: 32px;
@@ -208,13 +208,13 @@
   overflow-x: auto;
 }
 
-[data-scope="emoji-picker"][data-part="categories"] [data-scope="toolbar"] { gap: 1px; }
+.hub-scope-emoji-picker.hub-part-categories .hub-scope-toolbar { gap: 1px; }
 
-[data-scope="emoji-picker"][data-part="tones"] [data-scope="segmented"] { inline-size: 100%; }
+.hub-scope-emoji-picker.hub-part-tones .hub-scope-segmented { inline-size: 100%; }
 
-[data-scope="emoji-picker"][data-part="tones"] [data-part="item-label"] { font-size: 20px; }
+.hub-scope-emoji-picker.hub-part-tones .hub-part-item-label { font-size: 20px; }
 
-[data-scope="emoji-picker"][data-part="heading"] {
+.hub-scope-emoji-picker.hub-part-heading {
   display: flex;
   align-items: center;
   gap: var(--hub-space-2);
@@ -223,13 +223,13 @@
   color: var(--hub-text-secondary);
 }
 
-[data-scope="emoji-picker"][data-part="heading"] > span {
+.hub-scope-emoji-picker.hub-part-heading > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-[data-scope="emoji-picker"][data-part="loading"] {
+.hub-scope-emoji-picker.hub-part-loading {
   display: grid;
   place-content: center;
   justify-items: center;
@@ -239,7 +239,7 @@
   color: var(--hub-text-secondary);
 }
 
-[data-scope="emoji-picker"][data-part="preview"] {
+.hub-scope-emoji-picker.hub-part-preview {
   display: grid;
   grid-template-columns: 32px minmax(0, 1fr) auto;
   align-items: center;
@@ -249,26 +249,26 @@
   border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
 }
 
-[data-scope="emoji-picker"][data-part="preview-glyph"] { font-size: 28px; }
+.hub-scope-emoji-picker.hub-part-preview-glyph { font-size: 28px; }
 
-[data-scope="emoji-picker"][data-part="preview-copy"] {
+.hub-scope-emoji-picker.hub-part-preview-copy {
   display: grid;
   min-inline-size: 0;
   color: var(--hub-text-secondary);
 }
 
-[data-scope="emoji-picker"][data-part="preview-copy"] > span {
+.hub-scope-emoji-picker.hub-part-preview-copy > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-[data-scope="emoji-picker"][data-part="section"] {
+.hub-scope-emoji-picker.hub-part-section {
   display: grid;
   gap: var(--hub-space-1);
 }
 
-[data-scope="emoji-picker"][data-part="section-label"] {
+.hub-scope-emoji-picker.hub-part-section-label {
   color: var(--hub-text-tertiary);
   font: var(--hub-type-section-label);
   font-stretch: var(--hub-type-section-label-stretch);
@@ -276,13 +276,13 @@
   text-transform: var(--hub-type-section-label-case);
 }
 
-[data-scope="emoji-picker"][data-part="grid"] {
+.hub-scope-emoji-picker.hub-part-grid {
   display: grid;
   grid-template-columns: repeat(8, minmax(0, 1fr));
   gap: 2px;
 }
 
-[data-scope="emoji-picker"][data-part="emoji"] {
+.hub-scope-emoji-picker.hub-part-emoji {
   display: grid;
   place-items: center;
   inline-size: 100%;
@@ -297,17 +297,17 @@
   transition: background-color var(--hub-motion-micro) var(--hub-ease-standard);
 }
 
-[data-scope="emoji-picker"][data-part="emoji"]:hover {
+.hub-scope-emoji-picker.hub-part-emoji:hover {
   background: var(--hub-menu-item-hover);
 }
 
-[data-scope="emoji-picker"][data-part="emoji"]:focus-visible {
+.hub-scope-emoji-picker.hub-part-emoji:focus-visible {
   background: var(--hub-menu-item-hover);
   outline: var(--hub-focus-width) solid var(--hub-focus-ring);
   outline-offset: -2px;
 }
 
-[data-scope="emoji-picker"][data-part="empty"] {
+.hub-scope-emoji-picker.hub-part-empty {
   margin: 0;
   padding: var(--hub-space-6) var(--hub-space-2);
   color: var(--hub-text-tertiary);
@@ -317,14 +317,14 @@
 /* ------------------------------------------------------------------------------------------ */
 /* The long-text prompt: the start of what would be sent                                        */
 
-[data-scope="composer"][data-part="long-text-preview"] {
+.hub-scope-composer.hub-part-long-text-preview {
   display: grid;
   gap: var(--hub-space-1);
   margin: 0;
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="composer"][data-part="long-text-preview"] > pre {
+.hub-scope-composer.hub-part-long-text-preview > pre {
   margin: 0;
   max-block-size: 8.5lh;
   overflow: auto;
@@ -341,7 +341,7 @@
 /* ------------------------------------------------------------------------------------------ */
 /* The overlay a file dragged over the conversation lights                                      */
 
-[data-scope="drop-overlay"][data-part="root"] {
+.hub-scope-drop-overlay.hub-part-root {
   position: fixed;
   left: var(--drop-left);
   top: var(--drop-top);
@@ -355,7 +355,7 @@
   animation: hub-drop-in var(--hub-motion-control) var(--hub-ease-standard) both;
 }
 
-[data-scope="drop-overlay"][data-part="card"] {
+.hub-scope-drop-overlay.hub-part-card {
   display: grid;
   justify-items: center;
   gap: var(--hub-space-2);
@@ -369,7 +369,7 @@
   text-align: center;
 }
 
-[data-scope="drop-overlay"][data-part="icon"] {
+.hub-scope-drop-overlay.hub-part-icon {
   display: grid;
   place-items: center;
   inline-size: var(--hub-control-xl, 44px);
@@ -379,18 +379,18 @@
   color: var(--hub-accent-ink);
 }
 
-[data-scope="drop-overlay"][data-part="icon"] > svg {
+.hub-scope-drop-overlay.hub-part-icon > svg {
   inline-size: var(--hub-icon-xl);
   block-size: var(--hub-icon-xl);
   stroke-width: var(--hub-icon-stroke);
 }
 
-[data-scope="drop-overlay"][data-part="title"],
-[data-scope="drop-overlay"][data-part="hint"] {
+.hub-scope-drop-overlay.hub-part-title,
+.hub-scope-drop-overlay.hub-part-hint {
   margin: 0;
 }
 
-[data-scope="drop-overlay"][data-part="hint"] {
+.hub-scope-drop-overlay.hub-part-hint {
   color: var(--hub-text-secondary);
 }
 
@@ -400,6 +400,6 @@
   }
 }
 
-:root[data-hub-motion="reduced"] [data-scope="drop-overlay"][data-part="root"] {
+:root[data-hub-motion="reduced"] .hub-scope-drop-overlay.hub-part-root {
   animation: none;
 }

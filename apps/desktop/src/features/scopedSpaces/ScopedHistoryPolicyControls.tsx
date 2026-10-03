@@ -109,14 +109,20 @@ export function ScopedHistoryPolicyControls({
   const text = messages.scopedSpaces;
 
   return (
-    <div data-scope="space-history" data-part="root" aria-label={text.historyPolicyHeading} role="group">
+    <div data-scope="space-history" data-part="root" aria-label={text.historyPolicyHeading} role="group"
+      className="hub-has-scope hub-scope-space-history hub-has-part hub-part-root"
+    >
       {policy === null && loadErrorCode === null && (
-        <div data-scope="space-history" data-part="loading" role="status" aria-label={text.historyPolicyLoading}>
+        <div data-scope="space-history" data-part="loading" role="status" aria-label={text.historyPolicyLoading}
+          className="hub-has-scope hub-scope-space-history hub-has-part hub-part-loading"
+        >
           <HubSkeleton shape="line" width="long" />
         </div>
       )}
       {loadErrorCode !== null && (
-        <p data-scope="space-history" data-part="message" role="alert">
+        <p data-scope="space-history" data-part="message" role="alert"
+          className="hub-has-scope hub-scope-space-history hub-has-part hub-part-message"
+        >
           {text.errorMessage(loadErrorCode)}
         </p>
       )}
@@ -133,6 +139,7 @@ export function ScopedHistoryPolicyControls({
             data-scope="space-history"
             data-part="message"
             role={saveErrorCode !== null ? "alert" : undefined}
+            className="hub-has-scope hub-scope-space-history hub-has-part hub-part-message"
           >
             {saveErrorCode !== null ? text.errorMessage(saveErrorCode) : null}
           </p>

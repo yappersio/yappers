@@ -7,29 +7,29 @@
 
 .hub-exp-sky {
   /* Paper tags: soft, with the sheet's warm edge. */
-  [data-scope="word-filter"][data-part="chip"] {
+  .hub-scope-word-filter.hub-part-chip {
     box-shadow: 0 1px 0 var(--hub-line-subtle);
   }
 }
 
 .hub-exp-night {
   /* The route bar's condensed caps for the labels; a chip is a lit outline. */
-  [data-scope="word-filter"][data-part="group-title"],
-  [data-scope="review-note"][data-part="title"] {
+  .hub-scope-word-filter.hub-part-group-title,
+  .hub-scope-review-note.hub-part-title {
     font: var(--hub-type-kicker);
     font-stretch: var(--hub-type-kicker-stretch);
     letter-spacing: 0.12em;
     text-transform: uppercase;
   }
 
-  [data-scope="word-filter"][data-part="chip"] {
+  .hub-scope-word-filter.hub-part-chip {
     background: transparent;
   }
 }
 
 .hub-exp-lens {
   /* Engraved hairlines: a chip is a printed tag, not a lit one. */
-  [data-scope="word-filter"][data-part="chip"] {
+  .hub-scope-word-filter.hub-part-chip {
     background: transparent;
     box-shadow: inset 0 0 0 var(--hub-line-width, 1px) var(--hub-line-subtle);
   }
@@ -37,8 +37,8 @@
 
 .hub-exp-horizon {
   /* Instrument labels: spaced small caps; a chip is a glass tag. */
-  [data-scope="word-filter"][data-part="group-title"],
-  [data-scope="review-note"][data-part="title"] {
+  .hub-scope-word-filter.hub-part-group-title,
+  .hub-scope-review-note.hub-part-title {
     font: var(--hub-type-kicker);
     font-stretch: var(--hub-type-kicker-stretch);
     letter-spacing: 0.2em;
@@ -48,12 +48,12 @@
 
 .hub-exp-pixel {
   /* Square tags with the board's one-pixel shadow. */
-  [data-scope="word-filter"][data-part="chip"] {
+  .hub-scope-word-filter.hub-part-chip {
     border-radius: 0;
     box-shadow: var(--hub-px) var(--hub-px) 0 var(--hub-line-soft);
   }
 
-  [data-scope="review-note"][data-part="root"] {
+  .hub-scope-review-note.hub-part-root {
     border-radius: 0;
     box-shadow: var(--hub-px) var(--hub-px) 0 var(--hub-line-soft);
   }
@@ -61,20 +61,20 @@
 
 .hub-exp-relay {
   /* Terminal labels: condensed caps behind the panels' slashes. */
-  [data-scope="word-filter"][data-part="group-title"],
-  [data-scope="review-note"][data-part="title"] {
+  .hub-scope-word-filter.hub-part-group-title,
+  .hub-scope-review-note.hub-part-title {
     font: var(--hub-type-kicker);
     font-stretch: var(--hub-type-kicker-stretch);
     letter-spacing: 0.1em;
     text-transform: uppercase;
   }
 
-  [data-scope="word-filter"][data-part="group-title"]::before {
+  .hub-scope-word-filter.hub-part-group-title::before {
     content: "// " / "";
     color: var(--hub-accent);
   }
 
-  [data-scope="word-filter"][data-part="chip"] {
+  .hub-scope-word-filter.hub-part-chip {
     border-radius: 0;
     background: transparent;
   }

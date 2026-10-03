@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../../ui/anatomy";
 // Relay's door column (design-system 4.6 "Door column"; the mockup's
 // `nav.jump`): every Space is a door to a place. A door is an 80 x 124
 // chamfered card: a header with the Space code (condensed 25) and its index,
@@ -91,16 +92,16 @@ function DoorArt({ item, still }: { item: SwitcherSpaceItem; still: boolean }) {
   const glitch = useMemo(() => createRef<HTMLSpanElement>(), [still]);
   useDoorGlitch(glitch, item.spaceId, still);
   const url = icon ?? (art.status === "url" ? art.url : null);
-  const picture = url === null ? null : <img data-scope="relay-door" data-part="image" src={url} alt="" draggable={false} />;
+  const picture = url === null ? null : <img data-scope="relay-door" data-part="image" src={url} alt="" draggable={false} className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-image" />;
   return (
-    <span data-scope="relay-door" data-part="art" aria-hidden="true">
-      <span ref={glitch} data-scope="relay-door" data-part="duo" data-glitch={still ? undefined : ""}>
-        <span data-scope="relay-door" data-part="grey">
+    <span data-scope="relay-door" data-part="art" aria-hidden="true" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-art">
+      <span ref={glitch} data-scope="relay-door" data-part="duo" data-glitch={still ? undefined : ""} className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-duo">
+        <span data-scope="relay-door" data-part="grey" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-grey">
           {picture}
         </span>
       </span>
-      <span data-scope="relay-door" data-part="colour">
-        <span data-scope="relay-door" data-part="colour-inner">
+      <span data-scope="relay-door" data-part="colour" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-colour">
+        <span data-scope="relay-door" data-part="colour-inner" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-colour-inner">
           {picture}
         </span>
       </span>
@@ -129,34 +130,36 @@ function SpaceDoor({
   const door = (
     <button
       type="button"
-      data-scope="switcher"
-      data-part="item"
-      data-door="space"
-      {...bindings}
+      {...anatomyProps("button", {
+"data-scope": "switcher",
+"data-part": "item",
+"data-door": "space",
+...(bindings)
+})}
       ref={(node) => {
         bindings.ref(node);
         setElement(node);
       }}
     >
-      <span data-scope="relay-door" data-part="head" aria-hidden="true">
-        <span data-scope="relay-door" data-part="plate" />
-        <span data-scope="relay-door" data-part="code" lang={lang}>
+      <span data-scope="relay-door" data-part="head" aria-hidden="true" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-head">
+        <span data-scope="relay-door" data-part="plate" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-plate" />
+        <span data-scope="relay-door" data-part="code" lang={lang} className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-code">
           {item.code}
         </span>
-        <span data-scope="relay-door" data-part="index">
+        <span data-scope="relay-door" data-part="index" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-index">
           {doorIndex(position)}
         </span>
       </span>
       <DoorArt item={item} still={active || !shown} />
-      <span data-scope="relay-door" data-part="name" aria-hidden="true" lang={lang}>
+      <span data-scope="relay-door" data-part="name" aria-hidden="true" lang={lang} className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-name">
         {item.name}
       </span>
       {item.unread !== null && item.unread > 0 && (
-        <span data-scope="relay-door" data-part="badge" aria-hidden="true">
+        <span data-scope="relay-door" data-part="badge" aria-hidden="true" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-badge">
           {formatCount(item.unread)}
         </span>
       )}
-      {item.voiceLive === true && <span data-scope="relay-door" data-part="voice" aria-hidden="true" />}
+      {item.voiceLive === true && <span data-scope="relay-door" data-part="voice" aria-hidden="true" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-voice" />}
     </button>
   );
   return (
@@ -177,18 +180,24 @@ function FolderDoor({ props, index }: { props: SpaceSwitcherProps; index: number
   if (item.kind !== "group") return null;
   return (
     <HubTooltip content={bindings["aria-label"]}>
-      <button type="button" data-scope="switcher" data-part="item" data-door="space" data-folder=""
-        style={folderTintStyle(item.folderId)} {...bindings}>
-        <span data-scope="relay-door" data-part="head" aria-hidden="true">
-          <span data-scope="relay-door" data-part="plate" />
-          <span data-scope="relay-door" data-part="code">{Array.from(item.label).slice(0, 3).join("").toUpperCase()}</span>
+      <button type="button" {...anatomyProps("button", {
+"data-scope": "switcher",
+"data-part": "item",
+"data-door": "space",
+"data-folder": "",
+"style": folderTintStyle(item.folderId),
+...(bindings)
+})}>
+        <span data-scope="relay-door" data-part="head" aria-hidden="true" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-head">
+          <span data-scope="relay-door" data-part="plate" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-plate" />
+          <span data-scope="relay-door" data-part="code" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-code">{Array.from(item.label).slice(0, 3).join("").toUpperCase()}</span>
         </span>
-        <span data-scope="relay-door" data-part="art" aria-hidden="true">
+        <span data-scope="relay-door" data-part="art" aria-hidden="true" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-art">
           <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={32} spaces={item.children} />
         </span>
-        <span data-scope="relay-door" data-part="name" aria-hidden="true" lang={userTextLang(item.label)}>{item.label}</span>
+        <span data-scope="relay-door" data-part="name" aria-hidden="true" lang={userTextLang(item.label)} className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-name">{item.label}</span>
         {item.unread !== null && item.unread > 0 && (
-          <span data-scope="relay-door" data-part="badge" data-kind="count" aria-hidden="true">
+          <span data-scope="relay-door" data-part="badge" data-kind="count" aria-hidden="true" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-badge">
             {formatCount(item.unread)}
           </span>
         )}
@@ -210,14 +219,16 @@ function ActionButton({ props, index }: { props: SpaceSwitcherProps; index: numb
     <HubTooltip content={bindings["aria-label"]}>
       <button
         type="button"
-        data-scope="switcher"
-        data-part="item"
-        data-door="action"
-        data-action={create ? "create" : "join"}
-        {...bindings}
+        {...anatomyProps("button", {
+"data-scope": "switcher",
+"data-part": "item",
+"data-door": "action",
+"data-action": create ? "create" : "join",
+...(bindings)
+})}
       >
         {create ? <Plus size={12} aria-hidden="true" /> : <Link2 size={12} aria-hidden="true" />}
-        <span data-scope="relay-door" data-part="action-label" aria-hidden="true">
+        <span data-scope="relay-door" data-part="action-label" aria-hidden="true" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-action-label">
           {create ? text.create : text.join}
         </span>
       </button>
@@ -286,7 +297,7 @@ function EntityEntry({ props, entity, position }: { props: SpaceSwitcherProps; e
       data-part="entry"
       data-kind={item.kind}
       data-index={index}
-      data-door-entry=""
+      data-door-entry="" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry"
     >
       {item.kind === "space" ? (
         <SpaceDoor props={props} index={index} item={item} position={position} />
@@ -410,23 +421,23 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
     <EntityEntry key={entity.item.id} props={props} entity={entity} position={positions.get(entity.item.id) ?? 0} />
   );
   return (
-    <div ref={column} data-scope="relay-doors" data-part="column">
-      <div data-scope="relay-doors" data-part="head" aria-hidden="true">
+    <div ref={column} data-scope="relay-doors" data-part="column" className="hub-has-scope hub-scope-relay-doors hub-has-part hub-part-column">
+      <div data-scope="relay-doors" data-part="head" aria-hidden="true" className="hub-has-scope hub-scope-relay-doors hub-has-part hub-part-head">
         <span>{text.head}</span>
         <b>{doorIndex(spaces.length)}</b>
       </div>
-      <div ref={doors} data-scope="relay-doors" data-part="doors" data-orientation="vertical" data-scroller="">
-        <span ref={marker} data-scope="relay-doors" data-part="marker" data-state="hidden" aria-hidden="true" />
-        <ul ref={list} data-scope="switcher" data-part="list" data-orientation="vertical" data-status={status}>
+      <div ref={doors} data-scope="relay-doors" data-part="doors" data-orientation="vertical" data-scroller="" className="hub-has-scope hub-scope-relay-doors hub-has-part hub-part-doors">
+        <span ref={marker} data-scope="relay-doors" data-part="marker" data-state="hidden" aria-hidden="true" className="hub-has-scope hub-scope-relay-doors hub-has-part hub-part-marker" />
+        <ul ref={list} data-scope="switcher" data-part="list" data-orientation="vertical" data-status={status} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-list">
           {status === "loading" &&
             Array.from({ length: SKELETON_ITEMS }, (_, index) => (
-              <li key={`skeleton-${index}`} data-scope="switcher" data-part="entry" data-kind="skeleton" aria-hidden="true">
+              <li key={`skeleton-${index}`} data-scope="switcher" data-part="entry" data-kind="skeleton" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
                 <HubSkeleton shape="rect" />
               </li>
             ))}
           {status === "error" && (
-            <li data-scope="switcher" data-part="entry" data-kind="error" role="alert">
-              <span data-scope="switcher" data-part="error" data-type="caption">
+            <li data-scope="switcher" data-part="entry" data-kind="error" role="alert" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
+              <span data-scope="switcher" data-part="error" data-type="caption" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-error">
                 {messages.shell.switcher.error}
               </span>
               <HubButton size="xs" variant="ghost" icon={<RotateCcw size={14} aria-hidden="true" />} onClick={props.onRetry}>
@@ -438,30 +449,30 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         </ul>
       </div>
       {actions.length > 0 && (
-        <ul data-scope="switcher" data-part="actions" data-orientation="vertical">
+        <ul data-scope="switcher" data-part="actions" data-orientation="vertical" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-actions">
           {actions.map(({ item, index }) => (
-            <li key={item.id} data-scope="switcher" data-part="entry" data-kind={item.kind} data-index={index}>
+            <li key={item.id} data-scope="switcher" data-part="entry" data-kind={item.kind} data-index={index} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
               <ActionButton props={props} index={index} />
             </li>
           ))}
         </ul>
       )}
-      <div data-scope="relay-doors" data-part="foot" aria-hidden="true">
-        <div data-scope="relay-doors" data-part="foot-extra">
-          <div data-scope="relay-doors" data-part="foot-extra-inner">
-            <span data-scope="relay-doors" data-part="tag">
+      <div data-scope="relay-doors" data-part="foot" aria-hidden="true" className="hub-has-scope hub-scope-relay-doors hub-has-part hub-part-foot">
+        <div data-scope="relay-doors" data-part="foot-extra" className="hub-has-scope hub-scope-relay-doors hub-has-part hub-part-foot-extra">
+          <div data-scope="relay-doors" data-part="foot-extra-inner" className="hub-has-scope hub-scope-relay-doors hub-has-part hub-part-foot-extra-inner">
+            <span data-scope="relay-doors" data-part="tag" className="hub-has-scope hub-scope-relay-doors hub-has-part hub-part-tag">
               {tag[0]}
               <b>{tag[1]}</b>
               {tag[2]}
             </span>
             <Barcode seed={`relay-doors:${props.accountId}`} width={58} height={16} />
             {/* An English-only UI word: "Build" never takes the Turkish dotted capital. */}
-            <span data-scope="relay-doors" data-part="build" lang="en">
+            <span data-scope="relay-doors" data-part="build" lang="en" className="hub-has-scope hub-scope-relay-doors hub-has-part hub-part-build">
               {text.build(BUILD_VERSION)}
             </span>
           </div>
         </div>
-        <span data-scope="relay-doors" data-part="hazard" />
+        <span data-scope="relay-doors" data-part="hazard" className="hub-has-scope hub-scope-relay-doors hub-has-part hub-part-hazard" />
       </div>
     </div>
   );

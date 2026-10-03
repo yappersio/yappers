@@ -1,3 +1,4 @@
+import { anatomyClass } from "../anatomy";
 import {
   cloneElement,
   useEffect,
@@ -107,43 +108,43 @@ export function HubField({
   return (
     <div
       ref={rootRef}
-      className={["hub-field", className].filter(Boolean).join(" ")}
+      className={anatomyClass("field", "root", ["hub-field", className].filter(Boolean).join(" "))}
       data-scope="field"
       data-part="root"
       data-invalid={invalid ? "" : undefined}
       data-required={required === true ? "" : undefined}
     >
-      <label className="hub-field-label" data-scope="field" data-part="label" htmlFor={control.props.id}>
+      <label className="hub-field-label hub-has-scope hub-scope-field hub-has-part hub-part-label" data-scope="field" data-part="label" htmlFor={control.props.id}>
         <span id={labelId} data-type="body">
           {label}
         </span>
         {required === true ? (
-          <span data-scope="field" data-part="required" aria-hidden="true">
+          <span data-scope="field" data-part="required" aria-hidden="true" className="hub-has-scope hub-scope-field hub-has-part hub-part-required">
             *
           </span>
         ) : (
           optionalLabel !== undefined && (
-            <span data-scope="field" data-part="required" data-type="caption">
+            <span data-scope="field" data-part="required" data-type="caption" className="hub-has-scope hub-scope-field hub-has-part hub-part-required">
               {optionalLabel}
             </span>
           )
         )}
       </label>
-      <div data-scope="field" data-part="control">
+      <div data-scope="field" data-part="control" className="hub-has-scope hub-scope-field hub-has-part hub-part-control">
         {control}
       </div>
       {resolvedDescription !== undefined && messageLines === undefined && (
         // A hidden mirror at the message's own width and type role, used
         // only to measure the description's natural line count; never
         // shown, never announced.
-        <span ref={measureRef} aria-hidden="true" data-scope="field" data-part="measure" data-type="caption">
+        <span ref={measureRef} aria-hidden="true" data-scope="field" data-part="measure" data-type="caption" className="hub-has-scope hub-scope-field hub-has-part hub-part-measure">
           {resolvedDescription}
         </span>
       )}
       <HubTooltip kind="truncation" content={messageText}>
         <div
           id={messageId}
-          className={invalid ? "hub-field-detail hub-field-error" : "hub-field-detail"}
+          className={anatomyClass("field", "message", invalid ? "hub-field-detail hub-field-error" : "hub-field-detail")}
           data-scope="field"
           data-part="message"
           data-type="caption"
@@ -153,7 +154,7 @@ export function HubField({
         </div>
       </HubTooltip>
       {counter !== undefined && (
-        <div id={counterId} data-scope="field" data-part="counter" data-type="caption" data-numeric="">
+        <div id={counterId} data-scope="field" data-part="counter" data-type="caption" data-numeric="" className="hub-has-scope hub-scope-field hub-has-part hub-part-counter">
           {counter}
         </div>
       )}
@@ -163,7 +164,7 @@ export function HubField({
 
 export function HubFieldGroup({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className={["hub-field-group", className].filter(Boolean).join(" ")} data-scope="field-group" data-part="root">
+    <div className={anatomyClass("field-group", "root", ["hub-field-group", className].filter(Boolean).join(" "))} data-scope="field-group" data-part="root">
       {children}
     </div>
   );

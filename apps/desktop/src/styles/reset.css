@@ -107,7 +107,7 @@ textarea {
 }
 
 /* legacy controls only; removed in P1A-z */
-:where(input[type="checkbox"], input[type="radio"]):not([data-part]) {
+:where(input[type="checkbox"], input[type="radio"]):not(.hub-has-part) {
   appearance: auto;
 }
 

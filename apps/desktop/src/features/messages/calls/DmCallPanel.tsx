@@ -156,17 +156,28 @@ export function DmCallPanel({
       data-part="root"
       data-state={state}
       aria-label={text.panelLabel}
+      className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-root"
     >
-      <div data-scope="voice-panel" data-part="top">
-        <span data-scope="voice-panel" data-part="signal" aria-hidden="true">
-          <span data-scope="voice-panel" data-part="bars">
+      <div data-scope="voice-panel" data-part="top"
+        className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-top"
+      >
+        <span data-scope="voice-panel" data-part="signal" aria-hidden="true"
+          className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-signal"
+        >
+          <span data-scope="voice-panel" data-part="bars"
+            className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-bars"
+          >
             <i />
             <i />
             <i />
           </span>
         </span>
-        <div data-scope="voice-panel" data-part="text">
-          <p data-scope="voice-panel" data-part="state" data-state={state} role="status">
+        <div data-scope="voice-panel" data-part="text"
+          className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-text"
+        >
+          <p data-scope="voice-panel" data-part="state" data-state={state} role="status"
+            className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-state"
+          >
             <AudioLines aria-hidden="true" size={15} />
             {stateText}
           </p>
@@ -174,6 +185,7 @@ export function DmCallPanel({
             data-scope="voice-panel"
             data-part="where"
             data-notice={notice !== null ? "" : undefined}
+            className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-where"
           >
             <button
               type="button"
@@ -181,9 +193,12 @@ export function DmCallPanel({
               data-part="place"
               aria-label={text.openConversation(peerName)}
               onClick={onOpenConversation}
+              className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-place"
             >
               <span data-truncate="">
-                <b data-scope="voice-panel" data-part="channel">
+                <b data-scope="voice-panel" data-part="channel"
+                  className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-channel"
+                >
                   {text.panelPlace}
                 </b>
               </span>
@@ -193,15 +208,20 @@ export function DmCallPanel({
                 data-scope="voice-panel"
                 data-part="ptt"
                 data-transmitting={transmitHeld ? "" : undefined}
+                className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-ptt"
               >
-                <span data-scope="voice-panel" data-part="ptt-label">
+                <span data-scope="voice-panel" data-part="ptt-label"
+                  className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-ptt-label"
+                >
                   {transmitHeld ? voice.transmitting : voice.pttShort}
                 </span>
                 <HubKbd keys={pushToTalkKey.split(" + ")} />
               </span>
             )}
             <HubTooltip content={notice ?? ""} kind="truncation" disabled={notice === null}>
-              <span data-scope="voice-panel" data-part="notice" role="alert">
+              <span data-scope="voice-panel" data-part="notice" role="alert"
+                className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-notice"
+              >
                 <span data-truncate="">{notice}</span>
               </span>
             </HubTooltip>
@@ -218,20 +238,28 @@ export function DmCallPanel({
           </div>
         </div>
         {connectedAtMs !== null && (
-          <span data-scope="voice-panel" data-part="timer">
+          <span data-scope="voice-panel" data-part="timer"
+            className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-timer"
+          >
             <VoiceClock sinceMs={connectedAtMs} label={voice.inCallFor} />
           </span>
         )}
       </div>
-      <p data-scope="voice-panel" data-part="line">
+      <p data-scope="voice-panel" data-part="line"
+        className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-line"
+      >
         {pushToTalk && (
-          <span data-scope="voice-panel" data-part="ptt-line">
+          <span data-scope="voice-panel" data-part="ptt-line"
+            className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-ptt-line"
+          >
             {transmitHeld ? voice.transmitting : voice.pushToTalkHint(pushToTalkKey)}
           </span>
         )}
       </p>
       {screenShare}
-      <div data-scope="voice-panel" data-part="controls">
+      <div data-scope="voice-panel" data-part="controls"
+        className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-controls"
+      >
         <HubIconButton
           data-voice-part="panel-mute"
           label={voice.mute}

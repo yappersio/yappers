@@ -38,27 +38,27 @@ export function HubNavItem({ to, state, icon, label, meta, end, layoutId, classN
       className={({ isActive }) => ["hub-nav-item", isActive ? "hub-nav-item-active" : null, className].filter(Boolean).join(" ")}
     >
       {({ isActive }) => (
-        <span data-scope="nav-item" data-part="root" data-selected={isActive ? "" : undefined}>
+        <span data-scope="nav-item" data-part="root" data-selected={isActive ? "" : undefined} className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-root">
           {icon !== undefined && (
-            <span data-scope="nav-item" data-part="icon" aria-hidden="true">
+            <span data-scope="nav-item" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-icon">
               {icon}
             </span>
           )}
-          <span data-scope="nav-item" data-part="label" data-type="nav-item">
+          <span data-scope="nav-item" data-part="label" data-type="nav-item" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-label">
             {label}
           </span>
           {meta !== undefined && (
-            <span data-scope="nav-item" data-part="meta" data-type="meta">
+            <span data-scope="nav-item" data-part="meta" data-type="meta" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-meta">
               {meta}
             </span>
           )}
           {end !== undefined && (
-            <span data-scope="nav-item" data-part="end">
+            <span data-scope="nav-item" data-part="end" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-end">
               {end}
             </span>
           )}
           {isActive && layoutId !== undefined && (
-            <SlidingIndicator group={layoutId} data-scope="nav-item" data-part="selection" aria-hidden="true" />
+            <SlidingIndicator group={layoutId} data-scope="nav-item" data-part="selection" aria-hidden="true" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-selection" />
           )}
         </span>
       )}

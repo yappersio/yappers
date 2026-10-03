@@ -15,6 +15,7 @@ import { choreograph, type Choreography, type LayerAnimation } from "../motion/c
 import { curveKeyframes, sampleCurve } from "../motion/sampleCurve";
 import { EXPERIENCE_SPRINGS, springCurve } from "../motion/springs";
 import { PORTAL_LAYER_ATTRIBUTE } from "./types";
+import { syncAnatomy } from "../anatomy";
 
 export const PEER_DURATION_MS = 520;
 export const PEER_COVER_AT_MS = 120;
@@ -47,6 +48,7 @@ function buildClone(ctx: PortalContext, origin: DOMRect, src: string | null): { 
   layer.setAttribute("aria-hidden", "true");
   layer.dataset.scope = "portal";
   layer.dataset.part = "peer-clone";
+  syncAnatomy(layer);
   Object.assign(layer.style, {
     left: `${origin.x}px`,
     top: `${origin.y}px`,
@@ -64,6 +66,7 @@ function buildClone(ctx: PortalContext, origin: DOMRect, src: string | null): { 
     clone = doc.createElement("span");
   }
   clone.dataset.part = "peer-avatar";
+  syncAnatomy(clone);
   layer.append(clone);
   return { layer, clone };
 }

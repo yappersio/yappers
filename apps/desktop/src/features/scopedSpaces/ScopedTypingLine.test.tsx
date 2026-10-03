@@ -34,7 +34,7 @@ describe("the typing line", () => {
     expect(textContent(parseMarkup(html))).toBe("Mert is typing\u2026");
     expect(html).toContain("<b>Mert</b>");
     // Shown, so its words are not hidden from assistive technology.
-    expect(html).toContain('data-part="who">');
+    expect(html).toContain('data-part="who" class="hub-has-scope hub-scope-typing-line hub-has-part hub-part-who">');
   });
 
   it("says two typers and many typers in one sentence", () => {

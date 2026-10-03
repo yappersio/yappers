@@ -204,7 +204,9 @@ export function ScopedChannelAccessRuleDialog({
             onValueChange={setGranteeLabel}
           />
           {granteeError !== null && (
-            <p data-scope="space-channel-access" data-part="message" role="alert">
+            <p data-scope="space-channel-access" data-part="message" role="alert"
+              className="hub-has-scope hub-scope-space-channel-access hub-has-part hub-part-message"
+            >
               {granteeError}
             </p>
           )}

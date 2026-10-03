@@ -73,7 +73,9 @@ export function useComposerPaste(
           ? text.longTextDescription(characters)
           : text.longTextDescriptionOverLimit(characters, limitLabel),
         details: (
-          <figure data-scope="composer" data-part="long-text-preview">
+          <figure data-scope="composer" data-part="long-text-preview"
+            className="hub-has-scope hub-scope-composer hub-has-part hub-part-long-text-preview"
+          >
             <figcaption data-type="meta">{text.longTextPreviewLabel}</figcaption>
             <pre dir="auto" data-selectable="">
               {longTextPreview(pasted)}

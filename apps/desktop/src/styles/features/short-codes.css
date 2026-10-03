@@ -6,7 +6,7 @@
  * styles/imports/ff1.css.
  */
 
-[data-scope="short-code"][data-part="root"] {
+.hub-scope-short-code.hub-part-root {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -18,14 +18,14 @@
   background: var(--hub-surface-raised);
 }
 
-[data-scope="short-code"][data-part="main"] {
+.hub-scope-short-code.hub-part-main {
   display: grid;
   flex: 1 1 13rem;
   gap: var(--hub-space-2);
   min-width: 0;
 }
 
-[data-scope="short-code"][data-part="code"] {
+.hub-scope-short-code.hub-part-code {
   margin: 0;
   overflow-wrap: anywhere;
   color: var(--hub-text-primary);
@@ -38,12 +38,12 @@
   user-select: all;
 }
 
-[data-scope="short-code"][data-part="caption"] {
+.hub-scope-short-code.hub-part-caption {
   margin: 0;
   color: var(--hub-text-secondary);
 }
 
-[data-scope="short-code"][data-part="actions"] {
+.hub-scope-short-code.hub-part-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -51,24 +51,24 @@
 }
 
 
-[data-scope="short-code"][data-part="message"] {
+.hub-scope-short-code.hub-part-message {
   min-block-size: 1lh;
   margin: 0;
   color: var(--hub-danger-ink);
   font: var(--hub-type-caption);
 }
 
-[data-scope="short-code"][data-part="message"]:empty {
+.hub-scope-short-code.hub-part-message:empty {
   min-block-size: 0;
 }
 
-[data-scope="short-code"][data-part="message"][role="status"]:not(:empty) {
+.hub-scope-short-code.hub-part-message[role="status"]:not(:empty) {
   color: var(--hub-text-secondary);
 }
 
 /* The friend code while this device shares its screen: an empty line in the code's place, so the
    card keeps its height; its only text is the screen readers' hint. */
-[data-scope="short-code"][data-part="masked"] {
+.hub-scope-short-code.hub-part-masked {
   display: flex;
   align-items: center;
   min-block-size: var(--hub-space-12);
@@ -76,7 +76,7 @@
   color: var(--hub-text-secondary);
 }
 
-[data-scope="short-code"]:is([data-part="loading"], [data-part="empty"]) {
+.hub-scope-short-code:is(.hub-part-loading, .hub-part-empty) {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -84,11 +84,11 @@
   min-block-size: var(--hub-space-12);
 }
 
-[data-scope="short-code"][data-part="loading"] {
+.hub-scope-short-code.hub-part-loading {
   justify-content: center;
 }
 
-[data-scope="short-code"][data-part="qr-dialog"] {
+.hub-scope-short-code.hub-part-qr-dialog {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -98,21 +98,21 @@
 
 /* People's nav (a narrow column) and Home's hero (design-system 10.10, THEME1): sized to its
  * own content either way, so the code sits alone and its QR opens in a dialog. */
-[data-scope="friend-code"][data-part="root"] {
+.hub-scope-friend-code.hub-part-root {
   display: grid;
   gap: var(--hub-space-2);
 }
 
-[data-scope="friend-code"][data-part="title"] {
+.hub-scope-friend-code.hub-part-title {
   margin: 0;
   color: var(--hub-text-secondary);
 }
 
-[data-scope="friend-code"] [data-scope="short-code"][data-part="root"] {
+.hub-scope-friend-code .hub-scope-short-code.hub-part-root {
   padding: var(--hub-space-3);
 }
 
-[data-scope="friend-code"] [data-scope="short-code"][data-part="code"] {
+.hub-scope-friend-code .hub-scope-short-code.hub-part-code {
   font-size: calc(var(--hub-type-body-size) * 1.45);
   letter-spacing: 0.05em;
 }

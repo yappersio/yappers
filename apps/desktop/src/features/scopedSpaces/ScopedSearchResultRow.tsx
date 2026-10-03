@@ -120,7 +120,9 @@ export const ScopedSearchResultRow = forwardRef<HTMLButtonElement, ScopedSearchR
     );
     if (blocked !== null && !blocked.shown) {
       return (
-        <li data-scope="space-search-result" data-part="root" data-blocked="">
+        <li data-scope="space-search-result" data-part="root" data-blocked=""
+          className="hub-has-scope hub-scope-space-search-result hub-has-part hub-part-root"
+        >
           <ScopedBlockedBar
             ref={ref}
             count={1}
@@ -137,6 +139,7 @@ export const ScopedSearchResultRow = forwardRef<HTMLButtonElement, ScopedSearchR
         data-part="root"
         data-busy={busy ? "" : undefined}
         data-blocked={blocked === null ? undefined : ""}
+        className="hub-has-scope hub-scope-space-search-result hub-has-part hub-part-root"
       >
         {blocked !== null && (
           <ScopedBlockedBar
@@ -171,8 +174,11 @@ export const ScopedSearchResultRow = forwardRef<HTMLButtonElement, ScopedSearchR
             event.preventDefault();
             hideRef.current?.focus();
           }}
+          className="hub-has-scope hub-scope-space-search-result hub-has-part hub-part-row"
         >
-          <span data-scope="space-search-result" data-part="header">
+          <span data-scope="space-search-result" data-part="header"
+            className="hub-has-scope hub-scope-space-search-result hub-has-part hub-part-header"
+          >
             <span
               data-scope="space-search-result"
               data-part="author"
@@ -180,26 +186,35 @@ export const ScopedSearchResultRow = forwardRef<HTMLButtonElement, ScopedSearchR
               data-truncate=""
               lang={userTextLang(author)}
               style={look.style}
+              className="hub-has-scope hub-scope-space-search-result hub-has-part hub-part-author"
             >
               {author}
             </span>
             {look.badge}
-            <time data-scope="space-search-result" data-part="time" data-type="meta" dateTime={time.dateTime}>
+            <time data-scope="space-search-result" data-part="time" data-type="meta" dateTime={time.dateTime}
+              className="hub-has-scope hub-scope-space-search-result hub-has-part hub-part-time"
+            >
               {time.label}
             </time>
           </span>
-          <span data-scope="space-search-result" data-part="excerpt" data-type="body" dir="auto">
+          <span data-scope="space-search-result" data-part="excerpt" data-type="body" dir="auto"
+            className="hub-has-scope hub-scope-space-search-result hub-has-part hub-part-excerpt"
+          >
             {excerpt.cut && "\u2026"}
             {excerpt.before}
             {excerpt.match.length > 0 && (
-              <mark data-scope="space-search-result" data-part="match">
+              <mark data-scope="space-search-result" data-part="match"
+                className="hub-has-scope hub-scope-space-search-result hub-has-part hub-part-match"
+              >
                 {excerpt.match}
               </mark>
             )}
             {excerpt.after}
           </span>
         </button>
-        <span data-scope="space-search-result" data-part="message" data-type="caption" role="status">
+        <span data-scope="space-search-result" data-part="message" data-type="caption" role="status"
+          className="hub-has-scope hub-scope-space-search-result hub-has-part hub-part-message"
+        >
           {outcome === "notLoaded" && (
             <>
               {text.searchJumpFurther}{" "}

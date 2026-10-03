@@ -18,7 +18,9 @@ import { useLens } from "./useLens";
 
 function Row({ tone, icon, children }: { tone?: "ember" | "voice"; icon: ReactNode; children: ReactNode }) {
   return (
-    <li data-scope="space-peek" data-part="row" data-tone={tone}>
+    <li data-scope="space-peek" data-part="row" data-tone={tone}
+      className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-row"
+    >
       {icon}
       {children}
     </li>
@@ -55,26 +57,40 @@ export function SpacePeek({ item }: SpacePeekProps) {
     );
   }
   return (
-    <div data-scope="space-peek" data-part="root">
-      <div data-scope="space-peek" data-part="head">
-        <span data-scope="space-peek" data-part="lens" aria-hidden="true">
+    <div data-scope="space-peek" data-part="root"
+      className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-root"
+    >
+      <div data-scope="space-peek" data-part="head"
+        className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-head"
+      >
+        <span data-scope="space-peek" data-part="lens" aria-hidden="true"
+          className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-lens"
+        >
           {lens !== null && <img src={lens} alt="" draggable={false} />}
         </span>
         <div>
-          <p data-scope="space-peek" data-part="name" lang={lang}>
+          <p data-scope="space-peek" data-part="name" lang={lang}
+            className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-name"
+          >
             {item.name}
           </p>
-          <p data-scope="space-peek" data-part="sub">
+          <p data-scope="space-peek" data-part="sub"
+            className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-sub"
+          >
             {text.channels(item.channelCount)}
           </p>
         </div>
       </div>
       {rows.length > 0 && (
-        <ul data-scope="space-peek" data-part="rows">
+        <ul data-scope="space-peek" data-part="rows"
+          className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-rows"
+        >
           {rows}
         </ul>
       )}
-      <p data-scope="space-peek" data-part="hint">
+      <p data-scope="space-peek" data-part="hint"
+        className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-hint"
+      >
         {current ? text.here : text.travel}
       </p>
     </div>

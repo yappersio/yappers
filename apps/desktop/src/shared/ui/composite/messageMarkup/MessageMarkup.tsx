@@ -53,6 +53,7 @@ function renderText(text: string, environment: Environment, key: string): ReactN
         data-scope="message-markup"
         data-part="mention"
         data-self={span.self ? "" : undefined}
+        className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-mention"
       >
         <EmojiText text={text.slice(span.start, span.end)} />
       </span>,
@@ -75,7 +76,9 @@ function renderInline(
         return <Fragment key={key}>{renderText(node.text, environment, key)}</Fragment>;
       case "code":
         return (
-          <code key={key} data-scope="message-markup" data-part="code" dir="ltr">
+          <code key={key} data-scope="message-markup" data-part="code" dir="ltr"
+            className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-code"
+          >
             {node.text}
           </code>
         );
@@ -94,6 +97,7 @@ function renderInline(
               environment.onOpenLink(node);
             }}
             onAuxClick={(event) => event.preventDefault()}
+            className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-link"
           >
             {node.text}
           </a>
@@ -105,25 +109,33 @@ function renderInline(
         switch (node.style) {
           case "bold":
             return (
-              <strong key={key} data-scope="message-markup" data-part="bold">
+              <strong key={key} data-scope="message-markup" data-part="bold"
+                className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-bold"
+              >
                 {children}
               </strong>
             );
           case "italic":
             return (
-              <em key={key} data-scope="message-markup" data-part="italic">
+              <em key={key} data-scope="message-markup" data-part="italic"
+                className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-italic"
+              >
                 {children}
               </em>
             );
           case "underline":
             return (
-              <u key={key} data-scope="message-markup" data-part="underline">
+              <u key={key} data-scope="message-markup" data-part="underline"
+                className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-underline"
+              >
                 {children}
               </u>
             );
           case "strike":
             return (
-              <s key={key} data-scope="message-markup" data-part="strike">
+              <s key={key} data-scope="message-markup" data-part="strike"
+                className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-strike"
+              >
                 {children}
               </s>
             );
@@ -144,14 +156,18 @@ function renderBlock(
   switch (block.kind) {
     case "paragraph":
       return (
-        <p key={key} dir="auto" data-scope="message-markup" data-part="paragraph">
+        <p key={key} dir="auto" data-scope="message-markup" data-part="paragraph"
+          className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-paragraph"
+        >
           {renderInline(block.children, environment, key)}
           {trailing}
         </p>
       );
     case "quote":
       return (
-        <blockquote key={key} data-scope="message-markup" data-part="quote">
+        <blockquote key={key} data-scope="message-markup" data-part="quote"
+          className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-quote"
+        >
           {block.children.map((child, index) =>
             renderBlock(child, environment, `${key}.${index}`, null),
           )}
@@ -183,7 +199,9 @@ export function MessageMarkup({
         ),
       )}
       {!joinsLastLine && trailing !== null && (
-        <p dir="auto" data-scope="message-markup" data-part="paragraph">
+        <p dir="auto" data-scope="message-markup" data-part="paragraph"
+          className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-paragraph"
+        >
           {trailing}
         </p>
       )}

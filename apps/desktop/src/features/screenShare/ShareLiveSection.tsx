@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../shared/ui/anatomy";
 import { MonitorUp, SlidersHorizontal, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -49,16 +50,18 @@ function QualityPopover({
         // A popover's trigger is one plain button; this one wears an icon button's anatomy.
         render: (props) => (
           <button
-            {...props}
-            className="hub-icon-button"
-            data-scope="icon-button"
-            data-part="root"
-            data-size="md"
-            data-tone="neutral"
-            data-share-part="quality"
-            aria-label={text.qualityLabel}
+            {...anatomyProps("button", {
+...(props),
+"className": "hub-icon-button",
+"data-scope": "icon-button",
+"data-part": "root",
+"data-size": "md",
+"data-tone": "neutral",
+"data-share-part": "quality",
+"aria-label": text.qualityLabel
+})}
           >
-            <span data-scope="icon-button" data-part="icon" aria-hidden="true">
+            <span data-scope="icon-button" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-icon-button hub-has-part hub-part-icon">
               <SlidersHorizontal size={16} />
             </span>
           </button>
@@ -100,7 +103,7 @@ function QualityPopoverBody({
   if (capabilities === null || quality === null) return null;
   const offered: PresetCapability[] = offeredPresets(capabilities, privacyMode === true);
   return (
-    <div data-scope="share-quality" data-part="body">
+    <div data-scope="share-quality" data-part="body" className="hub-has-scope hub-scope-share-quality hub-has-part hub-part-body">
       <QualityFields
         offered={offered}
         quality={quality}
@@ -175,11 +178,11 @@ export function ShareLiveView({
       data-scope="share-live"
       data-part="root"
       data-state={share.phase}
-      aria-label={text.panelLabel}
+      aria-label={text.panelLabel} className="hub-has-scope hub-scope-share-live hub-has-part hub-part-root"
     >
-      <div data-scope="share-live" data-part="head">
+      <div data-scope="share-live" data-part="head" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-head">
         <LiveBadge name="" label={text.youAreLive} mode="static" size="md" />
-        <p data-scope="share-live" data-part="title" role="status">
+        <p data-scope="share-live" data-part="title" role="status" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-title">
           {share.surface === "window" ? text.window : text.screen}
         </p>
         <HubButton
@@ -194,13 +197,13 @@ export function ShareLiveView({
           {text.stop}
         </HubButton>
       </div>
-      <div data-scope="share-live" data-part="body">
-        <div data-scope="share-live" data-part="preview">
+      <div data-scope="share-live" data-part="body" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-body">
+        <div data-scope="share-live" data-part="preview" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-preview">
           <ShareLocalPreview stream={share.preview} label={previewLabel} />
         </div>
-        <div data-scope="share-live" data-part="facts">
+        <div data-scope="share-live" data-part="facts" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-facts">
           {share.quality !== null && (
-            <p data-scope="share-live" data-part="quality-line" data-numeric="">
+            <p data-scope="share-live" data-part="quality-line" data-numeric="" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-quality-line">
               {text.qualitySummary(
                 text.resolutionName(share.quality.resolution),
                 share.quality.frameRate,
@@ -210,7 +213,7 @@ export function ShareLiveView({
           <ShareViewers viewers={viewers} nameOf={nameOf} />
         </div>
       </div>
-      <div data-scope="share-live" data-part="actions">
+      <div data-scope="share-live" data-part="actions" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-actions">
         <HubButton
           variant="ghost"
           size="sm"
@@ -225,7 +228,7 @@ export function ShareLiveView({
         <QualityPopover quality={share.quality} changing={held} onChange={onQuality} />
       </div>
       {share.soundAvailable && (
-        <div data-scope="share-live" data-part="sound">
+        <div data-scope="share-live" data-part="sound" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-sound">
           <HubSwitch
             size="sm"
             checked={share.sound}

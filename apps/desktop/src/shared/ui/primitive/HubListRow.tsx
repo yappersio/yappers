@@ -1,3 +1,4 @@
+import { anatomyProps } from "../anatomy";
 import { forwardRef, type ForwardedRef, type HTMLAttributes, type ReactNode } from "react";
 
 import { SlidingIndicator } from "./HubSegmented";
@@ -28,33 +29,35 @@ export const HubListRow = forwardRef<HTMLElement, HubListRowProps>(function HubL
   return (
     <Element
       ref={ref as ForwardedRef<HTMLDivElement & HTMLLIElement>}
-      className={["hub-list-row", className].filter(Boolean).join(" ")}
-      data-scope="list-row"
-      data-part="root"
-      data-selected={selected === true ? "" : undefined}
-      aria-current={current === true ? "page" : undefined}
-      {...props}
+      {...anatomyProps("div", {
+"className": ["hub-list-row", className].filter(Boolean).join(" "),
+"data-scope": "list-row",
+"data-part": "root",
+"data-selected": selected === true ? "" : undefined,
+"aria-current": current === true ? "page" : undefined,
+...(props)
+})}
     >
       {icon !== undefined && (
-        <span data-scope="list-row" data-part="icon" aria-hidden="true">
+        <span data-scope="list-row" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-list-row hub-has-part hub-part-icon">
           {icon}
         </span>
       )}
-      <span data-scope="list-row" data-part="label" data-type="nav-item">
+      <span data-scope="list-row" data-part="label" data-type="nav-item" className="hub-has-scope hub-scope-list-row hub-has-part hub-part-label">
         {label}
       </span>
       {meta !== undefined && (
-        <span data-scope="list-row" data-part="meta" data-type="meta">
+        <span data-scope="list-row" data-part="meta" data-type="meta" className="hub-has-scope hub-scope-list-row hub-has-part hub-part-meta">
           {meta}
         </span>
       )}
       {end !== undefined && (
-        <span data-scope="list-row" data-part="end">
+        <span data-scope="list-row" data-part="end" className="hub-has-scope hub-scope-list-row hub-has-part hub-part-end">
           {end}
         </span>
       )}
       {selected === true && layoutId !== undefined && (
-        <SlidingIndicator group={layoutId} data-scope="list-row" data-part="selection" aria-hidden="true" />
+        <SlidingIndicator group={layoutId} data-scope="list-row" data-part="selection" aria-hidden="true" className="hub-has-scope hub-scope-list-row hub-has-part hub-part-selection" />
       )}
     </Element>
   );

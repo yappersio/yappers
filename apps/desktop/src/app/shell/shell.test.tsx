@@ -255,7 +255,7 @@ describe("status pill", () => {
 
   it("reserves its longest state in a hidden sizer and hugs the current word, so a state change moves nothing", () => {
     const words = (html: string) => [...html.matchAll(/data-part="word"[^>]*>([^<]*)</g)].map((match) => match[1]);
-    const current = (html: string) => /data-truncate="" aria-hidden="true"><span>([^<]*)</.exec(html)?.[1];
+    const current = (html: string) => /data-truncate="" aria-hidden="true" class="hub-has-scope hub-scope-status-pill hub-has-part hub-part-label"><span>([^<]*)</.exec(html)?.[1];
     const online = render(<StatusPill network="ready" storageDegraded={false} detail={false} />);
     const failed = render(<StatusPill network="error" storageDegraded={false} detail={false} />);
     const limited = render(<StatusPill network="ready" storageDegraded detail={false} />);

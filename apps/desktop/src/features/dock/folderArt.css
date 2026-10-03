@@ -1,15 +1,15 @@
 @layer hub.features {
-  [data-scope="switcher"][data-part="root"]:has([data-scope="switcher-folder-frame"]) { position: relative; }
-  [data-scope="switcher-folder-frame"][data-part="root"] {
+  .hub-scope-switcher.hub-part-root:has(.hub-scope-switcher-folder-frame) { position: relative; }
+  .hub-scope-switcher-folder-frame.hub-part-root {
     position: absolute;
     inset: 0;
     pointer-events: none;
   }
   /* An open folder's backdrop: the folder's colour behind its tiles, no outline (see
      SwitcherFolderFrames.tsx). It stands behind the items; each look sets its pad and shape. */
-  [data-scope="switcher"][data-part="root"]:has([data-scope="switcher-folder-frame"]) { isolation: isolate; }
-  [data-scope="switcher-folder-frame"][data-part="root"] { z-index: -1; }
-  [data-scope="switcher-folder-frame"][data-part="frame"] {
+  .hub-scope-switcher.hub-part-root:has(.hub-scope-switcher-folder-frame) { isolation: isolate; }
+  .hub-scope-switcher-folder-frame.hub-part-root { z-index: -1; }
+  .hub-scope-switcher-folder-frame.hub-part-frame {
     --_frame-pad: 4px;
     position: absolute;
     box-sizing: content-box;
@@ -21,10 +21,10 @@
     transition: opacity var(--hub-motion-control) var(--hub-ease-standard);
   }
   /* A closed folder: its colour under a 2 x 2 grid of its first Spaces (Discord's convention). */
-  [data-scope="folder-art"][data-part="root"][data-grid] {
+  .hub-scope-folder-art.hub-part-root[data-grid] {
     background: hsl(var(--folder-hue, 210) 55% 50% / 0.34);
   }
-  [data-scope="folder-art"][data-part="grid"] {
+  .hub-scope-folder-art.hub-part-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-rows: repeat(2, minmax(0, 1fr));
@@ -37,26 +37,26 @@
   }
   /* Fewer than four Spaces fill the tile by count (Discord): one large, two side by side, three
      as two above and one centred below; each cell stays square. */
-  [data-scope="folder-art"][data-part="root"]:is([data-grid="1"], [data-grid="2"], [data-grid="3"]) [data-part="grid"] {
+  .hub-scope-folder-art.hub-part-root:is([data-grid="1"], [data-grid="2"], [data-grid="3"]) .hub-part-grid {
     grid-template-rows: none;
     grid-auto-rows: auto;
     align-content: center;
   }
-  [data-scope="folder-art"][data-part="root"]:is([data-grid="1"], [data-grid="2"], [data-grid="3"]) [data-part="cell"] {
+  .hub-scope-folder-art.hub-part-root:is([data-grid="1"], [data-grid="2"], [data-grid="3"]) .hub-part-cell {
     aspect-ratio: 1;
   }
-  [data-scope="folder-art"][data-part="root"][data-grid="1"] [data-part="grid"] {
+  .hub-scope-folder-art.hub-part-root[data-grid="1"] .hub-part-grid {
     grid-template-columns: 62%;
     justify-content: center;
     padding: var(--_folder-grid-pad-one, 0);
   }
-  [data-scope="folder-art"][data-part="root"][data-grid="3"] [data-part="grid"] {
+  .hub-scope-folder-art.hub-part-root[data-grid="3"] .hub-part-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
-  [data-scope="folder-art"][data-part="root"][data-grid="3"] [data-part="cell"] { grid-column: span 2; }
-  [data-scope="folder-art"][data-part="root"][data-grid="3"] [data-part="cell"]:nth-child(3) { grid-column: 2 / span 2; }
-  [data-scope="folder-art"][data-part="root"][data-grid="1"] [data-part="initial"] { font-size: 11px; }
-  [data-scope="folder-art"][data-part="cell"] {
+  .hub-scope-folder-art.hub-part-root[data-grid="3"] .hub-part-cell { grid-column: span 2; }
+  .hub-scope-folder-art.hub-part-root[data-grid="3"] .hub-part-cell:nth-child(3) { grid-column: 2 / span 2; }
+  .hub-scope-folder-art.hub-part-root[data-grid="1"] .hub-part-initial { font-size: 11px; }
+  .hub-scope-folder-art.hub-part-cell {
     display: grid;
     place-items: center;
     min-inline-size: 0;
@@ -66,18 +66,18 @@
     background: var(--hub-surface-raised);
     color: var(--hub-text-primary);
   }
-  [data-scope="folder-art"][data-part="cell"] img {
+  .hub-scope-folder-art.hub-part-cell img {
     inline-size: 100%;
     block-size: 100%;
     object-fit: cover;
   }
-  [data-scope="folder-art"][data-part="initial"] {
+  .hub-scope-folder-art.hub-part-initial {
     font: 700 7px/1 var(--hub-font-ui);
     letter-spacing: 0;
     text-transform: uppercase;
     white-space: nowrap;
   }
-  [data-scope="folder-art"][data-part="root"] {
+  .hub-scope-folder-art.hub-part-root {
     display: grid;
     inline-size: 100%;
     block-size: 100%;
@@ -85,18 +85,18 @@
     border-radius: inherit;
     overflow: hidden;
   }
-  [data-scope="folder-art"][data-part="root"] img {
+  .hub-scope-folder-art.hub-part-root img {
     inline-size: 100%;
     block-size: 100%;
     object-fit: cover;
   }
-  [data-scope="folder-art-editor"][data-part="photo"] {
+  .hub-scope-folder-art-editor.hub-part-photo {
     display: flex;
     align-items: center;
     gap: var(--hub-space-3);
     margin-block-end: var(--hub-space-3);
   }
-  [data-scope="folder-art-editor"][data-part="preview"] {
+  .hub-scope-folder-art-editor.hub-part-preview {
     flex: none;
     inline-size: 56px;
     block-size: 56px;

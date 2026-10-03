@@ -111,7 +111,9 @@ export function ProfilePhotoEditor({
       : (status ?? { tone: "neutral", text: offline ? `${hint} ${text.profileOffline}` : hint });
 
   const actions = (
-    <div data-scope="profile-photo" data-part="actions">
+    <div data-scope="profile-photo" data-part="actions"
+      className="hub-has-scope hub-scope-profile-photo hub-has-part hub-part-actions"
+    >
       <HubFileTrigger
         label={hasPhoto ? text.change : text.choose}
         icon={<ImagePlus aria-hidden="true" size={14} />}
@@ -143,7 +145,9 @@ export function ProfilePhotoEditor({
 
   if (deferred) {
     return (
-      <div data-scope="profile-photo" data-part="root" data-layout="inline" role="group" aria-label={text.profileLabel}>
+      <div data-scope="profile-photo" data-part="root" data-layout="inline" role="group" aria-label={text.profileLabel}
+        className="hub-has-scope hub-scope-profile-photo hub-has-part hub-part-root"
+      >
         {actions}
         <HubVisuallyHidden>
           <span role={line.tone === "danger" ? "alert" : "status"}>{line.text}</span>
@@ -153,10 +157,16 @@ export function ProfilePhotoEditor({
     );
   }
   return (
-    <div data-scope="profile-photo" data-part="root">
+    <div data-scope="profile-photo" data-part="root"
+      className="hub-has-scope hub-scope-profile-photo hub-has-part hub-part-root"
+    >
       <HubAvatar seed={accountId} name={name} size="3xl" />
-      <div data-scope="profile-photo" data-part="body">
-        <b data-scope="profile-photo" data-part="label">
+      <div data-scope="profile-photo" data-part="body"
+        className="hub-has-scope hub-scope-profile-photo hub-has-part hub-part-body"
+      >
+        <b data-scope="profile-photo" data-part="label"
+          className="hub-has-scope hub-scope-profile-photo hub-has-part hub-part-label"
+        >
           {text.profileLabel}
         </b>
         {actions}
@@ -165,6 +175,7 @@ export function ProfilePhotoEditor({
           data-part="message"
           data-tone={line.tone === "danger" ? "danger" : undefined}
           role={line.tone === "danger" ? "alert" : "status"}
+          className="hub-has-scope hub-scope-profile-photo hub-has-part hub-part-message"
         >
           {line.text}
         </p>

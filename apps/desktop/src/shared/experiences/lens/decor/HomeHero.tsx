@@ -13,15 +13,21 @@ import { FittedAperture } from "./aperture";
 export function HomeHero({ place, profile, children }: HomeHeroProps) {
   const framings = placeFramings(place);
   return (
-    <section data-scope="home-hero" data-part="root">
-      <div data-scope="home-hero" data-part="art" data-decor="" aria-hidden="true">
+    <section data-scope="home-hero" data-part="root"
+      className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-root"
+    >
+      <div data-scope="home-hero" data-part="art" data-decor="" aria-hidden="true"
+        className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-art"
+      >
         <FittedAperture
           place={place}
           drift
           framing={(w) => ({ width: (framings.portal.W * w) / REF.w, f: framings.portal.f })}
         />
       </div>
-      <div data-scope="home-hero" data-part="content">
+      <div data-scope="home-hero" data-part="content"
+        className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-content"
+      >
         {profile !== null && (
           <HubAvatar seed={profile.accountId} name={profile.displayName ?? ""} size="xl" />
         )}

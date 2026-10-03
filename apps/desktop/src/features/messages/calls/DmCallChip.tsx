@@ -54,8 +54,11 @@ function ConnectedDmCallChip({
       role="group"
       aria-label={messages.calls.panelLabel}
       inert={drawer.open || undefined}
+      className="hub-has-scope hub-scope-voice-chip hub-has-part hub-part-root"
     >
-      <span data-scope="voice-chip" data-part="wave" aria-hidden="true">
+      <span data-scope="voice-chip" data-part="wave" aria-hidden="true"
+        className="hub-has-scope hub-scope-voice-chip hub-has-part hub-part-wave"
+      >
         <AudioLines size={14} />
       </span>
       <HubTooltip content={label}>
@@ -65,6 +68,7 @@ function ConnectedDmCallChip({
           data-part="name"
           aria-label={text.open(label)}
           onClick={() => drawer.setOpen(true, "voice")}
+          className="hub-has-scope hub-scope-voice-chip hub-has-part hub-part-name"
         >
           <span data-type="caption" data-truncate="" lang={userTextLang(name)}>
             {name}

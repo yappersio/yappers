@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../shared/ui/anatomy";
 import { useMemo, type MouseEvent } from "react";
 import { Link } from "react-router";
 
@@ -55,7 +56,7 @@ export function HomeNav({
   const { messages } = useI18n();
   return (
     <NavSlot label={messages.home.title}>
-      <div data-scope="home-nav" data-part="root">
+      <div data-scope="home-nav" data-part="root" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-root">
         <HomeSpacesSection accountId={accountId} />
         <HomePeopleSection accountId={accountId} contacts={contacts} />
       </div>
@@ -81,24 +82,24 @@ function HomeSpacesSection({ accountId }: { accountId: string }) {
       data-scope="home-nav"
       data-part="section"
       data-section="spaces"
-      aria-labelledby="home-nav-spaces"
+      aria-labelledby="home-nav-spaces" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-section"
     >
-      <div data-scope="home-nav" data-part="section-header">
+      <div data-scope="home-nav" data-part="section-header" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-section-header">
         <h2
           id="home-nav-spaces"
           data-scope="home-nav"
           data-part="section-title"
-          data-type="section-label"
+          data-type="section-label" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-section-title"
         >
           {text.spacesSectionTitle}
         </h2>
       </div>
       {empty ? (
-        <p data-scope="home-nav" data-part="note" data-type="caption">
+        <p data-scope="home-nav" data-part="note" data-type="caption" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-note">
           {text.noSpacesYet}
         </p>
       ) : (
-        <ul data-scope="home-nav" data-part="list" aria-labelledby="home-nav-spaces">
+        <ul data-scope="home-nav" data-part="list" aria-labelledby="home-nav-spaces" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-list">
           {visible.map((space) => (
             <HomeSpaceRow key={space.spaceId} accountId={accountId} spaceId={space.spaceId} name={space.name} />
           ))}
@@ -112,7 +113,7 @@ function HomeSpacesSection({ accountId }: { accountId: string }) {
           to={productRoutePaths.spaces}
           state={productLocationState(accountId)}
           data-scope="home-nav"
-          data-part="show-all"
+          data-part="show-all" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-show-all"
         >
           {text.showAllSpaces}
         </Link>
@@ -150,26 +151,28 @@ function HomeSpaceRow({
   }
 
   return (
-    <li data-scope="home-nav" data-part="item" data-row="space">
+    <li data-scope="home-nav" data-part="item" data-row="space" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-item">
       <Link
         to={`${productRoutePaths.spaces}/${encodeURIComponent(spaceId)}`}
         state={productLocationState(accountId)}
-        data-scope="nav-item"
-        data-part="root"
-        data-row="space"
-        onClick={onClick}
-        {...prepare}
+        {...anatomyProps("a", {
+"data-scope": "nav-item",
+"data-part": "root",
+"data-row": "space",
+"onClick": onClick,
+...(prepare)
+})}
       >
-        <span data-scope="nav-item" data-part="icon" aria-hidden="true">
+        <span data-scope="nav-item" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-icon">
           <HomeSpaceThumb place={place} />
         </span>
-        <span data-scope="nav-item" data-part="label" data-type="nav-item">
-          <span data-scope="home-nav" data-part="name" lang={userTextLang(name)}>
+        <span data-scope="nav-item" data-part="label" data-type="nav-item" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-label">
+          <span data-scope="home-nav" data-part="name" lang={userTextLang(name)} className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-name">
             {name}
           </span>
         </span>
         {unread !== null && unread > 0 && (
-          <span data-scope="nav-item" data-part="end">
+          <span data-scope="nav-item" data-part="end" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-end">
             <HubBadge kind="count" tone="accent" size="sm" value={unread} />
             <span className="hub-visually-hidden">{messages.home.spaceUnreadCount(unread)}</span>
           </span>
@@ -183,7 +186,7 @@ function HomeSpaceRow({
 export function HomeSpaceThumb({ place, size = 24 }: { place: PlaceRef; size?: 24 | 32 }) {
   const art = usePlaceArt({ place, kind: "thumb", size });
   return (
-    <span data-scope="home-nav" data-part="space-thumb" data-size={size}>
+    <span data-scope="home-nav" data-part="space-thumb" data-size={size} className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-space-thumb">
       {art.status === "url" && <img src={art.url} alt="" />}
     </span>
   );
@@ -197,16 +200,16 @@ function HomeSyncingSpaceRow({
   state: "connecting" | "noPeerReachable";
 }) {
   return (
-    <li data-scope="home-nav" data-part="item" data-row="space" data-state="syncing">
-      <span data-scope="nav-item" data-part="root" data-row="space" aria-disabled="true">
-        <span data-scope="nav-item" data-part="icon" aria-hidden="true">
-          <span data-scope="home-nav" data-part="space-thumb" data-state="syncing" />
+    <li data-scope="home-nav" data-part="item" data-row="space" data-state="syncing" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-item">
+      <span data-scope="nav-item" data-part="root" data-row="space" aria-disabled="true" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-root">
+        <span data-scope="nav-item" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-icon">
+          <span data-scope="home-nav" data-part="space-thumb" data-state="syncing" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-space-thumb" />
         </span>
-        <span data-scope="nav-item" data-part="label" data-type="nav-item">
-          <span data-scope="home-nav" data-part="name">
+        <span data-scope="nav-item" data-part="label" data-type="nav-item" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-label">
+          <span data-scope="home-nav" data-part="name" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-name">
             {text.syncingSpaceName}
           </span>
-          <span data-scope="home-nav" data-part="status" data-type="caption">
+          <span data-scope="home-nav" data-part="status" data-type="caption" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-status">
             {state === "connecting" ? text.syncingSpaceConnecting : text.syncingSpaceNoPeer}
           </span>
         </span>
@@ -260,26 +263,26 @@ function HomePeopleSection({
       data-scope="home-nav"
       data-part="section"
       data-section="people"
-      aria-labelledby="home-nav-people"
+      aria-labelledby="home-nav-people" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-section"
     >
-      <div data-scope="home-nav" data-part="section-header">
+      <div data-scope="home-nav" data-part="section-header" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-section-header">
         <h2
           id="home-nav-people"
           data-scope="home-nav"
           data-part="section-title"
-          data-type="section-label"
+          data-type="section-label" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-section-title"
         >
           {text.peopleSectionTitle}
         </h2>
       </div>
       {visible.length === 0 ? (
-        <p data-scope="home-nav" data-part="note" data-type="caption">
+        <p data-scope="home-nav" data-part="note" data-type="caption" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-note">
           {text.noPeopleYet}
         </p>
       ) : (
-        <ul data-scope="home-nav" data-part="list" aria-labelledby="home-nav-people">
+        <ul data-scope="home-nav" data-part="list" aria-labelledby="home-nav-people" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-list">
           {visible.map((entry) => (
-            <li key={entry.contact.accountId} data-scope="home-nav" data-part="item" data-row="person">
+            <li key={entry.contact.accountId} data-scope="home-nav" data-part="item" data-row="person" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-item">
               <Link
                 to={`${productRoutePaths.messages}/classic/${encodeURIComponent(entry.contact.accountId)}`}
                 state={productLocationState(accountId)}
@@ -287,13 +290,13 @@ function HomePeopleSection({
                 data-part="root"
                 data-row="person"
                 data-pinned={entry.pinned ? "" : undefined}
-                onClick={(event) => openPerson(event, entry.contact.accountId)}
+                onClick={(event) => openPerson(event, entry.contact.accountId)} className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-root"
               >
-                <span data-scope="nav-item" data-part="icon" aria-hidden="true">
+                <span data-scope="nav-item" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-icon">
                   <HubAvatar seed={entry.contact.accountId} name={entry.name} size="lg" standalone={false} />
                 </span>
-                <span data-scope="nav-item" data-part="label" data-type="nav-item">
-                  <span data-scope="home-nav" data-part="name" lang={userTextLang(entry.name)}>
+                <span data-scope="nav-item" data-part="label" data-type="nav-item" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-label">
+                  <span data-scope="home-nav" data-part="name" lang={userTextLang(entry.name)} className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-name">
                     {entry.name}
                   </span>
                 </span>
@@ -307,7 +310,7 @@ function HomePeopleSection({
           to={productRoutePaths.people}
           state={productLocationState(accountId)}
           data-scope="home-nav"
-          data-part="show-all"
+          data-part="show-all" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-show-all"
         >
           {text.showAllPeople}
         </Link>

@@ -48,10 +48,16 @@ export function ShellLayout({
   const header = useRef<HTMLElement>(null);
   useStatusPip(header);
   return (
-    <div data-scope="shell" data-part="layout" data-layout="relay">
+    <div data-scope="shell" data-part="layout" data-layout="relay"
+      className="hub-has-scope hub-scope-shell hub-has-part hub-part-layout"
+    >
       {world}
-      <header ref={header} data-scope="shell" data-part="titlebar" data-region="banner" data-hub-chrome="" aria-label={bannerLabel}>
-        <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true" />
+      <header ref={header} data-scope="shell" data-part="titlebar" data-region="banner" data-hub-chrome="" aria-label={bannerLabel}
+        className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar"
+      >
+        <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true"
+          className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
+        />
         {brand}
         {sysnav}
         {switcher}

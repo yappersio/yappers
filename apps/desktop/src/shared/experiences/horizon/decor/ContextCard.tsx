@@ -16,7 +16,9 @@ import { Mesh, type MeshPeer } from "./Mesh";
 
 function Line({ tone, icon, children }: { tone?: "warn"; icon: ReactNode; children: ReactNode }) {
   return (
-    <p data-scope="horizon-network" data-part="line" data-tone={tone}>
+    <p data-scope="horizon-network" data-part="line" data-tone={tone}
+      className="hub-has-scope hub-scope-horizon-network hub-has-part hub-part-line"
+    >
       {icon}
       {children}
     </p>
@@ -39,10 +41,16 @@ export function ContextCard({ network, voiceLinks, devices }: ContextCardProps) 
       ...repeat(voiceLinks.connecting, "faint", false, "c"),
     ];
     return (
-      <section data-scope="horizon-network" data-part="root" data-kind="voice">
+      <section data-scope="horizon-network" data-part="root" data-kind="voice"
+        className="hub-has-scope hub-scope-horizon-network hub-has-part hub-part-root"
+      >
         <Mesh peers={peers} part="mesh" />
-        <div data-scope="horizon-network" data-part="body">
-          <h3 data-scope="horizon-network" data-part="title">
+        <div data-scope="horizon-network" data-part="body"
+          className="hub-has-scope hub-scope-horizon-network hub-has-part hub-part-body"
+        >
+          <h3 data-scope="horizon-network" data-part="title"
+            className="hub-has-scope hub-scope-horizon-network hub-has-part hub-part-title"
+          >
             {text.voice(total)}
           </h3>
           {voiceLinks.direct > 0 && (
@@ -58,7 +66,9 @@ export function ContextCard({ network, voiceLinks, devices }: ContextCardProps) 
               {text.connecting(voiceLinks.connecting)}
             </Line>
           )}
-          <p data-scope="horizon-network" data-part="foot">
+          <p data-scope="horizon-network" data-part="foot"
+            className="hub-has-scope hub-scope-horizon-network hub-has-part hub-part-foot"
+          >
             <ShieldCheck size={11} aria-hidden="true" />
             {encryption.full}
           </p>
@@ -92,10 +102,15 @@ export function ContextCard({ network, voiceLinks, devices }: ContextCardProps) 
       data-part="root"
       data-kind="network"
       data-state={network.network}
+      className="hub-has-scope hub-scope-horizon-network hub-has-part hub-part-root"
     >
       <Mesh peers={peers} part="mesh" />
-      <div data-scope="horizon-network" data-part="body">
-        <h3 data-scope="horizon-network" data-part="title">
+      <div data-scope="horizon-network" data-part="body"
+        className="hub-has-scope hub-scope-horizon-network hub-has-part hub-part-body"
+      >
+        <h3 data-scope="horizon-network" data-part="title"
+          className="hub-has-scope hub-scope-horizon-network hub-has-part hub-part-title"
+        >
           {state}
         </h3>
         <Line icon={<Laptop size={12} aria-hidden="true" />}>

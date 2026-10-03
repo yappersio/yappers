@@ -15,8 +15,8 @@ const GLYPH_PX = { sm: 16, md: 19, lg: 24 } as const;
 export function Wordmark({ size }: { size: "sm" | "md" | "lg" }) {
   const { messages } = useI18n();
   return (
-    <span data-scope="wordmark" data-part="root" data-size={size}>
-      <House size={GLYPH_PX[size]} aria-hidden="true" data-scope="wordmark" data-part="glyph" />
+    <span data-scope="wordmark" data-part="root" data-size={size} className="hub-has-scope hub-scope-wordmark hub-has-part hub-part-root">
+      <House size={GLYPH_PX[size]} aria-hidden="true" data-scope="wordmark" data-part="glyph" className="hub-has-scope hub-scope-wordmark hub-has-part hub-part-glyph" />
       <HubVisuallyHidden lang="en">{messages.common.appName}</HubVisuallyHidden>
     </span>
   );

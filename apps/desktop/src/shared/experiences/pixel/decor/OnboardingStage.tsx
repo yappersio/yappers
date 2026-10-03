@@ -30,7 +30,9 @@ function StageClouds() {
     }),
   );
   return (
-    <span ref={clouds} data-scope="onboarding-stage" data-part="clouds">
+    <span ref={clouds} data-scope="onboarding-stage" data-part="clouds"
+      className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-clouds"
+    >
       {BAR_CLOUDS.map((cloud, index) => (
         <span
           key={index}
@@ -42,6 +44,7 @@ function StageClouds() {
               transform: `translateX(${cloudPose(CROSSING_PX + CLOUD_ENTER_PAST, CLOUD_LEAVE_AT, cloud.seconds, cloud.delaySeconds)}px)`,
             } as CSSProperties
           }
+          className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-cloud"
         >
           <PixelSprite sprite={{ rows: CLOUD_ROWS[cloud.kind], palette: CLOUD_PALETTE }} unit={2} />
         </span>
@@ -52,12 +55,18 @@ function StageClouds() {
 
 export function OnboardingStage({ step, place, children }: OnboardingStageProps) {
   return (
-    <div data-scope="onboarding-stage" data-part="root" data-step={step}>
-      <div data-scope="onboarding-stage" data-part="backdrop" data-decor="" aria-hidden="true">
+    <div data-scope="onboarding-stage" data-part="root" data-step={step}
+      className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-root"
+    >
+      <div data-scope="onboarding-stage" data-part="backdrop" data-decor="" aria-hidden="true"
+        className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-backdrop"
+      >
         <PlaceScene place={place} columns={STAGE_COLUMNS} scope="onboarding-stage" part="place" />
         <StageClouds />
       </div>
-      <div data-scope="onboarding-stage" data-part="content">
+      <div data-scope="onboarding-stage" data-part="content"
+        className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-content"
+      >
         {children}
       </div>
     </div>

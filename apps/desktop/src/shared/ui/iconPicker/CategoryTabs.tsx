@@ -83,6 +83,7 @@ export function CategoryTabs({
       data-scope="icon-picker"
       data-part="categories"
       onKeyDown={onKeyDown}
+      className="hub-has-scope hub-scope-icon-picker hub-has-part hub-part-categories"
     >
       {CATEGORY_FILTERS.map((filter) => {
         const name = filter === ALL_ICONS ? text.all : text.categories[filter];
@@ -108,16 +109,21 @@ export function CategoryTabs({
             onPointerLeave={onClearHint}
             onFocus={() => onHint(name)}
             onBlur={onClearHint}
+            className="hub-has-scope hub-scope-icon-picker hub-has-part hub-part-category"
           >
             {filter === ALL_ICONS ? (
-              <span data-scope="icon-picker" data-part="category-label" aria-hidden="true">
+              <span data-scope="icon-picker" data-part="category-label" aria-hidden="true"
+                className="hub-has-scope hub-scope-icon-picker hub-has-part hub-part-category-label"
+              >
                 {text.all}
               </span>
             ) : (
               <GameIconSvg id={CATEGORY_ICON[filter]} def={categoryDef(filter)} size={ICON_SIZE} />
             )}
             {searching && (
-              <span data-scope="icon-picker" data-part="category-count" aria-hidden="true">
+              <span data-scope="icon-picker" data-part="category-count" aria-hidden="true"
+                className="hub-has-scope hub-scope-icon-picker hub-has-part hub-part-category-count"
+              >
                 {count}
               </span>
             )}

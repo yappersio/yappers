@@ -35,16 +35,24 @@ export function RecoveryProofFields({
   const text = messages.deadhand.dialog;
   const showWords = mode === "words" && wordsAvailable;
   return (
-    <fieldset data-scope="deadhand" data-part="proof" disabled={disabled}>
-      <legend data-scope="deadhand" data-part="proof-title" data-type="body">
+    <fieldset data-scope="deadhand" data-part="proof" disabled={disabled}
+      className="hub-has-scope hub-scope-deadhand hub-has-part hub-part-proof"
+    >
+      <legend data-scope="deadhand" data-part="proof-title" data-type="body"
+        className="hub-has-scope hub-scope-deadhand hub-has-part hub-part-proof-title"
+      >
         {text.proofTitle}
       </legend>
       {showWords ? (
         <>
-          <p data-scope="deadhand" data-part="proof-lead" data-type="caption">
+          <p data-scope="deadhand" data-part="proof-lead" data-type="caption"
+            className="hub-has-scope hub-scope-deadhand hub-has-part hub-part-proof-lead"
+          >
             {text.proofWordsLead}
           </p>
-          <div data-scope="deadhand" data-part="proof-words">
+          <div data-scope="deadhand" data-part="proof-words"
+            className="hub-has-scope hub-scope-deadhand hub-has-part hub-part-proof-words"
+          >
             {positions.map((position, index) => (
               <HubField key={position} label={text.proofWord(position + 1)} messageLines={0}>
                 <HubSecretField
@@ -71,7 +79,9 @@ export function RecoveryProofFields({
         </>
       ) : (
         <>
-          <p data-scope="deadhand" data-part="proof-lead" data-type="caption">
+          <p data-scope="deadhand" data-part="proof-lead" data-type="caption"
+            className="hub-has-scope hub-scope-deadhand hub-has-part hub-part-proof-lead"
+          >
             {wordsAvailable ? text.proofDeviceLead : text.proofNoWordsLead}
           </p>
           {wordsAvailable && (

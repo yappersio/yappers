@@ -7,6 +7,7 @@
 import { useEffect, useRef, type RefObject } from "react";
 
 import { ARRIVAL_SCAN_DELAY, ARRIVAL_SCAN_KEYS, ARRIVAL_SCAN_MS, EASE } from "../portal/curves";
+import { syncAnatomy } from "../../../ui/anatomy";
 
 export function ArrivalEffect({ targetRef }: { targetRef: RefObject<HTMLElement | null> }) {
   const last = useRef<HTMLElement | null>(null);
@@ -20,6 +21,7 @@ export function ArrivalEffect({ targetRef }: { targetRef: RefObject<HTMLElement 
     const scan = target.ownerDocument.createElement("span");
     scan.dataset.scope = "relay-arrival";
     scan.dataset.part = "scan";
+    syncAnatomy(scan);
     scan.dataset.decor = "";
     scan.setAttribute("aria-hidden", "true");
     if (getComputedStyle(target).position === "static") target.style.position = "relative";

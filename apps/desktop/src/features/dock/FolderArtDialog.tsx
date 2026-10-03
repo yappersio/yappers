@@ -44,8 +44,12 @@ export function FolderArtDialog({ accountId, folderId, onClose }: {
           onClose();
           return { ok: true };
         }}>
-        <div data-scope="folder-art-editor" data-part="photo">
-          <span data-scope="folder-art-editor" data-part="preview">
+        <div data-scope="folder-art-editor" data-part="photo"
+          className="hub-has-scope hub-scope-folder-art-editor hub-has-part hub-part-photo"
+        >
+          <span data-scope="folder-art-editor" data-part="preview"
+            className="hub-has-scope hub-scope-folder-art-editor hub-has-part hub-part-preview"
+          >
             <FolderArtGlyph accountId={accountId} folderId={folderId} size={28} />
           </span>
           <HubFileTrigger label={text.folderChoosePhoto} icon={<ImagePlus aria-hidden="true" size={16} />}

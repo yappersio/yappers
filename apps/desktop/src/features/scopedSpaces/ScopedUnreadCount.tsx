@@ -32,8 +32,11 @@ export function ScopedUnreadCount({
         data-part="root"
         data-digits={display.length <= 1 ? "1" : "many"}
         aria-hidden="true"
+        className="hub-has-scope hub-scope-unread-count hub-has-part hub-part-root"
       >
-        <span data-scope="unread-count" data-part="label" data-numeric="">
+        <span data-scope="unread-count" data-part="label" data-numeric=""
+          className="hub-has-scope hub-scope-unread-count hub-has-part hub-part-label"
+        >
           {display}
         </span>
       </span>

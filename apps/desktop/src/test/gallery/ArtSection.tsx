@@ -47,6 +47,7 @@ import { usePortalArrival } from "../../shared/ui/portal/usePortalArrival";
 import { createWorldHandle, registerPortalWorld } from "../../shared/ui/portal/worldSlots";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { userTextLocale } from "../../shared/theme/userTextLang";
+import { anatomyClass, syncAnatomy } from "../../shared/ui/anatomy";
 
 const copy = {
   title: "Art foundations",
@@ -275,7 +276,7 @@ function PlaceCard({ place, caption }: { place: PlaceRef; caption: string }) {
   const model = useMemo(() => derivePlace(place), [place]);
   const art = usePlaceArt({ place, kind: "thumb", size: 256 });
   return (
-    <figure style={card} data-part="place-card">
+    <figure style={card} data-part="place-card" className={anatomyClass(undefined, "place-card")}>
       <div style={frame}>
         <PlaceBlueprint place={place} />
       </div>
@@ -463,6 +464,7 @@ function createStressDirector(): PortalDirector {
         layer.setAttribute(PORTAL_LAYER_ATTRIBUTE, "");
         layer.setAttribute("aria-hidden", "true");
         layer.dataset.part = "stress-layer";
+        syncAnatomy(layer);
         layer.style.background = `radial-gradient(circle at ${20 + index * 9}% ${30 + (index % 3) * 20}%, ${fill}, transparent 70%), ${fill}`;
         ctx.root.append(layer);
         return layer;
@@ -655,6 +657,7 @@ function PortalLab() {
       </div>
       <div
         data-part="portal-lab"
+        className={anatomyClass(undefined, "portal-lab")}
         style={{ position: "relative", blockSize: "min(560px, 70vh)", borderRadius: "var(--hub-radius-stage)", overflow: "hidden" }}
       >
         <div ref={slotA} style={slotStyle} aria-hidden="true">
@@ -734,6 +737,7 @@ export function ArtSection() {
   return (
     <section
       data-scope="gallery-art"
+      className={anatomyClass("gallery-art", undefined)}
       aria-labelledby="gallery-art-title"
       style={{ display: "grid", gap: "var(--hub-space-8)", padding: "var(--hub-space-6)" }}
     >

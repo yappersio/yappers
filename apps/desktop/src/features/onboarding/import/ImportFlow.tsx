@@ -188,7 +188,9 @@ export function ImportFlow({
       }
       feedback={
         errors.length > 0 ? (
-          <ul id={feedbackId} data-scope="onboarding" data-part="errors" role="alert">
+          <ul id={feedbackId} data-scope="onboarding" data-part="errors" role="alert"
+            className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-errors"
+          >
             {errors.map((line) => (
               <li key={line} data-type="caption">
                 {line}
@@ -229,7 +231,9 @@ export function ImportFlow({
         onWordsChange={updateSeedWords}
         onPhrasePaste={pasteSeedPhrase}
       />
-      <p id={hintId} data-scope="onboarding" data-part="count" data-type="caption">
+      <p id={hintId} data-scope="onboarding" data-part="count" data-type="caption"
+        className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-count"
+      >
         {copy.seedWordCount(visibleWordCount)}
       </p>
     </OnboardingCard>

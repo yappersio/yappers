@@ -169,14 +169,21 @@ export function DmCallStage({
       data-stage={stage}
       data-display={display}
       aria-label={text.stageLabel(peer.name)}
+      className="hub-has-scope hub-scope-dm-call hub-has-part hub-part-root"
     >
       {stream !== undefined && (
-        <div data-scope="dm-call" data-part="stream">
+        <div data-scope="dm-call" data-part="stream"
+          className="hub-has-scope hub-scope-dm-call hub-has-part hub-part-stream"
+        >
           {stream}
         </div>
       )}
-      <div data-scope="dm-call" data-part="people">
-        <div data-scope="dm-call" data-part="person" data-side="self">
+      <div data-scope="dm-call" data-part="people"
+        className="hub-has-scope hub-scope-dm-call hub-has-part hub-part-people"
+      >
+        <div data-scope="dm-call" data-part="person" data-side="self"
+          className="hub-has-scope hub-scope-dm-call hub-has-part hub-part-person"
+        >
           <HubAvatar
             seed={self.accountId}
             name={self.name}
@@ -189,16 +196,21 @@ export function DmCallStage({
             data-part="name"
             data-truncate=""
             lang={userTextLang(self.name)}
+            className="hub-has-scope hub-scope-dm-call hub-has-part hub-part-name"
           >
             {self.name}
           </span>
         </div>
-        <span data-scope="dm-call" data-part="link" aria-hidden="true">
+        <span data-scope="dm-call" data-part="link" aria-hidden="true"
+          className="hub-has-scope hub-scope-dm-call hub-has-part hub-part-link"
+        >
           <i />
           <i />
           <i />
         </span>
-        <div data-scope="dm-call" data-part="person" data-side="peer">
+        <div data-scope="dm-call" data-part="person" data-side="peer"
+          className="hub-has-scope hub-scope-dm-call hub-has-part hub-part-person"
+        >
           <HubAvatar
             seed={peer.accountId}
             name={peer.name}
@@ -211,27 +223,40 @@ export function DmCallStage({
             data-part="name"
             data-truncate=""
             lang={userTextLang(peer.name)}
+            className="hub-has-scope hub-scope-dm-call hub-has-part hub-part-name"
           >
             {peer.name}
           </span>
         </div>
       </div>
-      <div data-scope="dm-call" data-part="status">
-        <p data-scope="dm-call" data-part="state" data-display={display} role="status">
+      <div data-scope="dm-call" data-part="status"
+        className="hub-has-scope hub-scope-dm-call hub-has-part hub-part-status"
+      >
+        <p data-scope="dm-call" data-part="state" data-display={display} role="status"
+          className="hub-has-scope hub-scope-dm-call hub-has-part hub-part-state"
+        >
           <AudioLines aria-hidden="true" size={15} />
-          <span data-scope="dm-call" data-part="state-text">
+          <span data-scope="dm-call" data-part="state-text"
+            className="hub-has-scope hub-scope-dm-call hub-has-part hub-part-state-text"
+          >
             {stateText}
           </span>
           {connectedAtMs !== null && (
-            <span data-scope="dm-call" data-part="clock">
+            <span data-scope="dm-call" data-part="clock"
+              className="hub-has-scope hub-scope-dm-call hub-has-part hub-part-clock"
+            >
               <VoiceClock sinceMs={connectedAtMs} label={voice.inCallFor} />
             </span>
           )}
         </p>
         {mediaError !== null && (
-          <p data-scope="dm-call" data-part="notice" role="alert">
+          <p data-scope="dm-call" data-part="notice" role="alert"
+            className="hub-has-scope hub-scope-dm-call hub-has-part hub-part-notice"
+          >
             <TriangleAlert aria-hidden="true" size={14} />
-            <span data-scope="dm-call" data-part="notice-text">
+            <span data-scope="dm-call" data-part="notice-text"
+              className="hub-has-scope hub-scope-dm-call hub-has-part hub-part-notice-text"
+            >
               {voice.mediaError(mediaError)}
             </span>
             <HubButton variant="link" size="xs" onClick={onRetryMedia}>
@@ -240,7 +265,9 @@ export function DmCallStage({
           </p>
         )}
       </div>
-      <div data-scope="dm-call" data-part="controls" role="group" aria-label={voice.callControls}>
+      <div data-scope="dm-call" data-part="controls" role="group" aria-label={voice.callControls}
+        className="hub-has-scope hub-scope-dm-call hub-has-part hub-part-controls"
+      >
         <HubIconButton
           label={voice.mute}
           pressed={muted}

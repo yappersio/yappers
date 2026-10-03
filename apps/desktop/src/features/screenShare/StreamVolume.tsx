@@ -49,6 +49,7 @@ export function StreamVolumeView({
       data-muted={volume.muted ? "" : undefined}
       role="group"
       aria-label={text.streamVolume}
+      className="hub-has-scope hub-scope-stream-volume hub-has-part hub-part-root"
     >
       <HubIconButton
         data-stage-part="mute"
@@ -69,7 +70,9 @@ export function StreamVolumeView({
         onValueCommit={(gainPercent) => onChange({ gainPercent, muted: false })}
       />
       {state.failed && (
-        <p data-scope="stream-volume" data-part="failed" role="alert">
+        <p data-scope="stream-volume" data-part="failed" role="alert"
+          className="hub-has-scope hub-scope-stream-volume hub-has-part hub-part-failed"
+        >
           {text.streamVolumeFailed}
         </p>
       )}

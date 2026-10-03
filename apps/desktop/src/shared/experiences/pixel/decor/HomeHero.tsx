@@ -12,9 +12,13 @@ const HERO_COLUMNS = 288;
 
 export function HomeHero({ place, profile, children }: HomeHeroProps) {
   return (
-    <section data-scope="home-hero" data-part="root">
+    <section data-scope="home-hero" data-part="root"
+      className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-root"
+    >
       <PlaceScene place={place} columns={HERO_COLUMNS} scope="home-hero" part="art" />
-      <div data-scope="home-hero" data-part="content">
+      <div data-scope="home-hero" data-part="content"
+        className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-content"
+      >
         {profile !== null && (
           <HubAvatar seed={profile.accountId} name={profile.displayName ?? ""} size="xl" />
         )}

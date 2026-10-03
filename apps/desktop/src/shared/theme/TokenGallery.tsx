@@ -426,7 +426,9 @@ function PickerView() {
 
 export function TokenGallery({ view }: { view: GalleryView }) {
   return (
-    <main data-scope="token-gallery" data-part="root" data-view={view} style={page}>
+    <main data-scope="token-gallery" data-part="root" data-view={view} style={page}
+      className="hub-has-scope hub-scope-token-gallery hub-has-part hub-part-root"
+    >
       {view === "tokens" ? <TokensView /> : <PickerView />}
     </main>
   );

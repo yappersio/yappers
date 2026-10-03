@@ -32,6 +32,7 @@ import { sceneSvg } from "../art/renderPlace";
 import { SCENE_H, SCENE_W } from "../art/scenes";
 import { LENS_ART_VERSION } from "../artVersion";
 import { REF, RIN } from "./curves";
+import { syncAnatomy } from "../../../ui/anatomy";
 
 /** The barrel's space: 1000 units, the lens's centre at 500. */
 export const LENS_UNITS = 1_000;
@@ -425,6 +426,7 @@ export function engravedBarrel(
 ): HTMLCanvasElement {
   const canvas = doc.createElement("canvas");
   canvas.dataset.part = "barrel";
+  syncAnatomy(canvas);
   canvas.style.position = "absolute";
   canvas.style.left = `${size.x}px`;
   canvas.style.top = `${size.y}px`;

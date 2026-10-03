@@ -34,11 +34,13 @@ export function MarkupSpoiler({ children }: { children: ReactNode }) {
               if (event.key === "Enter" || event.key === " ") reveal(event);
             }
       }
+      className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-spoiler"
     >
       <span
         data-scope="message-markup"
         data-part="spoiler-content"
         aria-hidden={revealed ? undefined : true}
+        className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-spoiler-content"
       >
         {children}
       </span>

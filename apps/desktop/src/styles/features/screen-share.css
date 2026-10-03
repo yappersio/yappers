@@ -14,7 +14,7 @@
  * The LIVE badge: a pill with a pulsing dot. In a row (sm) "Watch" replaces "Live" while the
  * badge is hovered or focused; in a tile or a list (md) both are always there.
  */
-[data-scope="live-badge"][data-part="root"] {
+.hub-scope-live-badge.hub-part-root {
   --_live-bg: var(--hub-danger-fill);
   --_live-fg: var(--hub-danger-fill-fg);
   position: relative;
@@ -37,12 +37,12 @@
   cursor: default;
 }
 
-[data-scope="live-badge"][data-part="root"][data-size="md"] {
+.hub-scope-live-badge.hub-part-root[data-size="md"] {
   padding: 3px var(--hub-space-2-5) 3px var(--hub-space-2);
   font-size: 11px;
 }
 
-[data-scope="live-badge"][data-part="dot"] {
+.hub-scope-live-badge.hub-part-dot {
   inline-size: 6px;
   block-size: 6px;
   border-radius: 50%;
@@ -51,63 +51,63 @@
 }
 
 /* sm: Live and Watch share one place; the other one shows. */
-[data-scope="live-badge"][data-part="label"] {
+.hub-scope-live-badge.hub-part-label {
   grid-area: 1 / 2;
 }
 
-[data-scope="live-badge"][data-part="action"] {
+.hub-scope-live-badge.hub-part-action {
   grid-area: 1 / 2;
   opacity: 0;
 }
 
-[data-scope="live-badge"][data-mode="watch"] {
+.hub-scope-live-badge[data-mode="watch"] {
   cursor: pointer;
 }
 
-[data-scope="live-badge"][data-mode="watch"][data-size="sm"]:is(:hover, :focus-visible)
-  [data-part="label"] {
+.hub-scope-live-badge[data-mode="watch"][data-size="sm"]:is(:hover, :focus-visible)
+  .hub-part-label {
   opacity: 0;
 }
 
-[data-scope="live-badge"][data-mode="watch"][data-size="sm"]:is(:hover, :focus-visible)
-  [data-part="action"] {
+.hub-scope-live-badge[data-mode="watch"][data-size="sm"]:is(:hover, :focus-visible)
+  .hub-part-action {
   opacity: 1;
 }
 
 /* md: "Live" and "Watch" side by side, the action set off by a hairline. */
-[data-scope="live-badge"][data-size="md"][data-mode="watch"] [data-part="action"],
-[data-scope="live-badge"][data-size="md"][data-mode="pending"] [data-part="action"] {
+.hub-scope-live-badge[data-size="md"][data-mode="watch"] .hub-part-action,
+.hub-scope-live-badge[data-size="md"][data-mode="pending"] .hub-part-action {
   grid-area: 1 / 3;
   padding-inline-start: var(--hub-space-2);
   border-inline-start: 1px solid currentColor;
   opacity: 1;
 }
 
-[data-scope="live-badge"][data-mode="watch"]:hover {
+.hub-scope-live-badge[data-mode="watch"]:hover {
   background: var(--hub-danger-fill-hover, var(--_live-bg));
   color: var(--hub-danger-fill-hover-fg, var(--_live-fg));
 }
 
-[data-scope="live-badge"][data-mode="watch"]:active {
+.hub-scope-live-badge[data-mode="watch"]:active {
   transform: scale(0.96);
 }
 
-[data-scope="live-badge"][data-mode="pending"] {
+.hub-scope-live-badge[data-mode="pending"] {
   cursor: progress;
 }
 
-[data-scope="live-badge"][data-mode="pending"] [data-part="dot"] {
+.hub-scope-live-badge[data-mode="pending"] .hub-part-dot {
   animation-duration: 0.7s;
 }
 
 /* Watching: the badge steps back to an outline, with the eye. */
-[data-scope="live-badge"][data-mode="watching"] {
+.hub-scope-live-badge[data-mode="watching"] {
   background: transparent;
   color: var(--hub-danger-ink);
   box-shadow: inset 0 0 0 var(--hub-line-width, 1px) var(--hub-danger);
 }
 
-[data-scope="live-badge"][data-part="eye"] {
+.hub-scope-live-badge.hub-part-eye {
   display: grid;
   place-items: center;
   grid-area: 1 / 3;
@@ -127,7 +127,7 @@
  * The badge where it sits: a tile puts it under the avatar, a list row and a session peer after the
  * name, a channel row before the flags.
  */
-[data-scope="voice-tile"][data-part="live"] {
+.hub-scope-voice-tile.hub-part-live {
   position: absolute;
   inset-inline: 0;
   inset-block-end: -10px;
@@ -137,30 +137,30 @@
   pointer-events: none;
 }
 
-[data-scope="voice-tile"][data-part="live"] > * {
+.hub-scope-voice-tile.hub-part-live > * {
   pointer-events: auto;
 }
 
-[data-scope="voice-participant"][data-part="flags"] > [data-scope="live-badge"] {
+.hub-scope-voice-participant.hub-part-flags > .hub-scope-live-badge {
   margin-inline-end: var(--hub-space-1);
 }
 
-[data-scope="voice-list-row"][data-part="name"] > [data-scope="live-badge"],
-[data-scope="voice-session"][data-part="peer-name"] > [data-scope="live-badge"] {
+.hub-scope-voice-list-row.hub-part-name > .hub-scope-live-badge,
+.hub-scope-voice-session.hub-part-peer-name > .hub-scope-live-badge {
   margin-inline-start: var(--hub-space-1-5);
 }
 
 /* ------------------------------------------------------------------------
  * The Go Live modal: two large cards, the two segmented fields, the estimate, the note.
  */
-[data-scope="go-live"][data-part="body"] {
+.hub-scope-go-live.hub-part-body {
   display: grid;
   gap: var(--hub-space-4);
   min-width: 0;
 }
 
 /* "What to share" is a field label like the two below it. */
-[data-scope="go-live"][data-part="body"] [data-scope="choice-cards"][data-part="label"] {
+.hub-scope-go-live.hub-part-body .hub-scope-choice-cards.hub-part-label {
   margin-block-end: var(--hub-space-2);
   color: var(--hub-text-secondary);
   font: var(--hub-type-section-label);
@@ -169,19 +169,19 @@
   text-transform: var(--hub-type-section-label-case);
 }
 
-[data-scope="go-live"][data-part="body"] [data-scope="choice-cards"][data-part="items"] {
+.hub-scope-go-live.hub-part-body .hub-scope-choice-cards.hub-part-items {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--hub-space-3);
 }
 
-[data-scope="go-live"][data-part="body"] [data-scope="choice-cards"][data-part="item"] {
+.hub-scope-go-live.hub-part-body .hub-scope-choice-cards.hub-part-item {
   justify-items: center;
   gap: var(--hub-space-1);
   padding: var(--hub-space-4) var(--hub-space-3) var(--hub-space-3);
   text-align: center;
 }
 
-[data-scope="go-live"][data-part="body"] [data-scope="choice-cards"][data-part="item-preview"] {
+.hub-scope-go-live.hub-part-body .hub-scope-choice-cards.hub-part-item-preview {
   inline-size: 100%;
   aspect-ratio: 16 / 8;
   display: grid;
@@ -189,74 +189,74 @@
   color: var(--hub-text-secondary);
 }
 
-[data-scope="go-live"][data-part="body"]
-  [data-scope="choice-cards"][data-part="item"][data-state="checked"]
-  [data-part="item-preview"] {
+.hub-scope-go-live.hub-part-body
+  .hub-scope-choice-cards.hub-part-item[data-state="checked"]
+  .hub-part-item-preview {
   color: var(--hub-accent-ink);
 }
 
 /* The tag slot holds no tag here: the card is its picture, its name and one line. */
-[data-scope="go-live"][data-part="body"] [data-scope="choice-cards"][data-part="item-tag"] {
+.hub-scope-go-live.hub-part-body .hub-scope-choice-cards.hub-part-item-tag {
   display: none;
 }
 
-[data-scope="go-live"][data-part="body"] [data-scope="choice-cards"][data-part="item-label"] {
+.hub-scope-go-live.hub-part-body .hub-scope-choice-cards.hub-part-item-label {
   font-weight: 600;
 }
 
-[data-scope="go-live"][data-part="art"] {
+.hub-scope-go-live.hub-part-art {
   inline-size: 100%;
   block-size: 100%;
   max-block-size: 96px;
   overflow: visible;
 }
 
-[data-scope="go-live"][data-part="art"] [data-part="frame"],
-[data-scope="go-live"][data-part="art"] [data-part="backdrop"] {
+.hub-scope-go-live.hub-part-art .hub-part-frame,
+.hub-scope-go-live.hub-part-art .hub-part-backdrop {
   fill: var(--hub-surface-sunken);
   stroke: currentColor;
   stroke-width: 2.4;
 }
 
-[data-scope="go-live"][data-part="art"] [data-part="backdrop"] {
+.hub-scope-go-live.hub-part-art .hub-part-backdrop {
   stroke-width: 0;
   opacity: 0.55;
 }
 
-[data-scope="go-live"][data-part="art"] [data-part="display"] {
+.hub-scope-go-live.hub-part-art .hub-part-display {
   fill: var(--hub-surface-raised);
   stroke: none;
 }
 
-[data-scope="go-live"][data-part="art"] [data-part="ink"] {
+.hub-scope-go-live.hub-part-art .hub-part-ink {
   fill: currentColor;
   opacity: 0.32;
 }
 
-[data-scope="go-live"][data-part="art"] [data-part="accent"] {
+.hub-scope-go-live.hub-part-art .hub-part-accent {
   fill: currentColor;
   opacity: 0.16;
 }
 
-[data-scope="go-live"][data-part="art"] :is([data-part="stand"], [data-part="bar"]) {
+.hub-scope-go-live.hub-part-art :is(.hub-part-stand, .hub-part-bar) {
   fill: none;
   stroke: currentColor;
   stroke-width: 2.4;
   stroke-linecap: round;
 }
 
-[data-scope="go-live"][data-part="art"] [data-part="dot"] {
+.hub-scope-go-live.hub-part-art .hub-part-dot {
   fill: currentColor;
   opacity: 0.55;
 }
 
-[data-scope="quality-fields"][data-part="root"] {
+.hub-scope-quality-fields.hub-part-root {
   display: grid;
   gap: var(--hub-space-3);
   min-width: 0;
 }
 
-[data-scope="quality-fields"][data-part="field"] {
+.hub-scope-quality-fields.hub-part-field {
   display: grid;
   grid-template-columns: minmax(6.5rem, 0.28fr) minmax(0, 1fr);
   align-items: center;
@@ -264,7 +264,7 @@
   min-width: 0;
 }
 
-[data-scope="quality-fields"][data-part="label"] {
+.hub-scope-quality-fields.hub-part-label {
   color: var(--hub-text-secondary);
   font: var(--hub-type-section-label);
   font-stretch: var(--hub-type-section-label-stretch);
@@ -272,7 +272,7 @@
   text-transform: var(--hub-type-section-label-case);
 }
 
-[data-scope="go-live"][data-part="estimate"] {
+.hub-scope-go-live.hub-part-estimate {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
@@ -283,31 +283,31 @@
   color: var(--hub-text-body);
 }
 
-[data-scope="go-live"][data-part="estimate"] > svg {
+.hub-scope-go-live.hub-part-estimate > svg {
   margin-block-start: 2px;
   color: var(--hub-accent-ink);
 }
 
-[data-scope="go-live"][data-part="estimate"][data-privacy] {
+.hub-scope-go-live.hub-part-estimate[data-privacy] {
   background: var(--hub-warning-soft);
 }
 
-[data-scope="go-live"][data-part="estimate"][data-privacy] > svg {
+.hub-scope-go-live.hub-part-estimate[data-privacy] > svg {
   color: var(--hub-warning-ink);
 }
 
-[data-scope="go-live"][data-part="estimate-text"] {
+.hub-scope-go-live.hub-part-estimate-text {
   display: grid;
   gap: var(--hub-space-1);
   min-width: 0;
 }
 
-[data-scope="go-live"]:is([data-part="direct"], [data-part="privacy"]) {
+.hub-scope-go-live:is(.hub-part-direct, .hub-part-privacy) {
   margin: 0;
   font: var(--hub-type-caption);
 }
 
-[data-scope="go-live"][data-part="note"] {
+.hub-scope-go-live.hub-part-note {
   display: flex;
   align-items: flex-start;
   gap: var(--hub-space-1-5);
@@ -316,53 +316,53 @@
   font: var(--hub-type-caption);
 }
 
-[data-scope="go-live"][data-part="note"] > svg {
+.hub-scope-go-live.hub-part-note > svg {
   flex: none;
   margin-block-start: 2px;
 }
 
-[data-scope="go-live"]:is([data-part="loading"], [data-part="empty"], [data-part="working"]) {
+.hub-scope-go-live:is(.hub-part-loading, .hub-part-empty, .hub-part-working) {
   margin: 0;
   color: var(--hub-text-secondary);
   font: var(--hub-type-caption);
 }
 
-[data-scope="go-live"][data-part="empty"] {
+.hub-scope-go-live.hub-part-empty {
   color: var(--hub-danger-ink);
 }
 
 /* ------------------------------------------------------------------------
  * The panel: Share screen, the live section, the stream being watched.
  */
-[data-scope="share-panel"][data-part="root"] {
+.hub-scope-share-panel.hub-part-root {
   display: grid;
   gap: var(--hub-space-2);
   min-width: 0;
   padding-block-end: var(--hub-space-2);
 }
 
-[data-scope="share-panel"][data-part="root"] > [data-share-part="share"] {
+.hub-scope-share-panel.hub-part-root > [data-share-part="share"] {
   inline-size: 100%;
   justify-content: center;
 }
 
-[data-scope="share-panel"] :is([data-scope="icon-button"], [data-variant="ghost"]) {
+.hub-scope-share-panel :is(.hub-scope-icon-button, [data-variant="ghost"]) {
   color: var(--_fg);
 }
 
-[data-scope="share-panel"] :is([data-scope="icon-button"], [data-variant="ghost"]):hover {
+.hub-scope-share-panel :is(.hub-scope-icon-button, [data-variant="ghost"]):hover {
   background: var(--_tint);
 }
 
 /* The panel's own palette: a panel may be dark in a light look (Pixel's deck). */
-[data-scope="share-panel"][data-part="root"] {
+.hub-scope-share-panel.hub-part-root {
   --_fg: var(--hub-voice-panel-fg, var(--hub-text-body));
   --_muted: var(--hub-voice-panel-fg-muted, var(--hub-text-secondary));
   --_tint: color-mix(in srgb, var(--_fg) 8%, transparent);
   --_edge: color-mix(in srgb, var(--_fg) 16%, transparent);
 }
 
-[data-scope="share-live"][data-part="root"] {
+.hub-scope-share-live.hub-part-root {
   display: grid;
   gap: var(--hub-space-2);
   min-width: 0;
@@ -373,14 +373,14 @@
   color: var(--_fg);
 }
 
-[data-scope="share-live"][data-part="head"] {
+.hub-scope-share-live.hub-part-head {
   display: flex;
   align-items: center;
   gap: var(--hub-space-2);
   min-width: 0;
 }
 
-[data-scope="share-live"][data-part="title"] {
+.hub-scope-share-live.hub-part-title {
   flex: 1 1 auto;
   min-width: 0;
   margin: 0;
@@ -390,18 +390,18 @@
   white-space: nowrap;
 }
 
-[data-scope="share-live"][data-part="head"] > [data-share-part="stop"] {
+.hub-scope-share-live.hub-part-head > [data-share-part="stop"] {
   flex: none;
 }
 
-[data-scope="share-live"][data-part="body"] {
+.hub-scope-share-live.hub-part-body {
   display: grid;
   grid-template-columns: minmax(0, 6.5rem) minmax(0, 1fr);
   align-items: center;
   gap: var(--hub-space-2);
 }
 
-[data-scope="share-live"][data-part="preview"] {
+.hub-scope-share-live.hub-part-preview {
   overflow: hidden;
   aspect-ratio: 16 / 9;
   border-radius: var(--hub-radius-sm);
@@ -409,32 +409,32 @@
   box-shadow: 0 0 0 var(--hub-line-width, 1px) var(--hub-line-default);
 }
 
-[data-scope="share-preview"][data-part="video"] {
+.hub-scope-share-preview.hub-part-video {
   display: block;
   inline-size: 100%;
   block-size: 100%;
   object-fit: contain;
 }
 
-[data-scope="share-preview"][data-empty] {
+.hub-scope-share-preview[data-empty] {
   visibility: hidden;
 }
 
-[data-scope="share-live"][data-part="facts"] {
+.hub-scope-share-live.hub-part-facts {
   display: grid;
   justify-items: start;
   gap: var(--hub-space-1);
   min-width: 0;
 }
 
-[data-scope="share-live"][data-part="quality-line"] {
+.hub-scope-share-live.hub-part-quality-line {
   margin: 0;
   color: var(--_muted);
   font: var(--hub-type-micro);
   white-space: nowrap;
 }
 
-[data-scope="share-live"][data-part="viewers"] {
+.hub-scope-share-live.hub-part-viewers {
   display: inline-flex;
   align-items: center;
   gap: var(--hub-space-1);
@@ -449,24 +449,24 @@
   cursor: pointer;
 }
 
-[data-scope="share-live"][data-part="viewers"]:hover {
+.hub-scope-share-live.hub-part-viewers:hover {
   background: var(--_tint);
   color: var(--_fg);
 }
 
-[data-scope="share-live"][data-part="actions"] {
+.hub-scope-share-live.hub-part-actions {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--hub-space-1);
 }
 
-[data-scope="share-live"][data-part="actions"] > [data-share-part="change-source"] {
+.hub-scope-share-live.hub-part-actions > [data-share-part="change-source"] {
   min-width: 0;
   justify-content: center;
 }
 
-[data-scope="share-viewers"][data-part="list"] {
+.hub-scope-share-viewers.hub-part-list {
   display: grid;
   gap: var(--hub-space-1);
   margin: 0;
@@ -474,30 +474,30 @@
   list-style: none;
 }
 
-[data-scope="share-viewers"][data-part="item"] {
+.hub-scope-share-viewers.hub-part-item {
   display: flex;
   align-items: center;
   gap: var(--hub-space-2);
   min-width: 0;
 }
 
-[data-scope="share-viewers"][data-part="empty"] {
+.hub-scope-share-viewers.hub-part-empty {
   margin: 0;
   color: var(--hub-text-secondary);
   font: var(--hub-type-caption);
 }
 
-[data-scope="share-quality"][data-part="body"] {
+.hub-scope-share-quality.hub-part-body {
   display: grid;
   gap: var(--hub-space-3);
 }
 
-[data-scope="share-quality"] [data-scope="quality-fields"][data-part="field"] {
+.hub-scope-share-quality .hub-scope-quality-fields.hub-part-field {
   grid-template-columns: minmax(0, 1fr);
   gap: var(--hub-space-1-5);
 }
 
-[data-scope="share-watching"][data-part="root"] {
+.hub-scope-share-watching.hub-part-root {
   display: flex;
   align-items: center;
   gap: var(--hub-space-1-5);
@@ -508,11 +508,11 @@
   color: var(--_muted);
 }
 
-[data-scope="share-watching"][data-part="root"] > svg {
+.hub-scope-share-watching.hub-part-root > svg {
   flex: none;
 }
 
-[data-scope="share-watching"][data-part="name"] {
+.hub-scope-share-watching.hub-part-name {
   flex: 1 1 auto;
   min-width: 0;
   margin: 0;
@@ -525,18 +525,18 @@
   cursor: pointer;
 }
 
-[data-scope="share-watching"][data-part="name"]:hover {
+.hub-scope-share-watching.hub-part-name:hover {
   color: var(--_fg);
 }
 
-[data-scope="share-watching"][data-part="name"]:disabled {
+.hub-scope-share-watching.hub-part-name:disabled {
   cursor: default;
 }
 
 /* ------------------------------------------------------------------------
  * The stream stage: the picture in focus, the sharer on top, the controls at the bottom.
  */
-[data-scope="stream-layout"][data-part="root"] {
+.hub-scope-stream-layout.hub-part-root {
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
   gap: var(--hub-space-3);
@@ -548,7 +548,7 @@
 }
 
 /* The frame gives the stage its room; the stage takes the largest size of the picture's shape. */
-[data-scope="stream-frame"][data-part="root"] {
+.hub-scope-stream-frame.hub-part-root {
   container-type: size;
   display: grid;
   place-items: center;
@@ -556,11 +556,11 @@
   min-inline-size: 0;
 }
 
-[data-scope="stream-layout"] > [data-scope="stream-frame"] {
+.hub-scope-stream-layout > .hub-scope-stream-frame {
   block-size: 100%;
 }
 
-[data-scope="stream-stage"][data-part="root"] {
+.hub-scope-stream-stage.hub-part-root {
   --_ratio: var(--stream-ratio, 1.7778);
   position: relative;
   display: grid;
@@ -575,7 +575,7 @@
   color: #fff;
 }
 
-[data-scope="stream-stage"][data-part="viewport"] {
+.hub-scope-stream-stage.hub-part-viewport {
   position: relative;
   display: grid;
   place-items: center;
@@ -584,23 +584,23 @@
   overflow: hidden;
 }
 
-[data-scope="stream-stage"][data-part="canvas-host"] {
+.hub-scope-stream-stage.hub-part-canvas-host {
   position: absolute;
   inset: 0;
   display: grid;
 }
 
-[data-scope="stream-stage"][data-part="canvas"] {
+.hub-scope-stream-stage.hub-part-canvas {
   inline-size: 100%;
   block-size: 100%;
   object-fit: contain;
 }
 
-[data-scope="stream-stage"][data-state="connecting"] [data-part="canvas-host"] {
+.hub-scope-stream-stage[data-state="connecting"] .hub-part-canvas-host {
   opacity: 0;
 }
 
-[data-scope="stream-stage"]:is([data-part="connecting"], [data-part="ended"]) {
+.hub-scope-stream-stage:is(.hub-part-connecting, .hub-part-ended) {
   position: relative;
   z-index: 1;
   display: grid;
@@ -612,13 +612,13 @@
   font: var(--hub-type-body);
 }
 
-[data-scope="stream-stage"][data-part="ended-text"] {
+.hub-scope-stream-stage.hub-part-ended-text {
   max-inline-size: 28rem;
   margin: 0;
 }
 
 /* The sharer's name over the picture: white on a scrim that fades out, as in any video player. */
-[data-scope="stream-stage"][data-part="top"] {
+.hub-scope-stream-stage.hub-part-top {
   position: absolute;
   inset-block-start: 0;
   inset-inline: 0;
@@ -633,18 +633,18 @@
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
 }
 
-[data-scope="stream-stage"][data-part="name"] {
+.hub-scope-stream-stage.hub-part-name {
   min-width: 0;
   font: var(--hub-type-author);
 }
 
-[data-scope="stream-stage"][data-part="meta"] {
+.hub-scope-stream-stage.hub-part-meta {
   flex: none;
   opacity: 0.8;
   font: var(--hub-type-micro);
 }
 
-[data-scope="stream-stage"][data-part="notice"] {
+.hub-scope-stream-stage.hub-part-notice {
   position: absolute;
   inset-block-start: var(--hub-space-12, 3rem);
   inset-inline: 0;
@@ -661,7 +661,7 @@
   backdrop-filter: blur(6px);
 }
 
-[data-scope="stream-stage"][data-part="bar"] {
+.hub-scope-stream-stage.hub-part-bar {
   position: absolute;
   inset-block-end: var(--hub-space-3);
   inset-inline: 0;
@@ -684,14 +684,14 @@
 }
 
 /* The controls show under the pointer, on focus, while nothing plays, and where nothing hovers. */
-[data-scope="stream-stage"][data-part="root"]:is(:hover, :focus-within) > [data-part="bar"],
-[data-scope="stream-stage"][data-state="connecting"] > [data-part="bar"] {
+.hub-scope-stream-stage.hub-part-root:is(:hover, :focus-within) > .hub-part-bar,
+.hub-scope-stream-stage[data-state="connecting"] > .hub-part-bar {
   opacity: 1;
   transform: none;
 }
 
 @media (hover: none) {
-  [data-scope="stream-stage"][data-part="bar"] {
+  .hub-scope-stream-stage.hub-part-bar {
     opacity: 1;
     transform: none;
   }
@@ -699,19 +699,19 @@
 
 /* The stream volume (SS7): a mute button and a slider in the bar, while the stream has sound. The
  * slider's own label and value stay for assistive technology only: the bar is one pill. */
-[data-scope="stream-volume"][data-part="root"] {
+.hub-scope-stream-volume.hub-part-root {
   position: relative;
   display: flex;
   align-items: center;
   gap: var(--hub-space-1-5);
 }
 
-[data-scope="stream-volume"] [data-scope="slider"][data-part="root"] {
+.hub-scope-stream-volume .hub-scope-slider.hub-part-root {
   display: block;
   inline-size: 7.5rem;
 }
 
-[data-scope="stream-volume"] [data-scope="slider"]:is([data-part="label"], [data-part="value"]) {
+.hub-scope-stream-volume .hub-scope-slider:is(.hub-part-label, .hub-part-value) {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
@@ -720,7 +720,7 @@
   white-space: nowrap;
 }
 
-[data-scope="stream-volume"][data-part="failed"] {
+.hub-scope-stream-volume.hub-part-failed {
   position: absolute;
   inset-block-end: calc(100% + var(--hub-space-2));
   inset-inline-start: 0;
@@ -735,7 +735,7 @@
 }
 
 /* Full screen: the stage alone, above the shell, in a layer of its own. */
-[data-scope="stream-stage"][data-part="fullscreen-layer"] {
+.hub-scope-stream-stage.hub-part-fullscreen-layer {
   position: absolute;
   inset: 0;
   display: grid;
@@ -743,18 +743,18 @@
   outline: none;
 }
 
-[data-scope="stream-stage"][data-part="fullscreen-layer"] > [data-scope="stream-frame"] {
+.hub-scope-stream-stage.hub-part-fullscreen-layer > .hub-scope-stream-frame {
   block-size: 100%;
   inline-size: 100%;
 }
 
-[data-scope="stream-stage"][data-fullscreen] {
+.hub-scope-stream-stage[data-fullscreen] {
   border-radius: 0;
   box-shadow: none;
 }
 
 /* The participants beside the stream. */
-[data-scope="voice-strip"][data-part="root"] {
+.hub-scope-voice-strip.hub-part-root {
   display: flex;
   flex-wrap: nowrap;
   align-items: stretch;
@@ -766,15 +766,15 @@
 }
 
 /* Centered while it fits; auto margins, unlike centering, never push an item out of reach. */
-[data-scope="voice-strip"][data-part="root"] > :first-child {
+.hub-scope-voice-strip.hub-part-root > :first-child {
   margin-inline-start: auto;
 }
 
-[data-scope="voice-strip"][data-part="root"] > :last-child {
+.hub-scope-voice-strip.hub-part-root > :last-child {
   margin-inline-end: auto;
 }
 
-[data-scope="voice-strip"][data-part="item"] {
+.hub-scope-voice-strip.hub-part-item {
   position: relative;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto auto;
@@ -789,15 +789,15 @@
 }
 
 /* The badge takes its room from the name, not the other way round. */
-[data-scope="voice-strip"][data-part="item"]:has([data-scope="live-badge"]) {
+.hub-scope-voice-strip.hub-part-item:has(.hub-scope-live-badge) {
   min-inline-size: 10.5rem;
 }
 
-[data-scope="voice-strip"][data-part="item"][data-speaking] {
+.hub-scope-voice-strip.hub-part-item[data-speaking] {
   box-shadow: inset 0 0 0 2px var(--hub-voice-speaking);
 }
 
-[data-scope="voice-strip"][data-part="name"] {
+.hub-scope-voice-strip.hub-part-name {
   display: flex;
   align-items: center;
   gap: var(--hub-space-1);
@@ -807,11 +807,11 @@
 }
 
 /* In the strip the watched sharer's badge is its dot and the eye: the stage above says the rest. */
-[data-scope="voice-strip"] [data-scope="live-badge"][data-mode="watching"] [data-part="label"] {
+.hub-scope-voice-strip .hub-scope-live-badge[data-mode="watching"] .hub-part-label {
   display: none;
 }
 
-[data-scope="voice-strip"][data-part="flag"] {
+.hub-scope-voice-strip.hub-part-flag {
   display: grid;
   place-items: center;
   color: var(--hub-danger);
@@ -819,7 +819,7 @@
 
 
 /* A friend's stream in a DM call. */
-[data-scope="dm-call"][data-part="stream"] {
+.hub-scope-dm-call.hub-part-stream {
   display: grid;
   grid-column: 1 / -1;
   min-width: 0;
@@ -827,13 +827,13 @@
 }
 
 /* No row gives the DM view's stream a height: the frame takes the picture's shape at full width. */
-[data-scope="dm-call"][data-part="stream"] [data-scope="stream-frame"][data-part="root"] {
+.hub-scope-dm-call.hub-part-stream .hub-scope-stream-frame.hub-part-root {
   inline-size: 100%;
   aspect-ratio: var(--stream-ratio, 1.7778);
   max-block-size: min(50vh, 28rem);
 }
 
-[data-scope="peer-stream"][data-part="root"] {
+.hub-scope-peer-stream.hub-part-root {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -845,7 +845,7 @@
   box-shadow: inset 0 0 0 var(--hub-line-width, 1px) var(--hub-line-subtle);
 }
 
-[data-scope="peer-stream"][data-part="text"] {
+.hub-scope-peer-stream.hub-part-text {
   margin: 0;
   min-width: 0;
   color: var(--hub-text-primary);
@@ -853,12 +853,12 @@
 }
 
 /* Settings > Voice. */
-[data-scope="help-relay"][data-part="root"] {
+.hub-scope-help-relay.hub-part-root {
   display: grid;
   gap: var(--hub-space-2);
 }
 
-[data-scope="help-relay"][data-part="failed"] {
+.hub-scope-help-relay.hub-part-failed {
   margin: 0;
   color: var(--hub-danger-ink);
   font: var(--hub-type-caption);
@@ -867,24 +867,24 @@
 /* ------------------------------------------------------------------------
  * Reduced motion and forced colours.
  */
-:root[data-hub-motion="reduced"] [data-scope="live-badge"][data-part="dot"] {
+:root[data-hub-motion="reduced"] .hub-scope-live-badge.hub-part-dot {
   animation: none;
 }
 
-:root[data-hub-motion="reduced"] [data-scope="stream-stage"][data-part="bar"] {
+:root[data-hub-motion="reduced"] .hub-scope-stream-stage.hub-part-bar {
   transition: none;
   transform: none;
 }
 
 @media (forced-colors: active) {
-  [data-scope="live-badge"][data-part="root"] {
+  .hub-scope-live-badge.hub-part-root {
     border: 1px solid CanvasText;
     background: Canvas;
     color: CanvasText;
     forced-color-adjust: none;
   }
 
-  [data-scope="stream-stage"][data-part="root"] {
+  .hub-scope-stream-stage.hub-part-root {
     border: 1px solid CanvasText;
   }
 }

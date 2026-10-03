@@ -19,82 +19,82 @@
 
 .hub-exp-lens {
   /* ---- the strip: the frame band with the aperture mark ---- */
-  [data-scope="shell"][data-part="window-strip"][data-pre-product] {
+  .hub-scope-shell.hub-part-window-strip[data-pre-product] {
     background: var(--hub-surface-chrome-solid);
     box-shadow: inset 0 calc(-1 * var(--hub-line-width)) 0 var(--hub-line-subtle);
   }
 
   /* ---- the composition: the sheet on the start side, the lens beside it ---- */
-  [data-scope="pre-product"] [data-scope="onboarding-stage"][data-part="content"] {
+  .hub-scope-pre-product .hub-scope-onboarding-stage.hub-part-content {
     justify-items: start;
     padding-inline-start: clamp(var(--onb-margin), 6cqw, var(--hub-space-20) * 1.25);
   }
 
   /* ---- the sheet: white, radius 16, the dialog shadow ---- */
-  [data-scope="onboarding-card"][data-part="root"] {
+  .hub-scope-onboarding-card.hub-part-root {
     border-radius: var(--hub-radius-xl);
     background: var(--hub-surface-overlay-solid);
     box-shadow: var(--hub-shadow-dialog);
   }
 
-  [data-scope="onboarding-card"][data-kind="journey"] {
+  .hub-scope-onboarding-card[data-kind="journey"] {
     --onb-enter-y: 0px;
     --onb-enter-scale: 1.025;
     --onb-enter-duration: var(--hub-motion-spring);
     --onb-enter-ease: var(--hub-ease-spring);
   }
 
-  [data-scope="onboarding-card"][data-part="title"] {
+  .hub-scope-onboarding-card.hub-part-title {
     font: 600 30px/1.15 var(--hub-font-display);
     letter-spacing: -0.02em;
   }
 
   /* ---- progress: the engraved f-stop scale ---- */
-  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="root"] {
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-root {
     gap: var(--hub-space-4);
     align-items: flex-end;
   }
 
-  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"] {
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step {
     flex-direction: column;
     align-items: flex-start;
     gap: var(--hub-space-1-5);
     color: var(--hub-text-tertiary);
   }
 
-  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="marker"] {
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-marker {
     inline-size: var(--hub-space-6);
     block-size: 2px;
     border-radius: 0;
     background: var(--hub-line-strong);
   }
 
-  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"][data-state="done"]
-    [data-part="marker"] {
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step[data-state="done"]
+    .hub-part-marker {
     background: var(--hub-text-primary);
   }
 
-  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"][data-state="current"]
-    [data-part="marker"] {
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step[data-state="current"]
+    .hub-part-marker {
     block-size: 3px;
     background: var(--lens-index);
   }
 
-  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="label"] {
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-label {
     font: 600 10.5px/1 var(--hub-font-label);
     font-stretch: 80%;
     letter-spacing: 0.14em;
     text-transform: uppercase;
   }
 
-  [data-scope="onboarding-card"]
-    [data-scope="stepper"][data-part="step"]:is([data-state="done"], [data-state="current"]) {
+  .hub-scope-onboarding-card
+    .hub-scope-stepper.hub-part-step:is([data-state="done"], [data-state="current"]) {
     color: var(--hub-text-primary);
   }
 
   /* ---- fields: white wells, the composer's hairline, drop and halo ---- */
-  [data-scope="onboarding-card"]
-    :is([data-scope="text-field"], [data-scope="secret-field"])[data-part="control"] {
+  .hub-scope-onboarding-card
+    :is(.hub-scope-text-field, .hub-scope-secret-field).hub-part-control {
     --_ring: 0 0 0 1px transparent;
 
     &::before,
@@ -122,7 +122,7 @@
     }
   }
 
-  [data-scope="onboarding-card"] [data-scope="combobox"][data-part="input"] {
+  .hub-scope-onboarding-card .hub-scope-combobox.hub-part-input {
     border-color: transparent;
     border-radius: var(--hub-radius-lg);
     background: var(--hub-surface-reading);
@@ -139,48 +139,48 @@
   }
 
   /* ---- entry: two quiet panels, each path seen through a small lens ---- */
-  [data-scope="onboarding"][data-part="choice"] {
+  .hub-scope-onboarding.hub-part-choice {
     border-radius: var(--hub-radius-panel);
     background: var(--hub-surface-sunken);
     box-shadow: none;
   }
 
-  [data-scope="onboarding"][data-part="choice-icon"] {
+  .hub-scope-onboarding.hub-part-choice-icon {
     border-radius: var(--hub-radius-pill);
     background: var(--lens-glass-hi), var(--lens-mark-glass);
     box-shadow: var(--lens-mark-rim), var(--lens-drop);
     color: var(--lens-mark-glyph);
   }
 
-  [data-scope="onboarding"][data-part="choice-title"] {
+  .hub-scope-onboarding.hub-part-choice-title {
     font: 600 17px/1.3 var(--hub-font-display);
     letter-spacing: -0.012em;
   }
 
   /* ---- backup: the words engraved on frame-coloured plates ---- */
-  [data-scope="onboarding"][data-part="word-cell"] {
+  .hub-scope-onboarding.hub-part-word-cell {
     border-radius: var(--hub-radius-md);
     background: var(--hub-surface-sunken);
   }
 
-  [data-scope="onboarding"][data-part="word-index"] {
+  .hub-scope-onboarding.hub-part-word-index {
     font: 600 10.5px/1 var(--hub-font-label);
     font-stretch: 80%;
     letter-spacing: 0.1em;
   }
 
-  [data-scope="onboarding"][data-part="profile-preview"] {
+  .hub-scope-onboarding.hub-part-profile-preview {
     border-radius: var(--hub-radius-panel);
     background: var(--hub-surface-sunken);
   }
 
   /* ---- the pairing motif: two lenses focusing in turn ---- */
-  [data-scope="pairing-motif"][data-part="track"],
-  [data-scope="pairing-motif"][data-part="traveller"] {
+  .hub-scope-pairing-motif.hub-part-track,
+  .hub-scope-pairing-motif.hub-part-traveller {
     display: none;
   }
 
-  [data-scope="pairing-motif"][data-part="end"] {
+  .hub-scope-pairing-motif.hub-part-end {
     inset-block-start: calc(50% - var(--hub-space-8));
     inline-size: var(--hub-space-16);
     block-size: var(--hub-space-16);
@@ -189,17 +189,17 @@
     box-shadow: var(--lens-drop);
   }
 
-  [data-scope="pairing-motif"][data-part="end"][data-end="this"] {
+  .hub-scope-pairing-motif.hub-part-end[data-end="this"] {
     inset-inline-start: var(--hub-space-8);
   }
 
-  [data-scope="pairing-motif"][data-part="end"][data-end="other"] {
+  .hub-scope-pairing-motif.hub-part-end[data-end="other"] {
     inset-inline-end: var(--hub-space-8);
   }
 
   /* The glass: blurred by default, the sharp copy crossfading in, the two lenses in turn. */
-  [data-scope="pairing-motif"][data-part="end"]::before,
-  [data-scope="pairing-motif"][data-part="focus"] {
+  .hub-scope-pairing-motif.hub-part-end::before,
+  .hub-scope-pairing-motif.hub-part-focus {
     content: "";
     position: absolute;
     inset: var(--hub-space-1-5);
@@ -209,14 +209,14 @@
   }
 
   /* Each lens looks onto the sky: soft (out of focus) at rest, the sharp glass crossfading in. */
-  [data-scope="pairing-motif"][data-part="end"]::before {
+  .hub-scope-pairing-motif.hub-part-end::before {
     background:
       radial-gradient(circle at 50% 110%, var(--lens-graphite) 0 34%, transparent 70%),
       var(--lens-window-sky);
     opacity: 0.72;
   }
 
-  [data-scope="pairing-motif"][data-part="focus"] {
+  .hub-scope-pairing-motif.hub-part-focus {
     background:
       var(--lens-glass-hi),
       linear-gradient(to bottom, transparent 0 58%, var(--lens-graphite) 58% 100%),
@@ -224,18 +224,18 @@
     animation: onboarding-pairing-focus var(--hub-motion-skeleton) var(--hub-ease-in-out) infinite;
   }
 
-  [data-scope="pairing-motif"][data-part="end"][data-end="other"] [data-part="focus"] {
+  .hub-scope-pairing-motif.hub-part-end[data-end="other"] .hub-part-focus {
     animation-direction: reverse;
   }
 }
 
-:root[data-hub-motion="reduced"].hub-exp-lens [data-scope="pairing-motif"][data-part="focus"] {
+:root[data-hub-motion="reduced"].hub-exp-lens .hub-scope-pairing-motif.hub-part-focus {
   opacity: 1;
 }
 
 /* Below 900 px the sheet centres over the lens. */
 @container onb-stage (width < 900px) {
-  .hub-exp-lens [data-scope="pre-product"] [data-scope="onboarding-stage"][data-part="content"] {
+  .hub-exp-lens .hub-scope-pre-product .hub-scope-onboarding-stage.hub-part-content {
     justify-items: center;
     padding-inline-start: var(--onb-margin);
   }

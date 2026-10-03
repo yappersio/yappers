@@ -49,25 +49,39 @@ export function ShellLayout({
     [regionFrame],
   );
   return (
-    <div data-scope="shell" data-part="layout" data-layout="lens">
+    <div data-scope="shell" data-part="layout" data-layout="lens"
+      className="hub-has-scope hub-scope-shell hub-has-part hub-part-layout"
+    >
       {world}
-      <header data-scope="shell" data-part="titlebar" data-region="banner" data-hub-chrome="" aria-label={bannerLabel}>
-        <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true" />
-        <div data-scope="lens-band" data-part="start">
+      <header data-scope="shell" data-part="titlebar" data-region="banner" data-hub-chrome="" aria-label={bannerLabel}
+        className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar"
+      >
+        <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true"
+          className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
+        />
+        <div data-scope="lens-band" data-part="start"
+          className="hub-has-scope hub-scope-lens-band hub-has-part hub-part-start"
+        >
           {brand}
           {sysnav}
         </div>
         {switcher}
-        <div data-scope="lens-band" data-part="centre">
+        <div data-scope="lens-band" data-part="centre"
+          className="hub-has-scope hub-scope-lens-band hub-has-part hub-part-centre"
+        >
           {search}
         </div>
-        <div data-scope="lens-band" data-part="end">
+        <div data-scope="lens-band" data-part="end"
+          className="hub-has-scope hub-scope-lens-band hub-has-part hub-part-end"
+        >
           {status}
           {windowControls}
         </div>
       </header>
       {nav}
-      <div ref={sheet} data-scope="lens-sheet" data-part="root">
+      <div ref={sheet} data-scope="lens-sheet" data-part="root"
+        className="hub-has-scope hub-scope-lens-sheet hub-has-part hub-part-root"
+      >
         {stage}
         {context}
       </div>

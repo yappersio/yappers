@@ -33,6 +33,7 @@ export function PreviewArt({ look }: { look: LookId }) {
       focusable="false"
       viewBox="0 0 240 150"
       preserveAspectRatio="xMidYMid slice"
+      className="hub-has-scope hub-scope-preview-art hub-has-part hub-part-root"
     >
       <rect x="0" y="0" width="240" height="14" style={fill("--hub-surface-chrome-solid", 0.8)} />
       <circle cx="9" cy="7" r="3.5" style={stroke("--hub-accent", 1.5)} />

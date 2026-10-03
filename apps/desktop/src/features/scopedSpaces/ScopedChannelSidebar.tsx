@@ -233,17 +233,17 @@ export function ScopedChannelSidebar({
         if (!isChannelListEmptySpace(target, event.currentTarget)) return;
         event.preventDefault();
         setListMenu({ x: event.clientX, y: event.clientY });
-      }}
+      }} className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-root"
     >
-      <div data-scope="channel-list" data-part="decor" aria-hidden="true">
+      <div data-scope="channel-list" data-part="decor" aria-hidden="true" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-decor">
         <Decor accent={SPACE_ACCENT} />
       </div>
 
       {phase === "loading" && skeletons && (
         <HubSkeletonGroup label={text.sidebarLoading}>
-          <span data-scope="channel-list" data-part="skeleton">
+          <span data-scope="channel-list" data-part="skeleton" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-skeleton">
             {Array.from({ length: SKELETON_ROWS }, (_, index) => (
-              <span key={index} data-scope="channel-list" data-part="skeleton-row">
+              <span key={index} data-scope="channel-list" data-part="skeleton-row" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-skeleton-row">
                 <HubSkeleton width={index % 3 === 0 ? "short" : index % 3 === 1 ? "medium" : "long"} />
               </span>
             ))}
@@ -277,7 +277,7 @@ export function ScopedChannelSidebar({
           (ScopedSpacesEmpty), so the list says it once, quietly, instead of a second copy of the
           same art, sentence and button (THEME2). */}
       {phase === "empty" && (
-        <p data-scope="channel-list" data-part="empty" data-type="caption">
+        <p data-scope="channel-list" data-part="empty" data-type="caption" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-empty">
           {text.noChannelsTitle}
         </p>
       )}
@@ -293,7 +293,7 @@ export function ScopedChannelSidebar({
               key={key}
               data-scope="channel-list"
               data-part="category"
-              data-uncategorised={group.category === null ? "" : undefined}
+              data-uncategorised={group.category === null ? "" : undefined} className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category"
             >
               <HubDisclosure
                 open={open}
@@ -302,16 +302,16 @@ export function ScopedChannelSidebar({
                   setVersion((value) => value + 1);
                 }}
                 trigger={
-                  <span data-scope="channel-list" data-part="category-label" data-type="section-label">
-                    <span data-scope="channel-list" data-part="category-number" data-numeric="" aria-hidden="true">
+                  <span data-scope="channel-list" data-part="category-label" data-type="section-label" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category-label">
+                    <span data-scope="channel-list" data-part="category-number" data-numeric="" aria-hidden="true" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category-number">
                       {String(index + 1).padStart(2, "0")}
-                      <span data-scope="channel-list" data-part="category-rule">{" // "}</span>
+                      <span data-scope="channel-list" data-part="category-rule" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category-rule">{" // "}</span>
                     </span>
-                    <span data-scope="channel-list" data-part="category-name" lang={userTextLang(name)}>
+                    <span data-scope="channel-list" data-part="category-name" lang={userTextLang(name)} className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category-name">
                       {name}
                     </span>
                     {hiddenUnread > 0 && (
-                      <span data-scope="channel-list" data-part="category-unread">
+                      <span data-scope="channel-list" data-part="category-unread" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category-unread">
                         <ScopedUnreadCount count={hiddenUnread} describe={manageText.unreadInCategory} />
                       </span>
                     )}
@@ -332,7 +332,7 @@ export function ScopedChannelSidebar({
                 />
               </HubDisclosure>
               {actions !== null && (
-                <span data-scope="channel-list" data-part="category-tool">
+                <span data-scope="channel-list" data-part="category-tool" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category-tool">
                   <HubIconButton
                     label={manageText.createChannelIn(name)}
                     size="xs"
@@ -449,12 +449,12 @@ function ChannelCategoryRows({
       data-scope="channel-list"
       data-part="rows"
       values={displayOrder}
-      onReorder={setDragOrder}
+      onReorder={setDragOrder} className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-rows"
     >
       {rows}
     </Reorder.Group>
   ) : (
-    <ul data-scope="channel-list" data-part="rows">
+    <ul data-scope="channel-list" data-part="rows" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-rows">
       {rows}
     </ul>
   );
@@ -582,9 +582,9 @@ const TextRow = memo(function TextRow({
           event.preventDefault();
           const rect = event.currentTarget.getBoundingClientRect();
           setMenu({ position: { x: rect.left, y: rect.bottom }, anchor: event.currentTarget });
-        }}
+        }} className="hub-has-scope hub-scope-channel-row hub-has-part hub-part-link"
       >
-        <span data-scope="channel-row" data-part="icon" aria-hidden="true">
+        <span data-scope="channel-row" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-channel-row hub-has-part hub-part-icon">
           <GameIconWithFallback id={channel.icon} size={16} fallback={<Icon size={16} />} />
         </span>
         <span
@@ -592,15 +592,15 @@ const TextRow = memo(function TextRow({
           data-part="name"
           data-type="nav-item"
           data-truncate=""
-          lang={userTextLang(channel.name)}
+          lang={userTextLang(channel.name)} className="hub-has-scope hub-scope-channel-row hub-has-part hub-part-name"
         >
           {channel.name}
         </span>
         {channel.isPrivate && <HubVisuallyHidden>{text.privateChannel}</HubVisuallyHidden>}
         {readOnly && <HubVisuallyHidden>{text.readOnlyLabel}</HubVisuallyHidden>}
-        <span data-scope="channel-row" data-part="end">
+        <span data-scope="channel-row" data-part="end" className="hub-has-scope hub-scope-channel-row hub-has-part hub-part-end">
           {trailingLock && (
-            <span data-scope="channel-row" data-part="lock" aria-hidden="true">
+            <span data-scope="channel-row" data-part="lock" aria-hidden="true" className="hub-has-scope hub-scope-channel-row hub-has-part hub-part-lock">
               <Lock size={14} />
             </span>
           )}
@@ -609,7 +609,7 @@ const TextRow = memo(function TextRow({
       </NavLink>
       {/* Pixel's concept puts the channel's gear on the open row; the other skins leave it out. */}
       {active && manage !== null && (
-        <span data-scope="channel-row" data-part="tool">
+        <span data-scope="channel-row" data-part="tool" className="hub-has-scope hub-scope-channel-row hub-has-part hub-part-tool">
           <HubIconButton
             label={text.channelSettings}
             size="xs"
@@ -658,7 +658,7 @@ const TextRow = memo(function TextRow({
       data-private={channel.isPrivate ? "" : undefined}
       data-read-only={readOnly ? "" : undefined}
       data-custom-icon={custom ? "" : undefined}
-      data-dragging={dragging ? "" : undefined}
+      data-dragging={dragging ? "" : undefined} className="hub-has-scope hub-scope-channel-row hub-has-part hub-part-root"
     >
       {content}
     </Reorder.Item>
@@ -673,7 +673,7 @@ const TextRow = memo(function TextRow({
       data-unread={unread ? "" : undefined}
       data-private={channel.isPrivate ? "" : undefined}
       data-read-only={readOnly ? "" : undefined}
-      data-custom-icon={custom ? "" : undefined}
+      data-custom-icon={custom ? "" : undefined} className="hub-has-scope hub-scope-channel-row hub-has-part hub-part-root"
     >
       {content}
     </li>
@@ -760,7 +760,7 @@ function VoiceRow({
       data-channel-id={channel.channelId}
       data-active={active ? "" : undefined}
       data-connected={connected ? "" : undefined}
-      data-dragging={dragging ? "" : undefined}
+      data-dragging={dragging ? "" : undefined} className="hub-has-scope hub-scope-channel-row hub-has-part hub-part-root"
     >
       {content}
     </Reorder.Item>
@@ -772,7 +772,7 @@ function VoiceRow({
       data-space-id={spaceId}
       data-channel-id={channel.channelId}
       data-active={active ? "" : undefined}
-      data-connected={connected ? "" : undefined}
+      data-connected={connected ? "" : undefined} className="hub-has-scope hub-scope-channel-row hub-has-part hub-part-root"
     >
       {content}
     </li>

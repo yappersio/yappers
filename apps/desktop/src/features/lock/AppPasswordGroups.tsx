@@ -52,7 +52,9 @@ export function AppPasswordView({
   if (status === null) {
     return (
       <SettingsGroup title={text.settings.groupTitle}>
-        <p role="status" data-scope="settings-page" data-part="loading">
+        <p role="status" data-scope="settings-page" data-part="loading"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading"
+        >
           <HubSpinner size={16} />
           {messages.common.loading}
         </p>
@@ -73,7 +75,9 @@ export function AppPasswordView({
             {text.fields.forgot}
           </HubCallout>
           <SetPasswordForm onDone={onNotice} />
-          <p data-scope="settings-page" data-part="note" data-type="caption">
+          <p data-scope="settings-page" data-part="note" data-type="caption"
+            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
+          >
             {text.fields.deviceOnly}
           </p>
         </SettingsGroup>
@@ -116,10 +120,14 @@ export function AppPasswordView({
         {idleSaveFailed && (
           <SettingsResult tone="warning">{text.settings.idleSaveFailed}</SettingsResult>
         )}
-        <p data-scope="settings-page" data-part="note" data-type="caption">
+        <p data-scope="settings-page" data-part="note" data-type="caption"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
+        >
           {text.settings.protects}
         </p>
-        <p data-scope="settings-page" data-part="note" data-type="caption">
+        <p data-scope="settings-page" data-part="note" data-type="caption"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
+        >
           {text.fields.deviceOnly}
         </p>
       </SettingsGroup>

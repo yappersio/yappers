@@ -1,3 +1,4 @@
+import { anatomyClass } from "../anatomy";
 import { useId, type ReactNode } from "react";
 
 export interface HubRadioOption {
@@ -44,16 +45,16 @@ export function HubRadioGroup({
   const hasMessage = message !== undefined;
   return (
     <fieldset
-      className={["hub-radio-group", className].filter(Boolean).join(" ")}
+      className={anatomyClass("radio-group", "root", ["hub-radio-group", className].filter(Boolean).join(" "))}
       data-scope="radio-group"
       data-part="root"
       data-orientation={orientation}
       data-invalid={invalid === true ? "" : undefined}
     >
-      <legend data-scope="radio-group" data-part="label" data-type="body">
+      <legend data-scope="radio-group" data-part="label" data-type="body" className="hub-has-scope hub-scope-radio-group hub-has-part hub-part-label">
         {legend}
       </legend>
-      <div data-scope="radio-group" data-part="items" data-orientation={orientation}>
+      <div data-scope="radio-group" data-part="items" data-orientation={orientation} className="hub-has-scope hub-scope-radio-group hub-has-part hub-part-items">
         {options.map((option, index) => {
           const itemDisabled = disabled || option.disabled === true;
           const checked = value === option.value;
@@ -68,7 +69,7 @@ export function HubRadioGroup({
               data-scope="radio-group"
               data-part="item"
               data-state={checked ? "checked" : "unchecked"}
-              data-disabled={itemDisabled ? "" : undefined}
+              data-disabled={itemDisabled ? "" : undefined} className="hub-has-scope hub-scope-radio-group hub-has-part hub-part-item"
             >
               <input
                 type="radio"
@@ -81,10 +82,10 @@ export function HubRadioGroup({
                 aria-invalid={invalid === true ? true : undefined}
                 data-scope="radio-group"
                 data-part="item-input"
-                onChange={() => onValueChange(option.value)}
+                onChange={() => onValueChange(option.value)} className="hub-has-scope hub-scope-radio-group hub-has-part hub-part-item-input"
               />
-              <span data-scope="radio-group" data-part="item-control" aria-hidden="true" />
-              <span id={`${itemId}-label`} data-scope="radio-group" data-part="item-label" data-type="body">
+              <span data-scope="radio-group" data-part="item-control" aria-hidden="true" className="hub-has-scope hub-scope-radio-group hub-has-part hub-part-item-control" />
+              <span id={`${itemId}-label`} data-scope="radio-group" data-part="item-label" data-type="body" className="hub-has-scope hub-scope-radio-group hub-has-part hub-part-item-label">
                 {option.label}
               </span>
               {option.description !== undefined && (
@@ -92,7 +93,7 @@ export function HubRadioGroup({
                   id={`${itemId}-description`}
                   data-scope="radio-group"
                   data-part="item-description"
-                  data-type="caption"
+                  data-type="caption" className="hub-has-scope hub-scope-radio-group hub-has-part hub-part-item-description"
                 >
                   {option.description}
                 </span>
@@ -102,7 +103,7 @@ export function HubRadioGroup({
         })}
       </div>
       {hasMessage && (
-        <div id={messageId} data-scope="radio-group" data-part="message" data-type="caption">
+        <div id={messageId} data-scope="radio-group" data-part="message" data-type="caption" className="hub-has-scope hub-scope-radio-group hub-has-part hub-part-message">
           {message}
         </div>
       )}

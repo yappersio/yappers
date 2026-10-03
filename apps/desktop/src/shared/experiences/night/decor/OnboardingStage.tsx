@@ -8,11 +8,17 @@ import { NightPlace } from "./WorldBackdrop";
 
 export function OnboardingStage({ step, place, children }: OnboardingStageProps) {
   return (
-    <div data-scope="onboarding-stage" data-part="root" data-step={step}>
-      <div data-scope="onboarding-stage" data-part="backdrop" data-decor="" aria-hidden="true">
+    <div data-scope="onboarding-stage" data-part="root" data-step={step}
+      className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-root"
+    >
+      <div data-scope="onboarding-stage" data-part="backdrop" data-decor="" aria-hidden="true"
+        className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-backdrop"
+      >
         <NightPlace place={place} use="onboarding" live trails />
       </div>
-      <div data-scope="onboarding-stage" data-part="content">
+      <div data-scope="onboarding-stage" data-part="content"
+        className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-content"
+      >
         {children}
       </div>
     </div>

@@ -88,11 +88,17 @@ function StateGlyph({ state }: { state: SharedFileState }): ReactNode {
 
 function Detail({ detail }: { detail: SharedDetail }) {
   return (
-    <span data-scope="shared-item" data-part="detail" data-type="meta">
-      <span data-scope="shared-item" data-part="who" dir="auto">
+    <span data-scope="shared-item" data-part="detail" data-type="meta"
+      className="hub-has-scope hub-scope-shared-item hub-has-part hub-part-detail"
+    >
+      <span data-scope="shared-item" data-part="who" dir="auto"
+        className="hub-has-scope hub-scope-shared-item hub-has-part hub-part-who"
+      >
         {detail.who}
       </span>
-      <span data-scope="shared-item" data-part="when">
+      <span data-scope="shared-item" data-part="when"
+        className="hub-has-scope hub-scope-shared-item hub-has-part hub-part-when"
+      >
         {detail.when}
       </span>
     </span>
@@ -115,7 +121,9 @@ function ShowInChat({ show }: { show: SharedShowAction }) {
 function JumpNote({ note }: { note: SharedJumpNote | null }) {
   if (note === null) return null;
   return (
-    <p data-scope="shared-item" data-part="note" data-tone="neutral" data-type="caption" role="status">
+    <p data-scope="shared-item" data-part="note" data-tone="neutral" data-type="caption" role="status"
+      className="hub-has-scope hub-scope-shared-item hub-has-part hub-part-note"
+    >
       <span>{note.text}</span>
       {note.action !== null && (
         <HubButton variant="link" size="xs" onClick={note.action.onAction}>
@@ -156,6 +164,7 @@ export function SharedFileItem({
       data-layout={layout}
       data-state={state}
       data-kind={icon}
+      className="hub-has-scope hub-scope-shared-item hub-has-part hub-part-root"
     >
       <button
         type="button"
@@ -165,30 +174,49 @@ export function SharedFileItem({
         aria-busy={state === "downloading" || undefined}
         onClick={inert ? undefined : onPrimary}
         aria-disabled={inert || undefined}
+        className="hub-has-scope hub-scope-shared-item hub-has-part hub-part-primary"
       >
-        <span data-scope="shared-item" data-part="icon" aria-hidden="true">
+        <span data-scope="shared-item" data-part="icon" aria-hidden="true"
+          className="hub-has-scope hub-scope-shared-item hub-has-part hub-part-icon"
+        >
           {thumbnail ?? <FileTypeIcon icon={icon} />}
-          <span data-scope="shared-item" data-part="state-glyph">
+          <span data-scope="shared-item" data-part="state-glyph"
+            className="hub-has-scope hub-scope-shared-item hub-has-part hub-part-state-glyph"
+          >
             <StateGlyph state={state} />
           </span>
         </span>
-        <span data-scope="shared-item" data-part="text">
-          <span data-scope="shared-item" data-part="name" data-type="body">
+        <span data-scope="shared-item" data-part="text"
+          className="hub-has-scope hub-scope-shared-item hub-has-part hub-part-text"
+        >
+          <span data-scope="shared-item" data-part="name" data-type="body"
+            className="hub-has-scope hub-scope-shared-item hub-has-part hub-part-name"
+          >
             <FileNameText name={fileName} full />
           </span>
-          <span data-scope="shared-item" data-part="facts" data-type="meta">
-            <span data-scope="shared-item" data-part="meta" data-numeric="">
+          <span data-scope="shared-item" data-part="facts" data-type="meta"
+            className="hub-has-scope hub-scope-shared-item hub-has-part hub-part-facts"
+          >
+            <span data-scope="shared-item" data-part="meta" data-numeric=""
+              className="hub-has-scope hub-scope-shared-item hub-has-part hub-part-meta"
+            >
               {meta}
             </span>
-            <span data-scope="shared-item" data-part="state">
+            <span data-scope="shared-item" data-part="state"
+              className="hub-has-scope hub-scope-shared-item hub-has-part hub-part-state"
+            >
               {stateLabel}
             </span>
           </span>
           <Detail detail={detail} />
-          <span data-scope="shared-item" data-part="safety" role="status"><AttachmentSafetyNotice fileName={fileName} safety={safety} compact /></span>
+          <span data-scope="shared-item" data-part="safety" role="status"
+            className="hub-has-scope hub-scope-shared-item hub-has-part hub-part-safety"
+          ><AttachmentSafetyNotice fileName={fileName} safety={safety} compact /></span>
         </span>
       </button>
-      <span data-scope="shared-item" data-part="actions">
+      <span data-scope="shared-item" data-part="actions"
+        className="hub-has-scope hub-scope-shared-item hub-has-part hub-part-actions"
+      >
         {save !== null && (
           <HubIconButton
             label={save.label}
@@ -202,7 +230,9 @@ export function SharedFileItem({
         <ShowInChat show={show} />
       </span>
       {reason !== null && (
-        <p data-scope="shared-item" data-part="note" data-tone="danger" data-type="caption" role="status">
+        <p data-scope="shared-item" data-part="note" data-tone="danger" data-type="caption" role="status"
+          className="hub-has-scope hub-scope-shared-item hub-has-part hub-part-note"
+        >
           {reason}
         </p>
       )}
@@ -224,30 +254,43 @@ export interface SharedLinkItemProps {
 export function SharedLinkItem({ url, detail, primaryLabel, onPrimary, show, jumpNote }: SharedLinkItemProps) {
   const rest = linkRest(url);
   return (
-    <div data-scope="shared-item" data-part="root" data-layout="link" data-state="available">
+    <div data-scope="shared-item" data-part="root" data-layout="link" data-state="available"
+      className="hub-has-scope hub-scope-shared-item hub-has-part hub-part-root"
+    >
       <button
         type="button"
         data-scope="shared-item"
         data-part="primary"
         aria-label={primaryLabel}
         onClick={onPrimary}
+        className="hub-has-scope hub-scope-shared-item hub-has-part hub-part-primary"
       >
-        <span data-scope="shared-item" data-part="icon" aria-hidden="true">
+        <span data-scope="shared-item" data-part="icon" aria-hidden="true"
+          className="hub-has-scope hub-scope-shared-item hub-has-part hub-part-icon"
+        >
           <Link2 focusable={false} />
         </span>
-        <span data-scope="shared-item" data-part="text">
-          <span data-scope="shared-item" data-part="name" data-type="body" dir="ltr">
+        <span data-scope="shared-item" data-part="text"
+          className="hub-has-scope hub-scope-shared-item hub-has-part hub-part-text"
+        >
+          <span data-scope="shared-item" data-part="name" data-type="body" dir="ltr"
+            className="hub-has-scope hub-scope-shared-item hub-has-part hub-part-name"
+          >
             {linkHost(url)}
           </span>
           {rest.length > 0 && (
-            <span data-scope="shared-item" data-part="address" data-type="meta" dir="ltr">
+            <span data-scope="shared-item" data-part="address" data-type="meta" dir="ltr"
+              className="hub-has-scope hub-scope-shared-item hub-has-part hub-part-address"
+            >
               {rest}
             </span>
           )}
           <Detail detail={detail} />
         </span>
       </button>
-      <span data-scope="shared-item" data-part="actions">
+      <span data-scope="shared-item" data-part="actions"
+        className="hub-has-scope hub-scope-shared-item hub-has-part hub-part-actions"
+      >
         <ShowInChat show={show} />
       </span>
       <JumpNote note={jumpNote} />

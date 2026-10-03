@@ -214,19 +214,39 @@ export function SettingsProfileSection({
       title={messages.settings.profileTitle}
       description={messages.settings.profileDescription}
     >
-      <form data-scope="settings-profile" data-part="form" onSubmit={submit}>
-        <div data-scope="settings-profile" data-part="layout">
-          <div data-scope="settings-profile" data-part="preview" aria-label={messages.profile.editProfile}>
+      <form data-scope="settings-profile" data-part="form" onSubmit={submit}
+        className="hub-has-scope hub-scope-settings-profile hub-has-part hub-part-form"
+      >
+        <div data-scope="settings-profile" data-part="layout"
+          className="hub-has-scope hub-scope-settings-profile hub-has-part hub-part-layout"
+        >
+          <div data-scope="settings-profile" data-part="preview" aria-label={messages.profile.editProfile}
+            className="hub-has-scope hub-scope-settings-profile hub-has-part hub-part-preview"
+          >
             <HubAvatar
               seed={accountId}
               name={displayName.trim() || messages.common.unknownPeer}
               size="2xl"
             />
             <strong data-type="body">{displayName.trim() || messages.common.unknownPeer}</strong>
-            <p data-scope="settings-profile" data-part="preview-about" data-type="caption">
+            <p data-scope="settings-profile" data-part="preview-about" data-type="caption"
+              className={
+                "hub-has-scope " +
+                "hub-scope-settings-profile " +
+                "hub-has-part " +
+                "hub-part-preview-about"
+              }
+            >
               {about.trim() || messages.settings.notSet}
             </p>
-            <small data-scope="settings-profile" data-part="preview-status" data-type="caption">
+            <small data-scope="settings-profile" data-part="preview-status" data-type="caption"
+              className={
+                "hub-has-scope " +
+                "hub-scope-settings-profile " +
+                "hub-has-part " +
+                "hub-part-preview-status"
+              }
+            >
               {statusDraft.trim() || messages.settings.notSet}
             </small>
           </div>
@@ -281,7 +301,14 @@ export function SettingsProfileSection({
                 />
               </HubField>
               {statusIsCustom && (
-                <p data-scope="settings-profile" data-part="status-count" data-type="caption">
+                <p data-scope="settings-profile" data-part="status-count" data-type="caption"
+                  className={
+                    "hub-has-scope " +
+                    "hub-scope-settings-profile " +
+                    "hub-has-part " +
+                    "hub-part-status-count"
+                  }
+                >
                   {messages.onboarding.profileStatusCount(
                     draftAnalysis.statusGraphemes,
                     MAX_PROFILE_STATUS_GRAPHEMES,
@@ -308,7 +335,9 @@ export function SettingsProfileSection({
             {result.code !== null && <code>{messages.feedback.diagnosticCode(result.code)}</code>}
           </SettingsResult>
         )}
-        <footer data-scope="settings-page" data-part="actions">
+        <footer data-scope="settings-page" data-part="actions"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-actions"
+        >
           <HubButton
             type="submit"
             variant="primary"

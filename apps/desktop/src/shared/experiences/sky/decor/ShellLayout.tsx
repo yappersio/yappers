@@ -28,14 +28,24 @@ export function ShellLayout({
   bannerLabel,
 }: ShellLayoutProps) {
   return (
-    <div data-scope="shell" data-part="layout" data-layout="sky">
+    <div data-scope="shell" data-part="layout" data-layout="sky"
+      className="hub-has-scope hub-scope-shell hub-has-part hub-part-layout"
+    >
       {world}
-      <header data-scope="shell" data-part="titlebar" data-region="banner" data-hub-chrome="" aria-label={bannerLabel}>
-        <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true" />
+      <header data-scope="shell" data-part="titlebar" data-region="banner" data-hub-chrome="" aria-label={bannerLabel}
+        className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar"
+      >
+        <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true"
+          className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
+        />
         {home}
-        <span data-scope="sky-bar" data-part="rule" aria-hidden="true" />
+        <span data-scope="sky-bar" data-part="rule" aria-hidden="true"
+          className="hub-has-scope hub-scope-sky-bar hub-has-part hub-part-rule"
+        />
         {switcher}
-        <span data-scope="sky-bar" data-part="gap" aria-hidden="true" />
+        <span data-scope="sky-bar" data-part="gap" aria-hidden="true"
+          className="hub-has-scope hub-scope-sky-bar hub-has-part hub-part-gap"
+        />
         {search}
         {status}
         {sysnav}

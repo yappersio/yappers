@@ -9,8 +9,8 @@ import type { FrameProps } from "../../../theme/decorSlots";
 
 export function Frame({ as: Element, children }: FrameProps) {
   return (
-    <Element data-scope="frame" data-part="root" data-frame="pixel">
-      <i data-scope="frame" data-part="corners" data-decor="" aria-hidden="true" />
+    <Element data-scope="frame" data-part="root" data-frame="pixel" className="hub-has-scope hub-scope-frame hub-has-part hub-part-root">
+      <i data-scope="frame" data-part="corners" data-decor="" aria-hidden="true" className="hub-has-scope hub-scope-frame hub-has-part hub-part-corners" />
       {children}
     </Element>
   );

@@ -1,3 +1,4 @@
+import { anatomyClass } from "../anatomy";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
 import { SlidingIndicator } from "./HubSegmented";
@@ -114,7 +115,7 @@ export function HubChoiceCards({
 
   return (
     <fieldset
-      className={["hub-choice-cards", className].filter(Boolean).join(" ")}
+      className={anatomyClass("choice-cards", "root", ["hub-choice-cards", className].filter(Boolean).join(" "))}
       data-scope="choice-cards"
       data-part="root"
       data-variant={variant === "compact" ? "compact" : undefined}
@@ -122,11 +123,11 @@ export function HubChoiceCards({
       onKeyDown={handleKeyDown}
     >
       {labelledBy === undefined && (
-        <legend data-scope="choice-cards" data-part="label" data-type="body">
+        <legend data-scope="choice-cards" data-part="label" data-type="body" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-label">
           {legend}
         </legend>
       )}
-      <div data-scope="choice-cards" data-part="items">
+      <div data-scope="choice-cards" data-part="items" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-items">
         {options.map((option) => (
           <ChoiceCard
             key={option.value}
@@ -143,7 +144,7 @@ export function HubChoiceCards({
         ))}
       </div>
       {message !== undefined && (
-        <div id={messageId} data-scope="choice-cards" data-part="message" data-type="caption">
+        <div id={messageId} data-scope="choice-cards" data-part="message" data-type="caption" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-message">
           {message}
         </div>
       )}
@@ -188,7 +189,7 @@ function ChoiceCard({
       data-part="item"
       data-state={checked ? "checked" : "unchecked"}
       data-disabled={itemDisabled ? "" : undefined}
-      data-busy={showBusy ? "" : undefined}
+      data-busy={showBusy ? "" : undefined} className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-item"
     >
       <input
         type="radio"
@@ -217,29 +218,29 @@ function ChoiceCard({
           if (onActivate === undefined || !isChoiceCardReactivation(checked, event.key)) return;
           event.preventDefault();
           onActivate();
-        }}
+        }} className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-item-input"
       />
       {option.preview !== undefined && (
-        <span data-scope="choice-cards" data-part="item-preview" aria-hidden="true">
+        <span data-scope="choice-cards" data-part="item-preview" aria-hidden="true" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-item-preview">
           {option.preview}
         </span>
       )}
-      <span data-scope="choice-cards" data-part="item-tag">
+      <span data-scope="choice-cards" data-part="item-tag" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-item-tag">
         {tags.map((tag, index) => (
-          <span key={index} id={`${tagId}-${index}`} data-scope="choice-cards" data-part="item-tag-text">
+          <span key={index} id={`${tagId}-${index}`} data-scope="choice-cards" data-part="item-tag-text" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-item-tag-text">
             {tag}
           </span>
         ))}
       </span>
-      <span id={labelId} data-scope="choice-cards" data-part="item-label" data-type="body">
+      <span id={labelId} data-scope="choice-cards" data-part="item-label" data-type="body" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-item-label">
         {option.label}
       </span>
       {option.description !== undefined && (
-        <span id={descriptionId} data-scope="choice-cards" data-part="item-description" data-type="caption">
+        <span id={descriptionId} data-scope="choice-cards" data-part="item-description" data-type="caption" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-item-description">
           {option.description}
         </span>
       )}
-      <span data-scope="choice-cards" data-part="item-indicator" aria-hidden="true">
+      <span data-scope="choice-cards" data-part="item-indicator" aria-hidden="true" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-item-indicator">
         {showBusy && <HubSpinner size={12} />}
       </span>
       {checked && (
@@ -247,7 +248,7 @@ function ChoiceCard({
           group={`choice-cards:${frameId}:selection`}
           data-scope="choice-cards"
           data-part="selection"
-          aria-hidden="true"
+          aria-hidden="true" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-selection"
         />
       )}
     </label>

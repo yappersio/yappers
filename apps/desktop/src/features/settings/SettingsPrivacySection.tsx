@@ -28,7 +28,9 @@ export function SettingsPrivacySection({ accountId }: { accountId: string }) {
       <SettingsLinkPreviewsGroup accountId={accountId} />
       <AppPasswordGroups />
       <DeadhandGroups />
-      <div data-scope="settings-page" data-part="callout-list">
+      <div data-scope="settings-page" data-part="callout-list"
+        className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-callout-list"
+      >
         <HubCallout tone="info" title={text.privacyRootTitle}>
           {text.privacyRoot}
         </HubCallout>

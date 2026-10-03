@@ -66,7 +66,9 @@ export function ScopedSpaceNameField({ spaceId, spaceName }: { spaceId: string; 
   }
 
   return (
-    <form noValidate data-scope="space-name" data-part="root" onSubmit={(event) => void save(event)}>
+    <form noValidate data-scope="space-name" data-part="root" onSubmit={(event) => void save(event)}
+      className="hub-has-scope hub-scope-space-name hub-has-part hub-part-root"
+    >
       <HubField label={text.spaceNameLabel} error={error} messageLines={1}>
         <HubTextField
           value={value}
@@ -79,11 +81,15 @@ export function ScopedSpaceNameField({ spaceId, spaceName }: { spaceId: string; 
           }}
         />
       </HubField>
-      <span data-scope="space-name" data-part="actions">
+      <span data-scope="space-name" data-part="actions"
+        className="hub-has-scope hub-scope-space-name hub-has-part hub-part-actions"
+      >
         <HubButton type="submit" variant="secondary" size="sm" busy={saving} disabled={!changed}>
           {manage.spaceNameSave}
         </HubButton>
-        <span data-scope="space-name" data-part="message" role="status">
+        <span data-scope="space-name" data-part="message" role="status"
+          className="hub-has-scope hub-scope-space-name hub-has-part hub-part-message"
+        >
           {saved && !changed ? manage.spaceNameSaved : null}
         </span>
       </span>

@@ -62,7 +62,7 @@ describe("the morph animates transform and opacity only", () => {
     expect(names.length).toBeGreaterThan(0);
     for (const name of names) expect(allowed.has(name)).toBe(true);
     // The two panes and the titles carry no colour or size transition at all.
-    const paneRule = /\[data-part="pane"\] \{[^}]*\}/u.exec(FEATURES)?.[0] ?? "";
+    const paneRule = /\.hub-part-pane \{[^}]*\}/u.exec(FEATURES)?.[0] ?? "";
     expect(paneRule).toContain("transition:");
     expect(paneRule).not.toMatch(/(?:width|height|margin|padding|top|left|inset)\s+var/u);
   });
@@ -92,7 +92,7 @@ describe("every look moves the dialog its own way", () => {
       }
       expect(block).toContain(`invite-${look}-pulse`);
       expect(SKINS).toContain(`@keyframes invite-${look}-pulse`);
-      expect(block).toContain('[data-part="motif"] > i');
+      expect(block).toContain('.hub-part-motif > i');
     });
   }
 
@@ -108,7 +108,7 @@ describe("every look moves the dialog its own way", () => {
 
 describe("nothing loops in a dialog that is closing", () => {
   it("applies the motif's animation only while the dialog is not closing", () => {
-    const frame = /\[data-scope="dialog"\]\[data-part="content"\]\[data-invite-flow\]/u.source;
+    const frame = /\.hub-scope-dialog\.hub-part-content\[data-invite-flow\]/u.source;
     const rule = new RegExp(`${frame}:not\\(\\[data-status="close"\\]\\)[\\s\\S]*?\\{[^}]*animation:\\s*var\\(--_motif`, "u");
     expect(FEATURES).toMatch(rule);
   });
@@ -121,7 +121,7 @@ describe("nothing loops in a dialog that is closing", () => {
   });
 
   it("stops the skeleton and the spinner too once the dialog closes", () => {
-    const looping = String.raw`\[data-scope="skeleton"\]\[data-part="item"\], \[data-scope="spinner"\]\[data-part="arc"\]`;
+    const looping = String.raw`\.hub-scope-skeleton\.hub-part-item, \.hub-scope-spinner\.hub-part-arc`;
     const rule = new RegExp(`\\[data-status="close"\\]\\s*:is\\(${looping}\\)\\s*\\{\\s*animation:\\s*none`, "u");
     expect(FEATURES).toMatch(rule);
   });

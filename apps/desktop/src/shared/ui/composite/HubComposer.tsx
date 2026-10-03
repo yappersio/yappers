@@ -309,7 +309,7 @@ export function HubComposer({
       data-replying={open && !editing ? "" : undefined}
       aria-busy={sending || undefined}
       onSubmit={handleSubmit}
-      onKeyDown={handleFormKeyDown}
+      onKeyDown={handleFormKeyDown} className="hub-has-scope hub-scope-composer hub-has-part hub-part-root"
     >
       <div
         data-scope="composer"
@@ -317,27 +317,27 @@ export function HubComposer({
         data-state={open ? "open" : "closed"}
         data-kind={shownContext?.kind ?? "edit"}
         data-unavailable={unavailable !== null ? "" : undefined}
-        aria-hidden={open ? undefined : true}
+        aria-hidden={open ? undefined : true} className="hub-has-scope hub-scope-composer hub-has-part hub-part-context"
       >
         {shownContext !== null && (
-          <div data-scope="composer" data-part="context-body">
+          <div data-scope="composer" data-part="context-body" className="hub-has-scope hub-scope-composer hub-has-part hub-part-context-body">
             {shownContext.kind === "reply" ? (
-              <Reply aria-hidden="true" focusable={false} data-scope="composer" data-part="context-icon" />
+              <Reply aria-hidden="true" focusable={false} data-scope="composer" data-part="context-icon" className="hub-has-scope hub-scope-composer hub-has-part hub-part-context-icon" />
             ) : (
-              <Pencil aria-hidden="true" focusable={false} data-scope="composer" data-part="context-icon" />
+              <Pencil aria-hidden="true" focusable={false} data-scope="composer" data-part="context-icon" className="hub-has-scope hub-scope-composer hub-has-part hub-part-context-icon" />
             )}
-            <span data-scope="composer" data-part="context-title" data-type="caption">
+            <span data-scope="composer" data-part="context-title" data-type="caption" className="hub-has-scope hub-scope-composer hub-has-part hub-part-context-title">
               {shownContext.title}
             </span>
-            <span data-scope="composer" data-part="context-excerpt" data-type="caption" dir="auto" data-truncate="">
+            <span data-scope="composer" data-part="context-excerpt" data-type="caption" dir="auto" data-truncate="" className="hub-has-scope hub-scope-composer hub-has-part hub-part-context-excerpt">
               {shownContext.unavailable ?? shownContext.excerpt}
             </span>
             {shownContext.hint !== undefined && (
-              <span data-scope="composer" data-part="context-hint" data-type="meta">
+              <span data-scope="composer" data-part="context-hint" data-type="meta" className="hub-has-scope hub-scope-composer hub-has-part hub-part-context-hint">
                 {shownContext.hint}
               </span>
             )}
-            <span data-scope="composer" data-part="context-cancel">
+            <span data-scope="composer" data-part="context-cancel" className="hub-has-scope hub-scope-composer hub-has-part hub-part-context-cancel">
               <HubIconButton
                 label={shownContext.cancelLabel}
                 size="sm"
@@ -355,22 +355,22 @@ export function HubComposer({
         data-part="feedback"
         data-state={feedback === null ? "closed" : "open"}
         data-tone={feedback?.tone}
-        role="status"
+        role="status" className="hub-has-scope hub-scope-composer hub-has-part hub-part-feedback"
       >
         {feedback !== null && (
-          <span data-scope="composer" data-part="feedback-text" data-type="caption">
+          <span data-scope="composer" data-part="feedback-text" data-type="caption" className="hub-has-scope hub-scope-composer hub-has-part hub-part-feedback-text">
             {feedback.text}
           </span>
         )}
       </div>
       {hasAttachments && (
-        <div data-scope="composer" data-part="attachments">
+        <div data-scope="composer" data-part="attachments" className="hub-has-scope hub-scope-composer hub-has-part hub-part-attachments">
           {attachments}
         </div>
       )}
-      <div data-scope="composer" data-part="bar" data-trailing={trailing === undefined ? undefined : ""}>
+      <div data-scope="composer" data-part="bar" data-trailing={trailing === undefined ? undefined : ""} className="hub-has-scope hub-scope-composer hub-has-part hub-part-bar">
         {onAttach !== undefined && (
-          <span data-scope="composer" data-part="leading">
+          <span data-scope="composer" data-part="leading" className="hub-has-scope hub-scope-composer hub-has-part hub-part-leading">
             <HubIconButton
               label={labels.attach ?? ""}
               icon={attachIcon ?? <Paperclip focusable={false} />}
@@ -382,7 +382,7 @@ export function HubComposer({
             />
           </span>
         )}
-        <div data-scope="composer" data-part="control">
+        <div data-scope="composer" data-part="control" className="hub-has-scope hub-scope-composer hub-has-part hub-part-control">
           <HubTextArea
             ref={attachInput}
             rowsMin={1}
@@ -405,11 +405,11 @@ export function HubComposer({
           />
         </div>
         {trailing !== undefined && (
-          <span data-scope="composer" data-part="trailing">
+          <span data-scope="composer" data-part="trailing" className="hub-has-scope hub-scope-composer hub-has-part hub-part-trailing">
             {trailing}
           </span>
         )}
-        <span data-scope="composer" data-part="send-slot">
+        <span data-scope="composer" data-part="send-slot" className="hub-has-scope hub-scope-composer hub-has-part hub-part-send-slot">
           <button
             type="submit"
             data-scope="composer"
@@ -417,9 +417,9 @@ export function HubComposer({
             data-phase={phase}
             data-mode={editing ? "edit" : "send"}
             aria-label={sendLabel}
-            aria-disabled={activatable ? undefined : true}
+            aria-disabled={activatable ? undefined : true} className="hub-has-scope hub-scope-composer hub-has-part hub-part-send"
           >
-            <span data-scope="composer" data-part="send-glyph" aria-hidden="true">
+            <span data-scope="composer" data-part="send-glyph" aria-hidden="true" className="hub-has-scope hub-scope-composer hub-has-part hub-part-send-glyph">
               {editing ? <Check focusable={false} /> : (sendIcon ?? <SendHorizontal focusable={false} />)}
             </span>
             <svg
@@ -428,7 +428,7 @@ export function HubComposer({
               data-determinate={determinate ? "" : undefined}
               viewBox="0 0 36 36"
               aria-hidden="true"
-              focusable={false}
+              focusable={false} className="hub-has-scope hub-scope-composer hub-has-part hub-part-send-ring"
             >
               <circle
                 cx="18"
@@ -439,22 +439,22 @@ export function HubComposer({
                 strokeDashoffset={determinate ? 100 - Math.min(1, Math.max(0, sendProgress)) * 100 : undefined}
               />
             </svg>
-            <span data-scope="composer" data-part="send-dots" aria-hidden="true">
+            <span data-scope="composer" data-part="send-dots" aria-hidden="true" className="hub-has-scope hub-scope-composer hub-has-part hub-part-send-dots">
               <span />
               <span />
               <span />
             </span>
-            <span data-scope="composer" data-part="send-done" aria-hidden="true">
+            <span data-scope="composer" data-part="send-done" aria-hidden="true" className="hub-has-scope hub-scope-composer hub-has-part hub-part-send-done">
               <Check focusable={false} />
             </span>
-            <span data-scope="composer" data-part="send-failed" aria-hidden="true">
+            <span data-scope="composer" data-part="send-failed" aria-hidden="true" className="hub-has-scope hub-scope-composer hub-has-part hub-part-send-failed">
               <CircleAlert focusable={false} />
             </span>
           </button>
         </span>
       </div>
-      <div data-scope="composer" data-part="footer" data-type="meta">
-        <span data-scope="composer" data-part="hint">
+      <div data-scope="composer" data-part="footer" data-type="meta" className="hub-has-scope hub-scope-composer hub-has-part hub-part-footer">
+        <span data-scope="composer" data-part="hint" className="hub-has-scope hub-scope-composer hub-has-part hub-part-hint">
           {hint}
         </span>
         <span
@@ -464,7 +464,7 @@ export function HubComposer({
           data-numeric=""
           data-visible={count.visible ? "" : undefined}
           data-invalid={count.over ? "" : undefined}
-          aria-hidden={count.visible ? undefined : true}
+          aria-hidden={count.visible ? undefined : true} className="hub-has-scope hub-scope-composer hub-has-part hub-part-counter"
         >
           {count.visible ? counterText(count.value, count.max) : null}
         </span>

@@ -12,7 +12,7 @@
  */
 
 /* The setting beside a row's label: the keys or the value, then its Change button. */
-[data-scope="deadhand"][data-part="value"] {
+.hub-scope-deadhand.hub-part-value {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
@@ -23,13 +23,13 @@
 /* ------------------------------------------------------------------------
  * The dialog: one column of fields, the recovery check in a sunken frame of its own.
  */
-[data-scope="deadhand"][data-part="dialog-body"] {
+.hub-scope-deadhand.hub-part-dialog-body {
   display: grid;
   gap: var(--hub-space-3);
   min-width: 0;
 }
 
-[data-scope="deadhand"][data-part="proof"] {
+.hub-scope-deadhand.hub-part-proof {
   display: grid;
   gap: var(--hub-space-2);
   min-width: 0;
@@ -40,18 +40,18 @@
   background: var(--hub-surface-sunken);
 }
 
-[data-scope="deadhand"][data-part="proof-title"] {
+.hub-scope-deadhand.hub-part-proof-title {
   padding-inline: var(--hub-space-1);
   color: var(--hub-text-primary);
 }
 
-[data-scope="deadhand"][data-part="proof-lead"] {
+.hub-scope-deadhand.hub-part-proof-lead {
   margin: 0;
   color: var(--hub-text-secondary);
 }
 
 /* The words asked for: as many to a row as the dialog is wide enough for. */
-[data-scope="deadhand"][data-part="proof-words"] {
+.hub-scope-deadhand.hub-part-proof-words {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
   gap: var(--hub-space-2);
@@ -60,20 +60,20 @@
 /* ------------------------------------------------------------------------
  * The panic prompt: the lock frame's card (the look's own onboarding card) with the danger tone.
  */
-[data-scope="panic"][data-part="root"] {
+.hub-scope-panic.hub-part-root {
   position: relative;
   inline-size: min(500px, 100%);
   max-block-size: 100%;
 }
 
-[data-scope="panic"][data-part="root"] > [data-scope="onboarding-card"][data-part="root"] {
+.hub-scope-panic.hub-part-root > .hub-scope-onboarding-card.hub-part-root {
   position: relative;
   inline-size: 100%;
   animation: hub-panic-rise var(--hub-motion-enter, 200ms) var(--hub-ease-standard, ease-out) both;
 }
 
 /* The rule along the card's head that says this one can erase the device. */
-[data-scope="panic"][data-part="root"] > [data-scope="onboarding-card"][data-part="root"]::before {
+.hub-scope-panic.hub-part-root > .hub-scope-onboarding-card.hub-part-root::before {
   content: "";
   position: absolute;
   inset-inline: 0;
@@ -83,7 +83,7 @@
   pointer-events: none;
 }
 
-[data-scope="panic"][data-part="root"] [data-scope="onboarding-card"][data-part="actions"] {
+.hub-scope-panic.hub-part-root .hub-scope-onboarding-card.hub-part-actions {
   justify-content: flex-end;
   gap: var(--hub-space-2);
 }
@@ -95,6 +95,6 @@
   }
 }
 
-:root[data-hub-motion="reduced"] [data-scope="panic"] * {
+:root[data-hub-motion="reduced"] .hub-scope-panic * {
   animation: none;
 }

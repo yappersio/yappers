@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../../ui/anatomy";
 // Open Sky's world (design-system 4.1 "Backdrop", 5.3.1; the mockup's
 // `.world`): the Space's place alive behind the paper sheets. Bottom to top:
 //
@@ -168,13 +169,13 @@ export function Flock({ width }: { width: number }) {
     birdAnimations(element, [...element.querySelectorAll('[data-scope="world"][data-part="bird"]')], width),
   );
   return (
-    <div ref={flock} data-scope="world" data-part="birds">
+    <div ref={flock} data-scope="world" data-part="birds" className="hub-has-scope hub-scope-world hub-has-part hub-part-birds">
       {BIRDS.map((bird) => (
         <span
           key={bird.d}
           data-scope="world"
           data-part="bird"
-          style={{ left: `${bird.x}px`, top: `${bird.y}px`, width: `${bird.w}px`, height: `${bird.h}px` }}
+          style={{ left: `${bird.x}px`, top: `${bird.y}px`, width: `${bird.w}px`, height: `${bird.h}px` }} className="hub-has-scope hub-scope-world hub-has-part hub-part-bird"
         >
           <svg width={bird.w} height={bird.h} viewBox={`${bird.x} ${bird.y} ${bird.w} ${bird.h}`} focusable="false">
             <path d={bird.d} />
@@ -204,11 +205,11 @@ function GlassLayer({ place, look, dpr, loops }: { place: PlaceRef; look: LookId
   }, [artwork, glassKey, look, ready, size]);
   useGlassClip(layer);
   return (
-    <div ref={layer} data-scope="world" data-part="glass">
-      <div ref={drift} data-scope="world" data-part="world-layer">
-        <canvas ref={canvas} data-scope="world" data-part="glass-copy" />
+    <div ref={layer} data-scope="world" data-part="glass" className="hub-has-scope hub-scope-world hub-has-part hub-part-glass">
+      <div ref={drift} data-scope="world" data-part="world-layer" className="hub-has-scope hub-scope-world hub-has-part hub-part-world-layer">
+        <canvas ref={canvas} data-scope="world" data-part="glass-copy" className="hub-has-scope hub-scope-world hub-has-part hub-part-glass-copy" />
       </div>
-      <div data-scope="world" data-part="light" />
+      <div data-scope="world" data-part="light" className="hub-has-scope hub-scope-world hub-has-part hub-part-light" />
       {loops && <AmbientLoop layer="drift" target={drift} build={driftLayer} />}
     </div>
   );
@@ -295,26 +296,32 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
   }, [dpr, look]);
 
   const slot = (ref: RefObject<HTMLDivElement | null>) => (
-    <div ref={ref} data-scope="world" data-part="slot">
-      <canvas data-scope="world" data-part={WORLD_PARTS.place} />
-      <canvas data-scope="world" data-part={WORLD_PARTS.soft} />
-      <div data-scope="world" data-part="light" />
+    <div ref={ref} data-scope="world" data-part="slot" className="hub-has-scope hub-scope-world hub-has-part hub-part-slot">
+      <canvas {...anatomyProps("canvas", {
+"data-scope": "world",
+"data-part": WORLD_PARTS.place
+})} />
+      <canvas {...anatomyProps("canvas", {
+"data-scope": "world",
+"data-part": WORLD_PARTS.soft
+})} />
+      <div data-scope="world" data-part="light" className="hub-has-scope hub-scope-world hub-has-part hub-part-light" />
     </div>
   );
 
   return (
-    <div data-scope="world" data-part="root" data-route={route} data-decor="" aria-hidden="true">
-      <div ref={drift} data-scope="world" data-part="world-layer">
+    <div data-scope="world" data-part="root" data-route={route} data-decor="" aria-hidden="true" className="hub-has-scope hub-scope-world hub-has-part hub-part-root">
+      <div ref={drift} data-scope="world" data-part="world-layer" className="hub-has-scope hub-scope-world hub-has-part hub-part-world-layer">
         {slot(slotA)}
         {slot(slotB)}
       </div>
-      <div ref={shadows} data-scope="world" data-part="shadows">
+      <div ref={shadows} data-scope="world" data-part="shadows" className="hub-has-scope hub-scope-world hub-has-part hub-part-shadows">
         {CLOUD_SHADOWS.map((shadow) => (
           <i
             key={shadow.y}
             data-scope="world"
             data-part="shadow"
-            style={{ top: `${shadow.y}px`, width: `${shadow.w}px`, height: `${shadow.w * 0.42}px` }}
+            style={{ top: `${shadow.y}px`, width: `${shadow.w}px`, height: `${shadow.w * 0.42}px` }} className="hub-has-scope hub-scope-world hub-has-part hub-part-shadow"
           />
         ))}
       </div>

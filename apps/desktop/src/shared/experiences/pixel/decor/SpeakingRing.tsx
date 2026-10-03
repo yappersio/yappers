@@ -32,9 +32,12 @@ export function SpeakingRing({ size, speaking, stage }: SpeakingRingProps) {
         data-state={speaking ? "on" : "off"}
         data-stage={stage ? "" : undefined}
         style={{ "--hub-avatar-size": `${size}px` } as CSSProperties}
+        className="hub-has-scope hub-scope-avatar hub-has-part hub-part-ring"
       />
       {stage && (
-        <span ref={outer} aria-hidden="true" data-scope="avatar" data-part="ring-outer" data-state={speaking ? "on" : "off"} />
+        <span ref={outer} aria-hidden="true" data-scope="avatar" data-part="ring-outer" data-state={speaking ? "on" : "off"}
+          className="hub-has-scope hub-scope-avatar hub-has-part hub-part-ring-outer"
+        />
       )}
     </>
   );

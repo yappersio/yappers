@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../../ui/anatomy";
 // Night Transit link map (design-system 4.2 "Link map"; the mockup's
 // `.netmap`): a small metro map. You are the terminus on the left ("You");
 // the people are stations on up to three lines branching from you, two to a
@@ -213,30 +214,35 @@ function CentreLinkMap({ nodes, edges, focusId }: DecorSlotProps["LinkMap"]) {
   const byId = new Map(placed.filter((node) => node.kind === "node").map((node) => [node.id, node]));
   const words = { direct: text.pathDirect, relayed: text.pathRelayed, connecting: text.pathConnecting,
     online: text.pathOnline, device: text.yourDevice, state: messages.dock.deviceState };
-  return <figure data-scope="link-map" data-part="root" data-map="night" data-layout="centre">
-    <svg data-scope="link-map" data-part="drawing" viewBox="0 0 240 168" aria-hidden="true" focusable="false">
+  return <figure data-scope="link-map" data-part="root" data-map="night" data-layout="centre" className="hub-has-scope hub-scope-link-map hub-has-part hub-part-root">
+    <svg data-scope="link-map" data-part="drawing" viewBox="0 0 240 168" aria-hidden="true" focusable="false" className="hub-has-scope hub-scope-link-map hub-has-part hub-part-drawing">
       {edges.map((edge, index) => {
         const from = byId.get(edge.from), to = byId.get(edge.to);
         if (from === undefined || to === undefined) return null;
         const x = (from.x + to.x) / 2, y = (from.y + to.y) / 2;
         const d = "M" + from.x + " " + from.y + " H" + x + " V" + to.y + " H" + to.x;
-        return <g key={index} data-scope="link-map" data-part="line" data-path={edge.path ?? "unknown"}>
-          <path data-part="line-glow" d={d} /><path data-part="line-rail" d={d} />
-          {edge.path === "relayed" && <g data-scope="link-map" data-part="relay">
+        return <g key={index} data-scope="link-map" data-part="line" data-path={edge.path ?? "unknown"} className="hub-has-scope hub-scope-link-map hub-has-part hub-part-line">
+          <path data-part="line-glow" d={d} className="hub-has-part hub-part-line-glow" /><path data-part="line-rail" d={d} className="hub-has-part hub-part-line-rail" />
+          {edge.path === "relayed" && <g data-scope="link-map" data-part="relay" className="hub-has-scope hub-scope-link-map hub-has-part hub-part-relay">
             <rect x={x - 5} y={y - 5} width="10" height="10" rx="2" transform={"rotate(45 " + x + " " + y + ")"} />
           </g>}
         </g>;
       })}
       {placed.map((at) => {
-        if (at.kind === "more") return <g key="more" data-scope="link-map" data-part="node" data-kind="more">
+        if (at.kind === "more") return <g key="more" data-scope="link-map" data-part="node" data-kind="more" className="hub-has-scope hub-scope-link-map hub-has-part hub-part-node">
           <circle cx={at.x} cy={at.y} r="6" /><text x={at.x} y={at.y + 22} textAnchor="middle">+{at.count}</text>
         </g>;
         const self = at.node.kind === "self";
         return <g key={at.id} data-scope="link-map" data-part="node" data-kind={at.node.kind}
           data-path={nodePath(at.node, edges) ?? "unknown"} data-state={at.node.state}
-          data-focused={at.id === focusId ? "" : undefined}>
-          <circle data-part={self ? "self-ring" : undefined} cx={at.x} cy={at.y} r={self ? 9 : 6} />
-          {self && <circle data-part="self-core" cx={at.x} cy={at.y} r="3.5" />}
+          data-focused={at.id === focusId ? "" : undefined} className="hub-has-scope hub-scope-link-map hub-has-part hub-part-node">
+          <circle {...anatomyProps("circle", {
+"data-part": self ? "self-ring" : undefined,
+"cx": at.x,
+"cy": at.y,
+"r": self ? 9 : 6
+})} />
+          {self && <circle data-part="self-core" cx={at.x} cy={at.y} r="3.5" className="hub-has-part hub-part-self-core" />}
           <text x={at.x} y={at.y + (self ? 25 : 22)} textAnchor="middle" lang={userTextLang(at.node.label)}>
             {self ? text.you : stationSign(at.node)}
           </text>
@@ -267,21 +273,21 @@ function TransitLinkMap({ nodes, edges, focusId }: DecorSlotProps["LinkMap"]) {
   usePulses(pulses, lanes, live.map((lane) => `${lane.index}:${lane.liveX}`).join(","));
 
   return (
-    <figure data-scope="link-map" data-part="root" data-map="night">
-      <svg data-scope="link-map" data-part="drawing" viewBox="0 0 240 168" aria-hidden="true" focusable="false">
+    <figure data-scope="link-map" data-part="root" data-map="night" className="hub-has-scope hub-scope-link-map hub-has-part hub-part-root">
+      <svg data-scope="link-map" data-part="drawing" viewBox="0 0 240 168" aria-hidden="true" focusable="false" className="hub-has-scope hub-scope-link-map hub-has-part hub-part-drawing">
         {lanes.map((lane) => {
           const d = pathOf(LANES[lane.index]);
           return (
-            <g key={`lane-${lane.index}`} data-scope="link-map" data-part="line" data-path={lane.path}>
-              <path data-part="line-glow" d={d} />
-              <path data-part="line-rail" d={d} />
+            <g key={`lane-${lane.index}`} data-scope="link-map" data-part="line" data-path={lane.path} className="hub-has-scope hub-scope-link-map hub-has-part hub-part-line">
+              <path data-part="line-glow" d={d} className="hub-has-part hub-part-line-glow" />
+              <path data-part="line-rail" d={d} className="hub-has-part hub-part-line-rail" />
             </g>
           );
         })}
         {lanes
           .filter((lane) => lane.path === "relayed")
           .map((lane) => (
-            <g key={`relay-${lane.index}`} data-scope="link-map" data-part="relay">
+            <g key={`relay-${lane.index}`} data-scope="link-map" data-part="relay" className="hub-has-scope hub-scope-link-map hub-has-part hub-part-relay">
               <rect
                 x={RELAY_X - 6}
                 y={LANE_Y[lane.index] - 6}
@@ -295,7 +301,7 @@ function TransitLinkMap({ nodes, edges, focusId }: DecorSlotProps["LinkMap"]) {
         {lanes.flatMap((lane) =>
           lane.stations.map((station) =>
             station.kind === "more" ? (
-              <g key={`more-${lane.index}`} data-scope="link-map" data-part="node" data-kind="more" data-path={lane.path}>
+              <g key={`more-${lane.index}`} data-scope="link-map" data-part="node" data-kind="more" data-path={lane.path} className="hub-has-scope hub-scope-link-map hub-has-part hub-part-node">
                 <circle cx={station.x} cy={LANE_Y[lane.index]} r="6" />
                 <text x={station.x} y={LANE_Y[lane.index] - 12} textAnchor="middle">
                   +{station.count}
@@ -309,7 +315,7 @@ function TransitLinkMap({ nodes, edges, focusId }: DecorSlotProps["LinkMap"]) {
                 data-kind={station.node.kind}
                 data-path={lane.path}
                 data-state={station.node.state}
-                data-focused={station.node.id === focusId ? "" : undefined}
+                data-focused={station.node.id === focusId ? "" : undefined} className="hub-has-scope hub-scope-link-map hub-has-part hub-part-node"
               >
                 <circle cx={station.x} cy={LANE_Y[lane.index]} r="6" />
                 <text
@@ -325,23 +331,23 @@ function TransitLinkMap({ nodes, edges, focusId }: DecorSlotProps["LinkMap"]) {
           ),
         )}
         {self !== null && (
-          <g data-scope="link-map" data-part="node" data-kind="self" data-state={self.state}>
-            <circle data-part="self-ring" cx={SELF[0]} cy={SELF[1]} r="9" />
-            <circle data-part="self-core" cx={SELF[0]} cy={SELF[1]} r="3.5" />
+          <g data-scope="link-map" data-part="node" data-kind="self" data-state={self.state} className="hub-has-scope hub-scope-link-map hub-has-part hub-part-node">
+            <circle data-part="self-ring" cx={SELF[0]} cy={SELF[1]} r="9" className="hub-has-part hub-part-self-ring" />
+            <circle data-part="self-core" cx={SELF[0]} cy={SELF[1]} r="3.5" className="hub-has-part hub-part-self-core" />
             <text x={SELF[0]} y={SELF[1] + 28} textAnchor="middle">
               {text.you}
             </text>
           </g>
         )}
       </svg>
-      <div ref={pulses} data-scope="link-map" data-part="pulses" aria-hidden="true">
+      <div ref={pulses} data-scope="link-map" data-part="pulses" aria-hidden="true" className="hub-has-scope hub-scope-link-map hub-has-part hub-part-pulses">
         {live.map((lane) => (
           <i
             key={`pulse-${lane.index}`}
             data-scope="link-map"
             data-part="pulse"
             data-lane={lane.index}
-            data-path={lane.path}
+            data-path={lane.path} className="hub-has-scope hub-scope-link-map hub-has-part hub-part-pulse"
           />
         ))}
       </div>

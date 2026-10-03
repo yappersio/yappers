@@ -88,8 +88,12 @@ export function ScopedCategoryManagerDialog({
           </HubButton>
         }
       >
-        <div data-scope="space-categories" data-part="root">
-          <form data-scope="space-categories" data-part="create" onSubmit={(event) => void handleCreate(event)}>
+        <div data-scope="space-categories" data-part="root"
+          className="hub-has-scope hub-scope-space-categories hub-has-part hub-part-root"
+        >
+          <form data-scope="space-categories" data-part="create" onSubmit={(event) => void handleCreate(event)}
+            className="hub-has-scope hub-scope-space-categories hub-has-part hub-part-create"
+          >
             <HubField label={text.newCategoryNameLabel} error={createError}>
               <HubTextField
                 value={newName}
@@ -107,11 +111,15 @@ export function ScopedCategoryManagerDialog({
             </HubButton>
           </form>
           {categories.length === 0 ? (
-            <p data-scope="space-categories" data-part="empty">
+            <p data-scope="space-categories" data-part="empty"
+              className="hub-has-scope hub-scope-space-categories hub-has-part hub-part-empty"
+            >
               {text.categoriesEmpty}
             </p>
           ) : (
-            <ul data-scope="space-categories" data-part="list">
+            <ul data-scope="space-categories" data-part="list"
+              className="hub-has-scope hub-scope-space-categories hub-has-part hub-part-list"
+            >
               {categories.map((category) => (
                 <ScopedCategoryRow
                   key={category.categoryId}
@@ -181,11 +189,17 @@ function ScopedCategoryRow({
   }
 
   return (
-    <li data-scope="space-categories" data-part="row">
-      <span data-scope="space-categories" data-part="name" lang={userTextLang(category.name)}>
+    <li data-scope="space-categories" data-part="row"
+      className="hub-has-scope hub-scope-space-categories hub-has-part hub-part-row"
+    >
+      <span data-scope="space-categories" data-part="name" lang={userTextLang(category.name)}
+        className="hub-has-scope hub-scope-space-categories hub-has-part hub-part-name"
+      >
         {category.name}
       </span>
-      <span data-scope="space-categories" data-part="count" data-numeric="">
+      <span data-scope="space-categories" data-part="count" data-numeric=""
+        className="hub-has-scope hub-scope-space-categories hub-has-part hub-part-count"
+      >
         {text.categoryChannelCount(channelCount)}
       </span>
       <HubIconButton

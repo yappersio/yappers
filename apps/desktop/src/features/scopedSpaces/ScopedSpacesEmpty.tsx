@@ -49,11 +49,17 @@ export function ScopedSpacesEmpty({ edge, accountId }: { edge: ScopedSpacesEdge;
   switch (edge.kind) {
     case "spaces-loading":
       return (
-        <section data-scope="space-edge" data-part="root" data-kind="loading">
+        <section data-scope="space-edge" data-part="root" data-kind="loading"
+          className="hub-has-scope hub-scope-space-edge hub-has-part hub-part-root"
+        >
           <HubSkeletonGroup label={text.railLoading}>
-            <span data-scope="space-edge" data-part="cards">
+            <span data-scope="space-edge" data-part="cards"
+              className="hub-has-scope hub-scope-space-edge hub-has-part hub-part-cards"
+            >
               {Array.from({ length: SKELETON_CARDS }, (_, index) => (
-                <span key={index} data-scope="space-edge" data-part="card-skeleton">
+                <span key={index} data-scope="space-edge" data-part="card-skeleton"
+                  className="hub-has-scope hub-scope-space-edge hub-has-part hub-part-card-skeleton"
+                >
                   <HubSkeleton shape="circle" />
                   <HubSkeleton width="medium" />
                 </span>
@@ -64,7 +70,9 @@ export function ScopedSpacesEmpty({ edge, accountId }: { edge: ScopedSpacesEdge;
       );
     case "spaces-error":
       return (
-        <section data-scope="space-edge" data-part="root" data-kind="error">
+        <section data-scope="space-edge" data-part="root" data-kind="error"
+          className="hub-has-scope hub-scope-space-edge hub-has-part hub-part-root"
+        >
           <HubEmptyState
             kind="error"
             size="page"
@@ -87,7 +95,9 @@ export function ScopedSpacesEmpty({ edge, accountId }: { edge: ScopedSpacesEdge;
       );
     case "no-spaces":
       return (
-        <section data-scope="space-edge" data-part="root" data-kind="no-spaces">
+        <section data-scope="space-edge" data-part="root" data-kind="no-spaces"
+          className="hub-has-scope hub-scope-space-edge hub-has-part hub-part-root"
+        >
           <HubEmptyState
             kind="no-spaces"
             size="page"
@@ -108,7 +118,9 @@ export function ScopedSpacesEmpty({ edge, accountId }: { edge: ScopedSpacesEdge;
       );
     case "invalid":
       return (
-        <section data-scope="space-edge" data-part="root" data-kind="invalid">
+        <section data-scope="space-edge" data-part="root" data-kind="invalid"
+          className="hub-has-scope hub-scope-space-edge hub-has-part hub-part-root"
+        >
           <HubEmptyState
             kind="not-found"
             size="page"
@@ -121,7 +133,9 @@ export function ScopedSpacesEmpty({ edge, accountId }: { edge: ScopedSpacesEdge;
     case "departed": {
       const deleted = edge.reason !== "left";
       return (
-        <section data-scope="space-edge" data-part="root" data-kind="departed" data-reason={edge.reason}>
+        <section data-scope="space-edge" data-part="root" data-kind="departed" data-reason={edge.reason}
+          className="hub-has-scope hub-scope-space-edge hub-has-part hub-part-root"
+        >
           <HubCallout
             tone="info"
             title={deleted ? manage.spaceDeletedTitle : text.spaceDepartedTitle}
@@ -170,7 +184,9 @@ export function ScopedSceneEmpty({
   switch (kind) {
     case "no-channels":
       return (
-        <section data-scope="space-edge" data-part="root" data-kind="no-channels">
+        <section data-scope="space-edge" data-part="root" data-kind="no-channels"
+          className="hub-has-scope hub-scope-space-edge hub-has-part hub-part-root"
+        >
           <HubEmptyState
             kind="no-channels"
             size="page"
@@ -182,7 +198,9 @@ export function ScopedSceneEmpty({
       );
     case "pick-channel":
       return (
-        <section data-scope="space-edge" data-part="root" data-kind="pick-channel">
+        <section data-scope="space-edge" data-part="root" data-kind="pick-channel"
+          className="hub-has-scope hub-scope-space-edge hub-has-part hub-part-root"
+        >
           <HubEmptyState
             kind="pick-space"
             size="page"
@@ -194,7 +212,9 @@ export function ScopedSceneEmpty({
       );
     case "channel-missing":
       return (
-        <section data-scope="space-edge" data-part="root" data-kind="channel-missing">
+        <section data-scope="space-edge" data-part="root" data-kind="channel-missing"
+          className="hub-has-scope hub-scope-space-edge hub-has-part hub-part-root"
+        >
           <HubEmptyState
             kind="not-found"
             size="page"
@@ -205,7 +225,9 @@ export function ScopedSceneEmpty({
       );
     case "channels-error":
       return (
-        <section data-scope="space-edge" data-part="root" data-kind="error">
+        <section data-scope="space-edge" data-part="root" data-kind="error"
+          className="hub-has-scope hub-scope-space-edge hub-has-part hub-part-root"
+        >
           <HubEmptyState
             kind="error"
             size="page"
@@ -232,7 +254,9 @@ export function ScopedSceneEmpty({
 /** An error state's diagnostic code (design-system 10.1): selectable, a known-safe code or "backend_unavailable". */
 export function ScopedErrorCode({ code }: { code: string | null }) {
   return (
-    <code data-scope="space-error" data-part="code" data-type="micro" data-selectable="">
+    <code data-scope="space-error" data-part="code" data-type="micro" data-selectable=""
+      className="hub-has-scope hub-scope-space-error hub-has-part hub-part-code"
+    >
       {safeDiagnosticCode(code)}
     </code>
   );

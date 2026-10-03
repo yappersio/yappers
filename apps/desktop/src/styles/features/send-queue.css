@@ -6,20 +6,20 @@
  * hub.features by styles/imports/mc3.css.
  */
 
-[data-scope="message-row"][data-part="row"] > [data-part="main"] {
+.hub-scope-message-row.hub-part-row > .hub-part-main {
   transition: opacity var(--hub-motion-control) var(--hub-ease-standard);
 }
 
-[data-scope="message-row"][data-part="row"]:is(
+.hub-scope-message-row.hub-part-row:is(
     [data-pending="queued"],
     [data-pending="sending"],
     [data-pending="sent"]
   )
-  > [data-part="main"] {
+  > .hub-part-main {
   opacity: 0.55;
 }
 
-[data-scope="space-message"][data-part="failed"] {
+.hub-scope-space-message.hub-part-failed {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -29,7 +29,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-scope="message-row"][data-part="row"] > [data-part="main"] {
+  .hub-scope-message-row.hub-part-row > .hub-part-main {
     transition: none;
   }
 }

@@ -142,11 +142,17 @@ export function ScopedSpaceSettingsSections({
 
   const content: Record<SpaceSettingsSectionId, ReactNode> = {
     space: (
-      <div data-scope="space-settings" data-part="section-body">
+      <div data-scope="space-settings" data-part="section-body"
+        className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-section-body"
+      >
         {can.manageSpace && <ScopedSpaceNameField spaceId={spaceId} spaceName={spaceName} />}
         {can.manageSpace && <ScopedSpaceAvatarEditor spaceId={spaceId} spaceName={spaceName} avatar={avatar} />}
-        <div data-scope="space-settings" data-part="setting">
-          <span data-scope="space-settings" data-part="setting-text">
+        <div data-scope="space-settings" data-part="setting"
+          className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-setting"
+        >
+          <span data-scope="space-settings" data-part="setting-text"
+            className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-setting-text"
+          >
             <b>{admin.backdropLabel}</b>
             <span>{admin.backdropHint}</span>
           </span>
@@ -157,9 +163,15 @@ export function ScopedSpaceSettingsSections({
       </div>
     ),
     categories: (
-      <div data-scope="space-settings" data-part="section-body">
-        <div data-scope="space-settings" data-part="setting">
-          <span data-scope="space-settings" data-part="setting-text">
+      <div data-scope="space-settings" data-part="section-body"
+        className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-section-body"
+      >
+        <div data-scope="space-settings" data-part="setting"
+          className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-setting"
+        >
+          <span data-scope="space-settings" data-part="setting-text"
+            className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-setting-text"
+          >
             <span>{admin.categoriesCount(categories.length)}</span>
           </span>
           <HubButton type="button" variant="secondary" size="sm" onClick={() => setCategoriesOpen(true)}>
@@ -196,7 +208,9 @@ export function ScopedSpaceSettingsSections({
   const items: HubAccordionItem[] = spaceSettingsSections(isOwner, permissions).map((id) => ({
     id,
     trigger: (
-      <span data-scope="space-settings" data-part="section-trigger">
+      <span data-scope="space-settings" data-part="section-trigger"
+        className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-section-trigger"
+      >
         {SECTION_ICONS[id]}
         {admin.sectionTitles[id]}
       </span>

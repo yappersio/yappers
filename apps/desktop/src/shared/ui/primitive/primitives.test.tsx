@@ -9,7 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { StaticRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 
-import { byRole, countRole, describedBy, hasPart, isChecked, isExpanded, isPressed, isSelected } from "../../../test/markup";
+import { byRole, countRole, describedBy, hasPart, isChecked, isExpanded, isPressed, isSelected, textContent } from "../../../test/markup";
 import { deprecatedAlias, listDeprecatedAliases } from "../guards/deprecations";
 import { GlassSurface, SolidSurface } from "../material/Surfaces";
 import { LayerScopeContext } from "../overlay/useLayerRoot";
@@ -551,7 +551,26 @@ describe("HubButton label stack and indicator (Y1, Y2, Y3, V1, V2, V12)", () => 
     for (const state of ["done", "failed"] as const) {
       const html = renderToStaticMarkup(<HubButton state={state}>Kaydet</HubButton>);
       expect(hasPart(html, "button", "icon")).toBe(false);
-      expect(html).toMatch(/data-part="label-stack"><span[^>]*data-part="label"[^>]*>Kaydet<\/span><span[^>]*data-part="indicator"/u);
+      const root = byRole(html, "button", "Kaydet")!;
+      expect(root.attrs.class.split(/\s+/u).sort()).toEqual([
+        "hub-button", "hub-button-default", "hub-button-secondary",
+        "hub-has-part", "hub-has-scope", "hub-part-root", "hub-scope-button",
+      ]);
+      const stack = root.children.find((child) => child.attrs["data-scope"] === "button" && child.attrs["data-part"] === "label-stack")!;
+      const labels = stack.children.filter((child) => child.tag !== "#text");
+      expect(labels.map((child) => [child.tag, child.attrs["data-scope"], child.attrs["data-part"]])).toEqual([
+        ["span", "button", "label"], ["span", "button", "indicator"],
+      ]);
+      expect(textContent(labels[0])).toBe("Kaydet");
+      expect(labels[0].attrs.class.split(/\s+/u).sort()).toEqual([
+        "hub-has-part", "hub-has-scope", "hub-part-label", "hub-scope-button",
+      ]);
+      expect(stack.attrs.class.split(/\s+/u).sort()).toEqual([
+        "hub-has-part", "hub-has-scope", "hub-part-label-stack", "hub-scope-button",
+      ]);
+      expect(labels[1].attrs.class.split(/\s+/u).sort()).toEqual([
+        "hub-has-part", "hub-has-scope", "hub-part-indicator", "hub-scope-button",
+      ]);
       expect(byRole(html, "button", "Kaydet")?.attrs["data-indicator"]).toBe("");
     }
   });

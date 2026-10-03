@@ -64,7 +64,9 @@ export function AccountRecoveryGate({
       feedback={
         refreshState.kind === "error" ? (
           <HubCallout tone="danger" title={copy.refreshFailed} role="alert">
-            <span data-scope="onboarding" data-part="code" data-type="micro">
+            <span data-scope="onboarding" data-part="code" data-type="micro"
+              className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-code"
+            >
               {messages.feedback.diagnosticCode(safeDiagnosticCode(refreshState.code))}
             </span>
           </HubCallout>
@@ -84,11 +86,15 @@ export function AccountRecoveryGate({
       }
     >
       {health !== undefined ? (
-        <div data-scope="onboarding" data-part="health">
+        <div data-scope="onboarding" data-part="health"
+          className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-health"
+        >
           {health}
         </div>
       ) : null}
-      <p data-scope="onboarding" data-part="note" data-type="body">
+      <p data-scope="onboarding" data-part="note" data-type="body"
+        className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-note"
+      >
         {copy.normalActionsBlocked}
       </p>
     </OnboardingCard>

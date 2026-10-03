@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../../ui/anatomy";
 // Horizon's mesh (the mockup's `meshSVG`, the sync card's drawing): you at
 // the hub, the others on a flattened ring, each joined to you by a line in
 // atmosphere blue (direct), a dashed amber line (through a relay) or a faint
@@ -60,7 +61,7 @@ function Lights({ peers }: { peers: readonly MeshPeer[] }) {
     }),
   );
   return (
-    <span ref={lights} data-part="lights">
+    <span ref={lights} data-part="lights" className="hub-has-part hub-part-lights">
       {peers.map((peer, index) => {
         if (!peer.live) return null;
         const point = meshPoint(index, peers.length);
@@ -70,7 +71,7 @@ function Lights({ peers }: { peers: readonly MeshPeer[] }) {
             data-part="light"
             data-index={index}
             data-path={peer.path}
-            style={{ left: `${f1((point.x * BOX.w) / VIEW.w)}px`, top: `${f1((point.y * BOX.h) / VIEW.h)}px` }}
+            style={{ left: `${f1((point.x * BOX.w) / VIEW.w)}px`, top: `${f1((point.y * BOX.h) / VIEW.h)}px` }} className="hub-has-part hub-part-light"
           />
         );
       })}
@@ -81,7 +82,11 @@ function Lights({ peers }: { peers: readonly MeshPeer[] }) {
 export function Mesh({ peers, part }: { peers: readonly MeshPeer[]; part: string }) {
   const liveKey = peers.map((peer, index) => (peer.live ? `${peer.id}:${index}` : "")).join("|");
   return (
-    <span data-scope="horizon-mesh" data-part={part} aria-hidden="true">
+    <span {...anatomyProps("span", {
+"data-scope": "horizon-mesh",
+"data-part": part,
+"aria-hidden": "true"
+})}>
       <svg viewBox={`0 0 ${VIEW.w} ${VIEW.h}`} focusable="false">
         {peers.map((peer, index) => {
           const point = meshPoint(index, peers.length);
@@ -90,7 +95,7 @@ export function Mesh({ peers, part }: { peers: readonly MeshPeer[]; part: string
               key={`line-${peer.id}`}
               data-part="line"
               data-path={peer.path}
-              d={`M${HUB.x} ${HUB.y} L${f1(point.x)} ${f1(point.y)}`}
+              d={`M${HUB.x} ${HUB.y} L${f1(point.x)} ${f1(point.y)}`} className="hub-has-part hub-part-line"
             />
           );
         })}
@@ -103,13 +108,13 @@ export function Mesh({ peers, part }: { peers: readonly MeshPeer[]; part: string
               data-path={peer.path}
               cx={f1(point.x)}
               cy={f1(point.y)}
-              r={peer.path === "relayed" ? 4 : 4.5}
+              r={peer.path === "relayed" ? 4 : 4.5} className="hub-has-part hub-part-node"
             />
           );
         })}
-        <circle data-part="hub-glow" cx={HUB.x} cy={HUB.y} r="11" />
-        <circle data-part="hub" cx={HUB.x} cy={HUB.y} r="6.5" />
-        <circle data-part="hub-core" cx={HUB.x} cy={HUB.y} r="2.6" />
+        <circle data-part="hub-glow" cx={HUB.x} cy={HUB.y} r="11" className="hub-has-part hub-part-hub-glow" />
+        <circle data-part="hub" cx={HUB.x} cy={HUB.y} r="6.5" className="hub-has-part hub-part-hub" />
+        <circle data-part="hub-core" cx={HUB.x} cy={HUB.y} r="2.6" className="hub-has-part hub-part-hub-core" />
       </svg>
       {peers.some((peer) => peer.live) && <Lights key={liveKey} peers={peers} />}
     </span>

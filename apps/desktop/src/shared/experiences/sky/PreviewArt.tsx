@@ -27,6 +27,7 @@ export function PreviewArt({ look }: { look: "sky-light" | "sky-dark" | LookId }
       focusable="false"
       viewBox="0 0 240 150"
       preserveAspectRatio="xMidYMid slice"
+      className="hub-has-scope hub-scope-preview-art hub-has-part hub-part-root"
     >
       {/* sky bar: home window, rule, places, search, destinations, window controls */}
       <circle cx="9" cy="8" r="5" style={fill("--hub-surface-chrome")} />

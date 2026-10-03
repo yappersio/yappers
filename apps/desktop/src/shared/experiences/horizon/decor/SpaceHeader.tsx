@@ -32,10 +32,16 @@ export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeader
   const members = facts?.members ?? null;
   const syncing = facts?.syncing ?? null;
   return (
-    <div data-scope="space-header" data-part="root" data-status={status}>
-      <div data-scope="space-header" data-part="row">
+    <div data-scope="space-header" data-part="root" data-status={status}
+      className="hub-has-scope hub-scope-space-header hub-has-part hub-part-root"
+    >
+      <div data-scope="space-header" data-part="row"
+        className="hub-has-scope hub-scope-space-header hub-has-part hub-part-row"
+      >
         <SpaceHeaderIcon spaceId={space.id} />
-        <h2 data-scope="space-header" data-part="name" data-type="space-title" data-truncate="" lang={lang}>
+        <h2 data-scope="space-header" data-part="name" data-type="space-title" data-truncate="" lang={lang}
+          className="hub-has-scope hub-scope-space-header hub-has-part hub-part-name"
+        >
           {space.name}
         </h2>
         {menu !== undefined && menu.items.length > 0 && (
@@ -46,38 +52,56 @@ export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeader
           />
         )}
       </div>
-      <p data-scope="space-header" data-part="place" data-numeric="">
+      <p data-scope="space-header" data-part="place" data-numeric=""
+        className="hub-has-scope hub-scope-space-header hub-has-part hub-part-place"
+      >
         <span lang={lang}>{space.code}</span>
-        <span data-part="sep" aria-hidden="true">
+        <span data-part="sep" aria-hidden="true"
+          className="hub-has-part hub-part-sep"
+        >
           {" \u00b7 "}
         </span>
         <span>{space.id.slice(0, ID_PREFIX).toUpperCase()}</span>
         {(status === "refreshing" || status === "error") && (
-          <span data-scope="space-header" data-part="state" data-state={status} role="status">
+          <span data-scope="space-header" data-part="state" data-state={status} role="status"
+            className="hub-has-scope hub-scope-space-header hub-has-part hub-part-state"
+          >
             <RefreshCw size={10} aria-hidden="true" />
             {status === "refreshing" ? text.header.refreshing : text.header.failed}
           </span>
         )}
       </p>
-      <div data-scope="space-header" data-part="meta">
+      <div data-scope="space-header" data-part="meta"
+        className="hub-has-scope hub-scope-space-header hub-has-part hub-part-meta"
+      >
         {syncing !== null && (
-          <span data-scope="space-header" data-part="syncing">
+          <span data-scope="space-header" data-part="syncing"
+            className="hub-has-scope hub-scope-space-header hub-has-part hub-part-syncing"
+          >
             {shellText.syncing[syncing]}
           </span>
         )}
         {online !== null && (
-          <span data-scope="space-header" data-part="online">
-            <span data-scope="space-header" data-part="dot" aria-hidden="true" />
+          <span data-scope="space-header" data-part="online"
+            className="hub-has-scope hub-scope-space-header hub-has-part hub-part-online"
+          >
+            <span data-scope="space-header" data-part="dot" aria-hidden="true"
+              className="hub-has-scope hub-scope-space-header hub-has-part hub-part-dot"
+            />
             {shellText.online(format.format(online))}
           </span>
         )}
         {online !== null && members !== null && (
-          <span data-scope="space-header" data-part="sep" aria-hidden="true">
+          <span data-scope="space-header" data-part="sep" aria-hidden="true"
+            className="hub-has-scope hub-scope-space-header hub-has-part hub-part-sep"
+          >
             {"\u00b7"}
           </span>
         )}
         {members !== null && (
-          <span data-scope="space-header" data-part="members">
+          <span data-scope="space-header" data-part="members"
+            className="hub-has-scope hub-scope-space-header hub-has-part hub-part-members"
+          >
             {shellText.members(members, format.format(members))}
           </span>
         )}
@@ -86,7 +110,9 @@ export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeader
             {shellText.retry}
           </HubButton>
         )}
-        <span data-scope="space-header" data-part="e2ee">
+        <span data-scope="space-header" data-part="e2ee"
+          className="hub-has-scope hub-scope-space-header hub-has-part hub-part-e2ee"
+        >
           <ShieldCheck size={13} aria-hidden="true" />
           <span aria-hidden="true">{text.encryption.short}</span>
           <HubVisuallyHidden>{text.encryption.full}</HubVisuallyHidden>

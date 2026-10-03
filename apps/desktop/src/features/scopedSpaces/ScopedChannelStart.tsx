@@ -27,19 +27,31 @@ export function ScopedChannelStart({
   const ChannelStart = useDecor("ChannelStart");
   const [before, after] = text.emptyChannelWelcome(NAME_SLOT).split(NAME_SLOT);
   return (
-    <div data-scope="space-channel" data-part="start">
-      <span data-scope="space-channel" data-part="start-mark">
+    <div data-scope="space-channel" data-part="start"
+      className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-start"
+    >
+      <span data-scope="space-channel" data-part="start-mark"
+        className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-start-mark"
+      >
         <ChannelStart channel={channel} space={space} place={place} />
       </span>
-      <div data-scope="space-channel" data-part="start-copy">
-        <p data-scope="space-channel" data-part="start-title" data-type="panel-title">
+      <div data-scope="space-channel" data-part="start-copy"
+        className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-start-copy"
+      >
+        <p data-scope="space-channel" data-part="start-title" data-type="panel-title"
+          className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-start-title"
+        >
           {before}
           <span lang={userTextLang(channel.name)}>{channel.name}</span>
           {after}
         </p>
-        <p data-scope="space-channel" data-part="start-line" data-type="caption">
+        <p data-scope="space-channel" data-part="start-line" data-type="caption"
+          className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-start-line"
+        >
           <span>{text.channelStartLine}</span>
-          <span data-scope="space-channel" data-part="start-e2ee">
+          <span data-scope="space-channel" data-part="start-e2ee"
+            className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-start-e2ee"
+          >
             <Lock aria-hidden="true" size={12} />
             {text.channelE2eeNote}
           </span>

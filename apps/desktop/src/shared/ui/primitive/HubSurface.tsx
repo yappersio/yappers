@@ -1,3 +1,4 @@
+import { anatomyProps } from "../anatomy";
 import type { ElementType, HTMLAttributes, ReactNode } from "react";
 
 export type HubSurfaceMaterial = "solid" | "raised" | "glass" | "overlay";
@@ -30,22 +31,24 @@ export function HubSurface({
 }: HubSurfaceProps) {
   return (
     <Element
-      className={["hub-surface", className].filter(Boolean).join(" ")}
-      data-scope="surface"
-      data-part="root"
-      data-material={material}
-      {...props}
+      {...anatomyProps("div", {
+"className": ["hub-surface", className].filter(Boolean).join(" "),
+"data-scope": "surface",
+"data-part": "root",
+"data-material": material,
+...(props)
+})}
     >
       {header !== undefined && (
-        <div data-scope="surface" data-part="header">
+        <div data-scope="surface" data-part="header" className="hub-has-scope hub-scope-surface hub-has-part hub-part-header">
           {header}
         </div>
       )}
-      <div data-scope="surface" data-part="body">
+      <div data-scope="surface" data-part="body" className="hub-has-scope hub-scope-surface hub-has-part hub-part-body">
         {children}
       </div>
       {footer !== undefined && (
-        <div data-scope="surface" data-part="footer">
+        <div data-scope="surface" data-part="footer" className="hub-has-scope hub-scope-surface hub-has-part hub-part-footer">
           {footer}
         </div>
       )}

@@ -147,6 +147,7 @@ export function ToastHost({ portal = true }: { portal?: boolean }) {
         setExpanded(false);
         setToastPause("focus", false);
       }}
+      className="hub-has-scope hub-scope-toast hub-has-part hub-part-viewport"
     >
       {/* Oldest first in the DOM, so the newest paints on top of the deck. */}
       {shown
@@ -291,27 +292,40 @@ function ToastItem({
       onPointerMove={onPointerMove}
       onPointerUp={endDrag}
       onPointerCancel={endDrag}
+      className="hub-has-scope hub-scope-toast hub-has-part hub-part-root"
     >
-      <span data-scope="toast" data-part="icon" aria-hidden="true">
+      <span data-scope="toast" data-part="icon" aria-hidden="true"
+        className="hub-has-scope hub-scope-toast hub-has-part hub-part-icon"
+      >
         <Icon size={18} />
       </span>
-      <div data-scope="toast" data-part="text">
-        <p id={`${record.id}-title`} data-scope="toast" data-part="title">
+      <div data-scope="toast" data-part="text"
+        className="hub-has-scope hub-scope-toast hub-has-part hub-part-text"
+      >
+        <p id={`${record.id}-title`} data-scope="toast" data-part="title"
+          className="hub-has-scope hub-scope-toast hub-has-part hub-part-title"
+        >
           {options.title}
           {record.count > 1 && (
-            <span data-scope="toast" data-part="count" data-numeric="">
+            <span data-scope="toast" data-part="count" data-numeric=""
+              className="hub-has-scope hub-scope-toast hub-has-part hub-part-count"
+            >
               {countLabel}
             </span>
           )}
         </p>
         {options.description !== undefined && (
-          <p data-scope="toast" data-part="description">
+          <p data-scope="toast" data-part="description"
+            className="hub-has-scope hub-scope-toast hub-has-part hub-part-description"
+          >
             {options.description}
           </p>
         )}
       </div>
       {options.action !== undefined && (
-        <button type="button" data-scope="toast" data-part="action" onClick={options.action.onAction}>
+        <button type="button" data-scope="toast" data-part="action" onClick={options.action.onAction}
+          className="hub-has-scope hub-scope-toast hub-has-part hub-part-action"
+        >
           {options.action.label}
         </button>
       )}
@@ -321,10 +335,13 @@ function ToastItem({
         data-scope="toast"
         data-part="close"
         onClick={() => dismissToastByUser(record.id)}
+        className="hub-has-scope hub-scope-toast hub-has-part hub-part-close"
       >
         <X aria-hidden="true" size={16} />
       </button>
-      {options.tone === "progress" && <span data-scope="toast" data-part="progress" aria-hidden="true" />}
+      {options.tone === "progress" && <span data-scope="toast" data-part="progress" aria-hidden="true"
+        className="hub-has-scope hub-scope-toast hub-has-part hub-part-progress"
+      />}
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import { anatomyProps } from "../anatomy";
 // HoverCard (design-system 6.25): a non-modal dialog that opens after
 // 600 ms of hover or on keyboard focus, and closes 200 ms after the pointer
 // leaves, with a safe polygon so the pointer can travel onto it. It is never
@@ -90,13 +91,15 @@ export function HubHoverCard({
 
   const surface = (
     <div
-      {...(staticSpecimen
+      {...anatomyProps("div", {
+...((staticSpecimen
         ? { "data-side": "bottom" as const, "data-align": "start" as const, "data-positioned": "" }
-        : floating.positionerProps)}
-      {...(staticSpecimen ? {} : getFloatingProps())}
-      data-scope="hover-card"
-      data-part="positioner"
-      data-static={staticSpecimen ? "" : undefined}
+        : floating.positionerProps)),
+...((staticSpecimen ? {} : getFloatingProps())),
+"data-scope": "hover-card",
+"data-part": "positioner",
+"data-static": staticSpecimen ? "" : undefined
+})}
     >
       <section
         id={`${id}-card`}
@@ -107,7 +110,7 @@ export function HubHoverCard({
         data-size={size}
         data-state="open"
         data-status={staticSpecimen ? "open" : floating.status}
-        data-side={staticSpecimen ? "bottom" : floating.side}
+        data-side={staticSpecimen ? "bottom" : floating.side} className="hub-has-scope hub-scope-hover-card hub-has-part hub-part-content"
       >
         {content}
       </section>

@@ -1,3 +1,4 @@
+import { anatomyProps } from "../anatomy";
 import type { HTMLAttributes, ReactNode } from "react";
 
 export type HubStatusVariant = "info" | "pending" | "success" | "warning" | "danger" | "offline";
@@ -27,29 +28,31 @@ export interface HubStatusProps extends HTMLAttributes<HTMLSpanElement> {
 export function HubStatus({ variant, icon, action, labels, children, className, ...props }: HubStatusProps) {
   return (
     <span
-      className={["hub-status", `hub-status-${variant}`, className].filter(Boolean).join(" ")}
-      data-scope="status"
-      data-part="root"
-      data-tone={statusTone(variant)}
-      {...props}
+      {...anatomyProps("span", {
+"className": ["hub-status", `hub-status-${variant}`, className].filter(Boolean).join(" "),
+"data-scope": "status",
+"data-part": "root",
+"data-tone": statusTone(variant),
+...(props)
+})}
     >
       {icon !== undefined && (
-        <span data-scope="status" data-part="icon" aria-hidden="true">
+        <span data-scope="status" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-status hub-has-part hub-part-icon">
           {icon}
         </span>
       )}
-      <span data-scope="status" data-part="label" data-type="body">
-        <span key={typeof children === "string" ? children : undefined} data-scope="status" data-part="label-active">
+      <span data-scope="status" data-part="label" data-type="body" className="hub-has-scope hub-scope-status hub-has-part hub-part-label">
+        <span key={typeof children === "string" ? children : undefined} data-scope="status" data-part="label-active" className="hub-has-scope hub-scope-status hub-has-part hub-part-label-active">
           {children}
         </span>
         {labels?.map((text) => (
-          <span key={text} data-scope="status" data-part="label-reserve" aria-hidden="true">
+          <span key={text} data-scope="status" data-part="label-reserve" aria-hidden="true" className="hub-has-scope hub-scope-status hub-has-part hub-part-label-reserve">
             {text}
           </span>
         ))}
       </span>
       {action !== undefined && (
-        <span data-scope="status" data-part="action">
+        <span data-scope="status" data-part="action" className="hub-has-scope hub-scope-status hub-has-part hub-part-action">
           {action}
         </span>
       )}

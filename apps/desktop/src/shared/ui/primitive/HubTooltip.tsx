@@ -1,3 +1,4 @@
+import { anatomyProps } from "../anatomy";
 // Tooltip (design-system 6.24): replaces the banned `title` attribute.
 // Kinds: `label` (a visual duplicate of an accessible name, hidden from
 // assistive technology), `description` (linked by `aria-describedby` while
@@ -192,16 +193,18 @@ export function HubTooltip({
   const shown = staticSpecimen ? open : floating.mounted;
   const surface = (
     <div
-      {...(staticSpecimen
+      {...anatomyProps("div", {
+...((staticSpecimen
         ? { "data-side": "top" as const, "data-align": "center" as const, "data-positioned": "" }
-        : floating.positionerProps)}
-      data-scope="tooltip"
-      data-part="positioner"
-      data-static={staticSpecimen ? "" : undefined}
-      onPointerEnter={clearTimer}
-      onPointerLeave={() => {
+        : floating.positionerProps)),
+"data-scope": "tooltip",
+"data-part": "positioner",
+"data-static": staticSpecimen ? "" : undefined,
+"onPointerEnter": clearTimer,
+"onPointerLeave": () => {
         if (!staticSpecimen) closeLater();
-      }}
+      }
+})}
     >
       <div
         id={`${id}-tooltip`}
@@ -211,13 +214,13 @@ export function HubTooltip({
         data-part="content"
         data-kind={kind}
         data-status={staticSpecimen ? "open" : floating.status}
-        data-side={staticSpecimen ? "top" : floating.side}
+        data-side={staticSpecimen ? "top" : floating.side} className="hub-has-scope hub-scope-tooltip hub-has-part hub-part-content"
       >
-        <span data-scope="tooltip" data-part="label">
+        <span data-scope="tooltip" data-part="label" className="hub-has-scope hub-scope-tooltip hub-has-part hub-part-label">
           {body}
         </span>
         {shortcut !== undefined && shortcut.length > 0 && (
-          <span data-scope="tooltip" data-part="shortcut">
+          <span data-scope="tooltip" data-part="shortcut" className="hub-has-scope hub-scope-tooltip hub-has-part hub-part-shortcut">
             <HubKbd keys={shortcut} />
           </span>
         )}

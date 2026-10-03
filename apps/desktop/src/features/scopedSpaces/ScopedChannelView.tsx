@@ -296,8 +296,8 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   const variant = EMPTY_VARIANT[effective.experience] ?? "start";
 
   return (
-    <div ref={root} data-scope="space-channel" data-part="root" data-phase={phase} data-chat-surface="">
-      <div data-scope="space-channel" data-part="messages">
+    <div ref={root} data-scope="space-channel" data-part="root" data-phase={phase} data-chat-surface="" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-root">
+      <div data-scope="space-channel" data-part="messages" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-messages">
         {phase === "loading" && <ScopedChannelSkeleton />}
 
         {phase === "error" && (
@@ -318,7 +318,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
         )}
 
         {phase === "empty" && (
-          <div data-scope="space-channel" data-part="empty" data-variant={variant}>
+          <div data-scope="space-channel" data-part="empty" data-variant={variant} className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-empty">
             {variant === "start" ? head : <EmptyChannel variant={variant} channelName={channel.name} place={place} />}
           </div>
         )}
@@ -354,12 +354,12 @@ export const ScopedChannelView = memo(function ScopedChannelView({
         )}
 
         {degraded && (
-          <p data-scope="space-channel" data-part="notice" data-type="caption" role="status">
-            <TriangleAlert aria-hidden="true" size={14} data-scope="space-channel" data-part="notice-icon" />
-            <span data-scope="space-channel" data-part="notice-text" data-truncate="">
+          <p data-scope="space-channel" data-part="notice" data-type="caption" role="status" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-notice">
+            <TriangleAlert aria-hidden="true" size={14} data-scope="space-channel" data-part="notice-icon" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-notice-icon" />
+            <span data-scope="space-channel" data-part="notice-text" data-truncate="" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-notice-text">
               {text.timelineDegradedTitle}
             </span>
-            <button type="button" data-scope="space-channel" data-part="notice-action" onClick={retry}>
+            <button type="button" data-scope="space-channel" data-part="notice-action" onClick={retry} className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-notice-action">
               {text.retry}
             </button>
           </p>
@@ -401,18 +401,18 @@ function EmptyChannel({
   const text = messages.scopedSpaces;
   if (variant === "caption") {
     return (
-      <p data-scope="space-channel" data-part="empty-caption" data-type="section-label">
+      <p data-scope="space-channel" data-part="empty-caption" data-type="section-label" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-empty-caption">
         {text.emptyChannelCaption}
       </p>
     );
   }
   return (
-    <div data-scope="space-channel" data-part="welcome">
+    <div data-scope="space-channel" data-part="welcome" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-welcome">
       <PlaceWindow place={place} />
-      <h2 data-scope="space-channel" data-part="welcome-title">
+      <h2 data-scope="space-channel" data-part="welcome-title" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-welcome-title">
         {text.emptyChannelWelcome(channelName)}
       </h2>
-      <p data-scope="space-channel" data-part="welcome-text" data-type="body">
+      <p data-scope="space-channel" data-part="welcome-text" data-type="body" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-welcome-text">
         {text.emptyChannelText}
       </p>
     </div>
@@ -423,7 +423,7 @@ function EmptyChannel({
 function PlaceWindow({ place }: { place: PlaceRef }) {
   const art = usePlaceArt({ place, kind: "thumb", size: 96 });
   return (
-    <span data-scope="space-channel" data-part="window" aria-hidden="true">
+    <span data-scope="space-channel" data-part="window" aria-hidden="true" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-window">
       {art.status === "url" && <img src={art.url} alt="" draggable={false} />}
     </span>
   );
@@ -439,11 +439,11 @@ function ScopedChannelSkeleton() {
   if (!shown) return null;
   return (
     <HubSkeletonGroup label={messages.scopedSpaces.timelineLoading}>
-      <span data-scope="space-channel" data-part="skeleton">
+      <span data-scope="space-channel" data-part="skeleton" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-skeleton">
         {Array.from({ length: SKELETON_GROUPS }, (_, index) => (
-          <span key={index} data-scope="space-channel" data-part="skeleton-group">
+          <span key={index} data-scope="space-channel" data-part="skeleton-group" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-skeleton-group">
             <HubSkeleton shape="circle" />
-            <span data-scope="space-channel" data-part="skeleton-lines">
+            <span data-scope="space-channel" data-part="skeleton-lines" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-skeleton-lines">
               <HubSkeleton width="short" />
               <HubSkeleton width={index % 2 === 0 ? "long" : "medium"} />
             </span>
@@ -457,8 +457,8 @@ function ScopedChannelSkeleton() {
 /** The stage while a Space's channel list loads: the channel view's frame with its skeletons. */
 export function ScopedChannelLoading() {
   return (
-    <div data-scope="space-channel" data-part="root" data-phase="loading" data-chat-surface="">
-      <div data-scope="space-channel" data-part="messages">
+    <div data-scope="space-channel" data-part="root" data-phase="loading" data-chat-surface="" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-root">
+      <div data-scope="space-channel" data-part="messages" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-messages">
         <ScopedChannelSkeleton />
       </div>
     </div>

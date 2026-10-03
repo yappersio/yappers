@@ -135,7 +135,9 @@ export function FriendInviteQrDialog({
       closeLabel={messages.common.close}
       contentProps={{ "data-people-origin": origin }}
     >
-      <div data-scope="people-qr" data-part="root">
+      <div data-scope="people-qr" data-part="root"
+        className="hub-has-scope hub-scope-people-qr hub-has-part hub-part-root"
+      >
         <HubQrFrame value={friendInvite} label={text.friendInviteQr} size={320} />
         <HubCopyField
           value={friendInvite}
@@ -145,7 +147,9 @@ export function FriendInviteQrDialog({
           failedLabel={messages.ui.copyField.failed}
           format="middle"
         />
-        <p data-scope="people-qr" data-part="detail" data-type="caption">
+        <p data-scope="people-qr" data-part="detail" data-type="caption"
+          className="hub-has-scope hub-scope-people-qr hub-has-part hub-part-detail"
+        >
           {text.friendInviteQrDetail}
         </p>
       </div>
@@ -221,7 +225,9 @@ export function AddFriendDialog({
       submitDisabled={code.trim() === ""}
       feedback={
         feedbackErrorCode !== null ? (
-          <p data-scope="dialog" data-part="feedback-notice" role="alert">
+          <p data-scope="dialog" data-part="feedback-notice" role="alert"
+            className="hub-has-scope hub-scope-dialog hub-has-part hub-part-feedback-notice"
+          >
             {text.error(feedbackErrorCode)}
           </p>
         ) : null

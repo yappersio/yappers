@@ -205,7 +205,9 @@ export function ProductNotFoundRoute() {
   const text = messages.shell.notFound;
 
   return (
-    <section data-scope="shell" data-part="route-state" aria-label={text.title} data-stage-heading="" tabIndex={-1}>
+    <section data-scope="shell" data-part="route-state" aria-label={text.title} data-stage-heading="" tabIndex={-1}
+      className="hub-has-scope hub-scope-shell hub-has-part hub-part-route-state"
+    >
       <HubEmptyState
         kind="not-found"
         size="page"

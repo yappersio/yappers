@@ -104,6 +104,7 @@ import { groupScopedChannels, scopedListPhase } from "./scopedSpaceViewModel";
 import { scopedRefreshVisible } from "./scopedRefreshPolicy";
 import { useStageContextControls } from "../../app/shell/StageFrame";
 import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
+import { syncAnatomy, anatomyClass, anatomyProps } from "../../shared/ui/anatomy";
 
 const NO_PERMISSIONS: readonly ScopedPermission[] = [];
 
@@ -212,6 +213,7 @@ function useSceneHosts(): SceneHosts | null {
       const element = document.createElement("div");
       element.dataset.scope = "space-scene";
       element.dataset.part = "host";
+      syncAnatomy(element);
       element.dataset.region = region;
       return element;
     };
@@ -252,7 +254,7 @@ function Adopt({ host }: { host: HTMLElement }) {
     },
     [host, parking],
   );
-  return <div data-scope="space-scene" data-part="adopt" ref={adopt} />;
+  return <div data-scope="space-scene" data-part="adopt" ref={adopt}  className={anatomyClass("space-scene", "adopt")} />;
 }
 
 export interface SpaceSceneProps {
@@ -655,7 +657,10 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
           : "ready";
 
   const navHeader = (
-    <div data-scope="space-nav" data-part="header">
+    <div {...anatomyProps("div", {
+        "data-scope": "space-nav",
+        "data-part": "header",
+      })} >
       <SpaceHeader
         space={{ id: spaceId, name, code }}
         place={place}
@@ -667,7 +672,10 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
           items: menuEntries,
         }}
       />
-      <div data-scope="space-nav" data-part="actions">
+      <div {...anatomyProps("div", {
+        "data-scope": "space-nav",
+        "data-part": "actions",
+      })} >
         {canInvite && (
           <HubIconButton
             label={text.invitePeople}
@@ -970,7 +978,10 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     // No shell (tests, galleries): the slots' inline fallbacks.
     if (!active) return null;
     return (
-      <div data-scope="space-scene" data-part="root">
+      <div {...anatomyProps("div", {
+        "data-scope": "space-scene",
+        "data-part": "root",
+      })} >
         <NavSlot label={name} header={navHeader}>
           {nav}
         </NavSlot>

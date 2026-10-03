@@ -1,3 +1,4 @@
+import { anatomyProps } from "../anatomy";
 // Sheet (design-system 7.7): one component, two presentations.
 //   - Docked: the context column's content, in place (`role="complementary"`),
 //     never sized by its content; optionally resizable from its start edge
@@ -59,7 +60,11 @@ export function useSheetHost(): SheetHost | null {
  * packet's details); a list that runs edge to edge (the members panel) does not.
  */
 export function SheetPanel(props: HTMLAttributes<HTMLDivElement>) {
-  return <div {...props} data-scope="sheet" data-part="panel" />;
+  return <div {...anatomyProps("div", {
+...(props),
+"data-scope": "sheet",
+"data-part": "panel"
+})} />;
 }
 
 /**
@@ -140,26 +145,26 @@ function SheetHeader({
   if (header === null) return null;
   if (header !== undefined) {
     return (
-      <div data-scope="sheet" data-part="header">
+      <div data-scope="sheet" data-part="header" className="hub-has-scope hub-scope-sheet hub-has-part hub-part-header">
         {header}
       </div>
     );
   }
   return (
-    <header data-scope="sheet" data-part="header">
+    <header data-scope="sheet" data-part="header" className="hub-has-scope hub-scope-sheet hub-has-part hub-part-header">
       {leading}
-      <div data-scope="sheet" data-part="heading">
-        <h2 id={titleId} tabIndex={-1} data-scope="sheet" data-part="title">
+      <div data-scope="sheet" data-part="heading" className="hub-has-scope hub-scope-sheet hub-has-part hub-part-heading">
+        <h2 id={titleId} tabIndex={-1} data-scope="sheet" data-part="title" className="hub-has-scope hub-scope-sheet hub-has-part hub-part-title">
           {title}
         </h2>
         {description !== undefined && (
-          <p data-scope="sheet" data-part="description">
+          <p data-scope="sheet" data-part="description" className="hub-has-scope hub-scope-sheet hub-has-part hub-part-description">
             {description}
           </p>
         )}
       </div>
       {closeLabel !== undefined && (
-        <button type="button" aria-label={closeLabel} data-scope="sheet" data-part="close" onClick={onClose}>
+        <button type="button" aria-label={closeLabel} data-scope="sheet" data-part="close" onClick={onClose} className="hub-has-scope hub-scope-sheet hub-has-part hub-part-close">
           <X aria-hidden="true" size={18} />
         </button>
       )}
@@ -247,21 +252,23 @@ function DockedSheet({
       id={id}
       role="complementary"
       aria-labelledby={header === undefined ? titleId : labelledBy}
-      data-scope="sheet"
-      data-part="content"
-      data-presentation="docked"
-      data-state="open"
-      className={className}
-      style={style}
-      onKeyDown={(event) => {
+      {...anatomyProps("aside", {
+"data-scope": "sheet",
+"data-part": "content",
+"data-presentation": "docked",
+"data-state": "open",
+"className": className,
+"style": style,
+"onKeyDown": (event) => {
         // Escape belongs to the column only while focus is inside it.
         if (event.key !== "Escape" || onEscape === undefined || event.defaultPrevented) return;
         if (onEscape()) {
           event.preventDefault();
           event.stopPropagation();
         }
-      }}
-      {...contentProps}
+      },
+...(contentProps)
+})}
     >
       {resizable && (
         <div
@@ -282,7 +289,7 @@ function DockedSheet({
           }}
           onPointerCancel={() => {
             drag.current = null;
-          }}
+          }} className="hub-has-scope hub-scope-sheet hub-has-part hub-part-resize-handle"
         />
       )}
       <SheetHeader
@@ -293,11 +300,11 @@ function DockedSheet({
         closeLabel={closeLabel}
         onClose={onClose}
       />
-      <div data-scope="sheet" data-part="body">
+      <div data-scope="sheet" data-part="body" className="hub-has-scope hub-scope-sheet hub-has-part hub-part-body">
         {children}
       </div>
       {footer !== undefined && (
-        <footer data-scope="sheet" data-part="footer">
+        <footer data-scope="sheet" data-part="footer" className="hub-has-scope hub-scope-sheet hub-has-part hub-part-footer">
           {footer}
         </footer>
       )}
@@ -380,7 +387,7 @@ function OverlaySheetLayer({
         data-scope="sheet"
         data-part="root"
         data-modal={modal ? "" : undefined}
-        inert={closing || undefined}
+        inert={closing || undefined} className="hub-has-scope hub-scope-sheet hub-has-part hub-part-root"
       >
         {modal && (
           <div
@@ -401,7 +408,7 @@ function OverlaySheetLayer({
               const onBackdrop = pressStartedOnBackdrop.current && event.target === event.currentTarget;
               pressStartedOnBackdrop.current = false;
               if (onBackdrop && !closing) onClose();
-            }}
+            }} className="hub-has-scope hub-scope-sheet hub-has-part hub-part-backdrop"
           />
         )}
         <section
@@ -409,16 +416,18 @@ function OverlaySheetLayer({
           role="dialog"
           aria-modal={modal || undefined}
           aria-labelledby={header === undefined ? titleId : labelledBy}
-          data-scope="sheet"
-          data-part="content"
-          data-presentation="overlay"
-          data-width={width === 480 ? "480" : "context"}
-          data-side={side}
-          data-state={open ? "open" : "closed"}
-          data-status={status}
-          tabIndex={-1}
-          className={className}
-          {...contentProps}
+          {...anatomyProps("section", {
+"data-scope": "sheet",
+"data-part": "content",
+"data-presentation": "overlay",
+"data-width": width === 480 ? "480" : "context",
+"data-side": side,
+"data-state": open ? "open" : "closed",
+"data-status": status,
+"tabIndex": -1,
+"className": className,
+...(contentProps)
+})}
         >
           <SheetHeader
             titleId={titleId}
@@ -429,11 +438,11 @@ function OverlaySheetLayer({
             closeLabel={closeLabel}
             onClose={onClose}
           />
-          <div data-scope="sheet" data-part="body">
+          <div data-scope="sheet" data-part="body" className="hub-has-scope hub-scope-sheet hub-has-part hub-part-body">
             {children}
           </div>
           {footer !== undefined && (
-            <footer data-scope="sheet" data-part="footer">
+            <footer data-scope="sheet" data-part="footer" className="hub-has-scope hub-scope-sheet hub-has-part hub-part-footer">
               {footer}
             </footer>
           )}

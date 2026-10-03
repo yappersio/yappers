@@ -94,18 +94,27 @@ export function BackupReveal({
         aria-label={copy.seedWords}
         // Words copied by hand from a selection leave the clipboard after a minute too.
         onCopy={() => recoveryClipboard.watch(window.getSelection()?.toString() ?? "")}
+        className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-word-grid"
       >
         {phrase.map((word, index) => (
-          <li key={index} data-scope="onboarding" data-part="word-cell">
-            <span data-scope="onboarding" data-part="word-index" data-type="micro" aria-hidden="true">
+          <li key={index} data-scope="onboarding" data-part="word-cell"
+            className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-word-cell"
+          >
+            <span data-scope="onboarding" data-part="word-index" data-type="micro" aria-hidden="true"
+              className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-word-index"
+            >
               {index + 1}
             </span>
             {hidden ? (
-              <span data-scope="onboarding" data-part="word" data-type="author" aria-hidden="true">
+              <span data-scope="onboarding" data-part="word" data-type="author" aria-hidden="true"
+                className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-word"
+              >
                 {HIDDEN_WORD}
               </span>
             ) : (
-              <span data-scope="onboarding" data-part="word" data-type="author" lang="en">
+              <span data-scope="onboarding" data-part="word" data-type="author" lang="en"
+                className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-word"
+              >
                 {word}
               </span>
             )}
@@ -194,7 +203,9 @@ export function BackupVerify({
         </HubButton>
       }
     >
-      <div data-scope="onboarding" data-part="verify-grid">
+      <div data-scope="onboarding" data-part="verify-grid"
+        className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-verify-grid"
+      >
         {positions.map((position, index) => (
           <HubField key={position} label={copy.wordPosition(position + 1)} messageLines={0}>
             <HubSecretField
@@ -226,6 +237,7 @@ export function BackupVerify({
         data-scope="onboarding"
         data-part="check-message"
         data-invalid={errorCode !== null ? "" : undefined}
+        className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-check-message"
       >
         {errorCode !== null ? (
           <p
@@ -234,11 +246,14 @@ export function BackupVerify({
             data-part="error"
             data-type="caption"
             role="alert"
+            className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-error"
           >
             {copy.error(errorCode)}
           </p>
         ) : (
-          <p id={messageId} data-scope="onboarding" data-part="help" data-type="caption">
+          <p id={messageId} data-scope="onboarding" data-part="help" data-type="caption"
+            className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-help"
+          >
             {copy.wordCheckHelp}
           </p>
         )}

@@ -4,12 +4,12 @@
  */
 
 /* Pixel City and Relay draw square boxes, with the line width of their own grid. */
-:is(.hub-exp-pixel, .hub-exp-relay) [data-scope="photo-crop"]:is([data-part="stage"], [data-part="placeholder"]) {
+:is(.hub-exp-pixel, .hub-exp-relay) .hub-scope-photo-crop:is(.hub-part-stage, .hub-part-placeholder) {
   border-radius: 0;
 }
 
 /* A Space's icon on Pixel City's landmark sign: a small square beside the name. */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="icon"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-icon {
   flex: none;
   inline-size: 12px;
   block-size: 12px;
@@ -18,24 +18,24 @@
 }
 
 /* Night draws a Space's code in a ringed disc; the icon fills the disc inside its ring. */
-.hub-exp-night [data-scope="space-header"][data-part="code"] {
+.hub-exp-night .hub-scope-space-header.hub-part-code {
   position: relative;
   overflow: hidden;
 }
 
-.hub-exp-night [data-scope="space-header"][data-part="code"] > [data-scope="space-image"][data-part="image"] {
+.hub-exp-night .hub-scope-space-header.hub-part-code > .hub-scope-space-image.hub-part-image {
   inset: 3px;
   inline-size: calc(100% - 6px);
   block-size: calc(100% - 6px);
 }
 
 /* Header photos use the existing sign shade and Relay scanlines above them. */
-.hub-exp-night [data-scope="space-header"][data-part="photo"] {
+.hub-exp-night .hub-scope-space-header.hub-part-photo {
   filter: saturate(0.75) brightness(0.8);
 }
 
-.hub-exp-pixel [data-scope="space-header"][data-part="photo"] { image-rendering: pixelated; }
-.hub-exp-pixel [data-scope="space-header"][data-part="photo-layer"]::after {
+.hub-exp-pixel .hub-scope-space-header.hub-part-photo { image-rendering: pixelated; }
+.hub-exp-pixel .hub-scope-space-header.hub-part-photo-layer::after {
   content: "";
   position: absolute;
   inset: 0;

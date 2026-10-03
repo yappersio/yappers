@@ -7,9 +7,15 @@ import { HubAvatar } from "../../../shared/ui/primitive/HubAvatar";
 
 export function HomeHero({ profile, children }: HomeHeroProps) {
   return (
-    <section data-scope="home-hero" data-part="root">
-      <div data-scope="home-hero" data-part="art" data-decor="" aria-hidden="true" />
-      <div data-scope="home-hero" data-part="content">
+    <section data-scope="home-hero" data-part="root"
+      className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-root"
+    >
+      <div data-scope="home-hero" data-part="art" data-decor="" aria-hidden="true"
+        className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-art"
+      />
+      <div data-scope="home-hero" data-part="content"
+        className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-content"
+      >
         {profile !== null && (
           <HubAvatar seed={profile.accountId} name={profile.displayName ?? ""} size="xl" />
         )}

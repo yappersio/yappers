@@ -221,7 +221,7 @@ describe("ScopedMemberPanel", () => {
     expect(html).toContain(OWNER_ACCOUNT_ID.slice(0, 12));
     expect(html).toContain(OTHER_ACCOUNT_ID.slice(0, 12));
     expect(html).not.toContain(`>${LOCAL_ACCOUNT_ID.slice(0, 12)}<`);
-    expect(rowOf(html, OWNER_ACCOUNT_ID.slice(0, 12))).toContain('data-role="owner">Owner<');
+    expect(rowOf(html, OWNER_ACCOUNT_ID.slice(0, 12))).toMatch(/<span(?=[^>]*data-role="owner")[^>]*>Owner<\/span>/);
     const own = rowOf(html, "You");
     expect(own).toContain("(you)");
     expect(own).toContain("This device");
@@ -417,7 +417,7 @@ describe("ScopedMemberPanel roles and Admins", () => {
       SCOPED_PERMISSIONS,
       rolesEntry,
     );
-    expect(rowOf(html, ADMIN_ACCOUNT_ID.slice(0, 12))).toContain('data-role="admin">Admin<');
+    expect(rowOf(html, ADMIN_ACCOUNT_ID.slice(0, 12))).toMatch(/<span(?=[^>]*data-role="admin")[^>]*>Admin<\/span>/);
     expect(rowOf(html, LOCAL_ACCOUNT_ID.slice(0, 12))).toContain(">Moderators<");
     // Nobody holds Helpers, so no row names it.
     expect(html).not.toContain(">Helpers<");
@@ -636,12 +636,12 @@ describe("ScopedMemberPanel in each concept", () => {
     stub.presence = presence;
     for (const experience of ["horizon", "lens", "pixel"] as const) {
       stub.experience = experience;
-      expect(render(false), experience).toMatch(/data-part="title" data-echo="">Members</);
+      expect(render(false), experience).toMatch(/<h2(?=[^>]*data-part="title")(?=[^>]*data-echo="")[^>]*>Members<\/h2>/);
     }
     stub.experience = "night";
-    expect(render(false)).toMatch(/data-part="title">Peers</);
+    expect(render(false)).toMatch(/<h2(?=[^>]*data-part="title")(?![^>]*data-echo)[^>]*>Peers<\/h2>/);
     stub.experience = "sky";
-    expect(render(false)).toMatch(/data-part="title">Here now</);
+    expect(render(false)).toMatch(/<h2(?=[^>]*data-part="title")(?![^>]*data-echo)[^>]*>Here now<\/h2>/);
   });
 
   it("collapses Open Sky's card to who is here once presence answers, with Show all", () => {

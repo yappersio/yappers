@@ -10,6 +10,7 @@ import { useStore } from "zustand";
 
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { ARRIVAL_MS, FLASH_MS, heldKeys } from "../portal/curves";
+import { syncAnatomy } from "../../../ui/anatomy";
 
 /** Each cover shows for one quarter of the entrance: covers 1, 2, 3 in turn, then none. */
 const COVERS = [1, 2, 3] as const;
@@ -18,6 +19,7 @@ function layer(doc: Document, part: string, cover?: number): HTMLElement {
   const element = doc.createElement("i");
   element.dataset.scope = "pixel-arrival";
   element.dataset.part = part;
+  syncAnatomy(element);
   if (cover !== undefined) element.dataset.cover = String(cover);
   element.setAttribute("aria-hidden", "true");
   return element;

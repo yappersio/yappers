@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../../ui/anatomy";
 // Pixel City's place header (design-system 4.5 "Place header"; the mockup's
 // `.place` and `.place-meta`): the Space's place in 136 px -- an artwork as
 // the mockup frames it, a generated place as its pixel scene (60 x 34 cells
@@ -51,12 +52,12 @@ function PlaceArt({ place, spaceId }: { place: SpaceHeaderProps["place"]; spaceI
       backgroundPosition: framing.position,
       backgroundSize: framing.size,
     } as CSSProperties;
-    return <span data-scope="space-header" data-part="art" data-artwork={place.id} aria-hidden="true" style={style}>
+    return <span data-scope="space-header" data-part="art" data-artwork={place.id} aria-hidden="true" style={style} className="hub-has-scope hub-scope-space-header hub-has-part hub-part-art">
       <SpaceHeaderPhoto spaceId={spaceId} />
     </span>;
   }
   return (
-    <span data-scope="space-header" data-part="art" aria-hidden="true">
+    <span data-scope="space-header" data-part="art" aria-hidden="true" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-art">
       {grid !== null && <PixelCanvas grid={grid} cell={snappedCell(SCENE_CELL_PX, dpr)} scope="space-header" part="scene" />}
       <SpaceHeaderPhoto spaceId={spaceId} />
     </span>
@@ -72,25 +73,25 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
   const plate = (
     <>
       <SpaceHeaderIcon spaceId={space.id} />
-      <h2 data-scope="space-header" data-part="name" data-type="space-title" lang={lang}>
+      <h2 data-scope="space-header" data-part="name" data-type="space-title" lang={lang} className="hub-has-scope hub-scope-space-header hub-has-part hub-part-name">
         {space.name}
       </h2>
-      {menu !== undefined && <ChevronDown size={14} aria-hidden="true" data-scope="space-header" data-part="chevron" />}
+      {menu !== undefined && <ChevronDown size={14} aria-hidden="true" data-scope="space-header" data-part="chevron" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-chevron" />}
     </>
   );
   const online = facts?.online ?? null;
   const members = facts?.members ?? null;
   const syncing = facts?.syncing ?? null;
   return (
-    <div data-scope="space-header" data-part="root" data-status={status} data-members={members === null ? undefined : ""}>
-      <div data-scope="space-header" data-part="place">
+    <div data-scope="space-header" data-part="root" data-status={status} data-members={members === null ? undefined : ""} className="hub-has-scope hub-scope-space-header hub-has-part hub-part-root">
+      <div data-scope="space-header" data-part="place" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-place">
         <PlaceArt place={place} spaceId={space.id} />
         {(status === "refreshing" || status === "error") && (
-          <p data-scope="space-header" data-part="sign" data-state={status} role="status">
+          <p data-scope="space-header" data-part="sign" data-state={status} role="status" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-sign">
             <RefreshCw size={12} aria-hidden="true" />
             <span>{status === "refreshing" ? text.refreshing : text.refreshFailed}</span>
             {status === "error" && onRetry !== undefined && (
-              <button type="button" data-scope="space-header" data-part="retry" onClick={onRetry}>
+              <button type="button" data-scope="space-header" data-part="retry" onClick={onRetry} className="hub-has-scope hub-scope-space-header hub-has-part hub-part-retry">
                 {text.retry}
               </button>
             )}
@@ -103,29 +104,34 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
             trigger={{
               kind: "custom",
               render: (props) => (
-                <button {...props} aria-label={menu.label} data-scope="space-header" data-part="plate">
+                <button {...anatomyProps("button", {
+...(props),
+"aria-label": menu.label,
+"data-scope": "space-header",
+"data-part": "plate"
+})}>
                   {plate}
                 </button>
               ),
             }}
           />
         ) : (
-          <div data-scope="space-header" data-part="plate">
+          <div data-scope="space-header" data-part="plate" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-plate">
             {plate}
           </div>
         )}
       </div>
-      <p data-scope="space-header" data-part="meta" data-numeric="">
+      <p data-scope="space-header" data-part="meta" data-numeric="" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-meta">
         {online !== null && (
           <>
-            <i data-scope="space-header" data-part="online-dot" aria-hidden="true" />
+            <i data-scope="space-header" data-part="online-dot" aria-hidden="true" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-online-dot" />
             <b>{text.hereNow(format.format(online))}</b>
           </>
         )}
-        {online !== null && members !== null && <i data-scope="space-header" data-part="sep" aria-hidden="true" />}
+        {online !== null && members !== null && <i data-scope="space-header" data-part="sep" aria-hidden="true" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-sep" />}
         {members !== null && <span>{text.members(members, format.format(members))}</span>}
         {syncing !== null && <span>{messages.shell.spaceHeader.syncing[syncing]}</span>}
-        <span data-scope="space-header" data-part="e2ee">
+        <span data-scope="space-header" data-part="e2ee" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-e2ee">
           <ShieldCheck size={12} aria-hidden="true" />
           <span aria-hidden="true">{encryption.short}</span>
           <HubVisuallyHidden>{encryption.full}</HubVisuallyHidden>

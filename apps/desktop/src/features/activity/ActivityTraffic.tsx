@@ -70,7 +70,7 @@ export function ActivityTraffic({ items }: { items: readonly ActivityItemSnapsho
   return (
     <div
       ref={rootRef}
-      className="activity-traffic"
+      className="activity-traffic hub-has-scope hub-scope-activity-traffic hub-has-part hub-part-root"
       data-scope="activity-traffic"
       data-part="root"
       data-look={effective.experience}
@@ -87,6 +87,7 @@ export function ActivityTraffic({ items }: { items: readonly ActivityItemSnapsho
             data-slot={pulse.slot}
             style={{ "--traffic-slot": pulse.slot } as CSSProperties}
             onAnimationEnd={() => setPulses((current) => current.filter((entry) => entry.id !== pulse.id))}
+            className="hub-has-scope hub-scope-activity-traffic hub-has-part hub-part-pulse"
           />
         ))}
     </div>
@@ -98,18 +99,28 @@ function TrafficArt({ look }: { look: ExperienceId }) {
   if (look === "sky") {
     return (
       <svg viewBox="0 0 240 48" role="presentation">
-        <path data-part="arc" data-slot="0" d="M 0 40 Q 60 4 120 40" />
-        <path data-part="arc" data-slot="1" d="M 40 44 Q 100 10 160 44" />
-        <path data-part="arc" data-slot="2" d="M 100 40 Q 170 4 240 40" />
+        <path data-part="arc" data-slot="0" d="M 0 40 Q 60 4 120 40"
+          className="hub-has-part hub-part-arc"
+        />
+        <path data-part="arc" data-slot="1" d="M 40 44 Q 100 10 160 44"
+          className="hub-has-part hub-part-arc"
+        />
+        <path data-part="arc" data-slot="2" d="M 100 40 Q 170 4 240 40"
+          className="hub-has-part hub-part-arc"
+        />
       </svg>
     );
   }
   if (look === "night") {
     return (
       <svg viewBox="0 0 240 48" role="presentation">
-        <path data-part="rail" d="M 0 24 L 240 24" />
+        <path data-part="rail" d="M 0 24 L 240 24"
+          className="hub-has-part hub-part-rail"
+        />
         {[0, 1, 2].map((slot) => (
-          <circle key={slot} data-part="station" data-slot={slot} cx={40 + slot * 80} cy="24" r="4" />
+          <circle key={slot} data-part="station" data-slot={slot} cx={40 + slot * 80} cy="24" r="4"
+            className="hub-has-part hub-part-station"
+          />
         ))}
       </svg>
     );
@@ -117,9 +128,13 @@ function TrafficArt({ look }: { look: ExperienceId }) {
   if (look === "lens") {
     return (
       <svg viewBox="0 0 240 48" role="presentation">
-        <path data-part="scale" d="M 8 24 L 232 24" />
+        <path data-part="scale" d="M 8 24 L 232 24"
+          className="hub-has-part hub-part-scale"
+        />
         {Array.from({ length: MARK_COUNT }, (_, tick) => (
-          <path key={tick} data-part="tick" data-slot={tick} d={`M ${8 + tick * 28} 16 L ${8 + tick * 28} 32`} />
+          <path key={tick} data-part="tick" data-slot={tick} d={`M ${8 + tick * 28} 16 L ${8 + tick * 28} 32`}
+            className="hub-has-part hub-part-tick"
+          />
         ))}
       </svg>
     );
@@ -128,7 +143,9 @@ function TrafficArt({ look }: { look: ExperienceId }) {
     return (
       <svg viewBox="0 0 240 48" role="presentation">
         {[0, 1, 2].map((slot) => (
-          <path key={slot} data-part="arc" data-slot={slot} d={`M ${slot * 80} 44 Q ${slot * 80 + 40} 8 ${slot * 80 + 80} 44`} />
+          <path key={slot} data-part="arc" data-slot={slot} d={`M ${slot * 80} 44 Q ${slot * 80 + 40} 8 ${slot * 80 + 80} 44`}
+            className="hub-has-part hub-part-arc"
+          />
         ))}
       </svg>
     );
@@ -138,14 +155,24 @@ function TrafficArt({ look }: { look: ExperienceId }) {
     // with a junction at each step; the packet steps along the same wire (PIXEL_WIRE).
     return (
       <svg viewBox="0 0 240 48" role="presentation" shapeRendering="crispEdges">
-        <path data-part="wire" d={PIXEL_WIRE} />
+        <path data-part="wire" d={PIXEL_WIRE}
+          className="hub-has-part hub-part-wire"
+        />
         {[80, 160].map((x) => (
-          <rect key={x} data-part="junction" x={x - 3} y="21" width="6" height="6" />
+          <rect key={x} data-part="junction" x={x - 3} y="21" width="6" height="6"
+            className="hub-has-part hub-part-junction"
+          />
         ))}
         {[4, 216].map((x) => (
-          <g key={x} data-part="device">
-            <rect data-part="device-screen" x={x + 1} y="13" width="18" height="12" />
-            <rect data-part="device-stand" x={x + 6} y="28" width="8" height="2" />
+          <g key={x} data-part="device"
+            className="hub-has-part hub-part-device"
+          >
+            <rect data-part="device-screen" x={x + 1} y="13" width="18" height="12"
+              className="hub-has-part hub-part-device-screen"
+            />
+            <rect data-part="device-stand" x={x + 6} y="28" width="8" height="2"
+              className="hub-has-part hub-part-device-stand"
+            />
           </g>
         ))}
       </svg>
@@ -153,9 +180,13 @@ function TrafficArt({ look }: { look: ExperienceId }) {
   }
   return (
     <svg viewBox="0 0 240 48" role="presentation">
-      <path data-part="log-rule" d="M 4 40 L 236 40" />
+      <path data-part="log-rule" d="M 4 40 L 236 40"
+        className="hub-has-part hub-part-log-rule"
+      />
       {Array.from({ length: MARK_COUNT }, (_, slot) => (
-        <rect key={slot} data-part="log-cell" data-slot={slot} x={4 + slot * 29} y="10" width="24" height="20" />
+        <rect key={slot} data-part="log-cell" data-slot={slot} x={4 + slot * 29} y="10" width="24" height="20"
+          className="hub-has-part hub-part-log-cell"
+        />
       ))}
     </svg>
   );

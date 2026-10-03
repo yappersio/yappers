@@ -1,3 +1,4 @@
+import { anatomyClass } from "../anatomy";
 import { HubVisuallyHidden } from "./HubVisuallyHidden";
 
 export type HubSpinnerSize = 12 | 16 | 20 | 24 | 32;
@@ -23,19 +24,19 @@ export function HubSpinner({ size = 20, label, className }: HubSpinnerProps) {
   const hidden = label === undefined;
   return (
     <span
-      className={["hub-spinner", className].filter(Boolean).join(" ")}
+      className={anatomyClass("spinner", "root", ["hub-spinner", className].filter(Boolean).join(" "))}
       role={hidden ? undefined : "status"}
       aria-hidden={hidden ? "true" : undefined}
       data-scope="spinner"
       data-part="root"
       data-size={size}
     >
-      <span data-scope="spinner" data-part="track" aria-hidden="true" />
-      <span data-scope="spinner" data-part="arc" aria-hidden="true" />
-      <span data-scope="spinner" data-part="dots" aria-hidden="true">
-        <span data-scope="spinner" data-part="dot" />
-        <span data-scope="spinner" data-part="dot" />
-        <span data-scope="spinner" data-part="dot" />
+      <span data-scope="spinner" data-part="track" aria-hidden="true" className="hub-has-scope hub-scope-spinner hub-has-part hub-part-track" />
+      <span data-scope="spinner" data-part="arc" aria-hidden="true" className="hub-has-scope hub-scope-spinner hub-has-part hub-part-arc" />
+      <span data-scope="spinner" data-part="dots" aria-hidden="true" className="hub-has-scope hub-scope-spinner hub-has-part hub-part-dots">
+        <span data-scope="spinner" data-part="dot" className="hub-has-scope hub-scope-spinner hub-has-part hub-part-dot" />
+        <span data-scope="spinner" data-part="dot" className="hub-has-scope hub-scope-spinner hub-has-part hub-part-dot" />
+        <span data-scope="spinner" data-part="dot" className="hub-has-scope hub-scope-spinner hub-has-part hub-part-dot" />
       </span>
       {!hidden && <HubVisuallyHidden>{label}</HubVisuallyHidden>}
     </span>

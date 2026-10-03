@@ -76,13 +76,17 @@ export function ConversationProfileDrawer({
         data-part="root"
         data-state="unavailable"
         aria-labelledby="conversation-profile-title"
+        className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-root"
       >
-        <header data-scope="messages-profile" data-part="header">
+        <header data-scope="messages-profile" data-part="header"
+          className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-header"
+        >
           <h3
             id="conversation-profile-title"
             data-scope="messages-profile"
             data-part="kicker"
             data-type="panel-title"
+            className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-kicker"
           >
             {text.profileUnavailable}
           </h3>
@@ -131,14 +135,21 @@ export function ConversationProfileDrawer({
       aria-labelledby="conversation-profile-title"
       data-profile-account-id={profile.accountId}
       data-request-generation={sessionId}
+      className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-root"
     >
-      <header data-scope="messages-profile" data-part="header">
-        <span data-scope="messages-profile" data-part="kicker" data-type="panel-title" aria-hidden="true">
+      <header data-scope="messages-profile" data-part="header"
+        className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-header"
+      >
+        <span data-scope="messages-profile" data-part="kicker" data-type="panel-title" aria-hidden="true"
+          className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-kicker"
+        >
           {text.profileEyebrow}
         </span>
         {close}
       </header>
-      <div data-scope="messages-profile" data-part="identity">
+      <div data-scope="messages-profile" data-part="identity"
+        className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-identity"
+      >
         <HubAvatar seed={profile.accountId} name={name} size="2xl" standalone={false} />
         <h3
           id="conversation-profile-title"
@@ -146,17 +157,24 @@ export function ConversationProfileDrawer({
           data-part="name"
           data-type="space-title"
           lang={userTextLang(name)}
+          className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-name"
         >
           {name}
         </h3>
         {profile.status !== null && profile.status.length > 0 && (
-          <p data-scope="messages-profile" data-part="status" data-type="caption" dir="auto">
+          <p data-scope="messages-profile" data-part="status" data-type="caption" dir="auto"
+            className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-status"
+          >
             {profile.status}
           </p>
         )}
       </div>
-      <dl data-scope="messages-profile" data-part="fields">
-        <div data-scope="messages-profile" data-part="field">
+      <dl data-scope="messages-profile" data-part="fields"
+        className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-fields"
+      >
+        <div data-scope="messages-profile" data-part="field"
+          className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-field"
+        >
           <dt data-type="section-label">{text.profileAbout}</dt>
           <dd data-type="body" dir="auto" data-empty={profile.about === null || profile.about.length === 0 ? "" : undefined}>
             {profile.about === null || profile.about.length === 0
@@ -164,11 +182,15 @@ export function ConversationProfileDrawer({
               : profile.about}
           </dd>
         </div>
-        <div data-scope="messages-profile" data-part="field">
+        <div data-scope="messages-profile" data-part="field"
+          className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-field"
+        >
           <dt data-type="section-label">{text.profileRelationship}</dt>
           <dd data-type="body">{messages.people.contactState(profile.relationship)}</dd>
         </div>
-        <div data-scope="messages-profile" data-part="field" data-field="account">
+        <div data-scope="messages-profile" data-part="field" data-field="account"
+          className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-field"
+        >
           <dt data-type="section-label">{text.profileAccountId}</dt>
           <dd>
             <HubCopyField
@@ -186,16 +208,20 @@ export function ConversationProfileDrawer({
         data-scope="messages-profile"
         data-part="local"
         aria-labelledby="conversation-profile-local"
+        className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-local"
       >
         <h4
           id="conversation-profile-local"
           data-scope="messages-profile"
           data-part="local-title"
           data-type="section-label"
+          className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-local-title"
         >
           {text.localControls}
         </h4>
-        <p data-scope="messages-profile" data-part="local-detail" data-type="caption">
+        <p data-scope="messages-profile" data-part="local-detail" data-type="caption"
+          className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-local-detail"
+        >
           {text.localControlsDetail}
         </p>
         <HubButton

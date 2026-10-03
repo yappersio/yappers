@@ -62,12 +62,19 @@ export function ScopedIconField({
       aria-describedby={describedBy}
       data-scope="icon-field"
       data-part="root"
+      className="hub-has-scope hub-scope-icon-field hub-has-part hub-part-root"
     >
-      <div data-scope="icon-field" data-part="summary">
-        <span data-scope="icon-field" data-part="preview" aria-hidden="true">
+      <div data-scope="icon-field" data-part="summary"
+        className="hub-has-scope hub-scope-icon-field hub-has-part hub-part-summary"
+      >
+        <span data-scope="icon-field" data-part="preview" aria-hidden="true"
+          className="hub-has-scope hub-scope-icon-field hub-has-part hub-part-preview"
+        >
           {value === null || missing ? <Ban size={16} /> : <GameIcon id={value} size={22} />}
         </span>
-        <span data-scope="icon-field" data-part="name">
+        <span data-scope="icon-field" data-part="name"
+          className="hub-has-scope hub-scope-icon-field hub-has-part hub-part-name"
+        >
           {value === null ? words.none : (def?.name ?? (missing ? value : ""))}
         </span>
         <HubButton
@@ -95,7 +102,9 @@ export function ScopedIconField({
         )}
       </div>
       {missing && (
-        <p data-scope="icon-field" data-part="notice" data-type="caption" role="status">
+        <p data-scope="icon-field" data-part="notice" data-type="caption" role="status"
+          className="hub-has-scope hub-scope-icon-field hub-has-part hub-part-notice"
+        >
           {words.missing}
         </p>
       )}

@@ -16,13 +16,21 @@ import { useDecor } from "../../shared/theme/decorSlots";
 export function PreProductFrame({ actions }: WindowChromeStripProps) {
   const Wordmark = useDecor("Wordmark");
   return (
-    <div data-scope="shell" data-part="window-strip" data-hub-chrome="" data-pre-product="">
-      <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true" />
-      <span data-scope="shell" data-part="wordmark">
+    <div data-scope="shell" data-part="window-strip" data-hub-chrome="" data-pre-product=""
+      className="hub-has-scope hub-scope-shell hub-has-part hub-part-window-strip"
+    >
+      <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true"
+        className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
+      />
+      <span data-scope="shell" data-part="wordmark"
+        className="hub-has-scope hub-scope-shell hub-has-part hub-part-wordmark"
+      >
         <Wordmark size="sm" />
       </span>
       {actions !== undefined && (
-        <div data-scope="shell" data-part="window-strip-actions">
+        <div data-scope="shell" data-part="window-strip-actions"
+          className="hub-has-scope hub-scope-shell hub-has-part hub-part-window-strip-actions"
+        >
           {actions}
         </div>
       )}

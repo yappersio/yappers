@@ -27,6 +27,7 @@ import { PIXEL_ART_VERSION } from "../artVersion";
 import { sceneGrid } from "../art/renderPlace";
 import { landmarkSprite } from "../art/sprites";
 import { METER_SEGMENTS, MOSAIC_PX } from "./curves";
+import { syncAnatomy } from "../../../ui/anatomy";
 
 /** The covered area in zoomed CSS px. */
 export interface Area {
@@ -173,6 +174,7 @@ function layer(doc: Document, tag: string, part: string): HTMLElement {
   const element = doc.createElement(tag);
   element.dataset.scope = "pixel-portal";
   element.dataset.part = part;
+  syncAnatomy(element);
   return element;
 }
 
@@ -185,6 +187,7 @@ export function canvasLayer(ctx: PortalContext, area: Area): HTMLCanvasElement {
   canvas.setAttribute("aria-hidden", "true");
   canvas.dataset.scope = "pixel-portal";
   canvas.dataset.part = "canvas";
+  syncAnatomy(canvas);
   Object.assign(canvas.style, { left: `${area.x}px`, top: `${area.y}px`, width: `${area.w}px`, height: `${area.h}px` });
   ctx.root.append(canvas);
   return canvas;
@@ -198,6 +201,7 @@ function icon(doc: Document, paths: readonly string[]): SVGSVGElement {
   svg.setAttribute("aria-hidden", "true");
   svg.dataset.scope = "pixel-portal";
   svg.dataset.part = "icon";
+  syncAnatomy(svg);
   for (const d of paths) {
     const path = doc.createElementNS(SVG, "path");
     path.setAttribute("d", d);

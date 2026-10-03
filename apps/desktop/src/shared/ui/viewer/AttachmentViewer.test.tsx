@@ -85,7 +85,7 @@ describe("ViewerBody, by kind (the preview bridge mocked away: the content is ha
     expect(byRole(html, "region", "Code of main.rs")).not.toBeNull();
     expect(html).toContain("fn main() {}\nlet x = 1;\n");
     // The gutter numbers each line and is hidden from assistive technology.
-    expect(html).toMatch(/data-part="gutter" aria-hidden="true">1\n2\n</);
+    expect(html).toMatch(/data-part="gutter" aria-hidden="true" class="hub-has-scope hub-scope-viewer-code hub-has-part hub-part-gutter">1\n2\n</);
     expect(html).toContain("--viewer-code-digits:1");
     expect(hasPart(html, "viewer-code", "chunk")).toBe(true);
   });

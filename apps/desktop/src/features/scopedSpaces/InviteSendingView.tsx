@@ -63,15 +63,21 @@ export function InviteSendingView({ rows, onRetry, onRetryAll, onBack }: InviteS
   }, [rows, words]);
   const retryable = rows.some((row) => row.status.kind === "failed" && row.status.retryable);
   return (
-    <div data-scope="invite-flow" data-part="sending" data-busy={busy ? "" : undefined}>
-      <div data-scope="invite-flow" data-part="motif" aria-hidden="true">
+    <div data-scope="invite-flow" data-part="sending" data-busy={busy ? "" : undefined}
+      className="hub-has-scope hub-scope-invite-flow hub-has-part hub-part-sending"
+    >
+      <div data-scope="invite-flow" data-part="motif" aria-hidden="true"
+        className="hub-has-scope hub-scope-invite-flow hub-has-part hub-part-motif"
+      >
         <i />
         <i />
         <i />
         <i />
         <i />
       </div>
-      <ul role="list" aria-label={words.listLabel} aria-busy={busy} data-scope="invite-flow" data-part="rows">
+      <ul role="list" aria-label={words.listLabel} aria-busy={busy} data-scope="invite-flow" data-part="rows"
+        className="hub-has-scope hub-scope-invite-flow hub-has-part hub-part-rows"
+      >
         {rows.map((row, index) => {
           const status = row.status;
           const label = words.statusLabel(status.kind);
@@ -86,17 +92,26 @@ export function InviteSendingView({ rows, onRetry, onRetryAll, onBack }: InviteS
               data-part="row"
               data-status={status.kind}
               style={{ "--i": index } as CSSProperties}
+              className="hub-has-scope hub-scope-invite-flow hub-has-part hub-part-row"
             >
               <HubAvatar seed={row.person.accountId} name={row.person.name} size="lg" standalone={false} />
-              <div data-scope="invite-flow" data-part="who">
-                <span data-scope="invite-flow" data-part="name" data-type="author" data-truncate="">
+              <div data-scope="invite-flow" data-part="who"
+                className="hub-has-scope hub-scope-invite-flow hub-has-part hub-part-who"
+              >
+                <span data-scope="invite-flow" data-part="name" data-type="author" data-truncate=""
+                  className="hub-has-scope hub-scope-invite-flow hub-has-part hub-part-name"
+                >
                   {row.person.name}
                 </span>
-                <span data-scope="invite-flow" data-part="detail" data-type="caption">
+                <span data-scope="invite-flow" data-part="detail" data-type="caption"
+                  className="hub-has-scope hub-scope-invite-flow hub-has-part hub-part-detail"
+                >
                   {detail}
                 </span>
               </div>
-              <span data-scope="invite-flow" data-part="status" data-type="meta">
+              <span data-scope="invite-flow" data-part="status" data-type="meta"
+                className="hub-has-scope hub-scope-invite-flow hub-has-part hub-part-status"
+              >
                 <span aria-hidden="true">
                   <HubDeliveryTick state={inviteTickState(status)} label={label} description={detail} />
                 </span>
@@ -117,11 +132,17 @@ export function InviteSendingView({ rows, onRetry, onRetryAll, onBack }: InviteS
           );
         })}
       </ul>
-      <div data-scope="invite-flow" data-part="foot">
-        <p data-scope="invite-flow" data-part="progress" data-type="caption" role="status">
+      <div data-scope="invite-flow" data-part="foot"
+        className="hub-has-scope hub-scope-invite-flow hub-has-part hub-part-foot"
+      >
+        <p data-scope="invite-flow" data-part="progress" data-type="caption" role="status"
+          className="hub-has-scope hub-scope-invite-flow hub-has-part hub-part-progress"
+        >
           {words.progress(done, rows.length)}
         </p>
-        <div data-scope="invite-flow" data-part="actions">
+        <div data-scope="invite-flow" data-part="actions"
+          className="hub-has-scope hub-scope-invite-flow hub-has-part hub-part-actions"
+        >
           {retryable && !busy && (
             <HubButton type="button" variant="secondary" size="sm" onClick={onRetryAll}>
               {words.retryAll}

@@ -266,7 +266,9 @@ export function MediaPlayer({ kind, url, fileName, onFailed, filled, onFill, foc
   const total = formatClock(duration);
 
   return (
-    <div data-scope="viewer-player" data-part="root" data-kind={kind}>
+    <div data-scope="viewer-player" data-part="root" data-kind={kind}
+      className="hub-has-scope hub-scope-viewer-player hub-has-part hub-part-root"
+    >
       <div
         ref={stageRef}
         data-scope="viewer-player"
@@ -280,6 +282,7 @@ export function MediaPlayer({ kind, url, fileName, onFailed, filled, onFill, foc
         onPointerMove={wake}
         onFocus={wake}
         onKeyDown={handleKeyDown}
+        className="hub-has-scope hub-scope-viewer-player hub-has-part hub-part-stage"
       >
         {video ? (
           <video
@@ -292,31 +295,44 @@ export function MediaPlayer({ kind, url, fileName, onFailed, filled, onFill, foc
             disablePictureInPicture
             onClick={togglePlay}
             onDoubleClick={() => void toggleFullscreen()}
+            className="hub-has-scope hub-scope-viewer-player hub-has-part hub-part-video"
           />
         ) : (
           <>
             <audio ref={mediaRef as RefObject<HTMLAudioElement | null>} src={url} preload="metadata" />
-            <div data-scope="viewer-player" data-part="cover" data-playing={playing ? "" : undefined}>
-              <span data-scope="viewer-player" data-part="disc" aria-hidden="true">
+            <div data-scope="viewer-player" data-part="cover" data-playing={playing ? "" : undefined}
+              className="hub-has-scope hub-scope-viewer-player hub-has-part hub-part-cover"
+            >
+              <span data-scope="viewer-player" data-part="disc" aria-hidden="true"
+                className="hub-has-scope hub-scope-viewer-player hub-has-part hub-part-disc"
+              >
                 <FileMusic focusable={false} />
               </span>
-              <span data-scope="viewer-player" data-part="title" data-type="body">
+              <span data-scope="viewer-player" data-part="title" data-type="body"
+                className="hub-has-scope hub-scope-viewer-player hub-has-part hub-part-title"
+              >
                 <FileNameText name={fileName} />
               </span>
             </div>
           </>
         )}
-        <div data-scope="viewer-player" data-part="controls" role="group">
+        <div data-scope="viewer-player" data-part="controls" role="group"
+          className="hub-has-scope hub-scope-viewer-player hub-has-part hub-part-controls"
+        >
           <HubIconButton
             label={playing ? text.pause : text.play}
             size="md"
             icon={playing ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
             onClick={togglePlay}
           />
-          <span data-scope="viewer-player" data-part="time" data-type="meta" data-numeric="">
+          <span data-scope="viewer-player" data-part="time" data-type="meta" data-numeric=""
+            className="hub-has-scope hub-scope-viewer-player hub-has-part hub-part-time"
+          >
             {formatClock(time)}
           </span>
-          <span data-scope="viewer-player" data-part="seek">
+          <span data-scope="viewer-player" data-part="seek"
+            className="hub-has-scope hub-scope-viewer-player hub-has-part hub-part-seek"
+          >
             <HubSlider
               label={text.seek}
               value={known ? Math.min(time, duration) : 0}
@@ -328,7 +344,9 @@ export function MediaPlayer({ kind, url, fileName, onFailed, filled, onFill, foc
               onValueChange={seek}
             />
           </span>
-          <span data-scope="viewer-player" data-part="time" data-type="meta" data-numeric="">
+          <span data-scope="viewer-player" data-part="time" data-type="meta" data-numeric=""
+            className="hub-has-scope hub-scope-viewer-player hub-has-part hub-part-time"
+          >
             {total}
           </span>
           <HubIconButton
@@ -337,7 +355,9 @@ export function MediaPlayer({ kind, url, fileName, onFailed, filled, onFill, foc
             icon={VOLUME_ICONS[volumeGlyph(volume, muted)]}
             onClick={toggleMute}
           />
-          <span data-scope="viewer-player" data-part="volume">
+          <span data-scope="viewer-player" data-part="volume"
+            className="hub-has-scope hub-scope-viewer-player hub-has-part hub-part-volume"
+          >
             <HubSlider
               label={text.volume}
               value={level}

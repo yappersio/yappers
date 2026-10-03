@@ -9,11 +9,17 @@ import { useI18n } from "../../../../i18n/I18nProvider";
 export function Wordmark({ size }: { size: "sm" | "md" | "lg" }) {
   const { messages } = useI18n();
   return (
-    <span data-scope="wordmark" data-part="root" data-size={size}>
-      <svg data-scope="wordmark" data-part="mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+    <span data-scope="wordmark" data-part="root" data-size={size}
+      className="hub-has-scope hub-scope-wordmark hub-has-part hub-part-root"
+    >
+      <svg data-scope="wordmark" data-part="mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false"
+        className="hub-has-scope hub-scope-wordmark hub-has-part hub-part-mark"
+      >
         <path d="M1 3h6l4.6 9L7 21H1l4.6-9z M23 3h-6l-4.6 9 4.6 9h6l-4.6-9z" />
       </svg>
-      <span data-scope="wordmark" data-part="name" data-type="brand" lang="en">
+      <span data-scope="wordmark" data-part="name" data-type="brand" lang="en"
+        className="hub-has-scope hub-scope-wordmark hub-has-part hub-part-name"
+      >
         {messages.common.appName}
       </span>
     </span>

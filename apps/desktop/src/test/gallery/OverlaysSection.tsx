@@ -460,7 +460,9 @@ export function OverlaysSection() {
             feedback={null}
             footer={
               <>
-                <div data-scope="dialog" data-part="footer-secondary">
+                <div data-scope="dialog" data-part="footer-secondary"
+                  className="hub-has-scope hub-scope-dialog hub-has-part hub-part-footer-secondary"
+                >
                   <HubButton type="button" variant="secondary">
                     {messages.common.cancel}
                   </HubButton>
@@ -490,7 +492,9 @@ export function OverlaysSection() {
             feedback={null}
             footer={
               <>
-                <div data-scope="dialog" data-part="footer-secondary">
+                <div data-scope="dialog" data-part="footer-secondary"
+                  className="hub-has-scope hub-scope-dialog hub-has-part hub-part-footer-secondary"
+                >
                   <HubButton type="button" variant="secondary">
                     {messages.common.cancel}
                   </HubButton>

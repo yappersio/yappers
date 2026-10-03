@@ -105,10 +105,14 @@ export function SwitcherFolderFrames({ root, items, open, currentId }: {
   }, [root, membership, currentId, effective.look, hasOpen]);
   if (!hasOpen) return null;
   return (
-    <span data-scope="switcher-folder-frame" data-part="root" aria-hidden="true">
+    <span data-scope="switcher-folder-frame" data-part="root" aria-hidden="true"
+      className="hub-has-scope hub-scope-switcher-folder-frame hub-has-part hub-part-root"
+    >
       {frames.map((box) => <span key={box.id} data-scope="switcher-folder-frame" data-part="frame" data-folder-id={box.id}
         style={{ left: box.x, top: box.y, width: box.width, height: box.height,
-          "--folder-hue": String(folderHue(box.id)), "--_tile-radius": `${box.radius}px` } as CSSProperties} />)}
+          "--folder-hue": String(folderHue(box.id)), "--_tile-radius": `${box.radius}px` } as CSSProperties}
+        className="hub-has-scope hub-scope-switcher-folder-frame hub-has-part hub-part-frame"
+      />)}
     </span>
   );
 }

@@ -100,7 +100,7 @@ export function HubSearchField({
   const showClear = value.length > 0;
 
   return (
-    <span data-scope="search-field" data-part="root" role={onSubmit !== undefined ? "search" : undefined}>
+    <span data-scope="search-field" data-part="root" role={onSubmit !== undefined ? "search" : undefined} className="hub-has-scope hub-scope-search-field hub-has-part hub-part-root">
       <HubTextFieldChrome
         ref={inputRef}
         scope="search-field"
@@ -123,12 +123,12 @@ export function HubSearchField({
         onChange={(event) => onValueChange(event.target.value)}
         onKeyDown={handleKeyDown}
         leading={
-          <span data-scope="search-field" data-part="icon" aria-hidden="true">
+          <span data-scope="search-field" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-search-field hub-has-part hub-part-icon">
             {showSpinner ? <HubSpinner size={12} /> : <Search size={16} />}
           </span>
         }
         trailing={
-          <span data-scope="search-field" data-part="end">
+          <span data-scope="search-field" data-part="end" className="hub-has-scope hub-scope-search-field hub-has-part hub-part-end">
             {showClear ? (
               <HubIconButton label={clearLabel} size="sm" tabIndex={-1} onClick={() => onValueChange("")}>
                 <ClearGlyph />
@@ -146,7 +146,7 @@ export function HubSearchField({
         }
       />
       {resultCountLabel !== undefined && (
-        <HubVisuallyHidden as="span" role="status" aria-live="polite" data-scope="search-field" data-part="result-count">
+        <HubVisuallyHidden as="span" role="status" aria-live="polite" data-scope="search-field" data-part="result-count" className="hub-has-scope hub-scope-search-field hub-has-part hub-part-result-count">
           {resultCountLabel}
         </HubVisuallyHidden>
       )}

@@ -22,17 +22,42 @@ interface FakeNode {
 let calls: Call[] = [];
 
 function node(name: string): FakeNode & Record<string, unknown> {
+  const attributes: Record<string, string> = {};
+  const dataAttribute = (key: string) => `data-${key.replace(/[A-Z]/gu, (letter) => `-${letter.toLowerCase()}`)}`;
+  const dataset = new Proxy<Record<string, string>>({}, {
+    get: (_target, key) => typeof key === "string" ? attributes[dataAttribute(key)] : undefined,
+    set: (_target, key, value) => {
+      if (typeof key !== "string") return false;
+      attributes[dataAttribute(key)] = String(value);
+      return true;
+    },
+    deleteProperty: (_target, key) => {
+      if (typeof key !== "string") return false;
+      delete attributes[dataAttribute(key)];
+      return true;
+    },
+    ownKeys: () => Object.keys(attributes).filter((key) => key.startsWith("data-")).map((key) =>
+      key.slice(5).replace(/-([a-z])/gu, (_match, letter: string) => letter.toUpperCase()),
+    ),
+    getOwnPropertyDescriptor: (_target, key) => typeof key === "string" && dataAttribute(key) in attributes
+      ? { configurable: true, enumerable: true, writable: true, value: attributes[dataAttribute(key)] }
+      : undefined,
+  });
   const self: FakeNode & Record<string, unknown> = {
     name,
-    dataset: {},
-    attributes: {},
+    dataset,
+    attributes,
+    get className() { return attributes.class ?? ""; },
+    set className(value: string) { attributes.class = String(value); },
     children: [],
     textContent: "",
     removed: false,
     cancelled: 0,
     setAttribute(key: string, value: string) {
-      self.attributes[key] = value;
+      attributes[key.toLowerCase()] = String(value);
     },
+    getAttribute: (key: string) => attributes[key.toLowerCase()] ?? null,
+    removeAttribute: (key: string) => { delete attributes[key.toLowerCase()]; },
     append(...children: FakeNode[]) {
       self.children.push(...children);
     },
@@ -118,9 +143,18 @@ describe("crossfade director (design-system 5.3.2, 5.3.6)", () => {
     const caption = root.children[0];
     expect(caption.attributes["data-portal-layer"]).toBe("");
     expect(caption.attributes["aria-hidden"]).toBe("true");
+    expect(caption.attributes["data-scope"]).toBe("portal");
+    expect(caption.attributes["data-part"]).toBe("caption");
+    expect(caption.attributes.class.split(/\s+/u).sort()).toEqual([
+      "hub-has-part", "hub-has-scope", "hub-part-caption", "hub-scope-portal",
+    ]);
     expect(caption.children.map((child) => [child.dataset.type, child.textContent])).toEqual([
       ["kicker", "NSH"],
       ["page-title", "Night Shift"],
+    ]);
+    expect(caption.children.map((child) => [child.attributes["data-part"], child.attributes.class])).toEqual([
+      ["caption-code", "hub-has-part hub-part-caption-code"],
+      ["caption-label", "hub-has-part hub-part-caption-label"],
     ]);
     expect(calls).toHaveLength(0);
   });

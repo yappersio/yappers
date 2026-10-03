@@ -38,9 +38,15 @@ export function QualityFields({
   const frameRates = offeredFrameRates(offered, quality.resolution);
   if (resolutions.length === 0) return null;
   return (
-    <div data-scope="quality-fields" data-part="root">
-      <div data-scope="quality-fields" data-part="field">
-        <span id={resolutionId} data-scope="quality-fields" data-part="label">
+    <div data-scope="quality-fields" data-part="root"
+      className="hub-has-scope hub-scope-quality-fields hub-has-part hub-part-root"
+    >
+      <div data-scope="quality-fields" data-part="field"
+        className="hub-has-scope hub-scope-quality-fields hub-has-part hub-part-field"
+      >
+        <span id={resolutionId} data-scope="quality-fields" data-part="label"
+          className="hub-has-scope hub-scope-quality-fields hub-has-part hub-part-label"
+        >
           {text.resolution}
         </span>
         <HubSegmented
@@ -56,8 +62,12 @@ export function QualityFields({
           }
         />
       </div>
-      <div data-scope="quality-fields" data-part="field">
-        <span id={frameRateId} data-scope="quality-fields" data-part="label">
+      <div data-scope="quality-fields" data-part="field"
+        className="hub-has-scope hub-scope-quality-fields hub-has-part hub-part-field"
+      >
+        <span id={frameRateId} data-scope="quality-fields" data-part="label"
+          className="hub-has-scope hub-scope-quality-fields hub-has-part hub-part-label"
+        >
           {text.frameRate}
         </span>
         <HubSegmented

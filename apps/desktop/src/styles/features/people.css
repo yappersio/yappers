@@ -12,14 +12,14 @@
 /* ------------------------------------------------------------------------------------------ */
 /* Nav column: collections and the invite block                                                */
 
-[data-scope="people-nav"][data-part="root"] {
+.hub-scope-people-nav.hub-part-root {
   display: grid;
   align-content: start;
   gap: var(--hub-space-4);
   padding: var(--hub-space-2) var(--hub-space-2) var(--hub-space-4);
 }
 
-[data-scope="people-nav"][data-part="header"] {
+.hub-scope-people-nav.hub-part-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -28,18 +28,18 @@
   padding-inline: var(--hub-space-2);
 }
 
-[data-scope="people-nav"][data-part="section-title"] {
+.hub-scope-people-nav.hub-part-section-title {
   margin: 0;
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="people-nav"][data-part="note"] {
+.hub-scope-people-nav.hub-part-note {
   margin: 0;
   padding: 0 var(--hub-space-2) var(--hub-space-1);
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="people-nav"][data-part="collections"] {
+.hub-scope-people-nav.hub-part-collections {
   display: grid;
   gap: var(--hub-space-0-5);
   margin: 0;
@@ -47,12 +47,12 @@
   list-style: none;
 }
 
-[data-scope="people-nav"][data-part="item"] {
+.hub-scope-people-nav.hub-part-item {
   position: relative;
   min-width: 0;
 }
 
-[data-scope="people-nav"] [data-scope="nav-item"][data-part="root"] {
+.hub-scope-people-nav .hub-scope-nav-item.hub-part-root {
   width: 100%;
   border: none;
   background: none;
@@ -62,7 +62,7 @@
 }
 
 /* The long ticket's fallback: one quiet line under the friend code, no card of its own. */
-[data-scope="people-nav"][data-part="invite"] {
+.hub-scope-people-nav.hub-part-invite {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -70,7 +70,7 @@
   padding-inline: var(--hub-space-2);
 }
 
-[data-scope="people-nav"][data-part="invite-note"] {
+.hub-scope-people-nav.hub-part-invite-note {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -93,7 +93,7 @@
    hidden`, and Night's (30px/1) sits flush against the panel's top edge (MC2
    finding 2). A fixed block padding keeps both routes' spacing, wrapped or
    not, like the stage headers that never wrap their own title. */
-[data-scope="people-stage"][data-part="header"] {
+.hub-scope-people-stage.hub-part-header {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -103,17 +103,17 @@
   padding-block: var(--hub-space-3);
 }
 
-[data-scope="people-stage"][data-part="title"] {
+.hub-scope-people-stage.hub-part-title {
   margin: 0;
   color: var(--hub-text-primary);
 }
 
-[data-scope="people-stage"][data-part="search"] {
+.hub-scope-people-stage.hub-part-search {
   min-width: min(100%, 22rem);
 }
 
 /* The list starts at the page inset, under the header's title (the spacing standard, THEME2). */
-[data-scope="people-stage"][data-part="body"] {
+.hub-scope-people-stage.hub-part-body {
   display: grid;
   align-content: start;
   gap: var(--hub-gap-section);
@@ -121,22 +121,22 @@
   padding: var(--hub-space-3) var(--hub-inset-page) var(--hub-inset-page-bottom);
 }
 
-[data-scope="people-stage"][data-part="error"] {
+.hub-scope-people-stage.hub-part-error {
   margin: 0;
   color: var(--hub-danger-ink);
 }
 
-[data-scope="people-stage"][data-part="search-groups"] {
+.hub-scope-people-stage.hub-part-search-groups {
   display: grid;
   gap: var(--hub-space-5);
 }
 
-[data-scope="people-stage"][data-part="search-actions"] {
+.hub-scope-people-stage.hub-part-search-actions {
   display: grid;
   gap: var(--hub-space-2);
 }
 
-[data-scope="people-stage"][data-part="search-actions"] button {
+.hub-scope-people-stage.hub-part-search-actions button {
   display: inline-flex;
   align-items: center;
   gap: var(--hub-space-2);
@@ -148,7 +148,7 @@
   cursor: pointer;
 }
 
-[data-scope="people-stage"][data-part="search-empty"] {
+.hub-scope-people-stage.hub-part-search-empty {
   margin: 0;
   color: var(--hub-text-tertiary);
 }
@@ -156,13 +156,13 @@
 /* ------------------------------------------------------------------------------------------ */
 /* A collection (design-system 10.11): the section title, then its rows                        */
 
-[data-scope="person-section"][data-part="root"] {
+.hub-scope-person-section.hub-part-root {
   display: grid;
   gap: var(--hub-gap-label);
   min-width: 0;
 }
 
-[data-scope="person-section"][data-part="title"] {
+.hub-scope-person-section.hub-part-title {
   display: flex;
   align-items: center;
   gap: var(--hub-space-2);
@@ -170,11 +170,11 @@
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="person-section"][data-part="count"] {
+.hub-scope-person-section.hub-part-count {
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="person-section"][data-part="list"] {
+.hub-scope-person-section.hub-part-list {
   display: grid;
   gap: var(--hub-gap-rows);
   margin: 0;
@@ -186,7 +186,7 @@
 /* ------------------------------------------------------------------------------------------ */
 /* A row (design-system 10.11): avatar, name and about, then the actions                       */
 
-[data-scope="person-row"][data-part="root"] {
+.hub-scope-person-row.hub-part-root {
   position: relative;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
@@ -199,41 +199,41 @@
   cursor: pointer;
 }
 
-[data-scope="person-row"][data-part="root"]:is(:hover, :focus-visible) {
+.hub-scope-person-row.hub-part-root:is(:hover, :focus-visible) {
   outline: none;
 }
 
 /* Above LIST_ANIMATE_MAX the rows window over the stage's scrolling area at the look's row height. */
 /* A collection with nobody in it (THEME2): the pack's art, a short title and one true line,
    centred in the list's room rather than a lone sentence at its top. */
-[data-scope="person-section"][data-part="empty"] {
+.hub-scope-person-section.hub-part-empty {
   display: grid;
   place-items: center;
   min-block-size: min(24rem, 56vh);
   padding-block: var(--hub-gap-section);
 }
 
-[data-scope="person-section"][data-part="empty"] [data-scope="empty-state"][data-part="description"] {
+.hub-scope-person-section.hub-part-empty .hub-scope-empty-state.hub-part-description {
   max-inline-size: 36ch;
 }
 
-[data-scope="person-section"][data-part="list"][data-windowed] {
+.hub-scope-person-section.hub-part-list[data-windowed] {
   display: block;
   position: relative;
 }
 
-[data-scope="person-section"][data-part="list"][data-windowed] > [data-scope="person-row"][data-part="root"] {
+.hub-scope-person-section.hub-part-list[data-windowed] > .hub-scope-person-row.hub-part-root {
   box-sizing: border-box;
   min-height: 0;
 }
 
 /* The selected person: the one the context column pins. */
-[data-scope="person-row"][data-part="root"][aria-current="true"] {
+.hub-scope-person-row.hub-part-root[aria-current="true"] {
   background: var(--hub-surface-selected);
   box-shadow: var(--hub-surface-selected-edge);
 }
 
-[data-scope="person-row"][data-part="highlight"] {
+.hub-scope-person-row.hub-part-highlight {
   position: absolute;
   inset: 0;
   z-index: -1;
@@ -241,12 +241,12 @@
   background: var(--hub-surface-hover);
 }
 
-[data-scope="person-row"][data-part="copy"] {
+.hub-scope-person-row.hub-part-copy {
   display: grid;
   min-width: 0;
 }
 
-[data-scope="person-row"][data-part="name"] {
+.hub-scope-person-row.hub-part-name {
   display: flex;
   align-items: baseline;
   gap: var(--hub-space-1-5);
@@ -256,11 +256,11 @@
   white-space: nowrap;
 }
 
-[data-scope="person-row"][data-part="name"] code {
+.hub-scope-person-row.hub-part-name code {
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="person-row"][data-part="about"] {
+.hub-scope-person-row.hub-part-about {
   display: block;
   min-width: 0;
   overflow: hidden;
@@ -269,13 +269,13 @@
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="person-row"][data-part="actions"] {
+.hub-scope-person-row.hub-part-actions {
   display: flex;
   align-items: center;
   gap: var(--hub-space-1);
 }
 
-[data-scope="person-row"][data-part="action"] {
+.hub-scope-person-row.hub-part-action {
   display: grid;
   place-items: center;
   inline-size: var(--hub-control-sm);
@@ -287,12 +287,12 @@
   cursor: pointer;
 }
 
-[data-scope="person-row"][data-part="action"]:is(:hover, :focus-visible) {
+.hub-scope-person-row.hub-part-action:is(:hover, :focus-visible) {
   background: var(--hub-surface-hover);
   color: var(--hub-text-primary);
 }
 
-[data-scope="person-row"][data-part="action"]:disabled {
+.hub-scope-person-row.hub-part-action:disabled {
   opacity: 0.5;
   cursor: default;
 }
@@ -300,7 +300,7 @@
 /* ------------------------------------------------------------------------------------------ */
 /* Context column: the ContextCard slot, then the selected person's card                       */
 
-[data-scope="people-context"][data-part="root"] {
+.hub-scope-people-context.hub-part-root {
   display: grid;
   align-content: start;
   gap: var(--hub-space-5);
@@ -308,7 +308,7 @@
   padding: var(--hub-space-4) var(--hub-space-4) var(--hub-space-6);
 }
 
-[data-scope="people-context"][data-part="empty"] {
+.hub-scope-people-context.hub-part-empty {
   margin: 0;
   color: var(--hub-text-tertiary);
 }
@@ -316,64 +316,64 @@
 /* ------------------------------------------------------------------------------------------ */
 /* PersonCard (design-system 10.11): avatar, name, status, about, account id, actions           */
 
-[data-scope="person-card"][data-part="root"] {
+.hub-scope-person-card.hub-part-root {
   display: grid;
   align-content: start;
   gap: var(--hub-space-5);
   min-width: 0;
 }
 
-[data-scope="person-card"][data-part="identity"] {
+.hub-scope-person-card.hub-part-identity {
   display: grid;
   justify-items: start;
   gap: var(--hub-space-1);
   min-width: 0;
 }
 
-[data-scope="person-card"][data-part="identity"] [data-scope="avatar"] {
+.hub-scope-person-card.hub-part-identity .hub-scope-avatar {
   margin-block-end: var(--hub-space-2);
 }
 
-[data-scope="person-card"][data-part="name"] {
+.hub-scope-person-card.hub-part-name {
   max-inline-size: 100%;
   margin: 0;
   overflow-wrap: anywhere;
   color: var(--hub-text-primary);
 }
 
-[data-scope="person-card"][data-part="status"] {
+.hub-scope-person-card.hub-part-status {
   margin: 0;
   color: var(--hub-text-secondary);
   overflow-wrap: anywhere;
 }
 
-[data-scope="person-card"][data-part="fields"] {
+.hub-scope-person-card.hub-part-fields {
   display: grid;
   gap: var(--hub-space-4);
   margin: 0;
 }
 
-[data-scope="person-card"][data-part="field"] {
+.hub-scope-person-card.hub-part-field {
   display: grid;
   gap: var(--hub-space-1-5);
   min-width: 0;
 }
 
-[data-scope="person-card"][data-part="field"] dt {
+.hub-scope-person-card.hub-part-field dt {
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="person-card"][data-part="field"] dd {
+.hub-scope-person-card.hub-part-field dd {
   margin: 0;
   color: var(--hub-text-body);
   overflow-wrap: anywhere;
 }
 
-[data-scope="person-card"][data-part="field"] dd[data-empty] {
+.hub-scope-person-card.hub-part-field dd[data-empty] {
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="person-card"][data-part="actions"] {
+.hub-scope-person-card.hub-part-actions {
   display: flex;
   flex-wrap: wrap;
   gap: var(--hub-space-2);
@@ -382,25 +382,25 @@
 /* ------------------------------------------------------------------------------------------ */
 /* Invite QR (design-system 10.11): the code, then the invite in a CopyField                   */
 
-[data-scope="people-qr"][data-part="root"] {
+.hub-scope-people-qr.hub-part-root {
   display: grid;
   justify-items: center;
   gap: var(--hub-space-4);
   text-align: center;
 }
 
-[data-scope="people-qr"][data-part="detail"] {
+.hub-scope-people-qr.hub-part-detail {
   margin: 0;
   color: var(--hub-text-tertiary);
 }
 
 /* Forced colours drop the highlight's and the selection's backgrounds: system outlines carry both. */
 @media (forced-colors: active) {
-  [data-scope="person-row"][data-part="root"][aria-current="true"] {
+  .hub-scope-person-row.hub-part-root[aria-current="true"] {
     outline: var(--hub-line-width) solid CanvasText;
   }
 
-  [data-scope="person-row"][data-part="root"]:focus-visible {
+  .hub-scope-person-row.hub-part-root:focus-visible {
     outline: var(--hub-focus-width) solid Highlight;
   }
 }

@@ -13,7 +13,7 @@
 /* ------------------------------------------------------------------------------------------ */
 /* The dialog: the morph's variables, the stacked titles and the two panes                     */
 
-[data-scope="dialog"][data-part="content"][data-invite-flow] {
+.hub-scope-dialog.hub-part-content[data-invite-flow] {
   --_dur: var(--hub-motion-route);
   --_ease: var(--hub-ease-standard);
   /* Where the picker goes as it leaves, and where the sending view comes from. */
@@ -25,29 +25,29 @@
   --_row-step: 45ms;
 }
 
-[data-scope="invite-flow"][data-part="titles"] {
+.hub-scope-invite-flow.hub-part-titles {
   display: grid;
 }
 
-[data-scope="invite-flow"]:is([data-part="title-compose"], [data-part="title-sending"]) {
+.hub-scope-invite-flow:is(.hub-part-title-compose, .hub-part-title-sending) {
   grid-area: 1 / 1;
   transition:
     opacity var(--hub-motion-utility) var(--_ease),
     transform var(--hub-motion-utility) var(--_ease);
 }
 
-[data-scope="invite-flow"][data-part="titles"][data-phase="sending"] > [data-part="title-compose"],
-[data-scope="invite-flow"][data-part="titles"]:not([data-phase="sending"]) > [data-part="title-sending"] {
+.hub-scope-invite-flow.hub-part-titles[data-phase="sending"] > .hub-part-title-compose,
+.hub-scope-invite-flow.hub-part-titles:not([data-phase="sending"]) > .hub-part-title-sending {
   opacity: 0;
   transform: var(--_arrive);
 }
 
-[data-scope="invite-flow"][data-part="stage"] {
+.hub-scope-invite-flow.hub-part-stage {
   display: grid;
   min-width: 0;
 }
 
-[data-scope="invite-flow"][data-part="pane"] {
+.hub-scope-invite-flow.hub-part-pane {
   grid-area: 1 / 1;
   display: flex;
   flex-direction: column;
@@ -61,35 +61,35 @@
 }
 
 /* The pane that is not showing waits out the fade before it leaves the tab order. */
-[data-scope="invite-flow"][data-part="stage"][data-phase="sending"] > [data-pane="compose"],
-[data-scope="invite-flow"][data-part="stage"]:not([data-phase="sending"]) > [data-pane="sending"] {
+.hub-scope-invite-flow.hub-part-stage[data-phase="sending"] > [data-pane="compose"],
+.hub-scope-invite-flow.hub-part-stage:not([data-phase="sending"]) > [data-pane="sending"] {
   visibility: hidden;
   opacity: 0;
   pointer-events: none;
   transition-delay: 0s, 0s, var(--_dur);
 }
 
-[data-scope="invite-flow"][data-part="stage"][data-phase="sending"] > [data-pane="compose"] {
+.hub-scope-invite-flow.hub-part-stage[data-phase="sending"] > [data-pane="compose"] {
   transform: var(--_leave);
 }
 
-[data-scope="invite-flow"][data-part="stage"]:not([data-phase="sending"]) > [data-pane="sending"] {
+.hub-scope-invite-flow.hub-part-stage:not([data-phase="sending"]) > [data-pane="sending"] {
   transform: var(--_arrive);
 }
 
-[data-scope="invite-flow"][data-part="section"] {
+.hub-scope-invite-flow.hub-part-section {
   display: flex;
   flex-direction: column;
   gap: var(--hub-space-3);
   min-width: 0;
 }
 
-[data-scope="invite-flow"][data-part="section"] + [data-scope="invite-flow"][data-part="section"] {
+.hub-scope-invite-flow.hub-part-section + .hub-scope-invite-flow.hub-part-section {
   padding-top: var(--hub-space-4);
   border-top: var(--hub-line-width, 1px) solid var(--hub-line-subtle);
 }
 
-[data-scope="invite-flow"][data-part="heading"] {
+.hub-scope-invite-flow.hub-part-heading {
   margin: 0;
   color: var(--hub-text-secondary);
 }
@@ -97,36 +97,36 @@
 /* ------------------------------------------------------------------------------------------ */
 /* The tabs, and the Friends tab: friends as checkboxes, Invite under them                      */
 
-[data-scope="invite-flow"][data-part="pane"] > [data-scope="tabs"][data-part="root"] {
+.hub-scope-invite-flow.hub-part-pane > .hub-scope-tabs.hub-part-root {
   display: grid;
   gap: var(--hub-space-4);
   min-width: 0;
 }
 
-[data-scope="invite-flow"]:is([data-part="friends"], [data-part="link-loading"]) {
+.hub-scope-invite-flow:is(.hub-part-friends, .hub-part-link-loading) {
   display: flex;
   flex-direction: column;
   gap: var(--hub-space-5);
   min-width: 0;
 }
 
-[data-scope="invite-flow"][data-part="link-loading"] {
+.hub-scope-invite-flow.hub-part-link-loading {
   min-block-size: var(--hub-space-12);
 }
 
-[data-scope="invite-flow"][data-part="link-error"] {
+.hub-scope-invite-flow.hub-part-link-error {
   margin: 0;
   color: var(--hub-danger-ink);
 }
 
-[data-scope="invite-friends"][data-part="root"] {
+.hub-scope-invite-friends.hub-part-root {
   display: grid;
   gap: var(--hub-space-3);
   min-width: 0;
   outline: none;
 }
 
-[data-scope="invite-friends"][data-part="list"] {
+.hub-scope-invite-friends.hub-part-list {
   display: grid;
   gap: var(--hub-space-0-5, 2px);
   max-block-size: min(18rem, 40vh);
@@ -140,7 +140,7 @@
   background: var(--hub-field-bg);
 }
 
-[data-scope="invite-friends"][data-part="item"] {
+.hub-scope-invite-friends.hub-part-item {
   display: grid;
   min-width: 0;
   padding: var(--hub-space-1) var(--hub-space-2);
@@ -148,16 +148,16 @@
   transition: background-color var(--hub-motion-micro) var(--hub-ease-standard);
 }
 
-[data-scope="invite-friends"][data-part="item"]:hover {
+.hub-scope-invite-friends.hub-part-item:hover {
   background-color: var(--hub-surface-hover);
 }
 
-[data-scope="invite-friends"][data-part="item"] > [data-scope="checkbox"][data-part="root"] {
+.hub-scope-invite-friends.hub-part-item > .hub-scope-checkbox.hub-part-root {
   align-items: center;
   min-width: 0;
 }
 
-[data-scope="invite-friends"][data-part="person"] {
+.hub-scope-invite-friends.hub-part-person {
   display: inline-flex;
   align-items: center;
   gap: var(--hub-space-2);
@@ -166,12 +166,12 @@
   vertical-align: middle;
 }
 
-[data-scope="invite-friends"][data-part="name"] {
+.hub-scope-invite-friends.hub-part-name {
   min-width: 0;
   color: var(--hub-text-primary);
 }
 
-[data-scope="invite-friends"]:is([data-part="empty"], [data-part="none"]) {
+.hub-scope-invite-friends:is(.hub-part-empty, .hub-part-none) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -183,7 +183,7 @@
   color: var(--hub-text-secondary);
 }
 
-[data-scope="invite-friends"][data-part="foot"] {
+.hub-scope-invite-friends.hub-part-foot {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -191,7 +191,7 @@
   gap: var(--hub-space-2) var(--hub-space-3);
 }
 
-[data-scope="invite-friends"][data-part="note-row"] {
+.hub-scope-invite-friends.hub-part-note-row {
   display: flex;
   flex: 1 1 12rem;
   align-items: flex-start;
@@ -199,7 +199,7 @@
   min-width: 0;
 }
 
-[data-scope="invite-friends"][data-part="note"] {
+.hub-scope-invite-friends.hub-part-note {
   flex: 1 1 auto;
   min-width: 0;
   min-block-size: 2lh;
@@ -208,20 +208,20 @@
 }
 
 /* What Invite did arrives like the rows of the sending view do; a count or a hint just changes. */
-[data-scope="invite-friends"][data-part="note"]:not([data-tone="neutral"]) > [data-part="note-text"] {
+.hub-scope-invite-friends.hub-part-note:not([data-tone="neutral"]) > .hub-part-note-text {
   display: inline-block;
   animation: invite-arrive var(--hub-motion-utility) var(--_ease) both;
 }
 
-[data-scope="invite-friends"][data-part="note"][data-tone="positive"] {
+.hub-scope-invite-friends.hub-part-note[data-tone="positive"] {
   color: var(--hub-positive-ink);
 }
 
-[data-scope="invite-friends"][data-part="note"][data-tone="warning"] {
+.hub-scope-invite-friends.hub-part-note[data-tone="warning"] {
   color: var(--hub-warning-ink);
 }
 
-[data-scope="invite-friends"][data-part="note-dismiss"] {
+.hub-scope-invite-friends.hub-part-note-dismiss {
   display: grid;
   flex: none;
   place-items: center;
@@ -232,7 +232,7 @@
   cursor: pointer;
 }
 
-[data-scope="invite-friends"][data-part="note-dismiss"]:hover {
+.hub-scope-invite-friends.hub-part-note-dismiss:hover {
   background: var(--hub-surface-pressed);
   color: var(--hub-text-primary);
 }
@@ -240,7 +240,7 @@
 /* ------------------------------------------------------------------------------------------ */
 /* The sending view                                                                            */
 
-[data-scope="invite-flow"][data-part="sending"] {
+.hub-scope-invite-flow.hub-part-sending {
   display: flex;
   flex-direction: column;
   gap: var(--hub-space-4);
@@ -249,7 +249,7 @@
   min-block-size: 100%;
 }
 
-[data-scope="invite-flow"][data-part="rows"] {
+.hub-scope-invite-flow.hub-part-rows {
   display: flex;
   flex-direction: column;
   gap: var(--hub-space-2);
@@ -258,7 +258,7 @@
   list-style: none;
 }
 
-[data-scope="invite-flow"][data-part="row"] {
+.hub-scope-invite-flow.hub-part-row {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto auto;
   align-items: center;
@@ -282,26 +282,26 @@
 }
 
 /* The rows arrive one after the other each time the view takes over. */
-[data-scope="invite-flow"][data-part="stage"][data-phase="sending"] [data-part="row"] {
+.hub-scope-invite-flow.hub-part-stage[data-phase="sending"] .hub-part-row {
   animation: invite-arrive var(--_dur) var(--_ease) both;
   animation-delay: calc(var(--_row-delay) + var(--i, 0) * var(--_row-step));
 }
 
-[data-scope="invite-flow"][data-part="who"] {
+.hub-scope-invite-flow.hub-part-who {
   display: grid;
   min-width: 0;
 }
 
-[data-scope="invite-flow"][data-part="name"] {
+.hub-scope-invite-flow.hub-part-name {
   color: var(--hub-text-primary);
 }
 
-[data-scope="invite-flow"][data-part="detail"] {
+.hub-scope-invite-flow.hub-part-detail {
   color: var(--hub-text-secondary);
   overflow-wrap: anywhere;
 }
 
-[data-scope="invite-flow"][data-part="status"] {
+.hub-scope-invite-flow.hub-part-status {
   display: inline-flex;
   align-items: center;
   gap: var(--hub-space-1-5, 6px);
@@ -309,19 +309,19 @@
   white-space: nowrap;
 }
 
-[data-scope="invite-flow"][data-part="row"][data-status="delivered"] [data-part="status"] {
+.hub-scope-invite-flow.hub-part-row[data-status="delivered"] .hub-part-status {
   color: var(--hub-positive-ink);
 }
 
-[data-scope="invite-flow"][data-part="row"][data-status="failed"] {
+.hub-scope-invite-flow.hub-part-row[data-status="failed"] {
   border-color: var(--hub-danger);
 }
 
-[data-scope="invite-flow"][data-part="row"][data-status="failed"] [data-part="status"] {
+.hub-scope-invite-flow.hub-part-row[data-status="failed"] .hub-part-status {
   color: var(--hub-danger-ink);
 }
 
-[data-scope="invite-flow"][data-part="foot"] {
+.hub-scope-invite-flow.hub-part-foot {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -329,19 +329,19 @@
   gap: var(--hub-space-2) var(--hub-space-3);
 }
 
-[data-scope="invite-flow"][data-part="progress"] {
+.hub-scope-invite-flow.hub-part-progress {
   margin: 0;
   color: var(--hub-text-secondary);
 }
 
-[data-scope="invite-flow"][data-part="actions"] {
+.hub-scope-invite-flow.hub-part-actions {
   display: flex;
   gap: var(--hub-space-2);
   margin-inline-start: auto;
 }
 
 /* The motif: five dots the looks turn into their own thing while anyone is still being invited. */
-[data-scope="invite-flow"][data-part="motif"] {
+.hub-scope-invite-flow.hub-part-motif {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -349,7 +349,7 @@
   min-block-size: var(--hub-space-8);
 }
 
-[data-scope="invite-flow"][data-part="motif"] > i {
+.hub-scope-invite-flow.hub-part-motif > i {
   display: block;
   width: var(--hub-space-2);
   height: var(--hub-space-2);
@@ -358,39 +358,39 @@
   opacity: 0.35;
 }
 
-[data-scope="invite-flow"][data-part="motif"] > i:nth-child(2) { --n: 1; }
-[data-scope="invite-flow"][data-part="motif"] > i:nth-child(3) { --n: 2; }
-[data-scope="invite-flow"][data-part="motif"] > i:nth-child(4) { --n: 3; }
-[data-scope="invite-flow"][data-part="motif"] > i:nth-child(5) { --n: 4; }
+.hub-scope-invite-flow.hub-part-motif > i:nth-child(2) { --n: 1; }
+.hub-scope-invite-flow.hub-part-motif > i:nth-child(3) { --n: 2; }
+.hub-scope-invite-flow.hub-part-motif > i:nth-child(4) { --n: 3; }
+.hub-scope-invite-flow.hub-part-motif > i:nth-child(5) { --n: 4; }
 
 /*
  * Each look names its own animation (`--_motif`); it runs while anyone is still being invited. A
  * dialog leaves once every animation inside it has finished (`useOverlayPresence`), so no loop runs
  * in a dialog that is closing: the motif stops here, the skeleton and the spinner below.
  */
-[data-scope="dialog"][data-part="content"][data-invite-flow]:not([data-status="close"])
-  [data-scope="invite-flow"][data-part="sending"][data-busy]
-  [data-part="motif"]
+.hub-scope-dialog.hub-part-content[data-invite-flow]:not([data-status="close"])
+  .hub-scope-invite-flow.hub-part-sending[data-busy]
+  .hub-part-motif
   > i {
   animation: var(--_motif, none);
   animation-delay: calc(var(--n, 0) * var(--_motif-step, 120ms));
 }
 
-[data-scope="dialog"][data-part="content"][data-invite-flow][data-status="close"]
-  :is([data-scope="skeleton"][data-part="item"], [data-scope="spinner"][data-part="arc"]) {
+.hub-scope-dialog.hub-part-content[data-invite-flow][data-status="close"]
+  :is(.hub-scope-skeleton.hub-part-item, .hub-scope-spinner.hub-part-arc) {
   animation: none;
 }
 
 /* ------------------------------------------------------------------------------------------ */
 /* The Space's invite code                                                                     */
 
-[data-scope="invite-code"][data-part="root"] {
+.hub-scope-invite-code.hub-part-root {
   display: grid;
   gap: var(--hub-space-2);
   min-width: 0;
 }
 
-[data-scope="invite-code"]:is([data-part="loading"], [data-part="empty"]) {
+.hub-scope-invite-code:is(.hub-part-loading, .hub-part-empty) {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -398,11 +398,11 @@
   min-block-size: var(--hub-space-12);
 }
 
-[data-scope="invite-code"][data-part="loading"] {
+.hub-scope-invite-code.hub-part-loading {
   justify-content: center;
 }
 
-[data-scope="invite-code"][data-part="card"] {
+.hub-scope-invite-code.hub-part-card {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -414,14 +414,14 @@
   background: var(--hub-surface-raised);
 }
 
-[data-scope="invite-code"][data-part="main"] {
+.hub-scope-invite-code.hub-part-main {
   display: grid;
   flex: 1 1 14rem;
   gap: var(--hub-space-2);
   min-width: 0;
 }
 
-[data-scope="invite-code"][data-part="code"] {
+.hub-scope-invite-code.hub-part-code {
   margin: 0;
   color: var(--hub-text-primary);
   font-family: var(--hub-font-mono);
@@ -434,34 +434,34 @@
   user-select: all;
 }
 
-[data-scope="invite-code"]:is([data-part="works"], [data-part="uses"]) {
+.hub-scope-invite-code:is(.hub-part-works, .hub-part-uses) {
   margin: 0;
   color: var(--hub-text-secondary);
 }
 
-[data-scope="invite-code"][data-part="actions"] {
+.hub-scope-invite-code.hub-part-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--hub-space-2);
 }
 
-[data-scope="invite-code"][data-part="message"] {
+.hub-scope-invite-code.hub-part-message {
   min-block-size: 1lh;
   margin: 0;
   color: var(--hub-text-secondary);
   font: var(--hub-type-caption);
 }
 
-[data-scope="invite-code"][data-part="message"]:empty {
+.hub-scope-invite-code.hub-part-message:empty {
   min-block-size: 0;
 }
 
-[data-scope="invite-code"][data-part="message"][role="alert"] {
+.hub-scope-invite-code.hub-part-message[role="alert"] {
   color: var(--hub-danger-ink);
 }
 
-[data-scope="invite-code"][data-part="link"] {
+.hub-scope-invite-code.hub-part-link {
   display: grid;
   gap: var(--hub-space-2);
   justify-items: start;
@@ -471,34 +471,34 @@
 /* ------------------------------------------------------------------------------------------ */
 /* Invites you sent                                                                            */
 
-[data-scope="invite-sent"][data-part="root"] {
+.hub-scope-invite-sent.hub-part-root {
   display: grid;
   gap: var(--hub-space-2);
   justify-items: start;
   min-width: 0;
 }
 
-[data-scope="invite-sent"][data-part="root"] > :not([data-scope="button"]) {
+.hub-scope-invite-sent.hub-part-root > :not(.hub-scope-button) {
   justify-self: stretch;
 }
 
-[data-scope="invite-sent"]:is([data-part="loading"], [data-part="empty"]) {
+.hub-scope-invite-sent:is(.hub-part-loading, .hub-part-empty) {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: var(--hub-space-2);
 }
 
-[data-scope="invite-sent"]:is([data-part="none"], [data-part="partial"], [data-part="message"]) {
+.hub-scope-invite-sent:is(.hub-part-none, .hub-part-partial, .hub-part-message) {
   margin: 0;
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="invite-sent"][data-part="message"][role="alert"] {
+.hub-scope-invite-sent.hub-part-message[role="alert"] {
   color: var(--hub-danger-ink);
 }
 
-[data-scope="invite-sent"][data-part="list"] {
+.hub-scope-invite-sent.hub-part-list {
   display: flex;
   flex-direction: column;
   gap: var(--hub-space-2);
@@ -507,7 +507,7 @@
   list-style: none;
 }
 
-[data-scope="invite-sent"][data-part="item"] {
+.hub-scope-invite-sent.hub-part-item {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
@@ -520,7 +520,7 @@
 }
 
 /* An invite that no longer lets anyone in steps back. */
-[data-scope="invite-sent"][data-part="item"]:is(
+.hub-scope-invite-sent.hub-part-item:is(
     [data-state="revoked"],
     [data-state="expired"],
     [data-state="unusable"],
@@ -529,12 +529,12 @@
   background: transparent;
 }
 
-[data-scope="invite-sent"][data-part="item"] > :is([data-scope="avatar"], [data-part="blank"]) {
+.hub-scope-invite-sent.hub-part-item > :is(.hub-scope-avatar, .hub-part-blank) {
   grid-column: 1;
   grid-row: 1;
 }
 
-[data-scope="invite-sent"][data-part="blank"] {
+.hub-scope-invite-sent.hub-part-blank {
   display: grid;
   place-items: center;
   width: var(--hub-control-sm);
@@ -544,35 +544,35 @@
   background: var(--hub-surface-sunken);
 }
 
-[data-scope="invite-sent"][data-part="who"] {
+.hub-scope-invite-sent.hub-part-who {
   display: grid;
   grid-column: 2;
   grid-row: 1;
   min-width: 0;
 }
 
-[data-scope="invite-sent"][data-part="name"] {
+.hub-scope-invite-sent.hub-part-name {
   color: var(--hub-text-primary);
 }
 
-[data-scope="invite-sent"]:is([data-part="state"], [data-part="delivery"]) {
+.hub-scope-invite-sent:is(.hub-part-state, .hub-part-delivery) {
   color: var(--hub-text-secondary);
 }
 
-[data-scope="invite-sent"][data-part="item"][data-state="used"] [data-part="state"],
-[data-scope="invite-sent"][data-part="delivery"][data-delivery="delivered"] {
+.hub-scope-invite-sent.hub-part-item[data-state="used"] .hub-part-state,
+.hub-scope-invite-sent.hub-part-delivery[data-delivery="delivered"] {
   color: var(--hub-positive-ink);
 }
 
-[data-scope="invite-sent"][data-part="delivery"][data-delivery="failed"] {
+.hub-scope-invite-sent.hub-part-delivery[data-delivery="failed"] {
   color: var(--hub-danger-ink);
 }
 
-[data-scope="invite-sent"][data-part="delivery"][data-delivery="unknown"] {
+.hub-scope-invite-sent.hub-part-delivery[data-delivery="unknown"] {
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="invite-sent"][data-part="code"] {
+.hub-scope-invite-sent.hub-part-code {
   grid-column: 2 / -1;
   grid-row: 2;
   margin: 0;
@@ -585,7 +585,7 @@
   user-select: all;
 }
 
-[data-scope="invite-sent"][data-part="actions"] {
+.hub-scope-invite-sent.hub-part-actions {
   display: flex;
   grid-column: 3;
   grid-row: 1;

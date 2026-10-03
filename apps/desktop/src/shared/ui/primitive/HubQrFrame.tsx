@@ -1,3 +1,4 @@
+import { anatomyClass } from "../anatomy";
 import { QRCodeSVG } from "qrcode.react";
 
 export interface HubQrFrameProps {
@@ -21,8 +22,8 @@ const QR_INK = "#000000";
  */
 export function HubQrFrame({ value, label, size = 128, className }: HubQrFrameProps) {
   return (
-    <span className={["hub-qr-frame", className].filter(Boolean).join(" ")} data-scope="qr-frame" data-part="root">
-      <span data-scope="qr-frame" data-part="code" role="img" aria-label={label} style={{ background: QR_PAPER }}>
+    <span className={anatomyClass("qr-frame", "root", ["hub-qr-frame", className].filter(Boolean).join(" "))} data-scope="qr-frame" data-part="root">
+      <span data-scope="qr-frame" data-part="code" role="img" aria-label={label} style={{ background: QR_PAPER }} className="hub-has-scope hub-scope-qr-frame hub-has-part hub-part-code">
         <QRCodeSVG value={value} size={size} bgColor={QR_PAPER} fgColor={QR_INK} marginSize={0} aria-hidden="true" />
       </span>
     </span>

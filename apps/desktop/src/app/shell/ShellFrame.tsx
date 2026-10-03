@@ -94,6 +94,7 @@ import { Brand, SearchPill } from "./TitleStrip";
 import type { SwitcherProps, SwitcherStatus } from "./useSwitcherItem";
 import { VoiceChip } from "./VoiceChip";
 import { WindowControls } from "./WindowControls";
+import { syncAnatomy, anatomyProps } from "../../shared/ui/anatomy";
 
 // ---------------------------------------------------------------------------
 // The shell-level slot contracts (design-system 2.7), completing P1A's empty
@@ -228,6 +229,7 @@ function createHosts(): RegionHosts {
     const element = document.createElement("div");
     element.dataset.scope = "shell";
     element.dataset.part = `${name}-slot`;
+    syncAnatomy(element);
     return element;
   };
   return {
@@ -249,6 +251,7 @@ function createContentHosts(): ContentHosts {
     const element = document.createElement("div");
     element.dataset.scope = "shell";
     element.dataset.part = "region-host";
+    syncAnatomy(element);
     element.dataset.host = region;
     return element;
   };
@@ -293,7 +296,11 @@ function RegionMount({
     },
     [holder, host],
   );
-  return <div ref={adopt} data-scope="shell" data-part="region-mount" data-mount={region} />;
+  return <div ref={adopt} {...anatomyProps("div", {
+        "data-scope": "shell",
+        "data-part": "region-mount",
+        "data-mount": region,
+      })} />;
 }
 
 interface MeasuredMetrics extends ShellMetrics {
@@ -760,19 +767,16 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
       <ContextColumnContext.Provider value={contextColumn}>
         <ShellDrawerContext.Provider value={drawer}>
           <RegionHostsContext.Provider value={hosts}>
-            <div
-              ref={root}
-              data-scope="shell"
-              data-part="root"
-              data-route={route}
-              data-width={metrics.width}
-              data-sysnav={metrics.compactNav ? "icons" : "labels"}
-              data-short={metrics.short ? "" : undefined}
-              data-context={
-                contextMode === "docked" && contextShown ? "docked" : contextMode === "none" ? "none" : "released"
-              }
-              data-drawer={metrics.drawer ? (drawer.open ? "open" : "closed") : undefined}
-            >
+            <div ref={root} {...anatomyProps("div", {
+        "data-scope": "shell",
+        "data-part": "root",
+        "data-route": route,
+        "data-width": metrics.width,
+        "data-sysnav": metrics.compactNav ? "icons" : "labels",
+        "data-short": metrics.short ? "" : undefined,
+        "data-context": contextMode === "docked" && contextShown ? "docked" : contextMode === "none" ? "none" : "released",
+        "data-drawer": metrics.drawer ? (drawer.open ? "open" : "closed") : undefined,
+      })} >
               <Layout
                 bannerLabel={messages.shell.regions.banner}
                 regionFrame={regionFrame}
@@ -789,7 +793,10 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
                 switcher={<SwitcherHost accountId={accountId} data={switcher} />}
                 search={<SearchPill />}
                 status={
-                  <div data-scope="shell" data-part="status">
+                  <div {...anatomyProps("div", {
+        "data-scope": "shell",
+        "data-part": "status",
+      })} >
                     <StatusPill
                       network={backend.network.state}
                       storageDegraded={backend.contentStorageDegraded}

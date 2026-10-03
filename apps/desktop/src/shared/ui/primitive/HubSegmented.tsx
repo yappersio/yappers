@@ -1,3 +1,4 @@
+import { anatomyClass, anatomyProps } from "../anatomy";
 import { useId, useRef, type HTMLAttributes, type KeyboardEvent, type ReactNode } from "react";
 import type { Transition } from "motion/react";
 
@@ -30,7 +31,9 @@ export function useIndicatorTransition(): Transition {
 export function SlidingIndicator({ group, ...attributes }: { group: string } & HTMLAttributes<HTMLSpanElement>) {
   const transition = useIndicatorTransition();
   const ref = useIndicatorSlide<HTMLSpanElement>(group, transition);
-  return <span ref={ref} style={INDICATOR_SLIDE_STYLE} {...attributes} />;
+  return <span ref={ref} style={INDICATOR_SLIDE_STYLE} {...anatomyProps("span", {
+...(attributes)
+})} />;
 }
 
 export interface HubSegmentedOption {
@@ -110,7 +113,7 @@ export function HubSegmented({
   return (
     <div
       ref={rootRef}
-      className={["hub-segmented", className].filter(Boolean).join(" ")}
+      className={anatomyClass("segmented", "root", ["hub-segmented", className].filter(Boolean).join(" "))}
       id={id}
       role="radiogroup"
       aria-label={labelledBy === undefined ? label : undefined}
@@ -136,14 +139,14 @@ export function HubSegmented({
             data-part="item"
             data-state={checked ? "checked" : "unchecked"}
             onClick={() => onValueChange(option.value)}
-            onKeyDown={(event) => handleKeyDown(event, index)}
+            onKeyDown={(event) => handleKeyDown(event, index)} className="hub-has-scope hub-scope-segmented hub-has-part hub-part-item"
           >
             {option.icon !== undefined && (
-              <span data-scope="segmented" data-part="item-icon" aria-hidden="true">
+              <span data-scope="segmented" data-part="item-icon" aria-hidden="true" className="hub-has-scope hub-scope-segmented hub-has-part hub-part-item-icon">
                 {option.icon}
               </span>
             )}
-            <span data-scope="segmented" data-part="item-label" data-type="body">
+            <span data-scope="segmented" data-part="item-label" data-type="body" className="hub-has-scope hub-scope-segmented hub-has-part hub-part-item-label">
               {option.label}
             </span>
             {checked && (
@@ -151,7 +154,7 @@ export function HubSegmented({
                 group={`segmented:${groupId}:indicator`}
                 data-scope="segmented"
                 data-part="indicator"
-                aria-hidden="true"
+                aria-hidden="true" className="hub-has-scope hub-scope-segmented hub-has-part hub-part-indicator"
               />
             )}
           </button>

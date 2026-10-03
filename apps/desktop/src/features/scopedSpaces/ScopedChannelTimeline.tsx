@@ -179,6 +179,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
           data-scope="space-message-group"
           data-part="root"
           style={{ "--person-color": personColor(group.author) } as CSSProperties}
+          className="hub-has-scope hub-scope-space-message-group hub-has-part hub-part-root"
         >
           <HubMessageGroup
             author={{ name: author.name, seed: group.author, roleLabel, color, badge }}

@@ -48,13 +48,20 @@ export function HubDeliveryTick({ state, label, description }: HubDeliveryTickPr
         role="img"
         aria-label={label}
         aria-describedby={description === undefined ? undefined : descriptionId}
+        className="hub-has-scope hub-scope-delivery-tick hub-has-part hub-part-root"
       >
-        <span data-scope="delivery-tick" data-part="box" key={state} aria-hidden="true">
+        <span data-scope="delivery-tick" data-part="box" key={state} aria-hidden="true"
+          className="hub-has-scope hub-scope-delivery-tick hub-has-part hub-part-box"
+        >
           <TickArt state={state} />
-          {tickHasDot(state) && <span data-scope="delivery-tick" data-part="dot" />}
+          {tickHasDot(state) && <span data-scope="delivery-tick" data-part="dot"
+            className="hub-has-scope hub-scope-delivery-tick hub-has-part hub-part-dot"
+          />}
         </span>
         {description !== undefined && (
-          <span id={descriptionId} data-scope="delivery-tick" data-part="description" hidden>
+          <span id={descriptionId} data-scope="delivery-tick" data-part="description" hidden
+            className="hub-has-scope hub-scope-delivery-tick hub-has-part hub-part-description"
+          >
             {description}
           </span>
         )}

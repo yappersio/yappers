@@ -13,7 +13,7 @@
 /* The filter rail: a titled column at the panel inset (the spacing standard, THEME2): the
  * section title with Clear on one line, the three selects each under its label, then Needs
  * attention under a hairline. */
-[data-scope="activity-filters"][data-part="root"] {
+.hub-scope-activity-filters.hub-part-root {
   display: flex;
   flex-direction: column;
   gap: var(--hub-gap-group);
@@ -22,7 +22,7 @@
 
 /* The title stays on one line and "Clear filters" keeps its whole label: when both do not fit
    (a wide label face, a narrow column), the button moves under the title. */
-[data-scope="activity-filters"][data-part="header"] {
+.hub-scope-activity-filters.hub-part-header {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -32,26 +32,26 @@
   padding-inline: var(--hub-space-1);
 }
 
-[data-scope="activity-filters"][data-part="title"] {
+.hub-scope-activity-filters.hub-part-title {
   flex: 1 0 auto;
   margin: 0;
   white-space: nowrap;
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="activity-filters"][data-part="header"] > [data-scope="button"][data-part="root"] {
+.hub-scope-activity-filters.hub-part-header > .hub-scope-button.hub-part-root {
   flex: none;
   margin-inline-start: auto;
 }
 
-[data-scope="activity-filters"][data-part="fields"] {
+.hub-scope-activity-filters.hub-part-fields {
   display: flex;
   flex-direction: column;
   gap: var(--hub-space-4);
   padding-inline: var(--hub-space-1);
 }
 
-[data-scope="activity-filters"][data-part="actions"] {
+.hub-scope-activity-filters.hub-part-actions {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -63,7 +63,7 @@
 /* ------------------------------------------------------------------ */
 /* Header (S). */
 
-[data-scope="activity-header"][data-part="root"] {
+.hub-scope-activity-header.hub-part-root {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -72,14 +72,14 @@
   inline-size: 100%;
 }
 
-[data-scope="activity-header"][data-part="title"] {
+.hub-scope-activity-header.hub-part-title {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-[data-scope="activity-header"][data-part="status"] {
+.hub-scope-activity-header.hub-part-status {
   display: flex;
   flex: 0 1 auto;
   align-items: center;
@@ -92,14 +92,14 @@
  * header's edge; `HubStatus`'s own stable-width label stack (primitives.css,
  * 6.39) is otherwise unchanged, so every other status pill in the app keeps
  * its default, roomier layout. */
-[data-scope="activity-header"][data-part="status"] [data-scope="status"][data-part="root"] {
+.hub-scope-activity-header.hub-part-status .hub-scope-status.hub-part-root {
   min-width: 0;
 }
-[data-scope="activity-header"][data-part="status"] [data-scope="status"][data-part="label"] {
+.hub-scope-activity-header.hub-part-status .hub-scope-status.hub-part-label {
   min-width: 0;
   overflow: hidden;
 }
-[data-scope="activity-header"][data-part="status"] [data-scope="status"][data-part="label"] > * {
+.hub-scope-activity-header.hub-part-status .hub-scope-status.hub-part-label > * {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -109,7 +109,7 @@
  * for the network-state text beside it: the text wins the space, never
  * clipped without indication (design-system 10.16). */
 @container hub-stage (width < 820px) {
-  [data-scope="activity-traffic"][data-part="root"] {
+  .hub-scope-activity-traffic.hub-part-root {
     display: none;
   }
 }
@@ -117,49 +117,49 @@
 /* ------------------------------------------------------------------ */
 /* Traffic motif: 240 x 48, static except its one-shot pulses. */
 
-[data-scope="activity-traffic"][data-part="root"] {
+.hub-scope-activity-traffic.hub-part-root {
   position: relative;
   inline-size: 240px;
   block-size: 48px;
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="activity-traffic"][data-part="root"] svg {
+.hub-scope-activity-traffic.hub-part-root svg {
   inline-size: 100%;
   block-size: 100%;
   overflow: visible;
 }
 
-[data-scope="activity-traffic"] [data-part="arc"],
-[data-scope="activity-traffic"] [data-part="rail"],
-[data-scope="activity-traffic"] [data-part="scale"],
-[data-scope="activity-traffic"] [data-part="wire"],
-[data-scope="activity-traffic"] [data-part="log-rule"] {
+.hub-scope-activity-traffic .hub-part-arc,
+.hub-scope-activity-traffic .hub-part-rail,
+.hub-scope-activity-traffic .hub-part-scale,
+.hub-scope-activity-traffic .hub-part-wire,
+.hub-scope-activity-traffic .hub-part-log-rule {
   fill: none;
   stroke: currentColor;
   stroke-width: 1.5;
   opacity: 0.55;
 }
 
-[data-scope="activity-traffic"] [data-part="station"] {
+.hub-scope-activity-traffic .hub-part-station {
   fill: currentColor;
   opacity: 0.6;
 }
 
-[data-scope="activity-traffic"] [data-part="tick"] {
+.hub-scope-activity-traffic .hub-part-tick {
   stroke: currentColor;
   stroke-width: 1.5;
   opacity: 0.4;
 }
 
-[data-scope="activity-traffic"] [data-part="log-cell"] {
+.hub-scope-activity-traffic .hub-part-log-cell {
   fill: none;
   stroke: currentColor;
   stroke-width: 1;
   opacity: 0.3;
 }
 
-[data-scope="activity-traffic"] [data-part="pulse"] {
+.hub-scope-activity-traffic .hub-part-pulse {
   position: absolute;
   inset-block-start: 0;
   inset-inline-start: 0;
@@ -170,7 +170,7 @@
   offset-distance: 0%;
 }
 
-[data-scope="activity-traffic"][data-motion-paused="hidden"] [data-part="pulse"] {
+.hub-scope-activity-traffic[data-motion-paused="hidden"] .hub-part-pulse {
   animation-play-state: paused;
 }
 
@@ -181,7 +181,7 @@
 /* One row (THEME2): the direction mark, who (and what, in words, under it), the state and the
  * time, all left-aligned. In the stream the state and time sit in fixed columns so every row
  * lines up; the status pill's narrow sidebar keeps them at their own width. */
-[data-scope="activity-row"][data-part="root"] {
+.hub-scope-activity-row.hub-part-root {
   display: grid;
   grid-template-columns: 32px minmax(0, 1fr) auto auto;
   align-items: center;
@@ -194,21 +194,21 @@
   transition: background var(--hub-motion-micro) var(--hub-ease-standard);
 }
 
-.activity-row-trigger:hover > [data-scope="activity-row"][data-part="root"]:not([data-selected]),
-.activity-row-trigger:focus-visible > [data-scope="activity-row"][data-part="root"]:not([data-selected]) {
+.activity-row-trigger:hover > .hub-scope-activity-row.hub-part-root:not([data-selected]),
+.activity-row-trigger:focus-visible > .hub-scope-activity-row.hub-part-root:not([data-selected]) {
   background: var(--hub-surface-nav-hover);
 }
 
-[data-scope="activity-row"][data-part="root"][data-selected] {
+.hub-scope-activity-row.hub-part-root[data-selected] {
   background: var(--hub-surface-selected);
   box-shadow: var(--hub-surface-selected-edge);
 }
 
-[data-scope="activity-row"][data-part="root"][data-attention] {
+.hub-scope-activity-row.hub-part-root[data-attention] {
   color: var(--hub-text-accent);
 }
 
-[data-scope="activity-row"][data-part="direction"] {
+.hub-scope-activity-row.hub-part-direction {
   display: grid;
   place-items: center;
   inline-size: 32px;
@@ -218,7 +218,7 @@
   color: var(--hub-text-secondary);
 }
 
-[data-scope="activity-row"][data-part="summary"] {
+.hub-scope-activity-row.hub-part-summary {
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -226,22 +226,22 @@
   overflow: hidden;
 }
 
-[data-scope="activity-row"][data-part="summary"] strong,
-[data-scope="activity-row"][data-part="summary"] span {
+.hub-scope-activity-row.hub-part-summary strong,
+.hub-scope-activity-row.hub-part-summary span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-[data-scope="activity-row"][data-part="summary"] strong {
+.hub-scope-activity-row.hub-part-summary strong {
   color: var(--hub-text-primary);
 }
 
-[data-scope="activity-row"][data-part="summary"] span {
+.hub-scope-activity-row.hub-part-summary span {
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="activity-row"][data-part="state"] {
+.hub-scope-activity-row.hub-part-state {
   display: flex;
   align-items: center;
   gap: var(--hub-space-1-5);
@@ -251,67 +251,67 @@
   white-space: nowrap;
 }
 
-[data-scope="activity-row"][data-part="state"] > span {
+.hub-scope-activity-row.hub-part-state > span {
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-[data-scope="activity-row"][data-part="root"][data-tone="success"]
-  [data-part="state"] {
+.hub-scope-activity-row.hub-part-root[data-tone="success"]
+  .hub-part-state {
   color: var(--hub-positive-ink);
 }
 
-[data-scope="activity-row"][data-part="root"][data-attention]
-  [data-part="state"] {
+.hub-scope-activity-row.hub-part-root[data-attention]
+  .hub-part-state {
   color: var(--hub-danger-ink);
 }
 
-.activity-list [data-scope="activity-row"][data-part="root"] {
+.activity-list .hub-scope-activity-row.hub-part-root {
   grid-template-columns: 32px minmax(0, 1fr) minmax(6rem, 9rem) minmax(6rem, 8rem);
 }
 
 /* A content-transfer row has no state column: its time still lands in the time column. */
-[data-scope="activity-row"][data-part="root"][data-kind="provider"] > [data-part="time"] {
+.hub-scope-activity-row.hub-part-root[data-kind="provider"] > .hub-part-time {
   grid-column: -2;
 }
 
 /* The status pill's sidebar is one narrow column: four columns crushed the name to nothing and
    pushed the time past the edge. Here the name and its kind take the row, and the state and the
    time share the line under them. */
-.activity-sidebar .activity-list [data-scope="activity-row"][data-part="root"] {
+.activity-sidebar .activity-list .hub-scope-activity-row.hub-part-root {
   grid-template-columns: 32px max-content minmax(0, 1fr);
   column-gap: var(--hub-space-2-5);
   row-gap: var(--hub-space-0-5);
   padding-inline: var(--hub-space-1);
 }
 
-.activity-sidebar [data-scope="activity-row"][data-part="direction"] {
+.activity-sidebar .hub-scope-activity-row.hub-part-direction {
   grid-area: 1 / 1 / span 2;
 }
 
-.activity-sidebar [data-scope="activity-row"][data-part="summary"] {
+.activity-sidebar .hub-scope-activity-row.hub-part-summary {
   grid-area: 1 / 2 / auto / -1;
 }
 
-.activity-sidebar [data-scope="activity-row"][data-part="state"] {
+.activity-sidebar .hub-scope-activity-row.hub-part-state {
   grid-area: 2 / 2;
 }
 
-.activity-sidebar [data-scope="activity-row"][data-part="time"] {
+.activity-sidebar .hub-scope-activity-row.hub-part-time {
   grid-area: 2 / 3;
 }
 
 /* Everything under the name is a caption here, so the state and the time fit whole. */
-.activity-sidebar [data-scope="activity-row"]:is([data-part="state"], [data-part="time"]),
-.activity-sidebar [data-scope="activity-row"][data-part="summary"] span {
+.activity-sidebar .hub-scope-activity-row:is(.hub-part-state, .hub-part-time),
+.activity-sidebar .hub-scope-activity-row.hub-part-summary span {
   font: var(--hub-type-caption);
 }
 
-.activity-sidebar [data-scope="activity-row"][data-part="root"][data-kind="provider"] > [data-part="time"] {
+.activity-sidebar .hub-scope-activity-row.hub-part-root[data-kind="provider"] > .hub-part-time {
   grid-column: 2 / -1;
 }
 
-[data-scope="activity-row"][data-part="time"] {
+.hub-scope-activity-row.hub-part-time {
   min-width: 0;
   overflow: hidden;
   color: var(--hub-text-tertiary);
@@ -355,21 +355,21 @@
 }
 
 .activity-waiting-group { border-block-end: var(--hub-line-width) solid var(--hub-line-subtle); }
-.activity-waiting-group [data-scope="disclosure"][data-part="trigger"] { inline-size: 100%; text-align: start; }
+.activity-waiting-group .hub-scope-disclosure.hub-part-trigger { inline-size: 100%; text-align: start; }
 .activity-waiting-summary { display: grid; gap: var(--hub-space-1); overflow-wrap: anywhere; }
 .activity-waiting-summary strong { color: var(--hub-text-primary); }
 .activity-waiting-summary [data-type="caption"], .activity-waiting-scope { color: var(--hub-text-tertiary); }
 .activity-waiting-scope { margin-block: var(--hub-space-2); }
-.activity-waiting-group [data-part="content-inner"] { padding-inline-start: var(--hub-space-4); }
-.activity-route [data-scope="activity-row"][data-part="summary"] [data-part="reason"] {
+.activity-waiting-group .hub-part-content-inner { padding-inline-start: var(--hub-space-4); }
+.activity-route .hub-scope-activity-row.hub-part-summary .hub-part-reason {
   white-space: normal; overflow-wrap: anywhere; color: var(--hub-text-secondary);
 }
 @container hub-stage (width < 640px) {
-  .activity-route [data-scope="activity-row"][data-part="root"] { grid-template-columns: 32px minmax(0, 1fr); }
-  .activity-route [data-scope="activity-row"][data-part="direction"] { grid-area: 1 / 1 / span 3; }
-  .activity-route [data-scope="activity-row"][data-part="summary"] { grid-area: 1 / 2; }
-  .activity-route [data-scope="activity-row"][data-part="state"] { grid-area: 2 / 2; }
-  .activity-route [data-scope="activity-row"][data-part="time"] { grid-area: 3 / 2; }
+  .activity-route .hub-scope-activity-row.hub-part-root { grid-template-columns: 32px minmax(0, 1fr); }
+  .activity-route .hub-scope-activity-row.hub-part-direction { grid-area: 1 / 1 / span 3; }
+  .activity-route .hub-scope-activity-row.hub-part-summary { grid-area: 1 / 2; }
+  .activity-route .hub-scope-activity-row.hub-part-state { grid-area: 2 / 2; }
+  .activity-route .hub-scope-activity-row.hub-part-time { grid-area: 3 / 2; }
 }
 
 .activity-filter-empty {

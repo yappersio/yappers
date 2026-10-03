@@ -1,3 +1,4 @@
+import { anatomyClass } from "../anatomy";
 import { useId, type ReactNode } from "react";
 
 import { HubSpinner } from "./HubSpinner";
@@ -43,7 +44,7 @@ export function HubSwitch({
   return (
     <label
       htmlFor={id}
-      className={["hub-switch", className].filter(Boolean).join(" ")}
+      className={anatomyClass("switch", "root", ["hub-switch", className].filter(Boolean).join(" "))}
       data-scope="switch"
       data-part="root"
       data-size={size}
@@ -67,23 +68,23 @@ export function HubSwitch({
           // Busy: the value is controlled, so ignoring the change lets React
           // restore it; the input keeps focus (native disabled would drop it).
           if (!busy) onCheckedChange(event.target.checked);
-        }}
+        }} className="hub-has-scope hub-scope-switch hub-has-part hub-part-input"
       />
-      <span data-scope="switch" data-part="track" data-state={state} aria-hidden="true">
-        <span data-scope="switch" data-part="thumb" data-state={state}>
-          <span data-scope="switch" data-part="thumb-icon" />
+      <span data-scope="switch" data-part="track" data-state={state} aria-hidden="true" className="hub-has-scope hub-scope-switch hub-has-part hub-part-track">
+        <span data-scope="switch" data-part="thumb" data-state={state} className="hub-has-scope hub-scope-switch hub-has-part hub-part-thumb">
+          <span data-scope="switch" data-part="thumb-icon" className="hub-has-scope hub-scope-switch hub-has-part hub-part-thumb-icon" />
           {busy && (
-            <span data-scope="switch" data-part="busy-indicator">
+            <span data-scope="switch" data-part="busy-indicator" className="hub-has-scope hub-scope-switch hub-has-part hub-part-busy-indicator">
               <HubSpinner size={12} />
             </span>
           )}
         </span>
       </span>
-      <span id={labelId} data-scope="switch" data-part="label" data-type="body">
+      <span id={labelId} data-scope="switch" data-part="label" data-type="body" className="hub-has-scope hub-scope-switch hub-has-part hub-part-label">
         {label}
       </span>
       {description !== undefined && (
-        <span id={descriptionId} data-scope="switch" data-part="description" data-type="caption">
+        <span id={descriptionId} data-scope="switch" data-part="description" data-type="caption" className="hub-has-scope hub-scope-switch hub-has-part hub-part-description">
           {description}
         </span>
       )}

@@ -74,15 +74,25 @@ export function ShortCodeCard({
   const text = messages.shortCodes;
   const copyCode = useCopyAction(text.copied);
   return (
-    <div data-scope="short-code" data-part="root" data-kind={kind}>
-      <div data-scope="short-code" data-part="main">
-        <p data-scope="short-code" data-part="code" translate="no">
+    <div data-scope="short-code" data-part="root" data-kind={kind}
+      className="hub-has-scope hub-scope-short-code hub-has-part hub-part-root"
+    >
+      <div data-scope="short-code" data-part="main"
+        className="hub-has-scope hub-scope-short-code hub-has-part hub-part-main"
+      >
+        <p data-scope="short-code" data-part="code" translate="no"
+          className="hub-has-scope hub-scope-short-code hub-has-part hub-part-code"
+        >
           {code}
         </p>
-        <p data-scope="short-code" data-part="caption" data-type="caption">
+        <p data-scope="short-code" data-part="caption" data-type="caption"
+          className="hub-has-scope hub-scope-short-code hub-has-part hub-part-caption"
+        >
           {caption}
         </p>
-        <div data-scope="short-code" data-part="actions">
+        <div data-scope="short-code" data-part="actions"
+          className="hub-has-scope hub-scope-short-code hub-has-part hub-part-actions"
+        >
           <HubButton
             type="button"
             variant="primary"
@@ -97,7 +107,9 @@ export function ShortCodeCard({
           </HubButton>
           {actions}
         </div>
-        <p data-scope="short-code" data-part="message" role="status">
+        <p data-scope="short-code" data-part="message" role="status"
+          className="hub-has-scope hub-scope-short-code hub-has-part hub-part-message"
+        >
           {copyCode.state === "failed" ? text.copyFailed : null}
         </p>
       </div>

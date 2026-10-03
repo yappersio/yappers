@@ -43,13 +43,16 @@ export function DevicesRoute({
       <>
         <DevicesNav devices={[]} selected={null} onSelect={() => undefined} />
         <StageHeaderSlot>
-          <div data-scope="devices-header" data-part="root">
+          <div data-scope="devices-header" data-part="root"
+            className="hub-has-scope hub-scope-devices-header hub-has-part hub-part-root"
+          >
             <h1
               data-stage-heading=""
               id="devices-heading"
               data-scope="devices-header"
               data-part="title"
               data-type="channel-title"
+              className="hub-has-scope hub-scope-devices-header hub-has-part hub-part-title"
             >
               {messages.devices.title}
             </h1>
@@ -127,20 +130,25 @@ export function DevicesRoute({
     <>
       <DevicesNav devices={projection.devices} selected={selectedTarget} onSelect={inspect} />
       <StageHeaderSlot>
-        <div data-scope="devices-header" data-part="root">
+        <div data-scope="devices-header" data-part="root"
+          className="hub-has-scope hub-scope-devices-header hub-has-part hub-part-root"
+        >
           <h1
             data-stage-heading=""
             id="devices-heading"
             data-scope="devices-header"
             data-part="title"
             data-type="channel-title"
+            className="hub-has-scope hub-scope-devices-header hub-has-part hub-part-title"
           >
             {messages.devices.title}
           </h1>
           {/* With only this device, the empty state below holds the one Pair action (THEME2: never
               the same button twice on one screen). */}
           {!onlyThisDevice && (
-            <div data-scope="devices-header" data-part="actions">
+            <div data-scope="devices-header" data-part="actions"
+              className="hub-has-scope hub-scope-devices-header hub-has-part hub-part-actions"
+            >
               {primaryAction}
             </div>
           )}

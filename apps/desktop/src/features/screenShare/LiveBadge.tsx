@@ -31,8 +31,12 @@ export function LiveBadge({
   const text = messages.screenShare;
   const parts = (
     <>
-      <span data-scope="live-badge" data-part="dot" aria-hidden="true" />
-      <span data-scope="live-badge" data-part="label" aria-hidden="true">
+      <span data-scope="live-badge" data-part="dot" aria-hidden="true"
+        className="hub-has-scope hub-scope-live-badge hub-has-part hub-part-dot"
+      />
+      <span data-scope="live-badge" data-part="label" aria-hidden="true"
+        className="hub-has-scope hub-scope-live-badge hub-has-part hub-part-label"
+      >
         {text.liveBadge}
       </span>
     </>
@@ -47,6 +51,7 @@ export function LiveBadge({
         data-size={size}
         role="img"
         aria-label={label ?? text.liveBadgeLabel(name)}
+        className="hub-has-scope hub-scope-live-badge hub-has-part hub-part-root"
       >
         {parts}
       </span>
@@ -62,9 +67,12 @@ export function LiveBadge({
         data-size={size}
         role="img"
         aria-label={text.watchingNow(name)}
+        className="hub-has-scope hub-scope-live-badge hub-has-part hub-part-root"
       >
         {parts}
-        <span data-scope="live-badge" data-part="eye" aria-hidden="true">
+        <span data-scope="live-badge" data-part="eye" aria-hidden="true"
+          className="hub-has-scope hub-scope-live-badge hub-has-part hub-part-eye"
+        >
           <Eye size={size === "sm" ? 11 : 13} />
         </span>
       </span>
@@ -87,9 +95,12 @@ export function LiveBadge({
           event.stopPropagation();
           if (mode === "watch") onWatch?.();
         }}
+        className="hub-has-scope hub-scope-live-badge hub-has-part hub-part-root"
       >
         {parts}
-        <span data-scope="live-badge" data-part="action" aria-hidden="true">
+        <span data-scope="live-badge" data-part="action" aria-hidden="true"
+          className="hub-has-scope hub-scope-live-badge hub-has-part hub-part-action"
+        >
           {text.watch}
         </span>
       </button>

@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../../ui/anatomy";
 // Aperture's delivery tick (design-system 4.3 "Delivery tick"; the mockup's
 // `.tick`): lucide's check when sent; delivered, the check slides 2 units
 // left while the second stroke comes in beside it (lucide's check-check),
@@ -20,16 +21,18 @@ const EASE_OUT = "cubic-bezier(0.22, 0.8, 0.24, 1)";
 function Stroke({ d, part }: { d: string; part: string }) {
   return (
     <svg
-      data-scope="delivery-tick"
-      data-part={part}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      focusable="false"
-      aria-hidden="true"
+      {...anatomyProps("svg", {
+"data-scope": "delivery-tick",
+"data-part": part,
+"viewBox": "0 0 24 24",
+"fill": "none",
+"stroke": "currentColor",
+"strokeWidth": "2",
+"strokeLinecap": "round",
+"strokeLinejoin": "round",
+"focusable": "false",
+"aria-hidden": "true"
+})}
     >
       <path d={d} />
     </svg>
@@ -64,14 +67,14 @@ export function DeliveryTickArt({ state }: { state: DeliveryTickState }) {
   }, [reduced, state]);
 
   if (state === "sending" || state === "queued") {
-    return <Clock aria-hidden="true" focusable={false} data-scope="delivery-tick" data-part="glyph" data-state={state} />;
+    return <Clock aria-hidden="true" focusable={false} data-scope="delivery-tick" data-part="glyph" data-state={state} className="hub-has-scope hub-scope-delivery-tick hub-has-part hub-part-glyph" />;
   }
   if (state === "failed") {
-    return <CircleAlert aria-hidden="true" focusable={false} data-scope="delivery-tick" data-part="glyph" data-state={state} />;
+    return <CircleAlert aria-hidden="true" focusable={false} data-scope="delivery-tick" data-part="glyph" data-state={state} className="hub-has-scope hub-scope-delivery-tick hub-has-part hub-part-glyph" />;
   }
   const delivered = state === "delivered";
   return (
-    <span ref={root} data-scope="delivery-tick" data-part="glyph" data-state={state} aria-hidden="true">
+    <span ref={root} data-scope="delivery-tick" data-part="glyph" data-state={state} aria-hidden="true" className="hub-has-scope hub-scope-delivery-tick hub-has-part hub-part-glyph">
       <Stroke part="first" d="M20 6 9 17l-5-5" />
       {delivered && <Stroke part="second" d="M13 16l1.5 1.5L22 10" />}
     </span>

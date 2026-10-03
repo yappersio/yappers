@@ -76,6 +76,7 @@ export function Barcode({ seed, width, height }: { seed: string; width: number; 
       shapeRendering="crispEdges"
       aria-hidden="true"
       focusable="false"
+      className="hub-has-scope hub-scope-relay-barcode hub-has-part hub-part-root"
     >
       <path d={d} fill="currentColor" />
     </svg>
@@ -87,7 +88,9 @@ export function Texture(props: DecorSlotProps["Texture"]) {
   if (props.kind === "barcode") return <Barcode seed={props.seed} width={props.width} height={props.height} />;
   if (props.kind === "grain") {
     return (
-      <svg data-scope="relay-texture" data-part="root" data-kind="grain" data-decor="" aria-hidden="true" focusable="false">
+      <svg data-scope="relay-texture" data-part="root" data-kind="grain" data-decor="" aria-hidden="true" focusable="false"
+        className="hub-has-scope hub-scope-relay-texture hub-has-part hub-part-root"
+      >
         <filter id={filter}>
           <feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves={2} stitchTiles="stitch" />
           <feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 0.7 0" />
@@ -96,5 +99,7 @@ export function Texture(props: DecorSlotProps["Texture"]) {
       </svg>
     );
   }
-  return <span data-scope="relay-texture" data-part="root" data-kind={props.kind} data-decor="" aria-hidden="true" />;
+  return <span data-scope="relay-texture" data-part="root" data-kind={props.kind} data-decor="" aria-hidden="true"
+    className="hub-has-scope hub-scope-relay-texture hub-has-part hub-part-root"
+  />;
 }

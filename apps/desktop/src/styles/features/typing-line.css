@@ -7,7 +7,7 @@
  * reduced motion). Only opacity and transform move.
  */
 
-[data-scope="typing-line"][data-part="root"] {
+.hub-scope-typing-line.hub-part-root {
   display: flex;
   align-items: center;
   min-inline-size: 0;
@@ -20,7 +20,7 @@
   pointer-events: none;
 }
 
-[data-scope="typing-line"][data-part="who"] {
+.hub-scope-typing-line.hub-part-who {
   display: inline-flex;
   align-items: center;
   gap: var(--hub-space-2);
@@ -33,31 +33,31 @@
     transform var(--hub-motion-utility) var(--hub-ease-standard);
 }
 
-[data-scope="typing-line"][data-state="on"] > [data-part="who"] {
+.hub-scope-typing-line[data-state="on"] > .hub-part-who {
   opacity: 1;
   transform: none;
 }
 
-[data-scope="typing-line"][data-part="text"] {
+.hub-scope-typing-line.hub-part-text {
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-[data-scope="typing-line"][data-part="text"] b {
+.hub-scope-typing-line.hub-part-text b {
   color: var(--hub-text-secondary);
   font-weight: 600;
 }
 
-[data-scope="typing-line"][data-part="indicator"] {
+.hub-scope-typing-line.hub-part-indicator {
   display: inline-flex;
   flex: none;
   align-items: center;
   gap: 3px;
 }
 
-[data-scope="typing-line"] [data-part="dot"] {
+.hub-scope-typing-line .hub-part-dot {
   flex: none;
   inline-size: 4px;
   block-size: 4px;
@@ -66,17 +66,17 @@
   animation: hub-typing-wave 1.1s ease-in-out infinite;
 }
 
-[data-scope="typing-line"] [data-part="dot"]:nth-child(2) {
+.hub-scope-typing-line .hub-part-dot:nth-child(2) {
   animation-delay: 0.15s;
 }
 
-[data-scope="typing-line"] [data-part="dot"]:nth-child(3) {
+.hub-scope-typing-line .hub-part-dot:nth-child(3) {
   animation-delay: 0.3s;
 }
 
 /* A line that is not shown moves nothing. */
-[data-scope="typing-line"][data-state="off"] [data-part="dot"],
-[data-scope="typing-line"][data-state="off"] [data-part="indicator"]::after {
+.hub-scope-typing-line[data-state="off"] .hub-part-dot,
+.hub-scope-typing-line[data-state="off"] .hub-part-indicator::after {
   animation-play-state: paused;
 }
 

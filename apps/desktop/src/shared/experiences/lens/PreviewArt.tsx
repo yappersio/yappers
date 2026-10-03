@@ -40,6 +40,7 @@ export function PreviewArt({ look }: { look: "lens-light" | "lens-dark" | LookId
       focusable="false"
       viewBox="0 0 240 150"
       preserveAspectRatio="xMidYMid slice"
+      className="hub-has-scope hub-scope-preview-art hub-has-part hub-part-root"
     >
       <rect x="0" y="0" width="240" height="150" style={fill("--hub-bg-window")} />
 

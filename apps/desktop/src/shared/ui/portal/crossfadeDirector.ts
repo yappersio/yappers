@@ -12,6 +12,7 @@ import { placesEqual } from "../../../state/appearance/spaceArtStore";
 import type { PortalContext, PortalDirector, PortalRequest, PreparedPortal } from "../../theme/themePack";
 import { choreograph, type Choreography, type LayerAnimation } from "../motion/choreograph";
 import { PORTAL_LAYER_ATTRIBUTE } from "./types";
+import { syncAnatomy } from "../anatomy";
 
 /** Each phase's fade (design-system 5.3.6). */
 export const CROSSFADE_MS = 200;
@@ -45,15 +46,18 @@ export function buildCaption(doc: Document, to: PortalRequest["to"]): HTMLElemen
   caption.setAttribute("aria-hidden", "true");
   caption.dataset.scope = "portal";
   caption.dataset.part = "caption";
+  syncAnatomy(caption);
   if (to.code !== undefined) {
     const code = doc.createElement("span");
     code.dataset.part = "caption-code";
+    syncAnatomy(code);
     code.dataset.type = "kicker";
     code.textContent = to.code;
     caption.append(code);
   }
   const label = doc.createElement("span");
   label.dataset.part = "caption-label";
+  syncAnatomy(label);
   label.dataset.type = "page-title";
   label.dataset.truncate = "";
   label.textContent = to.label;

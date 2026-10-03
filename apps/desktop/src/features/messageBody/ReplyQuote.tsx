@@ -117,9 +117,9 @@ export function ReplyQuoteView({ facts, color, onJump, busy }: ReplyQuoteViewPro
   const text = messages.messageBody.reply;
   if (facts.state !== "available") {
     return (
-      <div data-scope="reply-quote" data-part="root" data-state={facts.state}>
-        <span data-scope="reply-quote" data-part="connector" aria-hidden="true" />
-        <span data-scope="reply-quote" data-part="note" data-type="caption">
+      <div data-scope="reply-quote" data-part="root" data-state={facts.state} className="hub-has-scope hub-scope-reply-quote hub-has-part hub-part-root">
+        <span data-scope="reply-quote" data-part="connector" aria-hidden="true" className="hub-has-scope hub-scope-reply-quote hub-has-part hub-part-connector" />
+        <span data-scope="reply-quote" data-part="note" data-type="caption" className="hub-has-scope hub-scope-reply-quote hub-has-part hub-part-note">
           {facts.state === "deleted" ? text.deleted : text.missing}
         </span>
       </div>
@@ -129,12 +129,12 @@ export function ReplyQuoteView({ facts, color, onJump, busy }: ReplyQuoteViewPro
     facts.excerpt !== "" ? facts.excerpt : facts.hasAttachments ? text.attachment : text.noText;
   const content = (
     <>
-      <span data-scope="reply-quote" data-part="connector" aria-hidden="true" />
+      <span data-scope="reply-quote" data-part="connector" aria-hidden="true" className="hub-has-scope hub-scope-reply-quote hub-has-part hub-part-connector" />
       <span
         data-scope="reply-quote"
         data-part="name"
         data-truncate=""
-        lang={userTextLang(facts.authorName)}
+        lang={userTextLang(facts.authorName)} className="hub-has-scope hub-scope-reply-quote hub-has-part hub-part-name"
       >
         {facts.authorName}
       </span>
@@ -143,7 +143,7 @@ export function ReplyQuoteView({ facts, color, onJump, busy }: ReplyQuoteViewPro
         data-part="excerpt"
         data-truncate=""
         data-empty={facts.excerpt === "" ? "" : undefined}
-        dir="auto"
+        dir="auto" className="hub-has-scope hub-scope-reply-quote hub-has-part hub-part-excerpt"
       >
         {excerpt}
       </span>
@@ -152,7 +152,7 @@ export function ReplyQuoteView({ facts, color, onJump, busy }: ReplyQuoteViewPro
           aria-hidden="true"
           focusable={false}
           data-scope="reply-quote"
-          data-part="attachment"
+          data-part="attachment" className="hub-has-scope hub-scope-reply-quote hub-has-part hub-part-attachment"
         />
       )}
     </>
@@ -160,7 +160,7 @@ export function ReplyQuoteView({ facts, color, onJump, busy }: ReplyQuoteViewPro
   const style = color === undefined ? undefined : ({ "--person-color": color } as CSSProperties);
   if (onJump === null) {
     return (
-      <div data-scope="reply-quote" data-part="root" data-state="available" style={style}>
+      <div data-scope="reply-quote" data-part="root" data-state="available" style={style} className="hub-has-scope hub-scope-reply-quote hub-has-part hub-part-root">
         {content}
       </div>
     );
@@ -175,7 +175,7 @@ export function ReplyQuoteView({ facts, color, onJump, busy }: ReplyQuoteViewPro
       data-state="available"
       data-actionable=""
       style={style}
-      onClick={onJump}
+      onClick={onJump} className="hub-has-scope hub-scope-reply-quote hub-has-part hub-part-root"
     >
       {content}
     </button>

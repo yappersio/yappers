@@ -6,51 +6,51 @@
  */
 
 /* Open Sky: .grp 38 px + 16, padding-inline 22 */
-.hub-exp-sky [data-chat-surface] [data-scope="blocked-messages"][data-part="root"] {
+.hub-exp-sky [data-chat-surface] .hub-scope-blocked-messages.hub-part-root {
   --hub-message-avatar: 38px;
   --hub-message-gap: 16px;
   --hub-message-pad-inline: 22px;
 }
 
 /* Night Transit: .grp 36 px + 12, padding-inline 22 */
-.hub-exp-night [data-chat-surface] [data-scope="blocked-messages"][data-part="root"] {
+.hub-exp-night [data-chat-surface] .hub-scope-blocked-messages.hub-part-root {
   --hub-message-avatar: 36px;
   --hub-message-gap: 12px;
   --hub-message-pad-inline: 22px;
 }
 
 /* Aperture: .grp 36 px + 14, padding 24 36 */
-.hub-exp-lens [data-chat-surface] [data-scope="blocked-messages"][data-part="root"] {
+.hub-exp-lens [data-chat-surface] .hub-scope-blocked-messages.hub-part-root {
   --hub-message-avatar: 36px;
   --hub-message-gap: 14px;
 
-  [data-scope="blocked-messages"][data-part="bar"] {
+  .hub-scope-blocked-messages.hub-part-bar {
     padding-inline: 24px 36px;
   }
 }
 
 /* Horizon: .grp 40 px + 14, padding-inline 22 */
-.hub-exp-horizon [data-chat-surface] [data-scope="blocked-messages"][data-part="root"] {
+.hub-exp-horizon [data-chat-surface] .hub-scope-blocked-messages.hub-part-root {
   --hub-message-avatar: 40px;
   --hub-message-gap: 14px;
   --hub-message-pad-inline: 22px;
 }
 
 /* Pixel City: .grp 36 px + 14, padding-inline 24 */
-.hub-exp-pixel [data-chat-surface] [data-scope="blocked-messages"][data-part="root"] {
+.hub-exp-pixel [data-chat-surface] .hub-scope-blocked-messages.hub-part-root {
   --hub-message-avatar: 36px;
   --hub-message-gap: 14px;
   --hub-message-pad-inline: 24px;
 }
 
 /* Relay: .grp 35 px + 14, padding-inline 24; the words in .day's micro mono caps */
-.hub-exp-relay [data-chat-surface] [data-scope="blocked-messages"][data-part="root"] {
+.hub-exp-relay [data-chat-surface] .hub-scope-blocked-messages.hub-part-root {
   --hub-message-avatar: 35px;
   --hub-message-gap: 14px;
   --hub-message-pad-inline: 24px;
 }
 
-.hub-exp-relay [data-scope="blocked-messages"][data-part="label"] {
+.hub-exp-relay .hub-scope-blocked-messages.hub-part-label {
   --_t: var(--hub-type-micro);
   --_s: var(--hub-type-micro-stretch);
   --_k: var(--hub-type-micro-tracking);
@@ -59,7 +59,7 @@
 
 /* Relay's voice notice: the .role.micro tag (square outline, 8.5 px mono caps) in the danger
    tone, as its RELAYED tag carries the warning one */
-.hub-exp-relay [data-scope="voice-blocked"][data-part="root"] {
+.hub-exp-relay .hub-scope-voice-blocked.hub-part-root {
   gap: 4px;
   padding: 3px 4px 2px;
   border-radius: 0;
@@ -68,7 +68,7 @@
   color: var(--hub-danger);
 }
 
-.hub-exp-relay [data-scope="voice-blocked"][data-part="label"] {
+.hub-exp-relay .hub-scope-voice-blocked.hub-part-label {
   font: 500 8.5px/1 var(--hub-font-mono);
   letter-spacing: 0.12em;
   text-transform: uppercase;

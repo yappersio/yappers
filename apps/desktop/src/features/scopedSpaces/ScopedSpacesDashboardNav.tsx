@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../shared/ui/anatomy";
 import { Hash, Lock, Volume2 } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
 import { Link } from "react-router";
@@ -39,10 +40,10 @@ export function ScopedSpacesDashboardNav({ accountId, spaces, voice, loading = t
   const unknown = loading ? text.dashboardLoading : text.dashboardUnknown;
   const numbers = new Intl.NumberFormat(localeTag);
 
-  return <div data-scope="spaces-dashboard-nav" data-part="root">
+  return <div data-scope="spaces-dashboard-nav" data-part="root" className="hub-has-scope hub-scope-spaces-dashboard-nav hub-has-part hub-part-root">
     <section aria-labelledby="dashboard-nav-spaces-title">
       <h2 id="dashboard-nav-spaces-title" data-type="section-label">{text.dashboardNavSpaces}</h2>
-      <ul data-scope="spaces-dashboard-nav" data-part="spaces" aria-label={text.dashboardNavSpaces}>
+      <ul data-scope="spaces-dashboard-nav" data-part="spaces" aria-label={text.dashboardNavSpaces} className="hub-has-scope hub-scope-spaces-dashboard-nav hub-has-part hub-part-spaces">
         {ordered.map((space) => <DashboardSpaceNavRow key={space.spaceId} accountId={accountId} space={space} />)}
       </ul>
     </section>
@@ -51,15 +52,15 @@ export function ScopedSpacesDashboardNav({ accountId, spaces, voice, loading = t
       {rows.unread.length === 0 ? <p data-type="caption">
         {pending ? unknown : text.dashboardNoUnread}
       </p> :
-        <ul data-scope="spaces-dashboard-nav" data-part="channels" aria-label={text.dashboardUnreadTitle}>
+        <ul data-scope="spaces-dashboard-nav" data-part="channels" aria-label={text.dashboardUnreadTitle} className="hub-has-scope hub-scope-spaces-dashboard-nav hub-has-part hub-part-channels">
           {rows.unread.map(({ space, channel }) => <li key={`${space.spaceId}:${channel.channelId}`}>
             <ScopedDashboardChannelLink accountId={accountId} spaceId={space.spaceId}
               spaceName={space.name} channel={channel}>
-              <span data-scope="spaces-dashboard-nav" data-part="channel-name" lang={userTextLang(channel.name)}>
+              <span data-scope="spaces-dashboard-nav" data-part="channel-name" lang={userTextLang(channel.name)} className="hub-has-scope hub-scope-spaces-dashboard-nav hub-has-part hub-part-channel-name">
                 {channel.name}
               </span>
               <span data-scope="spaces-dashboard-nav" data-part="space-name" data-type="caption"
-                lang={userTextLang(space.name)}>{space.name}</span>
+                lang={userTextLang(space.name)} className="hub-has-scope hub-scope-spaces-dashboard-nav hub-has-part hub-part-space-name">{space.name}</span>
               <ScopedDashboardCounts unread={channel.unreadCount} mentions={channel.mentionCount}
                 partial={channel.mentionsPartial} />
             </ScopedDashboardChannelLink>
@@ -69,7 +70,7 @@ export function ScopedSpacesDashboardNav({ accountId, spaces, voice, loading = t
     <section aria-labelledby="dashboard-nav-voice-title">
       <h2 id="dashboard-nav-voice-title" data-type="section-label">{text.dashboardVoiceTitle}</h2>
       {rows.voice.length === 0 ? <p data-type="caption">{pending ? unknown : text.dashboardNoVoice}</p> :
-        <ul data-scope="spaces-dashboard-nav" data-part="voice" aria-label={text.dashboardVoiceTitle}>
+        <ul data-scope="spaces-dashboard-nav" data-part="voice" aria-label={text.dashboardVoiceTitle} className="hub-has-scope hub-scope-spaces-dashboard-nav hub-has-part hub-part-voice">
           {rows.voice.map(({ space, channel }) => {
             const connected = voice.connected?.spaceId === space.spaceId &&
               voice.connected.channelId === channel.channelId;
@@ -80,7 +81,7 @@ export function ScopedSpacesDashboardNav({ accountId, spaces, voice, loading = t
                   messages.voice.connectedChannel(channel.name) :
                   messages.voice.joinChannel(text.dashboardChannelInSpace(channel.name, space.name))}
                 onClick={(event) => voice.onJoin(space.spaceId, channel.channelId, event)}>
-                <span data-scope="spaces-dashboard-nav" data-part="voice-copy">
+                <span data-scope="spaces-dashboard-nav" data-part="voice-copy" className="hub-has-scope hub-scope-spaces-dashboard-nav hub-has-part hub-part-voice-copy">
                   <span lang={userTextLang(channel.name)}>{channel.name}</span>
                   <span data-type="caption" lang={userTextLang(space.name)}>{space.name}</span>
                 </span>
@@ -101,13 +102,16 @@ function DashboardSpaceNavRow({ accountId, space }: { accountId: string; space: 
   const online = space.onlineCount === null ? text.dashboardOnlineUnknown :
     text.dashboardOnline(new Intl.NumberFormat(localeTag).format(space.onlineCount));
   return <li>
-    <Link to={buildSpaceRoute(space.spaceId)} state={productLocationState(accountId)} {...prepare}
-      data-scope="spaces-dashboard-nav" data-part="space-link"
-      onClick={(event) => {
+    <Link to={buildSpaceRoute(space.spaceId)} state={productLocationState(accountId)} {...anatomyProps("a", {
+...(prepare),
+"data-scope": "spaces-dashboard-nav",
+"data-part": "space-link",
+"onClick": (event) => {
         if (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
         event.preventDefault(); travel({ spaceId: space.spaceId,
           origin: event.currentTarget.getBoundingClientRect(), keyboard: event.detail === 0 });
-      }}>
+      }
+})}>
       <HubListRow icon={<ScopedSpaceAvatar spaceId={space.spaceId} name={space.name}
         avatar={space.avatar} size="compact" />}
         label={<span lang={userTextLang(space.name)}>{space.name}</span>} meta={online}
@@ -123,7 +127,7 @@ export function ScopedDashboardCounts({ unread, mentions, partial = false }: {
 }) {
   const { localeTag, messages } = useI18n();
   const format = new Intl.NumberFormat(localeTag);
-  return <span data-scope="spaces-dashboard" data-part="badges">
+  return <span data-scope="spaces-dashboard" data-part="badges" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-badges">
     {unread !== null && unread > 0 && <><HubBadge kind="count" tone="accent" size="sm"
       value={scopedUnreadDisplay(unread, localeTag)} />
       <HubVisuallyHidden>{messages.scopedSpaces.unreadCount(scopedUnreadDisplay(unread, localeTag))}
@@ -154,16 +158,21 @@ export function ScopedDashboardChannelLink({ accountId, spaceId, spaceName, chan
     channel.mentionsPartial ? messages.scopedSpaces.dashboardMentionsPartial : null]
     .filter(Boolean).join(", ");
   return <Link to={buildSpaceChannelRoute(spaceId, channel.channelId)} state={productLocationState(accountId)}
-    {...prepare} aria-label={label} data-scope="spaces-dashboard" data-part="channel-link"
-    onClick={(event) => {
+    {...anatomyProps("a", {
+...(prepare),
+"aria-label": label,
+"data-scope": "spaces-dashboard",
+"data-part": "channel-link",
+"onClick": (event) => {
       if (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
       event.preventDefault(); travel({ spaceId, channelId: channel.channelId,
         origin: event.currentTarget.getBoundingClientRect(), keyboard: event.detail === 0 });
-    }}>
-    <span data-scope="spaces-dashboard" data-part="channel-icon" aria-hidden="true">
+    }
+})}>
+    <span data-scope="spaces-dashboard" data-part="channel-icon" aria-hidden="true" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-channel-icon">
       <GameIconWithFallback id={channel.icon} fallback={<Hash />} />
     </span>
     {children}
-    {channel.isPrivate && <Lock aria-hidden="true" data-scope="spaces-dashboard" data-part="private" />}
+    {channel.isPrivate && <Lock aria-hidden="true" data-scope="spaces-dashboard" data-part="private" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-private" />}
   </Link>;
 }

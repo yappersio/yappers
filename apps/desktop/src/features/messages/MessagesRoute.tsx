@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../shared/ui/anatomy";
 import { Paintbrush, Users } from "lucide-react";
 import {
   useCallback,
@@ -398,7 +399,7 @@ export function MessagesRoute({
       <>
         <MessagesNav accountId={accountId} document={document} contacts={contacts} active={{ type: "classic", peerAccountId: null }} />
         <StageHeaderSlot>
-          <div data-scope="messages-header" data-part="root" data-view="chooser">
+          <div data-scope="messages-header" data-part="root" data-view="chooser" className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-root">
             <h1
               ref={headingRef}
               id="messages-heading"
@@ -406,12 +407,12 @@ export function MessagesRoute({
               data-stage-heading=""
               data-scope="messages-header"
               data-part="title"
-              data-type="channel-title"
+              data-type="channel-title" className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-title"
             >
               {text.directMessages}
             </h1>
-            <div data-scope="messages-header" data-part="actions">
-              <span data-scope="channel-header" data-part="tool">
+            <div data-scope="messages-header" data-part="actions" className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-actions">
+              <span data-scope="channel-header" data-part="tool" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool">
                 <HubIconButton
                   size="md"
                   label={text.appearanceOpenClassic}
@@ -541,11 +542,13 @@ function ViewSurface({
   return (
     <section
       ref={surface.ref}
-      data-scope="messages-surface"
-      data-part="root"
-      data-view={view}
-      aria-labelledby="messages-heading"
-      {...appearanceAttributes(appearance)}
+      {...anatomyProps("section", {
+"data-scope": "messages-surface",
+"data-part": "root",
+"data-view": view,
+"aria-labelledby": "messages-heading",
+...(appearanceAttributes(appearance))
+})}
     >
       <AppearanceSurfaceProvider value={surface.context}>
         <ManagedBackgroundLayer
@@ -577,7 +580,7 @@ function Chooser({
   const navigate = useNavigate();
   if (accepted.length === 0) {
     return (
-      <div data-scope="messages-chooser" data-part="root" data-state="empty">
+      <div data-scope="messages-chooser" data-part="root" data-state="empty" className="hub-has-scope hub-scope-messages-chooser hub-has-part hub-part-root">
         <HubEmptyState
           kind="no-friends"
           size="page"
@@ -602,19 +605,19 @@ function Chooser({
     );
   }
   return (
-    <div data-scope="messages-chooser" data-part="root">
+    <div data-scope="messages-chooser" data-part="root" className="hub-has-scope hub-scope-messages-chooser hub-has-part hub-part-root">
       <HubEmptyState
         kind="no-messages-dm"
         size="panel"
         title={text.choosePerson}
         description={text.choosePersonDetail}
       />
-      <ul data-scope="messages-chooser" data-part="cards" aria-label={text.choosePerson}>
+      <ul data-scope="messages-chooser" data-part="cards" aria-label={text.choosePerson} className="hub-has-scope hub-scope-messages-chooser hub-has-part hub-part-cards">
         {accepted.map((contact) => {
           const name = contact.profile?.displayName ?? shortId(contact.accountId);
           const status = contact.profile?.status ?? null;
           return (
-            <li key={contact.accountId} data-scope="messages-chooser" data-part="card-item">
+            <li key={contact.accountId} data-scope="messages-chooser" data-part="card-item" className="hub-has-scope hub-scope-messages-chooser hub-has-part hub-part-card-item">
               <Link
                 to={buildConversationRoute(contact.accountId)}
                 state={productLocationState(accountId)}
@@ -628,13 +631,13 @@ function Chooser({
                     origin: event.currentTarget.getBoundingClientRect(),
                     keyboard: event.detail === 0,
                   });
-                }}
+                }} className="hub-has-scope hub-scope-messages-chooser hub-has-part hub-part-card"
               >
                 <HubAvatar seed={contact.accountId} name={name} size="xl" standalone={false} />
-                <span data-scope="messages-chooser" data-part="card-name" data-type="author" lang={userTextLang(name)}>
+                <span data-scope="messages-chooser" data-part="card-name" data-type="author" lang={userTextLang(name)} className="hub-has-scope hub-scope-messages-chooser hub-has-part hub-part-card-name">
                   {name}
                 </span>
-                <span data-scope="messages-chooser" data-part="card-status" data-type="caption" dir="auto">
+                <span data-scope="messages-chooser" data-part="card-status" data-type="caption" dir="auto" className="hub-has-scope hub-scope-messages-chooser hub-has-part hub-part-card-status">
                   {status !== null && status.length > 0 ? status : text.openConversationShort}
                 </span>
               </Link>

@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../shared/ui/anatomy";
 import { Tags } from "lucide-react";
 import { useState } from "react";
 
@@ -16,9 +17,9 @@ import { scopedListPhase } from "./scopedSpaceViewModel";
 /** Every held role in live rank order, without assignment controls. */
 export function ScopedMemberHeldRoles({ roles }: { roles: readonly ScopedRoleSummary[] }) {
   return (
-    <ul data-scope="space-member-roles" data-part="list">
+    <ul data-scope="space-member-roles" data-part="list" className="hub-has-scope hub-scope-space-member-roles hub-has-part hub-part-list">
       {roles.map((role) => (
-        <li key={role.roleId} data-scope="space-member-roles" data-part="item">
+        <li key={role.roleId} data-scope="space-member-roles" data-part="item" className="hub-has-scope hub-scope-space-member-roles hub-has-part hub-part-item">
           <ScopedRoleLabel role={role} />
         </li>
       ))}
@@ -87,17 +88,19 @@ export function ScopedMemberRolesControl({
       trigger={{
         render: (props) => (
           <button
-            {...props}
-            tabIndex={tabIndex}
-            className="hub-icon-button"
-            data-scope="icon-button"
-            data-part="root"
-            data-size="sm"
-            data-tone="neutral"
-            data-member-part="roles"
-            aria-label={label}
+            {...anatomyProps("button", {
+...(props),
+"tabIndex": tabIndex,
+"className": "hub-icon-button",
+"data-scope": "icon-button",
+"data-part": "root",
+"data-size": "sm",
+"data-tone": "neutral",
+"data-member-part": "roles",
+"aria-label": label
+})}
           >
-            <span data-scope="icon-button" data-part="icon" aria-hidden="true">
+            <span data-scope="icon-button" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-icon-button hub-has-part hub-part-icon">
               <Tags size={15} />
             </span>
           </button>
@@ -148,29 +151,29 @@ export function ScopedMemberRolesList({
   const phase = scopedListPhase(rolesEntry, roles.length);
 
   return (
-    <div data-scope="space-member-roles" data-part="root">
+    <div data-scope="space-member-roles" data-part="root" className="hub-has-scope hub-scope-space-member-roles hub-has-part hub-part-root">
       {phase === "loading" && (
-        <p data-scope="space-member-roles" data-part="status" role="status">
+        <p data-scope="space-member-roles" data-part="status" role="status" className="hub-has-scope hub-scope-space-member-roles hub-has-part hub-part-status">
           {text.rolesLoading}
         </p>
       )}
       {phase === "error" && (
-        <p data-scope="space-member-roles" data-part="error" role="alert">
+        <p data-scope="space-member-roles" data-part="error" role="alert" className="hub-has-scope hub-scope-space-member-roles hub-has-part hub-part-error">
           {text.errorMessage(rolesEntry?.errorCode ?? null)}
         </p>
       )}
       {phase === "empty" && (
-        <p data-scope="space-member-roles" data-part="status">
+        <p data-scope="space-member-roles" data-part="status" className="hub-has-scope hub-scope-space-member-roles hub-has-part hub-part-status">
           {text.memberRolesEmpty}
         </p>
       )}
       {phase === "ready" && data?.status === "error" && (
-        <p data-scope="space-member-roles" data-part="error" role="alert">
+        <p data-scope="space-member-roles" data-part="error" role="alert" className="hub-has-scope hub-scope-space-member-roles hub-has-part hub-part-error">
           {text.errorMessage(data.errorCode)}
         </p>
       )}
       {phase === "ready" && (
-        <ul data-scope="space-member-roles" data-part="list">
+        <ul data-scope="space-member-roles" data-part="list" className="hub-has-scope hub-scope-space-member-roles hub-has-part hub-part-list">
           {roles.map((role) => {
             const assigned = member.roleIds.includes(role.roleId);
             const grantable = scopedRoleToggleEnabled(role, assigned, held);
@@ -181,7 +184,7 @@ export function ScopedMemberRolesList({
                 data-scope="space-member-roles"
                 data-part="item"
                 data-disabled={grantable ? undefined : "true"}
-                aria-busy={pending || undefined}
+                aria-busy={pending || undefined} className="hub-has-scope hub-scope-space-member-roles hub-has-part hub-part-item"
               >
                 <HubCheckbox
                   checked={assigned}
@@ -198,7 +201,7 @@ export function ScopedMemberRolesList({
           })}
         </ul>
       )}
-      <p data-scope="space-member-roles" data-part="feedback" role={errorCode !== null ? "alert" : undefined}>
+      <p data-scope="space-member-roles" data-part="feedback" role={errorCode !== null ? "alert" : undefined} className="hub-has-scope hub-scope-space-member-roles hub-has-part hub-part-feedback">
         {errorCode !== null ? text.errorMessage(errorCode) : null}
       </p>
     </div>

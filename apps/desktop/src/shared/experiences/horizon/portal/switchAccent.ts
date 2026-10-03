@@ -7,6 +7,7 @@
 
 import type { SwitchAccent, SwitchAccentContext } from "../../../theme/themePack";
 import { easeInOutSine } from "./curves";
+import { syncAnatomy } from "../../../ui/anatomy";
 
 const ACCENT_MS = 560;
 const SAMPLES = 17;
@@ -16,13 +17,17 @@ export function switchAccent(ctx: SwitchAccentContext): Promise<SwitchAccent> {
   const element = doc.createElement("div");
   element.dataset.scope = "horizon-portal";
   element.dataset.part = "switch-accent";
+  syncAnatomy(element);
   element.setAttribute("aria-hidden", "true");
   const seam = doc.createElement("div");
   seam.dataset.part = "seam";
+  syncAnatomy(seam);
   const beam = doc.createElement("div");
   beam.dataset.part = "beam";
+  syncAnatomy(beam);
   const core = doc.createElement("div");
   core.dataset.part = "core";
+  syncAnatomy(core);
   seam.append(beam, core);
   element.append(seam);
   const { w } = ctx.viewport;

@@ -48,8 +48,11 @@ export function ChannelListDecor({ accent }: DecorSlotProps["ChannelListDecor"])
       data-decor=""
       aria-hidden="true"
       style={{ "--night-line": accent } as CSSProperties}
+      className="hub-has-scope hub-scope-night-lines hub-has-part hub-part-root"
     >
-      <i ref={train} data-scope="night-lines" data-part="train" />
+      <i ref={train} data-scope="night-lines" data-part="train"
+        className="hub-has-scope hub-scope-night-lines hub-has-part hub-part-train"
+      />
     </div>
   );
 }

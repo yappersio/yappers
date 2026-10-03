@@ -68,6 +68,7 @@ import {
 import { textures } from "./textureCache";
 import { PORTAL_LAYER_ATTRIBUTE, type PortalVariant } from "./types";
 import { getPortalWorld } from "./worldSlots";
+import { syncAnatomy } from "../anatomy";
 
 /** Commit waits at most this long for an unfinished Prepare, in all (design-system 5.3.2). */
 export const PREPARE_WAIT_MS = 150;
@@ -905,6 +906,7 @@ const browserHost: PortalEngineHost = {
     const container = root.ownerDocument.createElement("div");
     container.dataset.scope = "portal";
     container.dataset.part = "preparation";
+    syncAnatomy(container);
     root.append(container);
     return container;
   },

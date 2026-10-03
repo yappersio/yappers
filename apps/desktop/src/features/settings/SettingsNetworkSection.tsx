@@ -268,7 +268,9 @@ export function NetworkSettingsView({
       description={text.description}
     >
       {loading && settings === null && (
-        <p role="status" data-scope="settings-page" data-part="loading">
+        <p role="status" data-scope="settings-page" data-part="loading"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading"
+        >
           <HubSpinner size={16} />
           {messages.common.loading}
         </p>
@@ -279,16 +281,22 @@ export function NetworkSettingsView({
         </SettingsResult>
       )}
       {settings !== null && (
-        <form data-scope="settings-network" data-part="form" aria-busy={applying || undefined} onSubmit={submit}>
+        <form data-scope="settings-network" data-part="form" aria-busy={applying || undefined} onSubmit={submit}
+          className="hub-has-scope hub-scope-settings-network hub-has-part hub-part-form"
+        >
           {status !== null && (
-            <dl data-scope="settings-page" data-part="diagnostics">
+            <dl data-scope="settings-page" data-part="diagnostics"
+              className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-diagnostics"
+            >
               <div>
                 <dt>{text.statusLabel}</dt>
                 <dd aria-live="polite">{statusText(relayStatusLine(status, settings.applies), text)}</dd>
               </div>
             </dl>
           )}
-          <p data-scope="settings-page" data-part="note" data-type="caption">
+          <p data-scope="settings-page" data-part="note" data-type="caption"
+            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
+          >
             {text.explanation}
           </p>
           <SettingsGroup>
@@ -302,7 +310,9 @@ export function NetworkSettingsView({
           </SettingsGroup>
           {draft.choice === "custom" && (
             <SettingsGroup title={text.ownRelays}>
-              <div data-scope="settings-network" data-part="fields">
+              <div data-scope="settings-network" data-part="fields"
+                className="hub-has-scope hub-scope-settings-network hub-has-part hub-part-fields"
+              >
                 {draft.fields.map((field, index) => (
                   <RelayUrlField
                     key={field.id}
@@ -340,7 +350,9 @@ export function NetworkSettingsView({
             </SettingsResult>
           )}
           {applied && <SettingsResult tone="success">{text.saved}</SettingsResult>}
-          <footer data-scope="settings-page" data-part="actions">
+          <footer data-scope="settings-page" data-part="actions"
+            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-actions"
+          >
             <HubButton
               variant="primary"
               type="submit"
@@ -380,7 +392,9 @@ function RelayUrlField({
   const testing = field.test.kind === "testing";
   const outcome = testOutcome(field.test, text, localeTag);
   return (
-    <div data-scope="settings-network" data-part="field" data-relay-field={position}>
+    <div data-scope="settings-network" data-part="field" data-relay-field={position}
+      className="hub-has-scope hub-scope-settings-network hub-has-part hub-part-field"
+    >
       <HubField label={text.urlLabel(position)} error={error}>
         <input
           type="text"
@@ -393,7 +407,9 @@ function RelayUrlField({
           onChange={(event) => onEdit(field.id, event.target.value)}
         />
       </HubField>
-      <div data-scope="settings-network" data-part="field-actions">
+      <div data-scope="settings-network" data-part="field-actions"
+        className="hub-has-scope hub-scope-settings-network hub-has-part hub-part-field-actions"
+      >
         <HubButton type="button" size="compact" busy={testing} disabled={disabled} onClick={() => onTest(field)}>
           {testing ? text.testing : text.test}
         </HubButton>
@@ -410,7 +426,9 @@ function RelayUrlField({
         )}
       </div>
       {outcome !== null && (
-        <p data-scope="settings-network" data-part="field-test" data-tone={outcome.tone} role="status">
+        <p data-scope="settings-network" data-part="field-test" data-tone={outcome.tone} role="status"
+          className="hub-has-scope hub-scope-settings-network hub-has-part hub-part-field-test"
+        >
           {outcome.message}
         </p>
       )}

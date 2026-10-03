@@ -26,7 +26,7 @@
    THE PRE-PRODUCT FRAME
    ====================================================================== */
 
-[data-scope="pre-product"][data-part="root"] {
+.hub-scope-pre-product.hub-part-root {
   /* The fixed 40 px strip of every experience (10.13): no pre-product geometry depends on the
      look being previewed. */
   --hub-layout-chrome-h: var(--hub-space-10);
@@ -50,20 +50,20 @@
 }
 
 /* The gate's own wrappers take no paint of their own: the stage draws. */
-[data-scope="pre-product"][data-part="root"] > main {
+.hub-scope-pre-product.hub-part-root > main {
   min-height: 0;
   display: block;
   background: none;
 }
 
-[data-scope="pre-product"][data-part="root"] > main > section {
+.hub-scope-pre-product.hub-part-root > main > section {
   display: block;
   min-height: 0;
   padding: 0;
 }
 
 /* The strip: 40 px in every experience, above the full-bleed stage. */
-[data-scope="shell"][data-part="window-strip"][data-pre-product] {
+.hub-scope-shell.hub-part-window-strip[data-pre-product] {
   position: relative;
   z-index: var(--hub-layer-local-raised);
   display: flex;
@@ -75,7 +75,7 @@
 
 /* The stage fills the window under the strip and is the frame's size container; a pack may
    lay it out as it likes (Relay's poster column), but never shrink it to the card. */
-[data-scope="pre-product"] [data-scope="onboarding-stage"][data-part="root"] {
+.hub-scope-pre-product .hub-scope-onboarding-stage.hub-part-root {
   position: fixed;
   inset: var(--hub-layout-chrome-h) 0 0;
   min-block-size: 0;
@@ -84,7 +84,7 @@
 }
 
 /* The card's place: the whole stage (or a pack's column), the frame margin around the card. */
-[data-scope="pre-product"] [data-scope="onboarding-stage"][data-part="content"] {
+.hub-scope-pre-product .hub-scope-onboarding-stage.hub-part-content {
   position: relative;
   display: grid;
   place-items: center;
@@ -100,8 +100,8 @@
 }
 
 /* Loading shows no card: the frame steps back. */
-[data-scope="pre-product"] [data-scope="onboarding-stage"][data-part="root"][data-step="startup_loading"]
-  > [data-part="content"] {
+.hub-scope-pre-product .hub-scope-onboarding-stage.hub-part-root[data-step="startup_loading"]
+  > .hub-part-content {
   background: none;
   box-shadow: none;
 }
@@ -110,7 +110,7 @@
    THE CARD
    ====================================================================== */
 
-[data-scope="onboarding-card"][data-part="root"] {
+.hub-scope-onboarding-card.hub-part-root {
   --_pad-block: var(--onb-pad-block);
   --_pad-inline: var(--onb-pad-inline);
   position: relative;
@@ -126,18 +126,18 @@
 }
 
 /* A journey card is one fixed frame for every step of the journey. */
-[data-scope="onboarding-card"][data-part="root"][data-kind="journey"] {
+.hub-scope-onboarding-card.hub-part-root[data-kind="journey"] {
   block-size: min(var(--onb-card-h), 100cqh - 2 * var(--onb-margin));
 }
 
 /* A notice (startup error, recovery) sizes to its content and never outgrows the stage. */
-[data-scope="onboarding-card"][data-part="root"][data-kind="notice"] {
+.hub-scope-onboarding-card.hub-part-root[data-kind="notice"] {
   inline-size: min(560px, 100cqw - 2 * var(--onb-margin));
   max-block-size: calc(100cqh - 2 * var(--onb-margin));
 }
 
 /* The pack's frame fills the card: its brackets, rim and notches sit on the card's edge. */
-[data-scope="onboarding-card"][data-part="root"] > [data-scope="frame"][data-part="root"] {
+.hub-scope-onboarding-card.hub-part-root > .hub-scope-frame.hub-part-root {
   position: relative;
   display: block;
   box-sizing: border-box;
@@ -147,7 +147,7 @@
   padding: var(--_pad-block) var(--_pad-inline);
 }
 
-[data-scope="onboarding-card"][data-part="body"] {
+.hub-scope-onboarding-card.hub-part-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto auto;
@@ -157,7 +157,7 @@
   min-width: 0;
 }
 
-[data-scope="onboarding-card"][data-part="header"] {
+.hub-scope-onboarding-card.hub-part-header {
   grid-row: 1;
   display: grid;
   gap: var(--hub-space-2);
@@ -166,33 +166,33 @@
 }
 
 /* The topline: back and the wordmark at the start, the progress at the end, one row high. */
-[data-scope="onboarding-card"][data-part="topline"] {
+.hub-scope-onboarding-card.hub-part-topline {
   display: flex;
   align-items: center;
   gap: var(--hub-space-3);
   min-block-size: var(--hub-control-sm);
 }
 
-[data-scope="onboarding-card"][data-part="topline"]:empty {
+.hub-scope-onboarding-card.hub-part-topline:empty {
   display: none;
 }
 
-[data-scope="onboarding-card"][data-part="back"] {
+.hub-scope-onboarding-card.hub-part-back {
   display: inline-flex;
   margin-inline-start: calc(var(--hub-space-1-5) * -1);
 }
 
-[data-scope="onboarding-card"]:is([data-part="wordmark"], [data-part="back"]) {
+.hub-scope-onboarding-card:is(.hub-part-wordmark, .hub-part-back) {
   flex: none;
 }
 
-[data-scope="onboarding-card"][data-part="wordmark"] {
+.hub-scope-onboarding-card.hub-part-wordmark {
   display: inline-flex;
   align-items: center;
   white-space: nowrap;
 }
 
-[data-scope="onboarding-card"][data-part="progress"] {
+.hub-scope-onboarding-card.hub-part-progress {
   display: flex;
   justify-content: flex-end;
   margin-inline-start: auto;
@@ -200,11 +200,11 @@
 }
 
 /* Step labels never break inside a word. */
-[data-scope="onboarding-card"] [data-scope="stepper"][data-part="label"] {
+.hub-scope-onboarding-card .hub-scope-stepper.hub-part-label {
   white-space: nowrap;
 }
 
-[data-scope="onboarding-card"][data-part="title"] {
+.hub-scope-onboarding-card.hub-part-title {
   margin: 0;
   color: var(--hub-text-primary);
   overflow-wrap: anywhere;
@@ -212,29 +212,29 @@
 }
 
 /* The title takes focus only from script (a new step), never from Tab: no ring. */
-[data-scope="onboarding-card"][data-part="title"]:focus {
+.hub-scope-onboarding-card.hub-part-title:focus {
   outline: none;
 }
 
 /* Relay numbers its titles; the other experiences keep the number out of sight. */
-[data-scope="onboarding-card"][data-part="step-number"] {
+.hub-scope-onboarding-card.hub-part-step-number {
   display: none;
 }
 
-[data-scope="onboarding-card"][data-part="lead"] {
+.hub-scope-onboarding-card.hub-part-lead {
   display: grid;
   gap: var(--hub-space-1-5);
   max-inline-size: 60ch;
   color: var(--hub-text-secondary);
 }
 
-[data-scope="onboarding-card"][data-part="lead"] p {
+.hub-scope-onboarding-card.hub-part-lead p {
   margin: 0;
 }
 
 /* The content: the one part that scrolls, inside the frame, when the window is too short. It
    bleeds into the card's padding so halos are never cut, and keeps its scrollbar there. */
-[data-scope="onboarding-card"][data-part="content"] {
+.hub-scope-onboarding-card.hub-part-content {
   grid-row: 2;
   display: grid;
   align-content: start;
@@ -251,12 +251,12 @@
   scrollbar-gutter: stable;
 }
 
-[data-scope="onboarding-card"][data-part="content"]:empty {
+.hub-scope-onboarding-card.hub-part-content:empty {
   visibility: hidden;
 }
 
 /* The reserved feedback area: an error never pushes the actions down. */
-[data-scope="onboarding-card"][data-part="feedback"] {
+.hub-scope-onboarding-card.hub-part-feedback {
   grid-row: 3;
   display: grid;
   align-content: end;
@@ -266,16 +266,16 @@
   margin-block-start: var(--hub-space-3);
 }
 
-[data-scope="onboarding-card"][data-part="feedback"][data-lines="2"] {
+.hub-scope-onboarding-card.hub-part-feedback[data-lines="2"] {
   min-block-size: calc(2lh + var(--hub-space-1));
 }
 
-[data-scope="onboarding-card"][data-part="feedback"][data-lines="3"] {
+.hub-scope-onboarding-card.hub-part-feedback[data-lines="3"] {
   min-block-size: calc(3lh + var(--hub-space-2));
 }
 
 /* The actions: the secondary ones at the start, the primary (the last) at the end. */
-[data-scope="onboarding-card"][data-part="actions"] {
+.hub-scope-onboarding-card.hub-part-actions {
   grid-row: 4;
   display: flex;
   flex-wrap: wrap;
@@ -284,38 +284,38 @@
   margin-block-start: var(--onb-gap);
 }
 
-[data-scope="onboarding-card"][data-part="actions"] > :last-child {
+.hub-scope-onboarding-card.hub-part-actions > :last-child {
   margin-inline-start: auto;
 }
 
 /* A short stage (the 1280 x 680 laptop window, 1024 x 700) tightens the rhythm, never the
    type or the controls. */
 @container onb-stage (height < 680px) {
-  [data-scope="onboarding-card"][data-part="root"] {
+  .hub-scope-onboarding-card.hub-part-root {
     --onb-pad-block: var(--hub-space-4);
     --onb-gap: var(--hub-space-3);
   }
 
-  [data-scope="onboarding-card"][data-part="header"] {
+  .hub-scope-onboarding-card.hub-part-header {
     gap: var(--hub-space-1);
   }
 }
 
 /* The picker (10.13.1): the cards scroll inside the frame when the stage is short, so the
    title, the scheme row and Continue never leave the view. */
-[data-scope="onboarding-card"][data-step="experience"] [data-part="content"] {
+.hub-scope-onboarding-card[data-step="experience"] .hub-part-content {
   grid-template-rows: minmax(0, 1fr);
   align-content: stretch;
   overflow: hidden;
 }
 
-[data-scope="onboarding-card"][data-step="experience"] [data-scope="experience-picker"][data-part="root"] {
+.hub-scope-onboarding-card[data-step="experience"] .hub-scope-experience-picker.hub-part-root {
   grid-template-rows: minmax(0, 1fr) auto;
   gap: var(--hub-space-3);
   min-block-size: 0;
 }
 
-[data-scope="onboarding-card"][data-step="experience"] [data-scope="choice-cards"][data-part="root"] {
+.hub-scope-onboarding-card[data-step="experience"] .hub-scope-choice-cards.hub-part-root {
   min-block-size: 0;
   margin: calc(var(--onb-bleed) * -1);
   padding: var(--onb-bleed);
@@ -327,30 +327,30 @@
    FIELDS IN THE JOURNEY: roomy controls, the experience's label role
    ====================================================================== */
 
-[data-scope="onboarding-card"][data-part="root"] {
+.hub-scope-onboarding-card.hub-part-root {
   --hub-field-height-lg: var(--hub-control-xl);
   --hub-select-height: var(--hub-control-xl);
 }
 
-[data-scope="onboarding-card"] [data-scope="field"][data-part="label"] {
+.hub-scope-onboarding-card .hub-scope-field.hub-part-label {
   color: var(--hub-text-secondary);
 }
 
 /* Labels take the experience's section-label role (Open Sky's Bahnschrift caps, Night
    Transit's condensed caps, Aperture's engraved caps, Horizon's Segoe caps, Pixel City's sign
    caps, Relay's Fira caps). */
-[data-scope="onboarding-card"] [data-scope="field"][data-part="label"] > [data-type] {
+.hub-scope-onboarding-card .hub-scope-field.hub-part-label > [data-type] {
   --_t: var(--hub-type-section-label);
   --_s: var(--hub-type-section-label-stretch);
   --_k: var(--hub-type-section-label-tracking);
   --_c: var(--hub-type-section-label-case);
 }
 
-[data-scope="onboarding-card"] [data-scope="field"][data-part="root"] {
+.hub-scope-onboarding-card .hub-scope-field.hub-part-root {
   row-gap: var(--hub-space-1-5);
 }
 
-[data-scope="onboarding-card"] [data-scope="combobox"][data-part="input"] {
+.hub-scope-onboarding-card .hub-scope-combobox.hub-part-input {
   font: var(--hub-type-body);
   padding-inline-start: var(--hub-space-4);
 }
@@ -359,12 +359,12 @@
    SHARED PIECES OF THE SCREENS
    ====================================================================== */
 
-[data-scope="onboarding"][data-part="error"] {
+.hub-scope-onboarding.hub-part-error {
   margin: 0;
   color: var(--hub-danger-ink);
 }
 
-[data-scope="onboarding"][data-part="errors"] {
+.hub-scope-onboarding.hub-part-errors {
   display: grid;
   gap: var(--hub-space-0-5);
   margin: 0;
@@ -373,19 +373,19 @@
   color: var(--hub-danger-ink);
 }
 
-[data-scope="onboarding"]:is([data-part="note"], [data-part="count"], [data-part="help"]) {
+.hub-scope-onboarding:is(.hub-part-note, .hub-part-count, .hub-part-help) {
   margin: 0;
   color: var(--hub-text-secondary);
 }
 
-[data-scope="onboarding"][data-part="code"] {
+.hub-scope-onboarding.hub-part-code {
   margin: 0;
   color: var(--hub-text-tertiary);
   font-family: var(--hub-font-mono);
   user-select: text;
 }
 
-[data-scope="onboarding"][data-part="progress-line"] {
+.hub-scope-onboarding.hub-part-progress-line {
   display: flex;
   align-items: center;
   gap: var(--hub-space-3);
@@ -394,13 +394,13 @@
 }
 
 /* Entry: two paths side by side, each with its title, words and actions at its foot. */
-[data-scope="onboarding"][data-part="choices"] {
+.hub-scope-onboarding.hub-part-choices {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(232px, 1fr));
   gap: var(--hub-space-3);
 }
 
-[data-scope="onboarding"][data-part="choice"] {
+.hub-scope-onboarding.hub-part-choice {
   display: grid;
   grid-template-rows: auto auto minmax(0, 1fr) auto;
   align-content: start;
@@ -412,7 +412,7 @@
   box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
 }
 
-[data-scope="onboarding"][data-part="choice-icon"] {
+.hub-scope-onboarding.hub-part-choice-icon {
   display: grid;
   place-items: center;
   inline-size: var(--hub-control-lg);
@@ -423,43 +423,43 @@
   background: var(--hub-accent-soft);
 }
 
-[data-scope="onboarding"]:is([data-part="choice-title"], [data-part="choice-copy"]) {
+.hub-scope-onboarding:is(.hub-part-choice-title, .hub-part-choice-copy) {
   margin: 0;
 }
 
-[data-scope="onboarding"][data-part="choice-title"] {
+.hub-scope-onboarding.hub-part-choice-title {
   color: var(--hub-text-primary);
 }
 
-[data-scope="onboarding"][data-part="choice-copy"] {
+.hub-scope-onboarding.hub-part-choice-copy {
   color: var(--hub-text-secondary);
 }
 
-[data-scope="onboarding"][data-part="choice-actions"] {
+.hub-scope-onboarding.hub-part-choice-actions {
   display: grid;
   gap: var(--hub-space-2);
   margin-block-start: var(--hub-space-3);
 }
 
 /* A long action label wraps inside its button rather than running under the icon. */
-[data-scope="onboarding"][data-part="choice-actions"] > [data-scope="button"][data-part="root"] {
+.hub-scope-onboarding.hub-part-choice-actions > .hub-scope-button.hub-part-root {
   justify-content: flex-start;
   inline-size: 100%;
   padding-block: var(--hub-space-2);
   text-align: start;
 }
 
-[data-scope="onboarding"][data-part="choice-actions"] [data-scope="button"][data-part="label-stack"] {
+.hub-scope-onboarding.hub-part-choice-actions .hub-scope-button.hub-part-label-stack {
   justify-items: start;
 }
 
-[data-scope="onboarding"][data-part="choice-actions"] [data-scope="button"][data-part="label"] {
+.hub-scope-onboarding.hub-part-choice-actions .hub-scope-button.hub-part-label {
   white-space: normal;
 }
 
 /* Backup reveal: plain text, numbered, selectable (the numbers are not part of a selection); a
    hidden word keeps its cell. */
-[data-scope="onboarding"][data-part="word-grid"] {
+.hub-scope-onboarding.hub-part-word-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--hub-space-2);
@@ -469,7 +469,7 @@
   user-select: text;
 }
 
-[data-scope="onboarding"][data-part="word-cell"] {
+.hub-scope-onboarding.hub-part-word-cell {
   display: flex;
   align-items: baseline;
   gap: var(--hub-space-3);
@@ -479,7 +479,7 @@
   background: var(--hub-surface-sunken);
 }
 
-[data-scope="onboarding"][data-part="word-index"] {
+.hub-scope-onboarding.hub-part-word-index {
   min-inline-size: var(--hub-space-4);
   color: var(--hub-text-tertiary);
   font-variant-numeric: tabular-nums;
@@ -487,53 +487,53 @@
   user-select: none;
 }
 
-[data-scope="onboarding"][data-part="word"] {
+.hub-scope-onboarding.hub-part-word {
   overflow: hidden;
   color: var(--hub-text-primary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-[data-scope="onboarding"][data-part="word-grid"][data-hidden] [data-part="word"] {
+.hub-scope-onboarding.hub-part-word-grid[data-hidden] .hub-part-word {
   color: var(--hub-text-tertiary);
   letter-spacing: 0.1em;
 }
 
 /* What Copy and Save came to (test round 1, J), in the card's reserved feedback area: the buttons
    themselves sit in the card's action row and are the look's own. */
-[data-scope="recovery-words"][data-part="status"] {
+.hub-scope-recovery-words.hub-part-status {
   display: grid;
   overflow-wrap: anywhere;
 }
 
-[data-scope="recovery-words"][data-part="status"] > p {
+.hub-scope-recovery-words.hub-part-status > p {
   margin: 0;
 }
 
-[data-scope="recovery-words"][data-part="status"][data-tone="success"] > p {
+.hub-scope-recovery-words.hub-part-status[data-tone="success"] > p {
   color: var(--hub-positive-ink);
 }
 
-[data-scope="recovery-words"][data-part="status"][data-tone="error"] > p {
+.hub-scope-recovery-words.hub-part-status[data-tone="error"] > p {
   color: var(--hub-danger-ink);
 }
 
 /* The backup check: three positions in a row, then one line for their help or error. */
-[data-scope="onboarding"][data-part="verify-grid"] {
+.hub-scope-onboarding.hub-part-verify-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: var(--hub-space-3);
 }
 
-[data-scope="onboarding"][data-part="check-message"] {
+.hub-scope-onboarding.hub-part-check-message {
   min-block-size: calc(2lh);
 }
 
-[data-scope="onboarding"][data-part="check-message"] > p {
+.hub-scope-onboarding.hub-part-check-message > p {
   margin: 0;
 }
 
-[data-scope="onboarding"][data-part="check-message"][data-invalid] > p::before {
+.hub-scope-onboarding.hub-part-check-message[data-invalid] > p::before {
   content: "!" / "";
   display: inline-grid;
   place-items: center;
@@ -550,7 +550,7 @@
 
 /* The seed composer: numbered secret fields (the number inside each), one Show toggle for
    all. */
-[data-scope="seed-composer"][data-part="root"] {
+.hub-scope-seed-composer.hub-part-root {
   display: grid;
   gap: var(--hub-space-2);
   min-width: 0;
@@ -559,17 +559,17 @@
   border: 0;
 }
 
-[data-scope="seed-composer"][data-part="legend"] {
+.hub-scope-seed-composer.hub-part-legend {
   padding: 0;
   color: var(--hub-text-secondary);
 }
 
-[data-scope="seed-composer"][data-part="hint"] {
+.hub-scope-seed-composer.hub-part-hint {
   margin: 0;
   color: var(--hub-text-secondary);
 }
 
-[data-scope="seed-composer"][data-part="grid"] {
+.hub-scope-seed-composer.hub-part-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--hub-space-2);
@@ -579,44 +579,44 @@
   list-style: none;
 }
 
-[data-scope="seed-composer"][data-part="grid"][data-count="24"] {
+.hub-scope-seed-composer.hub-part-grid[data-count="24"] {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
-[data-scope="seed-composer"][data-part="cell"] {
+.hub-scope-seed-composer.hub-part-cell {
   display: grid;
   min-width: 0;
 }
 
-[data-scope="seed-composer"][data-part="cell"] [data-scope="secret-field"][data-part="control"] {
+.hub-scope-seed-composer.hub-part-cell .hub-scope-secret-field.hub-part-control {
   --hub-field-height-lg: var(--hub-control-lg);
   --hub-field-padding-lg: var(--hub-space-3);
 }
 
-[data-scope="seed-composer"][data-part="index"] {
+.hub-scope-seed-composer.hub-part-index {
   min-inline-size: 2ch;
   color: var(--hub-text-tertiary);
   text-align: end;
   font-variant-numeric: tabular-nums;
 }
 
-[data-scope="seed-composer"][data-part="cell"][data-invalid] [data-part="index"] {
+.hub-scope-seed-composer.hub-part-cell[data-invalid] .hub-part-index {
   color: var(--hub-danger-ink);
 }
 
 /* The composer's own toggle reveals every field; the fields' buttons would add 24 tab stops. */
-[data-scope="seed-composer"] [data-scope="secret-field"][data-part="reveal"] {
+.hub-scope-seed-composer .hub-scope-secret-field.hub-part-reveal {
   display: none;
 }
 
 /* Pairing: the code in its frame, then the countdown and the code to copy, centred. */
-[data-scope="pairing"][data-part="code"] {
+.hub-scope-pairing.hub-part-code {
   display: grid;
   place-items: center;
   min-block-size: calc(224px + 2 * var(--hub-space-4));
 }
 
-[data-scope="pairing"][data-part="expired"] {
+.hub-scope-pairing.hub-part-expired {
   display: grid;
   gap: var(--hub-space-1);
   justify-items: center;
@@ -625,11 +625,11 @@
   text-align: center;
 }
 
-[data-scope="pairing"][data-part="expired"] > [data-type="panel-title"] {
+.hub-scope-pairing.hub-part-expired > [data-type="panel-title"] {
   color: var(--hub-text-primary);
 }
 
-[data-scope="pairing"][data-part="meta"] {
+.hub-scope-pairing.hub-part-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -638,29 +638,29 @@
   min-block-size: var(--hub-control-md);
 }
 
-[data-scope="pairing"][data-part="countdown"] {
+.hub-scope-pairing.hub-part-countdown {
   margin: 0;
   color: var(--hub-text-secondary);
 }
 
-[data-scope="pairing"][data-part="meta"] > [data-scope="copy-field"][data-part="root"] {
+.hub-scope-pairing.hub-part-meta > .hub-scope-copy-field.hub-part-root {
   max-inline-size: 100%;
 }
 
 /* Pairing centres its code or its motif in the frame. */
-[data-scope="onboarding-card"][data-kind="journey"][data-step="pair"] [data-part="content"] {
+.hub-scope-onboarding-card[data-kind="journey"][data-step="pair"] .hub-part-content {
   align-content: center;
 }
 
 /* Finalization: four status rows. */
-[data-scope="onboarding"][data-part="status-list"] {
+.hub-scope-onboarding.hub-part-status-list {
   display: grid;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-[data-scope="onboarding"][data-part="status-row"] {
+.hub-scope-onboarding.hub-part-status-row {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
@@ -669,22 +669,22 @@
   border-block-end: var(--hub-line-width) solid var(--hub-line-subtle);
 }
 
-[data-scope="onboarding"][data-part="status-row"]:last-child {
+.hub-scope-onboarding.hub-part-status-row:last-child {
   border-block-end: 0;
 }
 
-[data-scope="onboarding"][data-part="status-icon"] {
+.hub-scope-onboarding.hub-part-status-icon {
   display: grid;
   place-items: center;
   color: var(--hub-text-secondary);
 }
 
-[data-scope="onboarding"][data-part="status-label"] {
+.hub-scope-onboarding.hub-part-status-label {
   color: var(--hub-text-primary);
 }
 
 /* Profile setup: the live preview, then the fields. */
-[data-scope="onboarding"][data-part="profile-preview"] {
+.hub-scope-onboarding.hub-part-profile-preview {
   display: flex;
   align-items: center;
   gap: var(--hub-space-3);
@@ -695,37 +695,37 @@
   background: var(--hub-surface-sunken);
 }
 
-[data-scope="onboarding"][data-part="profile-preview-copy"] {
+.hub-scope-onboarding.hub-part-profile-preview-copy {
   display: grid;
   gap: var(--hub-space-0-5);
   min-width: 0;
 }
 
-[data-scope="onboarding"][data-part="profile-preview-copy"] > span {
+.hub-scope-onboarding.hub-part-profile-preview-copy > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-[data-scope="onboarding"][data-part="profile-preview-name"] {
+.hub-scope-onboarding.hub-part-profile-preview-name {
   color: var(--hub-text-primary);
 }
 
-[data-scope="onboarding"]:is([data-part="profile-preview-status"], [data-part="profile-preview-about"]) {
+.hub-scope-onboarding:is(.hub-part-profile-preview-status, .hub-part-profile-preview-about) {
   color: var(--hub-text-secondary);
 }
 
-[data-scope="onboarding"][data-part="profile-fields"] {
+.hub-scope-onboarding.hub-part-profile-fields {
   display: grid;
   gap: var(--hub-space-2-5);
 }
 
-[data-scope="onboarding"][data-part="health"] {
+.hub-scope-onboarding.hub-part-health {
   display: flex;
 }
 
 /* Startup: loading (no card), and the error card's mark. */
-[data-scope="startup"][data-part="loading"] {
+.hub-scope-startup.hub-part-loading {
   display: grid;
   justify-items: center;
   gap: var(--hub-space-4);
@@ -736,22 +736,22 @@
 }
 
 /* Over a full-bleed place, the words take the art's own ink. */
-:is(.hub-exp-sky, .hub-exp-pixel, .hub-exp-horizon) [data-scope="startup"][data-part="loading"] {
+:is(.hub-exp-sky, .hub-exp-pixel, .hub-exp-horizon) .hub-scope-startup.hub-part-loading {
   color: var(--hub-text-on-art);
   text-shadow: var(--hub-text-on-art-shadow);
 }
 
-[data-scope="startup"][data-part="loading"][data-shown] > * {
+.hub-scope-startup.hub-part-loading[data-shown] > * {
   animation: onboarding-appear var(--hub-motion-route) var(--hub-ease-standard) both;
 }
 
-[data-scope="startup"][data-part="loading-line"] {
+.hub-scope-startup.hub-part-loading-line {
   display: inline-flex;
   align-items: center;
   gap: var(--hub-space-2);
 }
 
-[data-scope="startup"][data-part="error-mark"] {
+.hub-scope-startup.hub-part-error-mark {
   display: inline-grid;
   color: var(--hub-warning);
 }
@@ -767,7 +767,7 @@
    in the experience's motion (each experience sets --onb-enter-*)
    ====================================================================== */
 
-[data-scope="onboarding-card"][data-kind="journey"] {
+.hub-scope-onboarding-card[data-kind="journey"] {
   --onb-enter-x: 0px;
   --onb-enter-y: var(--hub-space-2);
   --onb-enter-scale: 1;
@@ -775,20 +775,20 @@
   --onb-enter-ease: var(--hub-ease-standard);
 }
 
-[data-scope="onboarding-card"][data-kind="journey"][data-motion="back"] {
+.hub-scope-onboarding-card[data-kind="journey"][data-motion="back"] {
   --onb-enter-x-sign: -1;
 }
 
-[data-scope="onboarding-card"][data-kind="journey"]:not([data-motion="none"])
-  :is([data-part="title"], [data-part="lead"], [data-part="content"]) {
+.hub-scope-onboarding-card[data-kind="journey"]:not([data-motion="none"])
+  :is(.hub-part-title, .hub-part-lead, .hub-part-content) {
   animation: onb-enter var(--onb-enter-duration) var(--onb-enter-ease) both;
 }
 
-[data-scope="onboarding-card"][data-kind="journey"]:not([data-motion="none"]) [data-part="lead"] {
+.hub-scope-onboarding-card[data-kind="journey"]:not([data-motion="none"]) .hub-part-lead {
   animation-delay: var(--hub-motion-micro);
 }
 
-[data-scope="onboarding-card"][data-kind="journey"]:not([data-motion="none"]) [data-part="content"] {
+.hub-scope-onboarding-card[data-kind="journey"]:not([data-motion="none"]) .hub-part-content {
   animation-delay: calc(var(--hub-motion-micro) * 1.5);
 }
 
@@ -801,7 +801,7 @@
 }
 
 /* Reduced motion: no travel, a short fade. */
-:root[data-hub-motion="reduced"] [data-scope="onboarding-card"][data-kind="journey"] {
+:root[data-hub-motion="reduced"] .hub-scope-onboarding-card[data-kind="journey"] {
   --onb-enter-x: 0px;
   --onb-enter-y: 0px;
   --onb-enter-scale: 1;
@@ -809,8 +809,8 @@
   --onb-enter-ease: linear;
 }
 
-:root[data-hub-motion="reduced"] [data-scope="onboarding-card"][data-kind="journey"]
-  :is([data-part="lead"], [data-part="content"]) {
+:root[data-hub-motion="reduced"] .hub-scope-onboarding-card[data-kind="journey"]
+  :is(.hub-part-lead, .hub-part-content) {
   animation-delay: var(--hub-motion-instant);
 }
 
@@ -818,7 +818,7 @@
    THE PAIRING MOTIF (240 x 120; each experience restyles it)
    ====================================================================== */
 
-[data-scope="pairing-motif"][data-part="root"] {
+.hub-scope-pairing-motif.hub-part-root {
   --_travel: 160px;
   position: relative;
   justify-self: center;
@@ -826,7 +826,7 @@
   block-size: 120px;
 }
 
-[data-scope="pairing-motif"][data-part="track"] {
+.hub-scope-pairing-motif.hub-part-track {
   position: absolute;
   inset-inline: var(--hub-space-10);
   inset-block-start: calc(50% - var(--hub-line-width));
@@ -834,7 +834,7 @@
   background: var(--hub-line-strong);
 }
 
-[data-scope="pairing-motif"][data-part="end"] {
+.hub-scope-pairing-motif.hub-part-end {
   position: absolute;
   inset-block-start: calc(50% - var(--hub-space-6));
   inline-size: var(--hub-space-12);
@@ -845,19 +845,19 @@
   background: var(--hub-surface-raised);
 }
 
-[data-scope="pairing-motif"][data-part="end"][data-end="this"] {
+.hub-scope-pairing-motif.hub-part-end[data-end="this"] {
   inset-inline-start: 0;
 }
 
-[data-scope="pairing-motif"][data-part="end"][data-end="other"] {
+.hub-scope-pairing-motif.hub-part-end[data-end="other"] {
   inset-inline-end: 0;
 }
 
-[data-scope="pairing-motif"][data-part="focus"] {
+.hub-scope-pairing-motif.hub-part-focus {
   display: none;
 }
 
-[data-scope="pairing-motif"][data-part="traveller"] {
+.hub-scope-pairing-motif.hub-part-traveller {
   position: absolute;
   inset-block-start: calc(50% - var(--hub-space-1));
   inset-inline-start: var(--hub-space-10);
@@ -868,11 +868,11 @@
   animation: onboarding-pairing-travel var(--hub-motion-skeleton) var(--hub-ease-in-out) infinite alternate;
 }
 
-[data-scope="pairing-motif"][data-part="base"] {
+.hub-scope-pairing-motif.hub-part-base {
   display: none;
 }
 
-[data-scope="pairing-motif"][data-part="root"][data-state="paused"] * {
+.hub-scope-pairing-motif.hub-part-root[data-state="paused"] * {
   animation-play-state: paused;
 }
 
@@ -905,11 +905,11 @@
 }
 
 /* The static frame: the link at rest halfway (each experience moves it where its spec says). */
-:root[data-hub-motion="reduced"] [data-scope="pairing-motif"] * {
+:root[data-hub-motion="reduced"] .hub-scope-pairing-motif * {
   animation: none;
 }
 
-:root[data-hub-motion="reduced"] [data-scope="pairing-motif"][data-part="traveller"] {
+:root[data-hub-motion="reduced"] .hub-scope-pairing-motif.hub-part-traveller {
   transform: translateX(calc(var(--_travel) / 2));
 }
 
@@ -918,7 +918,7 @@
    ====================================================================== */
 
 /* Over the product shell, under the portal; the strip above stays the shell's own. */
-[data-scope="handoff"][data-part="cover"] {
+.hub-scope-handoff.hub-part-cover {
   position: fixed;
   inset: 0;
   z-index: var(--hub-layer-local-raised);
@@ -927,20 +927,20 @@
 }
 
 /* The card is the region that leaves while phase A covers. */
-[data-scope="handoff"] [data-scope="onboarding-stage"][data-part="content"] {
+.hub-scope-handoff .hub-scope-onboarding-stage.hub-part-content {
   transition:
     opacity var(--hub-motion-route) var(--hub-ease-in),
     transform var(--hub-motion-route) var(--hub-ease-in);
 }
 
-[data-scope="handoff"][data-phase="playing"] [data-scope="onboarding-stage"][data-part="content"] {
+.hub-scope-handoff[data-phase="playing"] .hub-scope-onboarding-stage.hub-part-content {
   opacity: 0;
   transform: translateY(var(--hub-space-3)) scale(0.98);
 }
 
 :root[data-hub-motion="reduced"]
-  [data-scope="handoff"][data-phase="playing"]
-  [data-scope="onboarding-stage"][data-part="content"] {
+  .hub-scope-handoff[data-phase="playing"]
+  .hub-scope-onboarding-stage.hub-part-content {
   transform: none;
 }
 
@@ -949,21 +949,21 @@
    ====================================================================== */
 
 @media (forced-colors: active) {
-  [data-scope="pairing-motif"][data-part="root"] {
+  .hub-scope-pairing-motif.hub-part-root {
     display: none;
   }
 
-  [data-scope="onboarding-card"][data-part="root"] {
+  .hub-scope-onboarding-card.hub-part-root {
     border: var(--hub-line-width) solid CanvasText;
     background: Canvas;
     clip-path: none;
   }
 
-  [data-scope="onboarding"]:is([data-part="choice"], [data-part="word-cell"], [data-part="profile-preview"]) {
+  .hub-scope-onboarding:is(.hub-part-choice, .hub-part-word-cell, .hub-part-profile-preview) {
     border: var(--hub-line-width) solid CanvasText;
   }
 
-  [data-scope="onboarding-card"][data-part="title"]::after {
+  .hub-scope-onboarding-card.hub-part-title::after {
     display: none;
   }
 }

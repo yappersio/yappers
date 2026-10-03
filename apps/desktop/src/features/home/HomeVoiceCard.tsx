@@ -84,24 +84,38 @@ function ConnectedVoiceCard({ accountId, channel }: { accountId: string; channel
   const more = participants.length - shown.length;
 
   return (
-    <section data-scope="home-voice" data-part="root" aria-labelledby="home-voice-state">
-      <span data-scope="home-voice" data-part="icon" aria-hidden="true">
+    <section data-scope="home-voice" data-part="root" aria-labelledby="home-voice-state"
+      className="hub-has-scope hub-scope-home-voice hub-has-part hub-part-root"
+    >
+      <span data-scope="home-voice" data-part="icon" aria-hidden="true"
+        className="hub-has-scope hub-scope-home-voice hub-has-part hub-part-icon"
+      >
         <AudioLines size={16} />
       </span>
-      <div data-scope="home-voice" data-part="copy">
-        <p id="home-voice-state" data-scope="home-voice" data-part="state" data-type="caption">
+      <div data-scope="home-voice" data-part="copy"
+        className="hub-has-scope hub-scope-home-voice hub-has-part hub-part-copy"
+      >
+        <p id="home-voice-state" data-scope="home-voice" data-part="state" data-type="caption"
+          className="hub-has-scope hub-scope-home-voice hub-has-part hub-part-state"
+        >
           {messages.voice.connected}
         </p>
-        <p data-scope="home-voice" data-part="place" lang={userTextLang(place)}>
+        <p data-scope="home-voice" data-part="place" lang={userTextLang(place)}
+          className="hub-has-scope hub-scope-home-voice hub-has-part hub-part-place"
+        >
           {place}
         </p>
       </div>
       {shown.length > 0 && (
-        <ul data-scope="home-voice" data-part="people" aria-label={text.voicePeople}>
+        <ul data-scope="home-voice" data-part="people" aria-label={text.voicePeople}
+          className="hub-has-scope hub-scope-home-voice hub-has-part hub-part-people"
+        >
           {shown.map((participant) => {
             const name = participant.displayName ?? shortId(participant.accountId);
             return (
-              <li key={`${participant.accountId}:${participant.deviceId}`} data-scope="home-voice" data-part="person">
+              <li key={`${participant.accountId}:${participant.deviceId}`} data-scope="home-voice" data-part="person"
+                className="hub-has-scope hub-scope-home-voice hub-has-part hub-part-person"
+              >
                 <HubAvatar
                   seed={participant.accountId}
                   name={name}
@@ -112,13 +126,17 @@ function ConnectedVoiceCard({ accountId, channel }: { accountId: string; channel
             );
           })}
           {more > 0 && (
-            <li data-scope="home-voice" data-part="more" data-type="caption">
+            <li data-scope="home-voice" data-part="more" data-type="caption"
+              className="hub-has-scope hub-scope-home-voice hub-has-part hub-part-more"
+            >
               {text.voicePeopleMore(more)}
             </li>
           )}
         </ul>
       )}
-      <div data-scope="home-voice" data-part="actions">
+      <div data-scope="home-voice" data-part="actions"
+        className="hub-has-scope hub-scope-home-voice hub-has-part hub-part-actions"
+      >
         <HubButton
           type="button"
           variant="secondary"

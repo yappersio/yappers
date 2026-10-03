@@ -23,11 +23,17 @@ export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeader
   if (facts?.members != null) counts.push(text.members(facts.members, format.format(facts.members)));
   if (facts?.online != null) counts.push(text.online(format.format(facts.online)));
   return (
-    <div data-scope="space-header" data-part="root" data-status={status}>
-      <span data-scope="space-header" data-part="code" data-type="badge" aria-hidden="true" lang={lang}>
+    <div data-scope="space-header" data-part="root" data-status={status}
+      className="hub-has-scope hub-scope-space-header hub-has-part hub-part-root"
+    >
+      <span data-scope="space-header" data-part="code" data-type="badge" aria-hidden="true" lang={lang}
+        className="hub-has-scope hub-scope-space-header hub-has-part hub-part-code"
+      >
         {space.code}
       </span>
-      <h2 data-scope="space-header" data-part="name" data-type="space-title" data-truncate="" lang={lang}>
+      <h2 data-scope="space-header" data-part="name" data-type="space-title" data-truncate="" lang={lang}
+        className="hub-has-scope hub-scope-space-header hub-has-part hub-part-name"
+      >
         {space.name}
       </h2>
       {status === "refreshing" && <HubSpinner size={16} label={messages.shell.switcher.refreshing} />}
@@ -44,7 +50,9 @@ export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeader
         />
       )}
       {counts.length > 0 && (
-        <p data-scope="space-header" data-part="facts" data-type="meta" data-numeric="">
+        <p data-scope="space-header" data-part="facts" data-type="meta" data-numeric=""
+          className="hub-has-scope hub-scope-space-header hub-has-part hub-part-facts"
+        >
           {counts.join(" \u00b7 ")}
         </p>
       )}

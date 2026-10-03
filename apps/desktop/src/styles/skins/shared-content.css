@@ -20,15 +20,15 @@
   --hub-shared-tile-frame-radius: var(--hub-radius-md);
   --hub-shared-tile-frame-bg: transparent;
 
-  [data-scope="shared-item"][data-layout="tile"] {
+  .hub-scope-shared-item[data-layout="tile"] {
     box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
   }
 
-  [data-scope="shared-item"][data-layout="tile"]:is(:hover, :focus-within) {
+  .hub-scope-shared-item[data-layout="tile"]:is(:hover, :focus-within) {
     box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
   }
 
-  [data-scope="shared-item"][data-state="downloading"] [data-part="icon"] {
+  .hub-scope-shared-item[data-state="downloading"] .hub-part-icon {
     box-shadow: var(--hub-glow-accent);
   }
 }
@@ -39,7 +39,7 @@
   --hub-shared-tile-frame-radius: var(--hub-radius-lg);
   --hub-shared-tile-frame-bg: var(--hub-surface-raised);
 
-  [data-scope="shared-item"][data-layout="tile"] {
+  .hub-scope-shared-item[data-layout="tile"] {
     box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
   }
 }
@@ -50,7 +50,7 @@
   --hub-shared-tile-frame-radius: var(--hub-radius-xl);
   --hub-shared-tile-frame-bg: var(--hub-surface-hover);
 
-  [data-scope="shared-item"][data-layout="tile"] {
+  .hub-scope-shared-item[data-layout="tile"] {
     box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
   }
 }
@@ -64,12 +64,12 @@
   --hub-shared-radius: 0;
   --hub-shared-tile-frame-radius: 0;
 
-  [data-scope="shared-list"][data-part="grid"] {
+  .hub-scope-shared-list.hub-part-grid {
     gap: calc(var(--hub-px) * 3);
     padding: var(--hub-px);
   }
 
-  [data-scope="shared-item"][data-layout="tile"] {
+  .hub-scope-shared-item[data-layout="tile"] {
     box-shadow:
       0 calc(-1 * var(--hub-px)) 0 var(--_fc),
       0 var(--hub-px) 0 var(--_fc),
@@ -77,11 +77,11 @@
       var(--hub-px) 0 0 var(--_fc);
   }
 
-  [data-scope="shared-item"][data-layout="tile"]:is(:hover, :focus-within) {
+  .hub-scope-shared-item[data-layout="tile"]:is(:hover, :focus-within) {
     --_fc: var(--hub-line-accent);
   }
 
-  [data-scope="shared-item"][data-part="icon"] {
+  .hub-scope-shared-item.hub-part-icon {
     --_tc: var(--hub-attention-soft);
     box-shadow:
       0 calc(-1 * var(--hub-px)) 0 var(--_tc),
@@ -90,11 +90,11 @@
       var(--hub-px) 0 0 var(--_tc);
   }
 
-  [data-scope="shared-item"]:is([data-state="failed"], [data-state="unavailable"]) [data-part="icon"] {
+  .hub-scope-shared-item:is([data-state="failed"], [data-state="unavailable"]) .hub-part-icon {
     --_tc: var(--hub-danger-soft);
   }
 
-  [data-scope="shared-item"][data-part="state-glyph"] {
+  .hub-scope-shared-item.hub-part-state-glyph {
     border-radius: 0;
     box-shadow: 0 0 0 var(--hub-px) var(--hub-line-strong);
   }
@@ -112,7 +112,7 @@
   --hub-shared-tile: 36px;
   --hub-shared-tile-large: 40px;
 
-  [data-scope="shared-item"][data-layout="tile"] {
+  .hub-scope-shared-item[data-layout="tile"] {
     --_cut: var(--hub-cut-m);
     --_line: var(--hub-line-default);
     --_line-w: var(--hub-line-width);
@@ -120,11 +120,11 @@
     clip-path: polygon(0 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% 100%, 0 100%);
   }
 
-  [data-scope="shared-item"][data-layout="tile"]:is(:hover, :focus-within) {
+  .hub-scope-shared-item[data-layout="tile"]:is(:hover, :focus-within) {
     --_line: var(--hub-line-accent);
   }
 
-  [data-scope="shared-item"][data-layout="tile"]::before {
+  .hub-scope-shared-item[data-layout="tile"]::before {
     content: "";
     position: absolute;
     inset: 0;
@@ -149,18 +149,18 @@
     forced-color-adjust: none;
   }
 
-  [data-scope="shared-item"][data-part="icon"] {
+  .hub-scope-shared-item.hub-part-icon {
     background: none;
     box-shadow: inset 0 0 0 var(--hub-line-width) var(--relay-line-lime, var(--hub-line-accent));
     color: var(--hub-accent);
   }
 
-  [data-scope="shared-item"]:is([data-state="failed"], [data-state="unavailable"]) [data-part="icon"] {
+  .hub-scope-shared-item:is([data-state="failed"], [data-state="unavailable"]) .hub-part-icon {
     box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-danger);
     color: var(--hub-danger-ink);
   }
 
-  [data-scope="shared-item"][data-part="state-glyph"] {
+  .hub-scope-shared-item.hub-part-state-glyph {
     border-radius: 0;
   }
 }

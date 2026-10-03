@@ -47,7 +47,7 @@ export function DeviceLedger({
                 type="button"
                 data-scope="list-row"
                 data-part="root"
-                className="device-ledger-row"
+                className="device-ledger-row hub-has-scope hub-scope-list-row hub-has-part hub-part-root"
                 data-selected={isSelected ? "" : undefined}
                 data-focus-origin="device-trigger"
                 data-focus-target={`device:${device.deviceId}:${device.deviceGeneration}`}
@@ -56,14 +56,18 @@ export function DeviceLedger({
                 }
                 aria-label={messages.devices.openDetails(name)}
               >
-                <span data-scope="list-row" data-part="icon" aria-hidden="true">
+                <span data-scope="list-row" data-part="icon" aria-hidden="true"
+                  className="hub-has-scope hub-scope-list-row hub-has-part hub-part-icon"
+                >
                   <Laptop size={18} />
                 </span>
-                <span data-scope="list-row" data-part="label" className="device-ledger-identity">
+                <span data-scope="list-row" data-part="label" className="device-ledger-identity hub-has-scope hub-scope-list-row hub-has-part hub-part-label">
                   <strong>{name}</strong>
                   <DeviceStateCue status={device.status} />
                 </span>
-                <span data-scope="list-row" data-part="end" aria-hidden="true">
+                <span data-scope="list-row" data-part="end" aria-hidden="true"
+                  className="hub-has-scope hub-scope-list-row hub-has-part hub-part-end"
+                >
                   <ChevronRight size={17} />
                 </span>
               </button>

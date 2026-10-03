@@ -1,3 +1,4 @@
+import { anatomyClass } from "../anatomy";
 import { Activity, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
 import { SlidingIndicator } from "./HubSegmented";
@@ -90,7 +91,7 @@ export function HubTabs({
   };
 
   return (
-    <div className={["hub-tabs", className].filter(Boolean).join(" ")} data-scope="tabs" data-part="root">
+    <div className={anatomyClass("tabs", "root", ["hub-tabs", className].filter(Boolean).join(" "))} data-scope="tabs" data-part="root">
       <div
         ref={listRef}
         role="tablist"
@@ -98,7 +99,7 @@ export function HubTabs({
         aria-orientation={orientation}
         data-scope="tabs"
         data-part="list"
-        onKeyDown={handleKeyDown}
+        onKeyDown={handleKeyDown} className="hub-has-scope hub-scope-tabs hub-has-part hub-part-list"
       >
         {items.map((item) => {
           const selected = item.id === value;
@@ -122,18 +123,18 @@ export function HubTabs({
                 setFocusId(item.id);
                 onValueChange(item.id);
               }}
-              onFocus={() => setFocusId(item.id)}
+              onFocus={() => setFocusId(item.id)} className="hub-has-scope hub-scope-tabs hub-has-part hub-part-trigger"
             >
               {item.icon !== undefined && (
-                <span data-scope="tabs" data-part="trigger-icon" aria-hidden="true">
+                <span data-scope="tabs" data-part="trigger-icon" aria-hidden="true" className="hub-has-scope hub-scope-tabs hub-has-part hub-part-trigger-icon">
                   {item.icon}
                 </span>
               )}
-              <span data-scope="tabs" data-part="trigger-label" data-type="body">
+              <span data-scope="tabs" data-part="trigger-label" data-type="body" className="hub-has-scope hub-scope-tabs hub-has-part hub-part-trigger-label">
                 {item.label}
               </span>
               {item.badge !== undefined && (
-                <span data-scope="tabs" data-part="trigger-badge">
+                <span data-scope="tabs" data-part="trigger-badge" className="hub-has-scope hub-scope-tabs hub-has-part hub-part-trigger-badge">
                   {item.badge}
                 </span>
               )}
@@ -153,7 +154,7 @@ export function HubTabs({
                     const neighborId = tabsNeighborAfterClose(modelItems, item.id);
                     onClose(item.id);
                     if (neighborId !== null) focusTab(neighborId);
-                  }}
+                  }} className="hub-has-scope hub-scope-tabs hub-has-part hub-part-trigger-close"
                 >
                   <CloseGlyph />
                 </button>
@@ -163,7 +164,7 @@ export function HubTabs({
                   group={`tabs:${groupId}:indicator`}
                   data-scope="tabs"
                   data-part="indicator"
-                  aria-hidden="true"
+                  aria-hidden="true" className="hub-has-scope hub-scope-tabs hub-has-part hub-part-indicator"
                 />
               )}
             </div>
@@ -206,7 +207,7 @@ function TabPanel({ id, tabId, hidden, children }: { id: string; tabId: string; 
       tabIndex={focusableInside ? undefined : 0}
       hidden={hidden}
       data-scope="tabs"
-      data-part="content"
+      data-part="content" className="hub-has-scope hub-scope-tabs hub-has-part hub-part-content"
     >
       {children}
     </div>

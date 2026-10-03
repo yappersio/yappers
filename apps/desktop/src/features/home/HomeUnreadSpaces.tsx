@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../shared/ui/anatomy";
 import { useMemo, type MouseEvent } from "react";
 import { Link } from "react-router";
 
@@ -56,9 +57,9 @@ export function HomeUnreadSpaces({ accountId, rows }: { accountId: string; rows:
   const text = messages.home;
   const shown = rows.slice(0, MAX_UNREAD_SPACES);
   return (
-    <section data-scope="home-unread" data-part="root" aria-labelledby="home-unread-title">
-      <div data-scope="home-unread" data-part="header">
-        <h3 id="home-unread-title" data-scope="home-unread" data-part="title" data-type="section-label">
+    <section data-scope="home-unread" data-part="root" aria-labelledby="home-unread-title" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-root">
+      <div data-scope="home-unread" data-part="header" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-header">
+        <h3 id="home-unread-title" data-scope="home-unread" data-part="title" data-type="section-label" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-title">
           {text.unreadSpacesTitle}
         </h3>
         {rows.length > shown.length && (
@@ -67,13 +68,13 @@ export function HomeUnreadSpaces({ accountId, rows }: { accountId: string; rows:
             state={productLocationState(accountId)}
             data-scope="home-unread"
             data-part="all"
-            data-type="caption"
+            data-type="caption" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-all"
           >
             {text.unreadSpacesAll}
           </Link>
         )}
       </div>
-      <ul data-scope="home-unread" data-part="list">
+      <ul data-scope="home-unread" data-part="list" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-list">
         {shown.map((row) => (
           <UnreadSpaceRow key={row.spaceId} accountId={accountId} row={row} />
         ))}
@@ -104,43 +105,45 @@ function UnreadSpaceRow({ accountId, row }: { accountId: string; row: UnreadSpac
   }
 
   return (
-    <li data-scope="home-unread" data-part="item">
+    <li data-scope="home-unread" data-part="item" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-item">
       <Link
         to={buildSpaceChannelRoute(row.spaceId, first.channelId)}
         state={productLocationState(accountId)}
-        data-scope="home-unread"
-        data-part="row"
-        aria-label={text.unreadSpaceLabel(row.name, total, first.name)}
-        onClick={onClick}
-        {...prepare}
+        {...anatomyProps("a", {
+"data-scope": "home-unread",
+"data-part": "row",
+"aria-label": text.unreadSpaceLabel(row.name, total, first.name),
+"onClick": onClick,
+...(prepare)
+})}
       >
-        <span data-scope="home-unread" data-part="icon" aria-hidden="true">
+        <span data-scope="home-unread" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-icon">
           {row.avatar !== null ? (
             <ScopedSpaceAvatar spaceId={row.spaceId} name={row.name} avatar={row.avatar} size="compact" />
           ) : (
             <HomeSpaceThumb place={placeOfSpace(row.spaceId)} size={32} />
           )}
         </span>
-        <span data-scope="home-unread" data-part="copy" aria-hidden="true">
-          <span data-scope="home-unread" data-part="name" lang={userTextLang(row.name)}>
+        <span data-scope="home-unread" data-part="copy" aria-hidden="true" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-copy">
+          <span data-scope="home-unread" data-part="name" lang={userTextLang(row.name)} className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-name">
             {row.name}
           </span>
-          <span data-scope="home-unread" data-part="channels" data-type="caption">
+          <span data-scope="home-unread" data-part="channels" data-type="caption" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-channels">
             {named.map((channel) => (
-              <span key={channel.channelId} data-scope="home-unread" data-part="channel">
+              <span key={channel.channelId} data-scope="home-unread" data-part="channel" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-channel">
                 <span lang={userTextLang(channel.name)}>#{channel.name}</span>
                 {" · "}
                 <span data-numeric="">{scopedUnreadDisplay(channel.unread, localeTag)}</span>
               </span>
             ))}
             {others > 0 && (
-              <span data-scope="home-unread" data-part="more">
+              <span data-scope="home-unread" data-part="more" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-more">
                 {text.unreadSpacesMoreChannels(others)}
               </span>
             )}
           </span>
         </span>
-        <span data-scope="home-unread" data-part="count" aria-hidden="true">
+        <span data-scope="home-unread" data-part="count" aria-hidden="true" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-count">
           <HubBadge kind="count" tone="accent" size="sm" value={total} />
         </span>
       </Link>

@@ -71,7 +71,9 @@ export function PresenceSettingsView({
     <>
       <SettingsGroup title={text.groupTitle} description={text.groupDescription}>
         {shown === null && phase !== "error" && (
-          <p role="status" data-scope="settings-page" data-part="loading">
+          <p role="status" data-scope="settings-page" data-part="loading"
+            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading"
+          >
             <HubSpinner size={16} />
             {messages.common.loading}
           </p>
@@ -117,7 +119,9 @@ export function PresenceSettingsView({
         </SettingsResult>
       )}
       {shown !== null && (
-        <p data-scope="settings-page" data-part="note" data-type="caption">
+        <p data-scope="settings-page" data-part="note" data-type="caption"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
+        >
           {text.hiddenNote}
         </p>
       )}

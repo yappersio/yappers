@@ -12,8 +12,12 @@ export function Wordmark({ size }: { size: "sm" | "md" | "lg" }) {
   const { messages } = useI18n();
   const gradient = useId();
   return (
-    <span data-scope="wordmark" data-part="root" data-size={size} data-type="brand">
-      <svg data-scope="wordmark" data-part="mark" viewBox="0 0 26 26" aria-hidden="true" focusable="false">
+    <span data-scope="wordmark" data-part="root" data-size={size} data-type="brand"
+      className="hub-has-scope hub-scope-wordmark hub-has-part hub-part-root"
+    >
+      <svg data-scope="wordmark" data-part="mark" viewBox="0 0 26 26" aria-hidden="true" focusable="false"
+        className="hub-has-scope hub-scope-wordmark hub-has-part hub-part-mark"
+      >
         <defs>
           <linearGradient id={gradient} x1="0" y1="0" x2="1" y2="1">
             <stop offset="0" style={{ stopColor: "var(--hub-accent-ink)" }} />
@@ -35,7 +39,9 @@ export function Wordmark({ size }: { size: "sm" | "md" | "lg" }) {
         <circle cx="13" cy="13" r="3.2" style={{ fill: "var(--hub-text-primary)" }} />
         <circle cx="21.3" cy="7.6" r="2.4" style={{ fill: "var(--hub-attention)" }} />
       </svg>
-      <span data-scope="wordmark" data-part="word" lang="en">
+      <span data-scope="wordmark" data-part="word" lang="en"
+        className="hub-has-scope hub-scope-wordmark hub-has-part hub-part-word"
+      >
         {messages.common.appName}
       </span>
     </span>

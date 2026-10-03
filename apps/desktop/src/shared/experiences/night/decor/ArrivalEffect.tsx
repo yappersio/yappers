@@ -11,6 +11,7 @@ import { useStore } from "zustand";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { DecorSlotProps } from "../../../theme/decorSlots";
 import { arrivalAnimations } from "../portal/layers";
+import { syncAnatomy } from "../../../ui/anatomy";
 
 const listeners = new Set<() => void>();
 
@@ -31,13 +32,16 @@ export function ArrivalEffect({ targetRef }: DecorSlotProps["ArrivalEffect"]) {
     const clip = doc.createElement("i");
     clip.dataset.scope = "night-arrival";
     clip.dataset.part = "clip";
+    syncAnatomy(clip);
     clip.setAttribute("aria-hidden", "true");
     const sweep = doc.createElement("i");
     sweep.dataset.scope = "night-arrival";
     sweep.dataset.part = "sweep";
+    syncAnatomy(sweep);
     const edge = doc.createElement("i");
     edge.dataset.scope = "night-arrival";
     edge.dataset.part = "edge";
+    syncAnatomy(edge);
     clip.append(sweep, edge);
     host.append(clip);
     const animations = arrivalAnimations(sweep, edge);

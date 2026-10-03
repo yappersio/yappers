@@ -1,3 +1,4 @@
+import { anatomyProps } from "../anatomy";
 // Popover (design-system 6.25): a local non-modal dialog anchored to one
 // trigger button. Keeps the existing contract: `pending` sets `aria-busy`;
 // `dismissLocked` blocks dismissal during async work without trapping
@@ -176,12 +177,14 @@ export function HubPopover({
 
   const surface = (
     <div
-      {...(staticSpecimen
+      {...anatomyProps("div", {
+...((staticSpecimen
         ? { "data-side": "bottom" as const, "data-align": "end" as const, "data-positioned": "" }
-        : floating.positionerProps)}
-      data-scope="popover"
-      data-part="positioner"
-      data-static={staticSpecimen ? "" : undefined}
+        : floating.positionerProps)),
+"data-scope": "popover",
+"data-part": "positioner",
+"data-static": staticSpecimen ? "" : undefined
+})}
     >
       <section
         id={`${titleId}-content`}
@@ -196,16 +199,16 @@ export function HubPopover({
         data-status={staticSpecimen ? "open" : floating.status}
         data-side={staticSpecimen ? "bottom" : floating.side}
         data-busy={pending ? "" : undefined}
-        tabIndex={-1}
+        tabIndex={-1} className="hub-has-scope hub-scope-popover hub-has-part hub-part-content"
       >
         {title !== undefined && (
-          <header data-scope="popover" data-part="header">
-            <div data-scope="popover" data-part="heading">
-              <h2 id={titleId} data-scope="popover" data-part="title">
+          <header data-scope="popover" data-part="header" className="hub-has-scope hub-scope-popover hub-has-part hub-part-header">
+            <div data-scope="popover" data-part="heading" className="hub-has-scope hub-scope-popover hub-has-part hub-part-heading">
+              <h2 id={titleId} data-scope="popover" data-part="title" className="hub-has-scope hub-scope-popover hub-has-part hub-part-title">
                 {title}
               </h2>
               {description !== undefined && (
-                <p data-scope="popover" data-part="description">
+                <p data-scope="popover" data-part="description" className="hub-has-scope hub-scope-popover hub-has-part hub-part-description">
                   {description}
                 </p>
               )}
@@ -217,18 +220,18 @@ export function HubPopover({
                 data-scope="popover"
                 data-part="close"
                 disabled={dismissLocked}
-                onClick={() => close({ focus: "trigger" })}
+                onClick={() => close({ focus: "trigger" })} className="hub-has-scope hub-scope-popover hub-has-part hub-part-close"
               >
                 <X aria-hidden="true" size={16} />
               </button>
             )}
           </header>
         )}
-        <div data-scope="popover" data-part="body">
+        <div data-scope="popover" data-part="body" className="hub-has-scope hub-scope-popover hub-has-part hub-part-body">
           {renderContent({ close })}
         </div>
         {footer !== undefined && (
-          <footer data-scope="popover" data-part="footer">
+          <footer data-scope="popover" data-part="footer" className="hub-has-scope hub-scope-popover hub-has-part hub-part-footer">
             {footer}
           </footer>
         )}

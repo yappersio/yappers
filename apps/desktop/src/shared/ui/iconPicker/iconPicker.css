@@ -10,34 +10,34 @@
  * before it, so the layer order is set and this file only names the layers it fills.
  */
 @layer hub.components {
-  [data-scope="icon-picker"][data-part="root"] {
+  .hub-scope-icon-picker.hub-part-root {
     display: grid;
     gap: var(--hub-space-2);
     min-inline-size: 0;
   }
 
-  [data-scope="icon-picker"][data-part="bar"] {
+  .hub-scope-icon-picker.hub-part-bar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--hub-space-2);
   }
-  [data-scope="icon-picker"][data-part="search"] {
+  .hub-scope-icon-picker.hub-part-search {
     flex: 1 1 10rem;
     min-inline-size: 0;
   }
   /* The No icon button keeps its whole label; the search field gives way. */
-  [data-scope="icon-picker"][data-part="bar"] > [data-scope="button"][data-part="root"] {
+  .hub-scope-icon-picker.hub-part-bar > .hub-scope-button.hub-part-root {
     flex: none;
   }
 
   /* Category tabs: chips that wrap, each an icon of its category (or the word All). */
-  [data-scope="icon-picker"][data-part="categories"] {
+  .hub-scope-icon-picker.hub-part-categories {
     display: flex;
     flex-wrap: wrap;
     gap: var(--hub-space-1);
   }
-  [data-scope="icon-picker"][data-part="category"] {
+  .hub-scope-icon-picker.hub-part-category {
     position: relative;
     display: inline-grid;
     place-items: center;
@@ -51,19 +51,19 @@
     font: var(--hub-type-button);
     cursor: pointer;
   }
-  [data-scope="icon-picker"][data-part="category"]:hover {
+  .hub-scope-icon-picker.hub-part-category:hover {
     background: var(--hub-surface-hover);
     color: var(--hub-text-primary);
   }
-  [data-scope="icon-picker"][data-part="category"][data-state="open"] {
+  .hub-scope-icon-picker.hub-part-category[data-state="open"] {
     background: var(--hub-accent-soft);
     color: var(--hub-accent-ink);
   }
-  [data-scope="icon-picker"][data-part="category"][data-empty] {
+  .hub-scope-icon-picker.hub-part-category[data-empty] {
     opacity: 0.45;
   }
   /* The match count of a tab while a search is active. */
-  [data-scope="icon-picker"][data-part="category-count"] {
+  .hub-scope-icon-picker.hub-part-category-count {
     position: absolute;
     inset-block-start: calc(var(--hub-space-1) * -1);
     inset-inline-end: calc(var(--hub-space-1) * -1);
@@ -79,7 +79,7 @@
   }
 
   /* The grid: square cells that fill the row, scrolling past --hub-icon-picker-grid-max. */
-  [data-scope="icon-picker"][data-part="grid"] {
+  .hub-scope-icon-picker.hub-part-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(var(--hub-control-xl), 1fr));
     gap: var(--hub-space-1);
@@ -92,7 +92,7 @@
     background: var(--hub-surface-sunken);
     box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
   }
-  [data-scope="icon-picker"][data-part="option"] {
+  .hub-scope-icon-picker.hub-part-option {
     display: grid;
     place-items: center;
     aspect-ratio: 1;
@@ -104,28 +104,28 @@
     cursor: pointer;
     transition: transform var(--hub-motion-micro) var(--hub-ease-standard);
   }
-  [data-scope="icon-picker"][data-part="option"]:hover {
+  .hub-scope-icon-picker.hub-part-option:hover {
     background: var(--hub-surface-hover);
     color: var(--hub-text-primary);
   }
-  [data-scope="icon-picker"][data-part="option"]:active {
+  .hub-scope-icon-picker.hub-part-option:active {
     transform: scale(var(--hub-press-scale)) translateY(var(--hub-press-shift));
   }
-  [data-scope="icon-picker"][data-part="option"][aria-selected="true"] {
+  .hub-scope-icon-picker.hub-part-option[aria-selected="true"] {
     background: var(--hub-accent-soft);
     color: var(--hub-accent-ink);
     box-shadow: inset 0 0 0 2px var(--hub-accent);
   }
 
   /* Loading: the spinner keeps the grid's place. */
-  [data-scope="icon-picker"][data-part="status"] {
+  .hub-scope-icon-picker.hub-part-status {
     display: grid;
     place-items: center;
     min-block-size: 8rem;
   }
 
   /* The name of the icon or tab under the pointer or focus, else the chosen icon, else a count. */
-  [data-scope="icon-picker"][data-part="caption"] {
+  .hub-scope-icon-picker.hub-part-caption {
     margin: 0;
     min-block-size: 1lh;
     color: var(--hub-text-tertiary);
@@ -134,32 +134,32 @@
 
 @layer hub.skins {
   /* Pixel City: the chosen cell wears the look's stepped frame width. */
-  .hub-exp-pixel [data-scope="icon-picker"][data-part="option"][aria-selected="true"] {
+  .hub-exp-pixel .hub-scope-icon-picker.hub-part-option[aria-selected="true"] {
     box-shadow: inset 0 0 0 var(--hub-line-width, 2px) var(--hub-accent);
   }
 }
 
 @layer hub.a11y {
   @media (forced-colors: active) {
-    [data-scope="icon-picker"][data-part="grid"] {
+    .hub-scope-icon-picker.hub-part-grid {
       outline: 1px solid CanvasText;
       outline-offset: -1px;
     }
-    [data-scope="icon-picker"][data-part="category"][data-state="open"],
-    [data-scope="icon-picker"][data-part="option"][aria-selected="true"] {
+    .hub-scope-icon-picker.hub-part-category[data-state="open"],
+    .hub-scope-icon-picker.hub-part-option[aria-selected="true"] {
       forced-color-adjust: none;
       background: Highlight;
       color: HighlightText;
       box-shadow: none;
     }
-    [data-scope="icon-picker"][data-part="category-count"] {
+    .hub-scope-icon-picker.hub-part-category-count {
       outline: 1px solid CanvasText;
       outline-offset: -1px;
     }
   }
 
   /* Reduced motion (design-system 8.5): no press travel or scale. */
-  :root[data-hub-motion="reduced"] [data-scope="icon-picker"][data-part="option"]:active {
+  :root[data-hub-motion="reduced"] .hub-scope-icon-picker.hub-part-option:active {
     transform: none;
   }
 }

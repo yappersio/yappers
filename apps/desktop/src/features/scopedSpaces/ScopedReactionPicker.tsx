@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../shared/ui/anatomy";
 import { SmilePlus } from "lucide-react";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -38,22 +39,29 @@ export function ScopedReactionPicker({
         render: (props) =>
           place === "toolbar" ? (
             <button
-              {...props}
-              tabIndex={tabIndex}
-              className="hub-icon-button hub-icon-button-sm"
-              data-scope="icon-button"
-              data-part="root"
-              data-size="sm"
-              data-tone="neutral"
-              data-action="react"
-              aria-label={text.addReaction}
+              {...anatomyProps("button", {
+...(props),
+"tabIndex": tabIndex,
+"className": "hub-icon-button hub-icon-button-sm",
+"data-scope": "icon-button",
+"data-part": "root",
+"data-size": "sm",
+"data-tone": "neutral",
+"data-action": "react",
+"aria-label": text.addReaction
+})}
             >
-              <span data-scope="icon-button" data-part="icon" aria-hidden="true">
+              <span data-scope="icon-button" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-icon-button hub-has-part hub-part-icon">
                 <SmilePlus />
               </span>
             </button>
           ) : (
-            <button {...props} data-scope="reaction" data-part="add" aria-label={text.addReaction}>
+            <button {...anatomyProps("button", {
+...(props),
+"data-scope": "reaction",
+"data-part": "add",
+"aria-label": text.addReaction
+})}>
               <SmilePlus aria-hidden="true" size={15} />
             </button>
           ),

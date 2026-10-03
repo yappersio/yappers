@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../shared/ui/anatomy";
 import { ShieldCheck, TriangleAlert } from "lucide-react";
 import { memo, useId, useMemo } from "react";
 
@@ -102,49 +103,49 @@ export const ScopedVoiceSession = memo(function ScopedVoiceSession({
 
   return (
     <ContextSlot title={text.sessionTitle}>
-      <div data-scope="voice-session" data-part="root" data-joined={view.joined ? "" : undefined}>
-        <header data-scope="voice-session" data-part="header">
-          <p data-scope="voice-session" data-part="kicker" aria-hidden="true">
+      <div data-scope="voice-session" data-part="root" data-joined={view.joined ? "" : undefined} className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-root">
+        <header data-scope="voice-session" data-part="header" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-header">
+          <p data-scope="voice-session" data-part="kicker" aria-hidden="true" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-kicker">
             <span>{text.kickerVoice}</span>
-            <span data-scope="voice-session" data-part="kicker-sep" />
+            <span data-scope="voice-session" data-part="kicker-sep" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-kicker-sep" />
             <span lang={userTextLang(view.channel?.name ?? "")}>{view.channel?.name}</span>
           </p>
-          <h2 data-scope="voice-session" data-part="title">
-            <span data-scope="voice-session" data-part="title-session">
+          <h2 data-scope="voice-session" data-part="title" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-title">
+            <span data-scope="voice-session" data-part="title-session" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-title-session">
               {text.sessionTitle}
             </span>
-            <span data-scope="voice-session" data-part="title-links">
+            <span data-scope="voice-session" data-part="title-links" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-title-links">
               {text.linksTitle}
             </span>
           </h2>
-          <span data-scope="voice-session" data-part="count" data-numeric="">
-            <span data-scope="voice-session" data-part="count-people">
+          <span data-scope="voice-session" data-part="count" data-numeric="" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-count">
+            <span data-scope="voice-session" data-part="count-people" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-count-people">
               {text.sessionPeople(view.tiles.length)}
             </span>
-            <span data-scope="voice-session" data-part="count-connected">
+            <span data-scope="voice-session" data-part="count-connected" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-count-connected">
               <b>{text.connectedOf(linked, view.tiles.length)}</b>
               {text.connectedWord}
             </span>
           </span>
         </header>
         {view.joined && view.tiles.length > 0 && (
-          <div data-scope="voice-session" data-part="map">
+          <div data-scope="voice-session" data-part="map" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-map">
             <LinkMap nodes={map.nodes} edges={map.edges} focusId={map.nodes[0]?.id} />
           </div>
         )}
-        <section data-scope="voice-session" data-part="connection" aria-labelledby={connectionId}>
-          <h3 id={connectionId} data-scope="voice-session" data-part="heading">
-            <span data-scope="voice-session" data-part="heading-connection">
+        <section data-scope="voice-session" data-part="connection" aria-labelledby={connectionId} className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-connection">
+          <h3 id={connectionId} data-scope="voice-session" data-part="heading" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-heading">
+            <span data-scope="voice-session" data-part="heading-connection" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-heading-connection">
               {text.connectionHeading}
             </span>
-            <span data-scope="voice-session" data-part="heading-peers">
+            <span data-scope="voice-session" data-part="heading-peers" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-heading-peers">
               {text.perPeerHeading}
             </span>
-            <span data-scope="voice-session" data-part="heading-count" data-numeric="">
+            <span data-scope="voice-session" data-part="heading-count" data-numeric="" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-heading-count">
               {String(peers.length).padStart(2, "0")}
             </span>
           </h3>
-          <ul data-scope="voice-session" data-part="peers">
+          <ul data-scope="voice-session" data-part="peers" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-peers">
             {peers.map((tile) => (
               <VoiceSessionPeer
                 key={tile.key}
@@ -162,7 +163,7 @@ export const ScopedVoiceSession = memo(function ScopedVoiceSession({
               icon={<TriangleAlert size={16} />}
               title={text.relayNoticeTitle}
             >
-              <b data-scope="voice-session" data-part="relay-lead">
+              <b data-scope="voice-session" data-part="relay-lead" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-relay-lead">
                 {text.sessionRelayLead(
                   relayed.map((tile) => tile.firstName),
                   localeTag,
@@ -173,40 +174,40 @@ export const ScopedVoiceSession = memo(function ScopedVoiceSession({
             </HubCallout>
           )}
         </section>
-        <section data-scope="voice-session" data-part="audio" aria-labelledby={audioId}>
-          <h3 id={audioId} data-scope="voice-session" data-part="heading">
-            <span data-scope="voice-session" data-part="heading-audio">
+        <section data-scope="voice-session" data-part="audio" aria-labelledby={audioId} className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-audio">
+          <h3 id={audioId} data-scope="voice-session" data-part="heading" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-heading">
+            <span data-scope="voice-session" data-part="heading-audio" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-heading-audio">
               {text.audioHeading}
             </span>
-            <span data-scope="voice-session" data-part="heading-your-audio">
+            <span data-scope="voice-session" data-part="heading-your-audio" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-heading-your-audio">
               {text.yourAudioHeading}
             </span>
           </h3>
-          <dl data-scope="voice-session" data-part="audio-summary">
-            <div data-scope="voice-session" data-part="audio-row">
+          <dl data-scope="voice-session" data-part="audio-summary" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-audio-summary">
+            <div data-scope="voice-session" data-part="audio-row" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-audio-row">
               <dt>{text.inputDevice}</dt>
               <dd>{deviceName(devices?.inputs, view.voice?.inputDeviceId ?? null)}</dd>
             </div>
-            <div data-scope="voice-session" data-part="audio-row">
+            <div data-scope="voice-session" data-part="audio-row" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-audio-row">
               <dt>{text.outputDevice}</dt>
               <dd>{deviceName(devices?.outputs, view.voice?.outputDeviceId ?? null)}</dd>
             </div>
-            <div data-scope="voice-session" data-part="audio-row">
+            <div data-scope="voice-session" data-part="audio-row" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-audio-row">
               <dt>{text.inputMode}</dt>
               <dd>{view.voice?.pushToTalk === true ? text.pushToTalk : text.voiceActivity}</dd>
             </div>
           </dl>
-          <div data-scope="voice-session" data-part="audio-controls">
+          <div data-scope="voice-session" data-part="audio-controls" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-audio-controls">
             <ScopedVoiceSettings />
           </div>
         </section>
-        <footer data-scope="voice-session" data-part="footer">
-          <span data-scope="voice-session" data-part="footer-sealed">
+        <footer data-scope="voice-session" data-part="footer" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-footer">
+          <span data-scope="voice-session" data-part="footer-sealed" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-footer-sealed">
             <ShieldCheck size={14} aria-hidden="true" />
             {text.sealedRelays}
           </span>
           {deviceId !== null && (
-            <span data-scope="voice-session" data-part="footer-node">
+            <span data-scope="voice-session" data-part="footer-node" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-footer-node">
               <span data-numeric="">{text.nodeLabel(voiceDeviceCode(deviceId))}</span>
               <Texture kind="barcode" seed={`node-${deviceId}`} width={64} height={14} />
             </span>
@@ -240,11 +241,13 @@ const VoiceSessionPeer = memo(function VoiceSessionPeer({
   });
   return (
     <li
-      data-scope="voice-session"
-      data-part="peer"
-      data-path={tile.path}
-      data-speaking={speaking ? "" : undefined}
-      {...menu.targetProps}
+      {...anatomyProps("li", {
+"data-scope": "voice-session",
+"data-part": "peer",
+"data-path": tile.path,
+"data-speaking": speaking ? "" : undefined,
+...(menu.targetProps)
+})}
     >
       <HubAvatar
         seed={tile.accountId}
@@ -253,7 +256,7 @@ const VoiceSessionPeer = memo(function VoiceSessionPeer({
         speaking={speaking}
         standalone={false}
       />
-      <span data-scope="voice-session" data-part="peer-name">
+      <span data-scope="voice-session" data-part="peer-name" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-peer-name">
         <span data-truncate="" lang={userTextLang(tile.name)}>
           {tile.name}
         </span>
@@ -271,7 +274,7 @@ const VoiceSessionPeer = memo(function VoiceSessionPeer({
           />
         )}
       </span>
-      <span data-scope="voice-session" data-part="peer-path" data-path={tile.path} data-numeric="">
+      <span data-scope="voice-session" data-part="peer-path" data-path={tile.path} data-numeric="" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-peer-path">
         {tile.path === "relayed" && <TriangleAlert size={12} aria-hidden="true" />}
         {path}
       </span>
@@ -279,7 +282,7 @@ const VoiceSessionPeer = memo(function VoiceSessionPeer({
         data-scope="voice-session"
         data-part="peer-kind"
         data-path={tile.path}
-        aria-hidden="true"
+        aria-hidden="true" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-peer-kind"
       >
         {tile.path === "relayed" && <TriangleAlert size={12} />}
         {tile.path === "relayed"
@@ -289,14 +292,14 @@ const VoiceSessionPeer = memo(function VoiceSessionPeer({
             : path}
       </span>
       {tile.rttMs !== null && (
-        <span data-scope="voice-session" data-part="peer-latency" aria-hidden="true">
-          <span data-scope="voice-session" data-part="peer-latency-key">
+        <span data-scope="voice-session" data-part="peer-latency" aria-hidden="true" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-peer-latency">
+          <span data-scope="voice-session" data-part="peer-latency-key" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-peer-latency-key">
             {text.latencyKey}
           </span>
           <b data-numeric="">{text.rttShort(tile.rttMs)}</b>
         </span>
       )}
-      <span data-scope="voice-session" data-part="peer-since" data-numeric="">
+      <span data-scope="voice-session" data-part="peer-since" data-numeric="" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-peer-since">
         {joinedAt}
       </span>
       {menu.layer}

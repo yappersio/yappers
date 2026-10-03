@@ -104,16 +104,24 @@ export function EmojiVirtualGrid({ items, label, initialKey, focusRequest, onFoc
   }
 
   return <div ref={scroll} data-scope="emoji-picker" data-part="scroll" role="grid"
-    aria-label={label} aria-rowcount={rows} aria-colcount={EMOJI_COLUMNS}>
+    aria-label={label} aria-rowcount={rows} aria-colcount={EMOJI_COLUMNS}
+    className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-scroll"
+  >
     <div data-scope="emoji-picker" data-part="virtual-space"
-      style={{ blockSize: virtualizer.getTotalSize() }}>
+      style={{ blockSize: virtualizer.getTotalSize() }}
+      className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-virtual-space"
+    >
       {virtualizer.getVirtualItems().map((row) => <div key={row.key} role="row"
         aria-rowindex={row.index + 1} data-scope="emoji-picker" data-part="row"
-        style={{ blockSize: row.size, transform: `translateY(${row.start}px)` }}>
+        style={{ blockSize: row.size, transform: `translateY(${row.start}px)` }}
+        className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-row"
+      >
         {items.slice(row.index * EMOJI_COLUMNS, (row.index + 1) * EMOJI_COLUMNS).map((item, column) => {
           const index = row.index * EMOJI_COLUMNS + column;
           return <div key={item.key} role="gridcell" aria-colindex={column + 1}
-            data-scope="emoji-picker" data-part="cell">
+            data-scope="emoji-picker" data-part="cell"
+            className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-cell"
+          >
             <button type="button" ref={(element) => {
               if (element === null) cells.current.delete(item.key);
               else {
@@ -129,7 +137,9 @@ export function EmojiVirtualGrid({ items, label, initialKey, focusRequest, onFoc
               onKeyDown={(event) => onKeyDown(event, index, item)}
               onContextMenu={(event) => {
                 if (item.hasVariants && onVariants) { event.preventDefault(); onVariants(item); }
-              }}>
+              }}
+              className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-emoji"
+            >
               <span aria-hidden="true"><EmojiGlyph char={item.char} /></span>
             </button>
           </div>;

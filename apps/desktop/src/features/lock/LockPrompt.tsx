@@ -117,9 +117,9 @@ export function LockPromptView({
           </HubButton>
         }
       >
-        <div data-scope="lock" data-part="identity">
+        <div data-scope="lock" data-part="identity" className="hub-has-scope hub-scope-lock hub-has-part hub-part-identity">
           {account === null ? (
-            <span data-scope="lock" data-part="mark" aria-hidden="true">
+            <span data-scope="lock" data-part="mark" aria-hidden="true" className="hub-has-scope hub-scope-lock hub-has-part hub-part-mark">
               <Lock size={26} />
             </span>
           ) : (
@@ -135,7 +135,7 @@ export function LockPromptView({
             data-part="name"
             data-type="author"
             data-truncate=""
-            lang={account?.name == null ? undefined : userTextLang(account.name)}
+            lang={account?.name == null ? undefined : userTextLang(account.name)} className="hub-has-scope hub-scope-lock hub-has-part hub-part-name"
           >
             {account?.name ?? text.unnamedAccount}
           </p>
@@ -157,7 +157,7 @@ export function LockPromptView({
           data-part="caps"
           data-state={capsLock ? "on" : "off"}
           data-type="caption"
-          role="status"
+          role="status" className="hub-has-scope hub-scope-lock hub-has-part hub-part-caps"
         >
           {capsLock ? text.capsLock : ""}
         </p>
@@ -167,7 +167,7 @@ export function LockPromptView({
         role="status"
         aria-live="polite"
         data-scope="lock"
-        data-part="announce"
+        data-part="announce" className="hub-has-scope hub-scope-lock hub-has-part hub-part-announce"
       >
         <span key={announcement.id}>{announcement.text}</span>
       </HubVisuallyHidden>

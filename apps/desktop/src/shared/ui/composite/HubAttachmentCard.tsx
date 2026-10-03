@@ -56,29 +56,45 @@ export function HubAttachmentCard({
   const { start, end } = splitFileName(name);
   const determinate = progress !== undefined && progress !== null;
   return (
-    <div data-scope="attachment-card" data-part="root" data-state={state} data-full={fullName ? "" : undefined} aria-label={fullName ? visibleAttachmentName(name) : start + end} role="group">
-      <span data-scope="attachment-card" data-part="icon" aria-hidden="true">
+    <div data-scope="attachment-card" data-part="root" data-state={state} data-full={fullName ? "" : undefined} aria-label={fullName ? visibleAttachmentName(name) : start + end} role="group"
+      className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-root"
+    >
+      <span data-scope="attachment-card" data-part="icon" aria-hidden="true"
+        className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-icon"
+      >
         <FileTypeIcon icon={icon} />
         {determinate && <AttachmentProgress value={progress} />}
       </span>
-      <span data-scope="attachment-card" data-part="text">
-        <span data-scope="attachment-card" data-part="name" data-type="body" dir={fullName ? "ltr" : "auto"} data-selectable="" data-full={fullName ? "" : undefined}>
+      <span data-scope="attachment-card" data-part="text"
+        className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-text"
+      >
+        <span data-scope="attachment-card" data-part="name" data-type="body" dir={fullName ? "ltr" : "auto"} data-selectable="" data-full={fullName ? "" : undefined}
+          className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-name"
+        >
           {fullName ? visibleAttachmentName(name) : <>
-          <span data-scope="attachment-card" data-part="name-start">
+          <span data-scope="attachment-card" data-part="name-start"
+            className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-name-start"
+          >
             {start}
           </span>
           {end.length > 0 && (
-            <span data-scope="attachment-card" data-part="name-end">
+            <span data-scope="attachment-card" data-part="name-end"
+              className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-name-end"
+            >
               {end}
             </span>
           )}
           </>}
         </span>
-        <span data-scope="attachment-card" data-part="size" data-type="meta" data-numeric="">
+        <span data-scope="attachment-card" data-part="size" data-type="meta" data-numeric=""
+          className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-size"
+        >
           {size}
         </span>
       </span>
-      <span data-scope="attachment-card" data-part="action">
+      <span data-scope="attachment-card" data-part="action"
+        className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-action"
+      >
         {action}
       </span>
       <span
@@ -87,6 +103,7 @@ export function HubAttachmentCard({
         data-type="caption"
         data-tone={message?.tone}
         role="status"
+        className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-message"
       >
         {messageContent}{message?.text !== undefined && <span>{message.text}</span>}
       </span>
@@ -97,8 +114,12 @@ export function HubAttachmentCard({
 function AttachmentProgress({ value }: { value: number }) {
   const clamped = Math.min(1, Math.max(0, value));
   return (
-    <svg data-scope="attachment-card" data-part="progress" viewBox="0 0 36 36" aria-hidden="true" focusable={false}>
-      <circle data-part="progress-track" cx="18" cy="18" r="16" pathLength={100} />
+    <svg data-scope="attachment-card" data-part="progress" viewBox="0 0 36 36" aria-hidden="true" focusable={false}
+      className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-progress"
+    >
+      <circle data-part="progress-track" cx="18" cy="18" r="16" pathLength={100}
+        className="hub-has-part hub-part-progress-track"
+      />
       <circle
         data-part="progress-range"
         cx="18"
@@ -107,6 +128,7 @@ function AttachmentProgress({ value }: { value: number }) {
         pathLength={100}
         strokeDasharray="100"
         strokeDashoffset={100 - clamped * 100}
+        className="hub-has-part hub-part-progress-range"
       />
     </svg>
   );

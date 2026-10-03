@@ -4,5 +4,7 @@
 import type { DecorSlotProps } from "../../../shared/theme/decorSlots";
 
 export function VoiceStageDecor(_props: DecorSlotProps["VoiceStageDecor"]) {
-  return <div data-scope="voice-stage-decor" data-part="root" data-decor="" aria-hidden="true" />;
+  return <div data-scope="voice-stage-decor" data-part="root" data-decor="" aria-hidden="true"
+    className="hub-has-scope hub-scope-voice-stage-decor hub-has-part hub-part-root"
+  />;
 }

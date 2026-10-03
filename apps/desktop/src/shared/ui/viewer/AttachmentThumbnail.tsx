@@ -74,7 +74,9 @@ export function AttachmentThumbnail({ identity: sourceIdentity, fileName, mediaT
     };
   }, [visible, enabled, eligible, identity, available]);
   return (
-    <span ref={root} data-scope="attachment-thumbnail" data-part="root" aria-hidden="true">
+    <span ref={root} data-scope="attachment-thumbnail" data-part="root" aria-hidden="true"
+      className="hub-has-scope hub-scope-attachment-thumbnail hub-has-part hub-part-root"
+    >
       {url !== null && !failed && visible && observed.current ? <img src={url} alt="" onError={() => {
         attempt.current.terminal = true; releaseImageUrl(url); setUrl(null); setFailed(true);
       }} /> : children}

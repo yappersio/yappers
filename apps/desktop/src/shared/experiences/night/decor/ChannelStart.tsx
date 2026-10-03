@@ -14,11 +14,20 @@ export function ChannelStart({ space, place }: ChannelStartProps) {
       data-part="root"
       aria-hidden="true"
       style={{ "--night-line": lineColor(space.id, place) } as CSSProperties}
+      className="hub-has-scope hub-scope-channel-start hub-has-part hub-part-root"
     >
-      <span data-scope="channel-start" data-part="map">
-        <i data-part="rail" />
-        <b data-part="stop" />
-        <i data-part="rail" />
+      <span data-scope="channel-start" data-part="map"
+        className="hub-has-scope hub-scope-channel-start hub-has-part hub-part-map"
+      >
+        <i data-part="rail"
+          className="hub-has-part hub-part-rail"
+        />
+        <b data-part="stop"
+          className="hub-has-part hub-part-stop"
+        />
+        <i data-part="rail"
+          className="hub-has-part hub-part-rail"
+        />
       </span>
     </span>
   );

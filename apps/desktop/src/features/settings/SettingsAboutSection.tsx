@@ -35,7 +35,9 @@ export function SettingsAboutSection({ backend }: { backend: AppSnapshot["backen
       description={text.aboutDescription}
     >
       <SettingsGroup>
-        <dl data-scope="settings-page" data-part="diagnostics">
+        <dl data-scope="settings-page" data-part="diagnostics"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-diagnostics"
+        >
           <DiagnosticRow label={text.schemaVersion} value={backend.schemaVersion} />
           <DiagnosticRow label={text.supportedSchemaVersion} value={backend.supportedSchemaVersion} />
           <DiagnosticRow label={text.storeOpen} value={backend.storeOpen ? text.yes : text.no} />
@@ -54,13 +56,21 @@ export function SettingsAboutSection({ backend }: { backend: AppSnapshot["backen
           trigger={text.fontLicensesTrigger}
           heavy
         >
-          <div data-scope="settings-page" data-part="license">
+          <div data-scope="settings-page" data-part="license"
+            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-license"
+          >
             <h4 data-type="body">Monda</h4>
-            <pre data-scope="settings-page" data-part="license-text" data-type="caption">{mondaLicense}</pre>
+            <pre data-scope="settings-page" data-part="license-text" data-type="caption"
+              className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-license-text"
+            >{mondaLicense}</pre>
           </div>
-          <div data-scope="settings-page" data-part="license">
+          <div data-scope="settings-page" data-part="license"
+            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-license"
+          >
             <h4 data-type="body">Fira Code</h4>
-            <pre data-scope="settings-page" data-part="license-text" data-type="caption">{fireCodeLicense}</pre>
+            <pre data-scope="settings-page" data-part="license-text" data-type="caption"
+              className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-license-text"
+            >{fireCodeLicense}</pre>
           </div>
         </HubDisclosure>
       </SettingsGroup>
@@ -78,11 +88,19 @@ export function SettingsEmojiCredit() {
   const text = messages.settings;
   const [open, setOpen] = useState(false);
   return <SettingsGroup title={text.emojiCreditTitle}>
-    <p data-scope="settings-page" data-part="credit" data-type="body">{text.emojiGraphicsCredit}</p>
-    <p data-scope="settings-page" data-part="credit" data-type="body">{text.emojiDataCredit}</p>
+    <p data-scope="settings-page" data-part="credit" data-type="body"
+      className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-credit"
+    >{text.emojiGraphicsCredit}</p>
+    <p data-scope="settings-page" data-part="credit" data-type="body"
+      className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-credit"
+    >{text.emojiDataCredit}</p>
     <HubDisclosure open={open} onOpenChange={setOpen} trigger={text.emojiLicenseTrigger} heavy>
-      <div data-scope="settings-page" data-part="license">
-        <pre data-scope="settings-page" data-part="license-text" data-type="caption">{emojiNotices}</pre>
+      <div data-scope="settings-page" data-part="license"
+        className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-license"
+      >
+        <pre data-scope="settings-page" data-part="license-text" data-type="caption"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-license-text"
+        >{emojiNotices}</pre>
       </div>
     </HubDisclosure>
   </SettingsGroup>;
@@ -102,7 +120,9 @@ export function SettingsIconsCredit() {
   );
   return (
     <SettingsGroup title={text.iconsTitle}>
-      <p data-scope="settings-page" data-part="credit" data-type="body">
+      <p data-scope="settings-page" data-part="credit" data-type="body"
+        className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-credit"
+      >
         {text.iconsCredit(artists, GAME_ICONS_CREDIT.site, GAME_ICONS_CREDIT.license)}
       </p>
       <HubDisclosure
@@ -111,8 +131,12 @@ export function SettingsIconsCredit() {
         trigger={text.iconLicenseTrigger}
         heavy
       >
-        <div data-scope="settings-page" data-part="license">
-          <pre data-scope="settings-page" data-part="license-text" data-type="caption">
+        <div data-scope="settings-page" data-part="license"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-license"
+        >
+          <pre data-scope="settings-page" data-part="license-text" data-type="caption"
+            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-license-text"
+          >
             {gameIconsLicense}
           </pre>
         </div>
@@ -131,7 +155,9 @@ export function SettingsSoundsCredit() {
   const [licenseOpen, setLicenseOpen] = useState(false);
   return (
     <SettingsGroup title={text.soundsCreditTitle}>
-      <p data-scope="settings-page" data-part="credit" data-type="body">
+      <p data-scope="settings-page" data-part="credit" data-type="body"
+        className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-credit"
+      >
         {text.soundsCredit}
       </p>
       <HubDisclosure
@@ -140,8 +166,12 @@ export function SettingsSoundsCredit() {
         trigger={text.soundsLicenseTrigger}
         heavy
       >
-        <div data-scope="settings-page" data-part="license">
-          <pre data-scope="settings-page" data-part="license-text" data-type="caption">
+        <div data-scope="settings-page" data-part="license"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-license"
+        >
+          <pre data-scope="settings-page" data-part="license-text" data-type="caption"
+            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-license-text"
+          >
             {cuelumeLicense}
           </pre>
         </div>
@@ -161,7 +191,9 @@ export function SettingsNoiseSuppressionCredit() {
   const [licenseOpen, setLicenseOpen] = useState(false);
   return (
     <SettingsGroup title={text.noiseCreditTitle}>
-      <p data-scope="settings-page" data-part="credit" data-type="body">
+      <p data-scope="settings-page" data-part="credit" data-type="body"
+        className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-credit"
+      >
         {text.noiseCredit}
       </p>
       <HubDisclosure
@@ -170,8 +202,12 @@ export function SettingsNoiseSuppressionCredit() {
         trigger={text.noiseLicenseTrigger}
         heavy
       >
-        <div data-scope="settings-page" data-part="license">
-          <pre data-scope="settings-page" data-part="license-text" data-type="caption">
+        <div data-scope="settings-page" data-part="license"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-license"
+        >
+          <pre data-scope="settings-page" data-part="license-text" data-type="caption"
+            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-license-text"
+          >
             {noiseSuppressionLicense}
           </pre>
         </div>

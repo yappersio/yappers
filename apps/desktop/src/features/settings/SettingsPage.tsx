@@ -27,29 +27,39 @@ export function SettingsPage({
 }) {
   return (
     <section
-      className="settings-page"
+      className="settings-page hub-has-scope hub-scope-settings-page hub-has-part hub-part-root"
       data-scope="settings-page"
       data-part="root"
       aria-labelledby={titleId}
     >
-      <header data-scope="settings-page" data-part="header">
+      <header data-scope="settings-page" data-part="header"
+        className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-header"
+      >
         {scope !== undefined && (
-          <span data-scope="settings-page" data-part="scope" data-type="section-label">
+          <span data-scope="settings-page" data-part="scope" data-type="section-label"
+            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-scope"
+          >
             {scope}
           </span>
         )}
         <h2 id={titleId} data-type="page-title">
           {title}
         </h2>
-        <p data-scope="settings-page" data-part="description" data-type="body">
+        <p data-scope="settings-page" data-part="description" data-type="body"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-description"
+        >
           {description}
         </p>
       </header>
-      <div data-scope="settings-page" data-part="groups">
+      <div data-scope="settings-page" data-part="groups"
+        className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-groups"
+      >
         {children}
       </div>
       {actions !== undefined && (
-        <footer data-scope="settings-page" data-part="actions">
+        <footer data-scope="settings-page" data-part="actions"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-actions"
+        >
           {actions}
         </footer>
       )}
@@ -83,7 +93,9 @@ export function SettingsGroup({
       aria-label={title}
       header={
         title === undefined ? undefined : (
-          <h3 data-scope="settings-page" data-part="panel-title" data-type="panel-title">
+          <h3 data-scope="settings-page" data-part="panel-title" data-type="panel-title"
+            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-panel-title"
+          >
             {title}
           </h3>
         )
@@ -91,11 +103,15 @@ export function SettingsGroup({
       footer={footer}
     >
       {description !== undefined && (
-        <p data-scope="settings-page" data-part="group-description" data-type="caption">
+        <p data-scope="settings-page" data-part="group-description" data-type="caption"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-group-description"
+        >
           {description}
         </p>
       )}
-      <div data-scope="settings-page" data-part="rows">
+      <div data-scope="settings-page" data-part="rows"
+        className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-rows"
+      >
         {children}
       </div>
     </HubSurface>
@@ -115,8 +131,12 @@ export function SettingsRow({
   children: ReactNode;
 }) {
   return (
-    <div data-scope="settings-page" data-part="row">
-      <div data-scope="settings-page" data-part="row-label">
+    <div data-scope="settings-page" data-part="row"
+      className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-row"
+    >
+      <div data-scope="settings-page" data-part="row-label"
+        className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-row-label"
+      >
         {htmlFor === undefined ? (
           <span data-type="body">{label}</span>
         ) : (
@@ -125,12 +145,16 @@ export function SettingsRow({
           </label>
         )}
         {description !== undefined && (
-          <p data-scope="settings-page" data-part="row-description" data-type="caption">
+          <p data-scope="settings-page" data-part="row-description" data-type="caption"
+            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-row-description"
+          >
             {description}
           </p>
         )}
       </div>
-      <div data-scope="settings-page" data-part="row-control">
+      <div data-scope="settings-page" data-part="row-control"
+        className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-row-control"
+      >
         {children}
       </div>
     </div>
@@ -159,9 +183,12 @@ export function SettingsResult({
       data-part="result"
       data-tone={tone}
       role={tone === "error" ? "alert" : "status"}
+      className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-result"
     >
       {icon !== undefined && (
-        <span aria-hidden="true" data-scope="settings-page" data-part="result-icon">
+        <span aria-hidden="true" data-scope="settings-page" data-part="result-icon"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-result-icon"
+        >
           {icon}
         </span>
       )}

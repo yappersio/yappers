@@ -1,3 +1,4 @@
+import { anatomyProps } from "../anatomy";
 // Message row (design-system 6.47): one message inside a group. The body is
 // selectable text with preserved line breaks, each paragraph in its own
 // direction; the owner may draw it as markup, links and mentions (`body`),
@@ -101,7 +102,7 @@ export function HubMessageRow({
   );
   const inlineMeta =
     metaPlacement === "inline" && tick !== undefined && tick !== null ? (
-      <span id={metaId} data-scope="message-row" data-part="meta" data-placement="inline">
+      <span id={metaId} data-scope="message-row" data-part="meta" data-placement="inline" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-meta">
         {tick}
       </span>
     ) : null;
@@ -110,28 +111,30 @@ export function HubMessageRow({
       tabIndex={0}
       aria-labelledby={nameIds.length > 0 ? nameIds.join(" ") : undefined}
       aria-describedby={tick === undefined || tick === null ? mainId : `${mainId} ${metaId}`}
-      {...articleProps}
-      data-scope="message-row"
-      data-part="row"
-      data-key={messageKey}
-      data-kind={content.kind}
-      data-own={own ? "" : undefined}
-      data-editing={editing ? "" : undefined}
-      data-highlighted={highlighted ? "" : undefined}
-      data-mentioned={mentioned ? "" : undefined}
-      data-meta={metaPlacement === "inline" ? "inline" : undefined}
-      data-actions-open={actionsOpen ? "" : undefined}
+      {...anatomyProps("article", {
+...(articleProps),
+"data-scope": "message-row",
+"data-part": "row",
+"data-key": messageKey,
+"data-kind": content.kind,
+"data-own": own ? "" : undefined,
+"data-editing": editing ? "" : undefined,
+"data-highlighted": highlighted ? "" : undefined,
+"data-mentioned": mentioned ? "" : undefined,
+"data-meta": metaPlacement === "inline" ? "inline" : undefined,
+"data-actions-open": actionsOpen ? "" : undefined
+})}
     >
-      <div data-scope="message-row" data-part="gutter">
+      <div data-scope="message-row" data-part="gutter" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-gutter">
         {time !== undefined && (
-          <time id={timeId} data-scope="message-row" data-part="time" data-type="meta" dateTime={time.dateTime}>
+          <time id={timeId} data-scope="message-row" data-part="time" data-type="meta" dateTime={time.dateTime} className="hub-has-scope hub-scope-message-row hub-has-part hub-part-time">
             {time.label}
           </time>
         )}
       </div>
-      <div id={mainId} data-scope="message-row" data-part="main">
+      <div id={mainId} data-scope="message-row" data-part="main" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-main">
         {marker !== undefined && (
-          <p data-scope="message-row" data-part="marker" data-type="meta">
+          <p data-scope="message-row" data-part="marker" data-type="meta" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-marker">
             {marker}
           </p>
         )}
@@ -140,12 +143,12 @@ export function HubMessageRow({
         {reactions}
       </div>
       {metaPlacement === "end" && (
-        <div id={metaId} data-scope="message-row" data-part="meta">
+        <div id={metaId} data-scope="message-row" data-part="meta" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-meta">
           {tick}
         </div>
       )}
       {toolbar !== undefined && (
-        <div data-scope="message-row" data-part="toolbar">
+        <div data-scope="message-row" data-part="toolbar" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-toolbar">
           {toolbar}
         </div>
       )}
@@ -166,7 +169,7 @@ function MessageRowBody({
   const editedMarker =
     edited === undefined ? null : (
       // UI text inside a user-text paragraph: isolated, so it never sets or joins the text's direction.
-      <bdi data-scope="message-row" data-part="edited" data-type="meta">
+      <bdi data-scope="message-row" data-part="edited" data-type="meta" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-edited">
         {edited}
       </bdi>
     );
@@ -188,9 +191,9 @@ function MessageRowBody({
       return (
         <>
           {hasText && (
-            <div data-scope="message-row" data-part="body" data-type="body" data-selectable="">
+            <div data-scope="message-row" data-part="body" data-type="body" data-selectable="" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-body">
               {content.body === undefined ? (
-                <p dir="auto" data-scope="message-markup" data-part="paragraph">
+                <p dir="auto" data-scope="message-markup" data-part="paragraph" className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-paragraph">
                   {content.text}
                   {trailing}
                 </p>
@@ -200,14 +203,14 @@ function MessageRowBody({
             </div>
           )}
           {content.embeds !== undefined && (
-            <div data-scope="message-row" data-part="embeds">
+            <div data-scope="message-row" data-part="embeds" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-embeds">
               {content.embeds}
             </div>
           )}
           {content.attachments !== undefined && (
-            <div data-scope="message-row" data-part="attachments" data-inline-meta={attachmentMeta ? "" : undefined}>
+            <div data-scope="message-row" data-part="attachments" data-inline-meta={attachmentMeta ? "" : undefined} className="hub-has-scope hub-scope-message-row hub-has-part hub-part-attachments">
               {attachmentMeta ? (
-                <div data-scope="message-row" data-part="attachment-cards">{content.attachments}</div>
+                <div data-scope="message-row" data-part="attachment-cards" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-attachment-cards">{content.attachments}</div>
               ) : content.attachments}
               {attachmentMeta && editedMarker}
               {attachmentMeta && inlineMeta}
@@ -217,7 +220,7 @@ function MessageRowBody({
             content.attachments === undefined &&
             content.embeds === undefined &&
             content.emptyLabel !== undefined && (
-              <p data-scope="message-row" data-part="status" data-type="body" data-status="empty">
+              <p data-scope="message-row" data-part="status" data-type="body" data-status="empty" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-status">
                 {content.emptyLabel}
               </p>
             )}
@@ -229,20 +232,20 @@ function MessageRowBody({
     case "keyPending":
     case "contentPending":
       return (
-        <p data-scope="message-row" data-part="status" data-type="body" data-status="pending">
-          <History aria-hidden="true" focusable={false} data-scope="message-row" data-part="status-icon" />
+        <p data-scope="message-row" data-part="status" data-type="body" data-status="pending" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-status">
+          <History aria-hidden="true" focusable={false} data-scope="message-row" data-part="status-icon" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-status-icon" />
           <span>{content.label}</span>
         </p>
       );
     case "deleted":
       return (
-        <p data-scope="message-row" data-part="status" data-type="body" data-status="deleted">
+        <p data-scope="message-row" data-part="status" data-type="body" data-status="deleted" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-status">
           {content.label}
         </p>
       );
     case "malformed":
       return (
-        <p data-scope="message-row" data-part="status" data-type="body" data-status="malformed">
+        <p data-scope="message-row" data-part="status" data-type="body" data-status="malformed" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-status">
           {content.label}
         </p>
       );

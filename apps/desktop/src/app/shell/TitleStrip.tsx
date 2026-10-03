@@ -31,7 +31,7 @@ export function Brand({ homeFor = null }: { homeFor?: string | null }) {
   const { drawer: drawerMode } = useShellMetrics();
   const home = productRoutePaths.home;
   return (
-    <div data-scope="shell" data-part="brand">
+    <div data-scope="shell" data-part="brand" className="hub-has-scope hub-scope-shell hub-has-part hub-part-brand">
       {drawerMode && (
         <HubIconButton
           size="sm"
@@ -44,7 +44,7 @@ export function Brand({ homeFor = null }: { homeFor?: string | null }) {
         />
       )}
       {homeFor === null ? (
-        <span data-scope="shell" data-part="wordmark">
+        <span data-scope="shell" data-part="wordmark" className="hub-has-scope hub-scope-shell hub-has-part hub-part-wordmark">
           <Wordmark size="md" />
         </span>
       ) : (
@@ -56,7 +56,7 @@ export function Brand({ homeFor = null }: { homeFor?: string | null }) {
           data-scope="shell"
           data-part="wordmark"
           data-link=""
-          data-route-focus-fallback=""
+          data-route-focus-fallback="" className="hub-has-scope hub-scope-shell hub-has-part hub-part-wordmark"
         >
           <Wordmark size="md" />
         </Link>
@@ -92,15 +92,15 @@ export function SearchPill() {
       aria-expanded={open}
       aria-controls={open ? "command-palette" : undefined}
       data-focus-origin="command-shortcut"
-      onClick={() => toggleCommandPalette(pill.current)}
+      onClick={() => toggleCommandPalette(pill.current)} className="hub-has-scope hub-scope-search-pill hub-has-part hub-part-root"
     >
-      <span data-scope="search-pill" data-part="icon" aria-hidden="true">
+      <span data-scope="search-pill" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-search-pill hub-has-part hub-part-icon">
         <Search size={16} />
       </span>
-      <span data-scope="search-pill" data-part="placeholder" data-type="caption" data-truncate="" aria-hidden="true">
+      <span data-scope="search-pill" data-part="placeholder" data-type="caption" data-truncate="" aria-hidden="true" className="hub-has-scope hub-scope-search-pill hub-has-part hub-part-placeholder">
         {placeholder}
       </span>
-      <span data-scope="search-pill" data-part="kbd" aria-hidden="true">
+      <span data-scope="search-pill" data-part="kbd" aria-hidden="true" className="hub-has-scope hub-scope-search-pill hub-has-part hub-part-kbd">
         <HubKbd keys={keys} />
       </span>
     </button>

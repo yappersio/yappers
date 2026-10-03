@@ -241,7 +241,9 @@ export function ImageView({ url, fileName, onFailed, stopOnHide = false }: Image
   }
 
   return (
-    <div data-scope="viewer-image" data-part="root" data-state={loaded ? "ready" : "loading"}>
+    <div data-scope="viewer-image" data-part="root" data-state={loaded ? "ready" : "loading"}
+      className="hub-has-scope hub-scope-viewer-image hub-has-part hub-part-root"
+    >
       <div
         ref={stageRef}
         data-scope="viewer-image"
@@ -255,6 +257,7 @@ export function ImageView({ url, fileName, onFailed, stopOnHide = false }: Image
         onPointerCancel={endDrag}
         onDoubleClick={handleDoubleClick}
         onKeyDown={handleKeyDown}
+        className="hub-has-scope hub-scope-viewer-image hub-has-part hub-part-stage"
       >
         <img
           ref={imageRef}
@@ -266,14 +269,19 @@ export function ImageView({ url, fileName, onFailed, stopOnHide = false }: Image
           decoding="async"
           onLoad={handleLoad}
           onError={onFailed}
+          className="hub-has-scope hub-scope-viewer-image hub-has-part hub-part-image"
         />
         {!loaded && (
-          <span data-scope="viewer-image" data-part="spinner">
+          <span data-scope="viewer-image" data-part="spinner"
+            className="hub-has-scope hub-scope-viewer-image hub-has-part hub-part-spinner"
+          >
             <HubSpinner size={32} label={messages.viewer.opening} />
           </span>
         )}
       </div>
-      <div data-scope="viewer-image" data-part="toolbar" role="group" aria-label={text.toolbar}>
+      <div data-scope="viewer-image" data-part="toolbar" role="group" aria-label={text.toolbar}
+        className="hub-has-scope hub-scope-viewer-image hub-has-part hub-part-toolbar"
+      >
         <HubIconButton
           label={text.zoomOut}
           size="sm"
@@ -288,6 +296,7 @@ export function ImageView({ url, fileName, onFailed, stopOnHide = false }: Image
           data-type="meta"
           data-numeric=""
           aria-label={text.zoomLevel(percent.format(1))}
+          className="hub-has-scope hub-scope-viewer-image hub-has-part hub-part-level"
         >
           {percent.format(1)}
         </output>

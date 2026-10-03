@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../../shared/ui/anatomy";
 // The shared-content panel (test round 1, T23), as Telegram's: a panel from the right of a
 // conversation with Media, Files and Links tabs, a search over what is read, and the lists paged on
 // their cursor as the reader scrolls. The same panel serves a DM and a Space channel; each hands it
@@ -90,18 +91,18 @@ export function SharedContentPanel<Row extends SharedRow<unknown, unknown>>({
   );
 
   return (
-    <section data-scope="shared-content" data-part="root" data-shared-scope={scope} aria-labelledby={titleId}>
+    <section data-scope="shared-content" data-part="root" data-shared-scope={scope} aria-labelledby={titleId} className="hub-has-scope hub-scope-shared-content hub-has-part hub-part-root">
       {/* One header row: Back, then the title. In the overlay sheet, whose header already titles
           the panel and closes the sheet, Back moves to that row's start and this header steps
           aside (shared-content.css). */}
-      <header data-scope="space-search" data-part="header">
+      <header data-scope="space-search" data-part="header" className="hub-has-scope hub-scope-space-search hub-has-part hub-part-header">
         <ContextLeading>{back}</ContextLeading>
         {back}
-        <h2 id={titleId} data-scope="space-search" data-part="title" data-type="panel-title">
+        <h2 id={titleId} data-scope="space-search" data-part="title" data-type="panel-title" className="hub-has-scope hub-scope-space-search hub-has-part hub-part-title">
           {title}
         </h2>
       </header>
-      <div data-scope="shared-content" data-part="search">
+      <div data-scope="shared-content" data-part="search" className="hub-has-scope hub-scope-shared-content hub-has-part hub-part-search">
         <HubSearchField
           value={query}
           onValueChange={content.setQuery}
@@ -228,13 +229,13 @@ function SharedKindList<Row extends SharedRow<unknown, unknown>>({
       data-scope="shared-list"
       data-part="body"
       data-kind={kind}
-      aria-busy={state.status === "loading" || state.status === "more" || undefined}
+      aria-busy={state.status === "loading" || state.status === "more" || undefined} className="hub-has-scope hub-scope-shared-list hub-has-part hub-part-body"
     >
       {view.kind === "loading" && skeletons && (
         <HubSkeletonGroup label={text.loading}>
-          <span data-scope="shared-list" data-part="skeleton" data-layout={layout}>
+          <span data-scope="shared-list" data-part="skeleton" data-layout={layout} className="hub-has-scope hub-scope-shared-list hub-has-part hub-part-skeleton">
             {Array.from({ length: SKELETON_ROWS }, (_, index) => (
-              <span key={index} data-scope="shared-list" data-part="skeleton-item">
+              <span key={index} data-scope="shared-list" data-part="skeleton-item" className="hub-has-scope hub-scope-shared-list hub-has-part hub-part-skeleton-item">
                 <HubSkeleton width="short" />
                 <HubSkeleton width="long" />
               </span>
@@ -283,29 +284,31 @@ function SharedKindList<Row extends SharedRow<unknown, unknown>>({
 
       {view.kind === "rows" && (
         <ul
-          data-scope="shared-list"
-          data-part={kind === "media" ? "grid" : "list"}
-          aria-label={text.listLabel(kind)}
-          onKeyDown={moveFocus}
+          {...anatomyProps("ul", {
+"data-scope": "shared-list",
+"data-part": kind === "media" ? "grid" : "list",
+"aria-label": text.listLabel(kind),
+"onKeyDown": moveFocus
+})}
         >
           {rows.map((row) => (
-            <li key={row.key} data-scope="shared-list" data-part="entry">
+            <li key={row.key} data-scope="shared-list" data-part="entry" className="hub-has-scope hub-scope-shared-list hub-has-part hub-part-entry">
               {renderRow(row, layout)}
             </li>
           ))}
         </ul>
       )}
 
-      <div data-scope="shared-list" data-part="footer">
+      <div data-scope="shared-list" data-part="footer" className="hub-has-scope hub-scope-shared-list hub-has-part hub-part-footer">
         {footer === "looking" && (
-          <p data-scope="shared-list" data-part="looking" data-type="caption" role="status">
+          <p data-scope="shared-list" data-part="looking" data-type="caption" role="status" className="hub-has-scope hub-scope-shared-list hub-has-part hub-part-looking">
             <HubSpinner size={16} />
             <span>{text.lookingOlder}</span>
           </p>
         )}
         {footer === "failed" && (
           <>
-            <p data-scope="shared-list" data-part="more-error" data-type="caption" role="alert">
+            <p data-scope="shared-list" data-part="more-error" data-type="caption" role="alert" className="hub-has-scope hub-scope-shared-list hub-has-part hub-part-more-error">
               {text.moreFailed}
             </p>
             <HubButton variant="secondary" size="sm" onClick={() => content.retry(kind)}>
@@ -315,10 +318,10 @@ function SharedKindList<Row extends SharedRow<unknown, unknown>>({
         )}
         {footer === "stalled" && view.kind === "rows" && keepLooking}
         {footer === "sentinel" && (
-          <div ref={sentinel} data-scope="shared-list" data-part="sentinel" aria-hidden="true" />
+          <div ref={sentinel} data-scope="shared-list" data-part="sentinel" aria-hidden="true" className="hub-has-scope hub-scope-shared-list hub-has-part hub-part-sentinel" />
         )}
         {footer === "end" && (
-          <p data-scope="shared-list" data-part="end" data-type="caption">
+          <p data-scope="shared-list" data-part="end" data-type="caption" className="hub-has-scope hub-scope-shared-list hub-has-part hub-part-end">
             {text.end(scope)}
           </p>
         )}

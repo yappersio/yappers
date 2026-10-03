@@ -39,8 +39,11 @@ export function ScopedSpaceIconPicker({
       aria-describedby={describedBy}
       data-scope="create-form"
       data-part="icon"
+      className="hub-has-scope hub-scope-create-form hub-has-part hub-part-icon"
     >
-      <span data-scope="create-form" data-part="icon-preview" aria-hidden="true">
+      <span data-scope="create-form" data-part="icon-preview" aria-hidden="true"
+        className="hub-has-scope hub-scope-create-form hub-has-part hub-part-icon-preview"
+      >
         {previewUrl === null ? <ImagePlus size={20} /> : <img src={previewUrl} alt="" />}
       </span>
       <HubFileTrigger

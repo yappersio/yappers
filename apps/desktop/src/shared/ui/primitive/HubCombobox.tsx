@@ -1,3 +1,4 @@
+import { anatomyClass, anatomyProps } from "../anatomy";
 // Combobox (design-system 6.17): an editable, filtering input with
 // suggestions. The existing API is kept; its strings are props only (no
 // built-in English): without `useCustomLabel` the custom row shows the typed
@@ -94,7 +95,7 @@ function MatchedText({ label, match }: { label: string; match: readonly [number,
   return (
     <>
       {characters.slice(0, match[0]).join("")}
-      <mark data-scope="combobox" data-part="item-match">
+      <mark data-scope="combobox" data-part="item-match" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-item-match">
         {characters.slice(match[0], match[1]).join("")}
       </mark>
       {characters.slice(match[1]).join("")}
@@ -224,21 +225,23 @@ export const HubCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(functi
         key={option.id}
         role="option"
         aria-selected={selected}
-        data-scope="combobox"
-        data-part={option.group === "custom" ? "create-item" : "item"}
-        data-value={option.value}
-        data-highlighted={activeIndex === index ? "" : undefined}
-        data-selected={selected ? "" : undefined}
-        onPointerMove={() => {
+        {...anatomyProps("div", {
+"data-scope": "combobox",
+"data-part": option.group === "custom" ? "create-item" : "item",
+"data-value": option.value,
+"data-highlighted": activeIndex === index ? "" : undefined,
+"data-selected": selected ? "" : undefined,
+"onPointerMove": () => {
           if (activeIndex !== index) setActiveIndex(index);
-        }}
-        onPointerDown={(event) => event.preventDefault()}
-        onClick={() => select(option)}
+        },
+"onPointerDown": (event) => event.preventDefault(),
+"onClick": () => select(option)
+})}
       >
-        <span data-scope="combobox" data-part="item-text" data-truncate="">
+        <span data-scope="combobox" data-part="item-text" data-truncate="" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-item-text">
           <MatchedText label={option.label} match={option.match} />
         </span>
-        <span data-scope="combobox" data-part="item-indicator" aria-hidden="true">
+        <span data-scope="combobox" data-part="item-indicator" aria-hidden="true" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-item-indicator">
           {selected && <Check size={16} />}
         </span>
       </div>
@@ -254,10 +257,10 @@ export const HubCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(functi
         role="group"
         aria-label={label}
         data-scope="combobox"
-        data-part="group"
+        data-part="group" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-group"
       >
         {label !== undefined && (
-          <span data-scope="combobox" data-part="group-label" aria-hidden="true">
+          <span data-scope="combobox" data-part="group-label" aria-hidden="true" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-group-label">
             {label}
           </span>
         )}
@@ -267,12 +270,14 @@ export const HubCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(functi
 
   const list = (
     <div
-      {...(staticSpecimen
+      {...anatomyProps("div", {
+...((staticSpecimen
         ? { "data-side": "bottom" as const, "data-align": "start" as const, "data-positioned": "" }
-        : floating.positionerProps)}
-      data-scope="combobox"
-      data-part="positioner"
-      data-static={staticSpecimen ? "" : undefined}
+        : floating.positionerProps)),
+"data-scope": "combobox",
+"data-part": "positioner",
+"data-static": staticSpecimen ? "" : undefined
+})}
     >
       <div
         id={listId}
@@ -283,9 +288,9 @@ export const HubCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(functi
         data-state="open"
         data-status={staticSpecimen ? "open" : floating.status}
         data-side={staticSpecimen ? "bottom" : floating.side}
-        data-align={staticSpecimen ? "start" : floating.align}
+        data-align={staticSpecimen ? "start" : floating.align} className="hub-has-scope hub-scope-combobox hub-has-part hub-part-content"
       >
-        <div data-scope="combobox" data-part="viewport">
+        <div data-scope="combobox" data-part="viewport" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-viewport">
           {group(suggestedLabel, suggested, "suggested")}
           {group(customLabel, custom, "custom")}
         </div>
@@ -300,9 +305,9 @@ export const HubCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(functi
       data-part="root"
       data-state={listShown ? "open" : "closed"}
       data-disabled={disabled ? "" : undefined}
-      className={className}
+      className={anatomyClass("combobox", "root", className)}
     >
-      <div data-scope="combobox" data-part="control">
+      <div data-scope="combobox" data-part="control" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-control">
         <input
           {...props}
           ref={(element) => {
@@ -311,37 +316,36 @@ export const HubCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(functi
             if (typeof forwardedRef === "function") forwardedRef(element);
             else if (forwardedRef !== null) forwardedRef.current = element;
           }}
-          id={inputId}
-          value={draftValue}
-          disabled={disabled}
-          role="combobox"
-          autoComplete="off"
-          spellCheck={false}
-          aria-autocomplete="list"
-          aria-expanded={listShown}
-          aria-controls={listShown ? listId : undefined}
-          aria-activedescendant={listShown && activeIndex >= 0 ? `${listId}-option-${activeIndex}` : undefined}
-          data-scope="combobox"
-          data-part="input"
-          data-invalid={
-            props["aria-invalid"] === true || props["aria-invalid"] === "true" ? "" : undefined
-          }
-          onBlur={(event) => {
+          {...anatomyProps("input", {
+"id": inputId,
+"value": draftValue,
+"disabled": disabled,
+"role": "combobox",
+"autoComplete": "off",
+"spellCheck": false,
+"aria-autocomplete": "list",
+"aria-expanded": listShown,
+"aria-controls": listShown ? listId : undefined,
+"aria-activedescendant": listShown && activeIndex >= 0 ? `${listId}-option-${activeIndex}` : undefined,
+"data-scope": "combobox",
+"data-part": "input",
+"data-invalid": props["aria-invalid"] === true || props["aria-invalid"] === "true" ? "" : undefined,
+"onBlur": (event) => {
             onBlur?.(event);
             requestAnimationFrame(() => {
               if (!rootRef.current?.contains(document.activeElement)) cancelDraft();
             });
-          }}
-          onChange={(event) => {
+          },
+"onChange": (event) => {
             updateDraft(event.target.value, "input");
             openList();
             setActiveIndex(0);
-          }}
-          onFocus={(event) => {
+          },
+"onFocus": (event) => {
             openList();
             onFocus?.(event);
-          }}
-          onKeyDown={(event) => {
+          },
+"onKeyDown": (event) => {
             if (event.nativeEvent.isComposing) {
               onKeyDown?.(event);
               return;
@@ -376,7 +380,8 @@ export const HubCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(functi
               cancelDraft();
             }
             onKeyDown?.(event);
-          }}
+          }
+})}
         />
         <button
           type="button"
@@ -394,12 +399,12 @@ export const HubCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(functi
               openList();
               inputRef.current?.focus({ preventScroll: true });
             }
-          }}
+          }} className="hub-has-scope hub-scope-combobox hub-has-part hub-part-trigger"
         >
           <ChevronDown aria-hidden="true" size={16} />
         </button>
       </div>
-      <span id={announcementId} data-scope="combobox" data-part="status" aria-live="polite">
+      <span id={announcementId} data-scope="combobox" data-part="status" aria-live="polite" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-status">
         {open && optionCountLabel !== undefined ? optionCountLabel(entries.length) : ""}
       </span>
       {staticSpecimen ? listShown && list : floating.mounted && <FloatingPortal root={root}>{list}</FloatingPortal>}

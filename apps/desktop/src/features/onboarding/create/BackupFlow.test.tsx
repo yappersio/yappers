@@ -71,8 +71,8 @@ describe("backup reveal", () => {
       expect(at, `no rule for ${selector}`).toBeGreaterThanOrEqual(0);
       return ONBOARDING_SKIN.slice(at, ONBOARDING_SKIN.indexOf("}", at));
     };
-    expect(rule('[data-scope="onboarding"][data-part="word-grid"] {')).toContain("user-select: text;");
-    expect(rule('[data-scope="onboarding"][data-part="word-index"] {')).toContain("user-select: none;");
+    expect(rule('.hub-scope-onboarding.hub-part-word-grid {')).toContain("user-select: text;");
+    expect(rule('.hub-scope-onboarding.hub-part-word-index {')).toContain("user-select: none;");
   });
 
   it("offers Hide as a toggle button", () => {

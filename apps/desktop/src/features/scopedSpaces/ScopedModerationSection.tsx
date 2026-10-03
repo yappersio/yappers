@@ -66,7 +66,9 @@ export function ScopedModerationSection({
     [memberNames, channelNames, roleNames]);
 
   return (
-    <div data-scope="word-filter" data-part="section">
+    <div data-scope="word-filter" data-part="section"
+      className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-section"
+    >
       <ScopedModerationLog spaceId={spaceId} names={logNames} />
       {canModerateMessages && <>
         <ScopedReviewQueue
@@ -76,7 +78,9 @@ export function ScopedModerationSection({
           nameOf={nameOf}
           canDeleteOthers={canDeleteOthers}
         />
-        <h5 data-scope="word-filter" data-part="group-title" data-type="panel-title">
+        <h5 data-scope="word-filter" data-part="group-title" data-type="panel-title"
+          className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-group-title"
+        >
           {messages.wordFilter.section.filterTitle}
         </h5>
         <ScopedWordFilterEditor spaceId={spaceId} />

@@ -9,15 +9,23 @@ import { visibleAttachmentName } from "../../files/attachmentSafety";
  * (`splitFileName`, as the attachment card does).
  */
 export function FileNameText({ name, full = false }: { name: string; full?: boolean }) {
-  if (full) return <span data-scope="file-name" data-part="full" dir="ltr" data-selectable="">{visibleAttachmentName(name)}</span>;
+  if (full) return <span data-scope="file-name" data-part="full" dir="ltr" data-selectable=""
+    className="hub-has-scope hub-scope-file-name hub-has-part hub-part-full"
+  >{visibleAttachmentName(name)}</span>;
   const { start, end } = splitFileName(name);
   return (
-    <span data-scope="file-name" data-part="root" dir="auto" data-selectable="">
-      <span data-scope="file-name" data-part="start">
+    <span data-scope="file-name" data-part="root" dir="auto" data-selectable=""
+      className="hub-has-scope hub-scope-file-name hub-has-part hub-part-root"
+    >
+      <span data-scope="file-name" data-part="start"
+        className="hub-has-scope hub-scope-file-name hub-has-part hub-part-start"
+      >
         {start}
       </span>
       {end.length > 0 && (
-        <span data-scope="file-name" data-part="end">
+        <span data-scope="file-name" data-part="end"
+          className="hub-has-scope hub-scope-file-name hub-has-part hub-part-end"
+        >
           {end}
         </span>
       )}

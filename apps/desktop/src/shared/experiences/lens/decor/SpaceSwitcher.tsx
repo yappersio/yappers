@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../../ui/anatomy";
 // Aperture's lens row (design-system 4.3 "Lens row", 9.5; the mockup's
 // `.lensrow`, `.lens`): every Space is a camera lens onto its own place, in
 // a row at the top of the sidebar. A lens is a 2 px brushed metal ring
@@ -57,7 +58,7 @@ function LensGlass({ item, size }: { item: Extract<SpaceSwitcherProps["items"][n
   const glass = size - 2 * RING_PX;
   const framings = placeFramings(item.place);
   return (
-    <span data-scope="switcher" data-part="glass">
+    <span data-scope="switcher" data-part="glass" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-glass">
       {item.syncing === null && (
         <Aperture place={item.place} w={glass} h={glass} width={framings.lens.k * glass} f={framings.lens.f} soft part="lens" />
       )}
@@ -79,7 +80,7 @@ function SyncRing({ turning }: { turning: boolean }) {
     return () => spin.cancel();
   }, [reduced, turning]);
   return (
-    <svg ref={ring} data-scope="switcher" data-part="sync-ring" viewBox="0 0 50 50" focusable="false" aria-hidden="true">
+    <svg ref={ring} data-scope="switcher" data-part="sync-ring" viewBox="0 0 50 50" focusable="false" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-sync-ring">
       <circle cx="25" cy="25" r="23.5" pathLength="100" strokeDasharray="64 100" />
     </svg>
   );
@@ -101,24 +102,26 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
       const button = (
         <button
           type="button"
-          data-scope="switcher"
-          data-part="item"
-          {...bindings}
+          {...anatomyProps("button", {
+"data-scope": "switcher",
+"data-part": "item",
+...(bindings)
+})}
           ref={(node) => {
             bindings.ref(node);
             if (node !== null) setAnchor(node);
           }}
         >
-          <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
+          <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb-frame">
             <LensGlass item={item} size={current ? CURRENT_LENS_PX : LENS_PX} />
             {item.refreshing && <SyncRing turning={shown} />}
             {!current && mentions !== null && (
-              <span data-scope="switcher" data-part="badge" data-kind="count" data-type="badge">
+              <span data-scope="switcher" data-part="badge" data-kind="count" data-type="badge" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge">
                 {formatCount(mentions)}
               </span>
             )}
-            {!current && unread && <span data-scope="switcher" data-part="badge" data-kind="dot" />}
-            {!current && item.voiceLive === true && <span data-scope="switcher" data-part="voice" />}
+            {!current && unread && <span data-scope="switcher" data-part="badge" data-kind="dot" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge" />}
+            {!current && item.voiceLive === true && <span data-scope="switcher" data-part="voice" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-voice" />}
           </span>
         </button>
       );
@@ -131,14 +134,19 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
     case "group":
       return (
         <HubTooltip content={<span lang={userTextLang(item.label)}>{item.label}</span>}>
-          <button type="button" data-scope="switcher" data-part="item" data-folder=""
-            style={folderTintStyle(item.folderId)} {...bindings}>
-            <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
-              <span data-scope="switcher" data-part="glass" data-glyph="">
+          <button type="button" {...anatomyProps("button", {
+"data-scope": "switcher",
+"data-part": "item",
+"data-folder": "",
+"style": folderTintStyle(item.folderId),
+...(bindings)
+})}>
+            <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb-frame">
+              <span data-scope="switcher" data-part="glass" data-glyph="" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-glass">
                 <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={15} spaces={item.children} />
               </span>
               {item.unread !== null && item.unread > 0 && (
-                <span data-scope="switcher" data-part="badge" data-kind="dot" />
+                <span data-scope="switcher" data-part="badge" data-kind="dot" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge" />
               )}
               {item.refreshing && <SyncRing turning={shown} />}
             </span>
@@ -149,8 +157,13 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
     case "join":
       return (
         <HubTooltip content={bindings["aria-label"]}>
-          <button type="button" data-scope="switcher" data-part="item" data-action="" {...bindings}>
-            <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
+          <button type="button" {...anatomyProps("button", {
+"data-scope": "switcher",
+"data-part": "item",
+"data-action": "",
+...(bindings)
+})}>
+            <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb-frame">
               {item.kind === "create" ? <Plus size={15} /> : <Link2 size={15} />}
             </span>
           </button>
@@ -217,7 +230,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
       data-part="entry"
       data-kind={items[index].kind}
       data-index={index}
-      data-current={items[index].id === currentId ? "" : undefined}
+      data-current={items[index].id === currentId ? "" : undefined} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry"
     >
       <SwitcherEntry props={props} index={index} />
     </li>
@@ -231,17 +244,17 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         data-part="list"
         data-orientation={orientation}
         data-status={status}
-        data-scroller=""
+        data-scroller="" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-list"
       >
         {status === "loading" &&
           Array.from({ length: SKELETON_ITEMS }, (_, index) => (
-            <li key={`skeleton-${index}`} data-scope="switcher" data-part="entry" data-kind="skeleton" aria-hidden="true">
+            <li key={`skeleton-${index}`} data-scope="switcher" data-part="entry" data-kind="skeleton" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
               <HubSkeleton shape="circle" width="short" />
             </li>
           ))}
         {status === "error" && (
-          <li data-scope="switcher" data-part="entry" data-kind="error" role="alert">
-            <span data-scope="switcher" data-part="error" data-type="caption">
+          <li data-scope="switcher" data-part="entry" data-kind="error" role="alert" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
+            <span data-scope="switcher" data-part="error" data-type="caption" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-error">
               {messages.shell.switcher.error}
             </span>
             <HubButton size="xs" variant="ghost" icon={<RotateCcw size={14} aria-hidden="true" />} onClick={props.onRetry}>
@@ -252,7 +265,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         {places.map(entry)}
       </ul>
       {actions.length > 0 && (
-        <ul ref={actionList} data-scope="switcher" data-part="actions" data-orientation={orientation}>
+        <ul ref={actionList} data-scope="switcher" data-part="actions" data-orientation={orientation} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-actions">
           {actions.map(entry)}
         </ul>
       )}

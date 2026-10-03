@@ -50,8 +50,11 @@ export function VoiceChip({ accountId, spaces }: { accountId: string; spaces: re
       role="group"
       aria-label={messages.voice.panelLabel}
       inert={drawer.open || undefined}
+      className="hub-has-scope hub-scope-voice-chip hub-has-part hub-part-root"
     >
-      <span data-scope="voice-chip" data-part="wave" data-speaking={speaking ? "" : undefined} aria-hidden="true">
+      <span data-scope="voice-chip" data-part="wave" data-speaking={speaking ? "" : undefined} aria-hidden="true"
+        className="hub-has-scope hub-scope-voice-chip hub-has-part hub-part-wave"
+      >
         <AudioLines size={14} />
       </span>
       <HubTooltip content={place}>
@@ -61,6 +64,7 @@ export function VoiceChip({ accountId, spaces }: { accountId: string; spaces: re
           data-part="name"
           aria-label={text.open(place)}
           onClick={() => drawer.setOpen(true, "voice")}
+          className="hub-has-scope hub-scope-voice-chip hub-has-part hub-part-name"
         >
           <span data-type="caption" data-truncate="" lang={userTextLang(place)}>
             {place}

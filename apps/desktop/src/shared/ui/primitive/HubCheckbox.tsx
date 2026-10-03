@@ -1,3 +1,4 @@
+import { anatomyClass, anatomyProps } from "../anatomy";
 import {
   createContext,
   forwardRef,
@@ -82,7 +83,7 @@ export const HubCheckbox = forwardRef<HTMLInputElement, HubCheckboxProps>(functi
   return (
     <label
       htmlFor={id}
-      className={["hub-checkbox", className].filter(Boolean).join(" ")}
+      className={anatomyClass("checkbox", "root", ["hub-checkbox", className].filter(Boolean).join(" "))}
       data-scope="checkbox"
       data-part="root"
       data-state={state}
@@ -99,30 +100,32 @@ export const HubCheckbox = forwardRef<HTMLInputElement, HubCheckboxProps>(functi
         }}
         id={id}
         type="checkbox"
-        data-scope="checkbox"
-        data-part="input"
-        aria-labelledby={labelId}
-        aria-describedby={describedBy.length > 0 ? describedBy.join(" ") : undefined}
-        aria-invalid={group?.invalid === true ? true : undefined}
-        aria-busy={busy ? true : undefined}
-        aria-disabled={busy ? true : undefined}
-        checked={checked === true}
-        disabled={disabled}
-        onChange={(event) => {
+        {...anatomyProps("input", {
+"data-scope": "checkbox",
+"data-part": "input",
+"aria-labelledby": labelId,
+"aria-describedby": describedBy.length > 0 ? describedBy.join(" ") : undefined,
+"aria-invalid": group?.invalid === true ? true : undefined,
+"aria-busy": busy ? true : undefined,
+"aria-disabled": busy ? true : undefined,
+"checked": checked === true,
+"disabled": disabled,
+"onChange": (event) => {
           // Busy: the value is controlled, so ignoring the change lets React
           // restore it; the input keeps focus (native disabled would drop it).
           if (!busy) onCheckedChange(event.target.checked);
-        }}
-        {...props}
+        },
+...(props)
+})}
       />
-      <span data-scope="checkbox" data-part="control" aria-hidden="true">
+      <span data-scope="checkbox" data-part="control" aria-hidden="true" className="hub-has-scope hub-scope-checkbox hub-has-part hub-part-control">
         {busy ? <HubSpinner size={12} /> : <CheckboxGlyph state={state} />}
       </span>
-      <span id={labelId} data-scope="checkbox" data-part="label" data-type="body">
+      <span id={labelId} data-scope="checkbox" data-part="label" data-type="body" className="hub-has-scope hub-scope-checkbox hub-has-part hub-part-label">
         {label}
       </span>
       {description !== undefined && (
-        <span id={descriptionId} data-scope="checkbox" data-part="description" data-type="caption">
+        <span id={descriptionId} data-scope="checkbox" data-part="description" data-type="caption" className="hub-has-scope hub-scope-checkbox hub-has-part hub-part-description">
           {description}
         </span>
       )}
@@ -133,7 +136,7 @@ export const HubCheckbox = forwardRef<HTMLInputElement, HubCheckboxProps>(functi
 function CheckboxGlyph({ state }: { state: "checked" | "unchecked" | "indeterminate" }) {
   if (state === "unchecked") return null;
   return (
-    <svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true" data-scope="checkbox" data-part="indicator">
+    <svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true" data-scope="checkbox" data-part="indicator" className="hub-has-scope hub-scope-checkbox hub-has-part hub-part-indicator">
       {state === "indeterminate" ? (
         <path d="M3.5 8h9" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
       ) : (
@@ -161,21 +164,21 @@ export function HubCheckboxGroup({ legend, message, invalid, children, className
   const hasMessage = message !== undefined;
   return (
     <fieldset
-      className={["hub-checkbox-group", className].filter(Boolean).join(" ")}
+      className={anatomyClass("checkbox-group", "root", ["hub-checkbox-group", className].filter(Boolean).join(" "))}
       data-scope="checkbox-group"
       data-part="root"
       data-invalid={invalid === true ? "" : undefined}
     >
-      <legend data-scope="checkbox-group" data-part="legend" data-type="body">
+      <legend data-scope="checkbox-group" data-part="legend" data-type="body" className="hub-has-scope hub-scope-checkbox-group hub-has-part hub-part-legend">
         {legend}
       </legend>
       <CheckboxGroupContext value={{ messageId: hasMessage ? messageId : undefined, invalid: invalid === true }}>
-        <div data-scope="checkbox-group" data-part="items">
+        <div data-scope="checkbox-group" data-part="items" className="hub-has-scope hub-scope-checkbox-group hub-has-part hub-part-items">
           {children}
         </div>
       </CheckboxGroupContext>
       {hasMessage && (
-        <div id={messageId} data-scope="checkbox-group" data-part="message" data-type="caption">
+        <div id={messageId} data-scope="checkbox-group" data-part="message" data-type="caption" className="hub-has-scope hub-scope-checkbox-group hub-has-part hub-part-message">
           {message}
         </div>
       )}

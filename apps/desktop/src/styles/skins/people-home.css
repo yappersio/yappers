@@ -11,38 +11,38 @@
 
 /* Open Sky: white paper cards with the sky-tinted shadow, on the white stage. */
 .hub-exp-sky {
-  [data-scope="home-panel"][data-part="root"] {
+  .hub-scope-home-panel.hub-part-root {
     border-radius: var(--hub-radius-xl);
   }
 }
 
 /* Night Transit: ink panels with a hairline edge; the panel label in the line's condensed caps. */
 .hub-exp-night {
-  [data-scope="home-panel"][data-part="root"] {
+  .hub-scope-home-panel.hub-part-root {
     border-radius: var(--hub-radius-lg);
     background: var(--hub-surface-raised);
     box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
   }
 
-  [data-scope="home-panel"][data-part="icon"] {
+  .hub-scope-home-panel.hub-part-icon {
     color: var(--hub-accent);
   }
 
-  [data-scope="person-row"][data-part="highlight"] {
+  .hub-scope-person-row.hub-part-highlight {
     box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
   }
 }
 
 /* Aperture: quiet white sheets with the soft instrument shadow and engraved labels. */
 .hub-exp-lens {
-  [data-scope="home-panel"][data-part="root"] {
+  .hub-scope-home-panel.hub-part-root {
     border-radius: var(--hub-radius-lg);
   }
 }
 
 /* Horizon: smoked glass cards with the specular rim, rounder than the controls. */
 .hub-exp-horizon {
-  [data-scope="home-panel"][data-part="root"] {
+  .hub-scope-home-panel.hub-part-root {
     border-radius: 20px;
     background: var(--hub-surface-raised);
     box-shadow:
@@ -54,7 +54,7 @@
 /* Pixel City: framed panels with a shelf, sharp corners, never a literal 2 px (design-system
    11.6). */
 .hub-exp-pixel {
-  [data-scope="home-panel"][data-part="root"] {
+  .hub-scope-home-panel.hub-part-root {
     border-radius: 0;
     background: var(--hub-surface-raised);
     box-shadow:
@@ -62,8 +62,8 @@
       0 calc(var(--hub-px) * 2) 0 0 var(--hub-line-strong);
   }
 
-  :is([data-scope="home-devices"][data-part="device"], [data-scope="home-devices"][data-part="device-icon"], [data-scope="home-voice"][data-part="root"]),
-  [data-scope="person-row"]:is([data-part="highlight"], [data-part="root"]) {
+  :is(.hub-scope-home-devices.hub-part-device, .hub-scope-home-devices.hub-part-device-icon, .hub-scope-home-voice.hub-part-root),
+  .hub-scope-person-row:is(.hub-part-highlight, .hub-part-root) {
     border-radius: 0;
   }
 }
@@ -71,11 +71,11 @@
 /* Relay: black plates with a hairline and the chamfered corner; the panels are numbered
    sections ("01 // FRIEND CODE"), as the concept numbers the channel list's. */
 .hub-exp-relay {
-  [data-scope="home"][data-part="panels"] {
+  .hub-scope-home.hub-part-panels {
     counter-reset: relay-home-panel;
   }
 
-  [data-scope="home-panel"][data-part="root"] {
+  .hub-scope-home-panel.hub-part-root {
     counter-increment: relay-home-panel;
     border-radius: 0;
     background: var(--hub-surface-raised);
@@ -83,20 +83,20 @@
     clip-path: polygon(0 0, calc(100% - var(--hub-cut-m)) 0, 100% var(--hub-cut-m), 100% 100%, 0 100%);
   }
 
-  [data-scope="home-panel"][data-part="title"]::before {
+  .hub-scope-home-panel.hub-part-title::before {
     content: counter(relay-home-panel, decimal-leading-zero) " // " / "";
     color: var(--hub-accent);
   }
 
-  [data-scope="home-panel"][data-part="icon"] {
+  .hub-scope-home-panel.hub-part-icon {
     display: none;
   }
 
-  :is([data-scope="home-devices"][data-part="device"], [data-scope="home-devices"][data-part="device-icon"], [data-scope="home-voice"][data-part="root"]) {
+  :is(.hub-scope-home-devices.hub-part-device, .hub-scope-home-devices.hub-part-device-icon, .hub-scope-home-voice.hub-part-root) {
     border-radius: 0;
   }
 
-  [data-scope="person-row"][data-part="highlight"] {
+  .hub-scope-person-row.hub-part-highlight {
     box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
   }
 }

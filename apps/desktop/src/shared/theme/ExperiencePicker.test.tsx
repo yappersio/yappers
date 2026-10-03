@@ -68,6 +68,20 @@ function cardItem(html: string, experience: ExperienceId): string {
   return match![0];
 }
 
+/** Anatomy nodes in document order, including the root if it matches. */
+function parts(node: MarkupNode, part: string): MarkupNode[] {
+  return [
+    ...(node.attrs["data-part"] === part ? [node] : []),
+    ...node.children.flatMap((child) => parts(child, part)),
+  ];
+}
+
+function onePart(node: MarkupNode, part: string): MarkupNode {
+  const matches = parts(node, part);
+  expect(matches, part).toHaveLength(1);
+  return matches[0];
+}
+
 const D5: PickerChoice = {
   selection: { kind: "auto", day: "sky-light", night: "night-dark" },
   schemePreference: "system",
@@ -81,27 +95,47 @@ const DARK = "Always dark";
 describe("ExperiencePickerView", () => {
   it("renders six ChoiceCards in a group named by the caller, the framed one checked", () => {
     const html = view(LENS_LIGHT, "settings");
-    expect(html).toContain(
-      '<fieldset class="hub-choice-cards" data-scope="choice-cards" data-part="root" aria-labelledby="picker-title">',
-    );
+    const group = byRole(html, "group", "Pick your experience")!;
+    expect(group.tag).toBe("fieldset");
+    expect(group.attrs).toMatchObject({
+      "data-scope": "choice-cards", "data-part": "root", "aria-labelledby": "picker-title",
+    });
+    expect(group.attrs.class.split(/\s+/)).toEqual([
+      "hub-choice-cards", "hub-has-scope", "hub-scope-choice-cards", "hub-has-part", "hub-part-root",
+    ]);
     expect(html).not.toContain("<legend");
     expect(html.match(/aria-labelledby="picker-title"/g)).toHaveLength(1);
     expect(html.match(/data-scope="choice-cards" data-part="item"/g)).toHaveLength(6);
     expect(isChecked(html, `Aperture ${TWO}`)).toBe(true);
     expect(isChecked(html, `Open Sky ${TWO}`)).toBe(false);
     for (const name of ["Open Sky", "Night Transit", "Aperture", "Horizon", "Pixel City", "Relay"]) {
-      expect(html).toContain(`lang="en">${name}</span>`);
+      const label = parts(parseMarkup(html), "name").find((node) => textContent(node) === name)!;
+      expect(label.tag).toBe("span");
+      expect(label.attrs.lang).toBe("en");
     }
     expect(html).not.toContain("Recommended");
   });
 
   it("previews each card in the look a click would select, inside the card's preview slot", () => {
     const html = view(LENS_LIGHT, "settings");
-    expect(cardItem(html, "sky")).toMatch(
-      /data-part="item-preview" aria-hidden="true"><span class="hub-look-sky-light" data-hub-preview=""/,
-    );
-    expect(cardItem(html, "night")).toContain('class="hub-look-night-dark" data-hub-preview=""');
-    expect(cardItem(html, "pixel")).toContain('class="hub-look-pixel-light" data-hub-preview=""');
+    const skySlot = onePart(parseMarkup(cardItem(html, "sky")), "item-preview");
+    expect(skySlot.attrs["aria-hidden"]).toBe("true");
+    const skyPreview = skySlot.children.filter((node) => node.tag !== "#text")[0];
+    expect(skyPreview.tag).toBe("span");
+    expect(skyPreview.attrs["data-hub-preview"]).toBe("");
+    expect(skyPreview.attrs.class.split(/\s+/)).toEqual([
+      "hub-look-sky-light", "hub-has-part", "hub-part-preview",
+    ]);
+    const nightPreview = onePart(parseMarkup(cardItem(html, "night")), "preview");
+    expect(nightPreview.attrs["data-hub-preview"]).toBe("");
+    expect(nightPreview.attrs.class.split(/\s+/)).toEqual([
+      "hub-look-night-dark", "hub-has-part", "hub-part-preview",
+    ]);
+    const pixelPreview = onePart(parseMarkup(cardItem(html, "pixel")), "preview");
+    expect(pixelPreview.attrs["data-hub-preview"]).toBe("");
+    expect(pixelPreview.attrs.class.split(/\s+/)).toEqual([
+      "hub-look-pixel-light", "hub-has-part", "hub-part-preview",
+    ]);
     expect(cardItem(html, "pixel")).toContain('data-scope="preview-art"');
     expect(cardItem(html, "pixel")).toContain('data-scope="experience-picker" data-part="accent"');
   });
@@ -121,15 +155,30 @@ describe("ExperiencePickerView", () => {
     const html = view(RELAY, "onboarding");
     expect(html).toContain('data-kind="alwaysDark"');
     // The control keeps its reserved place, hidden and inert; the note shows.
-    expect(html).toMatch(/data-part="scheme-group" data-hidden="" inert=""><div class="hub-segmented"/);
+    const group = onePart(parseMarkup(html), "scheme-group");
+    expect(group.attrs["data-hidden"]).toBe("");
+    expect(group.attrs.inert).toBe("");
+    const control = group.children.filter((node) => node.tag !== "#text")[0];
+    expect(control.tag).toBe("div");
+    expect(control.attrs.class.split(/\s+/)).toEqual([
+      "hub-segmented", "hub-has-scope", "hub-scope-segmented", "hub-has-part", "hub-part-root",
+    ]);
     expect(html).toMatch(/data-part="scheme-note"[^>]*>Always dark</);
     expect(html).not.toMatch(/data-part="scheme-note"[^>]*data-hidden/);
   });
 
   it("D9: the scheme row reserves one cell for the control and the note", () => {
     const html = view(LENS_LIGHT, "onboarding");
-    expect(html).toMatch(/data-part="scheme-slot"><div data-part="scheme-group"><div class="hub-segmented"/);
-    expect(html).toMatch(/data-part="scheme-note" data-type="caption" data-truncate="" data-hidden=""/);
+    const slot = onePart(parseMarkup(html), "scheme-slot");
+    const cells = slot.children.filter((node) => node.tag !== "#text");
+    expect(cells.map((node) => node.attrs["data-part"])).toEqual(["scheme-group", "scheme-note"]);
+    expect(cells[0].tag).toBe("div");
+    const control = cells[0].children.filter((node) => node.tag !== "#text")[0];
+    expect(control.tag).toBe("div");
+    expect(control.attrs.class.split(/\s+/)).toEqual([
+      "hub-segmented", "hub-has-scope", "hub-scope-segmented", "hub-has-part", "hub-part-root",
+    ]);
+    expect(cells[1].attrs).toMatchObject({ "data-type": "caption", "data-truncate": "", "data-hidden": "" });
   });
 
   it("D7: a card is named by its name, scheme tag and tags, and described by its description", () => {
@@ -154,10 +203,12 @@ describe("ExperiencePickerView", () => {
     };
     const html = view(pairing, "settings", { latched: true });
     expect(cardNames(html)[0]).toBe(`Open Sky ${TWO} Day Night`);
-    expect(cardItem(html, "sky")).toMatch(
-      /data-part="item-tag"><span [^>]*data-part="item-tag-text">Day<\/span><span [^>]*data-part="item-tag-text">Night<\/span><\/span>/,
-    );
-    expect(cardItem(html, "night")).toContain('data-part="item-tag"></span>');
+    const tag = onePart(parseMarkup(cardItem(html, "sky")), "item-tag");
+    expect(tag.tag).toBe("span");
+    expect(tag.children.map((node) => [node.tag, node.attrs["data-part"], textContent(node)])).toEqual([
+      ["span", "item-tag-text", "Day"], ["span", "item-tag-text", "Night"],
+    ]);
+    expect(onePart(parseMarkup(cardItem(html, "night")), "item-tag").children).toHaveLength(0);
   });
 
   it("D14: a derived look keeps the experience name in English and its variant in the UI language", () => {
@@ -176,8 +227,8 @@ describe("ExperiencePickerView", () => {
   it("onboarding's D5 default: Day and Night tags and the pairing line", () => {
     const html = view(D5, "onboarding");
     expect(isChecked(html, `Open Sky ${TWO} Day`)).toBe(true);
-    expect(cardItem(html, "sky")).toMatch(/data-part="item-tag"><span [^>]*data-part="item-tag-text">Day</);
-    expect(cardItem(html, "night")).toMatch(/data-part="item-tag"><span [^>]*data-part="item-tag-text">Night</);
+    expect(onePart(parseMarkup(cardItem(html, "sky")), "item-tag").children.map(textContent)).toEqual(["Day"]);
+    expect(onePart(parseMarkup(cardItem(html, "night")), "item-tag").children.map(textContent)).toEqual(["Night"]);
     expect(html).toContain("Open Sky by day, Night Transit at night");
     expect(countRole(html, "switch")).toBe(0);
   });
@@ -205,8 +256,12 @@ describe("ExperiencePickerView", () => {
     expect(textContent(byRole(html, "combobox", "By day")!)).toBe("Aperture");
     expect(textContent(byRole(html, "combobox", "At night")!)).toBe("Relay");
     // The committed option's swatch shows in the trigger.
-    expect(html).toContain('class="hub-look-lens-light" data-hub-preview="" data-scope="look-swatch"');
-    expect(html).toContain('class="hub-look-relay-dark" data-hub-preview="" data-scope="look-swatch"');
+    const swatches = parts(parseMarkup(html), "root").filter((node) => node.attrs["data-scope"] === "look-swatch");
+    expect(swatches.map((node) => node.attrs["data-hub-preview"])).toEqual(["", ""]);
+    expect(swatches.map((node) => node.attrs.class.split(/\s+/))).toEqual([
+      ["hub-look-lens-light", "hub-has-scope", "hub-scope-look-swatch", "hub-has-part", "hub-part-root"],
+      ["hub-look-relay-dark", "hub-has-scope", "hub-scope-look-swatch", "hub-has-part", "hub-part-root"],
+    ]);
   });
 
   it("the busy card waits 300 ms before it shows (nothing in the first render)", () => {
@@ -217,9 +272,11 @@ describe("ExperiencePickerView", () => {
 
   it("renders in Turkish with untranslated experience names", () => {
     const html = view(D5, "onboarding", { locale: "tr" });
-    expect(html).toContain('lang="en">Open Sky</span>');
-    expect(cardItem(html, "sky")).toMatch(/data-part="item-tag"><span [^>]*data-part="item-tag-text">G\u00fcnd\u00fcz</);
-    expect(cardItem(html, "night")).toMatch(/data-part="item-tag"><span [^>]*data-part="item-tag-text">Gece</);
+    const name = onePart(parseMarkup(cardItem(html, "sky")), "name");
+    expect(name.attrs.lang).toBe("en");
+    expect(textContent(name)).toBe("Open Sky");
+    expect(onePart(parseMarkup(cardItem(html, "sky")), "item-tag").children.map(textContent)).toEqual(["G\u00fcnd\u00fcz"]);
+    expect(onePart(parseMarkup(cardItem(html, "night")), "item-tag").children.map(textContent)).toEqual(["Gece"]);
     expect(html).toContain("G\u00fcnd\u00fcz Open Sky, gece Night Transit");
     expect(html).toContain("A\u00e7\u0131k \u00b7 Koyu");
     expect(html).toContain("Hep koyu");

@@ -12,14 +12,22 @@ export function HomeHero({ place, profile, children }: HomeHeroProps) {
   const { messages } = useI18n();
   const text = messages.experienceRelay.home;
   return (
-    <section data-scope="home-hero" data-part="root">
-      <div data-scope="home-hero" data-part="art" data-decor="" aria-hidden="true">
+    <section data-scope="home-hero" data-part="root"
+      className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-root"
+    >
+      <div data-scope="home-hero" data-part="art" data-decor="" aria-hidden="true"
+        className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-art"
+      >
         <PlaceCanvas place={place} part="art-canvas" />
-        <span data-scope="home-hero" data-part="node">
+        <span data-scope="home-hero" data-part="node"
+          className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-node"
+        >
           {text.node} <i>{"//"}</i> <b>{text.home}</b>
         </span>
       </div>
-      <div data-scope="home-hero" data-part="content">
+      <div data-scope="home-hero" data-part="content"
+        className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-content"
+      >
         {profile !== null && (
           <HubAvatar seed={profile.accountId} name={profile.displayName ?? ""} size="xl" />
         )}

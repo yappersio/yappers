@@ -10,23 +10,23 @@
 
 /* Open Sky: soft white cards on the sky, rounded everything. */
 .hub-exp-sky {
-  [data-scope="messages-chooser"][data-part="card"] {
+  .hub-scope-messages-chooser.hub-part-card {
     box-shadow: var(--hub-shadow-raised);
   }
 }
 
 /* Night Transit: ink glass, neon edges; the focused panel glows on its line. */
 .hub-exp-night {
-  [data-scope="messages-chooser"][data-part="card"] {
+  .hub-scope-messages-chooser.hub-part-card {
     background: var(--hub-surface-raised);
     box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
   }
 
-  [data-scope="messages-chooser"][data-part="card"]:hover {
+  .hub-scope-messages-chooser.hub-part-card:hover {
     box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
   }
 
-  [data-scope="messages-canvas"][data-part="panel"][data-focused]::before {
+  .hub-scope-messages-canvas.hub-part-panel[data-focused]::before {
     box-shadow: var(--hub-glow-accent);
   }
 }
@@ -34,7 +34,7 @@
 /* Aperture: quiet white sheets, floating cards with a soft shadow; the focused panel adds its accent line. */
 .hub-exp-lens {
   /* As the channel's root: the composer floats over the history's fade, the history keeps room under its last line. */
-  [data-scope="messages-conversation"][data-part="root"] {
+  .hub-scope-messages-conversation.hub-part-root {
     --space-history-end: calc(var(--space-composer-block, 72px) + 32px);
     /* The lock beside Send, placed as in the channel (.composer__e2e) */
     --chat-security-bar-end: 57px;
@@ -42,7 +42,7 @@
     grid-template-rows: minmax(0, 1fr);
   }
 
-  [data-scope="messages-conversation"][data-part="root"]::after {
+  .hub-scope-messages-conversation.hub-part-root::after {
     content: "";
     position: absolute;
     inset-inline: 0;
@@ -53,16 +53,16 @@
     pointer-events: none;
   }
 
-  [data-scope="messages-chooser"][data-part="card"],
-  [data-scope="messages-canvas"][data-part="panel"]::before {
+  .hub-scope-messages-chooser.hub-part-card,
+  .hub-scope-messages-canvas.hub-part-panel::before {
     box-shadow: var(--hub-shadow-float);
   }
 
-  [data-scope="messages-chooser"][data-part="card"]:hover {
+  .hub-scope-messages-chooser.hub-part-card:hover {
     background: var(--hub-surface-raised);
   }
 
-  [data-scope="messages-canvas"][data-part="panel"][data-focused]::before {
+  .hub-scope-messages-canvas.hub-part-panel[data-focused]::before {
     outline: var(--hub-focus-width) solid var(--hub-line-accent);
     outline-offset: calc(-1 * var(--hub-focus-width));
   }
@@ -71,18 +71,18 @@
 /* Horizon: glass over the globe, pill-shaped controls. */
 .hub-exp-horizon {
   /* As the channel's root: the composer floats over the history, "E2EE" sits before Send (.enc). */
-  [data-scope="messages-conversation"][data-part="root"] {
+  .hub-scope-messages-conversation.hub-part-root {
     --chat-security-bar-end: 57px;
     --chat-security-bar-bottom: calc(16px + (54px - 12px) / 2);
     grid-template-rows: minmax(0, 1fr);
   }
 
-  [data-scope="messages-chooser"][data-part="card"] {
+  .hub-scope-messages-chooser.hub-part-card {
     background: var(--hub-surface-raised);
     box-shadow: var(--hub-rim);
   }
 
-  [data-scope="messages-header"][data-part="person"] {
+  .hub-scope-messages-header.hub-part-person {
     border-radius: var(--hub-radius-pill);
   }
 }
@@ -93,7 +93,7 @@
   --messages-bubble-shape-radius: 0px;
 
   /* .ch.active: 2 px ink frame and the shelf */
-  [data-scope="messages-nav"] [data-scope="nav-item"][data-part="root"][aria-current="page"] {
+  .hub-scope-messages-nav .hub-scope-nav-item.hub-part-root[aria-current="page"] {
     --_fc: var(--hub-line-strong);
     margin: 4px 2px 6px;
     background: var(--hub-surface-raised);
@@ -102,8 +102,8 @@
     color: var(--hub-text-primary);
   }
 
-  [data-scope="messages-chooser"][data-part="card"],
-  [data-scope="messages-canvas"][data-part="drag-ghost"] {
+  .hub-scope-messages-chooser.hub-part-card,
+  .hub-scope-messages-canvas.hub-part-drag-ghost {
     border-radius: 0;
     outline: none;
     box-shadow:
@@ -111,14 +111,14 @@
       0 var(--hub-px) 0 0 var(--hub-line-strong);
   }
 
-  [data-scope="messages-chooser"][data-part="card"]:hover {
+  .hub-scope-messages-chooser.hub-part-card:hover {
     background: var(--hub-surface-hover);
   }
 
-  [data-scope="messages-header"][data-part="person"],
-  [data-scope="messages-canvas"]:is([data-part="panel-name"], [data-part="drag-handle"]),
-  [data-scope="messages-canvas"][data-part="resize-handle"]::after,
-  [data-scope="messages-canvas"][data-part="preview-name"] {
+  .hub-scope-messages-header.hub-part-person,
+  .hub-scope-messages-canvas:is(.hub-part-panel-name, .hub-part-drag-handle),
+  .hub-scope-messages-canvas.hub-part-resize-handle::after,
+  .hub-scope-messages-canvas.hub-part-preview-name {
     border-radius: 0;
   }
 
@@ -135,19 +135,19 @@
     );
   }
 
-  [data-scope="messages-canvas"][data-part="panel"]::before,
-  [data-scope="messages-surface"][data-view="classic"]:not([data-appearance-background="none"]) > [data-scope="messages-conversation"] {
+  .hub-scope-messages-canvas.hub-part-panel::before,
+  .hub-scope-messages-surface[data-view="classic"]:not([data-appearance-background="none"]) > .hub-scope-messages-conversation {
     outline-width: var(--hub-px);
     outline-offset: calc(-1 * var(--hub-px));
     box-shadow: 0 var(--hub-px) 0 0 var(--messages-frame);
   }
 
-  [data-scope="messages-canvas"][data-part="panel"][data-focused]::before {
+  .hub-scope-messages-canvas.hub-part-panel[data-focused]::before {
     outline-color: var(--hub-accent);
     box-shadow: 0 var(--hub-px) 0 0 var(--hub-accent);
   }
 
-  [data-scope="message-row"][data-part="row"] :is([data-part="body"], [data-part="attachments"]) {
+  .hub-scope-message-row.hub-part-row :is(.hub-part-body, .hub-part-attachments) {
     outline-width: var(--hub-px);
     outline-offset: calc(-1 * var(--hub-px));
   }
@@ -166,32 +166,32 @@
   --messages-accent-fill: color-mix(in srgb, var(--hub-accent) 16%, var(--hub-surface-reading-solid));
 
   /* Lime means you. */
-  [data-scope="messages-timeline"][data-part="group"]:has([data-scope="message-group"][data-own]) {
+  .hub-scope-messages-timeline.hub-part-group:has(.hub-scope-message-group[data-own]) {
     --hub-author-color: var(--hub-accent);
   }
 
-  [data-scope="messages-nav"][data-part="root"] {
+  .hub-scope-messages-nav.hub-part-root {
     counter-reset: messages-relay-section;
   }
 
-  [data-scope="messages-nav"][data-part="section"] {
+  .hub-scope-messages-nav.hub-part-section {
     counter-increment: messages-relay-section;
   }
 
-  [data-scope="messages-nav"][data-part="section-title"]::before {
+  .hub-scope-messages-nav.hub-part-section-title::before {
     /* Decoration only: the empty alternative text keeps it out of the heading's name. */
     content: counter(messages-relay-section, decimal-leading-zero) " // " / "";
     color: var(--hub-text-tertiary);
   }
 
   /* The current row as a channel's: the selected wash, a 3 px lime bar 8 px outside the row. */
-  [data-scope="messages-nav"] [data-scope="nav-item"][data-part="root"][aria-current="page"] {
+  .hub-scope-messages-nav .hub-scope-nav-item.hub-part-root[aria-current="page"] {
     background: var(--hub-surface-selected);
     box-shadow: none;
     color: var(--hub-text-primary);
   }
 
-  [data-scope="messages-nav"] [data-scope="nav-item"][data-part="root"][aria-current="page"]::before {
+  .hub-scope-messages-nav .hub-scope-nav-item.hub-part-root[aria-current="page"]::before {
     content: "";
     position: absolute;
     inset-block: 0;
@@ -200,8 +200,8 @@
     background: var(--hub-accent);
   }
 
-  [data-scope="messages-chooser"][data-part="card"],
-  [data-scope="messages-canvas"][data-part="drag-ghost"] {
+  .hub-scope-messages-chooser.hub-part-card,
+  .hub-scope-messages-canvas.hub-part-drag-ghost {
     border-radius: 0;
     clip-path: var(--messages-plate-clip);
   }
@@ -209,15 +209,15 @@
   /* The card's edge, lime on hover, and its focus ring inside the chamfer (design-system 6.3)
      are one notched ring (styles/skins/relay-notch.css). */
 
-  [data-scope="messages-header"][data-part="person"],
-  [data-scope="messages-canvas"]:is([data-part="panel-name"], [data-part="drag-handle"]),
-  [data-scope="messages-canvas"][data-part="resize-handle"]::after,
-  [data-scope="messages-canvas"][data-part="preview-name"] {
+  .hub-scope-messages-header.hub-part-person,
+  .hub-scope-messages-canvas:is(.hub-part-panel-name, .hub-part-drag-handle),
+  .hub-scope-messages-canvas.hub-part-resize-handle::after,
+  .hub-scope-messages-canvas.hub-part-preview-name {
     border-radius: 0;
   }
 
   /* The focused panel: an inset lime line inside the chamfer. */
-  [data-scope="messages-canvas"][data-part="panel"][data-focused]::before {
+  .hub-scope-messages-canvas.hub-part-panel[data-focused]::before {
     outline: var(--hub-focus-width) solid var(--hub-accent);
     outline-offset: calc(-1 * var(--hub-focus-width));
   }
@@ -226,7 +226,7 @@
     --messages-plate-clip: none;
     --messages-bubble-clip: none;
 
-    [data-scope="messages-chooser"][data-part="card"]:focus-visible::after {
+    .hub-scope-messages-chooser.hub-part-card:focus-visible::after {
       box-shadow: inset 0 0 0 var(--hub-focus-width) Highlight;
     }
   }

@@ -76,6 +76,7 @@ export const TimelineItem = memo(function TimelineItem<G>({
       }
       aria-posinset={setSize === undefined ? undefined : index + 1}
       aria-setsize={setSize}
+      className="hub-has-scope hub-scope-timeline hub-has-part hub-part-item"
     >
       {dayLabel !== null && (
         <div
@@ -83,12 +84,17 @@ export const TimelineItem = memo(function TimelineItem<G>({
           data-part="date-divider"
           role="separator"
           aria-label={dayDetail === null ? dayLabel : `${dayLabel}, ${dayDetail}`}
+          className="hub-has-scope hub-scope-timeline hub-has-part hub-part-date-divider"
         >
-          <span data-scope="timeline" data-part="divider-label" data-type="meta" aria-hidden="true">
+          <span data-scope="timeline" data-part="divider-label" data-type="meta" aria-hidden="true"
+            className="hub-has-scope hub-scope-timeline hub-has-part hub-part-divider-label"
+          >
             {dayLabel}
           </span>
           {dayDetail !== null && (
-            <span data-scope="timeline" data-part="divider-detail" data-type="meta" aria-hidden="true">
+            <span data-scope="timeline" data-part="divider-detail" data-type="meta" aria-hidden="true"
+              className="hub-has-scope hub-scope-timeline hub-has-part hub-part-divider-detail"
+            >
               {dayDetail}
             </span>
           )}
@@ -101,8 +107,11 @@ export const TimelineItem = memo(function TimelineItem<G>({
           data-read={newDivider.read ? "" : undefined}
           role="separator"
           aria-label={newDivider.label}
+          className="hub-has-scope hub-scope-timeline hub-has-part hub-part-new-divider"
         >
-          <span data-scope="timeline" data-part="divider-label" data-type="meta" aria-hidden="true">
+          <span data-scope="timeline" data-part="divider-label" data-type="meta" aria-hidden="true"
+            className="hub-has-scope hub-scope-timeline hub-has-part hub-part-divider-label"
+          >
             {newDivider.label}
           </span>
         </div>
@@ -136,26 +145,46 @@ export function OlderBand({
   onRetry(): void;
 }) {
   return (
-    <div data-scope="timeline" data-part="older" data-state={status} aria-busy={status === "loading" || undefined}>
-      <div data-scope="timeline" data-part="older-skeleton" aria-hidden="true">
+    <div data-scope="timeline" data-part="older" data-state={status} aria-busy={status === "loading" || undefined}
+      className="hub-has-scope hub-scope-timeline hub-has-part hub-part-older"
+    >
+      <div data-scope="timeline" data-part="older-skeleton" aria-hidden="true"
+        className="hub-has-scope hub-scope-timeline hub-has-part hub-part-older-skeleton"
+      >
         {[0, 1, 2].map((row) => (
-          <div key={row} data-scope="timeline" data-part="older-row">
-            <span data-scope="timeline" data-part="older-avatar" />
-            <span data-scope="timeline" data-part="older-lines">
-              <span data-scope="timeline" data-part="older-line" data-width="short" />
-              <span data-scope="timeline" data-part="older-line" data-width={row === 1 ? "long" : "medium"} />
+          <div key={row} data-scope="timeline" data-part="older-row"
+            className="hub-has-scope hub-scope-timeline hub-has-part hub-part-older-row"
+          >
+            <span data-scope="timeline" data-part="older-avatar"
+              className="hub-has-scope hub-scope-timeline hub-has-part hub-part-older-avatar"
+            />
+            <span data-scope="timeline" data-part="older-lines"
+              className="hub-has-scope hub-scope-timeline hub-has-part hub-part-older-lines"
+            >
+              <span data-scope="timeline" data-part="older-line" data-width="short"
+                className="hub-has-scope hub-scope-timeline hub-has-part hub-part-older-line"
+              />
+              <span data-scope="timeline" data-part="older-line" data-width={row === 1 ? "long" : "medium"}
+                className="hub-has-scope hub-scope-timeline hub-has-part hub-part-older-line"
+              />
             </span>
           </div>
         ))}
       </div>
-      <div data-scope="timeline" data-part="older-status" role="status">
+      <div data-scope="timeline" data-part="older-status" role="status"
+        className="hub-has-scope hub-scope-timeline hub-has-part hub-part-older-status"
+      >
         {status === "loading" && (
-          <span data-scope="timeline" data-part="older-loading">
+          <span data-scope="timeline" data-part="older-loading"
+            className="hub-has-scope hub-scope-timeline hub-has-part hub-part-older-loading"
+          >
             {copy.loading}
           </span>
         )}
         {status === "error" && (
-          <span data-scope="timeline" data-part="older-error">
+          <span data-scope="timeline" data-part="older-error"
+            className="hub-has-scope hub-scope-timeline hub-has-part hub-part-older-error"
+          >
             <span data-type="caption">{copy.failed}</span>
             <HubButton type="button" variant="secondary" size="sm" onClick={onRetry}>
               {copy.retry}

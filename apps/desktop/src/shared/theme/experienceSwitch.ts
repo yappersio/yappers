@@ -62,6 +62,7 @@ import { FEATURES } from "./featureSupport";
 import { FONT_SAMPLE, loadPackKits, packFonts } from "./packRegistry";
 import { watchStall } from "./stallWatch";
 import type { EffectsWorker, SwitchAccent, TextureCache } from "./themePack";
+import { syncAnatomy } from "../ui/anatomy";
 
 export interface SwitchOptions {
   /** Where the switch grows from (the trigger's rectangle); the window centre by default. */
@@ -656,6 +657,7 @@ function mountShield(): HTMLElement {
   const shield = document.createElement("div");
   shield.dataset.scope = "switch";
   shield.dataset.part = "shield";
+  syncAnatomy(shield);
   shield.setAttribute("aria-hidden", "true");
   Object.assign(shield.style, {
     position: "fixed",

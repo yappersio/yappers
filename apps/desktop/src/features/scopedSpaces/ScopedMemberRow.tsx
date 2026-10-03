@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../shared/ui/anatomy";
 import {
   Ban,
   Crown,
@@ -187,22 +188,22 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
           offset === undefined
             ? { height }
             : { position: "absolute", top: 0, insetInline: 0, height, transform: `translateY(${offset}px)` }
-        }
+        } className="hub-has-scope hub-scope-space-members hub-has-part hub-part-row"
       >
-        <span data-scope="space-members" data-part="avatar" data-size={avatar}>
+        <span data-scope="space-members" data-part="avatar" data-size={avatar} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-avatar">
           <HubAvatar seed={view.accountId} name={view.name} size={avatar === 24 ? "md" : "lg"} standalone={false} />
           {view.presence !== "unknown" && (
-            <span data-scope="space-members" data-part="presence" data-presence={view.presence} aria-hidden="true" />
+            <span data-scope="space-members" data-part="presence" data-presence={view.presence} aria-hidden="true" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-presence" />
           )}
         </span>
-        <span data-scope="space-members" data-part="text">
-          <span data-scope="space-members" data-part="name">
+        <span data-scope="space-members" data-part="text" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-text">
+          <span data-scope="space-members" data-part="name" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-name">
             <span
               data-scope="space-members"
               data-part="name-text"
               data-name-kind={view.nameKind}
               lang={userTextLang(view.name)}
-              style={roleNameStyle(nameColor)}
+              style={roleNameStyle(nameColor)} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-name-text"
             >
               {view.name}
             </span>
@@ -214,20 +215,20 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
               />
             )}
             {view.isLocal && (
-              <span data-scope="space-members" data-part="you">
+              <span data-scope="space-members" data-part="you" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-you">
                 {admin.youSuffix}
               </span>
             )}
             {view.isLocal && (
-              <span data-scope="space-members" data-part="you-tag" aria-hidden="true">
+              <span data-scope="space-members" data-part="you-tag" aria-hidden="true" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-you-tag">
                 {admin.youTag}
               </span>
             )}
           </span>
           {(tag !== null || view.roles.length > 0) && (
-            <span data-scope="space-members" data-part="role-chips" style={{ height: MEMBER_ROLE_CHIP_HEIGHT }}>
+            <span data-scope="space-members" data-part="role-chips" style={{ height: MEMBER_ROLE_CHIP_HEIGHT }} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chips">
               {tag !== null && (
-                <span data-scope="space-members" data-part="role-chip" data-role={tag.kind}>
+                <span data-scope="space-members" data-part="role-chip" data-role={tag.kind} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip">
                   {tag.label}
                 </span>
               )}
@@ -238,7 +239,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
                   data-part="role-chip"
                   data-role="role"
                   lang={userTextLang(role.name)}
-                  title={role.name}
+                  title={role.name} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip"
                 >
                   {role.name}
                 </span>
@@ -250,7 +251,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
                   data-part="role-more"
                   aria-label={text.memberRolesLabel(view.name)}
                   tabIndex={tabIndex}
-                  onClick={() => setRolesShown(true)}
+                  onClick={() => setRolesShown(true)} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-more"
                 >
                   +{view.roles.length - 2}
                 </button>
@@ -258,33 +259,33 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
             </span>
           )}
           {status !== "" && (
-            <span data-scope="space-members" data-part="sub">
-              <span data-scope="space-members" data-part="sub-status">
+            <span data-scope="space-members" data-part="sub" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub">
+              <span data-scope="space-members" data-part="sub-status" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub-status">
                 {status}
               </span>
               {path !== null && (
-                <span data-scope="space-members" data-part="sub-path" data-path={path}>
+                <span data-scope="space-members" data-part="sub-path" data-path={path} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub-path">
                   {path === "relayed" && <TriangleAlert aria-hidden="true" size={12} />}
                   {path === "direct" ? admin.pathDirect : admin.pathRelayed}
                 </span>
               )}
               {path !== null && view.rttMs !== null && (
-                <span data-scope="space-members" data-part="sub-rtt" data-numeric="">
+                <span data-scope="space-members" data-part="sub-rtt" data-numeric="" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub-rtt">
                   {admin.rtt(view.rttMs)}
                 </span>
               )}
             </span>
           )}
         </span>
-        <span data-scope="space-members" data-part="link" data-path={path ?? undefined} aria-hidden="true">
+        <span data-scope="space-members" data-part="link" data-path={path ?? undefined} aria-hidden="true" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-link">
           {view.isLocal ? (
-            <b data-scope="space-members" data-part="link-you">
+            <b data-scope="space-members" data-part="link-you" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-link-you">
               {admin.youTag}
             </b>
           ) : path !== null ? (
             <>
               {path === "relayed" && <TriangleAlert size={12} />}
-              <span data-scope="space-members" data-part="link-text">
+              <span data-scope="space-members" data-part="link-text" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-link-text">
                 <b>{path === "direct" ? admin.linkDirect : admin.linkRelay}</b>
                 {view.rttMs !== null && <span data-numeric="">{admin.rtt(view.rttMs)}</span>}
               </span>
@@ -472,7 +473,7 @@ function MemberTools({
   if (!roles && items.length === 0) return null;
   const menuLabel = text.memberActions(view.name);
   return (
-    <span data-scope="space-members" data-part="tools">
+    <span data-scope="space-members" data-part="tools" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-tools">
       {roles && (
         <ScopedMemberRolesControl
           spaceId={context.spaceId}
@@ -491,17 +492,19 @@ function MemberTools({
             kind: "custom",
             render: (props) => (
               <button
-                {...props}
-                tabIndex={tabIndex}
-                className="hub-icon-button"
-                data-scope="icon-button"
-                data-part="root"
-                data-size="sm"
-                data-tone="neutral"
-                data-member-part="more"
-                aria-label={menuLabel}
+                {...anatomyProps("button", {
+...(props),
+"tabIndex": tabIndex,
+"className": "hub-icon-button",
+"data-scope": "icon-button",
+"data-part": "root",
+"data-size": "sm",
+"data-tone": "neutral",
+"data-member-part": "more",
+"aria-label": menuLabel
+})}
               >
-                <span data-scope="icon-button" data-part="icon" aria-hidden="true">
+                <span data-scope="icon-button" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-icon-button hub-has-part hub-part-icon">
                   <MoreHorizontal size={15} />
                 </span>
               </button>

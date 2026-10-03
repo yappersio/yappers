@@ -247,7 +247,9 @@ export function MailboxSettingsView({
       description={text.description}
     >
       {loading && settings === null && (
-        <p role="status" data-scope="settings-page" data-part="loading">
+        <p role="status" data-scope="settings-page" data-part="loading"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading"
+        >
           <HubSpinner size={16} />
           {messages.common.loading}
         </p>
@@ -262,8 +264,11 @@ export function MailboxSettingsView({
           data-scope="settings-mailbox" data-part="form"
           aria-busy={applying || undefined}
           onSubmit={submit}
+          className="hub-has-scope hub-scope-settings-mailbox hub-has-part hub-part-form"
         >
-          <dl data-scope="settings-page" data-part="diagnostics">
+          <dl data-scope="settings-page" data-part="diagnostics"
+            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-diagnostics"
+          >
             <div>
               <dt>{text.inUse}</dt>
               <dd>
@@ -277,7 +282,9 @@ export function MailboxSettingsView({
             <SettingsResult tone="warning">{text.fallback(settings.fallbackReason)}</SettingsResult>
           )}
           {graceEnds !== null && (
-            <p data-scope="settings-page" data-part="note" data-type="caption">
+            <p data-scope="settings-page" data-part="note" data-type="caption"
+              className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
+            >
               {text.graceEnds(graceEnds)}
             </p>
           )}
@@ -306,9 +313,17 @@ export function MailboxSettingsView({
                   autoComplete="off"
                   disabled={applying}
                   onChange={(event) => onDraft({ ...draft, customText: event.target.value })}
+                  className="hub-has-scope hub-scope-settings-mailbox hub-has-part hub-part-route"
                 />
               </HubField>
-              <div data-scope="settings-mailbox" data-part="route-actions">
+              <div data-scope="settings-mailbox" data-part="route-actions"
+                className={
+                  "hub-has-scope " +
+                  "hub-scope-settings-mailbox " +
+                  "hub-has-part " +
+                  "hub-part-route-actions"
+                }
+              >
                 <HubButton
                   type="button"
                   size="compact"
@@ -324,6 +339,12 @@ export function MailboxSettingsView({
                     data-part="route-test"
                     data-tone={outcome.tone}
                     role="status"
+                    className={
+                      "hub-has-scope " +
+                      "hub-scope-settings-mailbox " +
+                      "hub-has-part " +
+                      "hub-part-route-test"
+                    }
                   >
                     {outcome.message}
                   </p>
@@ -332,7 +353,9 @@ export function MailboxSettingsView({
             </SettingsGroup>
           )}
           {applying && draft.choice === "custom" && (
-            <p role="status" data-scope="settings-page" data-part="loading">
+            <p role="status" data-scope="settings-page" data-part="loading"
+              className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading"
+            >
               <HubSpinner size={16} />
               {text.checking}
             </p>
@@ -345,7 +368,9 @@ export function MailboxSettingsView({
           {applied && settings.fallbackReason !== "waits_for_network" && (
             <SettingsResult tone="success">{text.applied}</SettingsResult>
           )}
-          <footer data-scope="settings-page" data-part="actions">
+          <footer data-scope="settings-page" data-part="actions"
+            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-actions"
+          >
             <HubButton
               variant="primary"
               type="submit"

@@ -90,6 +90,7 @@ import {
   type PlaceRequest,
   type PlaceView,
 } from "./layers";
+import { syncAnatomy } from "../../../ui/anatomy";
 
 export interface RingFlightOptions {
   /** The quick variant (4.2: 440 ms; no zoom, ghosts, streaks, flash or caption). */
@@ -379,6 +380,7 @@ function el(doc: Document, part: string, style: Partial<CSSStyleDeclaration>, po
   const element = doc.createElement("div");
   element.dataset.scope = "night-portal";
   element.dataset.part = part;
+  syncAnatomy(element);
   element.setAttribute("aria-hidden", "true");
   if (portalLayer) element.setAttribute(PORTAL_LAYER_ATTRIBUTE, "");
   Object.assign(element.style, style);
@@ -398,6 +400,7 @@ function textureLayer(doc: Document, part: string, key: string | null, half: num
   const canvas = doc.createElement("canvas");
   canvas.dataset.scope = "night-portal";
   canvas.dataset.part = part;
+  syncAnatomy(canvas);
   canvas.setAttribute("aria-hidden", "true");
   Object.assign(canvas.style, {
     position: "absolute",
@@ -570,6 +573,7 @@ function stripCopy(
   }
   frame.dataset.scope = "shell";
   frame.dataset.part = "root";
+  syncAnatomy(frame);
   frame.setAttribute("aria-hidden", "true");
   frame.inert = true;
   const copy = strip.cloneNode(true) as HTMLElement;
@@ -682,6 +686,7 @@ export function createRingFlight(options: RingFlightOptions): PortalDirector {
         blurred = doc.createElement("canvas");
         blurred.dataset.scope = "night-portal";
         blurred.dataset.part = "blur";
+        syncAnatomy(blurred);
         Object.assign(blurred.style, {
           position: "absolute",
           display: "block",
@@ -730,6 +735,7 @@ export function createRingFlight(options: RingFlightOptions): PortalDirector {
       });
       overlay.dataset.scope = "night-portal";
       overlay.dataset.part = "overlay";
+      syncAnatomy(overlay);
       overlay.setAttribute("aria-hidden", "true");
       Object.assign(overlay.style, { opacity: PREPAINT, transformOrigin: "0 0", pointerEvents: "none" });
       slotA.append(overlay);
@@ -795,6 +801,7 @@ export function createRingFlight(options: RingFlightOptions): PortalDirector {
         );
         flash.dataset.scope = "night-portal";
         flash.dataset.part = "flash";
+        syncAnatomy(flash);
         caption = prepainted(buildCaption(doc, req, spaceId, line, g));
         ctx.root.append(flash, caption);
       }

@@ -95,6 +95,7 @@ import {
   portalPictureWidth,
   type LensTextureKind,
 } from "./textures";
+import { syncAnatomy } from "../../../ui/anatomy";
 
 /** One sample every this many ms. */
 const SAMPLE_MS = 8;
@@ -208,16 +209,20 @@ async function captionLayer(doc: Document, req: PortalRequest, dpr: number): Pro
   const [fromLens, toLens] = await Promise.all([lensOf(req.from.place), lensOf(req.to.place)]);
   const pill = doc.createElement("div");
   pill.dataset.part = "pill";
+  syncAnatomy(pill);
   const from = doc.createElement("span");
   from.dataset.part = "from";
+  syncAnatomy(from);
   from.append(fromLens, nameSpan(doc, req.from.label));
   const to = doc.createElement("span");
   to.dataset.part = "to";
+  syncAnatomy(to);
   to.append(toLens, nameSpan(doc, req.to.label));
   pill.append(from, arrowGlyph(doc), to);
   if (req.to.facts?.members !== undefined) {
     const meta = doc.createElement("span");
     meta.dataset.part = "meta";
+    syncAnatomy(meta);
     meta.textContent = text.members(req.to.facts.members);
     pill.append(meta);
   }
@@ -276,6 +281,7 @@ export async function buildLensScene(req: PortalRequest, ctx: PortalContext, opt
     const roots = [...ctx.regions.nav.parts, ...ctx.regions.stage.parts, ctx.regions.chrome];
     const defocus = defocusSnapshot(doc, roots, frameColour, rgbTriple(getComputedStyle(cover).backgroundColor), viewport, zoom);
     defocus.dataset.part = "defocus";
+    syncAnatomy(defocus);
     defocus.style.width = "100%";
     defocus.style.height = "100%";
     cover.append(defocus);

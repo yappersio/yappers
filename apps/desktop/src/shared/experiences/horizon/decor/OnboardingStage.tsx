@@ -37,16 +37,28 @@ export function OnboardingStage({ step, place, children }: OnboardingStageProps)
   }, [world.key]);
   const shift = { "--horizon-stage-shift": `${apexY - APEX_Y}px` } as CSSProperties;
   return (
-    <div data-scope="onboarding-stage" data-part="root" data-step={step}>
-      <div data-scope="onboarding-stage" data-part="backdrop" data-decor="" aria-hidden="true" style={shift}>
-        <canvas ref={canvas} data-scope="onboarding-stage" data-part="world" />
-        <div data-scope="horizon-world" data-part="atmo" />
-        <div data-scope="onboarding-stage" data-part="horizon">
+    <div data-scope="onboarding-stage" data-part="root" data-step={step}
+      className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-root"
+    >
+      <div data-scope="onboarding-stage" data-part="backdrop" data-decor="" aria-hidden="true" style={shift}
+        className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-backdrop"
+      >
+        <canvas ref={canvas} data-scope="onboarding-stage" data-part="world"
+          className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-world"
+        />
+        <div data-scope="horizon-world" data-part="atmo"
+          className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-atmo"
+        />
+        <div data-scope="onboarding-stage" data-part="horizon"
+          className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-horizon"
+        >
           <Limb width={world.width} shade={false} />
           {!forced && <Glint key={world.width} width={world.width} layer="scene" />}
         </div>
       </div>
-      <div data-scope="onboarding-stage" data-part="content">
+      <div data-scope="onboarding-stage" data-part="content"
+        className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-content"
+      >
         {children}
       </div>
     </div>

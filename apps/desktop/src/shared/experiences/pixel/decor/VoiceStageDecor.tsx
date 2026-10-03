@@ -90,17 +90,24 @@ function Festoon() {
     ),
   );
   return (
-    <span data-scope="voice-stage-decor" data-part="festoon">
-      <svg data-scope="voice-stage-decor" data-part="string" viewBox={`0 0 ${FESTOON_CELLS} 45`} shapeRendering="crispEdges" aria-hidden="true" focusable="false">
+    <span data-scope="voice-stage-decor" data-part="festoon"
+      className="hub-has-scope hub-scope-voice-stage-decor hub-has-part hub-part-festoon"
+    >
+      <svg data-scope="voice-stage-decor" data-part="string" viewBox={`0 0 ${FESTOON_CELLS} 45`} shapeRendering="crispEdges" aria-hidden="true" focusable="false"
+        className="hub-has-scope hub-scope-voice-stage-decor hub-has-part hub-part-string"
+      >
         <path d={FESTOON_PATH} />
       </svg>
-      <span ref={bulbs} data-scope="voice-stage-decor" data-part="bulbs">
+      <span ref={bulbs} data-scope="voice-stage-decor" data-part="bulbs"
+        className="hub-has-scope hub-scope-voice-stage-decor hub-has-part hub-part-bulbs"
+      >
         {BULBS.map((bulb) => (
           <i
             key={bulb.x}
             data-scope="voice-stage-decor"
             data-part="bulb"
             style={{ "--_x": bulb.x - 1, "--_y": bulb.y + 1, background: bulb.colour } as CSSProperties}
+            className="hub-has-scope hub-scope-voice-stage-decor hub-has-part hub-part-bulb"
           />
         ))}
       </span>
@@ -137,7 +144,9 @@ function StageClouds({ look }: { look: PixelLook }) {
     ),
   );
   return (
-    <span ref={clouds} data-scope="voice-stage-decor" data-part="clouds">
+    <span ref={clouds} data-scope="voice-stage-decor" data-part="clouds"
+      className="hub-has-scope hub-scope-voice-stage-decor hub-has-part hub-part-clouds"
+    >
       {STAGE_CLOUDS.map((cloud, index) => (
         <span
           key={index}
@@ -149,6 +158,7 @@ function StageClouds({ look }: { look: PixelLook }) {
               transform: `translateX(${cloudPose(STAGE_CLOUD_ENTER, CLOUD_LEAVE_AT, STAGE_CLOUD_MS / 1000, cloud.delay)}px)`,
             } as CSSProperties
           }
+          className="hub-has-scope hub-scope-voice-stage-decor hub-has-part hub-part-cloud"
         >
           <PixelSprite sprite={{ rows: CLOUD_ROWS[cloud.kind], palette: STAGE_CLOUD_PALETTE[look] }} unit={2} />
         </span>
@@ -193,11 +203,21 @@ export function VoiceStageDecor(_props: DecorSlotProps["VoiceStageDecor"]) {
   const cols = useColumns(root, cell);
   const roof = useMemo(() => (cols > 0 ? rooftop(cols, pixelLook) : null), [cols, pixelLook]);
   return (
-    <div ref={root} data-scope="voice-stage-decor" data-part="root" data-decor="" aria-hidden="true">
-      <i data-scope="voice-stage-decor" data-part="dither" data-band="1" />
-      <i data-scope="voice-stage-decor" data-part="dither" data-band="2" />
-      <i data-scope="voice-stage-decor" data-part="dither" data-band="3" />
-      <i data-scope="voice-stage-decor" data-part="dither" data-band="4" />
+    <div ref={root} data-scope="voice-stage-decor" data-part="root" data-decor="" aria-hidden="true"
+      className="hub-has-scope hub-scope-voice-stage-decor hub-has-part hub-part-root"
+    >
+      <i data-scope="voice-stage-decor" data-part="dither" data-band="1"
+        className="hub-has-scope hub-scope-voice-stage-decor hub-has-part hub-part-dither"
+      />
+      <i data-scope="voice-stage-decor" data-part="dither" data-band="2"
+        className="hub-has-scope hub-scope-voice-stage-decor hub-has-part hub-part-dither"
+      />
+      <i data-scope="voice-stage-decor" data-part="dither" data-band="3"
+        className="hub-has-scope hub-scope-voice-stage-decor hub-has-part hub-part-dither"
+      />
+      <i data-scope="voice-stage-decor" data-part="dither" data-band="4"
+        className="hub-has-scope hub-scope-voice-stage-decor hub-has-part hub-part-dither"
+      />
       <StageClouds look={pixelLook} />
       {roof !== null && <PixelCanvas grid={roof} cell={cell} scope="voice-stage-decor" part="rooftop" />}
       <Festoon />

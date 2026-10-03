@@ -43,20 +43,28 @@ export function RouteError({ inStage = false }: { inStage?: boolean }) {
     >
       {text.detail}
       {detail !== null && (
-        <span data-scope="shell" data-part="route-error-code" data-type="micro">
+        <span data-scope="shell" data-part="route-error-code" data-type="micro"
+          className="hub-has-scope hub-scope-shell hub-has-part hub-part-route-error-code"
+        >
           {detail}
         </span>
       )}
     </HubCallout>
   );
   return inStage ? (
-    <section data-scope="shell" data-part="route-state" data-stage-heading="" tabIndex={-1} aria-label={text.title}>
+    <section data-scope="shell" data-part="route-state" data-stage-heading="" tabIndex={-1} aria-label={text.title}
+      className="hub-has-scope hub-scope-shell hub-has-part hub-part-route-state"
+    >
       {callout}
     </section>
   ) : (
-    <div data-scope="shell" data-part="window-frame">
+    <div data-scope="shell" data-part="window-frame"
+      className="hub-has-scope hub-scope-shell hub-has-part hub-part-window-frame"
+    >
       <WindowChromeStrip />
-      <main data-scope="shell" data-part="route-state" data-window="">
+      <main data-scope="shell" data-part="route-state" data-window=""
+        className="hub-has-scope hub-scope-shell hub-has-part hub-part-route-state"
+      >
         {callout}
       </main>
     </div>

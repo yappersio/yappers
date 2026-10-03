@@ -52,18 +52,29 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
       data-part="root"
       data-status={status}
       style={{ "--night-line": lineColor(space.id, place) } as CSSProperties}
+      className="hub-has-scope hub-scope-space-header hub-has-part hub-part-root"
     >
-      <div data-scope="space-header" data-part="banner" aria-hidden="true">
+      <div data-scope="space-header" data-part="banner" aria-hidden="true"
+        className="hub-has-scope hub-scope-space-header hub-has-part hub-part-banner"
+      >
         <NightPlace place={place} use="banner" live />
         <SpaceHeaderPhoto spaceId={space.id} />
       </div>
-      <div data-scope="space-header" data-part="shade" aria-hidden="true" />
-      <div data-scope="space-header" data-part="top">
-        <span data-scope="space-header" data-part="e2ee">
+      <div data-scope="space-header" data-part="shade" aria-hidden="true"
+        className="hub-has-scope hub-scope-space-header hub-has-part hub-part-shade"
+      />
+      <div data-scope="space-header" data-part="top"
+        className="hub-has-scope hub-scope-space-header hub-has-part hub-part-top"
+      >
+        <span data-scope="space-header" data-part="e2ee"
+          className="hub-has-scope hub-scope-space-header hub-has-part hub-part-e2ee"
+        >
           <ShieldCheck size={13} aria-hidden="true" />
           {messages.experienceNight.spaceCard.e2ee}
         </span>
-        <div data-scope="space-header" data-part="acts">
+        <div data-scope="space-header" data-part="acts"
+          className="hub-has-scope hub-scope-space-header hub-has-part hub-part-acts"
+        >
           {status === "refreshing" && <HubSpinner size={16} label={messages.shell.switcher.refreshing} />}
           {status === "error" && onRetry !== undefined && (
             <HubButton variant="quiet" size="xs" onClick={onRetry}>
@@ -79,44 +90,65 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
           )}
         </div>
       </div>
-      <div data-scope="space-header" data-part="id">
+      <div data-scope="space-header" data-part="id"
+        className="hub-has-scope hub-scope-space-header hub-has-part hub-part-id"
+      >
         <span
           data-scope="space-header"
           data-part="code"
           aria-hidden="true"
           lang={lang}
+          className="hub-has-scope hub-scope-space-header hub-has-part hub-part-code"
         >
           {lineCode(space.id, space.name)}
           <SpaceImageLayer spaceId={space.id} />
         </span>
-        <div data-scope="space-header" data-part="text">
-          <h2 data-scope="space-header" data-part="name" data-truncate="" lang={lang}>
+        <div data-scope="space-header" data-part="text"
+          className="hub-has-scope hub-scope-space-header hub-has-part hub-part-text"
+        >
+          <h2 data-scope="space-header" data-part="name" data-truncate="" lang={lang}
+            className="hub-has-scope hub-scope-space-header hub-has-part hub-part-name"
+          >
             {space.name}
           </h2>
-          <p data-scope="space-header" data-part="meta" data-numeric="">
+          <p data-scope="space-header" data-part="meta" data-numeric=""
+            className="hub-has-scope hub-scope-space-header hub-has-part hub-part-meta"
+          >
             {syncing !== null && (
-              <span data-scope="space-header" data-part="syncing">
+              <span data-scope="space-header" data-part="syncing"
+                className="hub-has-scope hub-scope-space-header hub-has-part hub-part-syncing"
+              >
                 {shellText.syncing[syncing]}
               </span>
             )}
             {syncing !== null && (online !== null || members !== null) && (
-              <span data-scope="space-header" data-part="sep" aria-hidden="true">
+              <span data-scope="space-header" data-part="sep" aria-hidden="true"
+                className="hub-has-scope hub-scope-space-header hub-has-part hub-part-sep"
+              >
                 {"\u00b7"}
               </span>
             )}
             {online !== null && (
-              <span data-scope="space-header" data-part="online">
-                <span data-scope="space-header" data-part="online-dot" aria-hidden="true" />
+              <span data-scope="space-header" data-part="online"
+                className="hub-has-scope hub-scope-space-header hub-has-part hub-part-online"
+              >
+                <span data-scope="space-header" data-part="online-dot" aria-hidden="true"
+                  className="hub-has-scope hub-scope-space-header hub-has-part hub-part-online-dot"
+                />
                 {shellText.online(format.format(online))}
               </span>
             )}
             {online !== null && members !== null && (
-              <span data-scope="space-header" data-part="sep" aria-hidden="true">
+              <span data-scope="space-header" data-part="sep" aria-hidden="true"
+                className="hub-has-scope hub-scope-space-header hub-has-part hub-part-sep"
+              >
                 {"\u00b7"}
               </span>
             )}
             {members !== null && (
-              <span data-scope="space-header" data-part="members">
+              <span data-scope="space-header" data-part="members"
+                className="hub-has-scope hub-scope-space-header hub-has-part hub-part-members"
+              >
                 {shellText.members(members, format.format(members))}
               </span>
             )}

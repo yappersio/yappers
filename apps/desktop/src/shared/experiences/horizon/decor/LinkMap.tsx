@@ -68,13 +68,16 @@ function Lights({ lights }: { lights: readonly Light[] }) {
     }),
   );
   return (
-    <span ref={layer} data-scope="link-map" data-part="lights" aria-hidden="true">
+    <span ref={layer} data-scope="link-map" data-part="lights" aria-hidden="true"
+      className="hub-has-scope hub-scope-link-map hub-has-part hub-part-lights"
+    >
       {lights.map((light) => (
         <span
           key={light.key}
           data-part="light"
           data-path={light.path}
           style={{ left: `${f1(light.from.x)}px`, top: `${f1(light.from.y)}px` }}
+          className="hub-has-part hub-part-light"
         />
       ))}
     </span>
@@ -102,9 +105,15 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
     if (from !== null && to !== null) lights.push({ key: `${edge.from}-${edge.to}`, from, to, path: edge.path ?? "unknown" });
   }
   return (
-    <figure data-scope="link-map" data-part="root">
-      <span data-scope="link-map" data-part="stage" aria-hidden="true">
-        <svg data-scope="link-map" data-part="drawing" viewBox={`0 0 ${BOX.w} ${BOX.h}`} focusable="false">
+    <figure data-scope="link-map" data-part="root"
+      className="hub-has-scope hub-scope-link-map hub-has-part hub-part-root"
+    >
+      <span data-scope="link-map" data-part="stage" aria-hidden="true"
+        className="hub-has-scope hub-scope-link-map hub-has-part hub-part-stage"
+      >
+        <svg data-scope="link-map" data-part="drawing" viewBox={`0 0 ${BOX.w} ${BOX.h}`} focusable="false"
+          className="hub-has-scope hub-scope-link-map hub-has-part hub-part-drawing"
+        >
           {edges.map((edge) => {
             const from = point(placed, edge.from);
             const to = point(placed, edge.to);
@@ -116,6 +125,7 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
                 data-part="edge"
                 data-path={edge.path ?? "unknown"}
                 d={`M${f1(from.x)} ${f1(from.y)} L${f1(to.x)} ${f1(to.y)}`}
+                className="hub-has-scope hub-scope-link-map hub-has-part hub-part-edge"
               />
             );
           })}
@@ -132,10 +142,17 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
                 data-state={node.kind === "more" ? undefined : node.node.state}
                 data-speaking={node.kind !== "more" && node.node.speaking === true ? "" : undefined}
                 data-focused={node.id === focusId ? "" : undefined}
+                className="hub-has-scope hub-scope-link-map hub-has-part hub-part-node"
               >
-                {isSelf && <circle data-part="glow" cx={node.x} cy={node.y} r={r * 1.7} />}
-                <circle data-part="disc" cx={node.x} cy={node.y} r={r} />
-                {isSelf && <circle data-part="core" cx={node.x} cy={node.y} r={r * 0.4} />}
+                {isSelf && <circle data-part="glow" cx={node.x} cy={node.y} r={r * 1.7}
+                  className="hub-has-part hub-part-glow"
+                />}
+                <circle data-part="disc" cx={node.x} cy={node.y} r={r}
+                  className="hub-has-part hub-part-disc"
+                />
+                {isSelf && <circle data-part="core" cx={node.x} cy={node.y} r={r * 0.4}
+                  className="hub-has-part hub-part-core"
+                />}
                 <text
                   x={node.x}
                   y={node.y + r + 12}

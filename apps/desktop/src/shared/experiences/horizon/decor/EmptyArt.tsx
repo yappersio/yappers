@@ -21,7 +21,9 @@ export function EmptyArt({ kind, size }: { kind: EmptyArtKind; size: "inline" | 
           svgUrl(kit.renderEmpty(kind, look, size)),
         );
   return (
-    <span aria-hidden="true" data-scope="empty-art" data-part="root" data-kind={kind} data-size={size}>
+    <span aria-hidden="true" data-scope="empty-art" data-part="root" data-kind={kind} data-size={size}
+      className="hub-has-scope hub-scope-empty-art hub-has-part hub-part-root"
+    >
       {url !== null && (
         <img
           data-scope="empty-art"
@@ -31,6 +33,7 @@ export function EmptyArt({ kind, size }: { kind: EmptyArtKind; size: "inline" | 
           alt=""
           draggable={false}
           decoding="async"
+          className="hub-has-scope hub-scope-empty-art hub-has-part hub-part-image"
         />
       )}
     </span>

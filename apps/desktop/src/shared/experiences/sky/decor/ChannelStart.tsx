@@ -10,8 +10,12 @@ const WINDOW_PX = 40;
 
 export function ChannelStart({ place }: ChannelStartProps) {
   return (
-    <span data-scope="channel-start" data-part="root" aria-hidden="true">
-      <span data-scope="channel-start" data-part="window" data-hub-art="">
+    <span data-scope="channel-start" data-part="root" aria-hidden="true"
+      className="hub-has-scope hub-scope-channel-start hub-has-part hub-part-root"
+    >
+      <span data-scope="channel-start" data-part="window" data-hub-art=""
+        className="hub-has-scope hub-scope-channel-start hub-has-part hub-part-window"
+      >
         <PlaceView place={place} w={WINDOW_PX} h={WINDOW_PX} framing="start" />
       </span>
     </span>

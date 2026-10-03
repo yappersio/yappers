@@ -11,6 +11,7 @@ import { userTextLang } from "../../../theme/userTextLang";
 import type { TextureCache } from "../../../theme/themePack";
 import { PORTAL_LAYER_ATTRIBUTE } from "../../../ui/portal/types";
 import { paintFrost, paintWorld, type FrostBox } from "../world";
+import { syncAnatomy } from "../../../ui/anatomy";
 
 /**
  * The shell's glass surfaces, each a pane of its own in every world slot: the
@@ -183,6 +184,7 @@ export function portalLayer(doc: Document, part: string): HTMLDivElement {
   layer.setAttribute(PORTAL_LAYER_ATTRIBUTE, "");
   layer.dataset.scope = "horizon-portal";
   layer.dataset.part = part;
+  syncAnatomy(layer);
   layer.style.position = "absolute";
   layer.style.left = "0px";
   layer.style.top = "0px";
@@ -232,6 +234,7 @@ export function copyLayer(doc: Document, part: string): HTMLDivElement {
   const scope = doc.createElement("div");
   scope.dataset.scope = "shell";
   scope.dataset.part = "portal-copy";
+  syncAnatomy(scope);
   const shell = doc.querySelector<HTMLElement>('[data-scope="shell"][data-part="root"]');
   for (const key of SHELL_STATE) {
     const value = shell?.dataset[key];
@@ -270,6 +273,7 @@ export function seamLayer(doc: Document): SeamParts {
   const make = (name: string) => {
     const element = doc.createElement("div");
     element.dataset.part = name;
+    syncAnatomy(element);
     layer.append(element);
     return element;
   };
@@ -314,14 +318,18 @@ export function titleLayer(
   });
   const veil = doc.createElement("div");
   veil.dataset.part = "veil";
+  syncAnatomy(veil);
   const kicker = doc.createElement("div");
   kicker.dataset.part = "kicker";
+  syncAnatomy(kicker);
   const arrow = doc.createElement("span");
   arrow.dataset.part = "arrow";
+  syncAnatomy(arrow);
   arrow.textContent = "\u27f6";
   kicker.append(nameSpan(doc, from), arrow, nameSpan(doc, to));
   const name = doc.createElement("div");
   name.dataset.part = "name";
+  syncAnatomy(name);
   if (to.length > 18) name.dataset.length = "longer";
   else if (to.length > 12) name.dataset.length = "long";
   // The tracking closes as a scale of the name's own text (the line keeps its box).
@@ -331,6 +339,7 @@ export function titleLayer(
   if (facts.length > 0) {
     const line = doc.createElement("div");
     line.dataset.part = "facts";
+    syncAnatomy(line);
     line.textContent = facts.join(" \u00b7 ");
     layer.append(line);
   }

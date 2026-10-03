@@ -21,25 +21,39 @@ export function LinkConfirmDetails({ facts, choice }: { facts: LinkFacts; choice
   const text = messages.messageBody.link;
   const [trust, setTrust] = useState(choice.trust);
   return (
-    <div data-scope="link-confirm" data-part="root">
-      <code data-scope="link-confirm" data-part="address" dir="ltr" data-selectable="">
-        <span data-scope="link-confirm" data-part="address-before">
+    <div data-scope="link-confirm" data-part="root"
+      className="hub-has-scope hub-scope-link-confirm hub-has-part hub-part-root"
+    >
+      <code data-scope="link-confirm" data-part="address" dir="ltr" data-selectable=""
+        className="hub-has-scope hub-scope-link-confirm hub-has-part hub-part-address"
+      >
+        <span data-scope="link-confirm" data-part="address-before"
+          className="hub-has-scope hub-scope-link-confirm hub-has-part hub-part-address-before"
+        >
           {facts.before}
         </span>
-        <strong data-scope="link-confirm" data-part="address-host">
+        <strong data-scope="link-confirm" data-part="address-host"
+          className="hub-has-scope hub-scope-link-confirm hub-has-part hub-part-address-host"
+        >
           {facts.hostShown}
         </strong>
-        <span data-scope="link-confirm" data-part="address-after">
+        <span data-scope="link-confirm" data-part="address-after"
+          className="hub-has-scope hub-scope-link-confirm hub-has-part hub-part-address-after"
+        >
           {facts.after}
         </span>
       </code>
       {facts.nonAscii && (
-        <p data-scope="link-confirm" data-part="note" data-tone="warning" data-type="caption">
+        <p data-scope="link-confirm" data-part="note" data-tone="warning" data-type="caption"
+          className="hub-has-scope hub-scope-link-confirm hub-has-part hub-part-note"
+        >
           {text.asciiForm(facts.host)}
         </p>
       )}
       {facts.credentials ? (
-        <p data-scope="link-confirm" data-part="note" data-tone="warning" data-type="caption">
+        <p data-scope="link-confirm" data-part="note" data-tone="warning" data-type="caption"
+          className="hub-has-scope hub-scope-link-confirm hub-has-part hub-part-note"
+        >
           {text.credentials}
         </p>
       ) : (

@@ -35,12 +35,20 @@ export function ContextCard({ network }: ContextCardProps) {
         : text.detail.ready
       : text.detail[network.network];
   return (
-    <section data-scope="night-service" data-part="root" data-service={service}>
-      <i data-scope="night-service" data-part="lamp" aria-hidden="true" />
-      <h3 data-scope="night-service" data-part="title">
+    <section data-scope="night-service" data-part="root" data-service={service}
+      className="hub-has-scope hub-scope-night-service hub-has-part hub-part-root"
+    >
+      <i data-scope="night-service" data-part="lamp" aria-hidden="true"
+        className="hub-has-scope hub-scope-night-service hub-has-part hub-part-lamp"
+      />
+      <h3 data-scope="night-service" data-part="title"
+        className="hub-has-scope hub-scope-night-service hub-has-part hub-part-title"
+      >
         {text.title[service]}
       </h3>
-      <p data-scope="night-service" data-part="detail">
+      <p data-scope="night-service" data-part="detail"
+        className="hub-has-scope hub-scope-night-service hub-has-part hub-part-detail"
+      >
         {detail}
       </p>
     </section>

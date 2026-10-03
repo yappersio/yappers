@@ -9,20 +9,20 @@
 /* ------------------------------------------------------------------------------------------ */
 /* Navigation column: "Direct messages" and "Canvases"                                         */
 
-[data-scope="messages-nav"][data-part="root"] {
+.hub-scope-messages-nav.hub-part-root {
   display: grid;
   align-content: start;
   gap: var(--hub-space-4);
   padding: var(--hub-space-2) var(--hub-space-2) var(--hub-space-4);
 }
 
-[data-scope="messages-nav"][data-part="section"] {
+.hub-scope-messages-nav.hub-part-section {
   display: grid;
   gap: var(--hub-space-1);
   min-width: 0;
 }
 
-[data-scope="messages-nav"][data-part="section-header"] {
+.hub-scope-messages-nav.hub-part-section-header {
   display: flex;
   align-items: center;
   gap: var(--hub-space-2);
@@ -30,22 +30,22 @@
   padding-inline: var(--hub-space-2);
 }
 
-[data-scope="messages-nav"][data-part="section-title"] {
+.hub-scope-messages-nav.hub-part-section-title {
   flex: 1;
   min-width: 0;
   margin: 0;
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="messages-nav"][data-part="section-count"] {
+.hub-scope-messages-nav.hub-part-section-count {
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="messages-nav"][data-part="search"] {
+.hub-scope-messages-nav.hub-part-search {
   padding: 0 var(--hub-space-1) var(--hub-space-1);
 }
 
-[data-scope="messages-nav"][data-part="list"] {
+.hub-scope-messages-nav.hub-part-list {
   display: grid;
   gap: var(--hub-space-0-5);
   margin: 0;
@@ -53,28 +53,28 @@
   list-style: none;
 }
 
-[data-scope="messages-nav"][data-part="item"] {
+.hub-scope-messages-nav.hub-part-item {
   position: relative;
   min-width: 0;
 }
 
 /* A person: two lines (name, then the profile's status text), the member rows' height. */
-[data-scope="messages-nav"] [data-scope="nav-item"][data-part="root"][data-row="person"] {
+.hub-scope-messages-nav .hub-scope-nav-item.hub-part-root[data-row="person"] {
   min-height: var(--hub-layout-person-h);
   gap: var(--hub-space-2-5);
 }
 
-[data-scope="messages-nav"] [data-scope="nav-item"][data-part="root"][data-row="person"] [data-scope="nav-item"][data-part="label"] {
+.hub-scope-messages-nav .hub-scope-nav-item.hub-part-root[data-row="person"] .hub-scope-nav-item.hub-part-label {
   display: grid;
   align-content: center;
 }
 
-[data-scope="messages-nav"] [data-scope="nav-item"][data-part="root"][data-selected] {
+.hub-scope-messages-nav .hub-scope-nav-item.hub-part-root[data-selected] {
   color: var(--hub-text-primary);
 }
 
-[data-scope="messages-nav"][data-part="name"],
-[data-scope="messages-nav"][data-part="status"] {
+.hub-scope-messages-nav.hub-part-name,
+.hub-scope-messages-nav.hub-part-status {
   display: block;
   min-width: 0;
   overflow: hidden;
@@ -82,22 +82,22 @@
   white-space: nowrap;
 }
 
-[data-scope="messages-nav"][data-part="status"] {
+.hub-scope-messages-nav.hub-part-status {
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="messages-nav"] [data-scope="nav-item"][data-part="icon"] svg {
+.hub-scope-messages-nav .hub-scope-nav-item.hub-part-icon svg {
   inline-size: var(--hub-icon-md);
   block-size: var(--hub-icon-md);
   stroke-width: var(--hub-icon-stroke);
 }
 
 /* A Canvas row leaves room at its end for the actions button, shown on hover and focus. */
-[data-scope="messages-nav"] [data-scope="nav-item"][data-part="root"][data-row="canvas"] {
+.hub-scope-messages-nav .hub-scope-nav-item.hub-part-root[data-row="canvas"] {
   padding-inline-end: calc(var(--hub-control-sm) + var(--hub-space-1));
 }
 
-[data-scope="messages-nav"][data-part="row-actions"] {
+.hub-scope-messages-nav.hub-part-row-actions {
   position: absolute;
   inset-block: 0;
   inset-inline-end: var(--hub-space-0-5);
@@ -107,38 +107,38 @@
   transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
 }
 
-[data-scope="messages-nav"][data-part="item"]:is(:hover, :focus-within) [data-scope="messages-nav"][data-part="row-actions"],
-[data-scope="messages-nav"][data-part="row-actions"]:has([aria-expanded="true"]) {
+.hub-scope-messages-nav.hub-part-item:is(:hover, :focus-within) .hub-scope-messages-nav.hub-part-row-actions,
+.hub-scope-messages-nav.hub-part-row-actions:has([aria-expanded="true"]) {
   opacity: 1;
 }
 
 @media (hover: none) {
-  [data-scope="messages-nav"][data-part="row-actions"] {
+  .hub-scope-messages-nav.hub-part-row-actions {
     opacity: 1;
   }
 }
 
-[data-scope="messages-nav"][data-part="create"] {
+.hub-scope-messages-nav.hub-part-create {
   display: grid;
   gap: var(--hub-space-1);
   justify-items: start;
   padding: var(--hub-space-1) var(--hub-space-1) 0;
 }
 
-[data-scope="messages-nav"][data-part="note"] {
+.hub-scope-messages-nav.hub-part-note {
   margin: 0;
   padding: var(--hub-space-1) var(--hub-space-2);
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="messages-nav"][data-part="note"] a {
+.hub-scope-messages-nav.hub-part-note a {
   color: var(--hub-text-link);
 }
 
 /* ------------------------------------------------------------------------------------------ */
 /* Stage headers: the conversation, the chooser and the Canvas                                 */
 
-[data-scope="messages-header"][data-part="root"] {
+.hub-scope-messages-header.hub-part-root {
   display: flex;
   flex: 1;
   align-items: center;
@@ -148,7 +148,7 @@
   padding-inline: var(--hub-space-4) var(--hub-space-2);
 }
 
-[data-scope="messages-header"][data-part="person"] {
+.hub-scope-messages-header.hub-part-person {
   display: flex;
   align-items: center;
   gap: var(--hub-space-2-5);
@@ -160,33 +160,33 @@
   text-align: start;
 }
 
-[data-scope="messages-header"][data-part="person"]:hover {
+.hub-scope-messages-header.hub-part-person:hover {
   background: var(--hub-surface-hover);
 }
 
-[data-scope="messages-header"][data-part="person"]:active {
+.hub-scope-messages-header.hub-part-person:active {
   background: var(--hub-surface-pressed);
 }
 
 /* The stage's top edge would clip an outer ring: this one is drawn just inside the button. */
-[data-scope="messages-header"][data-part="person"]:focus-visible {
+.hub-scope-messages-header.hub-part-person:focus-visible {
   outline-offset: calc(-1 * var(--hub-focus-width));
 }
 
 /* Name, then the profile's status after a hairline, on one line as a channel's name and topic. */
-[data-scope="messages-header"][data-part="person-copy"] {
+.hub-scope-messages-header.hub-part-person-copy {
   display: flex;
   align-items: baseline;
   gap: var(--hub-space-3);
   min-width: 0;
 }
 
-[data-scope="messages-header"][data-part="person-copy"] > [data-scope="messages-header"][data-part="title"] {
+.hub-scope-messages-header.hub-part-person-copy > .hub-scope-messages-header.hub-part-title {
   flex: 0 1 auto;
   min-width: 4em;
 }
 
-[data-scope="messages-header"][data-part="person-copy"] > [data-scope="messages-header"][data-part="subtitle"] {
+.hub-scope-messages-header.hub-part-person-copy > .hub-scope-messages-header.hub-part-subtitle {
   flex: 0 100 auto;
   padding-inline-start: var(--hub-space-3);
   border-inline-start: var(--hub-line-width) solid var(--hub-line-default);
@@ -194,12 +194,12 @@
 }
 
 @container hub-stage (width < 720px) {
-  [data-scope="messages-header"][data-part="person-copy"] > [data-scope="messages-header"][data-part="subtitle"] {
+  .hub-scope-messages-header.hub-part-person-copy > .hub-scope-messages-header.hub-part-subtitle {
     display: none;
   }
 }
 
-[data-scope="messages-header"][data-part="identity"] {
+.hub-scope-messages-header.hub-part-identity {
   display: flex;
   flex: 1 1 auto;
   align-items: baseline;
@@ -208,31 +208,31 @@
 }
 
 /* The subtitle gives way first; the name keeps its room the longest. */
-[data-scope="messages-header"][data-part="identity"] > [data-scope="messages-header"][data-part="title"] {
+.hub-scope-messages-header.hub-part-identity > .hub-scope-messages-header.hub-part-title {
   flex: 0 1 auto;
   min-width: 4em;
 }
 
 @container hub-stage (width < 1000px) {
-  [data-scope="messages-header"][data-part="identity"] > [data-scope="messages-header"][data-part="subtitle"] {
+  .hub-scope-messages-header.hub-part-identity > .hub-scope-messages-header.hub-part-subtitle {
     display: none;
   }
 }
 
-[data-scope="messages-header"][data-part="glyph"] {
+.hub-scope-messages-header.hub-part-glyph {
   display: grid;
   place-items: center;
   align-self: center;
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="messages-header"][data-part="glyph"] svg {
+.hub-scope-messages-header.hub-part-glyph svg {
   inline-size: var(--hub-icon-lg);
   block-size: var(--hub-icon-lg);
   stroke-width: var(--hub-icon-stroke);
 }
 
-[data-scope="messages-header"][data-part="title"] {
+.hub-scope-messages-header.hub-part-title {
   min-width: 0;
   margin: 0;
   overflow: hidden;
@@ -242,7 +242,7 @@
   outline: none;
 }
 
-[data-scope="messages-header"][data-part="subtitle"] {
+.hub-scope-messages-header.hub-part-subtitle {
   min-width: 0;
   overflow: hidden;
   color: var(--hub-text-secondary);
@@ -250,14 +250,14 @@
   white-space: nowrap;
 }
 
-[data-scope="messages-header"][data-part="identity"] [data-scope="messages-header"][data-part="subtitle"] {
+.hub-scope-messages-header.hub-part-identity .hub-scope-messages-header.hub-part-subtitle {
   flex: 0 100 auto;
   padding-inline-start: var(--hub-space-3);
   border-inline-start: var(--hub-line-width) solid var(--hub-line-default);
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="messages-header"][data-part="actions"] {
+.hub-scope-messages-header.hub-part-actions {
   display: flex;
   flex: none;
   align-items: center;
@@ -265,7 +265,7 @@
   margin-inline-start: auto;
 }
 
-[data-scope="messages-header"][data-part="panel-tools"] {
+.hub-scope-messages-header.hub-part-panel-tools {
   display: flex;
   align-items: center;
   gap: var(--hub-space-1);
@@ -274,20 +274,20 @@
   border-inline-end: var(--hub-line-width) solid var(--hub-line-subtle);
 }
 
-[data-scope="messages-header"][data-part="panel-tools"] > [data-scope="select"] {
+.hub-scope-messages-header.hub-part-panel-tools > .hub-scope-select {
   inline-size: 11.5rem;
   margin-inline-end: var(--hub-space-1);
 }
 
 /* A narrow stage: the person picker gives the Canvas name its room (the placing tools are one menu). */
-[data-scope="messages-header"][data-part="panel-tools"][data-compact] > [data-scope="select"] {
+.hub-scope-messages-header.hub-part-panel-tools[data-compact] > .hub-scope-select {
   inline-size: 8.5rem;
 }
 
 /* ------------------------------------------------------------------------------------------ */
 /* The chooser (no one picked)                                                                 */
 
-[data-scope="messages-chooser"][data-part="root"] {
+.hub-scope-messages-chooser.hub-part-root {
   display: grid;
   align-content: start;
   justify-items: center;
@@ -296,13 +296,13 @@
   padding: var(--hub-space-10) var(--hub-space-6) var(--hub-space-8);
 }
 
-[data-scope="messages-chooser"][data-part="root"][data-state="empty"] {
+.hub-scope-messages-chooser.hub-part-root[data-state="empty"] {
   align-content: center;
 }
 
 /* The people sit centred under the prompt (THEME2): one friend is one centred card, never a
    card stranded at the start of an empty row. */
-[data-scope="messages-chooser"][data-part="cards"] {
+.hub-scope-messages-chooser.hub-part-cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(10.5rem, 13rem));
   justify-content: center;
@@ -313,7 +313,7 @@
   list-style: none;
 }
 
-[data-scope="messages-chooser"][data-part="card"] {
+.hub-scope-messages-chooser.hub-part-card {
   position: relative;
   display: grid;
   justify-items: center;
@@ -327,29 +327,29 @@
   text-decoration: none;
 }
 
-[data-scope="messages-chooser"][data-part="card"]:hover {
+.hub-scope-messages-chooser.hub-part-card:hover {
   background: var(--hub-surface-hover);
 }
 
-[data-scope="messages-chooser"][data-part="card"] [data-scope="avatar"] {
+.hub-scope-messages-chooser.hub-part-card .hub-scope-avatar {
   margin-block-end: var(--hub-space-1);
 }
 
-[data-scope="messages-chooser"]:is([data-part="card-name"], [data-part="card-status"]) {
+.hub-scope-messages-chooser:is(.hub-part-card-name, .hub-part-card-status) {
   max-inline-size: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-[data-scope="messages-chooser"][data-part="card-status"] {
+.hub-scope-messages-chooser.hub-part-card-status {
   color: var(--hub-text-tertiary);
 }
 
 /* ------------------------------------------------------------------------------------------ */
 /* Context column: the conversation profile                                                    */
 
-[data-scope="messages-profile"][data-part="root"] {
+.hub-scope-messages-profile.hub-part-root {
   display: grid;
   align-content: start;
   gap: var(--hub-space-5);
@@ -357,7 +357,7 @@
   padding: var(--hub-space-4) var(--hub-space-4) var(--hub-space-6);
 }
 
-[data-scope="messages-profile"][data-part="header"] {
+.hub-scope-messages-profile.hub-part-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -365,62 +365,62 @@
   min-height: var(--hub-control-sm);
 }
 
-[data-scope="messages-profile"][data-part="kicker"] {
+.hub-scope-messages-profile.hub-part-kicker {
   margin: 0;
   color: var(--hub-text-primary);
 }
 
-[data-scope="messages-profile"][data-part="identity"] {
+.hub-scope-messages-profile.hub-part-identity {
   display: grid;
   justify-items: start;
   gap: var(--hub-space-1);
   min-width: 0;
 }
 
-[data-scope="messages-profile"][data-part="identity"] [data-scope="avatar"] {
+.hub-scope-messages-profile.hub-part-identity .hub-scope-avatar {
   margin-block-end: var(--hub-space-2);
 }
 
-[data-scope="messages-profile"][data-part="name"] {
+.hub-scope-messages-profile.hub-part-name {
   max-inline-size: 100%;
   margin: 0;
   overflow-wrap: anywhere;
   color: var(--hub-text-primary);
 }
 
-[data-scope="messages-profile"][data-part="status"] {
+.hub-scope-messages-profile.hub-part-status {
   margin: 0;
   color: var(--hub-text-secondary);
   overflow-wrap: anywhere;
 }
 
-[data-scope="messages-profile"][data-part="fields"] {
+.hub-scope-messages-profile.hub-part-fields {
   display: grid;
   gap: var(--hub-space-4);
   margin: 0;
 }
 
-[data-scope="messages-profile"][data-part="field"] {
+.hub-scope-messages-profile.hub-part-field {
   display: grid;
   gap: var(--hub-space-1-5);
   min-width: 0;
 }
 
-[data-scope="messages-profile"][data-part="field"] dt {
+.hub-scope-messages-profile.hub-part-field dt {
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="messages-profile"][data-part="field"] dd {
+.hub-scope-messages-profile.hub-part-field dd {
   margin: 0;
   color: var(--hub-text-body);
   overflow-wrap: anywhere;
 }
 
-[data-scope="messages-profile"][data-part="field"] dd[data-empty] {
+.hub-scope-messages-profile.hub-part-field dd[data-empty] {
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="messages-profile"][data-part="local"] {
+.hub-scope-messages-profile.hub-part-local {
   display: grid;
   justify-items: start;
   gap: var(--hub-space-2);
@@ -428,24 +428,24 @@
   border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
 }
 
-[data-scope="messages-profile"][data-part="local-title"] {
+.hub-scope-messages-profile.hub-part-local-title {
   margin: 0;
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="messages-profile"][data-part="local-detail"] {
+.hub-scope-messages-profile.hub-part-local-detail {
   margin: 0 0 var(--hub-space-1);
   color: var(--hub-text-secondary);
 }
 
-[data-scope="messages-profile"] [data-tone="danger"] {
+.hub-scope-messages-profile [data-tone="danger"] {
   color: var(--hub-danger-ink);
 }
 
 /* ------------------------------------------------------------------------------------------ */
 /* Canvas (design-system 10.9): the tiling viewport over the stage surface                    */
 
-[data-scope="messages-canvas"][data-part="root"] {
+.hub-scope-messages-canvas.hub-part-root {
   position: relative;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
@@ -453,11 +453,11 @@
   block-size: 100%;
 }
 
-[data-scope="messages-canvas"][data-part="compact-switcher"] {
+.hub-scope-messages-canvas.hub-part-compact-switcher {
   padding: var(--hub-space-2) var(--hub-space-3) 0;
 }
 
-[data-scope="messages-canvas"][data-part="scroll"] {
+.hub-scope-messages-canvas.hub-part-scroll {
   grid-row: 2;
   display: grid;
   min-width: 0;
@@ -466,18 +466,18 @@
   padding: var(--hub-space-2);
 }
 
-[data-scope="messages-canvas"][data-part="viewport"] {
+.hub-scope-messages-canvas.hub-part-viewport {
   position: relative;
   min-width: var(--canvas-viewport-min-inline-size);
   min-height: var(--canvas-viewport-min-block-size);
 }
 
-[data-scope="messages-canvas"][data-part="viewport"][data-empty] {
+.hub-scope-messages-canvas.hub-part-viewport[data-empty] {
   display: grid;
   place-items: center;
 }
 
-[data-scope="messages-canvas"][data-part="empty-picker"] {
+.hub-scope-messages-canvas.hub-part-empty-picker {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
@@ -485,12 +485,12 @@
   gap: var(--hub-space-2);
 }
 
-[data-scope="messages-canvas"][data-part="empty-picker"] > [data-scope="select"] {
+.hub-scope-messages-canvas.hub-part-empty-picker > .hub-scope-select {
   inline-size: 14rem;
 }
 
 /* A panel: a surface placed by the Canvas's percentages, with a 4 px gutter to its neighbours. */
-[data-scope="messages-canvas"][data-part="panel"] {
+.hub-scope-messages-canvas.hub-part-panel {
   position: absolute;
   inset-inline-start: var(--canvas-inline-start);
   inset-block-start: var(--canvas-block-start);
@@ -507,7 +507,7 @@
 }
 
 /* The plate itself (fill, frame, rim, shape) is the panel's appearance: messages-appearance.css. */
-[data-scope="messages-canvas"][data-part="panel"]::before {
+.hub-scope-messages-canvas.hub-part-panel::before {
   content: "";
   position: absolute;
   inset: var(--hub-space-1);
@@ -520,7 +520,7 @@
  * layout the drop would make shows as outline boxes (one per panel), laid
  * out for real only on the drop.
  */
-[data-scope="messages-canvas"][data-part="preview-box"] {
+.hub-scope-messages-canvas.hub-part-preview-box {
   position: absolute;
   z-index: var(--hub-layer-local-overlay);
   inset-inline-start: var(--canvas-inline-start);
@@ -534,7 +534,7 @@
   pointer-events: none;
 }
 
-[data-scope="messages-canvas"][data-part="preview-box"]::before {
+.hub-scope-messages-canvas.hub-part-preview-box::before {
   content: "";
   position: absolute;
   inset: var(--hub-space-1);
@@ -544,12 +544,12 @@
   outline-offset: calc(-1 * var(--hub-focus-width));
 }
 
-[data-scope="messages-canvas"][data-part="preview-box"][data-moving]::before {
+.hub-scope-messages-canvas.hub-part-preview-box[data-moving]::before {
   outline-style: solid;
   background: var(--hub-accent-soft);
 }
 
-[data-scope="messages-canvas"][data-part="preview-name"] {
+.hub-scope-messages-canvas.hub-part-preview-name {
   position: relative;
   max-inline-size: 90%;
   padding: var(--hub-space-1) var(--hub-space-3);
@@ -561,12 +561,12 @@
   white-space: nowrap;
 }
 
-[data-scope="messages-canvas"][data-part="panel"] > [data-scope="messages-background"][data-part="root"] {
+.hub-scope-messages-canvas.hub-part-panel > .hub-scope-messages-background.hub-part-root {
   inset: var(--hub-space-1);
   border-radius: var(--messages-panel-radius, var(--hub-radius-panel));
 }
 
-[data-scope="messages-canvas"][data-part="panel-header"] {
+.hub-scope-messages-canvas.hub-part-panel-header {
   display: flex;
   align-items: center;
   gap: var(--hub-space-0-5);
@@ -576,7 +576,7 @@
   border-block-end: var(--hub-line-width) solid var(--hub-line-subtle);
 }
 
-[data-scope="messages-canvas"][data-part="panel-name"] {
+.hub-scope-messages-canvas.hub-part-panel-name {
   display: flex;
   flex: 1;
   align-items: center;
@@ -588,18 +588,18 @@
   text-align: start;
 }
 
-[data-scope="messages-canvas"][data-part="panel-name"]:hover:not(:disabled) {
+.hub-scope-messages-canvas.hub-part-panel-name:hover:not(:disabled) {
   background: var(--hub-surface-hover);
 }
 
-[data-scope="messages-canvas"][data-part="panel-title"] {
+.hub-scope-messages-canvas.hub-part-panel-title {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-[data-scope="messages-canvas"][data-part="drag-handle"] {
+.hub-scope-messages-canvas.hub-part-drag-handle {
   display: grid;
   place-items: center;
   inline-size: var(--hub-control-sm);
@@ -610,26 +610,26 @@
   touch-action: none;
 }
 
-[data-scope="messages-canvas"][data-part="drag-handle"]:hover:not(:disabled) {
+.hub-scope-messages-canvas.hub-part-drag-handle:hover:not(:disabled) {
   background: var(--hub-surface-hover);
   color: var(--hub-text-secondary);
 }
 
-[data-scope="messages-canvas"][data-part="drag-handle"]:active {
+.hub-scope-messages-canvas.hub-part-drag-handle:active {
   cursor: grabbing;
 }
 
-[data-scope="messages-canvas"][data-part="drag-handle"] svg {
+.hub-scope-messages-canvas.hub-part-drag-handle svg {
   inline-size: var(--hub-icon-md);
   block-size: var(--hub-icon-md);
 }
 
-[data-scope="messages-canvas"][data-part="panel"] > [data-scope="messages-conversation"] {
+.hub-scope-messages-canvas.hub-part-panel > .hub-scope-messages-conversation {
   min-height: 0;
 }
 
 /* The seam a drag would open, grown by the controller's progress (opacity only). */
-[data-scope="messages-canvas"]:is([data-part="viewport"], [data-part="panel"])::after {
+.hub-scope-messages-canvas:is(.hub-part-viewport, .hub-part-panel)::after {
   content: "";
   position: absolute;
   z-index: var(--hub-layer-local-overlay);
@@ -639,34 +639,34 @@
   pointer-events: none;
 }
 
-[data-scope="messages-canvas"]:is([data-part="viewport"], [data-part="panel"]):is([data-drag-edge="left"], [data-drag-edge="right"])::after {
+.hub-scope-messages-canvas:is(.hub-part-viewport, .hub-part-panel):is([data-drag-edge="left"], [data-drag-edge="right"])::after {
   inset-block: var(--hub-space-2);
   inline-size: var(--hub-space-1);
 }
 
-[data-scope="messages-canvas"]:is([data-part="viewport"], [data-part="panel"])[data-drag-edge="left"]::after {
+.hub-scope-messages-canvas:is(.hub-part-viewport, .hub-part-panel)[data-drag-edge="left"]::after {
   inset-inline-start: 0;
 }
 
-[data-scope="messages-canvas"]:is([data-part="viewport"], [data-part="panel"])[data-drag-edge="right"]::after {
+.hub-scope-messages-canvas:is(.hub-part-viewport, .hub-part-panel)[data-drag-edge="right"]::after {
   inset-inline-end: 0;
 }
 
-[data-scope="messages-canvas"]:is([data-part="viewport"], [data-part="panel"]):is([data-drag-edge="above"], [data-drag-edge="below"])::after {
+.hub-scope-messages-canvas:is(.hub-part-viewport, .hub-part-panel):is([data-drag-edge="above"], [data-drag-edge="below"])::after {
   inset-inline: var(--hub-space-2);
   block-size: var(--hub-space-1);
 }
 
-[data-scope="messages-canvas"]:is([data-part="viewport"], [data-part="panel"])[data-drag-edge="above"]::after {
+.hub-scope-messages-canvas:is(.hub-part-viewport, .hub-part-panel)[data-drag-edge="above"]::after {
   inset-block-start: 0;
 }
 
-[data-scope="messages-canvas"]:is([data-part="viewport"], [data-part="panel"])[data-drag-edge="below"]::after {
+.hub-scope-messages-canvas:is(.hub-part-viewport, .hub-part-panel)[data-drag-edge="below"]::after {
   inset-block-end: 0;
 }
 
 /* A resize handle: a 16 px target over the gutter, a hairline that thickens while held. */
-[data-scope="messages-canvas"][data-part="resize-handle"] {
+.hub-scope-messages-canvas.hub-part-resize-handle {
   position: absolute;
   z-index: var(--hub-layer-local-raised);
   inset-inline-start: var(--canvas-resize-inline-start);
@@ -678,19 +678,19 @@
   outline: none;
 }
 
-[data-scope="messages-canvas"][data-part="resize-handle"][data-resize-axis="row"] {
+.hub-scope-messages-canvas.hub-part-resize-handle[data-resize-axis="row"] {
   inline-size: var(--hub-space-4);
   transform: translateX(-50%);
   cursor: col-resize;
 }
 
-[data-scope="messages-canvas"][data-part="resize-handle"][data-resize-axis="column"] {
+.hub-scope-messages-canvas.hub-part-resize-handle[data-resize-axis="column"] {
   block-size: var(--hub-space-4);
   transform: translateY(-50%);
   cursor: row-resize;
 }
 
-[data-scope="messages-canvas"][data-part="resize-handle"]::after {
+.hub-scope-messages-canvas.hub-part-resize-handle::after {
   content: "";
   position: absolute;
   border-radius: var(--hub-radius-pill);
@@ -699,58 +699,58 @@
   transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
 }
 
-[data-scope="messages-canvas"][data-part="resize-handle"][data-resize-axis="row"]::after {
+.hub-scope-messages-canvas.hub-part-resize-handle[data-resize-axis="row"]::after {
   inset-block: var(--hub-space-3);
   inset-inline-start: calc(50% - var(--hub-space-0-5));
   inline-size: var(--hub-space-1);
 }
 
-[data-scope="messages-canvas"][data-part="resize-handle"][data-resize-axis="column"]::after {
+.hub-scope-messages-canvas.hub-part-resize-handle[data-resize-axis="column"]::after {
   inset-inline: var(--hub-space-3);
   inset-block-start: calc(50% - var(--hub-space-0-5));
   block-size: var(--hub-space-1);
 }
 
-[data-scope="messages-canvas"][data-part="resize-handle"]:is(:hover, :focus-visible, [data-resizing])::after {
+.hub-scope-messages-canvas.hub-part-resize-handle:is(:hover, :focus-visible, [data-resizing])::after {
   opacity: 1;
 }
 
-[data-scope="messages-canvas"][data-part="resize-handle"]:focus-visible::after {
+.hub-scope-messages-canvas.hub-part-resize-handle:focus-visible::after {
   box-shadow: 0 0 0 var(--hub-focus-width) var(--hub-focus-ring);
 }
 
-[data-scope="messages-canvas"][data-part="resize-handle"]:disabled {
+.hub-scope-messages-canvas.hub-part-resize-handle:disabled {
   cursor: default;
 }
 
 /* Forced colours drop fills and shadows: plates, cards and the drag chip keep a system-coloured edge, no shape clips it. */
 @media (forced-colors: active) {
-  [data-scope="messages-canvas"][data-part="panel"]::before,
-  [data-scope="messages-chooser"][data-part="card"],
-  [data-scope="messages-canvas"][data-part="drag-ghost"] {
+  .hub-scope-messages-canvas.hub-part-panel::before,
+  .hub-scope-messages-chooser.hub-part-card,
+  .hub-scope-messages-canvas.hub-part-drag-ghost {
     outline: var(--hub-line-width) solid CanvasText;
     outline-offset: calc(-1 * var(--hub-line-width));
     clip-path: none;
   }
 
-  [data-scope="messages-canvas"][data-part="panel"][data-focused]::before {
+  .hub-scope-messages-canvas.hub-part-panel[data-focused]::before {
     outline: var(--hub-focus-width) solid Highlight;
   }
 
-  [data-scope="messages-canvas"]:is([data-part="viewport"], [data-part="panel"])::after,
-  [data-scope="messages-canvas"][data-part="resize-handle"]::after {
+  .hub-scope-messages-canvas:is(.hub-part-viewport, .hub-part-panel)::after,
+  .hub-scope-messages-canvas.hub-part-resize-handle::after {
     background: Highlight;
   }
 
   /* The open conversation or Canvas in the nav column. */
-  [data-scope="messages-nav"] [data-scope="nav-item"][data-part="root"][aria-current="page"] {
+  .hub-scope-messages-nav .hub-scope-nav-item.hub-part-root[aria-current="page"] {
     outline: var(--hub-focus-width) solid Highlight;
     outline-offset: calc(-1 * var(--hub-focus-width));
   }
 }
 
 /* The drag preview, in the drag layer: a chip that follows the pointer by transform only. */
-[data-scope="messages-canvas"][data-part="drag-ghost"] {
+.hub-scope-messages-canvas.hub-part-drag-ghost {
   position: fixed;
   inset-block-start: 0;
   inset-inline-start: 0;
@@ -770,14 +770,14 @@
   animation: messages-ghost-in var(--hub-motion-micro) var(--hub-ease-emphasis) both;
 }
 
-[data-scope="messages-canvas"][data-part="drag-ghost"] > span:last-child {
+.hub-scope-messages-canvas.hub-part-drag-ghost > span:last-child {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-[data-scope="messages-canvas"][data-part="drag-ghost"][data-reduced] {
+.hub-scope-messages-canvas.hub-part-drag-ghost[data-reduced] {
   animation: none;
 }
 

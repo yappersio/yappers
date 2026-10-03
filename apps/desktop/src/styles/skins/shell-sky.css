@@ -189,7 +189,7 @@
 
 .hub-exp-sky {
   /* The layout grid (9.9): 12 . 280 . 10 . 1fr . 10 . 258 . 12 over 60 . 4 . 1fr . 12. */
-  [data-scope="shell"][data-part="layout"][data-layout="sky"] {
+  .hub-scope-shell.hub-part-layout[data-layout="sky"] {
     --_nav-w: var(--hub-layout-nav-w);
     --_nav-gap: var(--hub-layout-gap);
     display: grid;
@@ -200,7 +200,7 @@
     height: 100%;
   }
 
-  [data-scope="shell"][data-part="root"][data-context="docked"] > [data-part="layout"][data-layout="sky"] {
+  .hub-scope-shell.hub-part-root[data-context="docked"] > .hub-part-layout[data-layout="sky"] {
     grid-template-columns:
       var(--hub-layout-gutter) var(--_nav-w) var(--_nav-gap) minmax(0, 1fr)
       var(--hub-layout-gap) auto var(--hub-layout-gutter);
@@ -209,7 +209,7 @@
   /* ---------------------------------------------------------------------------------------- */
   /* The world (4.1 Backdrop; the mockup's `.world`). */
 
-  [data-scope="world"][data-part="root"] {
+  .hub-scope-world.hub-part-root {
     grid-area: 1 / 1 / -1 / -1;
     position: relative;
     z-index: var(--hub-layer-world);
@@ -218,19 +218,19 @@
     pointer-events: none;
   }
 
-  [data-scope="world"][data-part="slot"] {
+  .hub-scope-world.hub-part-slot {
     position: absolute;
     inset: 0;
     transform-origin: 50% 46%;
   }
 
-  [data-scope="world"][data-part="world-layer"] {
+  .hub-scope-world.hub-part-world-layer {
     position: absolute;
     inset: 0;
     will-change: transform;
   }
 
-  [data-scope="world"]:is([data-part="place"], [data-part="soft"]) {
+  .hub-scope-world:is(.hub-part-place, .hub-part-soft) {
     position: absolute;
     inset: -1.5%;
     width: 103%;
@@ -239,18 +239,18 @@
   }
 
   /* The tilt-shift copy covers only the part its mask shows: from 44 % of the world down. */
-  [data-scope="world"][data-part="soft"] {
+  .hub-scope-world.hub-part-soft {
     top: calc(-1.5% + 0.44 * 103%);
     height: calc(0.56 * 103%);
     mask-image: var(--sky-world-soft-mask);
   }
 
-  [data-scope="world"][data-part="shadows"] {
+  .hub-scope-world.hub-part-shadows {
     position: absolute;
     inset: 0;
   }
 
-  [data-scope="world"][data-part="shadow"] {
+  .hub-scope-world.hub-part-shadow {
     position: absolute;
     left: 0;
     border-radius: var(--hub-radius-avatar);
@@ -258,13 +258,13 @@
     transform: translateX(-60%);
   }
 
-  [data-scope="world"][data-part="light"] {
+  .hub-scope-world.hub-part-light {
     position: absolute;
     inset: 0;
     background: var(--sky-world-light);
   }
 
-  [data-scope="world"][data-part="birds"] {
+  .hub-scope-world.hub-part-birds {
     position: absolute;
     left: 0;
     top: 14px;
@@ -274,16 +274,16 @@
     transform: translate3d(-80px, 22px, 0);
   }
 
-  [data-scope="world"][data-part="bird"] {
+  .hub-scope-world.hub-part-bird {
     position: absolute;
     transform-origin: 50% 100%;
   }
 
-  [data-scope="world"][data-part="bird"] svg {
+  .hub-scope-world.hub-part-bird svg {
     overflow: visible;
   }
 
-  [data-scope="world"][data-part="bird"] path {
+  .hub-scope-world.hub-part-bird path {
     fill: none;
     stroke: var(--hub-text-primary);
     stroke-width: 1.5;
@@ -291,13 +291,13 @@
     stroke-linejoin: round;
   }
 
-  [data-scope="world"][data-part="glass"] {
+  .hub-scope-world.hub-part-glass {
     position: absolute;
     inset: 0;
     clip-path: inset(100%);
   }
 
-  [data-scope="world"][data-part="glass-copy"] {
+  .hub-scope-world.hub-part-glass-copy {
     position: absolute;
     inset: 0;
     width: 100%;
@@ -308,7 +308,7 @@
   /* ---------------------------------------------------------------------------------------- */
   /* The sky bar (the mockup's `.skybar`): glass pills floating over the world. */
 
-  [data-scope="shell"][data-part="titlebar"] {
+  .hub-scope-shell.hub-part-titlebar {
     --hub-chrome-bg: var(--hub-surface-chrome);
     --hub-chrome-hover: var(--sky-glass-strong);
     --hub-chrome-pressed: var(--sky-glass-strong);
@@ -328,12 +328,12 @@
   /* The DOM is in the visual order (home, rule, places, gap, search, status, destinations,
      window controls), so Tab follows it. The gap and the status cell share the free room in
      the mockup's 1 : 0.35 ratio. */
-  [data-scope="sky-bar"][data-part="gap"] {
+  .hub-scope-sky-bar.hub-part-gap {
     flex: 1 1 0;
     min-width: var(--hub-space-3);
   }
 
-  [data-scope="sky-bar"][data-part="rule"] {
+  .hub-scope-sky-bar.hub-part-rule {
     flex: none;
     width: 1px;
     height: 24px;
@@ -345,10 +345,10 @@
   /* The glass material (the mockup's `.glass`): the baked copy of the world shows through
      the translucent paper (WorldBackdrop's glass layer). */
   :is(
-      [data-scope="shell"][data-part="titlebar"] [data-scope="shell"][data-part="wordmark"],
-      [data-scope="search-pill"][data-part="root"],
-      [data-scope="sysnav"][data-part="root"],
-      [data-scope="window-controls"][data-part="root"]
+      .hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-wordmark,
+      .hub-scope-search-pill.hub-part-root,
+      .hub-scope-sysnav.hub-part-root,
+      .hub-scope-window-controls.hub-part-root
     ) {
     border: 1px solid var(--sky-line-glass);
     background: var(--hub-surface-chrome);
@@ -356,12 +356,12 @@
   }
 
   /* The home window (`.gbtn.home-btn`). */
-  [data-scope="shell"][data-part="brand"] {
+  .hub-scope-shell.hub-part-brand {
     gap: var(--hub-space-2);
     padding-inline-end: 0;
   }
 
-  [data-scope="shell"][data-part="titlebar"] [data-scope="shell"][data-part="wordmark"] {
+  .hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-wordmark {
     display: grid;
     place-items: center;
     width: 40px;
@@ -371,22 +371,22 @@
     transition: transform var(--hub-motion-control) var(--hub-ease-standard);
   }
 
-  [data-scope="shell"][data-part="titlebar"] a[data-scope="shell"][data-part="wordmark"]:hover {
+  .hub-scope-shell.hub-part-titlebar a.hub-scope-shell.hub-part-wordmark:hover {
     background: var(--sky-glass-strong);
     transform: translateY(-1px);
   }
 
-  [data-scope="shell"][data-part="titlebar"] a[data-scope="shell"][data-part="wordmark"]:active {
+  .hub-scope-shell.hub-part-titlebar a.hub-scope-shell.hub-part-wordmark:active {
     transform: translateY(0) scale(var(--hub-press-scale));
   }
 
-  [data-scope="wordmark"][data-part="root"] {
+  .hub-scope-wordmark.hub-part-root {
     display: grid;
     place-items: center;
   }
 
   /* The nav drawer's toggle (below 900 px) is a glass button like the home window. */
-  [data-scope="shell"][data-part="brand"] [data-shell-part="drawer-toggle"] {
+  .hub-scope-shell.hub-part-brand [data-shell-part="drawer-toggle"] {
     width: 38px;
     height: 38px;
     border: 1px solid var(--sky-line-glass);
@@ -397,7 +397,7 @@
   }
 
   /* The search pill (`.omni`). */
-  [data-scope="search-pill"][data-part="root"] {
+  .hub-scope-search-pill.hub-part-root {
     flex: none;
     gap: var(--hub-space-2);
     width: 300px;
@@ -408,21 +408,21 @@
     color: var(--hub-text-tertiary);
   }
 
-  [data-scope="search-pill"][data-part="root"]:hover {
+  .hub-scope-search-pill.hub-part-root:hover {
     background: var(--hub-surface-chrome);
   }
 
-  [data-scope="search-pill"][data-part="placeholder"] {
+  .hub-scope-search-pill.hub-part-placeholder {
     color: var(--hub-text-tertiary);
     font: 400 13px / 1.35 var(--hub-font-ui);
   }
 
-  [data-scope="search-pill"][data-part="kbd"] {
+  .hub-scope-search-pill.hub-part-kbd {
     display: flex;
   }
 
   /* One chip reading "Ctrl K": the keys a monospace space apart. */
-  [data-scope="search-pill"][data-part="kbd"] [data-scope="kbd"][data-part="root"] {
+  .hub-scope-search-pill.hub-part-kbd .hub-scope-kbd.hub-part-root {
     gap: 0.6em;
     padding: var(--hub-space-1) var(--hub-space-1-5);
     border-radius: var(--hub-radius-xs);
@@ -432,41 +432,41 @@
     font: 500 10.5px / 1 var(--hub-font-mono);
   }
 
-  [data-scope="search-pill"][data-part="kbd"] [data-scope="kbd"][data-part="key"] {
+  .hub-scope-search-pill.hub-part-kbd .hub-scope-kbd.hub-part-key {
     padding: 0;
     background: none;
     box-shadow: none;
     font: inherit;
   }
 
-  [data-scope="search-pill"][data-part="kbd"] [data-scope="kbd"][data-part="separator"] {
+  .hub-scope-search-pill.hub-part-kbd .hub-scope-kbd.hub-part-separator {
     display: none;
   }
 
   /* Icon buttons only, at every width (`.dest-group`'s own 34 px avatars leave no room for a
      label beside them): without this, the shell's default responsive switch to labels from
      1600 px breaks a route name across lines inside that fixed circle instead. */
-  [data-scope="shell"][data-part="root"] {
+  .hub-scope-shell.hub-part-root {
     --hub-sysnav-labels: icons;
   }
 
   /* The destinations group (`.dest-group`): Messages, People, Activity, Devices. Home is the
      home window; Settings sits in the identity strip. */
-  [data-scope="sysnav"][data-part="root"] {
+  .hub-scope-sysnav.hub-part-root {
     flex: none;
     padding: 3px;
     border-radius: var(--hub-radius-pill);
   }
 
-  [data-scope="sysnav"][data-part="list"] {
+  .hub-scope-sysnav.hub-part-list {
     gap: var(--hub-space-1-5);
   }
 
-  [data-scope="sysnav"][data-part="entry"]:is([data-destination="home"], [data-destination="settings"], [data-destination="spaces"]) {
+  .hub-scope-sysnav.hub-part-entry:is([data-destination="home"], [data-destination="settings"], [data-destination="spaces"]) {
     display: none;
   }
 
-  [data-scope="sysnav"][data-part="item"] {
+  .hub-scope-sysnav.hub-part-item {
     justify-content: center;
     width: 34px;
     height: 34px;
@@ -476,38 +476,38 @@
     transition: transform var(--hub-motion-control) var(--hub-ease-standard);
   }
 
-  [data-scope="sysnav"][data-part="item"]:hover {
+  .hub-scope-sysnav.hub-part-item:hover {
     color: var(--hub-text-secondary);
     background: var(--sky-glass-strong);
     transform: translateY(-1px);
   }
 
-  [data-scope="sysnav"][data-part="item"]:active {
+  .hub-scope-sysnav.hub-part-item:active {
     transform: translateY(0) scale(var(--hub-press-scale));
   }
 
-  [data-scope="sysnav"][data-part="item"][aria-current="page"] {
+  .hub-scope-sysnav.hub-part-item[aria-current="page"] {
     color: var(--hub-text-primary);
   }
 
-  [data-scope="sysnav"][data-part="indicator"] {
+  .hub-scope-sysnav.hub-part-indicator {
     border-radius: var(--hub-radius-avatar);
   }
 
-  [data-scope="sysnav"][data-part="label"] {
+  .hub-scope-sysnav.hub-part-label {
     display: none;
   }
 
   /* A count hangs on the button's corner (`.countbadge`). */
-  [data-scope="sysnav"][data-part="badge"],
-  [data-scope="shell"][data-sysnav="icons"] [data-scope="sysnav"][data-part="badge"] {
+  .hub-scope-sysnav.hub-part-badge,
+  .hub-scope-shell[data-sysnav="icons"] .hub-scope-sysnav.hub-part-badge {
     inset-block-start: -4px;
     inset-inline-start: auto;
     inset-inline-end: -5px;
   }
 
-  [data-scope="sysnav"][data-part="badge"] [data-scope="badge"][data-part="root"],
-  [data-scope="shell"][data-sysnav="icons"] [data-scope="sysnav"][data-part="badge"] [data-scope="badge"][data-part="root"] {
+  .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root,
+  .hub-scope-shell[data-sysnav="icons"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
     min-inline-size: 18px;
     inline-size: auto;
     block-size: 18px;
@@ -518,15 +518,15 @@
     box-shadow: var(--sky-badge-ring);
   }
 
-  [data-scope="sysnav"][data-part="badge"] [data-scope="badge"][data-part="label"],
-  [data-scope="shell"][data-sysnav="icons"] [data-scope="sysnav"][data-part="badge"] [data-scope="badge"][data-part="label"] {
+  .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-label,
+  .hub-scope-shell[data-sysnav="icons"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-label {
     display: inline;
     font: 700 11px / 1 var(--hub-font-ui);
     font-variant-numeric: tabular-nums;
   }
 
   /* The window controls (`.winctl`). */
-  [data-scope="window-controls"][data-part="root"] {
+  .hub-scope-window-controls.hub-part-root {
     align-self: center;
     gap: var(--hub-space-0-5);
     margin-inline-start: var(--hub-space-1);
@@ -534,22 +534,22 @@
     border-radius: var(--hub-radius-pill);
   }
 
-  [data-scope="window-controls"]:is([data-part="minimize"], [data-part="maximize"], [data-part="close"]) {
+  .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close) {
     width: 34px;
     height: 30px;
     border-radius: var(--hub-radius-pill);
     color: var(--hub-text-secondary);
   }
 
-  [data-scope="window-controls"][data-part="glyph"] {
+  .hub-scope-window-controls.hub-part-glyph {
     font-size: 11px;
   }
 
-  [data-scope="window-controls"]:is([data-part="minimize"], [data-part="maximize"]):is(:hover, :active) {
+  .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize):is(:hover, :active) {
     background: var(--sky-glass-hover);
   }
 
-  [data-scope="window-controls"][data-part="close"]:hover {
+  .hub-scope-window-controls.hub-part-close:hover {
     color: var(--hub-danger-fill-fg);
     background: var(--hub-danger-fill);
   }
@@ -558,7 +558,7 @@
      in it, so it never covers a neighbour. It speaks only when there is something to say (the
      mockup shows none when all is well); quiet, it stays reachable and shows while its cell is
      hovered or focused. A narrow cell keeps the pill's dot only. */
-  [data-scope="shell"][data-part="titlebar"] > [data-scope="shell"][data-part="status"] {
+  .hub-scope-shell.hub-part-titlebar > .hub-scope-shell.hub-part-status {
     container: sky-status / inline-size;
     flex: 0.35 1 0;
     justify-content: center;
@@ -566,40 +566,40 @@
     height: 100%;
   }
 
-  [data-scope="shell"][data-part="titlebar"] > [data-scope="shell"][data-part="status"]:has(
-      [data-scope="status-pill"][data-part="root"]:not([data-quiet])
+  .hub-scope-shell.hub-part-titlebar > .hub-scope-shell.hub-part-status:has(
+      .hub-scope-status-pill.hub-part-root:not([data-quiet])
     ) {
     min-width: 30px;
   }
 
-  [data-scope="status-pill"]:is([data-part="root"], [data-part="sizer"]) {
+  .hub-scope-status-pill:is(.hub-part-root, .hub-part-sizer) {
     height: 30px;
   }
 
-  [data-scope="status-pill"][data-part="root"] {
+  .hub-scope-status-pill.hub-part-root {
     border: 1px solid var(--sky-line-glass);
     background: var(--hub-surface-chrome);
     box-shadow: var(--sky-shadow-glass);
   }
 
-  [data-scope="status-pill"][data-part="root"][data-quiet] {
+  .hub-scope-status-pill.hub-part-root[data-quiet] {
     opacity: 0;
     transition: opacity var(--hub-motion-control) var(--hub-ease-standard);
   }
 
-  [data-scope="shell"][data-part="status"]:is(:hover, :focus-within) [data-scope="status-pill"][data-part="root"][data-quiet] {
+  .hub-scope-shell.hub-part-status:is(:hover, :focus-within) .hub-scope-status-pill.hub-part-root[data-quiet] {
     opacity: 1;
   }
 
   @container sky-status (width < 96px) {
-    [data-scope="status-pill"][data-part="label"] {
+    .hub-scope-status-pill.hub-part-label {
       display: none;
     }
   }
 
   /* Too narrow even for the dot: a quiet pill steps out rather than overlap its neighbours. */
   @container sky-status (width < 30px) {
-    [data-scope="status-pill"][data-part="cell"]:has([data-quiet]) {
+    .hub-scope-status-pill.hub-part-cell:has([data-quiet]) {
       display: none;
     }
   }
@@ -607,14 +607,14 @@
   /* ---------------------------------------------------------------------------------------- */
   /* The places row (the mockup's `.places` and `.place`). */
 
-  [data-scope="switcher"][data-part="root"] {
+  .hub-scope-switcher.hub-part-root {
     flex: 0 1 auto;
     display: flex;
     min-width: 56px;
     height: 100%;
   }
 
-  [data-scope="switcher"][data-part="list"] {
+  .hub-scope-switcher.hub-part-list {
     position: relative;
     display: flex;
     align-items: center;
@@ -624,7 +624,7 @@
   }
 
   /* The route between places: a dotted flight line behind the windows. */
-  [data-scope="switcher"][data-part="list"]::before {
+  .hub-scope-switcher.hub-part-list::before {
     content: "";
     position: absolute;
     inset-inline: 14px;
@@ -639,19 +639,19 @@
     pointer-events: none;
   }
 
-  [data-scope="switcher"][data-part="entry"] {
+  .hub-scope-switcher.hub-part-entry {
     position: relative;
     display: block;
   }
 
   /* Hidden items keep their size out of flow, so the row can measure them. */
-  [data-scope="switcher"][data-part="entry"][data-overflow] {
+  .hub-scope-switcher.hub-part-entry[data-overflow] {
     position: absolute;
     inset-block-start: 0;
     inset-inline-start: 0;
   }
 
-  [data-scope="switcher"][data-part="item"] {
+  .hub-scope-switcher.hub-part-item {
     position: relative;
     display: block;
     width: 36px;
@@ -663,7 +663,7 @@
     transition: transform var(--hub-motion-utility) var(--hub-ease-spring);
   }
 
-  [data-scope="switcher"][data-part="item"]:hover {
+  .hub-scope-switcher.hub-part-item:hover {
     background: none;
     transform: translateY(-2px) scale(1.06);
   }
@@ -671,24 +671,24 @@
   /* Reduced motion: the windows and glass buttons do not lift on hover. */
   &[data-hub-motion="reduced"]
     :is(
-      [data-scope="switcher"][data-part="item"],
-      [data-scope="shell"][data-part="titlebar"] a[data-scope="shell"][data-part="wordmark"],
-      [data-scope="sysnav"][data-part="item"]
+      .hub-scope-switcher.hub-part-item,
+      .hub-scope-shell.hub-part-titlebar a.hub-scope-shell.hub-part-wordmark,
+      .hub-scope-sysnav.hub-part-item
     ):hover {
     transform: none;
   }
 
-  [data-scope="switcher"][data-part="item"]:is(:active, [aria-expanded="true"]) {
+  .hub-scope-switcher.hub-part-item:is(:active, [aria-expanded="true"]) {
     background: none;
     transform: scale(var(--hub-press-scale));
   }
 
-  [data-scope="switcher"][data-part="item"]:focus-visible {
+  .hub-scope-switcher.hub-part-item:focus-visible {
     outline: none;
     box-shadow: var(--sky-window-focus);
   }
 
-  [data-scope="switcher"][data-part="item"][aria-current="page"] {
+  .hub-scope-switcher.hub-part-item[aria-current="page"] {
     width: 42px;
     height: 42px;
     padding: 0;
@@ -697,12 +697,12 @@
   }
 
   /* The current window's ring sits outside its halo. */
-  [data-scope="switcher"][data-part="item"][aria-current="page"]:focus-visible {
+  .hub-scope-switcher.hub-part-item[aria-current="page"]:focus-visible {
     box-shadow: var(--sky-window-focus-current);
   }
 
   /* The "you are here" pip. */
-  [data-scope="switcher"][data-part="item"][aria-current="page"]::after {
+  .hub-scope-switcher.hub-part-item[aria-current="page"]::after {
     content: "";
     position: absolute;
     left: 50%;
@@ -716,7 +716,7 @@
   }
 
   /* The window is always 42 px; away from it, it stands at scale(.857) in a 36 px box. */
-  [data-scope="switcher"][data-part="thumb-frame"] {
+  .hub-scope-switcher.hub-part-thumb-frame {
     position: absolute;
     left: 50%;
     top: 50%;
@@ -728,11 +728,11 @@
     transition: transform var(--hub-motion-utility) var(--hub-ease-standard);
   }
 
-  [data-scope="switcher"][data-part="item"][aria-current="page"] [data-part="thumb-frame"] {
+  .hub-scope-switcher.hub-part-item[aria-current="page"] .hub-part-thumb-frame {
     transform: none;
   }
 
-  [data-scope="switcher"][data-part="thumb"] {
+  .hub-scope-switcher.hub-part-thumb {
     position: absolute;
     inset: 0;
     display: grid;
@@ -747,12 +747,12 @@
     box-shadow: var(--sky-window-ring);
   }
 
-  [data-scope="switcher"][data-part="item"][aria-current="page"] [data-part="thumb"] {
+  .hub-scope-switcher.hub-part-item[aria-current="page"] .hub-part-thumb {
     box-shadow: var(--sky-window-ring-current);
   }
 
   /* Fisheye glass: darker rim, bright crown. */
-  [data-scope="switcher"][data-part="thumb"]::after {
+  .hub-scope-switcher.hub-part-thumb::after {
     content: "";
     position: absolute;
     inset: 0;
@@ -764,41 +764,41 @@
 
   /* Entity glyphs (a device, a group) sit on glass; actions (create, join, "+N") are open
      dashed windows (`.place--add`). */
-  [data-scope="switcher"][data-part="thumb"][data-glyph] {
+  .hub-scope-switcher.hub-part-thumb[data-glyph] {
     color: var(--hub-text-secondary);
     background: var(--hub-surface-chrome);
   }
 
-  [data-scope="switcher"][data-part="item"][data-action] [data-part="thumb"] {
+  .hub-scope-switcher.hub-part-item[data-action] .hub-part-thumb {
     border: 1.5px dashed var(--sky-window-add-edge);
     color: var(--sky-window-add-fg);
     background: var(--sky-window-add);
     box-shadow: none;
   }
 
-  [data-scope="switcher"][data-part="item"][data-action] [data-part="thumb"]::after {
+  .hub-scope-switcher.hub-part-item[data-action] .hub-part-thumb::after {
     display: none;
   }
 
-  [data-scope="switcher"][data-part="thumb"] > [data-scope="avatar"][data-part="root"] {
+  .hub-scope-switcher.hub-part-thumb > .hub-scope-avatar.hub-part-root {
     inline-size: 100%;
     block-size: 100%;
   }
 
-  [data-scope="switcher"][data-part="code"] {
+  .hub-scope-switcher.hub-part-code {
     font: var(--hub-type-badge);
   }
 
   /* Counts (`.countbadge`), the unread dot (`.unreaddot`) and the voice dot hang on the 36 px
      box: they sit in the scaled 42 px frame at the matching point and scale back to size. */
-  [data-scope="switcher"][data-part="badge"],
-  [data-scope="switcher"][data-part="voice"] {
+  .hub-scope-switcher.hub-part-badge,
+  .hub-scope-switcher.hub-part-voice {
     position: absolute;
     z-index: var(--hub-layer-local-overlay);
     transform: scale(1.1669);
   }
 
-  [data-scope="switcher"][data-part="badge"][data-kind="count"] {
+  .hub-scope-switcher.hub-part-badge[data-kind="count"] {
     top: -4.67px;
     right: -7px;
     display: inline-grid;
@@ -817,12 +817,12 @@
   }
 
   /* A quiet count (a group's size, `.countbadge--quiet`), opaque over any window. */
-  [data-scope="switcher"][data-part="badge"][data-kind="count"][data-quiet] {
+  .hub-scope-switcher.hub-part-badge[data-kind="count"][data-quiet] {
     color: var(--hub-badge-fg);
     background: linear-gradient(var(--hub-badge-bg), var(--hub-badge-bg)), var(--hub-surface-raised);
   }
 
-  [data-scope="switcher"][data-part="badge"][data-kind="dot"] {
+  .hub-scope-switcher.hub-part-badge[data-kind="dot"] {
     top: 0;
     right: -1.17px;
     width: 10px;
@@ -833,7 +833,7 @@
     transform-origin: 100% 0;
   }
 
-  [data-scope="switcher"][data-part="voice"] {
+  .hub-scope-switcher.hub-part-voice {
     right: -1.17px;
     bottom: -1.17px;
     width: 10px;
@@ -844,7 +844,7 @@
     transform-origin: 100% 100%;
   }
 
-  [data-scope="switcher"][data-part="sync-ring"] {
+  .hub-scope-switcher.hub-part-sync-ring {
     position: absolute;
     inset: -5px;
     z-index: var(--hub-layer-local-raised);
@@ -854,26 +854,26 @@
     pointer-events: none;
   }
 
-  [data-scope="switcher"][data-part="sync-ring"] circle {
+  .hub-scope-switcher.hub-part-sync-ring circle {
     fill: none;
     stroke: var(--sky-sync-ring);
     stroke-width: 2;
     stroke-linecap: round;
   }
 
-  [data-scope="switcher"][data-part="entry"][data-kind="skeleton"] {
+  .hub-scope-switcher.hub-part-entry[data-kind="skeleton"] {
     width: 36px;
     height: 36px;
     padding: 0;
   }
 
-  [data-scope="switcher"][data-part="entry"][data-kind="skeleton"] > [data-scope="skeleton"] {
+  .hub-scope-switcher.hub-part-entry[data-kind="skeleton"] > .hub-scope-skeleton {
     width: 100%;
     height: 100%;
     border-radius: var(--hub-radius-avatar);
   }
 
-  [data-scope="switcher"][data-part="entry"][data-kind="error"] {
+  .hub-scope-switcher.hub-part-entry[data-kind="error"] {
     display: flex;
     align-items: center;
     height: 38px;
@@ -883,12 +883,12 @@
   }
 
   /* A place seen through a window (the mockup's `.view`). */
-  [data-scope="place-view"][data-part="pan"] {
+  .hub-scope-place-view.hub-part-pan {
     position: absolute;
     inset: 0;
   }
 
-  [data-scope="place-view"][data-part="view"] {
+  .hub-scope-place-view.hub-part-view {
     position: absolute;
     max-width: none;
   }
@@ -899,7 +899,7 @@
   /* It opens 18 px before the window and 62 px from the window's top edge (`showPeek`: the
      hovered window's box is 36 px, 42 when current; the card sits 8 px under it). Its nub
      stands above its edge. */
-  [data-scope="hover-card"][data-part="content"]:has(> [data-scope="space-peek"]) {
+  .hub-scope-hover-card.hub-part-content:has(> .hub-scope-space-peek) {
     --_travel: -6px;
     width: 256px;
     padding: var(--hub-space-2);
@@ -911,12 +911,12 @@
     translate: -18px 7px;
   }
 
-  [data-scope="hover-card"][data-part="content"]:has(> [data-scope="space-peek"][data-current]) {
+  .hub-scope-hover-card.hub-part-content:has(> .hub-scope-space-peek[data-current]) {
     translate: -18px 4px;
   }
 
   /* The nub under the window (`.peek::before`). */
-  [data-scope="space-peek"][data-part="nub"] {
+  .hub-scope-space-peek.hub-part-nub {
     position: absolute;
     top: -14px;
     left: calc(var(--sky-peek-nub) - 6px);
@@ -927,14 +927,14 @@
     transform: rotate(45deg);
   }
 
-  [data-scope="space-peek"][data-part="root"] {
+  .hub-scope-space-peek.hub-part-root {
     position: relative;
     display: grid;
     gap: 0;
     padding: 0;
   }
 
-  [data-scope="space-peek"][data-part="picture"] {
+  .hub-scope-space-peek.hub-part-picture {
     position: relative;
     height: 128px;
     overflow: hidden;
@@ -943,13 +943,13 @@
     background: var(--sky-window-sky);
   }
 
-  [data-scope="space-peek"][data-part="shade"] {
+  .hub-scope-space-peek.hub-part-shade {
     position: absolute;
     inset: 0;
     background: var(--sky-peek-shade);
   }
 
-  [data-scope="space-peek"][data-part="name"] {
+  .hub-scope-space-peek.hub-part-name {
     position: absolute;
     inset-inline: 14px var(--hub-space-2);
     top: 96px;
@@ -958,7 +958,7 @@
     text-shadow: var(--sky-peek-name-shadow);
   }
 
-  [data-scope="space-peek"][data-part="facts"] {
+  .hub-scope-space-peek.hub-part-facts {
     display: grid;
     gap: 7px;
     padding: 10px var(--hub-space-2) var(--hub-space-1);
@@ -966,13 +966,13 @@
     font: 400 13px / 1.35 var(--hub-font-ui);
   }
 
-  [data-scope="space-peek"][data-part="fact"] {
+  .hub-scope-space-peek.hub-part-fact {
     display: flex;
     align-items: center;
     gap: var(--hub-space-2);
   }
 
-  [data-scope="space-peek"][data-part="fact"] svg {
+  .hub-scope-space-peek.hub-part-fact svg {
     flex: none;
     color: var(--hub-text-tertiary);
   }
@@ -980,23 +980,23 @@
   /* ---------------------------------------------------------------------------------------- */
   /* The sheets (the mockup's `.sheet`): paper with sky-tinted shadows, the world in the gaps. */
 
-  [data-scope="shell"][data-part="nav"] {
+  .hub-scope-shell.hub-part-nav {
     grid-area: 3 / 2 / 4 / 3;
   }
 
-  [data-scope="shell"][data-part="nav-surface"] {
+  .hub-scope-shell.hub-part-nav-surface {
     border-radius: var(--hub-radius-panel);
     background: var(--hub-surface-nav);
     box-shadow: var(--hub-shadow-panel);
   }
 
-  [data-scope="shell"][data-part="nav-footer"] {
+  .hub-scope-shell.hub-part-nav-footer {
     gap: var(--hub-space-2);
     padding: 0 var(--hub-space-2-5) var(--hub-space-2-5);
   }
 
   /* The identity strip (`.me`): a raised card at the foot of the nav sheet. */
-  [data-scope="identity-strip"][data-part="root"] {
+  .hub-scope-identity-strip.hub-part-root {
     gap: var(--hub-space-2-5);
     min-height: 0;
     padding: var(--hub-space-2) var(--hub-space-1-5) var(--hub-space-2) var(--hub-space-2-5);
@@ -1005,38 +1005,38 @@
     box-shadow: var(--hub-shadow-raised);
   }
 
-  [data-scope="identity-strip"][data-part="root"] > [data-scope="avatar"][data-part="root"] {
+  .hub-scope-identity-strip.hub-part-root > .hub-scope-avatar.hub-part-root {
     inline-size: 36px;
     block-size: 36px;
   }
 
-  [data-scope="identity-strip"][data-part="name"] {
+  .hub-scope-identity-strip.hub-part-name {
     color: var(--hub-text-primary);
     font: 600 14px / 1.25 var(--hub-font-ui);
   }
 
-  [data-scope="identity-strip"][data-part="secondary"] {
+  .hub-scope-identity-strip.hub-part-secondary {
     color: var(--hub-text-tertiary);
     font: 400 12px / 1.3 var(--hub-font-ui);
   }
 
-  [data-scope="identity-strip"][data-part="actions"] {
+  .hub-scope-identity-strip.hub-part-actions {
     gap: 0;
   }
 
-  [data-scope="identity-strip"][data-part="actions"] [data-scope="button"][data-part="root"] {
+  .hub-scope-identity-strip.hub-part-actions .hub-scope-button.hub-part-root {
     width: 28px;
     height: 30px;
     border-radius: var(--hub-radius-md);
     color: var(--hub-text-tertiary);
   }
 
-  [data-scope="identity-strip"][data-part="actions"] [data-scope="button"][data-part="root"]:hover {
+  .hub-scope-identity-strip.hub-part-actions .hub-scope-button.hub-part-root:hover {
     color: var(--hub-text-primary);
     background: var(--hub-surface-pressed);
   }
 
-  [data-scope="shell"][data-part="stage"] {
+  .hub-scope-shell.hub-part-stage {
     grid-area: 3 / 4 / 4 / 5;
     border-radius: var(--hub-radius-panel);
     background: var(--hub-surface-reading);
@@ -1046,21 +1046,21 @@
   /* The outdoor voice stage: the place itself is the stage (4.1), so the sheet steps back (the
      stage decor marks it). It takes the context column's room through the pack's
      `voiceContext: "none"` (the mockup's `#voice` has no column). */
-  [data-scope="shell"][data-part="stage"][data-sky-voice-stage] {
+  .hub-scope-shell.hub-part-stage[data-sky-voice-stage] {
     background: transparent;
     box-shadow: none;
   }
 
   /* The context sheet floats as a card as tall as its content (`.sheet--members`), never past the
      window: a taller one keeps its header and footer and scrolls its body. */
-  [data-scope="shell"][data-part="context"] {
+  .hub-scope-shell.hub-part-context {
     grid-area: 3 / 6 / 4 / 7;
     display: flex;
     flex-direction: column;
     justify-content: flex-start;
   }
 
-  [data-scope="shell"][data-part="context"] > [data-scope="sheet"][data-part="content"] {
+  .hub-scope-shell.hub-part-context > .hub-scope-sheet.hub-part-content {
     flex: 0 1 auto;
     height: auto;
     min-height: 0;
@@ -1073,50 +1073,50 @@
   /* Responsive (9.8): the places row keeps its windows; the search pill and nav narrow. */
 
   @container hub-shell (width < 1280px) and (width >= 1024px) {
-    [data-scope="shell"][data-part="layout"][data-layout="sky"] {
+    .hub-scope-shell.hub-part-layout[data-layout="sky"] {
       --_nav-w: 256px;
     }
-    [data-scope="search-pill"][data-part="root"] {
+    .hub-scope-search-pill.hub-part-root {
       width: 240px;
     }
   }
 
   @container hub-shell (width < 1024px) {
-    [data-scope="shell"][data-part="layout"][data-layout="sky"] {
+    .hub-scope-shell.hub-part-layout[data-layout="sky"] {
       --_nav-w: 232px;
     }
-    [data-scope="search-pill"][data-part="root"] {
+    .hub-scope-search-pill.hub-part-root {
       justify-content: center;
       width: 38px;
       padding: 0;
     }
-    [data-scope="search-pill"]:is([data-part="placeholder"], [data-part="kbd"]) {
+    .hub-scope-search-pill:is(.hub-part-placeholder, .hub-part-kbd) {
       display: none;
     }
   }
 
   @container hub-shell (width < 900px) {
-    [data-scope="shell"][data-part="layout"][data-layout="sky"] {
+    .hub-scope-shell.hub-part-layout[data-layout="sky"] {
       --_nav-w: 0px;
       --_nav-gap: 0px;
     }
-    [data-scope="shell"][data-part="nav"] {
+    .hub-scope-shell.hub-part-nav {
       grid-area: 3 / 1 / 5 / -1;
     }
     /* The compact voice chip joins the status cell: the cell takes its content's width. */
-    [data-scope="shell"][data-part="titlebar"] > [data-scope="shell"][data-part="status"] {
+    .hub-scope-shell.hub-part-titlebar > .hub-scope-shell.hub-part-status {
       flex: 0 1 auto;
       min-width: 0;
     }
   }
 
   @container hub-shell (height < 700px) {
-    [data-scope="shell"][data-part="layout"][data-layout="sky"] {
+    .hub-scope-shell.hub-part-layout[data-layout="sky"] {
       grid-template-rows:
         calc(var(--hub-layout-chrome-h) - var(--hub-space-2)) var(--hub-space-1) minmax(0, 1fr)
         var(--hub-layout-gutter);
     }
-    [data-scope="shell"][data-part="titlebar"] {
+    .hub-scope-shell.hub-part-titlebar {
       height: calc(var(--hub-layout-chrome-h) - var(--hub-space-2));
     }
   }
@@ -1125,12 +1125,12 @@
 /* Reduced transparency (solid material): the pills turn to cream paper, the glass layer goes. */
 :root[data-hub-material="solid"].hub-exp-sky {
   :is(
-      [data-scope="shell"][data-part="titlebar"] [data-scope="shell"][data-part="wordmark"],
-      [data-scope="shell"][data-part="brand"] [data-shell-part="drawer-toggle"],
-      [data-scope="search-pill"][data-part="root"],
-      [data-scope="sysnav"][data-part="root"],
-      [data-scope="window-controls"][data-part="root"],
-      [data-scope="status-pill"][data-part="root"]
+      .hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-wordmark,
+      .hub-scope-shell.hub-part-brand [data-shell-part="drawer-toggle"],
+      .hub-scope-search-pill.hub-part-root,
+      .hub-scope-sysnav.hub-part-root,
+      .hub-scope-window-controls.hub-part-root,
+      .hub-scope-status-pill.hub-part-root
     ) {
     background: var(--hub-surface-chrome-solid);
   }
@@ -1140,12 +1140,12 @@
    so the sharp world does not show through. */
 :root[data-hub-material="tinted"].hub-exp-sky {
   :is(
-      [data-scope="shell"][data-part="titlebar"] [data-scope="shell"][data-part="wordmark"],
-      [data-scope="shell"][data-part="brand"] [data-shell-part="drawer-toggle"],
-      [data-scope="search-pill"][data-part="root"],
-      [data-scope="sysnav"][data-part="root"],
-      [data-scope="window-controls"][data-part="root"],
-      [data-scope="status-pill"][data-part="root"]
+      .hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-wordmark,
+      .hub-scope-shell.hub-part-brand [data-shell-part="drawer-toggle"],
+      .hub-scope-search-pill.hub-part-root,
+      .hub-scope-sysnav.hub-part-root,
+      .hub-scope-window-controls.hub-part-root,
+      .hub-scope-status-pill.hub-part-root
     ) {
     background: var(--sky-glass-strong);
   }
@@ -1154,31 +1154,31 @@
 @media (forced-colors: active) {
   .hub-exp-sky {
     :is(
-        [data-scope="shell"][data-part="titlebar"] [data-scope="shell"][data-part="wordmark"],
-        [data-scope="search-pill"][data-part="root"],
-        [data-scope="sysnav"][data-part="root"],
-        [data-scope="window-controls"][data-part="root"],
-        [data-scope="switcher"][data-part="thumb"]
+        .hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-wordmark,
+        .hub-scope-search-pill.hub-part-root,
+        .hub-scope-sysnav.hub-part-root,
+        .hub-scope-window-controls.hub-part-root,
+        .hub-scope-switcher.hub-part-thumb
       ) {
       border: 1px solid CanvasText;
       background: Canvas;
       box-shadow: none;
     }
-    [data-scope="switcher"][data-part="list"]::before,
-    [data-scope="switcher"][data-part="thumb"]::after {
+    .hub-scope-switcher.hub-part-list::before,
+    .hub-scope-switcher.hub-part-thumb::after {
       display: none;
     }
-    [data-scope="switcher"][data-part="item"][aria-current="page"] [data-part="thumb"] {
+    .hub-scope-switcher.hub-part-item[aria-current="page"] .hub-part-thumb {
       border: 3px solid Highlight;
     }
     /* The badges keep their own fills: a white dot or pill would read as a notch in the ring. */
-    [data-scope="switcher"][data-part="badge"][data-kind="dot"] {
+    .hub-scope-switcher.hub-part-badge[data-kind="dot"] {
       forced-color-adjust: none;
       background: CanvasText;
       box-shadow: none;
       outline: 1px solid Canvas;
     }
-    [data-scope="switcher"][data-part="badge"][data-kind="count"] {
+    .hub-scope-switcher.hub-part-badge[data-kind="count"] {
       forced-color-adjust: none;
       border: 1px solid CanvasText;
       color: CanvasText;
@@ -1187,10 +1187,10 @@
     }
     /* The paper sheets keep their edges when shadows are gone. */
     :is(
-        [data-scope="shell"][data-part="nav-surface"],
-        [data-scope="shell"][data-part="stage"],
-        [data-scope="shell"][data-part="context"] > [data-scope="sheet"][data-part="content"],
-        [data-scope="identity-strip"][data-part="root"]
+        .hub-scope-shell.hub-part-nav-surface,
+        .hub-scope-shell.hub-part-stage,
+        .hub-scope-shell.hub-part-context > .hub-scope-sheet.hub-part-content,
+        .hub-scope-identity-strip.hub-part-root
       ) {
       border: 1px solid CanvasText;
     }
@@ -1202,12 +1202,12 @@
 
 .hub-exp-sky {
   /* The Space header (`.space-head`): its parts join the Space navigation's header grid. */
-  [data-scope="space-header"][data-part="root"] {
+  .hub-scope-space-header.hub-part-root {
     display: contents;
   }
 
   /* `.space-head__title`: the name is the Space menu, its chevron beside it. */
-  [data-scope="space-header"][data-part="title"] {
+  .hub-scope-space-header.hub-part-title {
     grid-area: 1 / 1;
     display: inline-flex;
     align-items: center;
@@ -1221,18 +1221,18 @@
     text-align: start;
   }
 
-  button[data-scope="space-header"][data-part="title"]:hover {
+  button.hub-scope-space-header.hub-part-title:hover {
     background: var(--hub-surface-raised);
   }
 
-  [data-scope="space-header"][data-part="name"] {
+  .hub-scope-space-header.hub-part-name {
     min-width: 0;
     color: var(--hub-text-primary);
     font: var(--hub-type-space-title);
     letter-spacing: var(--hub-type-space-title-tracking);
   }
 
-  [data-scope="space-header"][data-part="chevron"] {
+  .hub-scope-space-header.hub-part-chevron {
     flex: none;
     margin-top: 2px;
     color: var(--hub-text-tertiary);
@@ -1240,7 +1240,7 @@
 
   /* `.space-head__meta`: the online dot and the online, member and syncing facts the app can
      prove, under the title. */
-  [data-scope="space-header"][data-part="meta"] {
+  .hub-scope-space-header.hub-part-meta {
     grid-area: 2 / 1 / auto / span 2;
     display: flex;
     align-items: center;
@@ -1250,13 +1250,13 @@
     font: 400 12px / 1.35 var(--hub-font-ui);
   }
 
-  [data-scope="space-header"][data-part="online"] {
+  .hub-scope-space-header.hub-part-online {
     display: inline-flex;
     align-items: center;
     gap: var(--hub-space-1-5);
   }
 
-  [data-scope="space-header"][data-part="online-dot"] {
+  .hub-scope-space-header.hub-part-online-dot {
     flex: none;
     width: 7px;
     height: 7px;
@@ -1267,7 +1267,7 @@
 
   /* The sync strip (`.sync`): 34 px under the header, 12 px in from the sheet's sides (the
      header pads 18 at the start and 10 at the foot; the strip has 2 above and 6 below). */
-  [data-scope="space-header"][data-part="sync"] {
+  .hub-scope-space-header.hub-part-sync {
     grid-area: 3 / 1 / auto / -1;
     display: flex;
     align-items: center;
@@ -1281,7 +1281,7 @@
     color: var(--sky-sync-ink);
   }
 
-  [data-scope="space-header"][data-part="sync-glyph"] {
+  .hub-scope-space-header.hub-part-sync-glyph {
     display: grid;
     place-items: center;
     flex: none;
@@ -1290,21 +1290,21 @@
     color: var(--hub-accent);
   }
 
-  [data-scope="space-header"][data-part="status"] {
+  .hub-scope-space-header.hub-part-status {
     min-width: 0;
     font: 400 12px / 1.35 var(--hub-font-ui);
   }
 
-  [data-scope="space-header"][data-part="sync"][data-tone="danger"] [data-part="status"] {
+  .hub-scope-space-header.hub-part-sync[data-tone="danger"] .hub-part-status {
     color: var(--hub-danger-ink);
   }
 
   /* The calm line when all is well (THEME2); the empty live region gives its gap back. */
-  [data-scope="space-header"][data-part="sync"] [data-part="status"]:empty {
+  .hub-scope-space-header.hub-part-sync .hub-part-status:empty {
     margin-inline-end: calc(-1 * var(--hub-space-2));
   }
 
-  [data-scope="space-header"][data-part="e2ee"] {
+  .hub-scope-space-header.hub-part-e2ee {
     min-width: 0;
     overflow: hidden;
     font: 400 12px / 1.35 var(--hub-font-ui);
@@ -1313,12 +1313,12 @@
   }
 
   /* The link map: flight lines between round windows on a pale sky card. */
-  [data-scope="link-map"][data-part="card"] {
+  .hub-scope-link-map.hub-part-card {
     fill: var(--hub-field-bg);
     stroke: var(--hub-line-subtle);
   }
 
-  [data-scope="link-map"][data-part="edge"] {
+  .hub-scope-link-map.hub-part-edge {
     fill: none;
     stroke: var(--hub-accent);
     stroke-width: 2;
@@ -1326,70 +1326,70 @@
     stroke-dasharray: 0.1 6;
   }
 
-  [data-scope="link-map"][data-part="edge"][data-path="relayed"] {
+  .hub-scope-link-map.hub-part-edge[data-path="relayed"] {
     stroke: var(--hub-link-relay);
     stroke-width: 1.5;
     stroke-dasharray: 5 4;
   }
 
-  [data-scope="link-map"][data-part="edge"][data-path="connecting"] {
+  .hub-scope-link-map.hub-part-edge[data-path="connecting"] {
     stroke: var(--hub-link-unknown);
     stroke-width: 1.5;
     stroke-dasharray: 2 5;
   }
 
   /* A link that reports no path (a device): a plain neutral arc, claiming no route. */
-  [data-scope="link-map"][data-part="edge"][data-path="unknown"] {
+  .hub-scope-link-map.hub-part-edge[data-path="unknown"] {
     stroke: var(--hub-link-unknown);
     stroke-width: 1.5;
     stroke-dasharray: none;
   }
 
   /* Drawn at most at its own box (264 x 220) and centred, so a short box never crops it. */
-  [data-scope="link-map"][data-part="drawing"] {
+  .hub-scope-link-map.hub-part-drawing {
     max-inline-size: 264px;
     margin-inline: auto;
   }
 
-  [data-scope="link-map"][data-part="node"] [data-part="window"] {
+  .hub-scope-link-map.hub-part-node .hub-part-window {
     fill: var(--sky-window-sky);
     stroke: var(--hub-surface-raised);
     stroke-width: 2;
   }
 
-  [data-scope="link-map"][data-part="node"] [data-part="crown"] {
+  .hub-scope-link-map.hub-part-node .hub-part-crown {
     fill: var(--hub-surface-raised);
     fill-opacity: 0.22;
   }
 
-  [data-scope="link-map"][data-part="node"][data-kind="self"] [data-part="window"] {
+  .hub-scope-link-map.hub-part-node[data-kind="self"] .hub-part-window {
     fill: var(--hub-accent);
   }
 
   /* One of your own devices: a window with the accent ring, the colour of you. */
-  [data-scope="link-map"][data-part="node"][data-kind="device"] [data-part="window"] {
+  .hub-scope-link-map.hub-part-node[data-kind="device"] .hub-part-window {
     stroke: var(--hub-accent);
   }
 
-  [data-scope="link-map"][data-part="node"]:is([data-state="revoked"], [data-state="inactive"]) [data-part="window"] {
+  .hub-scope-link-map.hub-part-node:is([data-state="revoked"], [data-state="inactive"]) .hub-part-window {
     fill: var(--hub-surface-sunken);
   }
 
-  [data-scope="link-map"][data-part="node"][data-state="conflict"] [data-part="window"] {
+  .hub-scope-link-map.hub-part-node[data-state="conflict"] .hub-part-window {
     stroke: var(--hub-danger);
   }
 
-  [data-scope="link-map"][data-part="node"][data-focused] [data-part="window"] {
+  .hub-scope-link-map.hub-part-node[data-focused] .hub-part-window {
     stroke: var(--hub-focus-ring);
   }
 
-  [data-scope="link-map"][data-part="node"] text {
+  .hub-scope-link-map.hub-part-node text {
     fill: var(--hub-text-secondary);
     font: var(--hub-type-micro);
   }
 
   /* The outdoor voice stage's haze (`.stage__haze`). */
-  [data-scope="voice-stage-decor"][data-part="root"] {
+  .hub-scope-voice-stage-decor.hub-part-root {
     position: absolute;
     inset: 0;
     z-index: var(--hub-layer-local-behind);
@@ -1400,15 +1400,15 @@
   }
 
   /* The speaking ring (`.avatar.is-speaking::before` and `::after`). */
-  [data-scope="avatar"][data-part="ring"] {
+  .hub-scope-avatar.hub-part-ring {
     inset: -3px;
   }
 
-  [data-scope="avatar"][data-part="ring"][data-stage] {
+  .hub-scope-avatar.hub-part-ring[data-stage] {
     inset: -5px;
   }
 
-  [data-scope="speaking-ring"][data-part="glow"] {
+  .hub-scope-speaking-ring.hub-part-glow {
     position: absolute;
     inset: 0;
     border-radius: var(--hub-radius-avatar);
@@ -1416,21 +1416,21 @@
     opacity: 0.25;
   }
 
-  [data-scope="avatar"][data-part="ring"][data-stage] [data-scope="speaking-ring"][data-part="glow"] {
+  .hub-scope-avatar.hub-part-ring[data-stage] .hub-scope-speaking-ring.hub-part-glow {
     box-shadow: var(--sky-speaking-glow-stage);
   }
 
   /* Reduced motion holds the glow still, half lit. */
-  &[data-hub-motion="reduced"] [data-scope="speaking-ring"][data-part="glow"] {
+  &[data-hub-motion="reduced"] .hub-scope-speaking-ring.hub-part-glow {
     opacity: 0.6;
   }
 
-  [data-scope="avatar"][data-part="ring"][data-state="off"] [data-scope="speaking-ring"][data-part="glow"] {
+  .hub-scope-avatar.hub-part-ring[data-state="off"] .hub-scope-speaking-ring.hub-part-glow {
     visibility: hidden;
   }
 
   /* The arrival tint (`.mrow.is-arriving::after`), inside the arrived group while it plays. */
-  [data-scope="sky-arrival"][data-part="tint"] {
+  .hub-scope-sky-arrival.hub-part-tint {
     position: absolute;
     inset: 0;
     border-radius: inherit;
@@ -1441,20 +1441,20 @@
   }
 
   /* The channel start (`.empty` and `.empty__win`). */
-  [data-scope="channel-start"][data-part="root"] {
+  .hub-scope-channel-start.hub-part-root {
     display: grid;
     justify-items: center;
     gap: var(--hub-space-4);
   }
 
   /* `.empty h2`: Monda 20/26 in ink-1. */
-  [data-scope="channel-start"][data-part="title"] {
+  .hub-scope-channel-start.hub-part-title {
     max-width: 100%;
     color: var(--hub-text-primary);
     font: 700 20px / 1.3 var(--hub-font-display);
   }
 
-  [data-scope="channel-start"][data-part="window"] {
+  .hub-scope-channel-start.hub-part-window {
     position: relative;
     display: block;
     width: 96px;
@@ -1466,29 +1466,29 @@
   }
 
   /* Empty-state art fills its reserved box. */
-  [data-scope="empty-art"][data-part="image"] {
+  .hub-scope-empty-art.hub-part-image {
     width: 100%;
     height: 100%;
   }
 
   /* The onboarding stage: the Tokyo world, then the cream paper card. */
-  [data-scope="onboarding-stage"][data-part="backdrop"] {
+  .hub-scope-onboarding-stage.hub-part-backdrop {
     overflow: hidden;
     background: var(--hub-bg-window);
   }
 
-  [data-scope="onboarding-stage"][data-part="backdrop"] > [data-scope="world"][data-part="world-layer"] {
+  .hub-scope-onboarding-stage.hub-part-backdrop > .hub-scope-world.hub-part-world-layer {
     position: absolute;
     inset: 0;
   }
 
-  [data-scope="onboarding-stage"][data-part="world"] {
+  .hub-scope-onboarding-stage.hub-part-world {
     width: 100%;
     height: 100%;
     max-width: none;
   }
 
-  [data-scope="onboarding-stage"][data-part="content"] {
+  .hub-scope-onboarding-stage.hub-part-content {
     margin: var(--hub-space-6);
     border-radius: var(--hub-radius-panel);
     background: var(--hub-surface-overlay-solid);
@@ -1496,7 +1496,7 @@
   }
 
   /* The Home hero: a wide window onto your place, the paper below it. */
-  [data-scope="home-hero"][data-part="root"] {
+  .hub-scope-home-hero.hub-part-root {
     display: grid;
     align-items: start;
     gap: var(--hub-space-4);
@@ -1504,7 +1504,7 @@
     border-radius: 0;
   }
 
-  [data-scope="home-hero"][data-part="art"] {
+  .hub-scope-home-hero.hub-part-art {
     position: relative;
     inset: auto;
     z-index: auto;
@@ -1516,7 +1516,7 @@
     box-shadow: var(--hub-shadow-raised);
   }
 
-  [data-scope="home-hero"][data-part="art"]::after {
+  .hub-scope-home-hero.hub-part-art::after {
     content: "";
     position: absolute;
     inset: 0;
@@ -1525,18 +1525,18 @@
     pointer-events: none;
   }
 
-  [data-scope="home-hero"][data-part="pan"] {
+  .hub-scope-home-hero.hub-part-pan {
     position: absolute;
     inset: 0 -8px 0 0;
   }
 
-  [data-scope="home-hero"][data-part="world"] {
+  .hub-scope-home-hero.hub-part-world {
     width: 100%;
     height: 100%;
     max-width: none;
   }
 
-  [data-scope="home-hero"][data-part="content"] {
+  .hub-scope-home-hero.hub-part-content {
     padding: 0 var(--hub-space-1);
   }
 }
@@ -1545,11 +1545,11 @@
 /* The portal's layers (portal/spacePortal.ts; the mockup's `.portal`).                        */
 
 .hub-exp-sky {
-  [data-scope="sky-portal"][data-part="lens-frame"] {
+  .hub-scope-sky-portal.hub-part-lens-frame {
     overflow: hidden;
   }
 
-  [data-scope="sky-portal"] [data-part="lens"] {
+  .hub-scope-sky-portal .hub-part-lens {
     position: absolute;
     left: 0;
     top: 0;
@@ -1559,16 +1559,16 @@
     transform-origin: 50% 50%;
   }
 
-  [data-scope="sky-portal"]:is([data-part="veil"], [data-part="rim"], [data-part="glow"], [data-part="rays"]) canvas {
+  .hub-scope-sky-portal:is(.hub-part-veil, .hub-part-rim, .hub-part-glow, .hub-part-rays) canvas {
     max-width: none;
   }
 
-  [data-scope="sky-portal"][data-part="rays"] {
+  .hub-scope-sky-portal.hub-part-rays {
     mix-blend-mode: screen;
   }
 
   /* The title card (`.portal__title`). */
-  [data-scope="sky-portal"][data-part="title"] {
+  .hub-scope-sky-portal.hub-part-title {
     width: 560px;
     margin-left: -280px;
     color: var(--hub-text-on-art);
@@ -1577,7 +1577,7 @@
     isolation: isolate;
   }
 
-  [data-scope="sky-portal"][data-part="title"] [data-part="halo"] {
+  .hub-scope-sky-portal.hub-part-title .hub-part-halo {
     position: absolute;
     left: 50%;
     top: 50%;
@@ -1588,7 +1588,7 @@
     background: var(--sky-portal-halo);
   }
 
-  [data-scope="sky-portal"][data-part="title"] [data-part="from"] {
+  .hub-scope-sky-portal.hub-part-title .hub-part-from {
     display: inline-flex;
     align-items: center;
     gap: var(--hub-space-2-5);
@@ -1600,7 +1600,7 @@
     text-shadow: var(--sky-portal-kicker-shadow);
   }
 
-  [data-scope="sky-portal"][data-part="title"] [data-part="arrow"] {
+  .hub-scope-sky-portal.hub-part-title .hub-part-arrow {
     display: inline-block;
     fill: none;
     stroke: currentColor;
@@ -1610,14 +1610,14 @@
     opacity: 0.9;
   }
 
-  [data-scope="sky-portal"][data-part="title"] [data-part="name"] {
+  .hub-scope-sky-portal.hub-part-title .hub-part-name {
     margin-top: var(--hub-space-1-5);
     font: var(--hub-type-display);
     letter-spacing: var(--hub-type-display-tracking);
     text-shadow: var(--sky-portal-name-shadow);
   }
 
-  [data-scope="sky-portal"][data-part="title"] [data-part="facts"] {
+  .hub-scope-sky-portal.hub-part-title .hub-part-facts {
     display: inline-flex;
     align-items: center;
     gap: var(--hub-space-2-5);
@@ -1631,30 +1631,30 @@
     font: 400 13px / 1.35 var(--hub-font-ui);
   }
 
-  [data-scope="sky-portal"][data-part="title"] [data-part="rule"] {
+  .hub-scope-sky-portal.hub-part-title .hub-part-rule {
     width: 1px;
     height: 14px;
     background: var(--sky-portal-rule);
   }
 
   /* The sky bar riding over the portal: the chosen window is travelling (`.is-travelling`). */
-  [data-scope="sky-portal"][data-part="strip"] [data-scope="switcher"][data-part="item"][data-travelling] [data-part="thumb"] {
+  .hub-scope-sky-portal.hub-part-strip .hub-scope-switcher.hub-part-item[data-travelling] .hub-part-thumb {
     box-shadow: var(--sky-window-ring-travelling);
   }
 
-  [data-scope="sky-portal"][data-part="peer-iris"] {
+  .hub-scope-sky-portal.hub-part-peer-iris {
     border-radius: var(--hub-radius-avatar);
     box-shadow: var(--sky-peer-iris);
   }
 
-  [data-scope="sky-portal"][data-part="switch-accent"] {
+  .hub-scope-sky-portal.hub-part-switch-accent {
     position: absolute;
     inset: 0;
     overflow: hidden;
     pointer-events: none;
   }
 
-  [data-scope="sky-portal"][data-part="switch-accent"] [data-part="ring"] {
+  .hub-scope-sky-portal.hub-part-switch-accent .hub-part-ring {
     position: absolute;
     max-width: none;
   }

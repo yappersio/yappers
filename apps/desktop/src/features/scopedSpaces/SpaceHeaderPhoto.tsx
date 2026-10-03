@@ -13,10 +13,14 @@ export function SpaceHeaderPhoto({ spaceId }: { spaceId: string }) {
   latest.current = identity;
   if (source === null || failed === identity) return null;
   return <span data-scope="space-header" data-part="photo-layer" aria-hidden="true"
-    data-ready={loaded === identity ? "" : undefined}>
+    data-ready={loaded === identity ? "" : undefined}
+    className="hub-has-scope hub-scope-space-header hub-has-part hub-part-photo-layer"
+  >
     <img key={identity} data-scope="space-header" data-part="photo" src={source} alt=""
       draggable={false} decoding="async"
       onLoad={() => { if (latest.current === identity) setLoaded(identity); }}
-      onError={() => { if (latest.current === identity) setFailed(identity); }} />
+      onError={() => { if (latest.current === identity) setFailed(identity); }}
+      className="hub-has-scope hub-scope-space-header hub-has-part hub-part-photo"
+    />
   </span>;
 }

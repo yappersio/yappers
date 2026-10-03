@@ -10,6 +10,7 @@ import { useStore } from "zustand";
 
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { arrivalAnimations } from "../portal/curves";
+import { syncAnatomy } from "../../../ui/anatomy";
 
 export function ArrivalEffect({ targetRef }: { targetRef: RefObject<HTMLElement | null> }) {
   const reduced = useStore(appliedAppearanceStore, (state) => state.effective.motion === "reduced");
@@ -23,11 +24,14 @@ export function ArrivalEffect({ targetRef }: { targetRef: RefObject<HTMLElement 
     const layer = doc.createElement("i");
     layer.dataset.scope = "horizon-arrival";
     layer.dataset.part = "layer";
+    syncAnatomy(layer);
     layer.setAttribute("aria-hidden", "true");
     const tint = doc.createElement("i");
     tint.dataset.part = "tint";
+    syncAnatomy(tint);
     const sweep = doc.createElement("i");
     sweep.dataset.part = "sweep";
+    syncAnatomy(sweep);
     layer.append(tint, sweep);
     host.append(layer);
     const animations = arrivalAnimations(tint, sweep);

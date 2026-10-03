@@ -21,18 +21,18 @@
   /* ---------------------------------------------------------------------------------------- */
   /* The parts: their notch and their line.                                                    */
 
-  :is([data-scope="button"], [data-scope="icon-button"])[data-part="root"] {
+  :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root {
     --_cut: var(--hub-cut-s);
     --_line: transparent;
     --_line-w: 0px;
   }
 
-  [data-scope="button"][data-part="root"][data-variant="secondary"] {
+  .hub-scope-button.hub-part-root[data-variant="secondary"] {
     --_line: var(--hub-line-default);
     --_line-w: var(--hub-line-width);
   }
 
-  [data-scope="button"][data-part="root"][data-variant="danger"] {
+  .hub-scope-button.hub-part-root[data-variant="danger"] {
     --_line: var(--relay-leave-edge);
     --_line-w: var(--hub-line-width);
   }
@@ -40,71 +40,71 @@
   /* The fields set their own line (styles/skins/primitives.css): the boundary colour, lime and
      2 px while focused, danger while invalid. */
 
-  [data-scope="home-panel"][data-part="root"] {
+  .hub-scope-home-panel.hub-part-root {
     --_cut: var(--hub-cut-m);
     --_line: var(--hub-line-default);
     --_line-w: var(--hub-line-width);
   }
 
-  [data-scope="messages-chooser"][data-part="card"] {
+  .hub-scope-messages-chooser.hub-part-card {
     --_cut: var(--hub-cut-m);
     --_line: var(--hub-line-subtle);
     --_line-w: var(--hub-line-width);
   }
 
-  [data-scope="messages-chooser"][data-part="card"]:hover {
+  .hub-scope-messages-chooser.hub-part-card:hover {
     --_line: var(--hub-line-accent);
   }
 
-  [data-scope="choice-cards"][data-part="item"] {
+  .hub-scope-choice-cards.hub-part-item {
     --_cut: var(--hub-cut-m);
     --_line: var(--hub-line-subtle);
     --_line-w: var(--hub-line-width);
   }
 
-  [data-scope="choice-cards"][data-part="item"][data-state="checked"] {
+  .hub-scope-choice-cards.hub-part-item[data-state="checked"] {
     --_line: var(--hub-accent);
     --_line-w: 2px;
   }
 
-  [data-scope="checkbox"][data-part="control"] {
+  .hub-scope-checkbox.hub-part-control {
     --_cut: 3px;
     --_line: var(--hub-check-border);
     --_line-w: var(--hub-line-width);
   }
 
-  [data-scope="checkbox"][data-part="root"]:is([data-state="checked"], [data-state="indeterminate"]) [data-part="control"] {
+  .hub-scope-checkbox.hub-part-root:is([data-state="checked"], [data-state="indeterminate"]) .hub-part-control {
     --_line: var(--hub-check-on-bg);
   }
 
-  [data-scope="checkbox"][data-part="root"][data-invalid] [data-part="control"] {
+  .hub-scope-checkbox.hub-part-root[data-invalid] .hub-part-control {
     --_line: var(--hub-danger);
   }
 
   /* A message bubble of the soft or accent appearance: its edge colour, the bubble's notch. */
-  [data-scope="message-row"][data-part="row"]:not([data-emoji-only]) :is([data-part="body"], [data-part="attachments"]) {
+  .hub-scope-message-row.hub-part-row:not([data-emoji-only]) :is(.hub-part-body, .hub-part-attachments) {
     --_cut: var(--hub-cut-s);
     --_line: var(--messages-bubble-edge, transparent);
     --_line-w: var(--hub-line-width);
   }
 
   /* The classic view's reading plate over a background: the frame colour, the plate's notch. */
-  [data-scope="messages-surface"][data-view="classic"]:not([data-appearance-background="none"])
-    > [data-scope="messages-conversation"] {
+  .hub-scope-messages-surface[data-view="classic"]:not([data-appearance-background="none"])
+    > .hub-scope-messages-conversation {
     --_cut: var(--hub-cut-m);
     --_line: var(--messages-frame, transparent);
     --_line-w: var(--hub-line-width);
   }
 
   /* Onboarding's entry plates (the choice of path) and its panel (notched at two corners). */
-  [data-scope="onboarding"][data-part="choice"] {
+  .hub-scope-onboarding.hub-part-choice {
     --_cut: var(--hub-cut-m);
     --_line: var(--hub-line-subtle);
     --_line-w: var(--hub-line-width);
     position: relative;
   }
 
-  [data-scope="onboarding-card"][data-part="root"] {
+  .hub-scope-onboarding-card.hub-part-root {
     --_cut: var(--hub-cut-l);
     --_line: var(--hub-line-subtle);
     --_line-w: var(--hub-line-width);
@@ -113,47 +113,47 @@
   /* ---------------------------------------------------------------------------------------- */
   /* Focus: the same ring in the focus colour, inside the notch.                               */
 
-  :is([data-scope="button"], [data-scope="icon-button"])[data-part="root"]:focus-visible,
-  [data-scope="messages-chooser"][data-part="card"]:focus-visible,
-  [data-scope="choice-cards"][data-part="item"]:has(> [data-part="item-input"]:focus-visible),
-  [data-scope="checkbox"][data-part="input"]:focus-visible + [data-part="control"] {
+  :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root:focus-visible,
+  .hub-scope-messages-chooser.hub-part-card:focus-visible,
+  .hub-scope-choice-cards.hub-part-item:has(> .hub-part-item-input:focus-visible),
+  .hub-scope-checkbox.hub-part-input:focus-visible + .hub-part-control {
     --_line: var(--hub-focus-ring);
     --_line-w: var(--hub-focus-width);
     outline: none;
   }
 
-  [data-scope="button"][data-part="root"][data-variant="primary"]:focus-visible {
+  .hub-scope-button.hub-part-root[data-variant="primary"]:focus-visible {
     --_line: var(--hub-surface-chrome-solid);
   }
 
   /* ---------------------------------------------------------------------------------------- */
   /* The fills keep to the outer notch and drop the old inset edges.                           */
 
-  :is([data-scope="button"], [data-scope="icon-button"])[data-part="root"]::before,
-  :is([data-scope="button"], [data-scope="icon-button"])[data-part="root"]:hover::before {
+  :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root::before,
+  :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root:hover::before {
     box-shadow: none;
   }
 
-  [data-scope="home-panel"][data-part="root"],
-  [data-scope="messages-chooser"][data-part="card"],
-  [data-scope="messages-chooser"][data-part="card"]:hover,
-  [data-scope="choice-cards"][data-part="item"],
-  [data-scope="checkbox"][data-part="control"],
-  [data-scope="checkbox"][data-part="root"] [data-part="control"] {
+  .hub-scope-home-panel.hub-part-root,
+  .hub-scope-messages-chooser.hub-part-card,
+  .hub-scope-messages-chooser.hub-part-card:hover,
+  .hub-scope-choice-cards.hub-part-item,
+  .hub-scope-checkbox.hub-part-control,
+  .hub-scope-checkbox.hub-part-root .hub-part-control {
     box-shadow: none;
   }
 
-  [data-scope="choice-cards"][data-part="selection"] {
+  .hub-scope-choice-cards.hub-part-selection {
     display: none;
   }
 
-  [data-scope="message-row"][data-part="row"]:not([data-emoji-only]) :is([data-part="body"], [data-part="attachments"]) {
+  .hub-scope-message-row.hub-part-row:not([data-emoji-only]) :is(.hub-part-body, .hub-part-attachments) {
     position: relative;
     outline: none;
   }
 
-  [data-scope="messages-surface"][data-view="classic"]:not([data-appearance-background="none"])
-    > [data-scope="messages-conversation"] {
+  .hub-scope-messages-surface[data-view="classic"]:not([data-appearance-background="none"])
+    > .hub-scope-messages-conversation {
     outline: none;
   }
 
@@ -161,23 +161,23 @@
   /* The ring.                                                                                 */
 
   :is(
-      :is([data-scope="button"], [data-scope="icon-button"])[data-part="root"],
+      :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root,
       :is(
-          [data-scope="text-field"],
-          [data-scope="secret-field"],
-          [data-scope="search-field"],
-          [data-scope="number-field"],
-          [data-scope="text-area"]
-        )[data-part="control"]:not([data-scope="composer"] *),
-      [data-scope="home-panel"][data-part="root"],
-      [data-scope="messages-chooser"][data-part="card"],
-      [data-scope="choice-cards"][data-part="item"],
-      [data-scope="checkbox"][data-part="control"],
-      [data-scope="onboarding"][data-part="choice"],
-      [data-scope="message-row"][data-part="row"]:not([data-emoji-only]) :is([data-part="body"], [data-part="attachments"])
+          .hub-scope-text-field,
+          .hub-scope-secret-field,
+          .hub-scope-search-field,
+          .hub-scope-number-field,
+          .hub-scope-text-area
+        ).hub-part-control:not(.hub-scope-composer *),
+      .hub-scope-home-panel.hub-part-root,
+      .hub-scope-messages-chooser.hub-part-card,
+      .hub-scope-choice-cards.hub-part-item,
+      .hub-scope-checkbox.hub-part-control,
+      .hub-scope-onboarding.hub-part-choice,
+      .hub-scope-message-row.hub-part-row:not([data-emoji-only]) :is(.hub-part-body, .hub-part-attachments)
     )::after,
-  [data-scope="messages-surface"][data-view="classic"]:not([data-appearance-background="none"])
-    > [data-scope="messages-conversation"]::before {
+  .hub-scope-messages-surface[data-view="classic"]:not([data-appearance-background="none"])
+    > .hub-scope-messages-conversation::before {
     content: "";
     position: absolute;
     inset: 0;
@@ -206,7 +206,7 @@
   }
 
   /* Onboarding's panel is notched at its top-right and bottom-left corners: the ring follows both. */
-  [data-scope="onboarding-card"][data-part="root"]::after {
+  .hub-scope-onboarding-card.hub-part-root::after {
     content: "";
     position: absolute;
     inset: 0;
@@ -235,16 +235,16 @@
 }
 
 @media (forced-colors: active) {
-  .hub-exp-relay [data-scope="button"][data-part="root"][data-variant="danger"] {
+  .hub-exp-relay .hub-scope-button.hub-part-root[data-variant="danger"] {
     --_line: ButtonText;
   }
 
   .hub-exp-relay
     :is(
-      :is([data-scope="button"], [data-scope="icon-button"])[data-part="root"]:focus-visible,
-      [data-scope="messages-chooser"][data-part="card"]:focus-visible,
-      [data-scope="choice-cards"][data-part="item"]:has(> [data-part="item-input"]:focus-visible),
-      [data-scope="checkbox"][data-part="input"]:focus-visible + [data-part="control"]
+      :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root:focus-visible,
+      .hub-scope-messages-chooser.hub-part-card:focus-visible,
+      .hub-scope-choice-cards.hub-part-item:has(> .hub-part-item-input:focus-visible),
+      .hub-scope-checkbox.hub-part-input:focus-visible + .hub-part-control
     ) {
     --_line: Highlight;
   }

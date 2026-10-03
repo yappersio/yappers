@@ -1,3 +1,4 @@
+import { anatomyClass, anatomyProps } from "../anatomy";
 import { forwardRef, type CSSProperties, type ReactNode, type TextareaHTMLAttributes } from "react";
 
 export interface HubTextAreaProps extends TextareaHTMLAttributes<HTMLTextAreaElement> {
@@ -21,7 +22,7 @@ export const HubTextArea = forwardRef<HTMLTextAreaElement, HubTextAreaProps>(fun
 ) {
   return (
     <span
-      className={["hub-textarea", className].filter(Boolean).join(" ")}
+      className={anatomyClass("text-area", "control", ["hub-textarea", className].filter(Boolean).join(" "))}
       data-scope="text-area"
       data-part="control"
       data-disabled={disabled === true ? "" : undefined}
@@ -30,18 +31,20 @@ export const HubTextArea = forwardRef<HTMLTextAreaElement, HubTextAreaProps>(fun
     >
       <textarea
         ref={ref}
-        data-scope="text-area"
-        data-part="input"
-        data-type="body"
-        autoComplete="off"
-        spellCheck={false}
-        disabled={disabled}
-        readOnly={readOnly}
-        style={{ "--rows-min": rowsMin, "--rows-max": rowsMax, ...style } as CSSProperties}
-        {...props}
+        {...anatomyProps("textarea", {
+"data-scope": "text-area",
+"data-part": "input",
+"data-type": "body",
+"autoComplete": "off",
+"spellCheck": false,
+"disabled": disabled,
+"readOnly": readOnly,
+"style": { "--rows-min": rowsMin, "--rows-max": rowsMax, ...style } as CSSProperties,
+...(props)
+})}
       />
       {footer !== undefined && (
-        <span data-scope="text-area" data-part="footer" data-type="caption">
+        <span data-scope="text-area" data-part="footer" data-type="caption" className="hub-has-scope hub-scope-text-area hub-has-part hub-part-footer">
           {footer}
         </span>
       )}

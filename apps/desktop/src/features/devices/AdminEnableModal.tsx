@@ -103,14 +103,18 @@ export function AdminEnableModal({
       description={messages.devices.enableAdminSubtitle}
       feedback={
         errorCode === null ? null : (
-          <p data-scope="dialog" data-part="feedback-notice" data-tone="danger">
+          <p data-scope="dialog" data-part="feedback-notice" data-tone="danger"
+            className="hub-has-scope hub-scope-dialog hub-has-part hub-part-feedback-notice"
+          >
             {messages.devices.error(errorCode)} <code>{errorCode}</code>
           </p>
         )
       }
       footer={
         <>
-          <div data-scope="dialog" data-part="footer-secondary">
+          <div data-scope="dialog" data-part="footer-secondary"
+            className="hub-has-scope hub-scope-dialog hub-has-part hub-part-footer-secondary"
+          >
             <HubButton type="button" variant="secondary" disabled={busy} onClick={close}>
               {messages.common.cancel}
             </HubButton>
@@ -128,16 +132,28 @@ export function AdminEnableModal({
         </>
       }
     >
-      <form id={formId} noValidate data-scope="dialog" data-part="form" onSubmit={(event) => void submit(event)}>
+      <form id={formId} noValidate data-scope="dialog" data-part="form" onSubmit={(event) => void submit(event)}
+        className="hub-has-scope hub-scope-dialog hub-has-part hub-part-form"
+      >
         <p>{messages.devices.adminSeedExplanation}</p>
-        <fieldset data-scope="admin-seed" data-part="root" aria-describedby={errorCode === null ? undefined : "admin-enable-error"}>
-          <legend data-scope="admin-seed" data-part="legend" data-type="section-label">
+        <fieldset data-scope="admin-seed" data-part="root" aria-describedby={errorCode === null ? undefined : "admin-enable-error"}
+          className="hub-has-scope hub-scope-admin-seed hub-has-part hub-part-root"
+        >
+          <legend data-scope="admin-seed" data-part="legend" data-type="section-label"
+            className="hub-has-scope hub-scope-admin-seed hub-has-part hub-part-legend"
+          >
             {messages.devices.seedWords}
           </legend>
-          <ol data-scope="admin-seed" data-part="grid" data-count={words.length}>
+          <ol data-scope="admin-seed" data-part="grid" data-count={words.length}
+            className="hub-has-scope hub-scope-admin-seed hub-has-part hub-part-grid"
+          >
             {words.map((word, index) => (
-              <li key={index} data-scope="admin-seed" data-part="cell">
-                <span data-scope="admin-seed" data-part="index" data-type="micro" aria-hidden="true">
+              <li key={index} data-scope="admin-seed" data-part="cell"
+                className="hub-has-scope hub-scope-admin-seed hub-has-part hub-part-cell"
+              >
+                <span data-scope="admin-seed" data-part="index" data-type="micro" aria-hidden="true"
+                  className="hub-has-scope hub-scope-admin-seed hub-has-part hub-part-index"
+                >
                   {index + 1}
                 </span>
                 <HubSecretField

@@ -1,3 +1,4 @@
+import { anatomyClass } from "../anatomy";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 
 export interface HubMeterProps {
@@ -50,7 +51,7 @@ export function HubMeter({ value, label, className, threshold, passing }: HubMet
 
   return (
     <div
-      className={["hub-meter", className].filter(Boolean).join(" ")}
+      className={anatomyClass("meter", "root", ["hub-meter", className].filter(Boolean).join(" "))}
       role="meter"
       aria-valuemin={0}
       aria-valuemax={100}
@@ -60,15 +61,15 @@ export function HubMeter({ value, label, className, threshold, passing }: HubMet
       data-part="root"
       data-passing={threshold === undefined || passing === undefined ? undefined : String(passing)}
     >
-      <span data-scope="meter" data-part="track">
-        <span data-scope="meter" data-part="range" style={{ "--p": clamped } as CSSProperties} />
+      <span data-scope="meter" data-part="track" className="hub-has-scope hub-scope-meter hub-has-part hub-part-track">
+        <span data-scope="meter" data-part="range" style={{ "--p": clamped } as CSSProperties} className="hub-has-scope hub-scope-meter hub-has-part hub-part-range" />
       </span>
       {threshold !== undefined && (
         <span
           data-scope="meter"
           data-part="threshold"
           aria-hidden="true"
-          style={{ "--t": unit(threshold) } as CSSProperties}
+          style={{ "--t": unit(threshold) } as CSSProperties} className="hub-has-scope hub-scope-meter hub-has-part hub-part-threshold"
         />
       )}
     </div>

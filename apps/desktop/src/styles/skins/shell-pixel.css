@@ -161,7 +161,7 @@
    SHELL GRID (4.5 "Shell", 9.9): the 84 px skyline bar; nav 288, stage, context 272; the
    2 px dividers are drawn inside the columns (the mockup's border-right / border-left).
    ====================================================================== */
-.hub-exp-pixel [data-scope="shell"][data-part="root"] {
+.hub-exp-pixel .hub-scope-shell.hub-part-root {
   --hub-sysnav-labels: icons;
   --hub-chrome-bg: var(--pixel-bar-1);
   --hub-chrome-hover: var(--pixel-winctl-hover);
@@ -173,7 +173,7 @@
   font: 400 14px/20px var(--hub-font-ui);
 }
 
-.hub-exp-pixel [data-scope="shell"][data-part="layout"][data-layout="pixel"] {
+.hub-exp-pixel .hub-scope-shell.hub-part-layout[data-layout="pixel"] {
   grid-template-columns: var(--hub-layout-nav-w) minmax(0, 1fr) auto;
   grid-template-rows: var(--hub-layout-chrome-h) minmax(0, 1fr);
   grid-template-areas:
@@ -184,17 +184,17 @@
 
 /* Below 900 px the nav column is a drawer over the stage, under the bar (9.8). */
 @container hub-shell (width < 900px) {
-  .hub-exp-pixel [data-scope="shell"][data-part="layout"][data-layout="pixel"] {
+  .hub-exp-pixel .hub-scope-shell.hub-part-layout[data-layout="pixel"] {
     grid-template-columns: 0 minmax(0, 1fr) auto;
   }
 
-  .hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="nav"] {
+  .hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-nav {
     grid-area: 2 / 1 / 3 / -1;
     width: min(var(--hub-layout-nav-w), calc(100% - 48px));
     margin: 0;
   }
 
-  .hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="nav-scrim"] {
+  .hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-nav-scrim {
     grid-area: 2 / 1 / 3 / -1;
   }
 }
@@ -203,7 +203,7 @@
    SKYLINE BAR (the mockup's .bar): sky bands, dither rows, clouds, the cities, then the parts,
    each placed where the mockup draws it.
    ====================================================================== */
-.hub-exp-pixel [data-layout="pixel"] > [data-scope="shell"][data-part="titlebar"] {
+.hub-exp-pixel [data-layout="pixel"] > .hub-scope-shell.hub-part-titlebar {
   position: relative;
   display: block;
   height: var(--hub-layout-chrome-h);
@@ -221,45 +221,45 @@
   );
 }
 
-.hub-exp-pixel [data-scope="skyline"][data-part="art"] {
+.hub-exp-pixel .hub-scope-skyline.hub-part-art {
   position: absolute;
   inset: 0;
   z-index: var(--hub-layer-local-behind);
   pointer-events: none;
 }
 
-.hub-exp-pixel [data-scope="skyline"][data-part="dither"] {
+.hub-exp-pixel .hub-scope-skyline.hub-part-dither {
   position: absolute;
   inset-inline: 0;
   height: calc(2 * var(--hub-px));
   background: repeating-conic-gradient(var(--_a) 0 25%, var(--_b) 0 50%) 0 0 / calc(2 * var(--hub-px)) calc(2 * var(--hub-px));
 }
 
-.hub-exp-pixel [data-scope="skyline"][data-part="dither"][data-band="1"] { top: 14px; --_a: var(--pixel-bar-1); --_b: var(--pixel-bar-2); }
-.hub-exp-pixel [data-scope="skyline"][data-part="dither"][data-band="2"] { top: 30px; --_a: var(--pixel-bar-2); --_b: var(--pixel-bar-3); }
-.hub-exp-pixel [data-scope="skyline"][data-part="dither"][data-band="3"] { top: 42px; --_a: var(--pixel-bar-3); --_b: var(--pixel-bar-4); }
-.hub-exp-pixel [data-scope="skyline"][data-part="dither"][data-band="4"] { top: 52px; --_a: var(--pixel-bar-4); --_b: var(--pixel-bar-5); }
+.hub-exp-pixel .hub-scope-skyline.hub-part-dither[data-band="1"] { top: 14px; --_a: var(--pixel-bar-1); --_b: var(--pixel-bar-2); }
+.hub-exp-pixel .hub-scope-skyline.hub-part-dither[data-band="2"] { top: 30px; --_a: var(--pixel-bar-2); --_b: var(--pixel-bar-3); }
+.hub-exp-pixel .hub-scope-skyline.hub-part-dither[data-band="3"] { top: 42px; --_a: var(--pixel-bar-3); --_b: var(--pixel-bar-4); }
+.hub-exp-pixel .hub-scope-skyline.hub-part-dither[data-band="4"] { top: 52px; --_a: var(--pixel-bar-4); --_b: var(--pixel-bar-5); }
 
-.hub-exp-pixel [data-scope="skyline"][data-part="clouds"] {
+.hub-exp-pixel .hub-scope-skyline.hub-part-clouds {
   position: absolute;
   inset: 0 0 auto;
   height: 60px;
 }
 
-.hub-exp-pixel [data-scope="skyline"][data-part="cloud"] {
+.hub-exp-pixel .hub-scope-skyline.hub-part-cloud {
   position: absolute;
   top: var(--_y);
   left: 0;
 }
 
-.hub-exp-pixel [data-scope="skyline"][data-part="city"] {
+.hub-exp-pixel .hub-scope-skyline.hub-part-city {
   position: absolute;
   left: 0;
   bottom: 0;
 }
 
 /* Sprites and grids: whole pixel units. */
-.hub-exp-pixel span[data-scope="pixel-sprite"] {
+.hub-exp-pixel span.hub-scope-pixel-sprite {
   position: relative;
   display: block;
   flex: none;
@@ -267,7 +267,7 @@
   height: calc(var(--_cells-h) * var(--_unit, 1) * var(--hub-px));
 }
 
-.hub-exp-pixel svg[data-scope="pixel-sprite"] {
+.hub-exp-pixel svg.hub-scope-pixel-sprite {
   position: absolute;
   inset: 0;
   display: block;
@@ -275,13 +275,13 @@
   height: 100%;
 }
 
-.hub-exp-pixel canvas:is([data-scope="pixel-grid"], [data-scope="skyline"], [data-scope="space-header"], [data-scope="voice-stage-decor"], [data-scope="home-hero"], [data-scope="onboarding-stage"]) {
+.hub-exp-pixel canvas:is(.hub-scope-pixel-grid, .hub-scope-skyline, .hub-scope-space-header, .hub-scope-voice-stage-decor, .hub-scope-home-hero, .hub-scope-onboarding-stage) {
   display: block;
   image-rendering: pixelated;
 }
 
 /* The home dome: the wordmark as the Home link (x 12 to 76), its sign on the ground. */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="brand"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-brand {
   position: absolute;
   top: 0;
   left: 12px;
@@ -293,7 +293,7 @@
   padding: 0;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="wordmark"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-wordmark {
   position: relative;
   display: block;
   width: 64px;
@@ -302,22 +302,22 @@
   color: var(--pixel-cream);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="wordmark"] [data-scope="wordmark"][data-part="root"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-wordmark .hub-scope-wordmark.hub-part-root {
   position: absolute;
   inset: 0;
 }
 
-.hub-exp-pixel [data-scope="wordmark"][data-part="root"] {
+.hub-exp-pixel .hub-scope-wordmark.hub-part-root {
   display: inline-flex;
   align-items: flex-end;
 }
 
-.hub-exp-pixel [data-scope="wordmark"][data-part="sign"] {
+.hub-exp-pixel .hub-scope-wordmark.hub-part-sign {
   display: none;
 }
 
 /* The dome stands with its foot 18 px above the bar's bottom (the mockup's `84 - horizonY(44) - 2`). */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="wordmark"][data-part="mark"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-wordmark.hub-part-mark {
   position: absolute;
   left: 50%;
   bottom: 18px;
@@ -325,15 +325,15 @@
   transition: transform var(--hub-motion-micro) steps(2, jump-end);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="wordmark"][data-part="mark"] [data-scope="pixel-sprite"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-wordmark.hub-part-mark .hub-scope-pixel-sprite {
   filter: drop-shadow(var(--hub-px) 0 0 var(--pixel-sprite-drop));
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="wordmark"]:hover [data-part="mark"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-wordmark:hover .hub-part-mark {
   transform: translate(-50%, calc(-1 * var(--hub-px)));
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="wordmark"][data-part="sign"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-wordmark.hub-part-sign {
   position: absolute;
   left: 50%;
   bottom: 5px;
@@ -350,7 +350,7 @@
   white-space: nowrap;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="wordmark"][aria-current="page"] [data-part="sign"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-wordmark[aria-current="page"] .hub-part-sign {
   --_nc: var(--pixel-cream);
   color: var(--pixel-plate-ink);
   background: var(--_nc);
@@ -362,7 +362,7 @@
 }
 
 /* Below 900 px the drawer toggle stands at the bar's start and the dome steps aside for it. */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="brand"] [data-shell-part="drawer-toggle"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-brand [data-shell-part="drawer-toggle"] {
   position: absolute;
   top: 29px;
   left: -8px;
@@ -371,13 +371,13 @@
   color: var(--hub-text-on-chrome);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="brand"]:has([data-shell-part="drawer-toggle"]) [data-part="wordmark"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-brand:has([data-shell-part="drawer-toggle"]) .hub-part-wordmark {
   margin-inline-start: 14px;
   width: 50px;
 }
 
 /* The personal dock (the system navigation) at (94, 18): four 36 x 32 keys on a cream plate. */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="root"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-root {
   --_nc: var(--pixel-dock);
   position: absolute;
   top: 18px;
@@ -393,16 +393,16 @@
     var(--pixel-shelf);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="list"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-list {
   gap: var(--hub-px);
   height: 100%;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="entry"]:is([data-destination="home"], [data-destination="spaces"], [data-destination="settings"]) {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-entry:is([data-destination="home"], [data-destination="spaces"], [data-destination="settings"]) {
   display: none;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="item"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-item {
   justify-content: center;
   width: 36px;
   height: 32px;
@@ -411,16 +411,16 @@
   color: var(--hub-text-secondary);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="item"]:is(:hover, [aria-current="page"]) {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-item:is(:hover, [aria-current="page"]) {
   color: var(--hub-text-primary);
   background: var(--pixel-dock-hover);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="indicator"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-indicator {
   display: none;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="entry"]:is([data-destination="people"], [data-destination="activity"], [data-destination="devices"]) [data-part="item"]::before {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-entry:is([data-destination="people"], [data-destination="activity"], [data-destination="devices"]) .hub-part-item::before {
   content: "";
   position: absolute;
   top: 6px;
@@ -431,12 +431,12 @@
 }
 
 /* The Messages count (`.dock-btn .badge`), the Activity dot (`.dock-btn .dot`). */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="badge"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-badge {
   inset-block-start: 1px;
   inset-inline: auto 1px;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="badge"] [data-scope="badge"][data-part="root"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
   --_nc: var(--pixel-badge);
   min-inline-size: 18px;
   inline-size: auto;
@@ -455,17 +455,17 @@
   letter-spacing: 0.02em;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="badge"] [data-scope="badge"][data-part="label"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-label {
   display: block;
   line-height: 16px;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="entry"][data-destination="activity"] [data-part="badge"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-entry[data-destination="activity"] .hub-part-badge {
   inset-block-start: 6px;
   inset-inline-end: 7px;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="entry"][data-destination="activity"] [data-part="badge"] [data-scope="badge"][data-part="root"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-entry[data-destination="activity"] .hub-part-badge .hub-scope-badge.hub-part-root {
   min-inline-size: 6px;
   inline-size: 6px;
   block-size: 6px;
@@ -474,14 +474,14 @@
   box-shadow: 0 0 0 var(--hub-px) var(--pixel-cream);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="entry"][data-destination="activity"] [data-part="badge"] [data-scope="badge"][data-part="label"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-entry[data-destination="activity"] .hub-part-badge .hub-scope-badge.hub-part-label {
   display: none;
 }
 
 /* ======================================================================
    LANDMARKS (the mockup's .lm): the switcher from x 270, every item placed by its centre.
    ====================================================================== */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="root"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-root {
   position: absolute;
   top: 0;
   left: 270px;
@@ -492,13 +492,13 @@
   pointer-events: none;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="list"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-list {
   display: block;
   height: 100%;
   padding: 0;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="entry"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-entry {
   --_w: 92px;
   position: absolute;
   top: 0;
@@ -508,15 +508,15 @@
   height: var(--hub-layout-chrome-h);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="entry"]:is([data-kind="create"], [data-kind="join"], [data-kind="more"]) {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-entry:is([data-kind="create"], [data-kind="join"], [data-kind="more"]) {
   --_w: 64px;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="entry"][data-overflow] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-entry[data-overflow] {
   visibility: hidden;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="entry"]:is([data-kind="skeleton"], [data-kind="error"]) {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-entry:is([data-kind="skeleton"], [data-kind="error"]) {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -525,14 +525,14 @@
   padding: 0 8px;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="entry"][data-kind="skeleton"] > [data-scope="skeleton"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-entry[data-kind="skeleton"] > .hub-scope-skeleton {
   width: 76px;
   height: 16px;
   margin-top: 58px;
   border-radius: 0;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item {
   position: absolute;
   inset: 0;
   z-index: 2;
@@ -546,13 +546,13 @@
   pointer-events: auto;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"]:is(:hover, :active, [aria-expanded="true"], [aria-current="page"]) {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item:is(:hover, :active, [aria-expanded="true"], [aria-current="page"]) {
   background: none;
   box-shadow: none;
 }
 
 /* The sprite stands on the horizon at its x; hover lifts it one unit in two steps. */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="thumb-frame"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-thumb-frame {
   position: absolute;
   left: 50%;
   bottom: calc(var(--hub-layout-chrome-h) - var(--_horizon));
@@ -561,15 +561,15 @@
   transition: transform var(--hub-motion-micro) steps(2, jump-end);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"]:hover [data-part="thumb-frame"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item:hover .hub-part-thumb-frame {
   transform: translate(-50%, calc(-1 * var(--hub-px)));
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"]:active [data-part="thumb-frame"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item:active .hub-part-thumb-frame {
   transform: translateX(-50%);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="thumb"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-thumb {
   display: block;
   width: auto;
   height: auto;
@@ -579,11 +579,11 @@
   box-shadow: none;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="thumb"] > [data-scope="pixel-sprite"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-thumb > .hub-scope-pixel-sprite {
   filter: drop-shadow(var(--hub-px) 0 0 var(--pixel-sprite-drop));
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="thumb"][data-glyph] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-thumb[data-glyph] {
   display: grid;
   place-items: center;
   width: 36px;
@@ -591,12 +591,12 @@
   color: var(--pixel-cream);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"][data-syncing] [data-part="thumb"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item[data-syncing] .hub-part-thumb {
   opacity: 0.72;
 }
 
 /* The sign (`.lm-lbl`): condensed caps on the ground; the current one a cream plate. */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="label"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-label {
   position: absolute;
   left: 50%;
   bottom: 5px;
@@ -615,11 +615,11 @@
   white-space: nowrap;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"]:hover [data-part="label"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item:hover .hub-part-label {
   color: var(--pixel-sign-hover);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"][aria-current="page"] [data-part="label"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item[aria-current="page"] .hub-part-label {
   --_nc: var(--pixel-cream);
   display: flex;
   color: var(--pixel-plate-ink);
@@ -631,38 +631,38 @@
     var(--hub-px) 0 0 var(--_nc);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"]:is([data-kind="create"], [data-kind="join"]) [data-part="label"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item:is([data-kind="create"], [data-kind="join"]) .hub-part-label {
   color: var(--pixel-sign-action);
 }
 
 /* The crane and the door are buttons: the sign whitens on hover like a landmark's, and a press sets
    the sprite and the sign down one unit (the action colour above would otherwise hide the hover). */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"]:is([data-kind="create"], [data-kind="join"]):hover [data-part="label"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item:is([data-kind="create"], [data-kind="join"]):hover .hub-part-label {
   color: var(--pixel-sign-hover);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"]:is([data-kind="create"], [data-kind="join"]):active [data-part="thumb-frame"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item:is([data-kind="create"], [data-kind="join"]):active .hub-part-thumb-frame {
   transform: translate(-50%, var(--hub-px));
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"]:is([data-kind="create"], [data-kind="join"]):active [data-part="label"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item:is([data-kind="create"], [data-kind="join"]):active .hub-part-label {
   transform: translate(-50%, var(--hub-px));
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="dot"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-dot {
   flex: none;
   width: calc(3 * var(--hub-px));
   height: calc(3 * var(--hub-px));
   background: var(--pixel-cloud-50);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="count"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-count {
   color: var(--pixel-cream);
   font-weight: 700;
 }
 
 /* The mention count (`.badge.ment`): 4 px in from the sprite's end, 6 px above its top. */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="badge"][data-kind="count"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-badge[data-kind="count"] {
   --_nc: var(--pixel-badge);
   position: absolute;
   inset: -6px auto auto calc(100% - 4px);
@@ -684,7 +684,7 @@
 }
 
 /* Voice live here (`.lm-live`): a stepped equaliser on a roof plate. */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="voice"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-voice {
   --_nc: var(--pixel-roof-900);
   position: absolute;
   inset: auto auto 34px calc(50% + 14px);
@@ -703,23 +703,23 @@
     var(--hub-px) 0 0 var(--_nc);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="voice"] > i {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-voice > i {
   width: var(--hub-px);
   height: 8px;
   background: var(--pixel-go);
   transform-origin: bottom;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="voice"] > i:nth-child(1) { height: 4px; }
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="voice"] > i:nth-child(3) { height: 6px; }
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-voice > i:nth-child(1) { height: 4px; }
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-voice > i:nth-child(3) { height: 6px; }
 
 /* "+N": a sign on the ground. */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"][data-switcher-more] [data-part="label"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item[data-switcher-more] .hub-part-label {
   color: var(--pixel-cream);
 }
 
 /* The "you are here" light column (`.beacon`): 56 wide, from the bar's top to the horizon. */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="beacon"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-beacon {
   position: absolute;
   top: 0;
   left: 50%;
@@ -731,36 +731,36 @@
   pointer-events: none;
 }
 
-.hub-exp-pixel [data-scope="switcher"][data-part="beacon-column"] {
+.hub-exp-pixel .hub-scope-switcher.hub-part-beacon-column {
   position: absolute;
   inset: 0;
   clip-path: polygon(38% 0, 62% 0, 100% 100%, 0 100%);
 }
 
-.hub-exp-pixel [data-scope="switcher"][data-part="beacon-bands"] {
+.hub-exp-pixel .hub-scope-switcher.hub-part-beacon-bands {
   position: absolute;
   inset: 0;
 }
 
-.hub-exp-pixel [data-scope="switcher"][data-part="beacon-bands"] > i {
+.hub-exp-pixel .hub-scope-switcher.hub-part-beacon-bands > i {
   position: absolute;
   left: calc(-1 * var(--hub-px));
   right: 0;
 }
 
-.hub-exp-pixel [data-scope="switcher"][data-part="beacon-bands"] > i[data-band="3"] {
+.hub-exp-pixel .hub-scope-switcher.hub-part-beacon-bands > i[data-band="3"] {
   top: 0;
   height: 30%;
   background: conic-gradient(from 90deg at var(--hub-px) var(--hub-px), var(--pixel-beacon) 25%, transparent 0) 0 0 / calc(2 * var(--hub-px)) calc(2 * var(--hub-px));
 }
 
-.hub-exp-pixel [data-scope="switcher"][data-part="beacon-bands"] > i[data-band="2"] {
+.hub-exp-pixel .hub-scope-switcher.hub-part-beacon-bands > i[data-band="2"] {
   top: 30%;
   height: 32%;
   background: repeating-conic-gradient(var(--pixel-beacon) 0 25%, transparent 0 50%) 0 0 / calc(2 * var(--hub-px)) calc(2 * var(--hub-px));
 }
 
-.hub-exp-pixel [data-scope="switcher"][data-part="beacon-bands"] > i[data-band="1"] {
+.hub-exp-pixel .hub-scope-switcher.hub-part-beacon-bands > i[data-band="1"] {
   top: 62%;
   bottom: 0;
   background: conic-gradient(from 90deg at var(--hub-px) var(--hub-px), transparent 25%, var(--pixel-beacon) 0) 0 0 / calc(2 * var(--hub-px)) calc(2 * var(--hub-px));
@@ -769,7 +769,7 @@
 /* ======================================================================
    THE BAR'S RIGHT: the search plate, the status sign on the ground, the window controls.
    ====================================================================== */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="search-pill"][data-part="root"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-search-pill.hub-part-root {
   --_nc: var(--pixel-dock);
   position: absolute;
   top: 18px;
@@ -794,30 +794,30 @@
   font: 400 13px/20px var(--hub-font-ui);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="search-pill"][data-part="root"]:hover {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-search-pill.hub-part-root:hover {
   --_nc: var(--pixel-dock-hover);
   background: var(--pixel-dock-hover);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="search-pill"][data-part="icon"] svg {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-search-pill.hub-part-icon svg {
   width: 14px;
   height: 14px;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="search-pill"][data-part="placeholder"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-search-pill.hub-part-placeholder {
   flex: 1 1 auto;
   min-width: 0;
   color: inherit;
   font: inherit;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="search-pill"][data-part="kbd"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-search-pill.hub-part-kbd {
   display: flex;
   align-items: center;
   margin-left: auto;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="search-pill"] [data-scope="kbd"][data-part="root"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-search-pill .hub-scope-kbd.hub-part-root {
   gap: 1ch;
   height: 16px;
   padding: 0 4px;
@@ -830,7 +830,7 @@
   font-variant-ligatures: none;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="search-pill"] [data-scope="kbd"]:is([data-part="key"], [data-part="separator"]) {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-search-pill .hub-scope-kbd:is(.hub-part-key, .hub-part-separator) {
   min-width: 0;
   height: auto;
   padding: 0;
@@ -841,13 +841,13 @@
   font: inherit;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="search-pill"] [data-scope="kbd"][data-part="separator"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-search-pill .hub-scope-kbd.hub-part-separator {
   display: none;
 }
 
 /* The status sign (`.net-sign`): four green bars, the last blinking (ambient), and the word. The
    bars turn amber (`.sigbars.amber`) while it connects or is limited, and tower red on a refusal. */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="status"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-status {
   position: absolute;
   right: 18px;
   bottom: 5px;
@@ -855,7 +855,7 @@
   height: 16px;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="status-pill"]:is([data-part="root"], [data-part="sizer"]) {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-status-pill:is(.hub-part-root, .hub-part-sizer) {
   gap: 7px;
   height: 16px;
   max-width: none;
@@ -867,34 +867,34 @@
   text-transform: uppercase;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="status-pill"][data-part="root"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-status-pill.hub-part-root {
   --_dot: var(--pixel-go);
   color: var(--pixel-cream);
   background: none;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="status-pill"][data-part="root"]:is([data-tone="pending"], [data-tone="warning"]) {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-status-pill.hub-part-root:is([data-tone="pending"], [data-tone="warning"]) {
   --_dot: var(--pixel-amber);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="status-pill"][data-part="root"][data-tone="danger"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-status-pill.hub-part-root[data-tone="danger"] {
   --_dot: var(--pixel-stop);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="status-pill"][data-part="root"]:is(:hover, :active) {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-status-pill.hub-part-root:is(:hover, :active) {
   color: var(--pixel-sign-hover);
   background: none;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="status-pill"][data-part="label"],
-.hub-exp-pixel [data-layout="pixel"] [data-scope="status-pill"][data-part="label"] > * {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-status-pill.hub-part-label,
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-status-pill.hub-part-label > * {
   font: 700 12px/16px var(--hub-font-label);
   font-stretch: 87.5%;
   letter-spacing: 0.07em;
   text-transform: uppercase;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="status-pill"][data-part="indicator"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-status-pill.hub-part-indicator {
   display: flex;
   align-items: flex-end;
   justify-content: flex-end;
@@ -906,7 +906,7 @@
     linear-gradient(var(--_dot) 0 0) 8px 100% / var(--hub-px) 8px no-repeat;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="status-pill"][data-part="dot"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-status-pill.hub-part-dot {
   width: var(--hub-px);
   height: 10px;
   border-radius: 0;
@@ -914,7 +914,7 @@
 }
 
 /* The window controls (`.winctl`): 46 x 32 at the bar's top end. */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="window-controls"][data-part="root"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-window-controls.hub-part-root {
   position: absolute;
   top: 0;
   right: 0;
@@ -922,16 +922,16 @@
   height: 32px;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="window-controls"]:is([data-part="minimize"], [data-part="maximize"], [data-part="close"]) {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close) {
   height: 32px;
   color: var(--hub-text-on-chrome);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="window-controls"]:is([data-part="minimize"], [data-part="maximize"]):is(:hover, :active) {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize):is(:hover, :active) {
   background: var(--pixel-winctl-hover);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="window-controls"][data-part="close"]:hover {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-window-controls.hub-part-close:hover {
   color: var(--hub-danger-fill-fg);
   background: var(--hub-danger-fill);
 }
@@ -940,29 +940,29 @@
    NAV COLUMN (the mockup's .side): pale sky, a 2 px rule at its end; the place header, the
    channels, then the footer (the voice deck and you).
    ====================================================================== */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="nav"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-nav {
   border-inline-end: var(--hub-line-width) solid var(--hub-line-subtle);
   background: var(--hub-surface-nav);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="nav-surface"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-nav-surface {
   border-radius: 0;
   background: none;
   box-shadow: none;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="nav-footer"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-nav-footer {
   gap: 0;
   padding: 0;
 }
 
 /* The voice deck sits 10 px in from the column's sides and 8 px above you (`.deck` margin). */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="voice-slot"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-voice-slot {
   margin: 0 10px 8px;
 }
 
 /* You (`.me`): 60 px on the sunken surface under a 2 px rule, the sprite 36, the keys 32. */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="root"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-root {
   gap: 10px;
   min-height: 60px;
   height: 60px;
@@ -974,18 +974,18 @@
 }
 
 /* The mockup's "you" line is the name and the status; the node id is the profile's. */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="node"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-node {
   display: none;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="root"] > [data-scope="avatar"][data-part="root"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-root > .hub-scope-avatar.hub-part-root {
   inline-size: 36px;
   block-size: 36px;
   background: none;
 }
 
 /* The presence square sits on the sprite's corner (the sprite is centred in the 60 px strip). */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="presence"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-presence {
   width: 10px;
   height: 10px;
   margin: 0 -3px 9px 0;
@@ -997,29 +997,29 @@
     var(--hub-px) 0 0 var(--hub-surface-sunken);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="presence"][data-presence="online"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-presence[data-presence="online"] {
   background: var(--pixel-go);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="text"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-text {
   line-height: 17px;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="name"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-name {
   color: var(--hub-text-primary);
   font: 600 14px/17px var(--hub-font-ui);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="secondary"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-secondary {
   color: var(--pixel-ink-500);
   font: 400 12px/17px var(--hub-font-ui);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="actions"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-actions {
   gap: var(--hub-px);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="actions"] [data-scope="icon-button"][data-part="root"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-actions .hub-scope-icon-button.hub-part-root {
   --_nc: var(--hub-surface-nav-hover);
   inline-size: 32px;
   block-size: 32px;
@@ -1027,7 +1027,7 @@
   color: var(--pixel-ink-600);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="actions"] [data-scope="icon-button"][data-part="root"]:hover {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-actions .hub-scope-icon-button.hub-part-root:hover {
   color: var(--hub-text-primary);
   background: var(--hub-surface-nav-hover);
   box-shadow:
@@ -1037,7 +1037,7 @@
     var(--hub-px) 0 0 var(--_nc);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="actions"] svg {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-actions svg {
   width: 18px;
   height: 18px;
 }
@@ -1045,19 +1045,19 @@
 /* ======================================================================
    PLACE HEADER (SpaceHeader; the mockup's .place and .place-meta).
    ====================================================================== */
-.hub-exp-pixel [data-scope="space-nav"][data-part="header"] {
+.hub-exp-pixel .hub-scope-space-nav.hub-part-header {
   position: relative;
   display: block;
   padding: 0;
 }
 
-.hub-exp-pixel [data-scope="space-header"][data-part="root"] {
+.hub-exp-pixel .hub-scope-space-header.hub-part-root {
   display: block;
   min-height: 0;
   padding: 0;
 }
 
-.hub-exp-pixel [data-scope="space-header"][data-part="place"] {
+.hub-exp-pixel .hub-scope-space-header.hub-part-place {
   position: relative;
   height: 136px;
   overflow: hidden;
@@ -1065,7 +1065,7 @@
 }
 
 /* Hard-cell 8 x 24 dither edge, with no image request under the native CSP. */
-.hub-exp-pixel [data-scope="space-header"][data-part="art"] {
+.hub-exp-pixel .hub-scope-space-header.hub-part-art {
   position: absolute;
   inset: 0 0 -1px;
   background-repeat: no-repeat;
@@ -1083,14 +1083,14 @@
     repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 8px) left bottom 4px / 8px 4px repeat-x;
 }
 
-.hub-exp-pixel [data-scope="space-header"][data-part="scene"] {
+.hub-exp-pixel .hub-scope-space-header.hub-part-scene {
   position: absolute;
   left: -6px;
   bottom: 0;
 }
 
 /* By night the artworks dim under the night sky's colour (a static wash under the plate). */
-.hub-look-pixel-dark [data-scope="space-header"][data-part="place"]::after {
+.hub-look-pixel-dark .hub-scope-space-header.hub-part-place::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -1099,7 +1099,7 @@
 }
 
 /* The place plate (`.place-plate.pfs`): cream, framed in ink on a shelf, the name in Monda 19. */
-.hub-exp-pixel [data-scope="space-header"][data-part="plate"] {
+.hub-exp-pixel .hub-scope-space-header.hub-part-plate {
   --_fc: var(--pixel-plate-ink);
   position: absolute;
   left: 14px;
@@ -1124,12 +1124,12 @@
 }
 
 /* Hovered, the plate stays a cream plate (lighter), so its ink name reads by day and by night. */
-.hub-exp-pixel button[data-scope="space-header"][data-part="plate"]:is(:hover, :active) {
+.hub-exp-pixel button.hub-scope-space-header.hub-part-plate:is(:hover, :active) {
   color: var(--pixel-plate-ink);
   background: var(--pixel-cloud-50);
 }
 
-.hub-exp-pixel [data-scope="space-header"][data-part="name"] {
+.hub-exp-pixel .hub-scope-space-header.hub-part-name {
   flex: 0 1 auto;
   min-width: 0;
   margin: 0;
@@ -1141,12 +1141,12 @@
   text-overflow: ellipsis;
 }
 
-.hub-exp-pixel [data-scope="space-header"][data-part="chevron"] {
+.hub-exp-pixel .hub-scope-space-header.hub-part-chevron {
   flex: none;
 }
 
 /* The refresh sign: only while it is true. */
-.hub-exp-pixel [data-scope="space-header"][data-part="sign"] {
+.hub-exp-pixel .hub-scope-space-header.hub-part-sign {
   --_nc: var(--pixel-cream);
   position: absolute;
   top: 12px;
@@ -1170,7 +1170,7 @@
   text-transform: uppercase;
 }
 
-.hub-exp-pixel [data-scope="space-header"][data-part="retry"] {
+.hub-exp-pixel .hub-scope-space-header.hub-part-retry {
   padding: 0;
   border: 0;
   color: var(--hub-attention-ink);
@@ -1183,7 +1183,7 @@
 }
 
 /* The meta line (`.place-meta`): online, members, and E2E at its end. */
-.hub-exp-pixel [data-scope="space-header"][data-part="meta"] {
+.hub-exp-pixel .hub-scope-space-header.hub-part-meta {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1194,26 +1194,26 @@
   font: 400 12px/20px var(--hub-font-ui);
 }
 
-.hub-exp-pixel [data-scope="space-header"][data-part="meta"] b {
+.hub-exp-pixel .hub-scope-space-header.hub-part-meta b {
   color: var(--hub-text-secondary);
   font-weight: 600;
 }
 
-.hub-exp-pixel [data-scope="space-header"][data-part="online-dot"] {
+.hub-exp-pixel .hub-scope-space-header.hub-part-online-dot {
   width: 8px;
   height: 8px;
   flex: none;
   background: var(--pixel-go);
 }
 
-.hub-exp-pixel [data-scope="space-header"][data-part="sep"] {
+.hub-exp-pixel .hub-scope-space-header.hub-part-sep {
   width: var(--hub-px);
   height: var(--hub-px);
   flex: none;
   background: var(--hub-text-disabled);
 }
 
-.hub-exp-pixel [data-scope="space-header"][data-part="e2ee"] {
+.hub-exp-pixel .hub-scope-space-header.hub-part-e2ee {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -1223,7 +1223,7 @@
 }
 
 /* The screen's own member count stands in the meta line while the header has no facts. */
-.hub-exp-pixel [data-scope="space-nav"][data-part="count"] {
+.hub-exp-pixel .hub-scope-space-nav.hub-part-count {
   position: absolute;
   top: 144px;
   left: 16px;
@@ -1232,26 +1232,26 @@
   font: 400 12px/20px var(--hub-font-ui);
 }
 
-.hub-exp-pixel [data-scope="space-nav"][data-part="header"]:has([data-scope="space-header"][data-members]) > [data-part="count"] {
+.hub-exp-pixel .hub-scope-space-nav.hub-part-header:has(.hub-scope-space-header[data-members]) > .hub-part-count {
   display: none;
 }
 
 /* ======================================================================
    STAGE AND CONTEXT (the mockup's .main and .peers).
    ====================================================================== */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="stage"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-stage {
   border-radius: 0;
   background: var(--pixel-surface-chat);
   box-shadow: none;
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="context"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-context {
   border-inline-start: var(--hub-line-width) solid var(--hub-line-subtle);
   background: var(--hub-surface-aside);
 }
 
 /* The rule is inside the column's 272 px: the docked sheet gives it one unit. */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="context"] > [data-scope="sheet"][data-part="content"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-context > .hub-scope-sheet.hub-part-content {
   width: calc(var(--hub-sheet-width, var(--hub-layout-aside-w)) - var(--hub-line-width));
   border-radius: 0;
   box-shadow: none;
@@ -1260,11 +1260,11 @@
 /* ======================================================================
    CHANNEL START (ChannelStart; the mockup's .chstart).
    ====================================================================== */
-.hub-exp-pixel [data-scope="channel-start"][data-part="root"] {
+.hub-exp-pixel .hub-scope-channel-start.hub-part-root {
   display: block;
 }
 
-.hub-exp-pixel [data-scope="channel-start"][data-part="art"] {
+.hub-exp-pixel .hub-scope-channel-start.hub-part-art {
   --_fc: var(--hub-text-primary);
   display: grid;
   place-items: end center;
@@ -1287,14 +1287,14 @@
     var(--pixel-shelf-start);
 }
 
-.hub-exp-pixel [data-scope="channel-start"][data-part="title"] {
+.hub-exp-pixel .hub-scope-channel-start.hub-part-title {
   margin: 0 0 4px;
   color: var(--hub-text-primary);
   font: 700 24px/30px var(--hub-font-display);
   letter-spacing: -0.01em;
 }
 
-.hub-exp-pixel [data-scope="channel-start"][data-part="body"] {
+.hub-exp-pixel .hub-scope-channel-start.hub-part-body {
   max-width: 560px;
   margin: 0;
   color: var(--pixel-ink-500);
@@ -1304,7 +1304,7 @@
 /* ======================================================================
    VOICE ROOFTOP (VoiceStageDecor; the mockup's .vstage).
    ====================================================================== */
-.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="root"] {
+.hub-exp-pixel .hub-scope-voice-stage-decor.hub-part-root {
   position: absolute;
   inset: 0;
   overflow: hidden;
@@ -1318,36 +1318,36 @@
   );
 }
 
-.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="dither"] {
+.hub-exp-pixel .hub-scope-voice-stage-decor.hub-part-dither {
   position: absolute;
   inset-inline: 0;
   height: calc(2 * var(--hub-px));
   background: repeating-conic-gradient(var(--_a) 0 25%, var(--_b) 0 50%) 0 0 / calc(4 * var(--hub-px)) calc(4 * var(--hub-px));
 }
 
-.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="dither"][data-band="1"] { top: 118px; --_a: var(--pixel-stage-1); --_b: var(--pixel-stage-2); }
-.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="dither"][data-band="2"] { top: 238px; --_a: var(--pixel-stage-2); --_b: var(--pixel-stage-3); }
-.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="dither"][data-band="3"] { top: 378px; --_a: var(--pixel-stage-3); --_b: var(--pixel-stage-4); }
-.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="dither"][data-band="4"] { top: 518px; --_a: var(--pixel-stage-4); --_b: var(--pixel-stage-5); }
+.hub-exp-pixel .hub-scope-voice-stage-decor.hub-part-dither[data-band="1"] { top: 118px; --_a: var(--pixel-stage-1); --_b: var(--pixel-stage-2); }
+.hub-exp-pixel .hub-scope-voice-stage-decor.hub-part-dither[data-band="2"] { top: 238px; --_a: var(--pixel-stage-2); --_b: var(--pixel-stage-3); }
+.hub-exp-pixel .hub-scope-voice-stage-decor.hub-part-dither[data-band="3"] { top: 378px; --_a: var(--pixel-stage-3); --_b: var(--pixel-stage-4); }
+.hub-exp-pixel .hub-scope-voice-stage-decor.hub-part-dither[data-band="4"] { top: 518px; --_a: var(--pixel-stage-4); --_b: var(--pixel-stage-5); }
 
-.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="clouds"] {
+.hub-exp-pixel .hub-scope-voice-stage-decor.hub-part-clouds {
   position: absolute;
   inset: 0;
 }
 
-.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="cloud"] {
+.hub-exp-pixel .hub-scope-voice-stage-decor.hub-part-cloud {
   position: absolute;
   top: var(--_y);
   left: 0;
 }
 
-.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="rooftop"] {
+.hub-exp-pixel .hub-scope-voice-stage-decor.hub-part-rooftop {
   position: absolute;
   left: 0;
   bottom: 0;
 }
 
-.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="festoon"] {
+.hub-exp-pixel .hub-scope-voice-stage-decor.hub-part-festoon {
   position: absolute;
   top: 0;
   left: 0;
@@ -1355,7 +1355,7 @@
   height: 90px;
 }
 
-.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="string"] {
+.hub-exp-pixel .hub-scope-voice-stage-decor.hub-part-string {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -1363,12 +1363,12 @@
   fill: var(--pixel-festoon);
 }
 
-.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="bulbs"] {
+.hub-exp-pixel .hub-scope-voice-stage-decor.hub-part-bulbs {
   position: absolute;
   inset: 0;
 }
 
-.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="bulb"] {
+.hub-exp-pixel .hub-scope-voice-stage-decor.hub-part-bulb {
   position: absolute;
   left: calc(var(--_x) * var(--hub-px));
   top: calc(var(--_y) * var(--hub-px));
@@ -1382,7 +1382,7 @@
    ====================================================================== */
 
 /* The speaking ring (`.ring`, `.bring`): a gap in the surface colour and a staircase green ring. */
-.hub-exp-pixel [data-scope="avatar"][data-part="ring"] {
+.hub-exp-pixel .hub-scope-avatar.hub-part-ring {
   --_g: var(--_ring-gap, var(--hub-surface-nav));
   --_r: var(--pixel-go);
   inset: 0;
@@ -1391,7 +1391,7 @@
   opacity: 0;
 }
 
-.hub-exp-pixel [data-scope="avatar"][data-part="ring"][data-state="on"] {
+.hub-exp-pixel .hub-scope-avatar.hub-part-ring[data-state="on"] {
   opacity: 1;
   box-shadow:
     0 calc(-1 * var(--hub-px)) 0 var(--_g),
@@ -1408,7 +1408,7 @@
     calc(2 * var(--hub-px)) 0 0 var(--_r);
 }
 
-.hub-exp-pixel [data-scope="avatar"][data-part="ring"][data-stage][data-state="on"] {
+.hub-exp-pixel .hub-scope-avatar.hub-part-ring[data-stage][data-state="on"] {
   --_g: var(--hub-surface-raised);
   box-shadow:
     0 calc(-2 * var(--hub-px)) 0 var(--_g),
@@ -1425,14 +1425,14 @@
     calc(4 * var(--hub-px)) 0 0 var(--_r);
 }
 
-.hub-exp-pixel [data-scope="avatar"][data-part="ring-outer"] {
+.hub-exp-pixel .hub-scope-avatar.hub-part-ring-outer {
   position: absolute;
   inset: 0;
   pointer-events: none;
   opacity: 0;
 }
 
-.hub-exp-pixel [data-scope="avatar"][data-part="ring-outer"][data-state="on"] {
+.hub-exp-pixel .hub-scope-avatar.hub-part-ring-outer[data-state="on"] {
   --_r: var(--hub-voice-speaking-glow);
   opacity: 1;
   box-shadow:
@@ -1447,34 +1447,34 @@
 }
 
 /* The arrival (`.dither-in`, `.flash`): three dither covers in the page's colour, a cream wash. */
-.hub-exp-pixel [data-scope="message-group"][data-part="group"] {
+.hub-exp-pixel .hub-scope-message-group.hub-part-group {
   isolation: isolate;
 }
 
-.hub-exp-pixel [data-scope="pixel-arrival"] {
+.hub-exp-pixel .hub-scope-pixel-arrival {
   position: absolute;
   inset: 0;
   pointer-events: none;
 }
 
-.hub-exp-pixel [data-scope="pixel-arrival"][data-part="flash"] {
+.hub-exp-pixel .hub-scope-pixel-arrival.hub-part-flash {
   z-index: -1;
   background: var(--pixel-flash);
 }
 
-.hub-exp-pixel [data-scope="pixel-arrival"][data-part="cover"] {
+.hub-exp-pixel .hub-scope-pixel-arrival.hub-part-cover {
   z-index: 1;
   background: var(--pixel-surface-chat);
   opacity: 0;
 }
 
 /* Cover 1 hides all but the 25 % dots, cover 2 all but 50 %, cover 3 all but 75 %. */
-.hub-exp-pixel [data-scope="pixel-arrival"][data-cover="1"] { -webkit-mask: var(--pixel-m75); mask: var(--pixel-m75); }
-.hub-exp-pixel [data-scope="pixel-arrival"][data-cover="2"] { -webkit-mask: var(--pixel-m50-inverse); mask: var(--pixel-m50-inverse); }
-.hub-exp-pixel [data-scope="pixel-arrival"][data-cover="3"] { -webkit-mask: var(--pixel-m25); mask: var(--pixel-m25); }
+.hub-exp-pixel .hub-scope-pixel-arrival[data-cover="1"] { -webkit-mask: var(--pixel-m75); mask: var(--pixel-m75); }
+.hub-exp-pixel .hub-scope-pixel-arrival[data-cover="2"] { -webkit-mask: var(--pixel-m50-inverse); mask: var(--pixel-m50-inverse); }
+.hub-exp-pixel .hub-scope-pixel-arrival[data-cover="3"] { -webkit-mask: var(--pixel-m25); mask: var(--pixel-m25); }
 
 /* The frame (`.pfs`, `.pc2`): one unit outside the box on a two-unit shelf, inner corner pixels. */
-.hub-exp-pixel [data-scope="frame"][data-part="root"][data-frame="pixel"] {
+.hub-exp-pixel .hub-scope-frame.hub-part-root[data-frame="pixel"] {
   --_fc: var(--hub-text-primary);
   position: relative;
   box-shadow:
@@ -1485,7 +1485,7 @@
     var(--pixel-shelf);
 }
 
-.hub-exp-pixel [data-scope="frame"][data-part="corners"] {
+.hub-exp-pixel .hub-scope-frame.hub-part-corners {
   position: absolute;
   inset: 0;
   z-index: 3;
@@ -1498,7 +1498,7 @@
 }
 
 /* The dither texture: the ink through the 50 % mask over whatever is under it. */
-.hub-exp-pixel [data-scope="texture"][data-part="root"][data-kind="dither"] {
+.hub-exp-pixel .hub-scope-texture.hub-part-root[data-kind="dither"] {
   position: absolute;
   inset: 0;
   pointer-events: none;
@@ -1508,19 +1508,19 @@
   mask: var(--pixel-m50);
 }
 
-.hub-exp-pixel [data-scope="empty-art"][data-part="image"] {
+.hub-exp-pixel .hub-scope-empty-art.hub-part-image {
   image-rendering: pixelated;
 }
 
 /* The link map: wires one unit wide, sprite nodes, 2 x 2 packets. */
-.hub-exp-pixel [data-scope="link-map"][data-part="root"] {
+.hub-exp-pixel .hub-scope-link-map.hub-part-root {
   position: relative;
   width: 238px;
   height: 156px;
   margin: 0;
 }
 
-.hub-exp-pixel [data-scope="link-map"][data-part="wires"] {
+.hub-exp-pixel .hub-scope-link-map.hub-part-wires {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -1528,34 +1528,34 @@
   overflow: visible;
 }
 
-.hub-exp-pixel [data-scope="link-map"][data-part="edge"] {
+.hub-exp-pixel .hub-scope-link-map.hub-part-edge {
   stroke: var(--hub-link-direct);
   stroke-width: var(--hub-px);
   stroke-dasharray: none;
 }
 
-.hub-exp-pixel [data-scope="link-map"][data-part="edge"][data-path="relayed"] {
+.hub-exp-pixel .hub-scope-link-map.hub-part-edge[data-path="relayed"] {
   stroke: var(--hub-link-relay);
   stroke-dasharray: var(--hub-px) var(--hub-px);
 }
 
-.hub-exp-pixel [data-scope="link-map"][data-part="edge"][data-path="connecting"] {
+.hub-exp-pixel .hub-scope-link-map.hub-part-edge[data-path="connecting"] {
   stroke: var(--hub-link-unknown);
   stroke-dasharray: var(--hub-px) calc(2 * var(--hub-px));
 }
 
 /* A link that reports no path (a device): a plain grey wire, never go green. */
-.hub-exp-pixel [data-scope="link-map"][data-part="edge"][data-path="unknown"] {
+.hub-exp-pixel .hub-scope-link-map.hub-part-edge[data-path="unknown"] {
   stroke: var(--hub-link-unknown);
 }
 
-.hub-exp-pixel [data-scope="link-map"]:is([data-part="nodes"], [data-part="packets"]) {
+.hub-exp-pixel .hub-scope-link-map:is(.hub-part-nodes, .hub-part-packets) {
   position: absolute;
   inset: 0;
 }
 
-.hub-exp-pixel [data-scope="link-map"][data-part="node"],
-.hub-exp-pixel [data-scope="link-map"][data-part="more"] {
+.hub-exp-pixel .hub-scope-link-map.hub-part-node,
+.hub-exp-pixel .hub-scope-link-map.hub-part-more {
   position: absolute;
   left: var(--_x);
   top: var(--_y);
@@ -1566,15 +1566,15 @@
 }
 
 /* A device that is not active, or a peer that just left: dimmed; a conflict wears the danger colour. */
-.hub-exp-pixel [data-scope="link-map"][data-part="node"]:is([data-state="revoked"], [data-state="inactive"]) {
+.hub-exp-pixel .hub-scope-link-map.hub-part-node:is([data-state="revoked"], [data-state="inactive"]) {
   opacity: 0.45;
 }
 
-.hub-exp-pixel [data-scope="link-map"][data-part="node"][data-state="conflict"] [data-part="label"] {
+.hub-exp-pixel .hub-scope-link-map.hub-part-node[data-state="conflict"] .hub-part-label {
   color: var(--hub-danger);
 }
 
-.hub-exp-pixel [data-scope="link-map"][data-part="node"][data-kind="self"] > [data-scope="pixel-sprite"] {
+.hub-exp-pixel .hub-scope-link-map.hub-part-node[data-kind="self"] > .hub-scope-pixel-sprite {
   box-shadow:
     0 calc(-1 * var(--hub-px)) 0 var(--hub-text-primary),
     0 var(--hub-px) 0 var(--hub-text-primary),
@@ -1582,8 +1582,8 @@
     var(--hub-px) 0 0 var(--hub-text-primary);
 }
 
-.hub-exp-pixel [data-scope="link-map"][data-part="label"],
-.hub-exp-pixel [data-scope="link-map"][data-part="more"] {
+.hub-exp-pixel .hub-scope-link-map.hub-part-label,
+.hub-exp-pixel .hub-scope-link-map.hub-part-more {
   max-width: 72px;
   overflow: hidden;
   color: var(--hub-text-secondary);
@@ -1595,7 +1595,7 @@
   text-overflow: ellipsis;
 }
 
-.hub-exp-pixel [data-scope="link-map"][data-part="packet"] {
+.hub-exp-pixel .hub-scope-link-map.hub-part-packet {
   position: absolute;
   top: 0;
   left: 0;
@@ -1606,7 +1606,7 @@
 }
 
 /* The peek (SpacePeek): a card 248 wide, the sprite on a mini sky band. */
-.hub-exp-pixel [data-scope="space-peek"][data-part="root"][data-decor-host="pixel"] {
+.hub-exp-pixel .hub-scope-space-peek.hub-part-root[data-decor-host="pixel"] {
   display: grid;
   gap: 4px;
   width: 248px;
@@ -1615,7 +1615,7 @@
   background: var(--hub-surface-overlay);
 }
 
-.hub-exp-pixel [data-scope="space-peek"][data-part="art"] {
+.hub-exp-pixel .hub-scope-space-peek.hub-part-art {
   display: grid;
   place-items: end center;
   height: 112px;
@@ -1629,12 +1629,12 @@
   );
 }
 
-.hub-exp-pixel [data-scope="space-peek"][data-part="name"] {
+.hub-exp-pixel .hub-scope-space-peek.hub-part-name {
   margin: 6px 12px 0;
   font: 700 17px/24px var(--hub-font-display);
 }
 
-.hub-exp-pixel [data-scope="space-peek"][data-part="facts"] {
+.hub-exp-pixel .hub-scope-space-peek.hub-part-facts {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 10px;
@@ -1651,13 +1651,13 @@
 /* ======================================================================
    HOME HERO AND ONBOARDING STAGE (4.5.1).
    ====================================================================== */
-.hub-exp-pixel [data-scope="home-hero"][data-part="root"] {
+.hub-exp-pixel .hub-scope-home-hero.hub-part-root {
   position: relative;
   min-height: 200px;
   overflow: hidden;
 }
 
-.hub-exp-pixel [data-scope="home-hero"][data-part="art"] {
+.hub-exp-pixel .hub-scope-home-hero.hub-part-art {
   position: absolute;
   inset: 0;
   overflow: hidden;
@@ -1666,7 +1666,7 @@
 
 /* The plate is cream by day and night: everything on it reads in the plate's ink, so the page's
    near-white text tokens never land on it (the name, and whatever Home places beside it). */
-.hub-exp-pixel [data-scope="home-hero"][data-part="content"] {
+.hub-exp-pixel .hub-scope-home-hero.hub-part-content {
   --_fc: var(--pixel-plate-ink);
   --hub-text-primary: var(--pixel-plate-ink);
   --hub-text-body: var(--pixel-plate-ink);
@@ -1689,20 +1689,20 @@
     var(--pixel-shelf);
 }
 
-.hub-exp-pixel [data-scope="onboarding-stage"][data-part="place"] {
+.hub-exp-pixel .hub-scope-onboarding-stage.hub-part-place {
   position: absolute;
   inset: 0;
   overflow: hidden;
   background: var(--pixel-place) center / cover no-repeat;
 }
 
-.hub-exp-pixel [data-scope="onboarding-stage"][data-part="clouds"] {
+.hub-exp-pixel .hub-scope-onboarding-stage.hub-part-clouds {
   position: absolute;
   inset: 0;
   overflow: hidden;
 }
 
-.hub-exp-pixel [data-scope="onboarding-stage"][data-part="cloud"] {
+.hub-exp-pixel .hub-scope-onboarding-stage.hub-part-cloud {
   position: absolute;
   top: var(--_y);
   left: 0;
@@ -1711,13 +1711,13 @@
 /* ======================================================================
    PORTAL: the worker's canvas; the travel card (`.pcard.pf`) and its dithered copies.
    ====================================================================== */
-.hub-exp-pixel [data-scope="pixel-portal"][data-part="canvas"] {
+.hub-exp-pixel .hub-scope-pixel-portal.hub-part-canvas {
   position: absolute;
   inset: auto;
   display: block;
 }
 
-.hub-exp-pixel [data-scope="pixel-portal"][data-part="card"] {
+.hub-exp-pixel .hub-scope-pixel-portal.hub-part-card {
   --_fc: var(--pixel-plate-ink);
   position: absolute;
   inset: auto;
@@ -1734,11 +1734,11 @@
     var(--pixel-card-drop);
 }
 
-.hub-exp-pixel [data-scope="pixel-portal"][data-part="card"][data-mask="25"] { -webkit-mask: var(--pixel-m25); mask: var(--pixel-m25); }
-.hub-exp-pixel [data-scope="pixel-portal"][data-part="card"][data-mask="50"] { -webkit-mask: var(--pixel-m50); mask: var(--pixel-m50); }
-.hub-exp-pixel [data-scope="pixel-portal"][data-part="card"][data-mask="75"] { -webkit-mask: var(--pixel-m75); mask: var(--pixel-m75); }
+.hub-exp-pixel .hub-scope-pixel-portal.hub-part-card[data-mask="25"] { -webkit-mask: var(--pixel-m25); mask: var(--pixel-m25); }
+.hub-exp-pixel .hub-scope-pixel-portal.hub-part-card[data-mask="50"] { -webkit-mask: var(--pixel-m50); mask: var(--pixel-m50); }
+.hub-exp-pixel .hub-scope-pixel-portal.hub-part-card[data-mask="75"] { -webkit-mask: var(--pixel-m75); mask: var(--pixel-m75); }
 
-.hub-exp-pixel [data-scope="pixel-portal"][data-part="kicker"] {
+.hub-exp-pixel .hub-scope-pixel-portal.hub-part-kicker {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1750,11 +1750,11 @@
   text-transform: uppercase;
 }
 
-.hub-exp-pixel [data-scope="pixel-portal"][data-part="from"] {
+.hub-exp-pixel .hub-scope-pixel-portal.hub-part-from {
   color: var(--pixel-plate-ink-3);
 }
 
-.hub-exp-pixel [data-scope="pixel-portal"][data-part="icon"] {
+.hub-exp-pixel .hub-scope-pixel-portal.hub-part-icon {
   width: 12px;
   height: 12px;
   flex: none;
@@ -1765,14 +1765,14 @@
   stroke-linejoin: round;
 }
 
-.hub-exp-pixel [data-scope="pixel-portal"][data-part="title"] {
+.hub-exp-pixel .hub-scope-pixel-portal.hub-part-title {
   display: flex;
   align-items: flex-end;
   gap: 10px;
   margin: 6px 0 10px;
 }
 
-.hub-exp-pixel [data-scope="pixel-portal"][data-part="sprite"] {
+.hub-exp-pixel .hub-scope-pixel-portal.hub-part-sprite {
   --_nc: var(--pixel-card-sprite);
   display: grid;
   place-items: end center;
@@ -1787,13 +1787,13 @@
     var(--hub-px) 0 0 var(--_nc);
 }
 
-.hub-exp-pixel [data-scope="pixel-portal"][data-part="sprite"] > svg {
+.hub-exp-pixel .hub-scope-pixel-portal.hub-part-sprite > svg {
   display: block;
   width: calc(var(--_cells-w) * var(--hub-px));
   height: calc(var(--_cells-h) * var(--hub-px));
 }
 
-.hub-exp-pixel [data-scope="pixel-portal"][data-part="name"] {
+.hub-exp-pixel .hub-scope-pixel-portal.hub-part-name {
   margin: 0;
   overflow: hidden;
   font: 700 28px/32px var(--hub-font-display);
@@ -1811,20 +1811,20 @@
 
 /* The meter (`.prog`): 16 segments of 8 px, one pixel unit apart; the fill, one unit wider than the
  * meter, steps a sixteenth of its own width (one segment's pitch) at a time. */
-.hub-exp-pixel [data-scope="pixel-portal"][data-part="meter"] {
+.hub-exp-pixel .hub-scope-pixel-portal.hub-part-meter {
   position: relative;
   display: flex;
   gap: var(--hub-px);
   overflow: hidden;
 }
 
-.hub-exp-pixel [data-scope="pixel-portal"][data-part="segment"] {
+.hub-exp-pixel .hub-scope-pixel-portal.hub-part-segment {
   flex: 1;
   height: 8px;
   background: var(--pixel-ink-200);
 }
 
-.hub-exp-pixel [data-scope="pixel-portal"][data-part="fill"] {
+.hub-exp-pixel .hub-scope-pixel-portal.hub-part-fill {
   position: absolute;
   inset: 0 calc(-1 * var(--hub-px)) 0 0;
   background: repeating-linear-gradient(
@@ -1834,7 +1834,7 @@
   );
 }
 
-.hub-exp-pixel [data-scope="pixel-portal"][data-part="facts"] {
+.hub-exp-pixel .hub-scope-pixel-portal.hub-part-facts {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1843,7 +1843,7 @@
   font: 400 12px/20px var(--hub-font-ui);
 }
 
-.hub-exp-pixel [data-scope="pixel-portal"][data-part="fact-mono"] {
+.hub-exp-pixel .hub-scope-pixel-portal.hub-part-fact-mono {
   margin-left: auto;
   color: var(--pixel-plate-ink-3);
   font: 400 11px/16px var(--hub-font-mono);
@@ -1853,22 +1853,22 @@
    FORCED COLOURS: the art steps back; the current sign is the highlight.
    ====================================================================== */
 @media (forced-colors: active) {
-  .hub-exp-pixel :is([data-scope="skyline"][data-part="art"], [data-scope="voice-stage-decor"][data-part="root"], [data-scope="switcher"][data-part="beacon"], [data-scope="texture"]) {
+  .hub-exp-pixel :is(.hub-scope-skyline.hub-part-art, .hub-scope-voice-stage-decor.hub-part-root, .hub-scope-switcher.hub-part-beacon, .hub-scope-texture) {
     display: none;
   }
 
-  .hub-exp-pixel [data-layout="pixel"] > [data-scope="shell"][data-part="titlebar"] {
+  .hub-exp-pixel [data-layout="pixel"] > .hub-scope-shell.hub-part-titlebar {
     forced-color-adjust: none;
     color: CanvasText;
     background: Canvas;
   }
 
-  .hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="label"],
-  .hub-exp-pixel [data-layout="pixel"] [data-scope="wordmark"][data-part="sign"] {
+  .hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-label,
+  .hub-exp-pixel [data-layout="pixel"] .hub-scope-wordmark.hub-part-sign {
     color: CanvasText;
   }
 
-  .hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"][aria-current="page"] [data-part="label"] {
+  .hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item[aria-current="page"] .hub-part-label {
     color: HighlightText;
     background: Highlight;
     box-shadow: none;

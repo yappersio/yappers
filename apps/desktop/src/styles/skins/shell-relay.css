@@ -45,7 +45,7 @@
 /* ======================================================================
    SHELL GRID (4.6 "Shell", 9.9): 40 title bar; 96 doors, 264 nav, stage, 272 context.
    ====================================================================== */
-.hub-exp-relay [data-scope="shell"][data-part="root"] {
+.hub-exp-relay .hub-scope-shell.hub-part-root {
   --hub-sysnav-labels: always;
   /* The doors stack: menus, the folder popover and the peek open beside them. */
   --hub-switcher-orientation: vertical;
@@ -68,7 +68,7 @@
   font: 400 13.5px/1.4 var(--hub-font-ui);
 }
 
-.hub-exp-relay [data-scope="shell"][data-part="layout"][data-layout="relay"] {
+.hub-exp-relay .hub-scope-shell.hub-part-layout[data-layout="relay"] {
   --_doors-w: var(--hub-layout-switcher-extent);
   grid-template-columns: var(--_doors-w) var(--_nav-w) minmax(0, 1fr) auto;
   grid-template-rows: var(--hub-layout-chrome-h) minmax(0, 1fr);
@@ -81,7 +81,7 @@
 /* ======================================================================
    TITLE BAR (the mockup's header.tb)
    ====================================================================== */
-.hub-exp-relay [data-layout="relay"] > [data-scope="shell"][data-part="titlebar"] {
+.hub-exp-relay [data-layout="relay"] > .hub-scope-shell.hub-part-titlebar {
   position: relative;
   align-items: stretch;
   gap: 0;
@@ -92,28 +92,28 @@
   user-select: none;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="shell"][data-part="brand"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-brand {
   width: var(--_doors-w);
   gap: 6px;
   padding: 0 0 0 12px;
   border-right: 1px solid var(--hub-line-subtle);
 }
 
-.hub-exp-relay [data-scope="wordmark"][data-part="root"] {
+.hub-exp-relay .hub-scope-wordmark.hub-part-root {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   color: var(--hub-text-primary);
 }
 
-.hub-exp-relay [data-scope="wordmark"][data-part="mark"] {
+.hub-exp-relay .hub-scope-wordmark.hub-part-mark {
   display: block;
   width: 18px;
   height: 18px;
   fill: var(--hub-accent);
 }
 
-.hub-exp-relay [data-scope="wordmark"][data-part="name"] {
+.hub-exp-relay .hub-scope-wordmark.hub-part-name {
   font: 700 16px/1 var(--hub-font-brand);
   font-stretch: 100%;
   letter-spacing: 0.05em;
@@ -123,7 +123,7 @@
 
 /* With the drawer button in the brand area (below 900 px), the wordmark still fits on one line. */
 @container hub-shell (width < 900px) {
-  .hub-exp-relay [data-layout="relay"] [data-scope="shell"][data-part="brand"] {
+  .hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-brand {
     gap: 4px;
     padding-inline-start: 6px;
   }
@@ -132,28 +132,28 @@
 /* Tabs (owner 2026-09-28): an icon and the label in condensed caps at every width, never bare
  * numbers; the mockup's "01" prefix joins them once the window is wide enough. The settings gear
  * sits after the search. */
-.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="root"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-root {
   display: flex;
   align-items: stretch;
   padding-inline-start: 6px;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="list"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-list {
   counter-reset: relay-tab;
   align-items: stretch;
   gap: 0;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="entry"],
-.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="entry"][data-destination="spaces"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-entry,
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-entry[data-destination="spaces"] {
   display: flex;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="entry"]:not([data-destination="settings"]) {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-entry:not([data-destination="settings"]) {
   counter-increment: relay-tab;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="item"][data-kind="destination"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"] {
   gap: 7px;
   height: auto;
   padding: 0 10px;
@@ -166,7 +166,7 @@
   background: none;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="item"][data-kind="destination"]::before {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"]::before {
   content: none;
   color: var(--hub-text-tertiary);
   font: 500 9px/1 var(--hub-font-mono);
@@ -175,57 +175,57 @@
 }
 
 @media (width >= 1440px) {
-  .hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="item"][data-kind="destination"]::before {
+  .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"]::before {
     content: counter(relay-tab, decimal-leading-zero) / "";
   }
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="item"][data-kind="destination"] [data-part="icon"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"] .hub-part-icon {
   display: inline-grid;
   place-items: center;
   flex: none;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="item"][data-kind="destination"] [data-part="icon"] svg {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"] .hub-part-icon svg {
   width: 14px;
   height: 14px;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="item"][data-kind="destination"][aria-current="page"] [data-part="icon"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"][aria-current="page"] .hub-part-icon {
   color: var(--hub-accent);
 }
 
 /* A narrow window keeps every tab's icon and label by tightening the tabs, never by dropping
  * the words. */
 @media (width < 1180px) {
-  .hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="item"][data-kind="destination"] {
+  .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"] {
     gap: 5px;
     padding: 0 7px;
     letter-spacing: 0.05em;
   }
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="label"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-label {
   font: inherit;
   font-stretch: inherit;
   letter-spacing: inherit;
   text-transform: inherit;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="item"][data-kind="destination"]:hover {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"]:hover {
   color: var(--hub-text-primary);
   background: none;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="item"][aria-current="page"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[aria-current="page"] {
   color: var(--hub-text-primary);
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="item"][data-kind="destination"][aria-current="page"]::before {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"][aria-current="page"]::before {
   color: var(--hub-accent);
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="indicator"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-indicator {
   inset: auto 11px -1px;
   height: 2px;
   border-radius: 0;
@@ -234,12 +234,12 @@
 }
 
 /* The count rides in the tab as a square Fira box (the mockup's .tb-count). */
-.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="badge"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-badge {
   position: static;
   display: flex;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="badge"] [data-scope="badge"][data-part="root"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
   display: grid;
   place-items: center;
   min-inline-size: 16px;
@@ -254,7 +254,7 @@
   letter-spacing: 0;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="badge"] [data-scope="badge"][data-part="label"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-label {
   display: block;
 }
 
@@ -262,22 +262,22 @@
  * The settings gear: 38 wide, after the search (the mockup's .tb-ico), clear of the window
  * controls when the host draws them (three 46 px buttons, shell.css, after a 6 px gap and a rule).
  */
-.hub-exp-relay [data-layout="relay"] [data-scope="shell"][data-part="titlebar"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-titlebar {
   --_controls-w: 0px;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="shell"][data-part="titlebar"]:has([data-scope="window-controls"][data-part="root"]) {
+.hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-titlebar:has(.hub-scope-window-controls.hub-part-root) {
   --_controls-w: calc(3 * 46px + 6px + 1px);
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="entry"][data-destination="settings"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-entry[data-destination="settings"] {
   position: absolute;
   inset-block: 0;
   inset-inline-end: var(--_controls-w);
   width: 38px;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="item"][data-kind="settings"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="settings"] {
   justify-content: center;
   width: 38px;
   height: auto;
@@ -287,22 +287,22 @@
   background: none;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="item"][data-kind="settings"]:hover {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="settings"]:hover {
   color: var(--hub-text-primary);
   background: var(--hub-surface-raised);
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="item"][data-kind="settings"] [data-part="icon"] svg {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="settings"] .hub-part-icon svg {
   width: 16px;
   height: 16px;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="item"][data-kind="settings"] [data-part="indicator"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="settings"] .hub-part-indicator {
   display: none;
 }
 
 /* Status line: before the search (the mockup's .tb-status). Only what the app knows. */
-.hub-exp-relay [data-layout="relay"] [data-scope="shell"][data-part="status"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-status {
   order: 1;
   align-self: stretch;
   gap: 8px;
@@ -310,7 +310,7 @@
   padding: 0 14px;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="status-pill"]:is([data-part="root"], [data-part="sizer"]) {
+.hub-exp-relay [data-layout="relay"] .hub-scope-status-pill:is(.hub-part-root, .hub-part-sizer) {
   gap: 8px;
   height: 100%;
   max-width: none;
@@ -322,29 +322,29 @@
   font-variant-ligatures: none;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="status-pill"][data-part="root"],
-.hub-exp-relay [data-layout="relay"] [data-scope="status-pill"][data-part="root"][data-quiet] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-status-pill.hub-part-root,
+.hub-exp-relay [data-layout="relay"] .hub-scope-status-pill.hub-part-root[data-quiet] {
   color: var(--hub-text-secondary);
   background: none;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="status-pill"][data-part="root"]:is(:hover, :active) {
+.hub-exp-relay [data-layout="relay"] .hub-scope-status-pill.hub-part-root:is(:hover, :active) {
   color: var(--hub-text-primary);
   background: none;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="status-pill"][data-part="label"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-status-pill.hub-part-label {
   font: inherit;
   letter-spacing: inherit;
   text-transform: inherit;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="status-pill"][data-part="indicator"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-status-pill.hub-part-indicator {
   width: 6px;
   height: 6px;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="status-pill"][data-part="dot"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-status-pill.hub-part-dot {
   width: 6px;
   height: 6px;
   border-radius: 0;
@@ -352,7 +352,7 @@
 }
 
 /* Search: 196 wide on the nav ink (the mockup's .tb-search). */
-.hub-exp-relay [data-layout="relay"] [data-scope="search-pill"][data-part="root"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill.hub-part-root {
   order: 2;
   flex: none;
   gap: 8px;
@@ -369,35 +369,35 @@
   font: 400 12.5px/1 var(--hub-font-ui);
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="search-pill"][data-part="root"]:hover {
+.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill.hub-part-root:hover {
   border-color: var(--hub-line-default);
   background: var(--hub-surface-nav-solid);
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="search-pill"][data-part="icon"] svg {
+.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill.hub-part-icon svg {
   width: 14px;
   height: 14px;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="search-pill"][data-part="placeholder"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill.hub-part-placeholder {
   font: inherit;
   letter-spacing: 0;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="search-pill"][data-part="kbd"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill.hub-part-kbd {
   margin-inline-start: auto;
 }
 
 /* Below 1024 px the search is its icon alone: a 38 px square like the gear beside it. */
 @container hub-shell (width < 1024px) {
-  .hub-exp-relay [data-layout="relay"] [data-scope="search-pill"][data-part="root"] {
+  .hub-exp-relay [data-layout="relay"] .hub-scope-search-pill.hub-part-root {
     justify-content: center;
     width: 38px;
     padding: 0;
   }
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="search-pill"] [data-scope="kbd"][data-part="root"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill .hub-scope-kbd.hub-part-root {
   display: flex;
   gap: 0.68em; /* the concept's "CTRL K": one Fira space */
   height: auto;
@@ -412,7 +412,7 @@
   text-transform: uppercase;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="search-pill"] [data-scope="kbd"]:is([data-part="key"], [data-part="separator"]) {
+.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill .hub-scope-kbd:is(.hub-part-key, .hub-part-separator) {
   min-width: 0;
   height: auto;
   padding: 0;
@@ -423,28 +423,28 @@
   letter-spacing: inherit;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="search-pill"] [data-scope="kbd"][data-part="separator"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill .hub-scope-kbd.hub-part-separator {
   display: none;
 }
 
 /* Window controls: 46 wide on black, after a rule (the mockup's .tb-win). */
-.hub-exp-relay [data-layout="relay"] [data-scope="window-controls"][data-part="root"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-window-controls.hub-part-root {
   order: 3;
   margin-inline-start: 6px;
   border-left: 1px solid var(--hub-line-subtle);
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="window-controls"]:is([data-part="minimize"], [data-part="maximize"], [data-part="close"]) {
+.hub-exp-relay [data-layout="relay"] .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close) {
   color: var(--hub-text-secondary);
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="window-controls"]:is([data-part="minimize"], [data-part="maximize"]):hover {
+.hub-exp-relay [data-layout="relay"] .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize):hover {
   color: var(--hub-text-primary);
   background: var(--hub-surface-hover);
 }
 
 @container hub-shell (width < 1180px) {
-  .hub-exp-relay [data-layout="relay"] [data-scope="shell"][data-part="status"] > [data-scope="status-pill"] {
+  .hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-status > .hub-scope-status-pill {
     display: none;
   }
 }
@@ -452,7 +452,7 @@
 /* ======================================================================
    DOOR COLUMN (the switcher, placed out of the title bar into column 1)
    ====================================================================== */
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="root"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-root {
   position: absolute;
   inset-block-start: calc(100% + 1px);
   inset-inline-start: 0;
@@ -467,7 +467,7 @@
   background: var(--hub-surface-chrome-solid);
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="root"]::before {
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-root::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -475,7 +475,7 @@
   background: linear-gradient(to right, transparent 47.5px, var(--relay-jump-axis) 47.5px 48.5px, transparent 48.5px);
 }
 
-.hub-exp-relay [data-scope="relay-doors"][data-part="column"] {
+.hub-exp-relay .hub-scope-relay-doors.hub-part-column {
   position: relative;
   display: flex;
   flex: 1 1 auto;
@@ -484,7 +484,7 @@
   min-height: 0;
 }
 
-.hub-exp-relay [data-scope="relay-doors"][data-part="head"] {
+.hub-exp-relay .hub-scope-relay-doors.hub-part-head {
   display: flex;
   flex: none;
   justify-content: space-between;
@@ -497,12 +497,12 @@
   font-variant-ligatures: none;
 }
 
-.hub-exp-relay [data-scope="relay-doors"][data-part="head"] b {
+.hub-exp-relay .hub-scope-relay-doors.hub-part-head b {
   color: var(--hub-text-secondary);
   font-weight: 500;
 }
 
-.hub-exp-relay [data-scope="relay-doors"][data-part="doors"] {
+.hub-exp-relay .hub-scope-relay-doors.hub-part-doors {
   position: relative;
   display: flex;
   flex: 1 1 auto;
@@ -516,7 +516,7 @@
  * buttons. Every row carries its 8 px gap above it and the list starts one gap higher, so a hidden
  * door (a zero-height line break) costs nothing and the runs of squares around it never merge.
  */
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="list"][data-orientation="vertical"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-list[data-orientation="vertical"] {
   flex: 1 1 auto;
   flex-flow: row wrap;
   align-content: flex-start;
@@ -527,7 +527,7 @@
   padding: 0;
 }
 
-.hub-exp-relay [data-scope="relay-doors"][data-part="marker"] {
+.hub-exp-relay .hub-scope-relay-doors.hub-part-marker {
   position: absolute;
   inset-block-start: 0;
   inset-inline-end: -8px;
@@ -539,24 +539,24 @@
   pointer-events: none;
 }
 
-.hub-exp-relay [data-scope="relay-doors"][data-part="marker"][data-state="hidden"] {
+.hub-exp-relay .hub-scope-relay-doors.hub-part-marker[data-state="hidden"] {
   opacity: 0;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="entry"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-entry {
   display: block;
   flex: none;
   width: 80px;
   margin-block-start: 8px;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="entry"][data-row] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-entry[data-row] {
   width: 24px;
   height: 24px;
 }
 
 /* A hidden door stays in the flow as a zero-height line break (the host takes other items out). */
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="entry"][data-door-entry][data-overflow] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-entry[data-door-entry][data-overflow] {
   position: static;
   height: 0;
   margin: 0;
@@ -564,7 +564,7 @@
 }
 
 /* A door (the mockup's .door): 80 x 124, chamfered 12 px at the top end. */
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door] {
   --_cut: var(--relay-cut-door);
   position: relative;
   display: block;
@@ -579,12 +579,12 @@
   text-align: start;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door]:focus-visible {
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door]:focus-visible {
   outline: none;
 }
 
 /* The focus ring sits inside the chamfer: lime, with an ink ring inside it so it reads over the lime head. */
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door]:focus-visible::after {
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door]:focus-visible::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -593,7 +593,7 @@
   pointer-events: none;
 }
 
-.hub-exp-relay [data-scope="relay-door"][data-part="head"] {
+.hub-exp-relay .hub-scope-relay-door.hub-part-head {
   position: absolute;
   inset: 0 0 auto;
   display: flex;
@@ -605,7 +605,7 @@
   background: var(--hub-surface-raised);
 }
 
-.hub-exp-relay [data-scope="relay-door"][data-part="plate"] {
+.hub-exp-relay .hub-scope-relay-door.hub-part-plate {
   position: absolute;
   inset: 0;
   background: var(--hub-accent);
@@ -613,30 +613,30 @@
   transition: opacity var(--hub-motion-control) linear;
 }
 
-.hub-exp-relay [data-scope="relay-door"]:is([data-part="code"], [data-part="index"]) {
+.hub-exp-relay .hub-scope-relay-door:is(.hub-part-code, .hub-part-index) {
   position: relative;
 }
 
-.hub-exp-relay [data-scope="relay-door"][data-part="code"] {
+.hub-exp-relay .hub-scope-relay-door.hub-part-code {
   font: 700 25px/1 var(--hub-font-display);
   font-stretch: 87.5%;
   letter-spacing: 0.02em;
 }
 
-.hub-exp-relay [data-scope="relay-door"][data-part="index"] {
+.hub-exp-relay .hub-scope-relay-door.hub-part-index {
   margin: 1px 5px 0 0;
   color: var(--hub-text-tertiary);
   font: 500 9px/1 var(--hub-font-mono);
 }
 
-.hub-exp-relay [data-scope="relay-door"][data-part="art"] {
+.hub-exp-relay .hub-scope-relay-door.hub-part-art {
   position: absolute;
   inset: 36px 0 0;
   overflow: hidden;
   background: var(--relay-black);
 }
 
-.hub-exp-relay [data-scope="relay-door"][data-part="art"]::after {
+.hub-exp-relay .hub-scope-relay-door.hub-part-art::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -645,7 +645,7 @@
 }
 
 /* The duotone: grey scale and contrast multiplied onto lime (the mockup's .duo). */
-.hub-exp-relay [data-scope="relay-door"][data-part="duo"] {
+.hub-exp-relay .hub-scope-relay-door.hub-part-duo {
   position: absolute;
   inset: 0;
   overflow: hidden;
@@ -656,7 +656,7 @@
 }
 
 /* Under a glitching duotone, the concept's lime: a shift shows a dim lime sliver at the door's edge. */
-.hub-exp-relay [data-scope="relay-door"][data-part="art"]:has([data-part="duo"][data-glitch])::before {
+.hub-exp-relay .hub-scope-relay-door.hub-part-art:has(.hub-part-duo[data-glitch])::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -664,7 +664,7 @@
   opacity: 0.6;
 }
 
-.hub-exp-relay [data-scope="relay-door"][data-part="grey"] {
+.hub-exp-relay .hub-scope-relay-door.hub-part-grey {
   position: absolute;
   inset: 0;
   mix-blend-mode: multiply;
@@ -672,7 +672,7 @@
 }
 
 /* The door frames its place like the concept's doorPos (60 % 30 %). */
-.hub-exp-relay [data-scope="relay-door"][data-part="image"] {
+.hub-exp-relay .hub-scope-relay-door.hub-part-image {
   display: block;
   width: 100%;
   height: 100%;
@@ -681,8 +681,8 @@
 }
 
 /* Full colour scans in from the top (a translateY window): on hover and when active. */
-.hub-exp-relay [data-scope="relay-door"][data-part="colour"],
-.hub-exp-relay [data-scope="space-peek"][data-part="colour"] {
+.hub-exp-relay .hub-scope-relay-door.hub-part-colour,
+.hub-exp-relay .hub-scope-space-peek.hub-part-colour {
   position: absolute;
   inset: 0;
   overflow: hidden;
@@ -690,15 +690,15 @@
   transition: transform var(--hub-motion-enter) var(--hub-ease-standard);
 }
 
-.hub-exp-relay [data-scope="relay-door"][data-part="colour-inner"],
-.hub-exp-relay [data-scope="space-peek"][data-part="colour-inner"] {
+.hub-exp-relay .hub-scope-relay-door.hub-part-colour-inner,
+.hub-exp-relay .hub-scope-space-peek.hub-part-colour-inner {
   position: absolute;
   inset: 0;
   transform: translateY(100%);
   transition: transform var(--hub-motion-enter) var(--hub-ease-standard);
 }
 
-.hub-exp-relay [data-scope="relay-door"][data-part="name"] {
+.hub-exp-relay .hub-scope-relay-door.hub-part-name {
   position: absolute;
   inset: auto 6px 9px 8px;
   z-index: var(--hub-layer-local-overlay);
@@ -716,7 +716,7 @@
   margin-block: -0.14em;
 }
 
-.hub-exp-relay [data-scope="relay-door"][data-part="badge"] {
+.hub-exp-relay .hub-scope-relay-door.hub-part-badge {
   position: absolute;
   inset-block-start: 42px;
   inset-inline-end: 6px;
@@ -731,7 +731,7 @@
   font: 700 9.5px/1 var(--hub-font-mono);
 }
 
-.hub-exp-relay [data-scope="relay-door"][data-part="voice"] {
+.hub-exp-relay .hub-scope-relay-door.hub-part-voice {
   position: absolute;
   inset: auto 0 0;
   z-index: var(--hub-layer-local-tooltip);
@@ -739,86 +739,86 @@
   background: var(--hub-voice-live);
 }
 
-.hub-exp-relay [data-door="space"]:hover [data-scope="relay-door"][data-part="head"] {
+.hub-exp-relay [data-door="space"]:hover .hub-scope-relay-door.hub-part-head {
   color: var(--hub-accent);
 }
 
-.hub-exp-relay [data-door="space"]:hover [data-scope="relay-door"][data-part="duo"] {
+.hub-exp-relay [data-door="space"]:hover .hub-scope-relay-door.hub-part-duo {
   opacity: 0.85;
 }
 
-.hub-exp-relay [data-door="space"]:is(:hover, [aria-current="page"]) :is([data-part="colour"], [data-part="colour-inner"]) {
+.hub-exp-relay [data-door="space"]:is(:hover, [aria-current="page"]) :is(.hub-part-colour, .hub-part-colour-inner) {
   transform: none;
 }
 
-.hub-exp-relay [data-door="space"]:is([aria-current="page"], [data-jumping]) [data-scope="relay-door"][data-part="head"] {
+.hub-exp-relay [data-door="space"]:is([aria-current="page"], [data-jumping]) .hub-scope-relay-door.hub-part-head {
   color: var(--hub-text-on-accent);
 }
 
-.hub-exp-relay [data-door="space"]:is([aria-current="page"], [data-jumping]) [data-scope="relay-door"][data-part="plate"] {
+.hub-exp-relay [data-door="space"]:is([aria-current="page"], [data-jumping]) .hub-scope-relay-door.hub-part-plate {
   opacity: 1;
 }
 
 /* The current door's head is lime itself while no jump runs (the plate carries the fades and the flicker). */
-.hub-exp-relay [data-scope="switcher"][data-part="list"]:not([data-jumping]) [data-door="space"][aria-current="page"] [data-scope="relay-door"][data-part="head"] {
+.hub-exp-relay .hub-scope-switcher.hub-part-list:not([data-jumping]) [data-door="space"][aria-current="page"] .hub-scope-relay-door.hub-part-head {
   background: var(--hub-accent);
 }
 
-.hub-exp-relay [data-door="space"]:is([aria-current="page"], [data-jumping]) [data-scope="relay-door"][data-part="index"] {
+.hub-exp-relay [data-door="space"]:is([aria-current="page"], [data-jumping]) .hub-scope-relay-door.hub-part-index {
   color: var(--relay-index-on-lime);
 }
 
-.hub-exp-relay [data-door="space"][aria-current="page"] [data-scope="relay-door"][data-part="duo"] {
+.hub-exp-relay [data-door="space"][aria-current="page"] .hub-scope-relay-door.hub-part-duo {
   opacity: 0;
 }
 
-.hub-exp-relay [data-door="space"][data-jumping] [data-scope="relay-door"][data-part="duo"] {
+.hub-exp-relay [data-door="space"][data-jumping] .hub-scope-relay-door.hub-part-duo {
   opacity: 1;
 }
 
-.hub-exp-relay [data-door="space"][data-jumping] :is([data-part="colour"], [data-part="colour-inner"]) {
+.hub-exp-relay [data-door="space"][data-jumping] :is(.hub-part-colour, .hub-part-colour-inner) {
   transition: none;
 }
 
-.hub-exp-relay [data-door="space"][data-jumping] [data-part="colour"] {
+.hub-exp-relay [data-door="space"][data-jumping] .hub-part-colour {
   transform: translateY(-100%);
 }
 
-.hub-exp-relay [data-door="space"][data-jumping] [data-part="colour-inner"] {
+.hub-exp-relay [data-door="space"][data-jumping] .hub-part-colour-inner {
   transform: translateY(100%);
 }
 
 /* While a jump runs, the door being left drops its current look: the head fades, the colour recedes. */
-.hub-exp-relay [data-scope="switcher"][data-part="list"][data-jumping] [data-door="space"][aria-current="page"]:not([data-jumping]) [data-scope="relay-door"][data-part="head"] {
+.hub-exp-relay .hub-scope-switcher.hub-part-list[data-jumping] [data-door="space"][aria-current="page"]:not([data-jumping]) .hub-scope-relay-door.hub-part-head {
   color: var(--hub-text-primary);
 }
 
-.hub-exp-relay [data-scope="switcher"][data-part="list"][data-jumping] [data-door="space"][aria-current="page"]:not([data-jumping]) [data-scope="relay-door"][data-part="plate"] {
+.hub-exp-relay .hub-scope-switcher.hub-part-list[data-jumping] [data-door="space"][aria-current="page"]:not([data-jumping]) .hub-scope-relay-door.hub-part-plate {
   opacity: 0;
 }
 
-.hub-exp-relay [data-scope="switcher"][data-part="list"][data-jumping] [data-door="space"][aria-current="page"]:not([data-jumping]) [data-scope="relay-door"][data-part="index"] {
+.hub-exp-relay .hub-scope-switcher.hub-part-list[data-jumping] [data-door="space"][aria-current="page"]:not([data-jumping]) .hub-scope-relay-door.hub-part-index {
   color: var(--hub-text-tertiary);
 }
 
-.hub-exp-relay [data-scope="switcher"][data-part="list"][data-jumping] [data-door="space"][aria-current="page"]:not([data-jumping]) [data-scope="relay-door"][data-part="duo"] {
+.hub-exp-relay .hub-scope-switcher.hub-part-list[data-jumping] [data-door="space"][aria-current="page"]:not([data-jumping]) .hub-scope-relay-door.hub-part-duo {
   opacity: 0.6;
 }
 
-.hub-exp-relay [data-scope="switcher"][data-part="list"][data-jumping] [data-door="space"][aria-current="page"]:not([data-jumping]) [data-part="colour"] {
+.hub-exp-relay .hub-scope-switcher.hub-part-list[data-jumping] [data-door="space"][aria-current="page"]:not([data-jumping]) .hub-part-colour {
   transform: translateY(-100%);
 }
 
-.hub-exp-relay [data-scope="switcher"][data-part="list"][data-jumping] [data-door="space"][aria-current="page"]:not([data-jumping]) [data-part="colour-inner"] {
+.hub-exp-relay .hub-scope-switcher.hub-part-list[data-jumping] [data-door="space"][aria-current="page"]:not([data-jumping]) .hub-part-colour-inner {
   transform: translateY(100%);
 }
 
-.hub-exp-relay [data-door="space"]:is([aria-current="page"], [data-jumping]) [data-scope="relay-door"][data-part="badge"] {
+.hub-exp-relay [data-door="space"]:is([aria-current="page"], [data-jumping]) .hub-scope-relay-door.hub-part-badge {
   display: none;
 }
 
 /* People, devices and groups: 24 px squares with their identicon or glyph. */
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door="compact"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door="compact"] {
   --_cut: var(--hub-cut-s);
   display: grid;
   place-items: center;
@@ -837,20 +837,20 @@
   background: var(--hub-accent);
 }
 
-.hub-exp-relay [data-scope="relay-door"][data-part="glyph"] {
+.hub-exp-relay .hub-scope-relay-door.hub-part-glyph {
   display: grid;
   place-items: center;
   width: 16px;
   height: 16px;
 }
 
-.hub-exp-relay [data-scope="relay-door"][data-part="glyph"] > [data-scope="avatar"][data-part="root"] {
+.hub-exp-relay .hub-scope-relay-door.hub-part-glyph > .hub-scope-avatar.hub-part-root {
   width: 16px;
   height: 16px;
 }
 
 /* A group's square: the count of what it holds sits on its corner, in Fira. */
-.hub-exp-relay [data-scope="relay-door"][data-part="count"] {
+.hub-exp-relay .hub-scope-relay-door.hub-part-count {
   position: absolute;
   inset-block-end: 0;
   inset-inline-end: 0;
@@ -868,15 +868,15 @@
  * (opacity only) and turns the word lime; a press fills the box lime and sets it down 1 px; the focus
  * ring is the doors' (lime inside the box, an ink ring inside that, the dashes stepping aside).
  */
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="entry"]:is([data-kind="create"], [data-kind="join"]) {
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-entry:is([data-kind="create"], [data-kind="join"]) {
   height: 30px;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="entry"][data-kind="join"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-entry[data-kind="join"] {
   margin-block-start: 6px;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door="action"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door="action"] {
   display: flex;
   align-items: center;
   justify-content: flex-start;
@@ -897,17 +897,17 @@
   white-space: nowrap;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door="action"] > svg {
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door="action"] > svg {
   flex: none;
 }
 
-.hub-exp-relay [data-scope="relay-door"][data-part="action-label"] {
+.hub-exp-relay .hub-scope-relay-door.hub-part-action-label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door="action"]::before {
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door="action"]::before {
   content: "";
   position: absolute;
   inset: -1px;
@@ -917,25 +917,25 @@
   transition: opacity var(--hub-motion-control) linear;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door="action"]:hover {
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door="action"]:hover {
   color: var(--hub-accent);
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door="action"]:hover::before {
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door="action"]:hover::before {
   opacity: 1;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door="action"]:focus-visible {
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door="action"]:focus-visible {
   border-color: transparent;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door="action"]:active {
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door="action"]:active {
   color: var(--hub-text-on-accent);
   background: var(--hub-accent);
   transform: scale(var(--hub-press-scale)) translateY(var(--hub-press-shift));
 }
 
-.hub-exp-relay [data-scope="relay-door"][data-part="dot"] {
+.hub-exp-relay .hub-scope-relay-door.hub-part-dot {
   position: absolute;
   inset-block-start: 2px;
   inset-inline-end: 2px;
@@ -944,31 +944,31 @@
   background: var(--hub-attention);
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="entry"][data-kind="skeleton"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-entry[data-kind="skeleton"] {
   width: 80px;
   height: 124px;
   padding: 0;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="entry"][data-kind="skeleton"] > [data-scope="skeleton"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-entry[data-kind="skeleton"] > .hub-scope-skeleton {
   width: 100%;
   height: 100%;
   border-radius: 0;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="entry"][data-kind="error"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-entry[data-kind="error"] {
   flex-direction: column;
   gap: 8px;
   padding: 8px 0;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="error"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-error {
   white-space: normal;
   font: 500 9.5px/1.3 var(--hub-font-mono);
 }
 
 /* The column's foot: the vertical tag, a seeded barcode and a hazard strip. */
-.hub-exp-relay [data-scope="relay-doors"][data-part="foot"] {
+.hub-exp-relay .hub-scope-relay-doors.hub-part-foot {
   display: flex;
   flex: none;
   flex-direction: column;
@@ -977,11 +977,11 @@
   color: var(--hub-text-tertiary);
 }
 
-.hub-exp-relay [data-scope="relay-doors"][data-part="foot-extra"] {
+.hub-exp-relay .hub-scope-relay-doors.hub-part-foot-extra {
   width: 100%;
 }
 
-.hub-exp-relay [data-scope="relay-doors"][data-part="foot-extra-inner"] {
+.hub-exp-relay .hub-scope-relay-doors.hub-part-foot-extra-inner {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -989,7 +989,7 @@
   padding-block: 0 12px;
 }
 
-.hub-exp-relay [data-scope="relay-doors"][data-part="tag"] {
+.hub-exp-relay .hub-scope-relay-doors.hub-part-tag {
   color: var(--hub-text-tertiary);
   font: 500 9px/1 var(--hub-font-mono);
   letter-spacing: 0.26em;
@@ -999,17 +999,17 @@
   transform: rotate(180deg);
 }
 
-.hub-exp-relay [data-scope="relay-doors"][data-part="tag"] b {
+.hub-exp-relay .hub-scope-relay-doors.hub-part-tag b {
   color: var(--hub-accent);
   font-weight: 500;
 }
 
-.hub-exp-relay [data-scope="relay-doors"][data-part="foot"] [data-scope="relay-barcode"] {
+.hub-exp-relay .hub-scope-relay-doors.hub-part-foot .hub-scope-relay-barcode {
   display: block;
   opacity: 0.8;
 }
 
-.hub-exp-relay [data-scope="relay-doors"][data-part="build"] {
+.hub-exp-relay .hub-scope-relay-doors.hub-part-build {
   height: 9.5px;
   font: 500 9.5px/1 var(--hub-font-mono);
   letter-spacing: 0.12em;
@@ -1018,7 +1018,7 @@
   white-space: nowrap;
 }
 
-.hub-exp-relay [data-scope="relay-doors"][data-part="hazard"] {
+.hub-exp-relay .hub-scope-relay-doors.hub-part-hazard {
   width: 100%;
   height: 10px;
   background: repeating-linear-gradient(-45deg, var(--hub-accent) 0 7px, transparent 7px 14px);
@@ -1026,7 +1026,7 @@
 }
 
 /* When the doors need the room, the tag and barcode give way first (the column measures it). */
-.hub-exp-relay [data-scope="relay-doors"][data-part="column"][data-compact] [data-part="foot-extra"] {
+.hub-exp-relay .hub-scope-relay-doors.hub-part-column[data-compact] .hub-part-foot-extra {
   height: 0;
   overflow: hidden;
   visibility: hidden;
@@ -1036,29 +1036,29 @@
    REGIONS: nav 264 (ink-2, rule at the end), stage (ink-1), context 272 (ink-2, rule at the start)
    ====================================================================== */
 /* The column itself carries its ink and rule (the mockup's aside#chan); the surface steps back. */
-.hub-exp-relay [data-scope="shell"][data-part="root"] [data-scope="shell"][data-part="nav"] {
+.hub-exp-relay .hub-scope-shell.hub-part-root .hub-scope-shell.hub-part-nav {
   border-right: 1px solid var(--hub-line-subtle);
   background: var(--hub-surface-nav-solid);
 }
 
-.hub-exp-relay [data-scope="shell"][data-part="root"] [data-scope="shell"][data-part="nav-surface"] {
+.hub-exp-relay .hub-scope-shell.hub-part-root .hub-scope-shell.hub-part-nav-surface {
   border-radius: 0;
   background: none;
   box-shadow: none;
 }
 
-.hub-exp-relay [data-scope="shell"][data-part="root"] [data-scope="shell"][data-part="nav-footer"] {
+.hub-exp-relay .hub-scope-shell.hub-part-root .hub-scope-shell.hub-part-nav-footer {
   gap: 0;
   padding: 0;
 }
 
-.hub-exp-relay [data-scope="shell"][data-part="root"] [data-scope="shell"][data-part="stage"] {
+.hub-exp-relay .hub-scope-shell.hub-part-root .hub-scope-shell.hub-part-stage {
   border-radius: 0;
   background: var(--hub-surface-reading-solid);
   box-shadow: none;
 }
 
-.hub-exp-relay [data-scope="shell"][data-part="root"] [data-scope="shell"][data-part="context"] > [data-scope="sheet"][data-part="content"] {
+.hub-exp-relay .hub-scope-shell.hub-part-root .hub-scope-shell.hub-part-context > .hub-scope-sheet.hub-part-content {
   border-radius: 0;
   border-left: 1px solid var(--hub-line-subtle);
   background: var(--hub-surface-aside-solid);
@@ -1067,17 +1067,17 @@
 
 /* The drawer (below 900 px) opens beside the door column. */
 @container hub-shell (width < 900px) {
-  .hub-exp-relay [data-scope="shell"][data-part="layout"][data-layout="relay"] {
+  .hub-exp-relay .hub-scope-shell.hub-part-layout[data-layout="relay"] {
     grid-template-columns: var(--_doors-w) 0 minmax(0, 1fr) 0;
   }
-  .hub-exp-relay [data-layout="relay"] [data-scope="shell"][data-part="nav"] {
+  .hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-nav {
     grid-area: 2 / 2 / 3 / -1;
     margin-inline-start: 0;
   }
 }
 
 /* The identity strip (the mockup's .me): full bleed, 60 tall, on black. */
-.hub-exp-relay [data-scope="identity-strip"][data-part="root"] {
+.hub-exp-relay .hub-scope-identity-strip.hub-part-root {
   gap: 11px;
   min-height: 60px;
   padding: 0 6px 0 12px;
@@ -1087,18 +1087,18 @@
   box-shadow: none;
 }
 
-.hub-exp-relay [data-scope="identity-strip"][data-part="root"] > [data-scope="avatar"][data-part="root"] {
+.hub-exp-relay .hub-scope-identity-strip.hub-part-root > .hub-scope-avatar.hub-part-root {
   width: 35px;
   height: 35px;
 }
 
-.hub-exp-relay [data-scope="identity-strip"][data-part="name"] {
+.hub-exp-relay .hub-scope-identity-strip.hub-part-name {
   color: var(--hub-text-primary);
   font: 600 14.5px/1.1 var(--hub-font-display);
   letter-spacing: 0.01em;
 }
 
-.hub-exp-relay [data-scope="identity-strip"][data-part="secondary"] {
+.hub-exp-relay .hub-scope-identity-strip.hub-part-secondary {
   margin-top: 5px;
   color: var(--hub-accent);
   font: 500 9.5px/1 var(--hub-font-mono);
@@ -1106,18 +1106,18 @@
   text-transform: uppercase;
 }
 
-.hub-exp-relay [data-scope="identity-strip"][data-part="actions"] {
+.hub-exp-relay .hub-scope-identity-strip.hub-part-actions {
   gap: 0;
 }
 
-.hub-exp-relay [data-scope="identity-strip"][data-part="actions"] [data-scope="icon-button"][data-part="root"] {
+.hub-exp-relay .hub-scope-identity-strip.hub-part-actions .hub-scope-icon-button.hub-part-root {
   width: 30px;
   height: 30px;
   border-radius: 0;
   color: var(--hub-text-secondary);
 }
 
-.hub-exp-relay [data-scope="identity-strip"][data-part="actions"] [data-scope="icon-button"][data-part="root"]:hover {
+.hub-exp-relay .hub-scope-identity-strip.hub-part-actions .hub-scope-icon-button.hub-part-root:hover {
   color: var(--hub-text-primary);
   background: var(--hub-surface-hover);
 }
@@ -1125,7 +1125,7 @@
 /* ======================================================================
    PLACE CARD (SpaceHeader; the mockup's section.place)
    ====================================================================== */
-.hub-exp-relay [data-scope="space-header"][data-part="root"] {
+.hub-exp-relay .hub-scope-space-header.hub-part-root {
   position: relative;
   display: block;
   flex: none;
@@ -1134,7 +1134,7 @@
   background: var(--relay-black);
 }
 
-.hub-exp-relay [data-scope="relay-place"]:is([data-part="art"], [data-part="art-canvas"], [data-part="poster-art"]) {
+.hub-exp-relay .hub-scope-relay-place:is(.hub-part-art, .hub-part-art-canvas, .hub-part-poster-art) {
   position: absolute;
   inset: 0;
   display: block;
@@ -1142,7 +1142,7 @@
   height: 100%;
 }
 
-.hub-exp-relay [data-scope="space-header"][data-part="shade"] {
+.hub-exp-relay .hub-scope-space-header.hub-part-shade {
   position: absolute;
   inset: 0;
   z-index: var(--hub-layer-local-raised);
@@ -1150,7 +1150,7 @@
   background: var(--relay-place-shade);
 }
 
-.hub-exp-relay [data-scope="space-header"][data-part="shade"]::after {
+.hub-exp-relay .hub-scope-space-header.hub-part-shade::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -1158,7 +1158,7 @@
   opacity: 0.3;
 }
 
-.hub-exp-relay [data-scope="space-header"][data-part="sweep"] {
+.hub-exp-relay .hub-scope-space-header.hub-part-sweep {
   position: absolute;
   inset: -2px 0 0;
   z-index: var(--hub-layer-local-raised);
@@ -1166,7 +1166,7 @@
   opacity: 0;
 }
 
-.hub-exp-relay :is([data-scope="space-header"], [data-scope="onboarding-stage"])[data-part="sweep"]::before {
+.hub-exp-relay :is(.hub-scope-space-header, .hub-scope-onboarding-stage).hub-part-sweep::before {
   content: "";
   position: absolute;
   inset: 0 0 auto;
@@ -1175,7 +1175,7 @@
   box-shadow: var(--relay-sweep-glow);
 }
 
-.hub-exp-relay [data-scope="space-header"][data-part="top"] {
+.hub-exp-relay .hub-scope-space-header.hub-part-top {
   position: absolute;
   inset: 10px 10px auto;
   z-index: var(--hub-layer-local-overlay);
@@ -1185,7 +1185,7 @@
 }
 
 /* The Space menu's plate chevron (`.place-actions button`), the node chip's neighbour. */
-.hub-exp-relay [data-scope="space-header"][data-part="top"] [data-scope="icon-button"][data-part="root"] {
+.hub-exp-relay .hub-scope-space-header.hub-part-top .hub-scope-icon-button.hub-part-root {
   inline-size: 26px;
   block-size: 26px;
   border-radius: 0;
@@ -1193,12 +1193,12 @@
   color: var(--hub-text-primary);
 }
 
-.hub-exp-relay [data-scope="space-header"][data-part="top"] [data-scope="icon-button"][data-part="root"]:hover {
+.hub-exp-relay .hub-scope-space-header.hub-part-top .hub-scope-icon-button.hub-part-root:hover {
   background: var(--hub-accent);
   color: var(--hub-text-on-accent);
 }
 
-.hub-exp-relay :is([data-scope="space-header"], [data-scope="home-hero"])[data-part="node"] {
+.hub-exp-relay :is(.hub-scope-space-header, .hub-scope-home-hero).hub-part-node {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1211,13 +1211,13 @@
   font-variant-ligatures: none;
 }
 
-.hub-exp-relay :is([data-scope="space-header"], [data-scope="home-hero"])[data-part="node"] :is(i, b) {
+.hub-exp-relay :is(.hub-scope-space-header, .hub-scope-home-hero).hub-part-node :is(i, b) {
   color: var(--hub-accent);
   font-style: normal;
   font-weight: 500;
 }
 
-.hub-exp-relay [data-scope="space-header"][data-part="bottom"] {
+.hub-exp-relay .hub-scope-space-header.hub-part-bottom {
   position: absolute;
   inset: auto 12px 11px;
   z-index: var(--hub-layer-local-overlay);
@@ -1226,7 +1226,7 @@
 /* Truncation (overflow, white-space, text-overflow) and the diacritic clip-box
    compensation both come from the shared [data-truncate][data-type="space-title"]
    rule (styles/base/type.css): the name's own JSX carries data-truncate. */
-.hub-exp-relay [data-scope="space-header"][data-part="name"] {
+.hub-exp-relay .hub-scope-space-header.hub-part-name {
   color: var(--hub-text-on-art);
   font: 700 24px/1 var(--hub-font-display);
   font-stretch: 87.5%;
@@ -1237,7 +1237,7 @@
 
 /* The meta line (`.place-meta`): the online, member and syncing facts the app can prove; it
    keeps its 9.5 px room even with none of them. */
-.hub-exp-relay [data-scope="space-header"][data-part="meta"] {
+.hub-exp-relay .hub-scope-space-header.hub-part-meta {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -1250,25 +1250,25 @@
   font-variant-ligatures: none;
 }
 
-.hub-exp-relay [data-scope="space-header"][data-part="online"] {
+.hub-exp-relay .hub-scope-space-header.hub-part-online {
   display: inline-flex;
   align-items: center;
   gap: 7px;
 }
 
-.hub-exp-relay [data-scope="space-header"][data-part="online-dot"] {
+.hub-exp-relay .hub-scope-space-header.hub-part-online-dot {
   flex: none;
   width: 6px;
   height: 6px;
   background: var(--hub-accent);
 }
 
-.hub-exp-relay [data-scope="space-header"][data-part="members"] {
+.hub-exp-relay .hub-scope-space-header.hub-part-members {
   color: var(--hub-text-secondary);
 }
 
 /* The sync row (the mockup's .syncbar): 30 tall, always there; the refresh state while it is true, E2EE at the end. */
-.hub-exp-relay [data-scope="space-header"][data-part="sync"] {
+.hub-exp-relay .hub-scope-space-header.hub-part-sync {
   display: flex;
   flex: none;
   align-items: center;
@@ -1283,36 +1283,36 @@
   font-variant-ligatures: none;
 }
 
-.hub-exp-relay [data-scope="space-header"]:is([data-part="sync-state"], [data-part="e2ee"]) {
+.hub-exp-relay .hub-scope-space-header:is(.hub-part-sync-state, .hub-part-e2ee) {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   margin: 0;
 }
 
-.hub-exp-relay [data-scope="space-header"][data-part="sync-state"] {
+.hub-exp-relay .hub-scope-space-header.hub-part-sync-state {
   color: var(--hub-text-secondary);
 }
 
-.hub-exp-relay [data-scope="space-header"][data-part="sync-state"] svg {
+.hub-exp-relay .hub-scope-space-header.hub-part-sync-state svg {
   color: var(--hub-accent);
 }
 
-.hub-exp-relay [data-scope="space-header"][data-part="sync"][data-state="error"] [data-part="sync-state"],
-.hub-exp-relay [data-scope="space-header"][data-part="sync"][data-state="error"] [data-part="sync-state"] svg {
+.hub-exp-relay .hub-scope-space-header.hub-part-sync[data-state="error"] .hub-part-sync-state,
+.hub-exp-relay .hub-scope-space-header.hub-part-sync[data-state="error"] .hub-part-sync-state svg {
   color: var(--hub-warning);
 }
 
 /* The nav header stacks the card and its sync row; the screen's counts ride inside the card,
    in SpaceHeader's own meta line. */
-.hub-exp-relay [data-scope="space-nav"][data-part="header"] {
+.hub-exp-relay .hub-scope-space-nav.hub-part-header {
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: stretch;
 }
 
-.hub-exp-relay [data-scope="space-nav"][data-part="actions"] [data-scope="icon-button"][data-part="icon"] svg {
+.hub-exp-relay .hub-scope-space-nav.hub-part-actions .hub-scope-icon-button.hub-part-icon svg {
   width: 14px;
   height: 14px;
 }
@@ -1321,17 +1321,17 @@
    SPACE PEEK (4.6.1): black card 256 wide, chamfer 10
    ====================================================================== */
 /* The peek is the card: the hover card around it steps back (no card in a card). */
-.hub-exp-relay [data-scope="hover-card"][data-part="content"]:has([data-scope="space-peek"][data-part="root"]) {
+.hub-exp-relay .hub-scope-hover-card.hub-part-content:has(.hub-scope-space-peek.hub-part-root) {
   --_width: 256px;
   padding: 0;
 }
 
-.hub-exp-relay [data-scope="hover-card"][data-part="content"]:has([data-scope="space-peek"][data-part="root"])::before,
-.hub-exp-relay [data-scope="hover-card"][data-part="content"]:has([data-scope="space-peek"][data-part="root"])::after {
+.hub-exp-relay .hub-scope-hover-card.hub-part-content:has(.hub-scope-space-peek.hub-part-root)::before,
+.hub-exp-relay .hub-scope-hover-card.hub-part-content:has(.hub-scope-space-peek.hub-part-root)::after {
   content: none;
 }
 
-.hub-exp-relay [data-scope="space-peek"][data-part="root"] {
+.hub-exp-relay .hub-scope-space-peek.hub-part-root {
   display: grid;
   gap: 6px;
   width: 256px;
@@ -1340,7 +1340,7 @@
   clip-path: polygon(0 0, calc(100% - var(--hub-cut-m)) 0, 100% var(--hub-cut-m), 100% 100%, 0 100%);
 }
 
-.hub-exp-relay [data-scope="space-peek"][data-part="art"] {
+.hub-exp-relay .hub-scope-space-peek.hub-part-art {
   position: relative;
   display: block;
   height: 96px;
@@ -1348,24 +1348,24 @@
   background: var(--relay-black);
 }
 
-.hub-exp-relay [data-scope="space-peek"][data-part="art"]::after {
+.hub-exp-relay .hub-scope-space-peek.hub-part-art::after {
   content: "";
   position: absolute;
   inset: 0;
   background: var(--relay-scanlines);
 }
 
-.hub-exp-relay [data-scope="space-peek"][data-part="art"] [data-scope="relay-door"][data-part="duo"] {
+.hub-exp-relay .hub-scope-space-peek.hub-part-art .hub-scope-relay-door.hub-part-duo {
   opacity: 1;
 }
 
-.hub-exp-relay [data-scope="space-peek"][data-part="colour"],
-.hub-exp-relay [data-scope="space-peek"][data-part="colour-inner"] {
+.hub-exp-relay .hub-scope-space-peek.hub-part-colour,
+.hub-exp-relay .hub-scope-space-peek.hub-part-colour-inner {
   transform: none;
   transition: none;
 }
 
-.hub-exp-relay [data-scope="space-peek"][data-part="code"] {
+.hub-exp-relay .hub-scope-space-peek.hub-part-code {
   padding: 4px 12px 0;
   color: var(--hub-accent);
   font: 700 25px/1 var(--hub-font-display);
@@ -1373,7 +1373,7 @@
   letter-spacing: 0.02em;
 }
 
-.hub-exp-relay [data-scope="space-peek"][data-part="name"] {
+.hub-exp-relay .hub-scope-space-peek.hub-part-name {
   padding: 0 12px;
   color: var(--hub-text-primary);
   font: 700 15px/1.1 var(--hub-font-display);
@@ -1382,7 +1382,7 @@
   text-transform: uppercase;
 }
 
-.hub-exp-relay [data-scope="space-peek"][data-part="facts"] {
+.hub-exp-relay .hub-scope-space-peek.hub-part-facts {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 10px;
@@ -1396,14 +1396,14 @@
 /* ======================================================================
    CHANNEL ORIGIN (ChannelStart; the mockup's section.origin)
    ====================================================================== */
-.hub-exp-relay [data-scope="channel-start"][data-part="root"] {
+.hub-exp-relay .hub-scope-channel-start.hub-part-root {
   position: relative;
   margin: 6px 0 12px;
   padding: 18px 0 20px;
   border-bottom: 1px solid var(--hub-line-subtle);
 }
 
-.hub-exp-relay [data-scope="channel-start"][data-part="mark"] {
+.hub-exp-relay .hub-scope-channel-start.hub-part-mark {
   display: grid;
   place-items: center;
   width: 60px;
@@ -1415,7 +1415,7 @@
   font-stretch: 87.5%;
 }
 
-.hub-exp-relay [data-scope="channel-start"][data-part="kicker"] {
+.hub-exp-relay .hub-scope-channel-start.hub-part-kicker {
   margin-top: 18px;
   color: var(--hub-text-tertiary);
   font: 500 9.5px/1 var(--hub-font-mono);
@@ -1423,7 +1423,7 @@
   text-transform: uppercase;
 }
 
-.hub-exp-relay [data-scope="channel-start"][data-part="title"] {
+.hub-exp-relay .hub-scope-channel-start.hub-part-title {
   margin-top: 10px;
   color: var(--hub-text-primary);
   font: 700 50px/0.92 var(--hub-font-display);
@@ -1432,7 +1432,7 @@
   text-transform: uppercase;
 }
 
-.hub-exp-relay [data-scope="channel-start"][data-part="bar"] {
+.hub-exp-relay .hub-scope-channel-start.hub-part-bar {
   display: flex;
   align-items: center;
   gap: 14px;
@@ -1443,18 +1443,18 @@
   text-transform: uppercase;
 }
 
-.hub-exp-relay [data-scope="channel-start"][data-part="bar"] [data-scope="relay-barcode"] {
+.hub-exp-relay .hub-scope-channel-start.hub-part-bar .hub-scope-relay-barcode {
   display: block;
   flex: none;
   opacity: 0.7;
 }
 
-.hub-exp-relay [data-scope="channel-start"][data-part="facts"] i {
+.hub-exp-relay .hub-scope-channel-start.hub-part-facts i {
   color: var(--hub-accent);
   font-style: normal;
 }
 
-.hub-exp-relay [data-scope="channel-start"][data-part="hazard"] {
+.hub-exp-relay .hub-scope-channel-start.hub-part-hazard {
   flex: 1;
   height: 8px;
   background: repeating-linear-gradient(-45deg, var(--hub-accent) 0 7px, transparent 7px 14px);
@@ -1464,7 +1464,7 @@
 /* ======================================================================
    LINK MAP (the mockup's .linkmap)
    ====================================================================== */
-.hub-exp-relay [data-scope="link-map"][data-part="root"] {
+.hub-exp-relay .hub-scope-link-map.hub-part-root {
   position: relative;
   flex: none;
   width: 240px;
@@ -1475,15 +1475,15 @@
 }
 
 /* Home's "Your devices" gives a map 180 to 220 px beside the rows; Relay's is 272 wide with its margins, so it stands above them. */
-.hub-exp-relay [data-scope="home-devices"][data-part="root"]:not([data-alone]) {
+.hub-exp-relay .hub-scope-home-devices.hub-part-root:not([data-alone]) {
   grid-template-columns: minmax(0, 1fr);
 }
 
-.hub-exp-relay [data-scope="home-devices"][data-part="map"] {
+.hub-exp-relay .hub-scope-home-devices.hub-part-map {
   max-inline-size: none;
 }
 
-.hub-exp-relay [data-scope="link-map"]:is([data-part="drawing"], [data-part="packets"]) {
+.hub-exp-relay .hub-scope-link-map:is(.hub-part-drawing, .hub-part-packets) {
   position: absolute;
   inset-block-start: 1px;
   inset-inline-start: 1px;
@@ -1492,12 +1492,12 @@
   height: 156px;
 }
 
-.hub-exp-relay [data-scope="link-map"][data-part="packets"] {
+.hub-exp-relay .hub-scope-link-map.hub-part-packets {
   overflow: hidden;
   pointer-events: none;
 }
 
-.hub-exp-relay [data-scope="link-map"]:is([data-part="top"], [data-part="legend"]) {
+.hub-exp-relay .hub-scope-link-map:is(.hub-part-top, .hub-part-legend) {
   position: absolute;
   inset-inline: 10px;
   z-index: var(--hub-layer-local-raised);
@@ -1509,126 +1509,126 @@
   text-transform: uppercase;
 }
 
-.hub-exp-relay [data-scope="link-map"][data-part="top"] {
+.hub-exp-relay .hub-scope-link-map.hub-part-top {
   inset-block-start: 9px;
   justify-content: space-between;
 }
 
-.hub-exp-relay [data-scope="link-map"][data-part="top"] b {
+.hub-exp-relay .hub-scope-link-map.hub-part-top b {
   color: var(--hub-text-secondary);
   font-weight: 500;
 }
 
-.hub-exp-relay [data-scope="link-map"][data-part="legend"] {
+.hub-exp-relay .hub-scope-link-map.hub-part-legend {
   inset-block-end: 8px;
 }
 
-.hub-exp-relay [data-scope="link-map"][data-part="legend"] span {
+.hub-exp-relay .hub-scope-link-map.hub-part-legend span {
   display: inline-flex;
   align-items: center;
   gap: 5px;
 }
 
-.hub-exp-relay [data-scope="link-map"][data-part="legend"] i {
+.hub-exp-relay .hub-scope-link-map.hub-part-legend i {
   width: 12px;
   height: 2px;
   background: var(--hub-accent);
 }
 
-.hub-exp-relay [data-scope="link-map"][data-part="legend"] i[data-path="relayed"] {
+.hub-exp-relay .hub-scope-link-map.hub-part-legend i[data-path="relayed"] {
   background: repeating-linear-gradient(90deg, var(--hub-warning) 0 3px, transparent 3px 5px);
 }
 
-.hub-exp-relay [data-scope="link-map"][data-part="edge"] {
+.hub-exp-relay .hub-scope-link-map.hub-part-edge {
   fill: none;
   stroke: var(--relay-link-direct);
   stroke-width: 1;
 }
 
-.hub-exp-relay [data-scope="link-map"][data-part="edge"][data-path="relayed"] {
+.hub-exp-relay .hub-scope-link-map.hub-part-edge[data-path="relayed"] {
   stroke: var(--hub-warning);
   stroke-width: 1.2;
   stroke-dasharray: 4 3;
   opacity: 0.9;
 }
 
-.hub-exp-relay [data-scope="link-map"][data-part="edge"][data-path="connecting"] {
+.hub-exp-relay .hub-scope-link-map.hub-part-edge[data-path="connecting"] {
   stroke: var(--hub-text-tertiary);
   stroke-dasharray: 2 3;
 }
 
 /* A link that reports no path (a device): a plain ink line, never lime. */
-.hub-exp-relay [data-scope="link-map"][data-part="edge"][data-path="unknown"] {
+.hub-exp-relay .hub-scope-link-map.hub-part-edge[data-path="unknown"] {
   stroke: var(--hub-text-tertiary);
 }
 
-.hub-exp-relay [data-scope="link-map"] [data-part="square"] {
+.hub-exp-relay .hub-scope-link-map .hub-part-square {
   fill: var(--relay-node);
 }
 
-.hub-exp-relay [data-scope="link-map"][data-part="node"]:is([data-state="revoked"], [data-state="inactive"]) [data-part="square"] {
+.hub-exp-relay .hub-scope-link-map.hub-part-node:is([data-state="revoked"], [data-state="inactive"]) .hub-part-square {
   opacity: 0.45;
 }
 
 /* One of your own devices: a hollow square in the lime of you, not a person's colour. */
-.hub-exp-relay [data-scope="link-map"][data-part="node"][data-kind="device"] [data-part="square"] {
+.hub-exp-relay .hub-scope-link-map.hub-part-node[data-kind="device"] .hub-part-square {
   fill: none;
   stroke: var(--hub-accent);
   stroke-width: 1.5;
 }
 
-.hub-exp-relay [data-scope="link-map"][data-part="node"][data-state="conflict"] [data-part="square"] {
+.hub-exp-relay .hub-scope-link-map.hub-part-node[data-state="conflict"] .hub-part-square {
   stroke: var(--hub-danger);
   stroke-width: 1.5;
 }
 
-.hub-exp-relay [data-scope="link-map"] [data-part="self"] {
+.hub-exp-relay .hub-scope-link-map .hub-part-self {
   fill: var(--hub-accent);
 }
 
-.hub-exp-relay [data-scope="link-map"] [data-part="core"] {
+.hub-exp-relay .hub-scope-link-map .hub-part-core {
   fill: var(--hub-surface-reading-solid);
 }
 
-.hub-exp-relay [data-scope="link-map"][data-part="relay"] path {
+.hub-exp-relay .hub-scope-link-map.hub-part-relay path {
   fill: var(--hub-surface-reading-solid);
   stroke: var(--hub-warning);
   stroke-width: 1.3;
 }
 
-.hub-exp-relay [data-scope="link-map"] text {
+.hub-exp-relay .hub-scope-link-map text {
   fill: var(--hub-text-tertiary);
   font: 500 8px var(--hub-font-mono);
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
-.hub-exp-relay [data-scope="link-map"] text[data-kind="self"] {
+.hub-exp-relay .hub-scope-link-map text[data-kind="self"] {
   fill: var(--hub-accent);
 }
 
 /* A reader that hides its status from the Space: dimmed, as the members see it. */
-.hub-exp-relay [data-scope="link-map"][data-part="node"][data-kind="self"][data-state="inactive"] {
+.hub-exp-relay .hub-scope-link-map.hub-part-node[data-kind="self"][data-state="inactive"] {
   opacity: 0.45;
 }
 
-.hub-exp-relay [data-scope="link-map"][data-part="relay"] text {
+.hub-exp-relay .hub-scope-link-map.hub-part-relay text {
   fill: var(--hub-warning);
 }
 
-.hub-exp-relay [data-scope="link-map"][data-part="waiting"] circle {
+.hub-exp-relay .hub-scope-link-map.hub-part-waiting circle {
   fill: none;
   stroke: var(--relay-waiting-ring);
   stroke-dasharray: 3 4;
 }
 
-.hub-exp-relay [data-scope="link-map"][data-part="waiting"] circle[data-ring="outer"] {
+.hub-exp-relay .hub-scope-link-map.hub-part-waiting circle[data-ring="outer"] {
   stroke: var(--relay-waiting-ring-far);
   stroke-dasharray: 3 5;
 }
 
 /* The flowing dots of a live edge (the mockup's .lk-p / .lk-rp dashes): a rotated strip per segment. */
-.hub-exp-relay [data-scope="link-map"][data-part="flow"] {
+.hub-exp-relay .hub-scope-link-map.hub-part-flow {
   position: absolute;
   height: 1.5px;
   margin-block-start: -0.75px;
@@ -1636,17 +1636,17 @@
   transform-origin: 0 50%;
 }
 
-.hub-exp-relay [data-scope="link-map"][data-part="flow-dots"] {
+.hub-exp-relay .hub-scope-link-map.hub-part-flow-dots {
   position: absolute;
   inset-block: 0;
   background: linear-gradient(90deg, var(--hub-accent) 0 2px, transparent 2px) 0 0 / var(--_period) 100% repeat-x;
 }
 
-.hub-exp-relay [data-scope="link-map"][data-part="flow"][data-path="relayed"] [data-part="flow-dots"] {
+.hub-exp-relay .hub-scope-link-map.hub-part-flow[data-path="relayed"] .hub-part-flow-dots {
   background-image: linear-gradient(90deg, var(--hub-warning) 0 2px, transparent 2px);
 }
 
-.hub-exp-relay [data-scope="link-map"][data-part="node"][data-focused] [data-part="square"] {
+.hub-exp-relay .hub-scope-link-map.hub-part-node[data-focused] .hub-part-square {
   stroke: var(--hub-accent);
   stroke-width: 1.5;
 }
@@ -1654,16 +1654,16 @@
 /* ======================================================================
    SPEAKING RING, FRAME, TEXTURES, ARRIVAL, EMPTY ART
    ====================================================================== */
-.hub-exp-relay [data-scope="avatar"][data-part="ring"] {
+.hub-exp-relay .hub-scope-avatar.hub-part-ring {
   box-shadow: 0 0 0 var(--hub-voice-speaking-width) var(--hub-voice-speaking), 0 0 10px var(--hub-voice-speaking-glow);
 }
 
-.hub-exp-relay [data-scope="avatar"][data-part="ring"][data-stage] {
+.hub-exp-relay .hub-scope-avatar.hub-part-ring[data-stage] {
   inset: -9px;
   box-shadow: 0 0 0 var(--hub-voice-speaking-width-stage) var(--hub-voice-speaking), 0 0 28px var(--hub-voice-speaking-glow);
 }
 
-.hub-exp-relay [data-scope="avatar"][data-part="ring-outer"] {
+.hub-exp-relay .hub-scope-avatar.hub-part-ring-outer {
   position: absolute;
   inset: -18px;
   z-index: var(--hub-layer-local-raised);
@@ -1672,15 +1672,15 @@
   pointer-events: none;
 }
 
-.hub-exp-relay [data-scope="avatar"][data-part="ring-outer"][data-state="on"] {
+.hub-exp-relay .hub-scope-avatar.hub-part-ring-outer[data-state="on"] {
   opacity: 0.5;
 }
 
-.hub-exp-relay [data-scope="frame"][data-part="root"][data-frame="relay"] {
+.hub-exp-relay .hub-scope-frame.hub-part-root[data-frame="relay"] {
   position: relative;
 }
 
-.hub-exp-relay [data-scope="frame"][data-part="bracket"] {
+.hub-exp-relay .hub-scope-frame.hub-part-bracket {
   position: absolute;
   width: 16px;
   height: 16px;
@@ -1689,35 +1689,35 @@
   pointer-events: none;
 }
 
-.hub-exp-relay [data-scope="frame"][data-part="bracket"][data-corner="tl"] {
+.hub-exp-relay .hub-scope-frame.hub-part-bracket[data-corner="tl"] {
   inset-block-start: 10px;
   inset-inline-start: 10px;
   border-block-start-width: 1.5px;
   border-inline-start-width: 1.5px;
 }
 
-.hub-exp-relay [data-scope="frame"][data-part="bracket"][data-corner="tr"] {
+.hub-exp-relay .hub-scope-frame.hub-part-bracket[data-corner="tr"] {
   inset-block-start: 10px;
   inset-inline-end: 10px;
   border-block-start-width: 1.5px;
   border-inline-end-width: 1.5px;
 }
 
-.hub-exp-relay [data-scope="frame"][data-part="bracket"][data-corner="bl"] {
+.hub-exp-relay .hub-scope-frame.hub-part-bracket[data-corner="bl"] {
   inset-block-end: 10px;
   inset-inline-start: 10px;
   border-block-end-width: 1.5px;
   border-inline-start-width: 1.5px;
 }
 
-.hub-exp-relay [data-scope="frame"][data-part="bracket"][data-corner="br"] {
+.hub-exp-relay .hub-scope-frame.hub-part-bracket[data-corner="br"] {
   inset-block-end: 10px;
   inset-inline-end: 10px;
   border-block-end-width: 1.5px;
   border-inline-end-width: 1.5px;
 }
 
-.hub-exp-relay [data-scope="relay-texture"][data-part="root"] {
+.hub-exp-relay .hub-scope-relay-texture.hub-part-root {
   position: absolute;
   inset: 0;
   display: block;
@@ -1726,20 +1726,20 @@
   pointer-events: none;
 }
 
-.hub-exp-relay [data-scope="relay-texture"][data-kind="scanlines"] {
+.hub-exp-relay .hub-scope-relay-texture[data-kind="scanlines"] {
   background: var(--relay-scanlines);
 }
 
-.hub-exp-relay [data-scope="relay-texture"][data-kind="grain"] {
+.hub-exp-relay .hub-scope-relay-texture[data-kind="grain"] {
   opacity: 0.08;
 }
 
-.hub-exp-relay [data-scope="relay-texture"][data-kind="dither"] {
+.hub-exp-relay .hub-scope-relay-texture[data-kind="dither"] {
   background: repeating-linear-gradient(-45deg, var(--hub-accent) 0 7px, transparent 7px 14px);
   opacity: 0.45;
 }
 
-.hub-exp-relay [data-scope="relay-arrival"][data-part="scan"] {
+.hub-exp-relay .hub-scope-relay-arrival.hub-part-scan {
   position: absolute;
   inset: 0;
   pointer-events: none;
@@ -1747,7 +1747,7 @@
   transform-origin: left;
 }
 
-.hub-exp-relay [data-scope="empty-art"][data-part="image"] {
+.hub-exp-relay .hub-scope-empty-art.hub-part-image {
   display: block;
   width: 100%;
   height: 100%;
@@ -1758,7 +1758,7 @@
    ====================================================================== */
 /* The poster (the art, left) and the greeting column beside it, bottom-aligned like a poster's
  * caption block: the avatar, the greeting in condensed caps, the status, Edit profile. */
-.hub-exp-relay [data-scope="home-hero"][data-part="root"] {
+.hub-exp-relay .hub-scope-home-hero.hub-part-root {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
   align-items: end;
@@ -1768,7 +1768,7 @@
   border-radius: 0;
 }
 
-.hub-exp-relay [data-scope="home-hero"][data-part="art"] {
+.hub-exp-relay .hub-scope-home-hero.hub-part-art {
   position: relative;
   inset: auto;
   z-index: auto;
@@ -1778,7 +1778,7 @@
   box-shadow: inset 0 0 0 1px var(--hub-line-default);
 }
 
-.hub-exp-relay [data-scope="home-hero"][data-part="art"]::after {
+.hub-exp-relay .hub-scope-home-hero.hub-part-art::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -1786,14 +1786,14 @@
   opacity: 0.3;
 }
 
-.hub-exp-relay [data-scope="home-hero"][data-part="node"] {
+.hub-exp-relay .hub-scope-home-hero.hub-part-node {
   position: absolute;
   inset-block-start: 10px;
   inset-inline-start: 10px;
   z-index: var(--hub-layer-local-raised);
 }
 
-.hub-exp-relay [data-scope="home-hero"][data-part="content"] {
+.hub-exp-relay .hub-scope-home-hero.hub-part-content {
   grid-template-columns: minmax(0, 1fr);
   grid-template-areas:
     "avatar"
@@ -1805,7 +1805,7 @@
   padding: 0 0 var(--hub-space-1);
 }
 
-.hub-exp-relay [data-scope="home-hero"][data-part="greeting"] {
+.hub-exp-relay .hub-scope-home-hero.hub-part-greeting {
   color: var(--hub-text-primary);
   font: 700 26px/1.05 var(--hub-font-display);
   font-stretch: 75%;
@@ -1813,21 +1813,21 @@
   text-transform: uppercase;
 }
 
-.hub-exp-relay [data-scope="home-hero"][data-part="greeting-lead"] {
+.hub-exp-relay .hub-scope-home-hero.hub-part-greeting-lead {
   color: var(--hub-text-secondary);
 }
 
-.hub-exp-relay [data-scope="home-hero"][data-part="actions"] {
+.hub-exp-relay .hub-scope-home-hero.hub-part-actions {
   justify-content: flex-start;
 }
 
 @container hub-stage (max-width: 700px) {
-  .hub-exp-relay [data-scope="home-hero"][data-part="root"] {
+  .hub-exp-relay .hub-scope-home-hero.hub-part-root {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
-.hub-exp-relay [data-scope="onboarding-stage"][data-part="root"] {
+.hub-exp-relay .hub-scope-onboarding-stage.hub-part-root {
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) min(560px, 39%);
@@ -1835,7 +1835,7 @@
   background: var(--relay-black);
 }
 
-.hub-exp-relay [data-scope="onboarding-stage"][data-part="backdrop"] {
+.hub-exp-relay .hub-scope-onboarding-stage.hub-part-backdrop {
   position: absolute;
   inset: 0;
   display: grid;
@@ -1843,27 +1843,27 @@
   pointer-events: none;
 }
 
-.hub-exp-relay [data-scope="onboarding-stage"][data-part="poster"] {
+.hub-exp-relay .hub-scope-onboarding-stage.hub-part-poster {
   position: relative;
   grid-column: 2;
   overflow: hidden;
   background: var(--relay-black);
 }
 
-.hub-exp-relay [data-scope="onboarding-stage"][data-part="scanlines"] {
+.hub-exp-relay .hub-scope-onboarding-stage.hub-part-scanlines {
   position: absolute;
   inset: 0;
   background: var(--relay-scanlines);
   opacity: 0.3;
 }
 
-.hub-exp-relay [data-scope="onboarding-stage"][data-part="sweep"] {
+.hub-exp-relay .hub-scope-onboarding-stage.hub-part-sweep {
   position: absolute;
   inset: -2px 0 0;
   opacity: 0;
 }
 
-.hub-exp-relay [data-scope="onboarding-stage"][data-part="edge"] {
+.hub-exp-relay .hub-scope-onboarding-stage.hub-part-edge {
   position: absolute;
   inset-block: 24px;
   inset-inline-start: 0;
@@ -1877,7 +1877,7 @@
   background: var(--hub-surface-chrome-solid);
 }
 
-.hub-exp-relay [data-scope="onboarding-stage"][data-part="tag"] {
+.hub-exp-relay .hub-scope-onboarding-stage.hub-part-tag {
   font: 500 9px/1 var(--hub-font-mono);
   letter-spacing: 0.26em;
   text-transform: uppercase;
@@ -1886,12 +1886,12 @@
   transform: rotate(180deg);
 }
 
-.hub-exp-relay [data-scope="onboarding-stage"][data-part="tag"] b {
+.hub-exp-relay .hub-scope-onboarding-stage.hub-part-tag b {
   color: var(--hub-accent);
   font-weight: 500;
 }
 
-.hub-exp-relay [data-scope="onboarding-stage"][data-part="content"] {
+.hub-exp-relay .hub-scope-onboarding-stage.hub-part-content {
   position: relative;
   grid-column: 1;
   display: grid;
@@ -1902,42 +1902,42 @@
 /* ======================================================================
    REDUCED MOTION, FORCED COLOURS
    ====================================================================== */
-:root[data-hub-motion="reduced"].hub-exp-relay :is([data-scope="relay-door"], [data-scope="space-peek"]):is([data-part="colour"], [data-part="colour-inner"], [data-part="plate"], [data-part="duo"]),
-:root[data-hub-motion="reduced"].hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door="action"]::before {
+:root[data-hub-motion="reduced"].hub-exp-relay :is(.hub-scope-relay-door, .hub-scope-space-peek):is(.hub-part-colour, .hub-part-colour-inner, .hub-part-plate, .hub-part-duo),
+:root[data-hub-motion="reduced"].hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door="action"]::before {
   transition: none;
 }
 
 @media (forced-colors: active) {
   /* Doors lose their chamfer so the system focus outline is never clipped. */
-  .hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door] {
+  .hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door] {
     clip-path: none;
   }
 
-  .hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door]:focus-visible {
+  .hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door]:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
 
-  .hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door]:focus-visible::after {
+  .hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door]:focus-visible::after {
     content: none;
   }
 
   /* The current door's head: the code in HighlightText on Highlight. */
-  .hub-exp-relay [data-door="space"][aria-current="page"] [data-scope="relay-door"][data-part="head"] {
+  .hub-exp-relay [data-door="space"][aria-current="page"] .hub-scope-relay-door.hub-part-head {
     forced-color-adjust: none;
     color: HighlightText;
     background: Highlight;
   }
 
-  .hub-exp-relay [data-door="space"][aria-current="page"] [data-scope="relay-door"][data-part="index"] {
+  .hub-exp-relay [data-door="space"][aria-current="page"] .hub-scope-relay-door.hub-part-index {
     color: HighlightText;
   }
 
-  .hub-exp-relay [data-scope="relay-door"]:is([data-part="art"], [data-part="plate"]),
-  .hub-exp-relay [data-scope="relay-doors"]:is([data-part="marker"], [data-part="foot"]),
-  .hub-exp-relay [data-scope="space-header"]:is([data-part="shade"], [data-part="sweep"]),
-  .hub-exp-relay [data-scope="relay-place"],
-  .hub-exp-relay [data-scope="space-peek"][data-part="art"] {
+  .hub-exp-relay .hub-scope-relay-door:is(.hub-part-art, .hub-part-plate),
+  .hub-exp-relay .hub-scope-relay-doors:is(.hub-part-marker, .hub-part-foot),
+  .hub-exp-relay .hub-scope-space-header:is(.hub-part-shade, .hub-part-sweep),
+  .hub-exp-relay .hub-scope-relay-place,
+  .hub-exp-relay .hub-scope-space-peek.hub-part-art {
     display: none;
   }
 }

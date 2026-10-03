@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../../ui/anatomy";
 // Horizon's arc (design-system 4.4 "Horizon arc", the signature; the mockup's
 // `.ring` and `.beacon`): every Space stands on the globe's limb as a beacon,
 // the one in focus at the apex, the rest spaced by the fisheye of
@@ -96,11 +97,11 @@ function Orbit() {
     }),
   ]);
   return (
-    <span data-scope="horizon-beacon" data-part="orbit" aria-hidden="true">
-      <span ref={ring} data-part="orbit-turn">
+    <span data-scope="horizon-beacon" data-part="orbit" aria-hidden="true" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-orbit">
+      <span ref={ring} data-part="orbit-turn" className="hub-has-part hub-part-orbit-turn">
         <svg viewBox="0 0 100 100" focusable="false">
-          <circle data-part="orbit-ring" cx="50" cy="50" r="47" />
-          <circle data-part="orbit-sun" cx="50" cy="3" r="3" />
+          <circle data-part="orbit-ring" cx="50" cy="50" r="47" className="hub-has-part hub-part-orbit-ring" />
+          <circle data-part="orbit-sun" cx="50" cy="3" r="3" className="hub-has-part hub-part-orbit-sun" />
         </svg>
       </span>
     </span>
@@ -128,13 +129,13 @@ function SpaceLens({ item }: { item: SwitcherSpaceItem }) {
   const url = useLens(item.place);
   const picture = icon ?? url;
   return (
-    <span data-scope="horizon-beacon" data-part="lens">
+    <span data-scope="horizon-beacon" data-part="lens" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-lens">
       {picture === null ? (
-        <span data-scope="horizon-beacon" data-part="code" lang={userTextLang(item.name)}>
+        <span data-scope="horizon-beacon" data-part="code" lang={userTextLang(item.name)} className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-code">
           {item.code}
         </span>
       ) : (
-        <img data-scope="horizon-beacon" data-part="picture" src={picture} alt="" draggable={false} />
+        <img data-scope="horizon-beacon" data-part="picture" src={picture} alt="" draggable={false} className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-picture" />
       )}
     </span>
   );
@@ -168,15 +169,20 @@ function BeaconEntry({
   const name = item.kind === "space" ? item.name : item.label;
   const lang = userTextLang(name);
   const beacon = (
-    <button type="button" data-scope="switcher" data-part="item" data-beacon={item.kind} {...bindings}>
+    <button type="button" {...anatomyProps("button", {
+"data-scope": "switcher",
+"data-part": "item",
+"data-beacon": item.kind,
+...(bindings)
+})}>
       {item.kind === "space" ? (
         <SpaceLens item={item} />
       ) : (
-        <span data-scope="horizon-beacon" data-part="lens" data-glyph="">
+        <span data-scope="horizon-beacon" data-part="lens" data-glyph="" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-lens">
           <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={22} spaces={item.children} />
         </span>
       )}
-      <span ref={sonar} data-scope="horizon-beacon" data-part="sonar" aria-hidden="true" />
+      <span ref={sonar} data-scope="horizon-beacon" data-part="sonar" aria-hidden="true" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-sonar" />
     </button>
   );
   return (
@@ -187,9 +193,9 @@ function BeaconEntry({
       data-index={index}
       data-far={pose.reachable ? undefined : ""}
       data-arc=""
-      style={item.kind === "group" ? { ...poseStyle(pose), ...folderTintStyle(item.folderId) } : poseStyle(pose)}
+      style={item.kind === "group" ? { ...poseStyle(pose), ...folderTintStyle(item.folderId) } : poseStyle(pose)} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry"
     >
-      <span data-scope="horizon-beacon" data-part="halo" aria-hidden="true" />
+      <span data-scope="horizon-beacon" data-part="halo" aria-hidden="true" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-halo" />
       {pose.act > 0 && <Orbit />}
       {item.kind === "space" ? (
         <HubHoverCard
@@ -204,19 +210,19 @@ function BeaconEntry({
         <HubTooltip content={item.label}>{beacon}</HubTooltip>
       )}
       {unread !== null && unread > 0 && (
-        <span data-scope="horizon-beacon" data-part="badge" aria-hidden="true">
+        <span data-scope="horizon-beacon" data-part="badge" aria-hidden="true" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-badge">
           {formatCount(unread)}
         </span>
       )}
       {item.kind === "space" && item.voiceLive === true && (
-        <span data-scope="horizon-beacon" data-part="voice" aria-hidden="true">
+        <span data-scope="horizon-beacon" data-part="voice" aria-hidden="true" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-voice">
           <AudioLines size={10} />
         </span>
       )}
-      <span data-scope="horizon-beacon" data-part="label" aria-hidden="true" lang={lang}>
+      <span data-scope="horizon-beacon" data-part="label" aria-hidden="true" lang={lang} className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-label">
         {/* The text is its own box, so a long name ends in an ellipsis while the label's pool
             (its ::before) keeps its soft edge (THEME2: no label runs into its neighbour's). */}
-        <span data-scope="horizon-beacon" data-part="label-text">
+        <span data-scope="horizon-beacon" data-part="label-text" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-label-text">
           {name}
         </span>
       </span>
@@ -229,9 +235,15 @@ function ActionPill({ props, index }: { props: SpaceSwitcherProps; index: number
   const bindings = useSwitcherItem(props, index);
   const create = props.items[index].kind === "create";
   return (
-    <li data-scope="switcher" data-part="entry" data-kind={props.items[index].kind} data-index={index}>
+    <li data-scope="switcher" data-part="entry" data-kind={props.items[index].kind} data-index={index} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
       <HubTooltip content={bindings["aria-label"]}>
-        <button type="button" data-scope="switcher" data-part="item" data-pill="" data-action="" {...bindings}>
+        <button type="button" {...anatomyProps("button", {
+"data-scope": "switcher",
+"data-part": "item",
+"data-pill": "",
+"data-action": "",
+...(bindings)
+})}>
           {create ? <Plus size={17} aria-hidden="true" /> : <Link2 size={16} aria-hidden="true" />}
         </button>
       </HubTooltip>
@@ -323,7 +335,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
       data-part="list"
       data-orientation={props.orientation}
       data-status={status}
-      onBlur={onBlur}
+      onBlur={onBlur} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-list"
     >
       {status === "loading" &&
         Array.from({ length: SKELETON_BEACONS }, (_, index) => (
@@ -334,14 +346,14 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
             data-kind="skeleton"
             data-arc=""
             aria-hidden="true"
-            style={poseStyle(beaconPose(index - 2, width))}
+            style={poseStyle(beaconPose(index - 2, width))} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry"
           >
-            <span data-scope="horizon-beacon" data-part="skeleton" />
+            <span data-scope="horizon-beacon" data-part="skeleton" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-skeleton" />
           </li>
         ))}
       {status === "error" && (
-        <li data-scope="switcher" data-part="entry" data-kind="error" role="alert">
-          <span data-scope="switcher" data-part="error" data-type="caption">
+        <li data-scope="switcher" data-part="entry" data-kind="error" role="alert" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
+          <span data-scope="switcher" data-part="error" data-type="caption" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-error">
             {messages.shell.switcher.error}
           </span>
           <HubButton

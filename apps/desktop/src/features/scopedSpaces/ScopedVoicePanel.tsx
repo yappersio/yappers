@@ -306,22 +306,32 @@ export function ScopedVoicePanel({
       data-part="root"
       data-state={state}
       aria-label={text.panelLabel}
+      className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-root"
     >
-      <div data-scope="voice-panel" data-part="top">
+      <div data-scope="voice-panel" data-part="top"
+        className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-top"
+      >
         <span
           data-scope="voice-panel"
           data-part="signal"
           data-speaking={speaking ? "" : undefined}
           aria-hidden="true"
+          className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-signal"
         >
-          <span data-scope="voice-panel" data-part="bars">
+          <span data-scope="voice-panel" data-part="bars"
+            className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-bars"
+          >
             <i />
             <i />
             <i />
           </span>
         </span>
-        <div data-scope="voice-panel" data-part="text">
-          <p data-scope="voice-panel" data-part="state" data-state={state} role="status">
+        <div data-scope="voice-panel" data-part="text"
+          className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-text"
+        >
+          <p data-scope="voice-panel" data-part="state" data-state={state} role="status"
+            className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-state"
+          >
             <AudioLines aria-hidden="true" size={15} />
             {state === "joining"
               ? text.joining
@@ -333,6 +343,7 @@ export function ScopedVoicePanel({
             data-scope="voice-panel"
             data-part="where"
             data-notice={notice !== null ? "" : undefined}
+            className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-where"
           >
             <HubTooltip content={place} kind="truncation">
               <button
@@ -341,6 +352,7 @@ export function ScopedVoicePanel({
                 data-part="place"
                 aria-label={text.openStage(place)}
                 onClick={onOpenStage}
+                className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-place"
               >
                 <span data-truncate="">
                   {channelName !== null && (
@@ -348,22 +360,39 @@ export function ScopedVoicePanel({
                       data-scope="voice-panel"
                       data-part="channel"
                       lang={userTextLang(channelName)}
+                      className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-channel"
                     >
                       {channelName}
                     </b>
                   )}
                   {channelName !== null && spaceName !== null && (
                     <>
-                      <span data-scope="voice-panel" data-part="sep-slash">
+                      <span data-scope="voice-panel" data-part="sep-slash"
+                        className={
+                          "hub-has-scope " +
+                          "hub-scope-voice-panel " +
+                          "hub-has-part " +
+                          "hub-part-sep-slash"
+                        }
+                      >
                         {text.placeSeparator}
                       </span>
-                      <span data-scope="voice-panel" data-part="sep-dot" aria-hidden="true">
+                      <span data-scope="voice-panel" data-part="sep-dot" aria-hidden="true"
+                        className={
+                          "hub-has-scope " +
+                          "hub-scope-voice-panel " +
+                          "hub-has-part " +
+                          "hub-part-sep-dot"
+                        }
+                      >
                         {" \u00b7 "}
                       </span>
                     </>
                   )}
                   {spaceName !== null && (
-                    <span data-scope="voice-panel" data-part="space" lang={userTextLang(spaceName)}>
+                    <span data-scope="voice-panel" data-part="space" lang={userTextLang(spaceName)}
+                      className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-space"
+                    >
                       {spaceName}
                     </span>
                   )}
@@ -376,15 +405,20 @@ export function ScopedVoicePanel({
                 data-scope="voice-panel"
                 data-part="ptt"
                 data-transmitting={voice.transmitHeld ? "" : undefined}
+                className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-ptt"
               >
-                <span data-scope="voice-panel" data-part="ptt-label">
+                <span data-scope="voice-panel" data-part="ptt-label"
+                  className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-ptt-label"
+                >
                   {voice.transmitHeld ? text.transmitting : text.pttShort}
                 </span>
                 <HubKbd keys={pushToTalkKey.split(" + ")} />
               </span>
             )}
             <HubTooltip content={notice ?? ""} kind="truncation" disabled={notice === null}>
-              <span data-scope="voice-panel" data-part="notice" role="alert">
+              <span data-scope="voice-panel" data-part="notice" role="alert"
+                className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-notice"
+              >
                 <span data-truncate="">{notice}</span>
               </span>
             </HubTooltip>
@@ -409,6 +443,7 @@ export function ScopedVoicePanel({
               role="img"
               tabIndex={0}
               aria-label={text.pingLabel(links.slowestRttMs)}
+              className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-ping"
             >
               <SignalHigh aria-hidden="true" size={14} />
               <span aria-hidden="true" data-numeric="">
@@ -418,7 +453,9 @@ export function ScopedVoicePanel({
           </HubTooltip>
         )}
         {selfSinceMs !== null && (
-          <span data-scope="voice-panel" data-part="timer">
+          <span data-scope="voice-panel" data-part="timer"
+            className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-timer"
+          >
             <VoiceClock sinceMs={selfSinceMs} label={text.inCallFor} />
           </span>
         )}
@@ -430,19 +467,33 @@ export function ScopedVoicePanel({
               role="img"
               tabIndex={0}
               aria-label={text.relayChipLabel(links.relayed)}
+              className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-relay-chip"
             >
               <TriangleAlert aria-hidden="true" size={13} />
-              <span data-scope="voice-panel" data-part="relay-count" aria-hidden="true">
+              <span data-scope="voice-panel" data-part="relay-count" aria-hidden="true"
+                className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-relay-count"
+              >
                 {text.relayChip(links.relayed)}
               </span>
-              <span data-scope="voice-panel" data-part="relayed-count" aria-hidden="true">
+              <span data-scope="voice-panel" data-part="relayed-count" aria-hidden="true"
+                className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-relayed-count"
+              >
                 {text.relayedChip(links.relayed)}
               </span>
               {relayed !== null && (
-                <span data-scope="voice-panel" data-part="relay-peer" aria-hidden="true">
+                <span data-scope="voice-panel" data-part="relay-peer" aria-hidden="true"
+                  className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-relay-peer"
+                >
                   {text.relayPeer(relayed.name)}
                   {relayed.rttMs !== null && (
-                    <span data-scope="voice-panel" data-part="relay-peer-rtt" data-numeric="">
+                    <span data-scope="voice-panel" data-part="relay-peer-rtt" data-numeric=""
+                      className={
+                        "hub-has-scope " +
+                        "hub-scope-voice-panel " +
+                        "hub-has-part " +
+                        "hub-part-relay-peer-rtt"
+                      }
+                    >
                       {text.rttAfterDot(relayed.rttMs)}
                     </span>
                   )}
@@ -452,21 +503,29 @@ export function ScopedVoicePanel({
           </HubTooltip>
         )}
       </div>
-      <p data-scope="voice-panel" data-part="line">
+      <p data-scope="voice-panel" data-part="line"
+        className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-line"
+      >
         {links.direct + links.relayed > 0 && (
-          <span data-scope="voice-panel" data-part="links" data-numeric="">
+          <span data-scope="voice-panel" data-part="links" data-numeric=""
+            className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-links"
+          >
             <Waypoints aria-hidden="true" size={13} />
             {text.linkCounts(links.direct, links.relayed)}
           </span>
         )}
         {voice.pushToTalk && (
-          <span data-scope="voice-panel" data-part="ptt-line">
+          <span data-scope="voice-panel" data-part="ptt-line"
+            className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-ptt-line"
+          >
             {voice.transmitHeld ? text.transmitting : text.pushToTalkHint(pushToTalkKey)}
           </span>
         )}
       </p>
       {screenShare}
-      <div data-scope="voice-panel" data-part="controls">
+      <div data-scope="voice-panel" data-part="controls"
+        className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-controls"
+      >
         <HubIconButton
           data-voice-part="panel-mute"
           label={text.mute}

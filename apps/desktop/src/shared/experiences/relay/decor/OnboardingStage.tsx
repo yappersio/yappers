@@ -26,14 +26,28 @@ export function OnboardingStage({ step, place, children }: OnboardingStageProps)
     ),
   ]);
   return (
-    <div data-scope="onboarding-stage" data-part="root" data-step={step}>
-      <div data-scope="onboarding-stage" data-part="backdrop" data-decor="" aria-hidden="true">
-        <div data-scope="onboarding-stage" data-part="poster">
+    <div data-scope="onboarding-stage" data-part="root" data-step={step}
+      className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-root"
+    >
+      <div data-scope="onboarding-stage" data-part="backdrop" data-decor="" aria-hidden="true"
+        className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-backdrop"
+      >
+        <div data-scope="onboarding-stage" data-part="poster"
+          className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-poster"
+        >
           <PlaceCanvas place={place} part="poster-art" />
-          <span data-scope="onboarding-stage" data-part="scanlines" />
-          <span ref={sweep} data-scope="onboarding-stage" data-part="sweep" />
-          <div data-scope="onboarding-stage" data-part="edge">
-            <span data-scope="onboarding-stage" data-part="tag">
+          <span data-scope="onboarding-stage" data-part="scanlines"
+            className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-scanlines"
+          />
+          <span ref={sweep} data-scope="onboarding-stage" data-part="sweep"
+            className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-sweep"
+          />
+          <div data-scope="onboarding-stage" data-part="edge"
+            className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-edge"
+          >
+            <span data-scope="onboarding-stage" data-part="tag"
+              className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-tag"
+            >
               {tag[0]}
               <b>{tag[1]}</b>
               {tag[2]}
@@ -43,7 +57,9 @@ export function OnboardingStage({ step, place, children }: OnboardingStageProps)
         </div>
         <Texture kind="grain" />
       </div>
-      <div data-scope="onboarding-stage" data-part="content">
+      <div data-scope="onboarding-stage" data-part="content"
+        className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-content"
+      >
         {children}
       </div>
     </div>

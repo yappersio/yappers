@@ -135,8 +135,11 @@ export function InviteCardView({
       data-scope="messages-invite"
       data-part="root"
       data-tone={facts.tone}
+      className="hub-has-scope hub-scope-messages-invite hub-has-part hub-part-root"
     >
-      <span data-scope="messages-invite" data-part="icon" aria-hidden="true">
+      <span data-scope="messages-invite" data-part="icon" aria-hidden="true"
+        className="hub-has-scope hub-scope-messages-invite hub-has-part hub-part-icon"
+      >
         {facts.name === null ? (
           <Link2 focusable={false} />
         ) : (
@@ -148,29 +151,37 @@ export function InviteCardView({
           />
         )}
       </span>
-      <span data-scope="messages-invite" data-part="copy">
+      <span data-scope="messages-invite" data-part="copy"
+        className="hub-has-scope hub-scope-messages-invite hub-has-part hub-part-copy"
+      >
         <span
           data-scope="messages-invite"
           data-part="title"
           data-type="author"
           dir="auto"
           lang={facts.name === null ? undefined : userTextLang(facts.name)}
+          className="hub-has-scope hub-scope-messages-invite hub-has-part hub-part-title"
         >
           {title}
         </span>
         {lines.map((line, index) => (
-          <span key={index} data-scope="messages-invite" data-part="detail" data-type="caption">
+          <span key={index} data-scope="messages-invite" data-part="detail" data-type="caption"
+            className="hub-has-scope hub-scope-messages-invite hub-has-part hub-part-detail"
+          >
             {line}
           </span>
         ))}
       </span>
-      <span data-scope="messages-invite" data-part="side">
+      <span data-scope="messages-invite" data-part="side"
+        className="hub-has-scope hub-scope-messages-invite hub-has-part hub-part-side"
+      >
         {status !== null && (
           <span
             data-scope="messages-invite"
             data-part="status"
             data-type="badge"
             data-tone={facts.tone}
+            className="hub-has-scope hub-scope-messages-invite hub-has-part hub-part-status"
           >
             {status}
           </span>

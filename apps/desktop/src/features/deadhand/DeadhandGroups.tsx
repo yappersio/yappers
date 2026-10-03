@@ -72,7 +72,9 @@ export function DeadhandView({
             </HubButton>
           </SettingsResult>
         ) : (
-          <p role="status" data-scope="settings-page" data-part="loading">
+          <p role="status" data-scope="settings-page" data-part="loading"
+            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading"
+          >
             <HubSpinner size={16} />
             {messages.common.loading}
           </p>
@@ -104,7 +106,9 @@ export function DeadhandView({
         <HubCallout tone="warning" title={text.wipeTitle}>
           {text.wipe}
         </HubCallout>
-        <p data-scope="settings-page" data-part="note" data-type="caption">
+        <p data-scope="settings-page" data-part="note" data-type="caption"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
+        >
           {text.diskNote}
         </p>
       </SettingsGroup>
@@ -120,7 +124,9 @@ export function DeadhandView({
         {panicOn && status.panicShortcut !== null && (
           <>
             <SettingsRow label={text.shortcutLabel}>
-              <span data-scope="deadhand" data-part="value">
+              <span data-scope="deadhand" data-part="value"
+                className="hub-has-scope hub-scope-deadhand hub-has-part hub-part-value"
+              >
                 <HubKbd keys={shortcutKeys(status.panicShortcut, messages.voice)} />
                 <HubButton size="sm" variant="secondary" onClick={() => onOpen("panic", "change")}>
                   {text.shortcutChange}
@@ -135,7 +141,9 @@ export function DeadhandView({
                 </HubButton>
               </SettingsResult>
             ) : (
-              <p data-scope="settings-page" data-part="note" data-type="caption">
+              <p data-scope="settings-page" data-part="note" data-type="caption"
+                className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
+              >
                 {shortcut === "starting" ? text.shortcutStarting : text.shortcutWorks}
               </p>
             )}
@@ -174,14 +182,18 @@ export function DeadhandView({
               label={text.inactivityLabel}
               description={dueAt === null ? undefined : text.inactivityDue(dueAt)}
             >
-              <span data-scope="deadhand" data-part="value">
+              <span data-scope="deadhand" data-part="value"
+                className="hub-has-scope hub-scope-deadhand hub-has-part hub-part-value"
+              >
                 <strong data-type="body">{text.inactivityOption(status.inactivityDays)}</strong>
                 <HubButton size="sm" variant="secondary" onClick={() => onOpen("inactivity", "change")}>
                   {text.inactivityChange}
                 </HubButton>
               </span>
             </SettingsRow>
-            <p data-scope="settings-page" data-part="note" data-type="caption">
+            <p data-scope="settings-page" data-part="note" data-type="caption"
+              className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
+            >
               {text.inactivityClock}
             </p>
           </>

@@ -717,7 +717,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
 
   const setSize = windowed ? groups.length : undefined;
   return (
-    <div data-scope="timeline" data-part="root" data-windowed={windowed ? "" : undefined}>
+    <div data-scope="timeline" data-part="root" data-windowed={windowed ? "" : undefined} className="hub-has-scope hub-scope-timeline hub-has-part hub-part-root">
       <div
         ref={viewportRef}
         data-scope="timeline"
@@ -726,13 +726,13 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
         onFocus={(event) => {
           const item = (event.target as HTMLElement).closest<HTMLLIElement>("[data-scope='timeline'][data-part='item']");
           setFocusedKey(item?.dataset.key ?? null);
-        }}
+        }} className="hub-has-scope hub-scope-timeline hub-has-part hub-part-viewport"
       >
-        <div ref={contentRef} data-scope="timeline" data-part="content">
+        <div ref={contentRef} data-scope="timeline" data-part="content" className="hub-has-scope hub-scope-timeline hub-has-part hub-part-content">
           {hasOlder ? (
             <OlderBand status={olderStatus} copy={olderCopy} onRetry={onLoadOlder} />
           ) : (
-            <div data-scope="timeline" data-part="head">
+            <div data-scope="timeline" data-part="head" className="hub-has-scope hub-scope-timeline hub-has-part hub-part-head">
               {head}
             </div>
           )}
@@ -743,7 +743,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
             dataVersion={groups}
             onCorrected={syncEngine}
           >
-            <ol ref={listRef} data-scope="timeline" data-part="list" aria-label={label}>
+            <ol ref={listRef} data-scope="timeline" data-part="list" aria-label={label} className="hub-has-scope hub-scope-timeline hub-has-part hub-part-list">
               {slices.map((slice) => {
                 if (slice.kind === "spacer") {
                   return (
@@ -752,7 +752,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
                       aria-hidden="true"
                       data-scope="timeline"
                       data-part="spacer"
-                      style={{ blockSize: slice.height }}
+                      style={{ blockSize: slice.height }} className="hub-has-scope hub-scope-timeline hub-has-part hub-part-spacer"
                     />
                   );
                 }
@@ -793,7 +793,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
               })}
             </ol>
           </AnchorKeeper>
-          <div ref={slackRef} data-scope="timeline" data-part="slack" aria-hidden="true" />
+          <div ref={slackRef} data-scope="timeline" data-part="slack" aria-hidden="true" className="hub-has-scope hub-scope-timeline hub-has-part hub-part-slack" />
         </div>
       </div>
       <button
@@ -803,10 +803,10 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
         data-part="jump"
         data-state={pill.visible ? "open" : "closed"}
         inert={!pill.visible}
-        onClick={jumpToNewest}
+        onClick={jumpToNewest} className="hub-has-scope hub-scope-timeline hub-has-part hub-part-jump"
       >
-        <ArrowDown aria-hidden="true" focusable={false} data-scope="timeline" data-part="jump-icon" />
-        <span data-scope="timeline" data-part="jump-label" data-type="caption" data-numeric="">
+        <ArrowDown aria-hidden="true" focusable={false} data-scope="timeline" data-part="jump-icon" className="hub-has-scope hub-scope-timeline hub-has-part hub-part-jump-icon" />
+        <span data-scope="timeline" data-part="jump-label" data-type="caption" data-numeric="" className="hub-has-scope hub-scope-timeline hub-has-part hub-part-jump-label">
           {jumpLabel(pill.count)}
         </span>
       </button>

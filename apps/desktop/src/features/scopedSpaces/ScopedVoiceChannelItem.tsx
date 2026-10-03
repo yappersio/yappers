@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../shared/ui/anatomy";
 import { AudioLines, HeadphoneOff, Lock, MicOff, TriangleAlert, Volume2 } from "lucide-react";
 import { memo, useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
 
@@ -147,40 +148,40 @@ export function ScopedVoiceChannelItem({
           event.preventDefault();
           const rect = event.currentTarget.getBoundingClientRect();
           setMenu({ position: { x: rect.left, y: rect.bottom }, anchor: event.currentTarget });
-        }}
+        }} className="hub-has-scope hub-scope-voice-channel hub-has-part hub-part-row"
       >
-        <span data-scope="voice-channel" data-part="icon" aria-hidden="true">
+        <span data-scope="voice-channel" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-voice-channel hub-has-part hub-part-icon">
           <GameIconWithFallback id={channel.icon} size={16} fallback={<Volume2 size={16} />} />
         </span>
         <span
           data-scope="voice-channel"
           data-part="name"
           data-truncate=""
-          lang={userTextLang(channel.name)}
+          lang={userTextLang(channel.name)} className="hub-has-scope hub-scope-voice-channel hub-has-part hub-part-name"
         >
           {channel.name}
         </span>
         {channel.isPrivate && (
-          <span data-scope="voice-channel" data-part="lock" aria-hidden="true">
+          <span data-scope="voice-channel" data-part="lock" aria-hidden="true" className="hub-has-scope hub-scope-voice-channel hub-has-part hub-part-lock">
             <Lock size={13} />
           </span>
         )}
-        <span data-scope="voice-channel" data-part="end">
+        <span data-scope="voice-channel" data-part="end" className="hub-has-scope hub-scope-voice-channel hub-has-part hub-part-end">
           {liveSinceMs !== null && (
-            <span data-scope="voice-channel" data-part="live" aria-hidden="true">
+            <span data-scope="voice-channel" data-part="live" aria-hidden="true" className="hub-has-scope hub-scope-voice-channel hub-has-part hub-part-live">
               <VoiceClock sinceMs={liveSinceMs} label={text.liveFor} />
             </span>
           )}
           {ordered.length > 0 && (
-            <span data-scope="voice-channel" data-part="count" data-numeric="" aria-hidden="true">
+            <span data-scope="voice-channel" data-part="count" data-numeric="" aria-hidden="true" className="hub-has-scope hub-scope-voice-channel hub-has-part hub-part-count">
               <span>{ordered.length}</span>
-              <span data-scope="voice-channel" data-part="count-in">
+              <span data-scope="voice-channel" data-part="count-in" className="hub-has-scope hub-scope-voice-channel hub-has-part hub-part-count-in">
                 {text.countIn}
               </span>
             </span>
           )}
           {!connected && (
-            <span data-scope="voice-channel" data-part="join-hint" aria-hidden="true">
+            <span data-scope="voice-channel" data-part="join-hint" aria-hidden="true" className="hub-has-scope hub-scope-voice-channel hub-has-part hub-part-join-hint">
               {text.joinHint}
             </span>
           )}
@@ -193,7 +194,7 @@ export function ScopedVoiceChannelItem({
         <ul
           data-scope="voice-channel"
           data-part="participants"
-          aria-label={text.participantsLabel(channel.name)}
+          aria-label={text.participantsLabel(channel.name)} className="hub-has-scope hub-scope-voice-channel hub-has-part hub-part-participants"
         >
           {ordered.map((participant, index) => {
             const key = scopedVoiceDeviceKey(participant.accountId, participant.deviceId);
@@ -277,14 +278,16 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
 
   return (
     <li
-      data-scope="voice-participant"
-      data-part="root"
-      data-speaking={speaking ? "true" : "false"}
-      data-local={participant.isLocal ? "" : undefined}
-      data-last={last ? "" : undefined}
-      {...menu.targetProps}
+      {...anatomyProps("li", {
+"data-scope": "voice-participant",
+"data-part": "root",
+"data-speaking": speaking ? "true" : "false",
+"data-local": participant.isLocal ? "" : undefined,
+"data-last": last ? "" : undefined,
+...(menu.targetProps)
+})}
     >
-      <span data-scope="voice-participant" data-part="branch" aria-hidden="true" />
+      <span data-scope="voice-participant" data-part="branch" aria-hidden="true" className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-branch" />
       <HubAvatar
         seed={participant.accountId}
         name={shown}
@@ -292,13 +295,13 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
         speaking={speaking}
         standalone={false}
       />
-      <span data-scope="voice-participant" data-part="name">
+      <span data-scope="voice-participant" data-part="name" className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-name">
         <span
           data-scope="voice-participant"
           data-part="name-full"
           data-truncate=""
           lang={userTextLang(shown)}
-          style={look.style}
+          style={look.style} className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-name-full"
         >
           {shown}
         </span>
@@ -308,25 +311,25 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
           data-truncate=""
           lang={userTextLang(shown)}
           style={look.style}
-          aria-hidden="true"
+          aria-hidden="true" className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-name-first"
         >
           {voiceFirstName(shown)}
         </span>
         {look.badge}
         {participant.isLocal && shown !== text.you && (
-          <small data-scope="voice-participant" data-part="you">
+          <small data-scope="voice-participant" data-part="you" className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-you">
             {text.youSuffix}
           </small>
         )}
         {participant.isLocal && (
-          <span data-scope="voice-participant" data-part="you-tag" aria-hidden="true">
+          <span data-scope="voice-participant" data-part="you-tag" aria-hidden="true" className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-you-tag">
             {text.youTag}
           </span>
         )}
         {participant.blocked && <ScopedVoiceBlockedTag />}
       </span>
       {speaking && <HubVisuallyHidden>{text.speaking}</HubVisuallyHidden>}
-      <span data-scope="voice-participant" data-part="flags">
+      <span data-scope="voice-participant" data-part="flags" className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-flags">
         {live && (
           <ParticipantLiveBadge
             accountId={participant.accountId}
@@ -339,7 +342,7 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
           />
         )}
         {speaking && (
-          <span data-scope="voice-participant" data-part="speaking-icon" aria-hidden="true">
+          <span data-scope="voice-participant" data-part="speaking-icon" aria-hidden="true" className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-speaking-icon">
             <AudioLines size={14} />
           </span>
         )}
@@ -349,7 +352,7 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
             data-part="flag"
             data-flag="muted"
             role="img"
-            aria-label={text.muted}
+            aria-label={text.muted} className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-flag"
           >
             <MicOff aria-hidden="true" size={14} />
           </span>
@@ -361,7 +364,7 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
             data-part="flag"
             data-flag="deafened"
             role="img"
-            aria-label={text.deafened}
+            aria-label={text.deafened} className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-flag"
           >
             <HeadphoneOff aria-hidden="true" size={14} />
           </span>
@@ -374,14 +377,14 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
               data-flag="relayed"
               role="img"
               tabIndex={0}
-              aria-label={text.linkRelayed(shown)}
+              aria-label={text.linkRelayed(shown)} className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-flag"
             >
               <TriangleAlert aria-hidden="true" size={14} />
             </span>
           </HubTooltip>
         )}
         {(notice === "connecting" || notice === "reconnecting") && (
-          <span data-scope="voice-participant" data-part="pending" data-link={notice}>
+          <span data-scope="voice-participant" data-part="pending" data-link={notice} className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-pending">
             <HubVisuallyHidden>
               {notice === "connecting" ? text.linkConnecting : text.linkReconnecting}
             </HubVisuallyHidden>

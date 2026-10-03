@@ -31,7 +31,9 @@ export function ScopedJoinRequestsList({ spaceId, entry }: { spaceId: string; en
 
   if (phase === "loading") {
     return (
-      <div data-scope="space-join-requests" data-part="loading" role="status" aria-label={text.joinRequestsLoading}>
+      <div data-scope="space-join-requests" data-part="loading" role="status" aria-label={text.joinRequestsLoading}
+        className="hub-has-scope hub-scope-space-join-requests hub-has-part hub-part-loading"
+      >
         <HubSkeleton shape="line" width="medium" />
         <HubSkeleton shape="line" width="short" />
       </div>
@@ -58,7 +60,9 @@ export function ScopedJoinRequestsList({ spaceId, entry }: { spaceId: string; en
   }
   if (phase === "empty") return <HubEmptyState description={text.joinRequestsEmpty} />;
   return (
-    <ul data-scope="space-join-requests" data-part="list">
+    <ul data-scope="space-join-requests" data-part="list"
+      className="hub-has-scope hub-scope-space-join-requests hub-has-part hub-part-list"
+    >
       {requests.map((request) => (
         <ScopedJoinRequestRow key={request.requesterAccountId} spaceId={spaceId} request={request} localeTag={localeTag} />
       ))}
@@ -94,13 +98,19 @@ function ScopedJoinRequestRow({
   }
 
   return (
-    <li data-scope="space-join-requests" data-part="row">
+    <li data-scope="space-join-requests" data-part="row"
+      className="hub-has-scope hub-scope-space-join-requests hub-has-part hub-part-row"
+    >
       <HubAvatar seed={request.requesterAccountId} name={name} size="lg" standalone={false} />
-      <span data-scope="space-join-requests" data-part="text">
+      <span data-scope="space-join-requests" data-part="text"
+        className="hub-has-scope hub-scope-space-join-requests hub-has-part hub-part-text"
+      >
         <b lang={userTextLang(name)}>{name}</b>
         <span data-numeric="">{formatDateTime(request.requestedAtMs, localeTag)}</span>
       </span>
-      <span data-scope="space-join-requests" data-part="actions">
+      <span data-scope="space-join-requests" data-part="actions"
+        className="hub-has-scope hub-scope-space-join-requests hub-has-part hub-part-actions"
+      >
         <HubButton
           type="button"
           variant="primary"
@@ -126,6 +136,7 @@ function ScopedJoinRequestRow({
         data-scope="space-join-requests"
         data-part="message"
         role={errorCode !== null ? "alert" : undefined}
+        className="hub-has-scope hub-scope-space-join-requests hub-has-part hub-part-message"
       >
         {errorCode !== null ? text.errorMessage(errorCode) : null}
       </p>

@@ -1,3 +1,4 @@
+import { anatomyClass } from "../anatomy";
 import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 
 import {
@@ -163,18 +164,18 @@ export function HubSlider({
 
   return (
     <span
-      className={["hub-slider", className].filter(Boolean).join(" ")}
+      className={anatomyClass("slider", "root", ["hub-slider", className].filter(Boolean).join(" "))}
       data-scope="slider"
       data-part="root"
       data-orientation={orientation}
       data-disabled={disabled ? "" : undefined}
     >
-      <span id={`${id}-label`} data-scope="slider" data-part="label" data-type="body">
+      <span id={`${id}-label`} data-scope="slider" data-part="label" data-type="body" className="hub-has-scope hub-scope-slider hub-has-part hub-part-label">
         {label}
       </span>
       {/* The thumb's aria-valuetext carries the value; the visible output is
           aria-hidden so it is not a second, live copy of it. */}
-      <output htmlFor={thumbId} aria-hidden="true" data-scope="slider" data-part="value" data-numeric="">
+      <output htmlFor={thumbId} aria-hidden="true" data-scope="slider" data-part="value" data-numeric="" className="hub-has-scope hub-scope-slider hub-has-part hub-part-value">
         {valueText}
       </output>
       <span
@@ -184,13 +185,13 @@ export function HubSlider({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={endDrag}
-        onPointerCancel={endDrag}
+        onPointerCancel={endDrag} className="hub-has-scope hub-scope-slider hub-has-part hub-part-control"
       >
-        <span data-scope="slider" data-part="track">
+        <span data-scope="slider" data-part="track" className="hub-has-scope hub-scope-slider hub-has-part hub-part-track">
           {meter !== undefined && (
-            <span data-scope="slider" data-part="meter" style={{ "--p": Math.min(1, Math.max(0, meter)) } as CSSProperties} />
+            <span data-scope="slider" data-part="meter" style={{ "--p": Math.min(1, Math.max(0, meter)) } as CSSProperties} className="hub-has-scope hub-scope-slider hub-has-part hub-part-meter" />
           )}
-          <span ref={rangeRef} data-scope="slider" data-part="range" style={{ "--p": ratio } as CSSProperties} />
+          <span ref={rangeRef} data-scope="slider" data-part="range" style={{ "--p": ratio } as CSSProperties} className="hub-has-scope hub-scope-slider hub-has-part hub-part-range" />
         </span>
         <span
           id={thumbId}
@@ -216,10 +217,10 @@ export function HubSlider({
           onBlur={() => {
             setFocused(false);
             menuRow?.onBlur();
-          }}
+          }} className="hub-has-scope hub-scope-slider hub-has-part hub-part-thumb"
         >
           {showBubble && (
-            <span data-scope="slider" data-part="tooltip" aria-hidden="true">
+            <span data-scope="slider" data-part="tooltip" aria-hidden="true" className="hub-has-scope hub-scope-slider hub-has-part hub-part-tooltip">
               {valueText}
             </span>
           )}

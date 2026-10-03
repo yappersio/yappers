@@ -11,26 +11,26 @@
 /* ------------------------------------------------------------------------
  * Space settings > Moderation: the queue, then the filter, in the settings sheet's column.
  */
-[data-scope="word-filter"][data-part="section"] {
+.hub-scope-word-filter.hub-part-section {
   display: grid;
   gap: var(--hub-space-5);
   min-width: 0;
 }
 
-[data-scope="word-filter"][data-part="editor"] {
+.hub-scope-word-filter.hub-part-editor {
   display: grid;
   gap: var(--hub-space-3);
   min-width: 0;
 }
 
-[data-scope="word-filter"]:is([data-part="lead"], [data-part="action-hint"], [data-part="added"]),
-[data-scope="word-filter"][data-part="limits"],
-[data-scope="word-filter"][data-part="honesty"] {
+.hub-scope-word-filter:is(.hub-part-lead, .hub-part-action-hint, .hub-part-added),
+.hub-scope-word-filter.hub-part-limits,
+.hub-scope-word-filter.hub-part-honesty {
   margin: 0;
   color: var(--hub-text-secondary);
 }
 
-[data-scope="word-filter"][data-part="group-title"] {
+.hub-scope-word-filter.hub-part-group-title {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -40,13 +40,13 @@
 }
 
 /* The add field: the words, the action they take, and Add. */
-[data-scope="word-filter"][data-part="add"] {
+.hub-scope-word-filter.hub-part-add {
   display: grid;
   gap: var(--hub-space-2);
   min-width: 0;
 }
 
-[data-scope="word-filter"][data-part="add-row"] {
+.hub-scope-word-filter.hub-part-add-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -55,19 +55,19 @@
 }
 
 /* The Space's own words: one group per action, the chips wrapping, a long list scrolling in place. */
-[data-scope="word-filter"][data-part="entries"] {
+.hub-scope-word-filter.hub-part-entries {
   display: grid;
   gap: var(--hub-space-3);
   min-width: 0;
 }
 
-[data-scope="word-filter"][data-part="group"] {
+.hub-scope-word-filter.hub-part-group {
   display: grid;
   gap: var(--hub-space-2);
   min-width: 0;
 }
 
-[data-scope="word-filter"][data-part="chips"] {
+.hub-scope-word-filter.hub-part-chips {
   display: flex;
   flex-wrap: wrap;
   gap: var(--hub-space-1-5);
@@ -78,7 +78,7 @@
   list-style: none;
 }
 
-[data-scope="word-filter"][data-part="chip"] {
+.hub-scope-word-filter.hub-part-chip {
   display: inline-flex;
   align-items: center;
   gap: var(--hub-space-0-5);
@@ -90,58 +90,58 @@
   color: var(--hub-text-primary);
 }
 
-[data-scope="word-filter"][data-part="group"][data-action="hold"] [data-part="chip"] {
+.hub-scope-word-filter.hub-part-group[data-action="hold"] .hub-part-chip {
   border-color: var(--hub-warning);
   background: var(--hub-warning-soft);
 }
 
-[data-scope="word-filter"][data-part="group"][data-action="block"] [data-part="chip"] {
+.hub-scope-word-filter.hub-part-group[data-action="block"] .hub-part-chip {
   border-color: var(--hub-danger);
   background: var(--hub-danger-soft);
 }
 
-[data-scope="word-filter"][data-part="chip-text"] {
+.hub-scope-word-filter.hub-part-chip-text {
   overflow-wrap: anywhere;
 }
 
 /* A prefix entry (spam*) reads as its own thing: the star in the accent. */
-[data-scope="word-filter"][data-part="chip"][data-match="prefix"] [data-part="chip-text"] {
+.hub-scope-word-filter.hub-part-chip[data-match="prefix"] .hub-part-chip-text {
   font-weight: 600;
 }
 
-[data-scope="word-filter"][data-part="presets"] {
+.hub-scope-word-filter.hub-part-presets {
   display: grid;
   gap: var(--hub-space-2);
   min-width: 0;
 }
 
-[data-scope="word-filter"][data-part="preset"] {
+.hub-scope-word-filter.hub-part-preset {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--hub-space-3);
 }
 
-[data-scope="word-filter"][data-part="actions"] {
+.hub-scope-word-filter.hub-part-actions {
   display: flex;
   flex-wrap: wrap;
   gap: var(--hub-space-2);
 }
 
-[data-scope="word-filter"][data-part="outcome"] {
+.hub-scope-word-filter.hub-part-outcome {
   min-block-size: 1lh;
   margin: 0;
 }
 
-[data-scope="word-filter"][data-part="outcome"][data-tone="positive"] {
+.hub-scope-word-filter.hub-part-outcome[data-tone="positive"] {
   color: var(--hub-positive-ink);
 }
 
-[data-scope="word-filter"][data-part="outcome"][data-tone="danger"] {
+.hub-scope-word-filter.hub-part-outcome[data-tone="danger"] {
   color: var(--hub-danger-ink);
 }
 
-[data-scope="word-filter"][data-part="loading"] {
+.hub-scope-word-filter.hub-part-loading {
   display: grid;
   gap: var(--hub-space-2);
 }
@@ -149,30 +149,30 @@
 /* ------------------------------------------------------------------------
  * The review queue: one row per held message.
  */
-[data-scope="review-queue"][data-part="root"] {
+.hub-scope-review-queue.hub-part-root {
   display: grid;
   gap: var(--hub-space-2);
   min-width: 0;
 }
 
-[data-scope="review-queue"][data-part="head"] {
+.hub-scope-review-queue.hub-part-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--hub-space-2);
 }
 
-[data-scope="review-queue"][data-part="count"] {
+.hub-scope-review-queue.hub-part-count {
   color: var(--hub-text-tertiary);
   font: var(--hub-type-caption);
 }
 
-[data-scope="review-queue"][data-part="loading"] {
+.hub-scope-review-queue.hub-part-loading {
   display: grid;
   gap: var(--hub-space-2);
 }
 
-[data-scope="review-queue"][data-part="list"] {
+.hub-scope-review-queue.hub-part-list {
   display: flex;
   flex-direction: column;
   margin: 0;
@@ -180,7 +180,7 @@
   list-style: none;
 }
 
-[data-scope="review-queue"][data-part="row"] {
+.hub-scope-review-queue.hub-part-row {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
@@ -189,45 +189,45 @@
   border-bottom: var(--hub-line-width, 1px) solid var(--hub-line-subtle);
 }
 
-[data-scope="review-queue"][data-part="row"][data-busy] {
+.hub-scope-review-queue.hub-part-row[data-busy] {
   opacity: 0.7;
 }
 
-[data-scope="review-queue"][data-part="text"] {
+.hub-scope-review-queue.hub-part-text {
   display: grid;
   gap: var(--hub-space-1);
   min-width: 0;
 }
 
-[data-scope="review-queue"]:is([data-part="meta"], [data-part="matched"], [data-part="left"]) {
+.hub-scope-review-queue:is(.hub-part-meta, .hub-part-matched, .hub-part-left) {
   margin: 0;
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="review-queue"][data-part="meta"] {
+.hub-scope-review-queue.hub-part-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: var(--hub-space-1) var(--hub-space-2);
 }
 
-[data-scope="review-queue"][data-part="meta"] b {
+.hub-scope-review-queue.hub-part-meta b {
   color: var(--hub-text-primary);
   font-weight: 600;
 }
 
-[data-scope="review-queue"][data-part="body"] {
+.hub-scope-review-queue.hub-part-body {
   margin: 0;
   color: var(--hub-text-body);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
-[data-scope="review-queue"][data-part="left"] {
+.hub-scope-review-queue.hub-part-left {
   color: var(--hub-warning-ink);
 }
 
-[data-scope="review-queue"][data-part="actions"] {
+.hub-scope-review-queue.hub-part-actions {
   display: flex;
   grid-column: 2;
   gap: var(--hub-space-2);
@@ -236,11 +236,11 @@
 /* ------------------------------------------------------------------------
  * A held message in the timeline: the row is marked, and the note sits under its text.
  */
-[data-scope="message-row"][data-part="row"][data-review] {
+.hub-scope-message-row.hub-part-row[data-review] {
   border-inline-start: var(--hub-space-0-5) dashed var(--hub-warning);
 }
 
-[data-scope="review-note"][data-part="root"] {
+.hub-scope-review-note.hub-part-root {
   display: grid;
   gap: var(--hub-space-1);
   margin-block-start: var(--hub-space-2);
@@ -250,7 +250,7 @@
   color: var(--hub-text-body);
 }
 
-[data-scope="review-note"][data-part="title"] {
+.hub-scope-review-note.hub-part-title {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -260,17 +260,17 @@
   font-weight: 600;
 }
 
-[data-scope="review-note"][data-part="left"] {
+.hub-scope-review-note.hub-part-left {
   color: var(--hub-text-secondary);
   font-weight: 400;
 }
 
-[data-scope="review-note"]:is([data-part="detail"], [data-part="matched"]) {
+.hub-scope-review-note:is(.hub-part-detail, .hub-part-matched) {
   margin: 0;
   color: var(--hub-text-secondary);
 }
 
-[data-scope="review-note"][data-part="actions"] {
+.hub-scope-review-note.hub-part-actions {
   display: flex;
   flex-wrap: wrap;
   gap: var(--hub-space-2);

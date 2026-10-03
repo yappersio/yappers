@@ -163,25 +163,51 @@ function paintPanes(
 
 function Slot({ slot, width }: { slot: RefObject<HTMLDivElement | null>; width: number }) {
   return (
-    <div ref={slot} data-scope="world" data-part="slot">
-      <div data-scope="horizon-world" data-part="window">
-        <div data-scope="horizon-world" data-part="roll">
-          <canvas data-scope="horizon-world" data-part="place" />
+    <div ref={slot} data-scope="world" data-part="slot"
+      className="hub-has-scope hub-scope-world hub-has-part hub-part-slot"
+    >
+      <div data-scope="horizon-world" data-part="window"
+        className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-window"
+      >
+        <div data-scope="horizon-world" data-part="roll"
+          className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-roll"
+        >
+          <canvas data-scope="horizon-world" data-part="place"
+            className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-place"
+          />
         </div>
-        <div data-scope="horizon-world" data-part="roll" data-ghost="1">
-          <canvas data-scope="horizon-world" data-part="place" />
+        <div data-scope="horizon-world" data-part="roll" data-ghost="1"
+          className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-roll"
+        >
+          <canvas data-scope="horizon-world" data-part="place"
+            className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-place"
+          />
         </div>
-        <div data-scope="horizon-world" data-part="roll" data-ghost="2">
-          <canvas data-scope="horizon-world" data-part="place" />
+        <div data-scope="horizon-world" data-part="roll" data-ghost="2"
+          className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-roll"
+        >
+          <canvas data-scope="horizon-world" data-part="place"
+            className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-place"
+          />
         </div>
       </div>
-      <div data-scope="horizon-world" data-part="atmo" />
+      <div data-scope="horizon-world" data-part="atmo"
+        className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-atmo"
+      />
       <Limb width={width} />
       {GLASS_PANES.map((pane) => (
-        <div key={pane} data-scope="horizon-world" data-part="glass" data-pane={pane} hidden>
-          <canvas data-scope="horizon-world" data-part="frost" data-frost="own" hidden />
-          <canvas data-scope="horizon-world" data-part="frost" data-frost="other" hidden />
-          <div data-scope="horizon-world" data-part="pane" data-pane={pane} />
+        <div key={pane} data-scope="horizon-world" data-part="glass" data-pane={pane} hidden
+          className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-glass"
+        >
+          <canvas data-scope="horizon-world" data-part="frost" data-frost="own" hidden
+            className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-frost"
+          />
+          <canvas data-scope="horizon-world" data-part="frost" data-frost="other" hidden
+            className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-frost"
+          />
+          <div data-scope="horizon-world" data-part="pane" data-pane={pane}
+            className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-pane"
+          />
         </div>
       ))}
     </div>
@@ -372,7 +398,9 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
   }, []);
 
   return (
-    <div ref={root} data-scope="world" data-part="root" data-route={route} data-decor="" aria-hidden="true">
+    <div ref={root} data-scope="world" data-part="root" data-route={route} data-decor="" aria-hidden="true"
+      className="hub-has-scope hub-scope-world hub-has-part hub-part-root"
+    >
       <Slot slot={slotA} width={size.width} />
       <Slot slot={slotB} width={size.width} />
       {!forced && <Glint key={size.width} width={size.width} layer="decor" />}

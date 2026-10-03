@@ -50,18 +50,31 @@ export function SpacePeek({ item, anchor }: SpacePeekProps) {
       data-part="root"
       data-current={current ? "" : undefined}
       style={{ "--sky-peek-nub": `${nub - PAD}px` } as CSSProperties}
+      className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-root"
     >
-      <span data-scope="space-peek" data-part="nub" aria-hidden="true" />
-      <div ref={picture} data-scope="space-peek" data-part="picture" aria-hidden="true">
+      <span data-scope="space-peek" data-part="nub" aria-hidden="true"
+        className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-nub"
+      />
+      <div ref={picture} data-scope="space-peek" data-part="picture" aria-hidden="true"
+        className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-picture"
+      >
         <PlaceView place={item.place} w={PICTURE.w} h={PICTURE.h} framing="peek" />
-        <span data-scope="space-peek" data-part="shade" />
+        <span data-scope="space-peek" data-part="shade"
+          className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-shade"
+        />
       </div>
-      <p data-scope="space-peek" data-part="name" data-type="space-title" data-truncate="" lang={lang}>
+      <p data-scope="space-peek" data-part="name" data-type="space-title" data-truncate="" lang={lang}
+        className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-name"
+      >
         {item.name}
       </p>
-      <ul data-scope="space-peek" data-part="facts">
+      <ul data-scope="space-peek" data-part="facts"
+        className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-facts"
+      >
         {rows.map(({ icon: Icon, label }) => (
-          <li key={label} data-scope="space-peek" data-part="fact">
+          <li key={label} data-scope="space-peek" data-part="fact"
+            className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-fact"
+          >
             <Icon size={15} aria-hidden="true" />
             <span>{label}</span>
           </li>

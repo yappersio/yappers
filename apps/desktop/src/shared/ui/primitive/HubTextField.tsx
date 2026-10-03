@@ -1,3 +1,4 @@
+import { anatomyProps } from "../anatomy";
 import {
   forwardRef,
   useEffect,
@@ -81,20 +82,25 @@ export const HubTextFieldChrome = forwardRef<HTMLInputElement, HubTextFieldChrom
 
     return (
       <span
-        className={["hub-text-field", className].filter(Boolean).join(" ")}
-        data-scope={scope}
-        data-part="control"
-        data-size={size}
-        data-focus={focused ? "" : undefined}
-        data-filled={filled ? "" : undefined}
-        data-invalid={ariaInvalid ? "" : undefined}
-        data-disabled={disabled === true ? "" : undefined}
-        data-readonly={readOnly === true ? "" : undefined}
-        data-busy={busy ? "" : undefined}
-        onPointerDown={handlePointerDown}
+        {...anatomyProps("span", {
+"className": ["hub-text-field", className].filter(Boolean).join(" "),
+"data-scope": scope,
+"data-part": "control",
+"data-size": size,
+"data-focus": focused ? "" : undefined,
+"data-filled": filled ? "" : undefined,
+"data-invalid": ariaInvalid ? "" : undefined,
+"data-disabled": disabled === true ? "" : undefined,
+"data-readonly": readOnly === true ? "" : undefined,
+"data-busy": busy ? "" : undefined,
+"onPointerDown": handlePointerDown
+})}
       >
         {leading !== undefined && (
-          <span data-scope={scope} data-part="leading">
+          <span {...anatomyProps("span", {
+"data-scope": scope,
+"data-part": "leading"
+})}>
             {leading}
           </span>
         )}
@@ -104,25 +110,32 @@ export const HubTextFieldChrome = forwardRef<HTMLInputElement, HubTextFieldChrom
             if (typeof ref === "function") ref(node);
             else if (ref !== null) ref.current = node;
           }}
-          data-scope={scope}
-          data-part="input"
-          data-type="body"
-          autoComplete="off"
-          autoCapitalize="off"
-          spellCheck={false}
-          disabled={disabled}
-          readOnly={readOnly}
-          aria-invalid={ariaInvalid}
-          aria-busy={busy || undefined}
-          value={value}
-          defaultValue={defaultValue}
-          onFocus={handleFocus}
-          onBlur={handleBlur}
-          onChange={handleChange}
-          {...props}
+          {...anatomyProps<"input", InputHTMLAttributes<HTMLInputElement> & {
+            "data-scope": string; "data-part": string; "data-type": string;
+          }>("input", {
+"data-scope": scope,
+"data-part": "input",
+"data-type": "body",
+"autoComplete": "off",
+"autoCapitalize": "off",
+"spellCheck": false,
+"disabled": disabled,
+"readOnly": readOnly,
+"aria-invalid": ariaInvalid,
+"aria-busy": busy || undefined,
+"value": value,
+"defaultValue": defaultValue,
+"onFocus": handleFocus,
+"onBlur": handleBlur,
+"onChange": handleChange,
+...(props)
+})}
         />
         {trailing !== undefined && (
-          <span data-scope={scope} data-part="trailing">
+          <span {...anatomyProps("span", {
+"data-scope": scope,
+"data-part": "trailing"
+})}>
             {trailing}
           </span>
         )}

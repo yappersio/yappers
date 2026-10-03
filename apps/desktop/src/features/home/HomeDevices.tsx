@@ -68,22 +68,22 @@ export function HomeDevices({
           to={productRoutePaths.devices}
           state={productLocationState(accountId)}
           data-scope="home-devices"
-          data-part="all"
+          data-part="all" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-all"
         >
           {text.allDevices}
         </Link>
       }
     >
-      <div data-scope="home-devices" data-part="root" data-alone={alone ? "" : undefined}>
+      <div data-scope="home-devices" data-part="root" data-alone={alone ? "" : undefined} className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-root">
         {map !== null && (
-          <div data-scope="home-devices" data-part="map">
+          <div data-scope="home-devices" data-part="map" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-map">
             <LinkMap nodes={map.nodes} edges={map.edges} layout="centre" />
           </div>
         )}
-        <div data-scope="home-devices" data-part="rows">
-          <ul data-scope="home-devices" data-part="list" aria-label={text.devicesTitle}>
+        <div data-scope="home-devices" data-part="rows" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-rows">
+          <ul data-scope="home-devices" data-part="list" aria-label={text.devicesTitle} className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-list">
             {rows.map((device) => (
-              <li key={deviceTargetKey(device)} data-scope="home-devices" data-part="item">
+              <li key={deviceTargetKey(device)} data-scope="home-devices" data-part="item" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-item">
                 <button
                   type="button"
                   data-scope="home-devices"
@@ -92,19 +92,19 @@ export function HomeDevices({
                   data-focus-origin="device-trigger"
                   data-focus-target={`device:${deviceTargetKey(device)}`}
                   onClick={() => selectDevice(device)}
-                  aria-label={messages.devices.openDetails(nameOf(device))}
+                  aria-label={messages.devices.openDetails(nameOf(device))} className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-device"
                 >
-                  <span data-scope="home-devices" data-part="device-icon" aria-hidden="true">
+                  <span data-scope="home-devices" data-part="device-icon" aria-hidden="true" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-device-icon">
                     <Laptop size={16} />
                   </span>
-                  <span data-scope="home-devices" data-part="device-copy">
-                    <span data-scope="home-devices" data-part="device-name">
+                  <span data-scope="home-devices" data-part="device-copy" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-device-copy">
+                    <span data-scope="home-devices" data-part="device-name" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-device-name">
                       {nameOf(device)}
                     </span>
-                    <span data-scope="home-devices" data-part="device-meta" data-type="caption">
+                    <span data-scope="home-devices" data-part="device-meta" data-type="caption" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-device-meta">
                       {messages.dock.deviceState(device.status)}
                       <span aria-hidden="true">{" · "}</span>
-                      <span data-scope="home-devices" data-part="device-id" data-numeric="">
+                      <span data-scope="home-devices" data-part="device-id" data-numeric="" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-device-id">
                         {shortId(device.deviceId)}
                       </span>
                     </span>
@@ -113,7 +113,7 @@ export function HomeDevices({
                     data-scope="home-devices"
                     data-part="state-dot"
                     data-state={device.status}
-                    aria-hidden="true"
+                    aria-hidden="true" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-state-dot"
                   />
                 </button>
               </li>
@@ -124,21 +124,21 @@ export function HomeDevices({
               to={productRoutePaths.devices}
               state={productLocationState(accountId)}
               data-scope="home-devices"
-              data-part="show-more"
+              data-part="show-more" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-show-more"
             >
               {text.moreDevices(hiddenCount)}
             </Link>
           )}
           {alone && (
-            <div data-scope="home-devices" data-part="pair">
-              <p data-scope="home-devices" data-part="pair-hint" data-type="caption">
+            <div data-scope="home-devices" data-part="pair" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-pair">
+              <p data-scope="home-devices" data-part="pair-hint" data-type="caption" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-pair-hint">
                 {text.pairDeviceHint}
               </p>
               <Link
                 to={productRoutePaths.devices}
                 state={productLocationState(accountId)}
                 data-scope="home-devices"
-                data-part="pair-link"
+                data-part="pair-link" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-pair-link"
               >
                 <Link2 aria-hidden="true" size={14} />
                 <span>{messages.devices.pairDevice}</span>

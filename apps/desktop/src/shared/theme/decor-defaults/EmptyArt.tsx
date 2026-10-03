@@ -12,6 +12,7 @@ export function EmptyArt({ kind, size }: { kind: EmptyArtKind; size: "inline" | 
       data-part="root"
       data-kind={kind}
       data-size={size}
+      className="hub-has-scope hub-scope-empty-art hub-has-part hub-part-root"
     />
   );
 }

@@ -1,3 +1,4 @@
+import { anatomyClass } from "../anatomy";
 // Scroll areas (design-system 7.8).
 //   - Tier A (the default for every scroller): native scrolling with the
 //     themed `::-webkit-scrollbar` family of `base/scrollbars.css`, a stable
@@ -166,7 +167,7 @@ export function HubScrollArea({ tier = "a", label, children, viewportRef, edges 
       data-tier={tier}
       data-timeline={FEATURES.scrollDrivenAnimations ? "" : undefined}
       data-edges={edges ? "" : undefined}
-      className={className}
+      className={anatomyClass("scroll-area", "root", className)}
     >
       <div
         ref={viewport}
@@ -174,20 +175,20 @@ export function HubScrollArea({ tier = "a", label, children, viewportRef, edges 
         data-part="viewport"
         tabIndex={label === undefined ? undefined : 0}
         role={label === undefined ? undefined : "region"}
-        aria-label={label}
+        aria-label={label} className="hub-has-scope hub-scope-scroll-area hub-has-part hub-part-viewport"
       >
-        <div data-scope="scroll-area" data-part="content">
+        <div data-scope="scroll-area" data-part="content" className="hub-has-scope hub-scope-scroll-area hub-has-part hub-part-content">
           {children}
         </div>
       </div>
       {edges && (
         <>
-          <div data-scope="scroll-area" data-part="edge-start" aria-hidden="true" />
-          <div data-scope="scroll-area" data-part="edge-end" aria-hidden="true" />
+          <div data-scope="scroll-area" data-part="edge-start" aria-hidden="true" className="hub-has-scope hub-scope-scroll-area hub-has-part hub-part-edge-start" />
+          <div data-scope="scroll-area" data-part="edge-end" aria-hidden="true" className="hub-has-scope hub-scope-scroll-area hub-has-part hub-part-edge-end" />
         </>
       )}
       {tier === "b" && (
-        <div ref={trackRef} data-scope="scroll-area" data-part="scrollbar" data-orientation="vertical" aria-hidden="true">
+        <div ref={trackRef} data-scope="scroll-area" data-part="scrollbar" data-orientation="vertical" aria-hidden="true" className="hub-has-scope hub-scope-scroll-area hub-has-part hub-part-scrollbar">
           <div
             ref={thumbRef}
             data-scope="scroll-area"
@@ -196,7 +197,7 @@ export function HubScrollArea({ tier = "a", label, children, viewportRef, edges 
             onPointerDown={onThumbPointerDown}
             onPointerMove={onThumbPointerMove}
             onPointerUp={endThumbDrag}
-            onPointerCancel={endThumbDrag}
+            onPointerCancel={endThumbDrag} className="hub-has-scope hub-scope-scroll-area hub-has-part hub-part-thumb"
           />
         </div>
       )}

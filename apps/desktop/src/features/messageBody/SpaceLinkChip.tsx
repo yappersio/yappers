@@ -14,8 +14,11 @@ export function SpaceLinkChip({ atom }: { atom: AtomNode }) {
       aria-label={messages.messageBody.spaceLink.label}
       data-scope="message-markup"
       data-part="space-link"
+      className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-space-link"
     >
-      <span data-scope="message-markup" data-part="space-link-text" dir="ltr">
+      <span data-scope="message-markup" data-part="space-link-text" dir="ltr"
+        className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-space-link-text"
+      >
         {atom.text}
       </span>
     </span>

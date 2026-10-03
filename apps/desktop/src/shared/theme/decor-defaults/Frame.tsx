@@ -6,7 +6,7 @@ import type { FrameProps } from "../decorSlots";
 
 export function Frame({ as: Element, children }: FrameProps) {
   return (
-    <Element data-scope="frame" data-part="root">
+    <Element data-scope="frame" data-part="root" className="hub-has-scope hub-scope-frame hub-has-part hub-part-root">
       {children}
     </Element>
   );

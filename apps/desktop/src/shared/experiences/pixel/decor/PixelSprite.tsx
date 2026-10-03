@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../../ui/anatomy";
 // A sprite as inline SVG (the mockup's `spriteSVG`), one cell per
 // `--hub-px` so it stays whole device pixels at every scale, and a pixel
 // grid as a canvas of one pixel per cell shown `image-rendering: pixelated`
@@ -57,13 +58,15 @@ export interface PixelSpriteProps {
 function layer(size: { w: number; h: number }, children: ReactNode, lit?: "blink" | "twinkle") {
   return (
     <svg
-      data-scope="pixel-sprite"
-      data-part={lit === undefined ? "cells" : "lit"}
-      data-lit={lit}
-      viewBox={`0 0 ${size.w} ${size.h}`}
-      shapeRendering="crispEdges"
-      aria-hidden="true"
-      focusable="false"
+      {...anatomyProps("svg", {
+"data-scope": "pixel-sprite",
+"data-part": lit === undefined ? "cells" : "lit",
+"data-lit": lit,
+"viewBox": `0 0 ${size.w} ${size.h}`,
+"shapeRendering": "crispEdges",
+"aria-hidden": "true",
+"focusable": "false"
+})}
     >
       {children}
     </svg>
@@ -81,7 +84,12 @@ export function PixelSprite({ sprite, unit = 1, part = "sprite" }: PixelSpritePr
   const background = sprite.palette["."];
   const style = { "--_cells-w": size.w, "--_cells-h": size.h, "--_unit": unit } as CSSProperties;
   return (
-    <span data-scope="pixel-sprite" data-part={part} aria-hidden="true" style={style}>
+    <span {...anatomyProps("span", {
+"data-scope": "pixel-sprite",
+"data-part": part,
+"aria-hidden": "true",
+"style": style
+})}>
       {layer(
         size,
         <>
@@ -131,7 +139,12 @@ export function PixelCanvas({ grid, cell, part = "grid", scope = "pixel-grid" }:
     if (canvas.current !== null) paintPixelGrid(canvas.current, grid);
   }, [grid]);
   const style = { width: `${grid.w * cell}px`, height: `${grid.h * cell}px` } as CSSProperties;
-  return <canvas ref={canvas} data-scope={scope} data-part={part} aria-hidden="true" style={style} />;
+  return <canvas ref={canvas} {...anatomyProps("canvas", {
+"data-scope": scope,
+"data-part": part,
+"aria-hidden": "true",
+"style": style
+})} />;
 }
 
 /** A cell of `css` CSS px snapped to whole device pixels at `dpr`. */

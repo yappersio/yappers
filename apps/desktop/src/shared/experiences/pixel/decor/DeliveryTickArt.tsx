@@ -38,6 +38,6 @@ export function DeliveryTickArt({ state }: { state: DeliveryTickState }) {
   }, [reduced, state]);
   const Glyph = GLYPHS[state];
   return (
-    <Glyph ref={glyph} aria-hidden="true" data-scope="delivery-tick" data-part="glyph" data-state={state} focusable={false} />
+    <Glyph ref={glyph} aria-hidden="true" data-scope="delivery-tick" data-part="glyph" data-state={state} focusable={false} className="hub-has-scope hub-scope-delivery-tick hub-has-part hub-part-glyph" />
   );
 }

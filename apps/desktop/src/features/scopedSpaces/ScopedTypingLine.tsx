@@ -43,15 +43,29 @@ export function ScopedTypingLineView({ segments }: { segments: readonly TypingSe
   const shown = segments ?? last.current;
   const on = segments !== null;
   return (
-    <div data-scope="typing-line" data-part="root" data-state={on ? "on" : "off"} role="status">
+    <div data-scope="typing-line" data-part="root" data-state={on ? "on" : "off"} role="status"
+      className="hub-has-scope hub-scope-typing-line hub-has-part hub-part-root"
+    >
       {shown !== null && (
-        <span data-scope="typing-line" data-part="who" aria-hidden={on ? undefined : true}>
-          <span data-scope="typing-line" data-part="indicator" aria-hidden="true">
-            <span data-part="dot" />
-            <span data-part="dot" />
-            <span data-part="dot" />
+        <span data-scope="typing-line" data-part="who" aria-hidden={on ? undefined : true}
+          className="hub-has-scope hub-scope-typing-line hub-has-part hub-part-who"
+        >
+          <span data-scope="typing-line" data-part="indicator" aria-hidden="true"
+            className="hub-has-scope hub-scope-typing-line hub-has-part hub-part-indicator"
+          >
+            <span data-part="dot"
+              className="hub-has-part hub-part-dot"
+            />
+            <span data-part="dot"
+              className="hub-has-part hub-part-dot"
+            />
+            <span data-part="dot"
+              className="hub-has-part hub-part-dot"
+            />
           </span>
-          <span data-scope="typing-line" data-part="text">
+          <span data-scope="typing-line" data-part="text"
+            className="hub-has-scope hub-scope-typing-line hub-has-part hub-part-text"
+          >
             {shown.map((segment, index) =>
               segment.name ? (
                 <b key={index}>{segment.text}</b>

@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../shared/ui/anatomy";
 import { Users } from "lucide-react";
 
 import type { StreamPeer } from "../../bridge/screenShareBridge";
@@ -32,11 +33,13 @@ export function ShareViewers({
       trigger={{
         render: (props) => (
           <button
-            {...props}
-            data-scope="share-live"
-            data-part="viewers"
-            data-empty={viewers.length === 0 ? "" : undefined}
-            aria-label={`${text.viewersLabel}: ${text.watchingCount(viewers.length)}`}
+            {...anatomyProps("button", {
+...(props),
+"data-scope": "share-live",
+"data-part": "viewers",
+"data-empty": viewers.length === 0 ? "" : undefined,
+"aria-label": `${text.viewersLabel}: ${text.watchingCount(viewers.length)}`
+})}
           >
             <Users size={14} aria-hidden="true" />
             <span data-truncate="">{text.watchingShort(viewers.length)}</span>
@@ -45,15 +48,15 @@ export function ShareViewers({
       }}
       renderContent={() =>
         viewers.length === 0 ? (
-          <p data-scope="share-viewers" data-part="empty">
+          <p data-scope="share-viewers" data-part="empty" className="hub-has-scope hub-scope-share-viewers hub-has-part hub-part-empty">
             {text.viewersEmpty}
           </p>
         ) : (
-          <ul data-scope="share-viewers" data-part="list" aria-label={text.viewersLabel}>
+          <ul data-scope="share-viewers" data-part="list" aria-label={text.viewersLabel} className="hub-has-scope hub-scope-share-viewers hub-has-part hub-part-list">
             {viewers.map((viewer) => {
               const name = nameOf(viewer.accountId);
               return (
-                <li key={peerKey(viewer)} data-scope="share-viewers" data-part="item">
+                <li key={peerKey(viewer)} data-scope="share-viewers" data-part="item" className="hub-has-scope hub-scope-share-viewers hub-has-part hub-part-item">
                   <HubAvatar seed={viewer.accountId} name={name} size="sm" standalone={false} />
                   <span data-truncate="" lang={userTextLang(name)}>
                     {name}

@@ -284,7 +284,9 @@ export function OnboardingRoute({
                 </HubButton>
               }
             >
-              <span data-scope="onboarding" data-part="code" data-type="micro">
+              <span data-scope="onboarding" data-part="code" data-type="micro"
+                className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-code"
+              >
                 {copy.diagnosticCode(safeDiagnosticCode(failure))}
               </span>
             </HubCallout>
@@ -293,7 +295,9 @@ export function OnboardingRoute({
         feedbackLines={3}
       >
         {failure !== null ? null : (
-          <p data-scope="onboarding" data-part="progress-line" data-type="body">
+          <p data-scope="onboarding" data-part="progress-line" data-type="body"
+            className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-progress-line"
+          >
             <HubSpinner size={20} />
             {copy.backupOpening}
           </p>

@@ -8,5 +8,7 @@ import type { TextureProps } from "../../../theme/decorSlots";
 
 export function Texture(props: TextureProps) {
   if (props.kind !== "dither") return null;
-  return <span data-scope="texture" data-part="root" data-kind="dither" data-decor="" aria-hidden="true" />;
+  return <span data-scope="texture" data-part="root" data-kind="dither" data-decor="" aria-hidden="true"
+    className="hub-has-scope hub-scope-texture hub-has-part hub-part-root"
+  />;
 }

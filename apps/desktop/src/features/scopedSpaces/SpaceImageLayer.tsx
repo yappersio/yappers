@@ -19,6 +19,7 @@ export function SpaceImageLayer({ spaceId }: { spaceId: string }) {
       alt=""
       draggable={false}
       decoding="async"
+      className="hub-has-scope hub-scope-space-image hub-has-part hub-part-image"
     />
   );
 }

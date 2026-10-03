@@ -68,7 +68,7 @@ function view(overrides: Partial<InviteCodeViewProps> = {}, language: LocalePref
 describe("InviteCodeView: the code to share yourself", () => {
   it("shows the code large in the mono face, marked not for translation", () => {
     const html = view();
-    expect(html).toContain('data-part="code" translate="no">7K2P-9QXM</p>');
+    expect(html).toContain('data-part="code" translate="no" class="hub-has-scope hub-scope-invite-code hub-has-part hub-part-code">7K2P-9QXM</p>');
   });
 
   it("says when it stops working and what it does, in plain words", () => {

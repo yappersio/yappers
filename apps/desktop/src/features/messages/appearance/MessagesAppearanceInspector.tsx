@@ -474,18 +474,26 @@ export function MessagesAppearanceInspector({
       data-part="root"
       data-appearance-target={target.scope}
       aria-labelledby="messages-appearance-title"
+      className="hub-has-scope hub-scope-messages-appearance hub-has-part hub-part-root"
     >
-      <header data-scope="messages-appearance" data-part="header">
-        <span data-scope="messages-appearance" data-part="heading">
+      <header data-scope="messages-appearance" data-part="header"
+        className="hub-has-scope hub-scope-messages-appearance hub-has-part hub-part-header"
+      >
+        <span data-scope="messages-appearance" data-part="heading"
+          className="hub-has-scope hub-scope-messages-appearance hub-has-part hub-part-heading"
+        >
           <h3
             id="messages-appearance-title"
             data-scope="messages-appearance"
             data-part="title"
             data-type="panel-title"
+            className="hub-has-scope hub-scope-messages-appearance hub-has-part hub-part-title"
           >
             {text.appearanceTitle}
           </h3>
-          <span data-scope="messages-appearance" data-part="target" data-type="caption">
+          <span data-scope="messages-appearance" data-part="target" data-type="caption"
+            className="hub-has-scope hub-scope-messages-appearance hub-has-part hub-part-target"
+          >
             {appearanceTargetLabel(document, target, text)}
           </span>
         </span>
@@ -497,7 +505,9 @@ export function MessagesAppearanceInspector({
         />
       </header>
 
-      <div data-scope="messages-appearance" data-part="body">
+      <div data-scope="messages-appearance" data-part="body"
+        className="hub-has-scope hub-scope-messages-appearance hub-has-part hub-part-body"
+      >
         <Group label={text.appearanceGroupSurface}>
           <HubSelect
             label={text.appearanceMaterial}
@@ -624,7 +634,9 @@ export function MessagesAppearanceInspector({
               )
             }
           />
-          <div data-scope="messages-appearance" data-part="import">
+          <div data-scope="messages-appearance" data-part="import"
+            className="hub-has-scope hub-scope-messages-appearance hub-has-part hub-part-import"
+          >
             <HubFileTrigger
               label={
                 importState.status === "importing"
@@ -648,6 +660,12 @@ export function MessagesAppearanceInspector({
               data-type="caption"
               data-tone={importState.status === "error" ? "danger" : undefined}
               role={importState.status === "error" ? "alert" : undefined}
+              className={
+                "hub-has-scope " +
+                "hub-scope-messages-appearance " +
+                "hub-has-part " +
+                "hub-part-import-note"
+              }
             >
               {importState.status === "error"
                 ? text.appearanceImportError(importState.error)
@@ -731,7 +749,9 @@ export function MessagesAppearanceInspector({
         </Group>
       </div>
 
-      <footer data-scope="messages-appearance" data-part="footer">
+      <footer data-scope="messages-appearance" data-part="footer"
+        className="hub-has-scope hub-scope-messages-appearance hub-has-part hub-part-footer"
+      >
         <HubButton
           type="button"
           size="sm"
@@ -776,8 +796,12 @@ type BackgroundSliderKey = "positionX" | "positionY" | "dim" | "blur";
 
 function Group({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <section data-scope="messages-appearance" data-part="group" aria-label={label}>
-      <h4 data-scope="messages-appearance" data-part="group-label" data-type="section-label">
+    <section data-scope="messages-appearance" data-part="group" aria-label={label}
+      className="hub-has-scope hub-scope-messages-appearance hub-has-part hub-part-group"
+    >
+      <h4 data-scope="messages-appearance" data-part="group-label" data-type="section-label"
+        className="hub-has-scope hub-scope-messages-appearance hub-has-part hub-part-group-label"
+      >
         {label}
       </h4>
       {children}

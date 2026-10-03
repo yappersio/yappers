@@ -219,9 +219,13 @@ export function MessageComposer({
         : null;
 
   return (
-    <div ref={root} data-scope="space-composer" data-part="root">
+    <div ref={root} data-scope="space-composer" data-part="root"
+      className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-root"
+    >
       {/* The typing line's room where the look keeps one: no typing is shown (no evidence); its end holds Night's statement. */}
-      <div data-scope="space-composer" data-part="typing">
+      <div data-scope="space-composer" data-part="typing"
+        className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-typing"
+      >
         <ChatSecurityNote wording={securityNote} placement="band" />
       </div>
       <HubComposer
@@ -272,7 +276,9 @@ export function MessageComposer({
         hint={
           <>
             <ChatSecurityNote wording={securityNote} placement="footer" />
-            <span data-scope="space-composer" data-part="enter-hint">
+            <span data-scope="space-composer" data-part="enter-hint"
+              className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-enter-hint"
+            >
               {text.enterToSend}
             </span>
           </>

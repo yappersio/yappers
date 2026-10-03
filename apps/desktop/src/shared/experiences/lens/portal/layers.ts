@@ -12,6 +12,7 @@
 import type { TextureCache } from "../../../theme/themePack";
 import { userTextLang } from "../../../theme/userTextLang";
 import { PORTAL_LAYER_ATTRIBUTE } from "../../../ui/portal/types";
+import { syncAnatomy } from "../../../ui/anatomy";
 
 // ---------------------------------------------------------------------------
 // Scale-and-translate transforms: x' = a x + e, y' = d y + f.
@@ -60,6 +61,7 @@ export function portalLayer(doc: Document, part: string): HTMLDivElement {
   layer.setAttribute("aria-hidden", "true");
   layer.dataset.scope = "lens-portal";
   layer.dataset.part = part;
+  syncAnatomy(layer);
   return layer;
 }
 
@@ -67,6 +69,7 @@ export function portalLayer(doc: Document, part: string): HTMLDivElement {
 export function box(doc: Document, part: string, w: number, h: number, x = 0, y = 0): HTMLDivElement {
   const element = doc.createElement("div");
   element.dataset.part = part;
+  syncAnatomy(element);
   place(element, w, h, x, y);
   return element;
 }
@@ -94,6 +97,7 @@ export async function textureCanvas(
 ): Promise<HTMLCanvasElement> {
   const canvas = doc.createElement("canvas");
   canvas.dataset.part = part;
+  syncAnatomy(canvas);
   place(canvas, size.w, size.h, size.x ?? 0, size.y ?? 0);
   const clone = key === null ? null : await textures.cloneForRenderer(key);
   if (clone !== null) {
@@ -108,6 +112,7 @@ export async function textureCanvas(
 export function nameSpan(doc: Document, text: string): HTMLSpanElement {
   const span = doc.createElement("span");
   span.dataset.part = "name";
+  syncAnatomy(span);
   const lang = userTextLang(text);
   if (lang !== undefined) span.lang = lang;
   span.textContent = text;
@@ -128,6 +133,7 @@ export function arrowGlyph(doc: Document): SVGSVGElement {
   svg.setAttribute("stroke-linecap", "round");
   svg.setAttribute("stroke-linejoin", "round");
   svg.dataset.part = "arrow";
+  syncAnatomy(svg);
   for (const d of ["M5 12h14", "m12 5 7 7-7 7"]) {
     const path = doc.createElementNS(SVG_NS, "path");
     path.setAttribute("d", d);
@@ -140,6 +146,7 @@ export function arrowGlyph(doc: Document): SVGSVGElement {
 export function miniLens(doc: Document, bitmap: ImageBitmap | null): HTMLSpanElement {
   const lens = doc.createElement("span");
   lens.dataset.part = "mini-lens";
+  syncAnatomy(lens);
   const canvas = doc.createElement("canvas");
   if (bitmap !== null) {
     canvas.width = bitmap.width;

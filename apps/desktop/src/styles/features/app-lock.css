@@ -46,7 +46,7 @@ html[data-app-locked] :is(#root, [data-hub-layer-root]) {
 }
 
 /* Before the lock is known: the window's own colour and nothing else. */
-[data-scope="lock"][data-part="cover"] {
+.hub-scope-lock.hub-part-cover {
   position: fixed;
   inset: 0;
   background: var(--hub-bg-window);
@@ -56,33 +56,33 @@ html[data-app-locked] :is(#root, [data-hub-layer-root]) {
  * The screen: one card in the stage's content box. The calls float above it, out of flow, so a
  * ring arriving never moves the card.
  */
-[data-scope="lock"][data-part="root"] {
+.hub-scope-lock.hub-part-root {
   position: relative;
   inline-size: min(500px, 100%);
   max-block-size: 100%;
 }
 
-[data-scope="lock"][data-part="root"] [data-scope="onboarding-card"][data-part="root"] {
+.hub-scope-lock.hub-part-root .hub-scope-onboarding-card.hub-part-root {
   inline-size: 100%;
 }
 
-[data-scope="lock"][data-part="root"] [data-scope="onboarding-card"][data-part="root"][data-kind="notice"] {
+.hub-scope-lock.hub-part-root .hub-scope-onboarding-card.hub-part-root[data-kind="notice"] {
   max-block-size: calc(100cqh - 2 * var(--onb-margin));
 }
 
 /* The clock: the time large, the date under it, at the card's head. */
-[data-scope="onboarding-card"][data-part="hero"] {
+.hub-scope-onboarding-card.hub-part-hero {
   min-width: 0;
   margin-block-end: var(--hub-space-2);
 }
 
-[data-scope="lock"][data-part="clock"] {
+.hub-scope-lock.hub-part-clock {
   display: grid;
   gap: var(--hub-space-1);
   min-width: 0;
 }
 
-[data-scope="lock"][data-part="time"] {
+.hub-scope-lock.hub-part-time {
   font: 700 clamp(48px, 12cqh, 92px) / 1 var(--hub-font-display);
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
@@ -90,26 +90,26 @@ html[data-app-locked] :is(#root, [data-hub-layer-root]) {
   white-space: nowrap;
 }
 
-[data-scope="lock"][data-part="date"] {
+.hub-scope-lock.hub-part-date {
   margin: 0;
   color: var(--hub-text-secondary);
 }
 
 /* The account: its avatar and name, on one row. */
-[data-scope="lock"][data-part="identity"] {
+.hub-scope-lock.hub-part-identity {
   display: flex;
   align-items: center;
   gap: var(--hub-space-3);
   min-width: 0;
 }
 
-[data-scope="lock"][data-part="name"] {
+.hub-scope-lock.hub-part-name {
   min-width: 0;
   margin: 0;
   color: var(--hub-text-primary);
 }
 
-[data-scope="lock"][data-part="mark"] {
+.hub-scope-lock.hub-part-mark {
   display: grid;
   flex: none;
   place-items: center;
@@ -121,7 +121,7 @@ html[data-app-locked] :is(#root, [data-hub-layer-root]) {
 }
 
 /* Caps Lock: a line of its own under the field, its room always reserved. */
-[data-scope="lock"][data-part="caps"] {
+.hub-scope-lock.hub-part-caps {
   min-block-size: 1lh;
   margin: 0;
   color: var(--hub-warning-ink);
@@ -131,7 +131,7 @@ html[data-app-locked] :is(#root, [data-hub-layer-root]) {
  * The calls: a ring, and the chip of a call in progress. They float above the card in the look's
  * own floating surface.
  */
-[data-scope="lock"][data-part="calls"] {
+.hub-scope-lock.hub-part-calls {
   position: absolute;
   inset-inline: 0;
   inset-block-end: calc(100% + var(--hub-space-3));
@@ -139,7 +139,7 @@ html[data-app-locked] :is(#root, [data-hub-layer-root]) {
   gap: var(--hub-space-2);
 }
 
-[data-scope="lock"]:is([data-part="ring"], [data-part="held"]) {
+.hub-scope-lock:is(.hub-part-ring, .hub-part-held) {
   border: var(--hub-line-width, 1px) solid var(--hub-floating-edge, transparent);
   border-radius: var(--hub-floating-radius, var(--hub-radius-lg));
   background: var(--hub-floating-bg, var(--hub-surface-overlay-solid));
@@ -147,7 +147,7 @@ html[data-app-locked] :is(#root, [data-hub-layer-root]) {
   color: var(--hub-text-body);
 }
 
-[data-scope="lock"][data-part="ring"] {
+.hub-scope-lock.hub-part-ring {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
@@ -155,7 +155,7 @@ html[data-app-locked] :is(#root, [data-hub-layer-root]) {
   padding: var(--hub-space-3) var(--hub-space-4);
 }
 
-[data-scope="lock"][data-part="ring-icon"] {
+.hub-scope-lock.hub-part-ring-icon {
   display: grid;
   place-items: center;
   inline-size: 40px;
@@ -165,33 +165,33 @@ html[data-app-locked] :is(#root, [data-hub-layer-root]) {
   color: var(--hub-text-on-accent);
 }
 
-[data-scope="lock"][data-part="ring-copy"] {
+.hub-scope-lock.hub-part-ring-copy {
   display: grid;
   gap: var(--hub-space-0-5);
   min-width: 0;
 }
 
-[data-scope="lock"]:is([data-part="ring-title"], [data-part="ring-note"]) {
+.hub-scope-lock:is(.hub-part-ring-title, .hub-part-ring-note) {
   margin: 0;
 }
 
-[data-scope="lock"][data-part="ring-note"] {
+.hub-scope-lock.hub-part-ring-note {
   color: var(--hub-text-secondary);
 }
 
-[data-scope="lock"][data-part="ring-actions"] {
+.hub-scope-lock.hub-part-ring-actions {
   display: flex;
   gap: var(--hub-space-2);
 }
 
-[data-scope="lock"][data-part="held"] {
+.hub-scope-lock.hub-part-held {
   display: flex;
   align-items: center;
   gap: var(--hub-space-2);
   padding: var(--hub-space-2) var(--hub-space-3);
 }
 
-[data-scope="lock"][data-part="held-dot"] {
+.hub-scope-lock.hub-part-held-dot {
   flex: none;
   inline-size: 8px;
   block-size: 8px;
@@ -199,12 +199,12 @@ html[data-app-locked] :is(#root, [data-hub-layer-root]) {
   background: var(--hub-positive);
 }
 
-[data-scope="lock"][data-part="held-label"] {
+.hub-scope-lock.hub-part-held-label {
   margin-inline-end: auto;
   color: var(--hub-text-primary);
 }
 
-[data-scope="lock"][data-part="call-ended"] {
+.hub-scope-lock.hub-part-call-ended {
   margin: 0;
   padding: var(--hub-space-2) var(--hub-space-3);
   border-radius: var(--hub-floating-radius, var(--hub-radius-lg));
@@ -220,58 +220,58 @@ html[data-app-locked] :is(#root, [data-hub-layer-root]) {
   }
 }
 
-[data-scope="lock"][data-part="ring"] {
+.hub-scope-lock.hub-part-ring {
   animation: hub-lock-rise var(--hub-motion-enter, 200ms) var(--hub-ease-standard, ease-out) both;
 }
 
 /* The card settles in the same way when the lock arrives. */
-[data-scope="lock"][data-part="root"] > [data-scope="onboarding-card"][data-part="root"] {
+.hub-scope-lock.hub-part-root > .hub-scope-onboarding-card.hub-part-root {
   animation: hub-lock-rise var(--hub-motion-enter, 200ms) var(--hub-ease-standard, ease-out) both;
 }
 
-:root[data-hub-motion="reduced"] [data-scope="lock"] {
+:root[data-hub-motion="reduced"] .hub-scope-lock {
   animation: none;
 }
 
-:root[data-hub-motion="reduced"] [data-scope="lock"] * {
+:root[data-hub-motion="reduced"] .hub-scope-lock * {
   animation: none;
 }
 
 /* ------------------------------------------------------------------------
  * Settings > Privacy > App password: the forms, and the strength hint under a new password.
  */
-[data-scope="app-password"][data-part="form"] {
+.hub-scope-app-password.hub-part-form {
   display: grid;
   gap: var(--hub-space-3);
   min-width: 0;
 }
 
-[data-scope="app-password"][data-part="actions"] {
+.hub-scope-app-password.hub-part-actions {
   display: flex;
   justify-content: flex-end;
 }
 
-[data-scope="app-password"][data-part="strength"] {
+.hub-scope-app-password.hub-part-strength {
   display: grid;
   gap: var(--hub-space-1);
   margin-block: calc(var(--hub-space-1) * -1) var(--hub-space-1);
 }
 
-[data-scope="app-password"][data-part="strength-hint"] {
+.hub-scope-app-password.hub-part-strength-hint {
   min-block-size: 1lh;
   margin: 0;
   color: var(--hub-text-secondary);
 }
 
-[data-scope="app-password"][data-part="strength"][data-level="weak"] [data-scope="meter"][data-part="range"] {
+.hub-scope-app-password.hub-part-strength[data-level="weak"] .hub-scope-meter.hub-part-range {
   background: var(--hub-danger);
 }
 
-[data-scope="app-password"][data-part="strength"][data-level="fair"] [data-scope="meter"][data-part="range"] {
+.hub-scope-app-password.hub-part-strength[data-level="fair"] .hub-scope-meter.hub-part-range {
   background: var(--hub-warning);
 }
 
-[data-scope="app-password"][data-part="strength"]:is([data-level="good"], [data-level="strong"])
-  [data-scope="meter"][data-part="range"] {
+.hub-scope-app-password.hub-part-strength:is([data-level="good"], [data-level="strong"])
+  .hub-scope-meter.hub-part-range {
   background: var(--hub-positive);
 }

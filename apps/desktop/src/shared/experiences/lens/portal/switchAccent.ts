@@ -7,6 +7,7 @@
 
 import type { SwitchAccent, SwitchAccentContext } from "../../../theme/themePack";
 import { irisSvg } from "./iris";
+import { syncAnatomy } from "../../../ui/anatomy";
 
 const ACCENT_MS = 560;
 
@@ -15,9 +16,11 @@ export function switchAccent(ctx: SwitchAccentContext): Promise<SwitchAccent> {
   const element = doc.createElement("div");
   element.dataset.scope = "lens-portal";
   element.dataset.part = "switch-accent";
+  syncAnatomy(element);
   element.setAttribute("aria-hidden", "true");
   const iris = doc.createElement("div");
   iris.dataset.part = "iris";
+  syncAnatomy(iris);
   iris.innerHTML = irisSvg();
   const size = Math.hypot(ctx.viewport.w, ctx.viewport.h) * 1.15;
   const centre =

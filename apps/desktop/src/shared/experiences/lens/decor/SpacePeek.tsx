@@ -29,19 +29,31 @@ export function SpacePeek({ item, anchor }: SpacePeekProps) {
   const glass = LENS - 2 * RING_PX;
   const framings = placeFramings(item.place);
   return (
-    <div data-scope="space-peek" data-part="root" data-current={current ? "" : undefined}>
-      <span data-scope="space-peek" data-part="lens" aria-hidden="true">
-        <span data-scope="space-peek" data-part="glass">
+    <div data-scope="space-peek" data-part="root" data-current={current ? "" : undefined}
+      className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-root"
+    >
+      <span data-scope="space-peek" data-part="lens" aria-hidden="true"
+        className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-lens"
+      >
+        <span data-scope="space-peek" data-part="glass"
+          className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-glass"
+        >
           {item.syncing === null && (
             <Aperture place={item.place} w={glass} h={glass} width={framings.lens.k * glass * 0.55} f={framings.lens.f} />
           )}
         </span>
       </span>
-      <span data-scope="space-peek" data-part="text">
-        <span data-scope="space-peek" data-part="name" data-truncate="" lang={userTextLang(item.name)}>
+      <span data-scope="space-peek" data-part="text"
+        className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-text"
+      >
+        <span data-scope="space-peek" data-part="name" data-truncate="" lang={userTextLang(item.name)}
+          className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-name"
+        >
           {item.name}
         </span>
-        <span data-scope="space-peek" data-part="facts" data-type="meta">
+        <span data-scope="space-peek" data-part="facts" data-type="meta"
+          className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-facts"
+        >
           {facts.join(" \u00b7 ")}
         </span>
       </span>

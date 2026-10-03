@@ -10,6 +10,7 @@ import { useStore } from "zustand";
 
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { arrivalTintAnimation } from "../portal/layers";
+import { syncAnatomy } from "../../../ui/anatomy";
 
 export function ArrivalEffect({ targetRef }: { targetRef: RefObject<HTMLElement | null> }) {
   const reduced = useStore(appliedAppearanceStore, (state) => state.effective.motion === "reduced");
@@ -22,6 +23,7 @@ export function ArrivalEffect({ targetRef }: { targetRef: RefObject<HTMLElement 
     const tint = target.ownerDocument.createElement("i");
     tint.dataset.scope = "sky-arrival";
     tint.dataset.part = "tint";
+    syncAnatomy(tint);
     tint.setAttribute("aria-hidden", "true");
     host.append(tint);
     const animation = arrivalTintAnimation(tint);

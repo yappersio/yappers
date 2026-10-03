@@ -96,14 +96,18 @@ export function ClearConversationModal({
       contentProps={{ "data-tone": "danger" }}
       feedback={
         errorCode === null ? null : (
-          <p data-scope="dialog" data-part="feedback-notice" data-tone="danger" role="alert">
+          <p data-scope="dialog" data-part="feedback-notice" data-tone="danger" role="alert"
+            className="hub-has-scope hub-scope-dialog hub-has-part hub-part-feedback-notice"
+          >
             {text.controlFailed(errorCode)}
           </p>
         )
       }
       footer={
         <>
-          <div data-scope="dialog" data-part="footer-secondary">
+          <div data-scope="dialog" data-part="footer-secondary"
+            className="hub-has-scope hub-scope-dialog hub-has-part hub-part-footer-secondary"
+          >
             <HubButton
               type="button"
               variant="secondary"
@@ -126,7 +130,9 @@ export function ClearConversationModal({
         </>
       }
     >
-      <div data-scope="confirm" data-part="details">
+      <div data-scope="confirm" data-part="details"
+        className="hub-has-scope hub-scope-confirm hub-has-part hub-part-details"
+      >
         <p data-type="caption">{text.clearThisDeviceBoundary}</p>
       </div>
       <HubField

@@ -63,12 +63,15 @@ export function ManagedBackgroundLayer({
         data-part="root"
         data-state="loading"
         aria-hidden="true"
+        className="hub-has-scope hub-scope-messages-background hub-has-part hub-part-root"
       />
     );
   }
   if (source.status !== "ready") {
     return (
-      <div data-scope="messages-background" data-part="unavailable" role="status">
+      <div data-scope="messages-background" data-part="unavailable" role="status"
+        className="hub-has-scope hub-scope-messages-background hub-has-part hub-part-unavailable"
+      >
         <span data-type="caption">{text.appearanceBackgroundUnavailable}</span>
         <HubButton
           type="button"
@@ -260,6 +263,7 @@ function BakedBackground({ image, blob }: { image: ManagedImage; blob: Blob }) {
       data-tint={image.tint}
       aria-hidden="true"
       style={style}
+      className="hub-has-scope hub-scope-messages-background hub-has-part hub-part-root"
     >
       {exact !== null && (
         <div
@@ -267,6 +271,7 @@ function BakedBackground({ image, blob }: { image: ManagedImage; blob: Blob }) {
           data-part="picture"
           data-level="exact"
           style={{ backgroundImage: `url("${exact.url}")` }}
+          className="hub-has-scope hub-scope-messages-background hub-has-part hub-part-picture"
         />
       )}
       {levels?.map((url, index) => (
@@ -276,9 +281,12 @@ function BakedBackground({ image, blob }: { image: ManagedImage; blob: Blob }) {
           data-part="picture"
           data-level={index}
           style={{ backgroundImage: `url("${url}")` }}
+          className="hub-has-scope hub-scope-messages-background hub-has-part hub-part-picture"
         />
       ))}
-      <div data-scope="messages-background" data-part="scrim" />
+      <div data-scope="messages-background" data-part="scrim"
+        className="hub-has-scope hub-scope-messages-background hub-has-part hub-part-scrim"
+      />
     </div>
   );
 }

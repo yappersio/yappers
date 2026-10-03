@@ -84,17 +84,27 @@ export function ShortcutsDialog() {
       focusFallback={() => returnTo}
       contentProps={{ "data-shell-dialog": "shortcuts" }}
     >
-      <div data-scope="shortcuts" data-part="groups">
+      <div data-scope="shortcuts" data-part="groups"
+        className="hub-has-scope hub-scope-shortcuts hub-has-part hub-part-groups"
+      >
         {SHORTCUT_GROUPS.map((group) => (
-          <section key={group} data-scope="shortcuts" data-part="group" aria-labelledby={`shortcuts-${group}`}>
-            <h3 id={`shortcuts-${group}`} data-scope="shortcuts" data-part="group-title" data-type="section-label">
+          <section key={group} data-scope="shortcuts" data-part="group" aria-labelledby={`shortcuts-${group}`}
+            className="hub-has-scope hub-scope-shortcuts hub-has-part hub-part-group"
+          >
+            <h3 id={`shortcuts-${group}`} data-scope="shortcuts" data-part="group-title" data-type="section-label"
+              className="hub-has-scope hub-scope-shortcuts hub-has-part hub-part-group-title"
+            >
               {text.groups[group]}
             </h3>
-            <dl data-scope="shortcuts" data-part="list">
+            <dl data-scope="shortcuts" data-part="list"
+              className="hub-has-scope hub-scope-shortcuts hub-has-part hub-part-list"
+            >
               {SHORTCUT_IDS.filter(
                 (id) => SHORTCUT_TABLE[id].group === group && isShortcutListed(id, passwordSet),
               ).map((id) => (
-                <div key={id} data-scope="shortcuts" data-part="row">
+                <div key={id} data-scope="shortcuts" data-part="row"
+                  className="hub-has-scope hub-scope-shortcuts hub-has-part hub-part-row"
+                >
                   <dt data-type="body">{text.items[id]}</dt>
                   <dd>
                     <HubKbd keys={keysOf(id)} />

@@ -8,14 +8,14 @@
 /* The collapsed row of blocked authors' messages (plan slice S40): one line of a fixed        */
 /* height in the timeline's avatar and text columns, so showing or hiding never moves it.     */
 
-[data-scope="blocked-messages"][data-part="root"] {
+.hub-scope-blocked-messages.hub-part-root {
   --hub-message-avatar: var(--hub-layout-msg-avatar);
   --hub-message-gap: var(--hub-layout-msg-gap);
   --hub-message-pad-inline: var(--hub-space-4);
   padding-block-start: var(--hub-space-2);
 }
 
-[data-scope="blocked-messages"][data-part="bar"] {
+.hub-scope-blocked-messages.hub-part-bar {
   display: grid;
   grid-template-columns: var(--hub-message-avatar) minmax(0, max-content) max-content;
   column-gap: var(--hub-message-gap);
@@ -26,7 +26,7 @@
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="blocked-messages"][data-part="icon"] {
+.hub-scope-blocked-messages.hub-part-icon {
   display: grid;
   align-self: center;
   justify-self: center;
@@ -35,7 +35,7 @@
 }
 
 /* Tabular figures: a count that grows keeps the words, and Show after them, in place. */
-[data-scope="blocked-messages"][data-part="label"] {
+.hub-scope-blocked-messages.hub-part-label {
   min-inline-size: 0;
   font-variant-numeric: tabular-nums;
   overflow: hidden;
@@ -44,14 +44,14 @@
 }
 
 /* The shown messages keep the timeline's own group anatomy and spacing. */
-[data-scope="blocked-messages"][data-part="body"] {
+.hub-scope-blocked-messages.hub-part-body {
   display: grid;
 }
 
 /* In the search and pinned panels: the result row's own insets and no avatar column; the
    narrow column wraps the words rather than cutting them (the row's height stays the same in
    every state). */
-[data-scope="space-search-result"][data-blocked] > [data-scope="blocked-messages"][data-part="bar"] {
+.hub-scope-space-search-result[data-blocked] > .hub-scope-blocked-messages.hub-part-bar {
   grid-template-columns: max-content minmax(0, 1fr) max-content;
   column-gap: var(--hub-space-2);
   align-items: baseline;
@@ -60,12 +60,12 @@
   padding: var(--hub-space-1-5) var(--hub-space-2-5);
 }
 
-[data-scope="space-search-result"][data-blocked] > [data-scope="blocked-messages"] > [data-part="icon"] {
+.hub-scope-space-search-result[data-blocked] > .hub-scope-blocked-messages > .hub-part-icon {
   align-self: start;
   min-block-size: 1lh;
 }
 
-[data-scope="space-search-result"][data-blocked] > [data-scope="blocked-messages"] > [data-part="label"] {
+.hub-scope-space-search-result[data-blocked] > .hub-scope-blocked-messages > .hub-part-label {
   overflow: visible;
   white-space: normal;
   text-overflow: clip;
@@ -74,7 +74,7 @@
 /* ------------------------------------------------------------------------------------------ */
 /* The voice notice beside a blocked participant's name.                                      */
 
-[data-scope="voice-blocked"][data-part="root"] {
+.hub-scope-voice-blocked.hub-part-root {
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -88,20 +88,20 @@
   white-space: nowrap;
 }
 
-[data-scope="voice-blocked"][data-part="root"] > svg {
+.hub-scope-voice-blocked.hub-part-root > svg {
   flex: none;
   inline-size: 11px;
   block-size: 11px;
 }
 
-[data-scope="voice-blocked"][data-part="label"] {
+.hub-scope-voice-blocked.hub-part-label {
   line-height: 1;
 }
 
 /* ------------------------------------------------------------------------------------------ */
 /* Space settings > Members: the owner, and the owner's transfer (plan slice S38).             */
 
-[data-scope="space-ownership"][data-part="owner"] {
+.hub-scope-space-ownership.hub-part-owner {
   display: flex;
   align-items: center;
   gap: var(--hub-space-2);
@@ -111,41 +111,41 @@
   font: var(--hub-type-body);
 }
 
-[data-scope="space-ownership"][data-part="owner-name"] {
+.hub-scope-space-ownership.hub-part-owner-name {
   min-inline-size: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-[data-scope="space-ownership"][data-part="hint"] {
+.hub-scope-space-ownership.hub-part-hint {
   margin: 0;
   color: var(--hub-text-tertiary);
   font: var(--hub-type-caption);
 }
 
-[data-scope="space-ownership"][data-part="transfer"] {
+.hub-scope-space-ownership.hub-part-transfer {
   display: flex;
   flex-direction: column;
   gap: var(--hub-space-3);
 }
 
-[data-scope="space-ownership"][data-part="transfer"] > [data-scope="button"] {
+.hub-scope-space-ownership.hub-part-transfer > .hub-scope-button {
   align-self: flex-start;
 }
 
 /* The transfer dialog's last step: the name to type, quoted as a chip in the prompt. */
-[data-scope="space-transfer"][data-part="type"] {
+.hub-scope-space-transfer.hub-part-type {
   display: grid;
   gap: var(--hub-space-2);
 }
 
-[data-scope="space-transfer"][data-part="prompt"] {
+.hub-scope-space-transfer.hub-part-prompt {
   color: var(--hub-text-secondary);
   font: var(--hub-type-body);
 }
 
-[data-scope="space-transfer"][data-part="chip"] {
+.hub-scope-space-transfer.hub-part-chip {
   display: inline-block;
   padding: 0 var(--hub-space-1-5);
   border-radius: var(--hub-radius-badge);
@@ -157,11 +157,11 @@
   user-select: all;
 }
 
-[data-scope="space-ownership"][data-part="you"] {
+.hub-scope-space-ownership.hub-part-you {
   flex: none;
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="space-ownership"][data-part="owner"]:focus-visible {
+.hub-scope-space-ownership.hub-part-owner:focus-visible {
   outline-offset: 2px;
 }

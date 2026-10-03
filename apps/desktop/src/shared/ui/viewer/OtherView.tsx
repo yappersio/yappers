@@ -42,14 +42,22 @@ export function OtherView({
   const { messages } = useI18n();
   const text = messages.viewer;
   return (
-    <div data-scope="viewer-other" data-part="root" data-tone={tone}>
-      <span data-scope="viewer-other" data-part="icon" aria-hidden="true">
+    <div data-scope="viewer-other" data-part="root" data-tone={tone}
+      className="hub-has-scope hub-scope-viewer-other hub-has-part hub-part-root"
+    >
+      <span data-scope="viewer-other" data-part="icon" aria-hidden="true"
+        className="hub-has-scope hub-scope-viewer-other hub-has-part hub-part-icon"
+      >
         <FileTypeIcon icon={icon} />
       </span>
-      <span data-scope="viewer-other" data-part="name" data-type="body" dir="auto" data-selectable="">
+      <span data-scope="viewer-other" data-part="name" data-type="body" dir="auto" data-selectable=""
+        className="hub-has-scope hub-scope-viewer-other hub-has-part hub-part-name"
+      >
         {fileName}
       </span>
-      <span data-scope="viewer-other" data-part="meta" data-type="meta" data-numeric="">
+      <span data-scope="viewer-other" data-part="meta" data-type="meta" data-numeric=""
+        className="hub-has-scope hub-scope-viewer-other hub-has-part hub-part-meta"
+      >
         {text.meta(text.kinds[icon], size)}
       </span>
       <p
@@ -57,11 +65,16 @@ export function OtherView({
         data-part="message"
         data-type="caption"
         role={tone === "danger" ? "alert" : undefined}
+        className="hub-has-scope hub-scope-viewer-other hub-has-part hub-part-message"
       >
         {message}
       </p>
-      {safetyWarning !== undefined && <p data-scope="viewer-other" data-part="trust" data-tone={tone} data-type="caption">{safetyWarning}</p>}
-      <span data-scope="viewer-other" data-part="actions">
+      {safetyWarning !== undefined && <p data-scope="viewer-other" data-part="trust" data-tone={tone} data-type="caption"
+        className="hub-has-scope hub-scope-viewer-other hub-has-part hub-part-trust"
+      >{safetyWarning}</p>}
+      <span data-scope="viewer-other" data-part="actions"
+        className="hub-has-scope hub-scope-viewer-other hub-has-part hub-part-actions"
+      >
         {canSave && (
           <HubButton
             variant="primary"

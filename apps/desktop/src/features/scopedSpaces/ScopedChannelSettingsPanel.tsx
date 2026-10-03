@@ -41,9 +41,15 @@ export function ScopedChannelSettingsPanel({
   const title = messages.scopedSpaces.channelSettingsTitle(channelName);
 
   return (
-    <section data-scope="space-channel-settings" data-part="root" aria-label={title}>
-      <header data-scope="space-channel-settings" data-part="header">
-        <h2 data-scope="space-channel-settings" data-part="title" lang={userTextLang(channelName)}>
+    <section data-scope="space-channel-settings" data-part="root" aria-label={title}
+      className="hub-has-scope hub-scope-space-channel-settings hub-has-part hub-part-root"
+    >
+      <header data-scope="space-channel-settings" data-part="header"
+        className="hub-has-scope hub-scope-space-channel-settings hub-has-part hub-part-header"
+      >
+        <h2 data-scope="space-channel-settings" data-part="title" lang={userTextLang(channelName)}
+          className="hub-has-scope hub-scope-space-channel-settings hub-has-part hub-part-title"
+        >
           {title}
         </h2>
         <HubIconButton
@@ -53,7 +59,9 @@ export function ScopedChannelSettingsPanel({
           onClick={onClose}
         />
       </header>
-      <div data-scope="space-channel-settings" data-part="body">
+      <div data-scope="space-channel-settings" data-part="body"
+        className="hub-has-scope hub-scope-space-channel-settings hub-has-part hub-part-body"
+      >
         <ScopedChannelIconSection spaceId={spaceId} channelId={channelId} icon={channelIcon} />
         <ScopedChannelAccessSection
           spaceId={spaceId}

@@ -125,7 +125,7 @@ export function PanicPromptView({
           data-part="caps"
           data-state={capsLock ? "on" : "off"}
           data-type="caption"
-          role="status"
+          role="status" className="hub-has-scope hub-scope-lock hub-has-part hub-part-caps"
         >
           {capsLock ? lock.capsLock : ""}
         </p>
@@ -135,7 +135,7 @@ export function PanicPromptView({
         role="status"
         aria-live="polite"
         data-scope="panic"
-        data-part="announce"
+        data-part="announce" className="hub-has-scope hub-scope-panic hub-has-part hub-part-announce"
       >
         <span key={announcement.id}>{announcement.text}</span>
       </HubVisuallyHidden>

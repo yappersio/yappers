@@ -128,7 +128,7 @@
 
 .hub-exp-lens {
   /* The shell root: the strip's state tokens (`.navbtn`, `.cap` over the frame). */
-  [data-scope="shell"][data-part="root"] {
+  .hub-scope-shell.hub-part-root {
     --hub-chrome-bg: transparent;
     --hub-chrome-hover: var(--hub-surface-nav-hover);
     --hub-chrome-pressed: var(--hub-surface-pressed);
@@ -150,7 +150,7 @@
   /* The layout (9.9): the band over the sidebar and the sheet; the sheet 8 px from the right   */
   /* and bottom edges; the sidebar to the bottom.                                               */
 
-  [data-scope="shell"][data-part="layout"][data-layout="lens"] {
+  .hub-scope-shell.hub-part-layout[data-layout="lens"] {
     position: relative;
     grid-template-columns: var(--_nav-w) minmax(0, 1fr) var(--hub-layout-gutter);
     grid-template-rows: var(--hub-layout-chrome-h) minmax(0, 1fr) var(--hub-layout-gutter);
@@ -162,7 +162,7 @@
   }
 
   /* `.sheet`: one white card around the stage and the context column. */
-  [data-scope="lens-sheet"][data-part="root"] {
+  .hub-scope-lens-sheet.hub-part-root {
     grid-area: sheet;
     position: relative;
     z-index: var(--hub-layer-shell);
@@ -175,12 +175,12 @@
     box-shadow: var(--hub-shadow-panel);
   }
 
-  [data-scope="lens-sheet"][data-part="root"] > [data-scope="shell"][data-part="region-mount"] {
+  .hub-scope-lens-sheet.hub-part-root > .hub-scope-shell.hub-part-region-mount {
     display: contents;
   }
 
   /* `.chat`: square; the sheet's radius clips it. */
-  [data-layout="lens"] [data-scope="shell"][data-part="stage"] {
+  [data-layout="lens"] .hub-scope-shell.hub-part-stage {
     flex: 1 1 auto;
     border-radius: 0;
     background: none;
@@ -188,15 +188,15 @@
   }
 
   /* `.aside`: 260 px beside a hairline, on the sheet. */
-  [data-layout="lens"] [data-scope="shell"][data-part="context"] {
+  [data-layout="lens"] .hub-scope-shell.hub-part-context {
     flex: none;
   }
 
-  [data-layout="lens"] [data-scope="shell"][data-part="context"][data-state="docked"] {
+  [data-layout="lens"] .hub-scope-shell.hub-part-context[data-state="docked"] {
     border-inline-start: var(--hub-line-width) solid var(--hub-line-subtle);
   }
 
-  [data-layout="lens"] [data-scope="shell"][data-part="context"][data-state="docked"] > [data-scope="sheet"][data-part="content"] {
+  [data-layout="lens"] .hub-scope-shell.hub-part-context[data-state="docked"] > .hub-scope-sheet.hub-part-content {
     width: calc(var(--hub-sheet-width, var(--hub-layout-aside-w)) - var(--hub-line-width));
     border-radius: 0;
     background: none;
@@ -207,13 +207,13 @@
   /* The title band (`.band`): 44 px on the frame; `.band__left` 280 px (the mark, the          */
   /* destinations), `.band__center` the search, `.band__right` the status and caption buttons. */
 
-  [data-layout="lens"] > [data-scope="shell"][data-part="titlebar"] {
+  [data-layout="lens"] > .hub-scope-shell.hub-part-titlebar {
     gap: 0;
     padding-inline-start: 0;
     background: none;
   }
 
-  [data-scope="lens-band"][data-part="start"] {
+  .hub-scope-lens-band.hub-part-start {
     display: flex;
     flex: none;
     align-items: center;
@@ -223,7 +223,7 @@
     padding-inline-start: 12px;
   }
 
-  [data-scope="lens-band"][data-part="centre"] {
+  .hub-scope-lens-band.hub-part-centre {
     display: flex;
     flex: 1 1 0;
     justify-content: center;
@@ -232,7 +232,7 @@
 
   /* `.band__right` keeps the concept's width (the status, 6 px, three caption buttons), so the search
    * stays centred where the concept centres it whatever the status says. */
-  [data-scope="lens-band"][data-part="end"] {
+  .hub-scope-lens-band.hub-part-end {
     display: flex;
     flex: none;
     justify-content: flex-end;
@@ -241,18 +241,18 @@
     height: 100%;
   }
 
-  [data-layout="lens"] [data-scope="shell"][data-part="brand"] {
+  [data-layout="lens"] .hub-scope-shell.hub-part-brand {
     gap: 2px;
     padding: 0;
   }
 
   /* `.mark`: 26 px, margin 0 9 0 6, the metal ring around the graphite glass. */
-  [data-scope="wordmark"][data-part="root"] {
+  .hub-scope-wordmark.hub-part-root {
     display: inline-flex;
     align-items: center;
   }
 
-  [data-scope="wordmark"][data-part="mark"] {
+  .hub-scope-wordmark.hub-part-mark {
     display: block;
     flex: none;
     width: 26px;
@@ -263,11 +263,11 @@
     box-shadow: var(--lens-drop);
   }
 
-  [data-layout="lens"] [data-scope="wordmark"][data-part="mark"] {
+  [data-layout="lens"] .hub-scope-wordmark.hub-part-mark {
     margin: 0 9px 0 6px;
   }
 
-  [data-scope="wordmark"][data-part="glass"] {
+  .hub-scope-wordmark.hub-part-glass {
     display: grid;
     place-items: center;
     width: 100%;
@@ -278,23 +278,23 @@
     box-shadow: var(--lens-mark-rim);
   }
 
-  [data-scope="wordmark"][data-part="root"][data-size="lg"] [data-part="mark"] {
+  .hub-scope-wordmark.hub-part-root[data-size="lg"] .hub-part-mark {
     width: 44px;
     height: 44px;
     padding: 3px;
   }
 
-  [data-scope="wordmark"][data-part="root"][data-size="sm"] [data-part="mark"] {
+  .hub-scope-wordmark.hub-part-root[data-size="sm"] .hub-part-mark {
     width: 22px;
     height: 22px;
   }
 
   /* `.navbtn`: 36 x 30, radius 8, ink-2, 17 px glyphs. */
-  [data-layout="lens"] [data-scope="sysnav"][data-part="list"] {
+  [data-layout="lens"] .hub-scope-sysnav.hub-part-list {
     gap: 2px;
   }
 
-  [data-layout="lens"] [data-scope="sysnav"][data-part="item"] {
+  [data-layout="lens"] .hub-scope-sysnav.hub-part-item {
     justify-content: center;
     width: 36px;
     height: 30px;
@@ -303,24 +303,24 @@
     color: var(--hub-text-secondary);
   }
 
-  [data-layout="lens"] [data-scope="sysnav"][data-part="item"]:hover {
+  [data-layout="lens"] .hub-scope-sysnav.hub-part-item:hover {
     color: var(--hub-text-primary);
   }
 
-  [data-layout="lens"] [data-scope="sysnav"][data-part="icon"] svg {
+  [data-layout="lens"] .hub-scope-sysnav.hub-part-icon svg {
     width: 17px;
     height: 17px;
   }
 
   /* `.navbtn .badge`: a 16 px mention pill on the button's corner, ringed in the frame. */
-  [data-layout="lens"] [data-scope="shell"][data-sysnav="icons"] [data-scope="sysnav"][data-part="badge"],
-  [data-layout="lens"] [data-scope="sysnav"][data-part="badge"] {
+  [data-layout="lens"] .hub-scope-shell[data-sysnav="icons"] .hub-scope-sysnav.hub-part-badge,
+  [data-layout="lens"] .hub-scope-sysnav.hub-part-badge {
     inset-block-start: 1px;
     inset-inline: auto 1px;
   }
 
-  [data-layout="lens"] [data-scope="sysnav"][data-part="badge"] [data-scope="badge"][data-part="root"],
-  [data-scope="shell"][data-sysnav="icons"] [data-layout="lens"] [data-scope="sysnav"][data-part="badge"] [data-scope="badge"][data-part="root"] {
+  [data-layout="lens"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root,
+  .hub-scope-shell[data-sysnav="icons"] [data-layout="lens"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
     min-inline-size: 16px;
     inline-size: auto;
     block-size: 16px;
@@ -333,12 +333,12 @@
     text-align: center;
   }
 
-  [data-scope="shell"][data-sysnav="icons"] [data-layout="lens"] [data-scope="sysnav"][data-part="badge"] [data-scope="badge"][data-part="label"] {
+  .hub-scope-shell[data-sysnav="icons"] [data-layout="lens"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-label {
     display: block;
   }
 
   /* `.search`: 420 x 30, radius 9, translucent white on the frame, a hairline ring. */
-  [data-layout="lens"] [data-scope="search-pill"][data-part="root"] {
+  [data-layout="lens"] .hub-scope-search-pill.hub-part-root {
     flex: 0 1 420px;
     gap: 9px;
     min-width: 0;
@@ -352,24 +352,24 @@
     font: 400 13px/1 var(--hub-font-ui);
   }
 
-  [data-layout="lens"] [data-scope="search-pill"][data-part="root"]:hover {
+  [data-layout="lens"] .hub-scope-search-pill.hub-part-root:hover {
     background: var(--lens-search-bg-hover);
     box-shadow: var(--lens-search-ring-hover);
   }
 
-  [data-layout="lens"] [data-scope="search-pill"][data-part="icon"] svg {
+  [data-layout="lens"] .hub-scope-search-pill.hub-part-icon svg {
     width: 15px;
     height: 15px;
   }
 
-  [data-layout="lens"] [data-scope="search-pill"][data-part="placeholder"] {
+  [data-layout="lens"] .hub-scope-search-pill.hub-part-placeholder {
     flex: 1 1 auto;
     font: inherit;
     text-align: start;
   }
 
   /* `.kbd`: Fira 10.5/18 on the sheet, a hairline and a 1 px foot. */
-  [data-layout="lens"] [data-scope="search-pill"] [data-scope="kbd"][data-part="root"] {
+  [data-layout="lens"] .hub-scope-search-pill .hub-scope-kbd.hub-part-root {
     gap: 0;
     height: 18px;
     padding: 0 6px;
@@ -382,7 +382,7 @@
     white-space: nowrap;
   }
 
-  [data-layout="lens"] [data-scope="search-pill"] [data-scope="kbd"] :is([data-part="key"], [data-part="separator"]) {
+  [data-layout="lens"] .hub-scope-search-pill .hub-scope-kbd :is(.hub-part-key, .hub-part-separator) {
     min-width: 0;
     height: auto;
     padding: 0;
@@ -393,11 +393,11 @@
   }
 
   /* `.netstat`: 28 px, padding 0 10, 12 px ink-3; the live dot haloed. */
-  [data-layout="lens"] [data-scope="shell"][data-part="status"] {
+  [data-layout="lens"] .hub-scope-shell.hub-part-status {
     margin-inline-end: 6px;
   }
 
-  [data-layout="lens"] [data-scope="status-pill"]:is([data-part="root"], [data-part="sizer"]) {
+  [data-layout="lens"] .hub-scope-status-pill:is(.hub-part-root, .hub-part-sizer) {
     gap: 7px;
     height: 28px;
     padding: 0 10px;
@@ -405,30 +405,30 @@
     font: 400 12px/1 var(--hub-font-ui);
   }
 
-  [data-layout="lens"] [data-scope="status-pill"][data-part="root"][data-quiet] {
+  [data-layout="lens"] .hub-scope-status-pill.hub-part-root[data-quiet] {
     color: var(--hub-text-tertiary);
   }
 
-  [data-layout="lens"] [data-scope="status-pill"][data-part="label"] {
+  [data-layout="lens"] .hub-scope-status-pill.hub-part-label {
     font: inherit;
   }
 
-  [data-layout="lens"] [data-scope="status-pill"][data-part="indicator"] {
+  [data-layout="lens"] .hub-scope-status-pill.hub-part-indicator {
     width: 6px;
     height: 6px;
   }
 
-  [data-layout="lens"] [data-scope="status-pill"][data-part="dot"] {
+  [data-layout="lens"] .hub-scope-status-pill.hub-part-dot {
     width: 6px;
     height: 6px;
   }
 
-  [data-layout="lens"] [data-scope="status-pill"][data-part="root"][data-tone="positive"] [data-part="dot"] {
+  [data-layout="lens"] .hub-scope-status-pill.hub-part-root[data-tone="positive"] .hub-part-dot {
     box-shadow: var(--lens-ok-halo);
   }
 
   /* `.cap`: 46 x 44. */
-  [data-layout="lens"] [data-scope="window-controls"] :is([data-part="minimize"], [data-part="maximize"], [data-part="close"]) {
+  [data-layout="lens"] .hub-scope-window-controls :is(.hub-part-minimize, .hub-part-maximize, .hub-part-close) {
     width: 46px;
     height: 44px;
     color: var(--hub-text-secondary);
@@ -437,7 +437,7 @@
   /* ---------------------------------------------------------------------------------------- */
   /* The lens row (`.lensrow`, the switcher): out of the band into the sidebar's top 66 px.     */
 
-  [data-layout="lens"] [data-scope="switcher"][data-part="root"] {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-root {
     position: absolute;
     inset-block-start: 100%;
     inset-inline-start: 0;
@@ -447,19 +447,19 @@
     height: var(--hub-layout-switcher-extent);
   }
 
-  [data-layout="lens"] [data-scope="switcher"][data-part="list"] {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-list {
     gap: 8px;
     height: 100%;
     padding: 0 16px;
   }
 
-  [data-layout="lens"] [data-scope="switcher"][data-part="entry"]:not([data-overflow]) {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-entry:not([data-overflow]) {
     position: relative;
   }
 
   /* `.lens`: 34 px (the current one 42), a 2 px metal ring, the lens drop; it lifts on hover and
    * presses to 0.94 on the spring. */
-  [data-layout="lens"] [data-scope="switcher"][data-part="item"] {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-item {
     --_lens: 34px;
     display: block;
     width: var(--_lens);
@@ -472,7 +472,7 @@
     transition: transform var(--hub-motion-utility) var(--hub-ease-spring);
   }
 
-  [data-layout="lens"] [data-scope="switcher"][data-part="item"][aria-current="page"] {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-item[aria-current="page"] {
     --_lens: 42px;
     padding: 2px;
     color: var(--hub-text-tertiary);
@@ -480,23 +480,23 @@
     box-shadow: var(--lens-drop);
   }
 
-  [data-layout="lens"] [data-scope="switcher"][data-part="item"]:hover {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-item:hover {
     background: var(--lens-metal);
     transform: translateY(-1px) scale(1.07);
   }
 
-  [data-layout="lens"] [data-scope="switcher"][data-part="item"]:active {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-item:active {
     transform: scale(0.94);
     transition-duration: var(--hub-motion-micro);
   }
 
-  [data-layout="lens"] [data-scope="switcher"][data-part="item"]:focus-visible {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-item:focus-visible {
     outline: var(--hub-focus-width) solid var(--hub-focus-ring);
     outline-offset: 2px;
   }
 
   /* The red index dot under the current lens (`.lens.is-active::after`). */
-  [data-layout="lens"] [data-scope="switcher"][data-part="item"][aria-current="page"]::after {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-item[aria-current="page"]::after {
     content: "";
     position: absolute;
     inset-block-end: -9px;
@@ -508,7 +508,7 @@
     background: var(--lens-index);
   }
 
-  [data-layout="lens"] [data-scope="switcher"][data-part="thumb-frame"] {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-thumb-frame {
     position: relative;
     display: block;
     width: 100%;
@@ -516,7 +516,7 @@
   }
 
   /* `.lens__glass`: graphite, the picture soft until hover or current, the highlight over it. */
-  [data-layout="lens"] [data-scope="switcher"][data-part="glass"] {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-glass {
     position: relative;
     display: block;
     width: 100%;
@@ -526,7 +526,7 @@
     background: var(--lens-graphite);
   }
 
-  [data-layout="lens"] [data-scope="switcher"][data-part="glass"]::after {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-glass::after {
     content: "";
     position: absolute;
     inset: 0;
@@ -535,7 +535,7 @@
     box-shadow: var(--lens-glass-rim);
   }
 
-  [data-layout="lens"] [data-scope="switcher"][data-part="glass"] > canvas {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-glass > canvas {
     position: absolute;
     inset: 0;
     width: 100%;
@@ -543,27 +543,27 @@
     transition: opacity var(--hub-motion-route) var(--hub-ease-standard), transform var(--hub-motion-route) var(--hub-ease-standard);
   }
 
-  [data-layout="lens"] [data-scope="switcher"][data-part="glass"] > [data-part="lens"] {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-glass > .hub-part-lens {
     opacity: 0;
   }
 
-  [data-layout="lens"] [data-scope="switcher"][data-part="item"]:is(:hover, [aria-current="page"]) [data-part="glass"] > [data-part="lens"] {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-item:is(:hover, [aria-current="page"]) .hub-part-glass > .hub-part-lens {
     opacity: 1;
   }
 
-  [data-layout="lens"] [data-scope="switcher"][data-part="item"]:hover [data-part="glass"] > canvas {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-item:hover .hub-part-glass > canvas {
     transform: scale(1.12);
   }
 
   /* A group's lens: the folder glyph on the graphite glass. */
-  [data-layout="lens"] [data-scope="switcher"][data-part="glass"][data-glyph] {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-glass[data-glyph] {
     display: grid;
     place-items: center;
     color: var(--lens-mark-glyph);
   }
 
   /* `.lens--add`: 30 px, no metal, an inset ring and the glyph (create, join, "+N"). */
-  [data-layout="lens"] [data-scope="switcher"][data-part="item"]:is([data-action], [data-switcher-more]) {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-item:is([data-action], [data-switcher-more]) {
     --_lens: 30px;
     padding: 0;
     color: var(--hub-text-tertiary);
@@ -571,30 +571,30 @@
     box-shadow: var(--lens-add-ring);
   }
 
-  [data-layout="lens"] [data-scope="switcher"][data-part="item"]:is([data-action], [data-switcher-more]):hover {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-item:is([data-action], [data-switcher-more]):hover {
     color: var(--hub-text-primary);
     background: none;
     box-shadow: var(--lens-add-ring-hover);
   }
 
-  [data-layout="lens"] [data-scope="switcher"][data-part="item"]:is([data-action], [data-switcher-more]) [data-part="thumb-frame"] {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-item:is([data-action], [data-switcher-more]) .hub-part-thumb-frame {
     display: grid;
     place-items: center;
   }
 
-  [data-layout="lens"] [data-scope="switcher"][data-part="code"] {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-code {
     font: 700 10px/1 var(--hub-font-ui);
   }
 
   /* `.lens__badge`: the mention count on the lens's corner, ringed in the frame; `.is-dot` the
    * ink dot of unread messages. Neither moves a lens. */
-  [data-layout="lens"] [data-scope="switcher"][data-part="badge"] {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-badge {
     position: absolute;
     z-index: var(--hub-layer-local-raised);
     display: block;
   }
 
-  [data-layout="lens"] [data-scope="switcher"][data-part="badge"][data-kind="count"] {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-badge[data-kind="count"] {
     inset-block-start: -5px;
     inset-inline: auto -6px;
     min-width: 16px;
@@ -608,7 +608,7 @@
     text-align: center;
   }
 
-  [data-layout="lens"] [data-scope="switcher"][data-part="badge"][data-kind="dot"] {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-badge[data-kind="dot"] {
     inset-block-start: -3px;
     inset-inline: auto -3px;
     width: 10px;
@@ -618,7 +618,7 @@
     box-shadow: 0 0 0 2px var(--hub-bg-window);
   }
 
-  [data-layout="lens"] [data-scope="switcher"][data-part="voice"] {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-voice {
     position: absolute;
     inset-block-end: -3px;
     inset-inline-end: -3px;
@@ -629,7 +629,7 @@
     box-shadow: 0 0 0 2px var(--hub-bg-window);
   }
 
-  [data-layout="lens"] [data-scope="switcher"][data-part="sync-ring"] {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-sync-ring {
     position: absolute;
     inset: -5px;
     width: calc(100% + 10px);
@@ -641,7 +641,7 @@
     pointer-events: none;
   }
 
-  [data-layout="lens"] [data-scope="switcher"][data-part="entry"][data-kind="skeleton"] [data-scope="skeleton"] {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-entry[data-kind="skeleton"] .hub-scope-skeleton {
     width: 34px;
     height: 34px;
   }
@@ -649,11 +649,11 @@
   /* ---------------------------------------------------------------------------------------- */
   /* The sidebar (`.side`): on the frame, the lens row's 66 px at its top.                     */
 
-  [data-layout="lens"] [data-scope="shell"][data-part="nav"] {
+  [data-layout="lens"] .hub-scope-shell.hub-part-nav {
     padding-block-start: var(--hub-layout-switcher-extent);
   }
 
-  [data-layout="lens"] [data-scope="shell"][data-part="nav-surface"] {
+  [data-layout="lens"] .hub-scope-shell.hub-part-nav-surface {
     border-radius: 0;
     background: none;
     box-shadow: none;
@@ -661,12 +661,12 @@
 
   /* The Space identity (`.spacehead`): the slot's parts join the header grid -- the name as the menu
    * button in row 1 beside Invite, the meta in row 2, the reserved refresh state in row 3. */
-  [data-scope="space-nav"][data-part="header"] > [data-scope="space-header"][data-part="root"] {
+  .hub-scope-space-nav.hub-part-header > .hub-scope-space-header.hub-part-root {
     display: contents;
   }
 
   /* `.spacehead__name`: 600 20/28 Display, padding 1 6, pulled 6 px back, radius 8; its chevron 16 px in ink-3. */
-  [data-layout="lens"] [data-scope="space-nav"][data-part="header"] [data-scope="space-header"][data-part="title"] {
+  [data-layout="lens"] .hub-scope-space-nav.hub-part-header .hub-scope-space-header.hub-part-title {
     display: flex;
     grid-area: 1 / 1 / auto / span 3;
     justify-self: start;
@@ -685,25 +685,25 @@
     text-align: start;
   }
 
-  [data-layout="lens"] button[data-scope="space-header"][data-part="title"]:hover {
+  [data-layout="lens"] button.hub-scope-space-header.hub-part-title:hover {
     background: var(--hub-surface-nav-hover);
   }
 
-  [data-layout="lens"] [data-scope="space-nav"][data-part="header"] [data-scope="space-header"][data-part="name"] {
+  [data-layout="lens"] .hub-scope-space-nav.hub-part-header .hub-scope-space-header.hub-part-name {
     min-width: 0;
     margin: 0;
     padding: 0;
     white-space: nowrap;
   }
 
-  [data-scope="space-header"][data-part="chevron"] {
+  .hub-scope-space-header.hub-part-chevron {
     flex: none;
     margin-block-start: 2px;
     color: var(--hub-text-tertiary);
   }
 
   /* `.spacehead__meta`: 13/18 ink-3, 8 px apart, a 3 px `.dotsep` between facts. */
-  [data-scope="space-header"][data-part="meta"] {
+  .hub-scope-space-header.hub-part-meta {
     display: flex;
     grid-area: 2 / 1 / auto / -1;
     align-items: center;
@@ -714,7 +714,7 @@
     white-space: nowrap;
   }
 
-  [data-scope="space-header"][data-part="sep"] {
+  .hub-scope-space-header.hub-part-sep {
     flex: none;
     width: 3px;
     height: 3px;
@@ -723,20 +723,20 @@
   }
 
   /* `.here`: the live dot, 6 px before "N here". */
-  [data-scope="space-header"][data-part="here"] {
+  .hub-scope-space-header.hub-part-here {
     display: inline-flex;
     align-items: center;
     gap: 6px;
   }
 
-  [data-scope="space-header"][data-part="here-dot"] {
+  .hub-scope-space-header.hub-part-here-dot {
     width: 6px;
     height: 6px;
     border-radius: 50%;
     background: var(--hub-presence-online);
   }
 
-  [data-scope="space-header"][data-part="status"] {
+  .hub-scope-space-header.hub-part-status {
     grid-area: 3 / 1 / auto / -1;
     display: flex;
     align-items: center;
@@ -747,26 +747,26 @@
     font: 400 12px/16px var(--hub-font-ui);
   }
 
-  [data-scope="space-header"][data-part="status"][data-state="error"] {
+  .hub-scope-space-header.hub-part-status[data-state="error"] {
     color: var(--hub-danger-ink);
   }
 
-  [data-scope="space-header"][data-part="status"]:empty {
+  .hub-scope-space-header.hub-part-status:empty {
     visibility: hidden;
   }
 
   /* The footer: the voice panel (`.vpanel`, margin 0 10 4) and the identity (`.me`, margin
    * 0 10 8, 58 px, radius 12, on the frame). */
-  [data-layout="lens"] [data-scope="shell"][data-part="nav-footer"] {
+  [data-layout="lens"] .hub-scope-shell.hub-part-nav-footer {
     gap: 0;
     padding: 0;
   }
 
-  [data-layout="lens"] [data-scope="shell"][data-part="voice-slot"] {
+  [data-layout="lens"] .hub-scope-shell.hub-part-voice-slot {
     margin: 0 10px 4px;
   }
 
-  [data-layout="lens"] [data-scope="identity-strip"][data-part="root"] {
+  [data-layout="lens"] .hub-scope-identity-strip.hub-part-root {
     gap: 11px;
     min-height: 58px;
     margin: 0 10px 8px;
@@ -776,52 +776,52 @@
     box-shadow: none;
   }
 
-  [data-layout="lens"] [data-scope="identity-strip"][data-part="root"]:hover {
+  [data-layout="lens"] .hub-scope-identity-strip.hub-part-root:hover {
     background: var(--hub-surface-nav-hover);
   }
 
-  [data-layout="lens"] [data-scope="identity-strip"][data-part="root"] > [data-scope="avatar"][data-part="root"] {
+  [data-layout="lens"] .hub-scope-identity-strip.hub-part-root > .hub-scope-avatar.hub-part-root {
     width: 34px;
     height: 34px;
   }
 
-  [data-layout="lens"] [data-scope="identity-strip"][data-part="text"] {
+  [data-layout="lens"] .hub-scope-identity-strip.hub-part-text {
     gap: 2px;
   }
 
-  [data-layout="lens"] [data-scope="identity-strip"][data-part="name"] {
+  [data-layout="lens"] .hub-scope-identity-strip.hub-part-name {
     color: var(--hub-text-primary);
     font: 600 14px/18px var(--hub-font-ui);
   }
 
-  [data-layout="lens"] [data-scope="identity-strip"][data-part="secondary"] {
+  [data-layout="lens"] .hub-scope-identity-strip.hub-part-secondary {
     color: var(--hub-text-tertiary);
     font: 400 12px/16px var(--hub-font-ui);
   }
 
-  [data-layout="lens"] [data-scope="identity-strip"][data-part="actions"] {
+  [data-layout="lens"] .hub-scope-identity-strip.hub-part-actions {
     gap: 0;
   }
 
   /* `.me__txt` is two lines: the name and where you are; the node id stays in the profile. */
-  [data-layout="lens"] [data-scope="identity-strip"][data-part="node"] {
+  [data-layout="lens"] .hub-scope-identity-strip.hub-part-node {
     display: none;
   }
 
   /* `.fbtn`: 32 x 32, radius 8, ink-2, 17 px glyphs. */
-  [data-layout="lens"] [data-scope="identity-strip"][data-part="actions"] [data-scope="icon-button"][data-part="root"] {
+  [data-layout="lens"] .hub-scope-identity-strip.hub-part-actions .hub-scope-icon-button.hub-part-root {
     width: 32px;
     height: 32px;
     border-radius: var(--hub-radius-sm);
     color: var(--hub-text-secondary);
   }
 
-  [data-layout="lens"] [data-scope="identity-strip"][data-part="actions"] [data-scope="icon-button"] svg {
+  [data-layout="lens"] .hub-scope-identity-strip.hub-part-actions .hub-scope-icon-button svg {
     width: 17px;
     height: 17px;
   }
 
-  [data-layout="lens"] [data-scope="identity-strip"][data-part="presence"] {
+  [data-layout="lens"] .hub-scope-identity-strip.hub-part-presence {
     box-shadow: 0 0 0 2px var(--hub-bg-window);
   }
 
@@ -829,13 +829,13 @@
   /* Avatars as lenses (`.av`): the scene in glass inside a 1.5 px metal ring. Initials without */
   /* art keep the look's plain disc.                                                            */
 
-  [data-scope="avatar"][data-part="root"]:has(> [data-part="image"]) {
+  .hub-scope-avatar.hub-part-root:has(> .hub-part-image) {
     padding: 1.5px;
     background: var(--lens-metal);
     box-shadow: var(--lens-avatar-drop);
   }
 
-  [data-scope="avatar"][data-part="root"]:has(> [data-part="image"])::after {
+  .hub-scope-avatar.hub-part-root:has(> .hub-part-image)::after {
     content: "";
     position: absolute;
     inset: 1.5px;
@@ -847,12 +847,12 @@
   }
 
   /* The voice stage's lens (`.vlens`): a 5 px ring, the deep drop, the stage glass. */
-  [data-scope="voice-tile"][data-part="avatar"] > [data-scope="avatar"][data-part="root"]:has(> [data-part="image"]) {
+  .hub-scope-voice-tile.hub-part-avatar > .hub-scope-avatar.hub-part-root:has(> .hub-part-image) {
     padding: 5px;
     box-shadow: var(--lens-voice-drop);
   }
 
-  [data-scope="voice-tile"][data-part="avatar"] > [data-scope="avatar"][data-part="root"]:has(> [data-part="image"])::after {
+  .hub-scope-voice-tile.hub-part-avatar > .hub-scope-avatar.hub-part-root:has(> .hub-part-image)::after {
     inset: 5px;
     background: var(--lens-voice-glass);
     box-shadow: var(--lens-voice-rim);
@@ -860,19 +860,19 @@
 
   /* The speaking ring: 1.5 px green 2 px out (`.av.is-speaking`); on the stage 3 px, 9 px out
    * (`.vlens.is-speaking::before`). The halo swells from it and fades (SpeakingRing). */
-  [data-scope="avatar"][data-part="ring"] {
+  .hub-scope-avatar.hub-part-ring {
     inset: -3.5px;
     border: 1.5px solid var(--hub-voice-speaking);
     box-shadow: none;
   }
 
-  [data-scope="avatar"][data-part="ring"][data-stage] {
+  .hub-scope-avatar.hub-part-ring[data-stage] {
     inset: -9px;
     border-width: 3px;
     box-shadow: none;
   }
 
-  [data-scope="speaking-ring"][data-part="halo"] {
+  .hub-scope-speaking-ring.hub-part-halo {
     position: absolute;
     inset: -1.5px;
     border: 1.5px solid var(--lens-speaking-halo);
@@ -880,12 +880,12 @@
     opacity: 0;
   }
 
-  [data-scope="avatar"][data-part="ring"][data-stage] [data-scope="speaking-ring"][data-part="halo"] {
+  .hub-scope-avatar.hub-part-ring[data-stage] .hub-scope-speaking-ring.hub-part-halo {
     inset: -3px;
     border-width: 3px;
   }
 
-  [data-scope="avatar"][data-part="ring"][data-state="off"] [data-scope="speaking-ring"][data-part="halo"] {
+  .hub-scope-avatar.hub-part-ring[data-state="off"] .hub-scope-speaking-ring.hub-part-halo {
     visibility: hidden;
   }
 
@@ -893,11 +893,11 @@
   /* The channel start (`.intro`): an 84 px lens, "Welcome to #name" in Display 24/30, the     */
   /* promise in 14/21 ink-3; the timeline head's own sentence gives way to it.                  */
 
-  [data-scope="space-channel"][data-part="start-text"] {
+  .hub-scope-space-channel.hub-part-start-text {
     display: none;
   }
 
-  [data-scope="channel-start"][data-part="root"] {
+  .hub-scope-channel-start.hub-part-root {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
@@ -905,7 +905,7 @@
     margin: 0 0 18px 50px;
   }
 
-  [data-scope="channel-start"][data-part="lens"] {
+  .hub-scope-channel-start.hub-part-lens {
     display: block;
     width: 84px;
     height: 84px;
@@ -916,8 +916,8 @@
     box-shadow: var(--lens-start-drop);
   }
 
-  [data-scope="channel-start"][data-part="glass"],
-  [data-scope="space-peek"][data-part="glass"] {
+  .hub-scope-channel-start.hub-part-glass,
+  .hub-scope-space-peek.hub-part-glass {
     position: relative;
     display: block;
     width: 100%;
@@ -927,14 +927,14 @@
     background: var(--lens-graphite);
   }
 
-  :is([data-scope="channel-start"], [data-scope="space-peek"])[data-part="glass"] > canvas {
+  :is(.hub-scope-channel-start, .hub-scope-space-peek).hub-part-glass > canvas {
     position: absolute;
     inset: 0;
     width: 100%;
     height: 100%;
   }
 
-  :is([data-scope="channel-start"], [data-scope="space-peek"])[data-part="glass"]::after {
+  :is(.hub-scope-channel-start, .hub-scope-space-peek).hub-part-glass::after {
     content: "";
     position: absolute;
     inset: 0;
@@ -943,14 +943,14 @@
     box-shadow: var(--lens-glass-rim);
   }
 
-  [data-scope="channel-start"][data-part="title"] {
+  .hub-scope-channel-start.hub-part-title {
     margin: 0;
     color: var(--hub-text-primary);
     font: 600 24px/30px var(--hub-font-display);
     letter-spacing: -0.02em;
   }
 
-  [data-scope="channel-start"][data-part="text"] {
+  .hub-scope-channel-start.hub-part-text {
     max-width: 520px;
     margin: 0;
     color: var(--hub-text-tertiary);
@@ -960,7 +960,7 @@
   /* ---------------------------------------------------------------------------------------- */
   /* The delivery tick (`.tick`): check, then check-check sliding in, in the accent.           */
 
-  [data-scope="delivery-tick"][data-part="glyph"] {
+  .hub-scope-delivery-tick.hub-part-glyph {
     position: relative;
     display: inline-block;
     width: 16px;
@@ -969,7 +969,7 @@
     color: var(--hub-tick-sent);
   }
 
-  [data-scope="delivery-tick"][data-part="glyph"] > svg {
+  .hub-scope-delivery-tick.hub-part-glyph > svg {
     position: absolute;
     inset: 0;
     width: 100%;
@@ -977,26 +977,26 @@
     overflow: visible;
   }
 
-  [data-scope="delivery-tick"][data-part="glyph"][data-state="delivered"] {
+  .hub-scope-delivery-tick.hub-part-glyph[data-state="delivered"] {
     color: var(--hub-tick-delivered);
   }
 
-  [data-scope="delivery-tick"][data-part="glyph"][data-state="delivered"] > [data-part="first"] {
+  .hub-scope-delivery-tick.hub-part-glyph[data-state="delivered"] > .hub-part-first {
     translate: -1.33px 0;
   }
 
-  [data-scope="delivery-tick"][data-part="glyph"]:is([data-state="sending"], [data-state="queued"]) {
+  .hub-scope-delivery-tick.hub-part-glyph:is([data-state="sending"], [data-state="queued"]) {
     color: var(--hub-tick-pending);
   }
 
-  [data-scope="delivery-tick"][data-part="glyph"][data-state="failed"] {
+  .hub-scope-delivery-tick.hub-part-glyph[data-state="failed"] {
     color: var(--hub-tick-failed);
   }
 
   /* ---------------------------------------------------------------------------------------- */
   /* The depth-of-field voice stage (`.stage`, `.stage__frame`) and its chips.                 */
 
-  [data-scope="voice-stage-decor"][data-part="root"] {
+  .hub-scope-voice-stage-decor.hub-part-root {
     position: absolute;
     inset: 0;
     overflow: hidden;
@@ -1004,13 +1004,13 @@
     pointer-events: none;
   }
 
-  [data-scope="voice-stage-decor"][data-part="place"] {
+  .hub-scope-voice-stage-decor.hub-part-place {
     display: block;
     width: 100%;
     height: 100%;
   }
 
-  [data-scope="voice-stage-decor"][data-part="frame"] {
+  .hub-scope-voice-stage-decor.hub-part-frame {
     position: absolute;
     inset: 0;
     border-radius: inherit;
@@ -1019,12 +1019,12 @@
 
   /* `.chip`: the stage's chips (the live clock and "End-to-end encrypted" with the green shield,
    * `.chip--right`) in translucent white over the out-of-focus place. */
-  [data-scope="voice-stage"][data-part="root"] [data-scope="voice-stage"]:is([data-part="live"], [data-part="top-e2ee"]) {
+  .hub-scope-voice-stage.hub-part-root .hub-scope-voice-stage:is(.hub-part-live, .hub-part-top-e2ee) {
     background: var(--lens-chip-bg);
     box-shadow: var(--lens-chip-shadow);
   }
 
-  [data-scope="voice-stage"][data-part="root"] [data-scope="voice-stage"][data-part="top-e2ee"] {
+  .hub-scope-voice-stage.hub-part-root .hub-scope-voice-stage.hub-part-top-e2ee {
     gap: 7px;
     height: 30px;
     margin-inline-start: auto;
@@ -1035,7 +1035,7 @@
     white-space: nowrap;
   }
 
-  [data-scope="voice-stage"][data-part="root"] [data-scope="voice-stage"][data-part="top-e2ee"] > svg {
+  .hub-scope-voice-stage.hub-part-root .hub-scope-voice-stage.hub-part-top-e2ee > svg {
     width: 14px;
     height: 14px;
     color: var(--hub-presence-online);
@@ -1044,7 +1044,7 @@
   /* ---------------------------------------------------------------------------------------- */
   /* The Space peek: a white card, a 72 px lens beside the name (Display 17) and the facts.    */
 
-  [data-scope="space-peek"][data-part="root"] {
+  .hub-scope-space-peek.hub-part-root {
     display: flex;
     align-items: center;
     gap: 14px;
@@ -1054,7 +1054,7 @@
     background: var(--hub-surface-overlay);
   }
 
-  [data-scope="space-peek"][data-part="lens"] {
+  .hub-scope-space-peek.hub-part-lens {
     display: block;
     flex: none;
     width: 72px;
@@ -1065,20 +1065,20 @@
     box-shadow: var(--lens-drop);
   }
 
-  [data-scope="space-peek"][data-part="text"] {
+  .hub-scope-space-peek.hub-part-text {
     display: flex;
     flex-direction: column;
     gap: 4px;
     min-width: 0;
   }
 
-  [data-scope="space-peek"][data-part="name"] {
+  .hub-scope-space-peek.hub-part-name {
     color: var(--hub-text-primary);
     font: 600 17px/22px var(--hub-font-display);
     letter-spacing: -0.01em;
   }
 
-  [data-scope="space-peek"][data-part="facts"] {
+  .hub-scope-space-peek.hub-part-facts {
     color: var(--hub-text-tertiary);
     font: 400 12px/16px var(--hub-font-ui);
   }
@@ -1087,7 +1087,7 @@
   /* The link map: a constellation of small lenses on the sheet.                               */
 
   /* Drawn at most at its own box (240 x 200) and centred, so a short box never crops it. */
-  [data-scope="link-map"][data-part="drawing"] {
+  .hub-scope-link-map.hub-part-drawing {
     display: block;
     width: 100%;
     max-inline-size: 240px;
@@ -1095,67 +1095,67 @@
     margin-inline: auto;
   }
 
-  [data-scope="link-map"][data-part="edge"] {
+  .hub-scope-link-map.hub-part-edge {
     fill: none;
     stroke: var(--hub-line-strong);
     stroke-width: 1;
   }
 
-  [data-scope="link-map"][data-part="edge"][data-path="relayed"] {
+  .hub-scope-link-map.hub-part-edge[data-path="relayed"] {
     stroke: var(--hub-link-relay);
     stroke-dasharray: 4 3;
   }
 
-  [data-scope="link-map"][data-part="edge"][data-path="connecting"] {
+  .hub-scope-link-map.hub-part-edge[data-path="connecting"] {
     stroke: var(--hub-line-default);
     stroke-dasharray: 2 3;
   }
 
-  [data-scope="link-map"][data-part="node"] [data-part="ring"] {
+  .hub-scope-link-map.hub-part-node .hub-part-ring {
     fill: var(--hub-text-disabled);
   }
 
-  [data-scope="link-map"][data-part="node"] [data-part="glass"] {
+  .hub-scope-link-map.hub-part-node .hub-part-glass {
     fill: var(--lens-graphite);
   }
 
-  [data-scope="link-map"][data-part="node"][data-kind="self"] [data-part="glass"] {
+  .hub-scope-link-map.hub-part-node[data-kind="self"] .hub-part-glass {
     fill: var(--hub-accent);
   }
 
-  [data-scope="link-map"][data-part="node"][data-speaking] [data-part="ring"] {
+  .hub-scope-link-map.hub-part-node[data-speaking] .hub-part-ring {
     fill: var(--hub-voice-speaking);
   }
 
-  [data-scope="link-map"][data-part="node"] [data-part="highlight"] {
+  .hub-scope-link-map.hub-part-node .hub-part-highlight {
     fill: var(--hub-text-on-art);
     opacity: 0.22;
   }
 
-  [data-scope="link-map"][data-part="node"] [data-part="index"] {
+  .hub-scope-link-map.hub-part-node .hub-part-index {
     fill: var(--lens-index);
   }
 
   /* One of your own devices: a lens ringed in the accent, the colour of you. */
-  [data-scope="link-map"][data-part="node"][data-kind="device"] [data-part="ring"] {
+  .hub-scope-link-map.hub-part-node[data-kind="device"] .hub-part-ring {
     fill: var(--hub-accent);
   }
 
   /* A device that is not active, or a peer that just left: dimmed; a conflict wears the danger colour. */
-  [data-scope="link-map"][data-part="node"]:is([data-state="revoked"], [data-state="inactive"]) {
+  .hub-scope-link-map.hub-part-node:is([data-state="revoked"], [data-state="inactive"]) {
     opacity: 0.45;
   }
 
-  [data-scope="link-map"][data-part="node"][data-state="conflict"] [data-part="ring"] {
+  .hub-scope-link-map.hub-part-node[data-state="conflict"] .hub-part-ring {
     fill: var(--hub-danger);
   }
 
-  [data-scope="link-map"][data-part="node"] text {
+  .hub-scope-link-map.hub-part-node text {
     fill: var(--hub-text-secondary);
     font: 400 9px/1 var(--hub-font-ui);
   }
 
-  [data-scope="link-map"][data-part="node"][data-focused] text {
+  .hub-scope-link-map.hub-part-node[data-focused] text {
     fill: var(--hub-text-primary);
     font-weight: 600;
   }
@@ -1163,7 +1163,7 @@
   /* ---------------------------------------------------------------------------------------- */
   /* Places through apertures that fill their box (the Home hero, the onboarding lens).       */
 
-  [data-scope="lens-aperture"][data-part="fit"] {
+  .hub-scope-lens-aperture.hub-part-fit {
     position: absolute;
     inset: 0;
     display: block;
@@ -1171,35 +1171,35 @@
     border-radius: inherit;
   }
 
-  [data-scope="lens-aperture"][data-part="pan"] {
+  .hub-scope-lens-aperture.hub-part-pan {
     position: absolute;
     inset: 0;
     display: block;
   }
 
-  [data-scope="lens-aperture"][data-part="pan"][data-drift] {
+  .hub-scope-lens-aperture.hub-part-pan[data-drift] {
     inset-inline: -12px;
   }
 
-  [data-scope="lens-aperture"][data-part="pan"] > canvas {
+  .hub-scope-lens-aperture.hub-part-pan > canvas {
     display: block;
     width: 100%;
     height: 100%;
   }
 
   /* The Home hero: a pill aperture, 200 px tall, radius 100; the greeting under it on the sheet. */
-  [data-scope="home-hero"][data-part="root"] {
+  .hub-scope-home-hero.hub-part-root {
     gap: var(--hub-space-4);
     min-height: 0;
     overflow: visible;
     border-radius: 0;
   }
 
-  [data-scope="home-hero"][data-part="content"] {
+  .hub-scope-home-hero.hub-part-content {
     padding: 0 var(--hub-space-3);
   }
 
-  [data-scope="home-hero"][data-part="art"] {
+  .hub-scope-home-hero.hub-part-art {
     position: relative;
     height: 200px;
     overflow: hidden;
@@ -1209,20 +1209,20 @@
   }
 
   /* The onboarding lens: 520 px at (0.70 W, 0.50 H); 400 px at (0.74 W, 0.50 H) in small windows. */
-  [data-scope="onboarding-stage"][data-part="root"] {
+  .hub-scope-onboarding-stage.hub-part-root {
     position: relative;
     min-height: 100%;
     background: var(--hub-bg-window);
   }
 
-  [data-scope="onboarding-stage"][data-part="backdrop"] {
+  .hub-scope-onboarding-stage.hub-part-backdrop {
     position: absolute;
     inset: 0;
     overflow: hidden;
     pointer-events: none;
   }
 
-  [data-scope="onboarding-stage"][data-part="lens"] {
+  .hub-scope-onboarding-stage.hub-part-lens {
     --_size: 520px;
     position: absolute;
     inset-block-start: calc(50% - var(--_size) / 2);
@@ -1235,7 +1235,7 @@
     box-shadow: var(--lens-voice-drop);
   }
 
-  [data-scope="onboarding-stage"][data-part="glass"] {
+  .hub-scope-onboarding-stage.hub-part-glass {
     position: relative;
     display: block;
     width: 100%;
@@ -1245,7 +1245,7 @@
     background: var(--lens-graphite);
   }
 
-  [data-scope="onboarding-stage"][data-part="glass"]::after {
+  .hub-scope-onboarding-stage.hub-part-glass::after {
     content: "";
     position: absolute;
     inset: 0;
@@ -1254,30 +1254,30 @@
     box-shadow: var(--lens-voice-rim);
   }
 
-  [data-scope="onboarding-stage"][data-part="content"] {
+  .hub-scope-onboarding-stage.hub-part-content {
     position: relative;
   }
 
   /* ---------------------------------------------------------------------------------------- */
   /* The portal's layers (portal/spacePortal.ts builds them; every box is placed inline).        */
 
-  [data-scope="lens-portal"] canvas {
+  .hub-scope-lens-portal canvas {
     display: block;
     max-width: none;
   }
 
   /* The iris clips the destination's view and the blades to the glass; the view's rectangle clips
    * and the focus disc clip what they hold. */
-  [data-scope="lens-portal"] :is([data-part="iris"], [data-part="clip-x"], [data-part="clip-y"], [data-part="disc"]) {
+  .hub-scope-lens-portal :is(.hub-part-iris, .hub-part-clip-x, .hub-part-clip-y, .hub-part-disc) {
     overflow: hidden;
   }
 
-  [data-scope="lens-portal"] :is([data-part="iris"], [data-part="disc"]) {
+  .hub-scope-lens-portal :is(.hub-part-iris, .hub-part-disc) {
     border-radius: 50%;
   }
 
   /* `.p-caption`: the way from here to there, 40 px, on white at 0.86. */
-  [data-scope="lens-portal"][data-part="caption"] > [data-part="pill"] {
+  .hub-scope-lens-portal.hub-part-caption > .hub-part-pill {
     position: absolute;
     inset-block-end: 26px;
     inset-inline-start: 50%;
@@ -1295,22 +1295,22 @@
     translate: -50% 0;
   }
 
-  [data-scope="lens-portal"] :is([data-part="from"], [data-part="to"]) {
+  .hub-scope-lens-portal :is(.hub-part-from, .hub-part-to) {
     display: flex;
     align-items: center;
     gap: 8px;
   }
 
-  [data-scope="lens-portal"] [data-part="from"] {
+  .hub-scope-lens-portal .hub-part-from {
     color: var(--hub-text-tertiary);
     font-weight: 400;
   }
 
-  [data-scope="lens-portal"] [data-part="arrow"] {
+  .hub-scope-lens-portal .hub-part-arrow {
     color: var(--hub-text-tertiary);
   }
 
-  [data-scope="lens-portal"] [data-part="meta"] {
+  .hub-scope-lens-portal .hub-part-meta {
     margin-inline-start: 2px;
     padding-inline-start: 10px;
     border-inline-start: var(--hub-line-width) solid var(--hub-line-default);
@@ -1319,7 +1319,7 @@
   }
 
   /* `.mlens`: a 20 px lens, a 1.5 px metal ring. */
-  [data-scope="lens-portal"] [data-part="mini-lens"] {
+  .hub-scope-lens-portal .hub-part-mini-lens {
     display: block;
     flex: none;
     width: 20px;
@@ -1330,7 +1330,7 @@
     box-shadow: var(--lens-mini-ring);
   }
 
-  [data-scope="lens-portal"] [data-part="mini-lens"] > canvas {
+  .hub-scope-lens-portal .hub-part-mini-lens > canvas {
     width: 100%;
     height: 100%;
     border-radius: 50%;
@@ -1338,13 +1338,13 @@
   }
 
   /* The accents' still iris. */
-  [data-scope="lens-portal"]:is([data-part="peer-iris"], [data-part="switch-accent"]) svg {
+  .hub-scope-lens-portal:is(.hub-part-peer-iris, .hub-part-switch-accent) svg {
     display: block;
     width: 100%;
     height: 100%;
   }
 
-  [data-scope="lens-portal"][data-part="switch-accent"] {
+  .hub-scope-lens-portal.hub-part-switch-accent {
     position: absolute;
     inset: 0;
     overflow: hidden;
@@ -1352,7 +1352,7 @@
   }
 
   /* The empty-state art fills its reserved box. */
-  [data-scope="empty-art"][data-part="image"] {
+  .hub-scope-empty-art.hub-part-image {
     display: block;
     width: 100%;
     height: 100%;
@@ -1363,7 +1363,7 @@
 /* Responsive (9.8).                                                                             */
 
 @media (width < 1180px), (height < 760px) {
-  .hub-exp-lens [data-scope="onboarding-stage"][data-part="lens"] {
+  .hub-exp-lens .hub-scope-onboarding-stage.hub-part-lens {
     --_size: 400px;
     inset-inline-start: calc(74% - var(--_size) / 2);
   }
@@ -1371,20 +1371,20 @@
 
 /* Below 900 px the sidebar is a drawer: the lens row returns to the band, before the search. */
 @container hub-shell (width < 900px) {
-  .hub-exp-lens [data-scope="shell"][data-part="layout"][data-layout="lens"] {
+  .hub-exp-lens .hub-scope-shell.hub-part-layout[data-layout="lens"] {
     grid-template-columns: 0 minmax(0, 1fr) var(--hub-layout-gutter);
   }
 
-  .hub-exp-lens [data-layout="lens"] [data-scope="lens-sheet"][data-part="root"] {
+  .hub-exp-lens [data-layout="lens"] .hub-scope-lens-sheet.hub-part-root {
     margin-inline-start: var(--hub-layout-gutter);
   }
 
-  .hub-exp-lens [data-layout="lens"] [data-scope="lens-band"][data-part="start"] {
+  .hub-exp-lens [data-layout="lens"] .hub-scope-lens-band.hub-part-start {
     width: auto;
     padding-inline-end: 8px;
   }
 
-  .hub-exp-lens [data-layout="lens"] [data-scope="switcher"][data-part="root"] {
+  .hub-exp-lens [data-layout="lens"] .hub-scope-switcher.hub-part-root {
     position: relative;
     inset: auto;
     flex: 1 1 0;
@@ -1393,19 +1393,19 @@
     height: 100%;
   }
 
-  .hub-exp-lens [data-layout="lens"] [data-scope="switcher"][data-part="list"] {
+  .hub-exp-lens [data-layout="lens"] .hub-scope-switcher.hub-part-list {
     padding: 0 4px;
   }
 
-  .hub-exp-lens [data-layout="lens"] [data-scope="lens-band"][data-part="centre"] {
+  .hub-exp-lens [data-layout="lens"] .hub-scope-lens-band.hub-part-centre {
     flex: none;
   }
 
-  .hub-exp-lens [data-layout="lens"] [data-scope="shell"][data-part="nav"] {
+  .hub-exp-lens [data-layout="lens"] .hub-scope-shell.hub-part-nav {
     padding-block-start: 0;
   }
 
-  .hub-exp-lens [data-layout="lens"] [data-scope="shell"][data-part="nav-surface"] {
+  .hub-exp-lens [data-layout="lens"] .hub-scope-shell.hub-part-nav-surface {
     border-radius: var(--hub-radius-panel);
     background: var(--hub-surface-overlay-solid);
     box-shadow: var(--hub-shadow-float);
@@ -1416,13 +1416,13 @@
 /* Reduced motion: no lift, zoom or refocus transitions; states change at once.                */
 
 :root[data-hub-motion="reduced"] .hub-exp-lens {
-  [data-layout="lens"] [data-scope="switcher"][data-part="item"],
-  [data-layout="lens"] [data-scope="switcher"][data-part="glass"] > canvas {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-item,
+  [data-layout="lens"] .hub-scope-switcher.hub-part-glass > canvas {
     transition: none;
   }
 
-  [data-layout="lens"] [data-scope="switcher"][data-part="item"]:is(:hover, :active),
-  [data-layout="lens"] [data-scope="switcher"][data-part="item"]:hover [data-part="glass"] > canvas {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-item:is(:hover, :active),
+  [data-layout="lens"] .hub-scope-switcher.hub-part-item:hover .hub-part-glass > canvas {
     transform: none;
   }
 }
@@ -1433,50 +1433,50 @@
 
 @media (forced-colors: active) {
   .hub-exp-lens {
-    [data-layout="lens"] [data-scope="switcher"][data-part="item"],
-    [data-scope="wordmark"][data-part="mark"],
-    [data-scope="channel-start"][data-part="lens"],
-    [data-scope="space-peek"][data-part="lens"] {
+    [data-layout="lens"] .hub-scope-switcher.hub-part-item,
+    .hub-scope-wordmark.hub-part-mark,
+    .hub-scope-channel-start.hub-part-lens,
+    .hub-scope-space-peek.hub-part-lens {
       forced-color-adjust: none;
       background: Canvas;
       box-shadow: none;
       outline: 1px solid CanvasText;
     }
 
-    [data-layout="lens"] [data-scope="switcher"][data-part="item"][aria-current="page"]::after {
+    [data-layout="lens"] .hub-scope-switcher.hub-part-item[aria-current="page"]::after {
       background: Highlight;
     }
 
-    [data-layout="lens"] [data-scope="switcher"][data-part="glass"],
-    [data-scope="wordmark"][data-part="glass"],
-    :is([data-scope="channel-start"], [data-scope="space-peek"])[data-part="glass"] {
+    [data-layout="lens"] .hub-scope-switcher.hub-part-glass,
+    .hub-scope-wordmark.hub-part-glass,
+    :is(.hub-scope-channel-start, .hub-scope-space-peek).hub-part-glass {
       color: CanvasText;
       background: Canvas;
     }
 
-    [data-layout="lens"] [data-scope="switcher"][data-part="item"][aria-current="page"] {
+    [data-layout="lens"] .hub-scope-switcher.hub-part-item[aria-current="page"] {
       outline-width: 2px;
     }
 
-    [data-layout="lens"] [data-scope="switcher"][data-part="glass"] > canvas,
-    [data-layout="lens"] [data-scope="switcher"][data-part="glass"]::after,
-    [data-scope="avatar"][data-part="root"]:has(> [data-part="image"])::after,
-    :is([data-scope="channel-start"], [data-scope="space-peek"])[data-part="glass"]::after,
-    [data-scope="voice-stage-decor"][data-part="root"],
-    [data-scope="lens-aperture"][data-part="fit"],
-    [data-scope="empty-art"][data-part="image"] {
+    [data-layout="lens"] .hub-scope-switcher.hub-part-glass > canvas,
+    [data-layout="lens"] .hub-scope-switcher.hub-part-glass::after,
+    .hub-scope-avatar.hub-part-root:has(> .hub-part-image)::after,
+    :is(.hub-scope-channel-start, .hub-scope-space-peek).hub-part-glass::after,
+    .hub-scope-voice-stage-decor.hub-part-root,
+    .hub-scope-lens-aperture.hub-part-fit,
+    .hub-scope-empty-art.hub-part-image {
       display: none;
     }
 
-    [data-layout="lens"] [data-scope="switcher"][data-part="badge"] {
+    [data-layout="lens"] .hub-scope-switcher.hub-part-badge {
       forced-color-adjust: none;
       color: HighlightText;
       background: Highlight;
       box-shadow: 0 0 0 1px Canvas;
     }
 
-    [data-scope="avatar"][data-part="ring"],
-    [data-scope="speaking-ring"][data-part="halo"] {
+    .hub-scope-avatar.hub-part-ring,
+    .hub-scope-speaking-ring.hub-part-halo {
       forced-color-adjust: none;
       border-color: Highlight;
     }

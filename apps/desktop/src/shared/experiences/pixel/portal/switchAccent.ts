@@ -7,6 +7,7 @@
 
 import type { SwitchAccent, SwitchAccentContext } from "../../../theme/themePack";
 import { BAYER } from "./curves";
+import { syncAnatomy } from "../../../ui/anatomy";
 
 const COLS = 12;
 const ROWS = 7;
@@ -22,12 +23,14 @@ export function switchAccent(ctx: SwitchAccentContext): Promise<SwitchAccent> {
   const element = doc.createElement("div");
   element.dataset.scope = "pixel-switch";
   element.dataset.part = "root";
+  syncAnatomy(element);
   element.setAttribute("aria-hidden", "true");
   Object.assign(element.style, { position: "fixed", inset: "0", overflow: "hidden", pointerEvents: "none" });
   const groups = STEPS.map((_, index) => {
     const group = doc.createElement("div");
     group.dataset.scope = "pixel-switch";
     group.dataset.part = "group";
+    syncAnatomy(group);
     Object.assign(group.style, { position: "absolute", inset: "0" });
     group.dataset.group = String(index);
     return group;

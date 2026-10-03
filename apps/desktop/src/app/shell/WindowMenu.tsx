@@ -102,7 +102,9 @@ export function WindowMenu({ maximized }: { maximized: boolean }) {
 
   return (
     <>
-      <span ref={marker} data-scope="window-controls" data-part="menu-anchor" aria-hidden="true" />
+      <span ref={marker} data-scope="window-controls" data-part="menu-anchor" aria-hidden="true"
+        className="hub-has-scope hub-scope-window-controls hub-has-part hub-part-menu-anchor"
+      />
       {session !== null &&
         (session.depth === 0 ? (
           menu(session)

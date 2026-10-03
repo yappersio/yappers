@@ -11,13 +11,13 @@
 /* ------------------------------------------------------------------------------------------ */
 /* Every look                                                                                 */
 
-[data-scope="switcher"][data-part="root"] {
+.hub-scope-switcher.hub-part-root {
   display: flex;
   align-items: center;
   min-width: 0;
 }
 
-:is([data-scope="switcher"][data-part="list"], [data-scope="relay-doors"][data-part="doors"])[data-scroller] {
+:is(.hub-scope-switcher.hub-part-list, .hub-scope-relay-doors.hub-part-doors)[data-scroller] {
   --_fade: 28px;
   flex: 0 1 auto;
   min-width: 0;
@@ -26,15 +26,15 @@
   scrollbar-width: none;
 }
 
-:is([data-scope="switcher"][data-part="list"], [data-scope="relay-doors"][data-part="doors"])[data-scroller]::-webkit-scrollbar {
+:is(.hub-scope-switcher.hub-part-list, .hub-scope-relay-doors.hub-part-doors)[data-scroller]::-webkit-scrollbar {
   display: none;
 }
 
-[data-scope="switcher"][data-part="list"][data-scroller]:not([data-orientation="vertical"]) {
+.hub-scope-switcher.hub-part-list[data-scroller]:not([data-orientation="vertical"]) {
   overflow: auto hidden;
 }
 
-:is([data-scope="switcher"][data-part="list"], [data-scope="relay-doors"][data-part="doors"])[data-scroller][data-orientation="vertical"] {
+:is(.hub-scope-switcher.hub-part-list, .hub-scope-relay-doors.hub-part-doors)[data-scroller][data-orientation="vertical"] {
   overflow: hidden auto;
 }
 
@@ -64,7 +64,7 @@
 }
 
 /* The pinned actions: a short list of their own, laid out like the places. */
-[data-scope="switcher"][data-part="actions"] {
+.hub-scope-switcher.hub-part-actions {
   position: relative;
   display: flex;
   flex: none;
@@ -75,7 +75,7 @@
   list-style: none;
 }
 
-[data-scope="switcher"][data-part="actions"][data-orientation="vertical"] {
+.hub-scope-switcher.hub-part-actions[data-orientation="vertical"] {
   flex-direction: column;
 }
 
@@ -84,23 +84,23 @@
 /* it runs the whole row and scrolls with it); room at the ends keeps a halo whole.            */
 
 .hub-exp-sky {
-  [data-scope="switcher"][data-part="list"][data-scroller] {
+  .hub-scope-switcher.hub-part-list[data-scroller] {
     --_fade: 22px;
     padding-inline: 8px;
     background: var(--sky-flight-dots) 0 50% / 7px 2px repeat-x local;
     scroll-padding-inline: 16px;
   }
 
-  [data-scope="switcher"][data-part="list"][data-scroller]::before {
+  .hub-scope-switcher.hub-part-list[data-scroller]::before {
     content: none;
   }
 
   /* No places yet: no flight line to draw (two stray dots would sit between the separators). */
-  [data-scope="switcher"][data-part="list"][data-scroller]:empty {
+  .hub-scope-switcher.hub-part-list[data-scroller]:empty {
     background: none;
   }
 
-  [data-scope="switcher"][data-part="actions"] {
+  .hub-scope-switcher.hub-part-actions {
     gap: var(--hub-space-3);
     height: 100%;
     padding: 0 var(--hub-space-0-5) 0 var(--hub-space-2);
@@ -111,13 +111,13 @@
 /* Aperture: the lens row scrolls in the sidebar's top; `+` and the link after it.             */
 
 .hub-exp-lens {
-  [data-layout="lens"] [data-scope="switcher"][data-part="list"][data-scroller] {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-list[data-scroller] {
     --_fade: 18px;
     padding-inline: 16px 6px;
     scroll-padding-inline: 16px;
   }
 
-  [data-layout="lens"] [data-scope="switcher"][data-part="actions"] {
+  [data-layout="lens"] .hub-scope-switcher.hub-part-actions {
     gap: 8px;
     height: 100%;
     padding: 0 16px 0 2px;
@@ -128,24 +128,24 @@
 /* Night Transit: the line runs as far as it has stations; the dashed ones end it, pinned.     */
 
 .hub-exp-night {
-  [data-scope="switcher"][data-part="list"][data-scroller] {
+  .hub-scope-switcher.hub-part-list[data-scroller] {
     flex: 0 1 auto;
     scroll-padding-inline: 24px;
   }
 
-  [data-scope="switcher"][data-part="actions"] {
+  .hub-scope-switcher.hub-part-actions {
     gap: 0;
     height: 100%;
     padding: 0;
   }
 
-  [data-scope="switcher"][data-part="actions"] > [data-part="entry"] {
+  .hub-scope-switcher.hub-part-actions > .hub-part-entry {
     height: 100%;
   }
 
   /* A station you are not at names itself briefly, so the line shows more than one of them;
      the one you are at keeps the long name (the hover card has every name in full). */
-  [data-scope="switcher"][data-part="item"]:not([data-current]) [data-part="label"] {
+  .hub-scope-switcher.hub-part-item:not([data-current]) .hub-part-label {
     max-width: 128px;
   }
 }
@@ -154,7 +154,7 @@
 /* Horizon: beacons beyond reach wait at the arc's ends; the pointer passes through them, the  */
 /* keys bring each to the apex (the arc is the scroll).                                        */
 
-.hub-exp-horizon [data-scope="switcher"][data-part="entry"][data-far] {
+.hub-exp-horizon .hub-scope-switcher.hub-part-entry[data-far] {
   pointer-events: none;
 }
 
@@ -164,11 +164,11 @@
 /* the pointer (the wheel), the bar elsewhere still drags the window.                          */
 
 .hub-exp-pixel [data-layout="pixel"] {
-  [data-scope="switcher"][data-part="root"] {
+  .hub-scope-switcher.hub-part-root {
     display: block;
   }
 
-  [data-scope="switcher"][data-part="list"][data-scroller] {
+  .hub-scope-switcher.hub-part-list[data-scroller] {
     position: absolute;
     inset-block: 0;
     inset-inline-start: 0;
@@ -176,19 +176,19 @@
     height: 100%;
   }
 
-  [data-scope="switcher"][data-part="list"][data-scroller]:is([data-scroll-before], [data-scroll-after]) {
+  .hub-scope-switcher.hub-part-list[data-scroller]:is([data-scroll-before], [data-scroll-after]) {
     pointer-events: auto;
   }
 
-  [data-scope="switcher"][data-part="list"][data-scroller][data-scroll-before]:not([data-scroll-after]) {
+  .hub-scope-switcher.hub-part-list[data-scroller][data-scroll-before]:not([data-scroll-after]) {
     mask-image: linear-gradient(to right, transparent 0 8px, rgb(0 0 0 / 0.5) 8px 16px, #000 16px);
   }
 
-  [data-scope="switcher"][data-part="list"][data-scroller][data-scroll-after]:not([data-scroll-before]) {
+  .hub-scope-switcher.hub-part-list[data-scroller][data-scroll-after]:not([data-scroll-before]) {
     mask-image: linear-gradient(to left, transparent 0 8px, rgb(0 0 0 / 0.5) 8px 16px, #000 16px);
   }
 
-  [data-scope="switcher"][data-part="list"][data-scroller][data-scroll-before][data-scroll-after] {
+  .hub-scope-switcher.hub-part-list[data-scroller][data-scroll-before][data-scroll-after] {
     mask-image: linear-gradient(
       to right,
       transparent 0 8px,
@@ -199,7 +199,7 @@
     );
   }
 
-  [data-scope="switcher"][data-part="actions"] {
+  .hub-scope-switcher.hub-part-actions {
     position: absolute;
     inset-block: 0;
     inset-inline-start: var(--pixel-street-w);
@@ -217,7 +217,7 @@
 .hub-exp-relay {
   /* The doors take their own height, up to the column's room: the two buttons sit right under
      the last door, and the foot stays at the column's end. */
-  [data-scope="relay-doors"][data-part="doors"][data-scroller] {
+  .hub-scope-relay-doors.hub-part-doors[data-scroller] {
     --_fade: 32px;
     flex: 0 1 auto;
     width: 80px;
@@ -228,18 +228,18 @@
     scroll-padding-block: 24px;
   }
 
-  [data-scope="relay-doors"][data-part="marker"] {
+  .hub-scope-relay-doors.hub-part-marker {
     inset-inline-end: 0;
   }
 
-  [data-layout="relay"] [data-scope="switcher"][data-part="actions"] {
+  [data-layout="relay"] .hub-scope-switcher.hub-part-actions {
     flex: none;
     display: block;
     width: 80px;
     padding: 0;
   }
 
-  [data-scope="relay-doors"][data-part="foot"] {
+  .hub-scope-relay-doors.hub-part-foot {
     margin-block-start: auto;
   }
 }

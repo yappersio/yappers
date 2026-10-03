@@ -8,6 +8,7 @@
 import type { SwitchAccent, SwitchAccentContext } from "../../../theme/themePack";
 import { decodeImage, revokeUrl, svgUrl } from "../../../ui/art/artRaster";
 import { rimSvg } from "./layers";
+import { syncAnatomy } from "../../../ui/anatomy";
 
 const ACCENT_MS = 560;
 
@@ -16,6 +17,7 @@ export async function switchAccent(ctx: SwitchAccentContext): Promise<SwitchAcce
   const element = doc.createElement("div");
   element.dataset.scope = "sky-portal";
   element.dataset.part = "switch-accent";
+  syncAnatomy(element);
   element.setAttribute("aria-hidden", "true");
   const url = svgUrl(rimSvg(ctx.look, false));
   const ring = await decodeImage(url);
@@ -26,6 +28,7 @@ export async function switchAccent(ctx: SwitchAccentContext): Promise<SwitchAcce
       : { x: ctx.origin.x + ctx.origin.width / 2, y: ctx.origin.y + ctx.origin.height / 2 };
   ring.alt = "";
   ring.dataset.part = "ring";
+  syncAnatomy(ring);
   ring.style.width = `${size}px`;
   ring.style.height = `${size}px`;
   ring.style.left = `${centre.x - size / 2}px`;

@@ -15,6 +15,7 @@ import { AlertIcon, SuccessIcon } from "../icons/HubIcons";
 import { HubKbd } from "./HubKbd";
 import { HubSpinner } from "./HubSpinner";
 import { HubTooltip } from "./HubTooltip";
+import { anatomyProps } from "../anatomy";
 
 // design-system 6.7: appears after --hub-delay-busy-show (120ms), stays
 // visible at least 400ms once shown, so a fast round trip never flickers.
@@ -139,10 +140,9 @@ export const HubButton = forwardRef<HTMLButtonElement, HubButtonProps>(function 
   });
 
   const button = (
-    <button
-      ref={ref}
-      type="button"
-      className={[
+    <button ref={ref} {...anatomyProps("button", {
+        "type": "button",
+        "className": [
         "hub-button",
         // Legacy classnames, kept alongside the new anatomy hooks so a
         // feature stylesheet still unmigrated from hub.legacy (design-system
@@ -152,50 +152,71 @@ export const HubButton = forwardRef<HTMLButtonElement, HubButtonProps>(function 
         className,
       ]
         .filter(Boolean)
-        .join(" ")}
-      data-scope="button"
-      data-part="root"
-      data-variant={variant === "quiet" ? "ghost" : variant}
-      data-size={normalizeButtonSize(size)}
-      data-state={effectiveState}
-      data-pressed={pressed === true ? "" : undefined}
-      data-indicator={overlay ? "" : undefined}
-      aria-pressed={pressed}
-      aria-busy={effectiveState === "busy" ? true : undefined}
-      aria-disabled={blocked ? true : undefined}
-      aria-keyshortcuts={shortcut?.ariaKeyShortcuts ?? shortcut?.keys.join("+")}
-      onClick={handleClick}
-      onKeyDown={handleKeyDown}
-      {...props}
-    >
+        .join(" "),
+        "data-scope": "button",
+        "data-part": "root",
+        "data-variant": variant === "quiet" ? "ghost" : variant,
+        "data-size": normalizeButtonSize(size),
+        "data-state": effectiveState,
+        "data-pressed": pressed === true ? "" : undefined,
+        "data-indicator": overlay ? "" : undefined,
+        "aria-pressed": pressed,
+        "aria-busy": effectiveState === "busy" ? true : undefined,
+        "aria-disabled": blocked ? true : undefined,
+        "aria-keyshortcuts": shortcut?.ariaKeyShortcuts ?? shortcut?.keys.join("+"),
+        "onClick": handleClick,
+        "onKeyDown": handleKeyDown,
+        ...props,
+      })} >
       {hasIcon && (
-        <span data-scope="button" data-part="icon" aria-hidden="true">
+        <span {...anatomyProps("span", {
+        "data-scope": "button",
+        "data-part": "icon",
+        "aria-hidden": "true",
+      })} >
           {indicator ?? icon}
         </span>
       )}
-      <span data-scope="button" data-part="label-stack">
-        <span {...labelProps("label")}>{children}</span>
-        {busyLabel !== undefined && <span {...labelProps("busy-label")}>{busyLabel}</span>}
-        {doneLabel !== undefined && <span {...labelProps("done-label")}>{doneLabel}</span>}
+      <span {...anatomyProps("span", {
+        "data-scope": "button",
+        "data-part": "label-stack",
+      })} >
+        <span {...anatomyProps("span", {
+        ...labelProps("label"),
+      })} >{children}</span>
+        {busyLabel !== undefined && <span {...anatomyProps("span", {
+        ...labelProps("busy-label"),
+      })} >{busyLabel}</span>}
+        {doneLabel !== undefined && <span {...anatomyProps("span", {
+        ...labelProps("done-label"),
+      })} >{doneLabel}</span>}
         {overlay && (
-          <span data-scope="button" data-part="indicator" aria-hidden="true">
+          <span {...anatomyProps("span", {
+        "data-scope": "button",
+        "data-part": "indicator",
+        "aria-hidden": "true",
+      })} >
             {indicator}
           </span>
         )}
       </span>
       {(shortcut !== undefined || trailing !== undefined) && (
-        <span data-scope="button" data-part="trailing" aria-hidden="true">
+        <span {...anatomyProps("span", {
+        "data-scope": "button",
+        "data-part": "trailing",
+        "aria-hidden": "true",
+      })} >
           {shortcut !== undefined && <HubKbd keys={shortcut.keys} />}
           {trailing}
         </span>
       )}
       {progress !== undefined && (
-        <span
-          data-scope="button"
-          data-part="progress"
-          aria-hidden="true"
-          style={{ "--p": Math.min(1, Math.max(0, progress)) } as CSSProperties}
-        />
+        <span {...anatomyProps("span", {
+        "data-scope": "button",
+        "data-part": "progress",
+        "aria-hidden": "true",
+        "style": { "--p": Math.min(1, Math.max(0, progress)) } as CSSProperties,
+      })} />
       )}
     </button>
   );
@@ -301,33 +322,44 @@ export const HubIconButton = forwardRef<HTMLButtonElement, HubIconButtonProps>(f
   };
   return (
     <HubTooltip content={label} shortcut={shortcut?.keys}>
-      <button
-        ref={ref}
-        type="button"
-        className={["hub-icon-button", `hub-icon-button-${size}`, className].filter(Boolean).join(" ")}
-        data-scope="icon-button"
-        data-part="root"
-        data-size={normalizeIconButtonSize(size)}
-        data-tone={tone}
-        data-pressed={pressed === true ? "" : undefined}
-        aria-pressed={pressed}
-        aria-label={label}
-        aria-keyshortcuts={shortcut?.ariaKeyShortcuts ?? shortcut?.keys.join("+")}
-        aria-disabled={blocked ? true : undefined}
-        onClick={handleClick}
-        onKeyDown={handleKeyDown}
-        {...props}
-      >
-        <span data-scope="icon-button" data-part="icon" aria-hidden="true">
+      <button ref={ref} {...anatomyProps("button", {
+        "type": "button",
+        "className": ["hub-icon-button", `hub-icon-button-${size}`, className].filter(Boolean).join(" "),
+        "data-scope": "icon-button",
+        "data-part": "root",
+        "data-size": normalizeIconButtonSize(size),
+        "data-tone": tone,
+        "data-pressed": pressed === true ? "" : undefined,
+        "aria-pressed": pressed,
+        "aria-label": label,
+        "aria-keyshortcuts": shortcut?.ariaKeyShortcuts ?? shortcut?.keys.join("+"),
+        "aria-disabled": blocked ? true : undefined,
+        "onClick": handleClick,
+        "onKeyDown": handleKeyDown,
+        ...props,
+      })} >
+        <span {...anatomyProps("span", {
+        "data-scope": "icon-button",
+        "data-part": "icon",
+        "aria-hidden": "true",
+      })} >
           {icon ?? children}
         </span>
         {iconAlt !== undefined && (
-          <span data-scope="icon-button" data-part="icon-alt" aria-hidden="true">
+          <span {...anatomyProps("span", {
+        "data-scope": "icon-button",
+        "data-part": "icon-alt",
+        "aria-hidden": "true",
+      })} >
             {iconAlt}
           </span>
         )}
         {badge !== undefined && (
-          <span data-scope="icon-button" data-part="badge" aria-hidden="true">
+          <span {...anatomyProps("span", {
+        "data-scope": "icon-button",
+        "data-part": "badge",
+        "aria-hidden": "true",
+      })} >
             {badge}
           </span>
         )}

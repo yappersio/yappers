@@ -150,6 +150,7 @@ export function HandoffHost({ onComplete }: HandoffProps) {
       data-phase={phase}
       data-mode={mode.current}
       aria-hidden="true"
+      className="hub-has-scope hub-scope-handoff hub-has-part hub-part-cover"
     >
       <OnboardingStage role="handoff">
         <IdentityGlass role="handoff">

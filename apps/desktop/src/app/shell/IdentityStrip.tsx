@@ -51,7 +51,9 @@ export function IdentityFriendCodeControl({ entry, masked, copying = false, onAc
     text.getFriendCode;
   // Masked, the line keeps its height and says nothing; only a screen reader hears why.
   if (masked) {
-    return <span data-scope="identity-strip" data-part="friend-code" data-state="masked" data-type="meta">
+    return <span data-scope="identity-strip" data-part="friend-code" data-state="masked" data-type="meta"
+      className="hub-has-scope hub-scope-identity-strip hub-has-part hub-part-friend-code"
+    >
       <span className="hub-visually-hidden">{text.friendCodeHidden}</span>
     </span>;
   }
@@ -61,7 +63,9 @@ export function IdentityFriendCodeControl({ entry, masked, copying = false, onAc
     data-type="meta" data-truncate="" translate={code === null ? undefined : "no"}
     disabled={masked || busy} aria-busy={!masked && busy ? true : undefined}
     aria-label={code === null ? label : copying ? text.copyingFriendCode : text.copyFriendCode(code)}
-    onClick={onAction}>
+    onClick={onAction}
+    className="hub-has-scope hub-scope-identity-strip hub-has-part hub-part-friend-code"
+  >
     {label}
   </button>;
 }
@@ -111,7 +115,9 @@ export function IdentityStrip({ accountId, profile, online }: IdentityStripProps
   const secondary = profile?.status ?? text.thisDevice;
   const shownName = name ?? text.noProfile;
   return (
-    <section data-scope="identity-strip" data-part="root" aria-label={text.label}>
+    <section data-scope="identity-strip" data-part="root" aria-label={text.label}
+      className="hub-has-scope hub-scope-identity-strip hub-has-part hub-part-root"
+    >
       <HubAvatar
         seed={accountId}
         name={name ?? ""}
@@ -119,11 +125,13 @@ export function IdentityStrip({ accountId, profile, online }: IdentityStripProps
         presence={online === null ? null : online ? "online" : "offline"}
       />
       {online !== null && (
-        <span data-scope="identity-strip" data-part="presence-text" className="hub-visually-hidden">
+        <span data-scope="identity-strip" data-part="presence-text" className="hub-visually-hidden hub-has-scope hub-scope-identity-strip hub-has-part hub-part-presence-text">
           {online ? text.online : text.offline}
         </span>
       )}
-      <div data-scope="identity-strip" data-part="text">
+      <div data-scope="identity-strip" data-part="text"
+        className="hub-has-scope hub-scope-identity-strip hub-has-part hub-part-text"
+      >
         <button
           type="button"
           data-scope="identity-strip"
@@ -137,6 +145,7 @@ export function IdentityStrip({ accountId, profile, online }: IdentityStripProps
               origin: "profile-trigger",
             })
           }
+          className="hub-has-scope hub-scope-identity-strip hub-has-part hub-part-profile"
         >
           <span
             data-scope="identity-strip"
@@ -144,6 +153,7 @@ export function IdentityStrip({ accountId, profile, online }: IdentityStripProps
             data-type="author"
             data-truncate=""
             lang={name === null ? undefined : userTextLang(name)}
+            className="hub-has-scope hub-scope-identity-strip hub-has-part hub-part-name"
           >
             {shownName}
           </span>
@@ -153,13 +163,16 @@ export function IdentityStrip({ accountId, profile, online }: IdentityStripProps
             data-type="meta"
             data-truncate=""
             lang={profile?.status == null ? undefined : userTextLang(secondary)}
+            className="hub-has-scope hub-scope-identity-strip hub-has-part hub-part-secondary"
           >
             {secondary}
           </span>
         </button>
         <IdentityFriendCodeControl entry={entry} masked={masked} copying={copying} onAction={codeAction} />
       </div>
-      <div data-scope="identity-strip" data-part="actions">
+      <div data-scope="identity-strip" data-part="actions"
+        className="hub-has-scope hub-scope-identity-strip hub-has-part hub-part-actions"
+      >
         <LockButton />
         <HubIconButton
           size="sm"

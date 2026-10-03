@@ -95,7 +95,9 @@ export function SpaceBackdropDialog({
 function BackdropThumb({ place }: { place: PlaceRef }) {
   const art = usePlaceArt({ place, kind: "thumb", size: THUMB_PX });
   return (
-    <span data-scope="space-backdrop" data-part="thumb" aria-hidden="true">
+    <span data-scope="space-backdrop" data-part="thumb" aria-hidden="true"
+      className="hub-has-scope hub-scope-space-backdrop hub-has-part hub-part-thumb"
+    >
       {art.status === "url" && <img src={art.url} alt="" draggable={false} />}
     </span>
   );

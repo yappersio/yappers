@@ -42,8 +42,12 @@ export function ScopedRolesSection({
   const phase = scopedListPhase(entry, roles.length);
 
   return (
-    <div data-scope="space-roles" data-part="root">
-      <div data-scope="space-roles" data-part="toolbar">
+    <div data-scope="space-roles" data-part="root"
+      className="hub-has-scope hub-scope-space-roles hub-has-part hub-part-root"
+    >
+      <div data-scope="space-roles" data-part="toolbar"
+        className="hub-has-scope hub-scope-space-roles hub-has-part hub-part-toolbar"
+      >
         <HubButton type="button" variant="secondary" size="sm" onClick={() => setDialogTarget({ kind: "create" })}>
           <Plus aria-hidden="true" size={14} />
           {text.createRole}
@@ -51,7 +55,9 @@ export function ScopedRolesSection({
       </div>
 
       {phase === "loading" && (
-        <div data-scope="space-roles" data-part="loading" role="status" aria-label={text.rolesLoading}>
+        <div data-scope="space-roles" data-part="loading" role="status" aria-label={text.rolesLoading}
+          className="hub-has-scope hub-scope-space-roles hub-has-part hub-part-loading"
+        >
           <HubSkeleton shape="line" width="medium" />
           <HubSkeleton shape="line" width="long" />
         </div>
@@ -77,32 +83,48 @@ export function ScopedRolesSection({
       {phase === "empty" && <HubEmptyState description={text.rolesEmpty} />}
 
       {phase === "ready" && data?.status === "error" && (
-        <p data-scope="space-roles" data-part="message" role="alert">
+        <p data-scope="space-roles" data-part="message" role="alert"
+          className="hub-has-scope hub-scope-space-roles hub-has-part hub-part-message"
+        >
           {text.errorMessage(data.errorCode)}
         </p>
       )}
 
       {phase === "ready" && (
-        <ul data-scope="space-roles" data-part="list">
+        <ul data-scope="space-roles" data-part="list"
+          className="hub-has-scope hub-scope-space-roles hub-has-part hub-part-list"
+        >
           {roles.map((role) => {
             const summary = scopedRolePermissionSummary(role.permissions);
             return (
-              <li key={role.roleId} data-scope="space-roles" data-part="row">
-                <span data-scope="space-roles" data-part="text">
-                  <span data-scope="space-roles" data-part="name">
+              <li key={role.roleId} data-scope="space-roles" data-part="row"
+                className="hub-has-scope hub-scope-space-roles hub-has-part hub-part-row"
+              >
+                <span data-scope="space-roles" data-part="text"
+                  className="hub-has-scope hub-scope-space-roles hub-has-part hub-part-text"
+                >
+                  <span data-scope="space-roles" data-part="name"
+                    className="hub-has-scope hub-scope-space-roles hub-has-part hub-part-name"
+                  >
                     <b>
                       <ScopedRoleLabel role={role} />
                     </b>
-                    <span data-scope="space-roles" data-part="count" data-numeric="">
+                    <span data-scope="space-roles" data-part="count" data-numeric=""
+                      className="hub-has-scope hub-scope-space-roles hub-has-part hub-part-count"
+                    >
                       {text.roleMemberCount(role.memberCount)}
                     </span>
                     {role.hoist && (
-                      <span data-scope="space-roles" data-part="count">
+                      <span data-scope="space-roles" data-part="count"
+                        className="hub-has-scope hub-scope-space-roles hub-has-part hub-part-count"
+                      >
                         {messages.roleLooks.hoistedTag}
                       </span>
                     )}
                   </span>
-                  <span data-scope="space-roles" data-part="summary">
+                  <span data-scope="space-roles" data-part="summary"
+                    className="hub-has-scope hub-scope-space-roles hub-has-part hub-part-summary"
+                  >
                     {text.rolePermissionSummary(
                       summary.named.map((permission) => text.permissionLabel(permission)),
                       summary.more,

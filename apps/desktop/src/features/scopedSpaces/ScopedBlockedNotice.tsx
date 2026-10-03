@@ -49,8 +49,12 @@ export const ScopedBlockedBar = forwardRef<HTMLButtonElement, ScopedBlockedBarPr
     const text = messages.scopedSpaces;
     const labelId = useId();
     return (
-      <div data-scope="blocked-messages" data-part="bar" data-state={shown ? "open" : "closed"}>
-        <span data-scope="blocked-messages" data-part="icon" aria-hidden="true">
+      <div data-scope="blocked-messages" data-part="bar" data-state={shown ? "open" : "closed"}
+        className="hub-has-scope hub-scope-blocked-messages hub-has-part hub-part-bar"
+      >
+        <span data-scope="blocked-messages" data-part="icon" aria-hidden="true"
+          className="hub-has-scope hub-scope-blocked-messages hub-has-part hub-part-icon"
+        >
           <Ban size={14} />
         </span>
         <span
@@ -59,6 +63,7 @@ export const ScopedBlockedBar = forwardRef<HTMLButtonElement, ScopedBlockedBarPr
           data-part="label"
           data-type="meta"
           data-truncate=""
+          className="hub-has-scope hub-scope-blocked-messages hub-has-part hub-part-label"
         >
           {text.blockedMessages(count)}
         </span>
@@ -150,7 +155,9 @@ export const ScopedBlockedRun = memo(function ScopedBlockedRun({
   }, [group, jumped, store, stored]);
 
   return (
-    <div data-scope="blocked-messages" data-part="root" data-state={shown ? "open" : "closed"}>
+    <div data-scope="blocked-messages" data-part="root" data-state={shown ? "open" : "closed"}
+      className="hub-has-scope hub-scope-blocked-messages hub-has-part hub-part-root"
+    >
       <ScopedBlockedBar
         ref={toggleRef}
         count={group.messages.length}
@@ -159,7 +166,9 @@ export const ScopedBlockedRun = memo(function ScopedBlockedRun({
         onToggle={toggle}
       />
       {shown && group.blocked !== null && (
-        <div id={bodyId} data-scope="blocked-messages" data-part="body">
+        <div id={bodyId} data-scope="blocked-messages" data-part="body"
+          className="hub-has-scope hub-scope-blocked-messages hub-has-part hub-part-body"
+        >
           {group.blocked.map((authorGroup) => (
             <Fragment key={authorGroup.key}>{renderAuthorGroup(authorGroup, info)}</Fragment>
           ))}
@@ -182,9 +191,13 @@ export function ScopedVoiceBlockedTag() {
   const { messages } = useI18n();
   const text = messages.voice;
   return (
-    <span data-scope="voice-blocked" data-part="root">
+    <span data-scope="voice-blocked" data-part="root"
+      className="hub-has-scope hub-scope-voice-blocked hub-has-part hub-part-root"
+    >
       <Ban aria-hidden="true" size={12} />
-      <span data-scope="voice-blocked" data-part="label" data-type="badge">
+      <span data-scope="voice-blocked" data-part="label" data-type="badge"
+        className="hub-has-scope hub-scope-voice-blocked hub-has-part hub-part-label"
+      >
         {text.blocked}
       </span>
       <HubVisuallyHidden>{text.blockedHint}</HubVisuallyHidden>

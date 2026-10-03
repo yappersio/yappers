@@ -73,8 +73,12 @@ export function AttachmentTray({
   const size = (bytes: number) => formatBytes(bytes, localeTag, messages.common.units);
 
   return (
-    <div data-scope="attachment-tray" data-part="root">
-      <ul ref={list} data-scope="attachment-tray" data-part="list" aria-label={text.tray.label}>
+    <div data-scope="attachment-tray" data-part="root"
+      className="hub-has-scope hub-scope-attachment-tray hub-has-part hub-part-root"
+    >
+      <ul ref={list} data-scope="attachment-tray" data-part="list" aria-label={text.tray.label}
+        className="hub-has-scope hub-scope-attachment-tray hub-has-part hub-part-list"
+      >
         {files.map((file, index) => {
           const problem = trayProblem(file.sizeBytes);
           const info = detectFileKind(file.fileName, "");
@@ -95,8 +99,11 @@ export function AttachmentTray({
               data-icon={info.icon}
               data-state={problem === null ? "ok" : problem === "empty" ? "error" : "too-large"}
               data-removing={removing ? "" : undefined}
+              className="hub-has-scope hub-scope-attachment-tray hub-has-part hub-part-card"
             >
-              <span data-scope="attachment-tray" data-part="icon" aria-hidden="true">
+              <span data-scope="attachment-tray" data-part="icon" aria-hidden="true"
+                className="hub-has-scope hub-scope-attachment-tray hub-has-part hub-part-icon"
+              >
                 {thumbnail === undefined ? <FileTypeIcon icon={info.icon} /> : (
                   <AttachmentThumbnail identity={`${thumbnail.identity}:${index}`} fileName={file.fileName}
                     mediaType="" sizeBytes={file.sizeBytes} load={(live) => thumbnail.load(index, live)}>
@@ -104,15 +111,23 @@ export function AttachmentTray({
                   </AttachmentThumbnail>
                 )}
               </span>
-              <span data-scope="attachment-tray" data-part="text">
-                <span data-scope="attachment-tray" data-part="name" data-type="body">
+              <span data-scope="attachment-tray" data-part="text"
+                className="hub-has-scope hub-scope-attachment-tray hub-has-part hub-part-text"
+              >
+                <span data-scope="attachment-tray" data-part="name" data-type="body"
+                  className="hub-has-scope hub-scope-attachment-tray hub-has-part hub-part-name"
+                >
                   <FileNameText name={file.fileName} />
                 </span>
-                <span data-scope="attachment-tray" data-part="note" data-type="meta" data-numeric="">
+                <span data-scope="attachment-tray" data-part="note" data-type="meta" data-numeric=""
+                  className="hub-has-scope hub-scope-attachment-tray hub-has-part hub-part-note"
+                >
                   {note}
                 </span>
               </span>
-              <span data-scope="attachment-tray" data-part="remove">
+              <span data-scope="attachment-tray" data-part="remove"
+                className="hub-has-scope hub-scope-attachment-tray hub-has-part hub-part-remove"
+              >
                 <HubIconButton
                   label={text.tray.remove(displayFileName(file.fileName))}
                   size="xs"
@@ -128,7 +143,9 @@ export function AttachmentTray({
         })}
       </ul>
       {files.length > 1 && (
-        <span data-scope="attachment-tray" data-part="clear">
+        <span data-scope="attachment-tray" data-part="clear"
+          className="hub-has-scope hub-scope-attachment-tray hub-has-part hub-part-clear"
+        >
           <HubButton
             variant="quiet"
             size="xs"

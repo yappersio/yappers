@@ -26,7 +26,7 @@
 /* Open Sky: .typing at left 26, 3 above the bottom of the footer's gutter, 17 px, gap 7        */
 
 .hub-exp-sky {
-  [data-scope="space-composer"][data-part="typing"] {
+  .hub-scope-space-composer.hub-part-typing {
     position: absolute;
     inset-inline-start: 26px;
     inset-block-end: 3px;
@@ -35,12 +35,12 @@
     pointer-events: none;
   }
 
-  [data-scope="typing-line"][data-part="who"] {
+  .hub-scope-typing-line.hub-part-who {
     gap: 7px;
   }
 
   /* .typing__dots i: 5 px in the mid sky, bouncing 3 px in 1.2 s */
-  [data-scope="typing-line"] [data-part="dot"] {
+  .hub-scope-typing-line .hub-part-dot {
     inline-size: 5px;
     block-size: 5px;
     background: var(--sky-typing-dot, var(--hub-accent));
@@ -53,22 +53,22 @@
 /* Night Transit: .typing 26 px (the row is in skins/spaces.css), 12.5 px; the shuttle          */
 
 .hub-exp-night {
-  [data-scope="typing-line"][data-part="root"] {
+  .hub-scope-typing-line.hub-part-root {
     color: var(--hub-text-secondary);
     font: 400 12.5px/1 var(--hub-font-ui);
   }
 
-  [data-scope="typing-line"][data-part="text"] b {
+  .hub-scope-typing-line.hub-part-text b {
     color: var(--hub-text-body);
   }
 
   /* The statement at the row's end keeps its whole sentence: the names give way first. */
-  [data-scope="chat-security"][data-part="root"][data-placement="band"] {
+  .hub-scope-chat-security.hub-part-root[data-placement="band"] {
     flex: none;
   }
 
   /* .typing__track: 30 x 2, the light on it 8 x 4 in neon with a 6 px glow, 22 px in a second */
-  [data-scope="typing-line"][data-part="indicator"] {
+  .hub-scope-typing-line.hub-part-indicator {
     position: relative;
     inline-size: 30px;
     block-size: 2px;
@@ -76,11 +76,11 @@
     background: var(--night-typing-track);
   }
 
-  [data-scope="typing-line"] [data-part="dot"] {
+  .hub-scope-typing-line .hub-part-dot {
     display: none;
   }
 
-  [data-scope="typing-line"][data-part="indicator"]::after {
+  .hub-scope-typing-line.hub-part-indicator::after {
     content: "";
     position: absolute;
     inset-block-start: -1px;
@@ -102,7 +102,7 @@
 /* Aperture: .typing at left 34 (14 in from the composer), 8 above the bar, 12 / 16 px          */
 
 .hub-exp-lens {
-  [data-scope="space-composer"][data-part="typing"] {
+  .hub-scope-space-composer.hub-part-typing {
     position: absolute;
     inset-inline-start: 14px;
     inset-block-end: calc(100% + 8px);
@@ -111,7 +111,7 @@
     pointer-events: none;
   }
 
-  [data-scope="typing-line"][data-part="root"] {
+  .hub-scope-typing-line.hub-part-root {
     font: 400 12px/16px var(--hub-font-ui);
   }
 }
@@ -120,7 +120,7 @@
 /* Horizon: .typing at left 30 (14 in from the composer), 10 above the bar, 18 px; springs in   */
 
 .hub-exp-horizon {
-  [data-scope="space-composer"][data-part="typing"] {
+  .hub-scope-space-composer.hub-part-typing {
     position: absolute;
     inset-inline-start: 14px;
     inset-block-end: calc(100% + 10px);
@@ -129,26 +129,26 @@
     pointer-events: none;
   }
 
-  [data-scope="typing-line"][data-part="root"] {
+  .hub-scope-typing-line.hub-part-root {
     color: var(--hub-text-secondary);
   }
 
-  [data-scope="typing-line"][data-part="text"] b {
+  .hub-scope-typing-line.hub-part-text b {
     color: var(--hub-text-primary);
   }
 
-  [data-scope="typing-line"][data-part="who"] {
+  .hub-scope-typing-line.hub-part-who {
     transition:
       opacity var(--hub-motion-utility) var(--hub-ease-standard),
       transform var(--hub-motion-enter) var(--hub-ease-spring);
   }
 
-  [data-scope="typing-line"][data-state="off"] > [data-part="who"] {
+  .hub-scope-typing-line[data-state="off"] > .hub-part-who {
     transform: translateY(6px);
   }
 
   /* .dots i: 5 px in the words' colour, bouncing 3 px in 1.2 s */
-  [data-scope="typing-line"] [data-part="dot"] {
+  .hub-scope-typing-line .hub-part-dot {
     inline-size: 5px;
     block-size: 5px;
     animation-name: hub-typing-bounce;
@@ -161,23 +161,23 @@
 /* outright, and its square dots hop in steps                                                   */
 
 .hub-exp-pixel {
-  [data-scope="typing-line"][data-part="root"] {
+  .hub-scope-typing-line.hub-part-root {
     padding-inline-start: 2px;
   }
 
-  [data-scope="typing-line"][data-part="who"] {
+  .hub-scope-typing-line.hub-part-who {
     opacity: 1;
     transform: none;
     transition: none;
     visibility: hidden;
   }
 
-  [data-scope="typing-line"][data-state="on"] > [data-part="who"] {
+  .hub-scope-typing-line[data-state="on"] > .hub-part-who {
     visibility: visible;
   }
 
   /* .tdots i: 4 px squares, 3 px hops in 900 ms, stepped */
-  [data-scope="typing-line"] [data-part="dot"] {
+  .hub-scope-typing-line .hub-part-dot {
     border-radius: 0;
     animation-name: hub-typing-hop;
     animation-duration: 900ms;
@@ -189,19 +189,19 @@
 /* Relay: .typing 24 px (the row is in skins/spaces.css), 2 px in, 12.5 px; lime square dots    */
 
 .hub-exp-relay {
-  [data-scope="typing-line"][data-part="root"] {
+  .hub-scope-typing-line.hub-part-root {
     padding-inline-start: 2px;
     font: 400 12.5px/1 var(--hub-font-ui);
   }
 
-  [data-scope="typing-line"][data-part="who"] {
+  .hub-scope-typing-line.hub-part-who {
     transition:
       opacity var(--hub-motion-micro) var(--hub-ease-standard),
       transform var(--hub-motion-micro) var(--hub-ease-standard);
   }
 
   /* .dots i: 4 px squares in lime, 3 px hops in a second */
-  [data-scope="typing-line"] [data-part="dot"] {
+  .hub-scope-typing-line .hub-part-dot {
     border-radius: 0;
     background: var(--hub-accent);
     animation-name: hub-typing-pulse;
@@ -212,8 +212,8 @@
 /* ------------------------------------------------------------------------------------------ */
 /* Reduced motion: the dots and the light rest where they are; the line still fades.            */
 
-:root[data-hub-motion="reduced"] [data-scope="typing-line"] [data-part="dot"],
-:root[data-hub-motion="reduced"] [data-scope="typing-line"] [data-part="indicator"]::after {
+:root[data-hub-motion="reduced"] .hub-scope-typing-line .hub-part-dot,
+:root[data-hub-motion="reduced"] .hub-scope-typing-line .hub-part-indicator::after {
   animation-name: none;
   opacity: 0.7;
 }

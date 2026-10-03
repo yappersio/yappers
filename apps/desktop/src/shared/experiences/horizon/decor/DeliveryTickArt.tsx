@@ -15,21 +15,22 @@ import { useStore } from "zustand";
 import type { DeliveryTickState } from "../../../theme/decorSlots";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { tickAnimations } from "../portal/curves";
+import { anatomyProps } from "../../../ui/anatomy";
 
 function Stroke({ d, part }: { d: string; part: "first" | "second" }) {
   return (
-    <svg
-      data-scope="delivery-tick"
-      data-part={part}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      focusable="false"
-      aria-hidden="true"
-    >
+    <svg {...anatomyProps("svg", {
+        "data-scope": "delivery-tick",
+        "data-part": part,
+        "viewBox": "0 0 24 24",
+        "fill": "none",
+        "stroke": "currentColor",
+        "strokeWidth": "2.2",
+        "strokeLinecap": "round",
+        "strokeLinejoin": "round",
+        "focusable": "false",
+        "aria-hidden": "true",
+      })} >
       <path d={d} />
     </svg>
   );
@@ -56,11 +57,22 @@ export function DeliveryTickArt({ state }: { state: DeliveryTickState }) {
   }, [reduced, state]);
   const hooks = { "data-scope": "delivery-tick", "data-part": "glyph", "data-state": state };
   if (state === "sending" || state === "queued") {
-    return <Clock aria-hidden="true" {...hooks} focusable={false} />;
+    return <Clock {...anatomyProps("svg", {
+        "aria-hidden": "true",
+        ...hooks,
+        "focusable": false,
+      })} />;
   }
-  if (state === "failed") return <CircleAlert aria-hidden="true" {...hooks} focusable={false} />;
+  if (state === "failed") return <CircleAlert {...anatomyProps("svg", {
+        "aria-hidden": "true",
+        ...hooks,
+        "focusable": false,
+      })} />;
   return (
-    <span ref={glyph} aria-hidden="true" {...hooks}>
+    <span ref={glyph} {...anatomyProps("span", {
+        "aria-hidden": "true",
+        ...hooks,
+      })} >
       <Stroke part="first" d="M20 6 9 17l-5-5" />
       {state === "delivered" && <Stroke part="second" d="m22 10-7.5 7.5L13 16" />}
     </span>

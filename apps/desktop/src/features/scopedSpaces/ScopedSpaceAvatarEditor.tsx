@@ -139,13 +139,21 @@ export function ScopedSpaceAvatarEditor({
           : photos.spaceHint);
 
   return (
-    <div data-scope="space-avatar-editor" data-part="root" aria-busy={removing || undefined}>
+    <div data-scope="space-avatar-editor" data-part="root" aria-busy={removing || undefined}
+      className="hub-has-scope hub-scope-space-avatar-editor hub-has-part hub-part-root"
+    >
       <ScopedSpaceAvatar spaceId={spaceId} name={spaceName} avatar={avatar} size="large" />
-      <div data-scope="space-avatar-editor" data-part="body">
-        <b data-scope="space-avatar-editor" data-part="label">
+      <div data-scope="space-avatar-editor" data-part="body"
+        className="hub-has-scope hub-scope-space-avatar-editor hub-has-part hub-part-body"
+      >
+        <b data-scope="space-avatar-editor" data-part="label"
+          className="hub-has-scope hub-scope-space-avatar-editor hub-has-part hub-part-label"
+        >
           {text.spaceAvatarLabel(spaceName)}
         </b>
-        <div data-scope="space-avatar-editor" data-part="actions">
+        <div data-scope="space-avatar-editor" data-part="actions"
+          className="hub-has-scope hub-scope-space-avatar-editor hub-has-part hub-part-actions"
+        >
           <HubFileTrigger
             label={text.setAvatar}
             icon={<ImagePlus aria-hidden="true" size={14} />}
@@ -161,7 +169,9 @@ export function ScopedSpaceAvatarEditor({
             </HubButton>
           )}
         </div>
-        <p data-scope="space-avatar-editor" data-part="message" role="status">
+        <p data-scope="space-avatar-editor" data-part="message" role="status"
+          className="hub-has-scope hub-scope-space-avatar-editor hub-has-part hub-part-message"
+        >
           {message}
         </p>
       </div>

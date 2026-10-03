@@ -81,20 +81,28 @@ export function FriendCodeCard({
   let body: ReactNode;
   if (masked) {
     body = (
-      <p data-scope="short-code" data-part="masked">
+      <p data-scope="short-code" data-part="masked"
+        className="hub-has-scope hub-scope-short-code hub-has-part hub-part-masked"
+      >
         <span className="hub-visually-hidden">{messages.shell.identity.friendCodeHidden}</span>
       </p>
     );
   } else if (entry === null || entry.phase === "loading") {
     body = (
-      <div data-scope="short-code" data-part="loading" role="status" aria-label={text.friendCodePreparing}>
+      <div data-scope="short-code" data-part="loading" role="status" aria-label={text.friendCodePreparing}
+        className="hub-has-scope hub-scope-short-code hub-has-part hub-part-loading"
+      >
         <HubSkeleton shape="line" width="medium" />
       </div>
     );
   } else if (entry.phase === "failed") {
     body = (
-      <div data-scope="short-code" data-part="empty">
-        <p data-scope="short-code" data-part="message" role="alert">
+      <div data-scope="short-code" data-part="empty"
+        className="hub-has-scope hub-scope-short-code hub-has-part hub-part-empty"
+      >
+        <p data-scope="short-code" data-part="message" role="alert"
+          className="hub-has-scope hub-scope-short-code hub-has-part hub-part-message"
+        >
           {messages.people.error(entry.errorCode)}
         </p>
         <HubButton
@@ -163,12 +171,18 @@ export function FriendCodeCard({
           title={text.friendCodeQrTitle}
           closeLabel={messages.common.close}
         >
-          <div data-scope="short-code" data-part="qr-dialog">
+          <div data-scope="short-code" data-part="qr-dialog"
+            className="hub-has-scope hub-scope-short-code hub-has-part hub-part-qr-dialog"
+          >
             <HubQrFrame value={code} label={text.codeQr(code)} size={QR_DIALOG_SIZE} />
-            <p data-scope="short-code" data-part="code" translate="no">
+            <p data-scope="short-code" data-part="code" translate="no"
+              className="hub-has-scope hub-scope-short-code hub-has-part hub-part-code"
+            >
               {code}
             </p>
-            <p data-scope="short-code" data-part="caption" data-type="caption">
+            <p data-scope="short-code" data-part="caption" data-type="caption"
+              className="hub-has-scope hub-scope-short-code hub-has-part hub-part-caption"
+            >
               {text.friendCodeQrDetail}
             </p>
           </div>
@@ -183,9 +197,12 @@ export function FriendCodeCard({
       data-part="root"
       data-compact={compact ? "" : undefined}
       aria-label={showTitle ? undefined : text.friendCodeTitle}
+      className="hub-has-scope hub-scope-friend-code hub-has-part hub-part-root"
     >
       {showTitle && (
-        <h3 data-scope="friend-code" data-part="title" data-type="section-label">
+        <h3 data-scope="friend-code" data-part="title" data-type="section-label"
+          className="hub-has-scope hub-scope-friend-code hub-has-part hub-part-title"
+        >
           {text.friendCodeTitle}
         </h3>
       )}

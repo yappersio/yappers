@@ -57,14 +57,22 @@ export function ScopedModerationLogView({ state, onRefresh, onNext, names = NO_N
   const { messages, localeTag } = useI18n();
   const text = messages.spaceAdmin.moderationLog;
   const page = state.phase === "ready" ? state.page : null;
-  return <section data-scope="moderation-log" data-part="root" aria-label={text.title}>
-    <div data-scope="moderation-log" data-part="head">
+  return <section data-scope="moderation-log" data-part="root" aria-label={text.title}
+    className="hub-has-scope hub-scope-moderation-log hub-has-part hub-part-root"
+  >
+    <div data-scope="moderation-log" data-part="head"
+      className="hub-has-scope hub-scope-moderation-log hub-has-part hub-part-head"
+    >
       <h5 data-type="panel-title">{text.title}</h5>
       <HubButton size="sm" variant="ghost" disabled={state.pending} onClick={onRefresh}>{text.refresh}</HubButton>
     </div>
     <p data-type="caption">{text.description}</p>
-    <div data-scope="moderation-log" data-part="viewport" tabIndex={0} role="region" aria-label={text.title}>
-    <p data-scope="moderation-log" data-part="status" role="status" aria-live="polite">
+    <div data-scope="moderation-log" data-part="viewport" tabIndex={0} role="region" aria-label={text.title}
+      className="hub-has-scope hub-scope-moderation-log hub-has-part hub-part-viewport"
+    >
+    <p data-scope="moderation-log" data-part="status" role="status" aria-live="polite"
+      className="hub-has-scope hub-scope-moderation-log hub-has-part hub-part-status"
+    >
       {state.phase === "loading" ? text.loading : state.phase === "unavailable" ? text.unavailable :
         state.phase === "error" ? text.failed : page === null ? "" : text.count(page.rows.length)}
     </p>
@@ -73,17 +81,27 @@ export function ScopedModerationLogView({ state, onRefresh, onNext, names = NO_N
       actions={<HubButton size="sm" variant="secondary" onClick={onRefresh}>{messages.scopedSpaces.retry}</HubButton>} />}
     {page !== null && <>
       {page.rows.length === 0 && <HubEmptyState description={text.emptyPage} />}
-      {page.rows.length > 0 && <ol data-scope="moderation-log" data-part="list">
-        {page.rows.map((row) => <li key={row.operationId} data-scope="moderation-log" data-part="row" data-status={row.status}>
-          <div data-scope="moderation-log" data-part="row-head">
+      {page.rows.length > 0 && <ol data-scope="moderation-log" data-part="list"
+        className="hub-has-scope hub-scope-moderation-log hub-has-part hub-part-list"
+      >
+        {page.rows.map((row) => <li key={row.operationId} data-scope="moderation-log" data-part="row" data-status={row.status}
+          className="hub-has-scope hub-scope-moderation-log hub-has-part hub-part-row"
+        >
+          <div data-scope="moderation-log" data-part="row-head"
+            className="hub-has-scope hub-scope-moderation-log hub-has-part hub-part-row-head"
+          >
             <strong>{text.actions[row.action]}</strong>
-            <span data-type="caption" data-scope="moderation-log" data-part="verdict">{text.statuses[row.status]}</span>
+            <span data-type="caption" data-scope="moderation-log" data-part="verdict"
+              className="hub-has-scope hub-scope-moderation-log hub-has-part hub-part-verdict"
+            >{text.statuses[row.status]}</span>
           </div>
           <p><span dir="auto" lang={row.actorDisplayName === null ? undefined : userTextLang(row.actorDisplayName)}>
             {row.actorDisplayName ?? text.account}</span> · <Id value={row.actorAccountId} /></p>
           <p data-type="caption">{text.authorTime}: {formatDateTime(row.createdAtMs, localeTag)}</p>
           {row.reason !== null && <p data-type="caption">{text.reasons[row.reason]}</p>}
-          <dl data-scope="moderation-log" data-part="targets" data-type="caption">
+          <dl data-scope="moderation-log" data-part="targets" data-type="caption"
+            className="hub-has-scope hub-scope-moderation-log hub-has-part hub-part-targets"
+          >
             {row.targetAccountId !== null && <><dt>{text.targetAccount}</dt><dd><NamedId value={row.targetAccountId} names={names.accounts} /></dd></>}
             {row.channelId !== null && <><dt>{text.channel}</dt><dd><NamedId value={row.channelId} names={names.channels} /></dd></>}
             {row.targetOperationId !== null && <><dt>{text.targetRecord}</dt><dd><Id value={row.targetOperationId} /></dd></>}
@@ -92,10 +110,16 @@ export function ScopedModerationLogView({ state, onRefresh, onNext, names = NO_N
           </dl>
         </li>)}
       </ol>}
-      {page.partial && <p data-scope="moderation-log" data-part="partial" data-type="caption">{text.partial}</p>}
-      {state.stale && <p data-scope="moderation-log" data-part="stale" data-type="caption">{text.stale}</p>}
+      {page.partial && <p data-scope="moderation-log" data-part="partial" data-type="caption"
+        className="hub-has-scope hub-scope-moderation-log hub-has-part hub-part-partial"
+      >{text.partial}</p>}
+      {state.stale && <p data-scope="moderation-log" data-part="stale" data-type="caption"
+        className="hub-has-scope hub-scope-moderation-log hub-has-part hub-part-stale"
+      >{text.stale}</p>}
       <p data-type="caption">{text.captured}: {formatDateTime(page.capturedAtMs, localeTag)}</p>
-      {page.nextCursor !== null && <div data-scope="moderation-log" data-part="next">
+      {page.nextCursor !== null && <div data-scope="moderation-log" data-part="next"
+        className="hub-has-scope hub-scope-moderation-log hub-has-part hub-part-next"
+      >
         <HubButton size="sm" variant="secondary" onClick={onNext} disabled={state.pending}>{text.next}</HubButton>
       </div>}
     </>}

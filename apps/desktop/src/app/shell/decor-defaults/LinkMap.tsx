@@ -48,13 +48,16 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
   };
   const placed = layoutLinkMap(nodes, LINK_MAP_FRAME, layout).nodes;
   return (
-    <figure data-scope="link-map" data-part="root">
+    <figure data-scope="link-map" data-part="root"
+      className="hub-has-scope hub-scope-link-map hub-has-part hub-part-root"
+    >
       <svg
         data-scope="link-map"
         data-part="drawing"
         viewBox={`0 0 ${BOX.w} ${BOX.h}`}
         aria-hidden="true"
         focusable="false"
+        className="hub-has-scope hub-scope-link-map hub-has-part hub-part-drawing"
       >
         {edges.map((edge) => {
           const from = point(placed, edge.from);
@@ -70,12 +73,15 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
               y1={from.y}
               x2={to.x}
               y2={to.y}
+              className="hub-has-scope hub-scope-link-map hub-has-part hub-part-edge"
             />
           );
         })}
         {placed.map((node) =>
           node.kind === "more" ? (
-            <g key={node.id} data-scope="link-map" data-part="node" data-kind="more">
+            <g key={node.id} data-scope="link-map" data-part="node" data-kind="more"
+              className="hub-has-scope hub-scope-link-map hub-has-part hub-part-node"
+            >
               <circle cx={node.x} cy={node.y} r={NODE_R} />
               <text x={node.x} y={node.y + NODE_R + 12} textAnchor="middle" data-type="micro">
                 {`+${node.count}`}
@@ -90,6 +96,7 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
               data-path={node.node.path}
               data-state={node.node.state}
               data-focused={node.id === focusId ? "" : undefined}
+              className="hub-has-scope hub-scope-link-map hub-has-part hub-part-node"
             >
               <circle cx={node.x} cy={node.y} r={node.node.kind === "self" ? SELF_R : NODE_R} />
               <text

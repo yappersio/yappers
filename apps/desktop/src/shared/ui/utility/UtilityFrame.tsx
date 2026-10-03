@@ -1,3 +1,4 @@
+import { anatomyProps } from "../anatomy";
 import type { HTMLAttributes, ReactNode } from "react";
 
 import { useSheetHost } from "../overlay/HubSheet";
@@ -41,27 +42,29 @@ export function UtilityFrame({
   return (
     <section
       role="complementary"
-      {...props}
-      className={className}
-      data-scope="sheet"
-      data-part="frame"
-      data-presentation={host?.presentation ?? "docked"}
-      data-utility-frame-kind={kind}
-      data-utility-presentation={presentation}
-      data-utility-compact-presentation={compactPresentation}
-      data-utility-edge={edge}
-      data-utility-size={size}
+      {...anatomyProps("section", {
+...(props),
+"className": className,
+"data-scope": "sheet",
+"data-part": "frame",
+"data-presentation": host?.presentation ?? "docked",
+"data-utility-frame-kind": kind,
+"data-utility-presentation": presentation,
+"data-utility-compact-presentation": compactPresentation,
+"data-utility-edge": edge,
+"data-utility-size": size
+})}
     >
       {header !== undefined && (
-        <div data-scope="sheet" data-part="header" data-utility-slot="header">
+        <div data-scope="sheet" data-part="header" data-utility-slot="header" className="hub-has-scope hub-scope-sheet hub-has-part hub-part-header">
           {header}
         </div>
       )}
-      <div data-scope="sheet" data-part="body" data-utility-slot="body">
+      <div data-scope="sheet" data-part="body" data-utility-slot="body" className="hub-has-scope hub-scope-sheet hub-has-part hub-part-body">
         {children}
       </div>
       {footer !== undefined && (
-        <div data-scope="sheet" data-part="footer" data-utility-slot="footer">
+        <div data-scope="sheet" data-part="footer" data-utility-slot="footer" className="hub-has-scope hub-scope-sheet hub-has-part hub-part-footer">
           {footer}
         </div>
       )}

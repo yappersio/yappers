@@ -44,23 +44,37 @@ export function LockCallsView({
   const { ring, held } = calls;
   if (ring === null && held === null && !ended) return null;
   return (
-    <div data-scope="lock" data-part="calls">
+    <div data-scope="lock" data-part="calls"
+      className="hub-has-scope hub-scope-lock hub-has-part hub-part-calls"
+    >
       {ring !== null && (
-        <section data-scope="lock" data-part="ring" aria-label={text.incomingCall}>
-          <span data-scope="lock" data-part="ring-icon" aria-hidden="true">
+        <section data-scope="lock" data-part="ring" aria-label={text.incomingCall}
+          className="hub-has-scope hub-scope-lock hub-has-part hub-part-ring"
+        >
+          <span data-scope="lock" data-part="ring-icon" aria-hidden="true"
+            className="hub-has-scope hub-scope-lock hub-has-part hub-part-ring-icon"
+          >
             <Phone size={20} />
           </span>
-          <div data-scope="lock" data-part="ring-copy">
-            <p data-scope="lock" data-part="ring-title" data-type="author" role="alert">
+          <div data-scope="lock" data-part="ring-copy"
+            className="hub-has-scope hub-scope-lock hub-has-part hub-part-ring-copy"
+          >
+            <p data-scope="lock" data-part="ring-title" data-type="author" role="alert"
+              className="hub-has-scope hub-scope-lock hub-has-part hub-part-ring-title"
+            >
               {text.incomingCall}
             </p>
             {answering && (
-              <p data-scope="lock" data-part="ring-note" data-type="caption">
+              <p data-scope="lock" data-part="ring-note" data-type="caption"
+                className="hub-has-scope hub-scope-lock hub-has-part hub-part-ring-note"
+              >
                 {text.answerNeedsPassword}
               </p>
             )}
           </div>
-          <div data-scope="lock" data-part="ring-actions">
+          <div data-scope="lock" data-part="ring-actions"
+            className="hub-has-scope hub-scope-lock hub-has-part hub-part-ring-actions"
+          >
             <HubButton
               variant="danger"
               size="sm"
@@ -82,14 +96,22 @@ export function LockCallsView({
         </section>
       )}
       {ended && ring === null && (
-        <p data-scope="lock" data-part="call-ended" data-type="caption" role="status">
+        <p data-scope="lock" data-part="call-ended" data-type="caption" role="status"
+          className="hub-has-scope hub-scope-lock hub-has-part hub-part-call-ended"
+        >
           {text.callEnded}
         </p>
       )}
       {held !== null && (
-        <div data-scope="lock" data-part="held" role="group" aria-label={text.inCall}>
-          <span data-scope="lock" data-part="held-dot" aria-hidden="true" />
-          <span data-scope="lock" data-part="held-label" data-type="caption">
+        <div data-scope="lock" data-part="held" role="group" aria-label={text.inCall}
+          className="hub-has-scope hub-scope-lock hub-has-part hub-part-held"
+        >
+          <span data-scope="lock" data-part="held-dot" aria-hidden="true"
+            className="hub-has-scope hub-scope-lock hub-has-part hub-part-held-dot"
+          />
+          <span data-scope="lock" data-part="held-label" data-type="caption"
+            className="hub-has-scope hub-scope-lock hub-has-part hub-part-held-label"
+          >
             {text.inCall}
           </span>
           <HubButton

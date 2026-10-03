@@ -1,3 +1,4 @@
+import { anatomyClass } from "../anatomy";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { Minus, Plus } from "lucide-react";
 
@@ -144,7 +145,7 @@ export function HubNumberField({
 
   return (
     <span
-      className={["hub-number-field", className].filter(Boolean).join(" ")}
+      className={anatomyClass("number-field", "control", ["hub-number-field", className].filter(Boolean).join(" "))}
       data-scope="number-field"
       data-part="control"
       data-disabled={disabled ? "" : undefined}
@@ -178,17 +179,17 @@ export function HubNumberField({
         value={numberFieldDisplayText(state, config, format)}
         onChange={(event) => setState(numberFieldReducer(stateRef.current, { type: "type", text: event.target.value }, config))}
         onBlur={() => commitIfChanged(apply({ type: "commit" }))}
-        onKeyDown={handleKeyDown}
+        onKeyDown={handleKeyDown} className="hub-has-scope hub-scope-number-field hub-has-part hub-part-input"
       />
       {unit !== undefined && (
-        <span data-scope="number-field" data-part="unit" data-type="caption">
+        <span data-scope="number-field" data-part="unit" data-type="caption" className="hub-has-scope hub-scope-number-field hub-has-part hub-part-unit">
           {unit}
         </span>
       )}
       <HubIconButton label={incrementLabel} size="sm" tabIndex={-1} disabled={disabled || shownValue >= max} {...increment}>
         <Plus aria-hidden="true" size={14} />
       </HubIconButton>
-      <span id={messageId} data-scope="number-field" data-part="message" data-type="caption">
+      <span id={messageId} data-scope="number-field" data-part="message" data-type="caption" className="hub-has-scope hub-scope-number-field hub-has-part hub-part-message">
         {showRange ? rangeMessage : null}
       </span>
     </span>

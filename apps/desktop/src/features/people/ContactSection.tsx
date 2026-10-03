@@ -43,13 +43,19 @@ import { hubMotionTransitions } from "../../shared/ui/motion/motionConfig";
 import { INDICATOR_SLIDE_STYLE, useIndicatorSlide } from "../../shared/ui/primitive/useIndicatorSlide";
 import { LIST_ANIMATE_MAX } from "../../shared/theme/breakpoints";
 import { userTextLang } from "../../shared/theme/userTextLang";
+import { anatomyProps } from "../../shared/ui/anatomy";
 
 const MotionHubRow = motion.create(HubRow);
 
 /** The hover highlight of the animated rows: it slides in from the previous row's (M4, `useIndicatorSlide`). */
 function RowHighlight() {
   const ref = useIndicatorSlide<HTMLSpanElement>("people-row-highlight", hubMotionTransitions.control);
-  return <span ref={ref} data-scope="person-row" data-part="highlight" aria-hidden="true" style={INDICATOR_SLIDE_STYLE} />;
+  return <span ref={ref} {...anatomyProps("span", {
+        "data-scope": "person-row",
+        "data-part": "highlight",
+        "aria-hidden": "true",
+        "style": INDICATOR_SLIDE_STYLE,
+      })} />;
 }
 
 const OVERSCAN = 8;
@@ -335,20 +341,39 @@ export function ContactSection({
     const content = (
       <>
         {highlightedContactId === contact.accountId &&
-          (windowed ? <span data-scope="person-row" data-part="highlight" aria-hidden="true" /> : <RowHighlight />)}
+          (windowed ? <span {...anatomyProps("span", {
+        "data-scope": "person-row",
+        "data-part": "highlight",
+        "aria-hidden": "true",
+      })} /> : <RowHighlight />)}
         <HubAvatar seed={contact.accountId} name={displayName} size="lg" standalone={false} />
-        <span data-scope="person-row" data-part="copy">
-          <span data-scope="person-row" data-part="name" lang={userTextLang(displayName)}>
+        <span {...anatomyProps("span", {
+        "data-scope": "person-row",
+        "data-part": "copy",
+      })} >
+          <span {...anatomyProps("span", {
+        "data-scope": "person-row",
+        "data-part": "name",
+        "lang": userTextLang(displayName),
+      })} >
             <strong>{displayName}</strong>
             {duplicateNameAccountIds.has(contact.accountId) && <code>{shortId(contact.accountId)}</code>}
           </span>
           {showProfileDetails && contact.profile?.about !== null && contact.profile?.about !== undefined && (
-            <span data-scope="person-row" data-part="about" data-type="caption" dir="auto">
+            <span {...anatomyProps("span", {
+        "data-scope": "person-row",
+        "data-part": "about",
+        "data-type": "caption",
+        "dir": "auto",
+      })} >
               {contact.profile.about}
             </span>
           )}
         </span>
-        <span data-scope="person-row" data-part="actions">
+        <span {...anatomyProps("span", {
+        "data-scope": "person-row",
+        "data-part": "actions",
+      })} >
           {contact.state === "accepted" && onMessage !== undefined && (
             <ContactMessageAction
               contact={contact}
@@ -359,14 +384,14 @@ export function ContactSection({
             />
           )}
           {contact.canAccept && contact.requestId !== null && (
-            <button
-              data-scope="person-row"
-              data-part="action"
-              type="button"
-              onClick={() => onAction(contact, "accept")}
-              aria-label={messages.people.acceptPerson(displayName)}
-              disabled={busy}
-            >
+            <button {...anatomyProps("button", {
+        "data-scope": "person-row",
+        "data-part": "action",
+        "type": "button",
+        "onClick": () => onAction(contact, "accept"),
+        "aria-label": messages.people.acceptPerson(displayName),
+        "disabled": busy,
+      })} >
               {busy && relationship.action === "accept" ? (
                 <HubSpinner size={16} />
               ) : (
@@ -375,15 +400,15 @@ export function ContactSection({
             </button>
           )}
           {contact.state === "blocked" && onUnblock !== undefined && (
-            <button
-              data-scope="person-row"
-              data-part="action"
-              data-action="unblock"
-              type="button"
-              onClick={() => onUnblock(contact)}
-              aria-label={messages.people.unblockPerson(displayName)}
-              disabled={busy}
-            >
+            <button {...anatomyProps("button", {
+        "data-scope": "person-row",
+        "data-part": "action",
+        "data-action": "unblock",
+        "type": "button",
+        "onClick": () => onUnblock(contact),
+        "aria-label": messages.people.unblockPerson(displayName),
+        "disabled": busy,
+      })} >
               <Undo2 aria-hidden="true" size={16} />
             </button>
           )}
@@ -394,14 +419,14 @@ export function ContactSection({
               trigger={{
                 kind: "custom",
                 render: (props) => (
-                  <button
-                    data-scope="person-row"
-                    data-part="action"
-                    {...props}
-                    aria-label={messages.people.moreActions(displayName)}
-                    data-focus-origin="people-row-actions-trigger"
-                    data-focus-target={`person:${contact.accountId}`}
-                  >
+                  <button {...anatomyProps("button", {
+        "data-scope": "person-row",
+        "data-part": "action",
+        ...props,
+        "aria-label": messages.people.moreActions(displayName),
+        "data-focus-origin": "people-row-actions-trigger",
+        "data-focus-target": `person:${contact.accountId}`,
+      })} >
                     <MoreHorizontal aria-hidden="true" size={16} />
                   </button>
                 ),
@@ -422,7 +447,7 @@ export function ContactSection({
             transform: `translateY(${offset}px)`,
           };
     const renderRow = (menuProps?: HubContextMenuTargetProps) => {
-      const rowProps = {
+      const rowProps = anatomyProps("li", {
         as: "li" as const,
         ref: (element: HTMLElement | null) => register(contact.accountId, element),
         "data-scope": "person-row",
@@ -449,7 +474,7 @@ export function ContactSection({
             onHighlightChange(null);
           }
         },
-      };
+      });
       return windowed ? (
         <HubRow key={contact.accountId} {...rowProps}>
           {content}
@@ -483,26 +508,33 @@ export function ContactSection({
   }
 
   return (
-    <section data-scope="person-section" data-part="root" data-contact-state={state}>
-      <h2
-        data-scope="person-section"
-        data-part="title"
-        data-type="section-label"
-        className={titleHidden ? "hub-visually-hidden" : undefined}
-      >
+    <section {...anatomyProps("section", {
+        "data-scope": "person-section",
+        "data-part": "root",
+        "data-contact-state": state,
+      })} >
+      <h2 {...anatomyProps("h2", {
+        "data-scope": "person-section",
+        "data-part": "title",
+        "data-type": "section-label",
+        "className": titleHidden ? "hub-visually-hidden" : undefined,
+      })} >
         {icon}
         <span>{title}</span>
-        <span
-          data-scope="person-section"
-          data-part="count"
-          aria-label={`${contacts.length} ${title.toLocaleLowerCase("en-US")}`}
-        >
+        <span {...anatomyProps("span", {
+        "data-scope": "person-section",
+        "data-part": "count",
+        "aria-label": `${contacts.length} ${title.toLocaleLowerCase("en-US")}`,
+      })} >
           {contacts.length}
         </span>
       </h2>
       {contacts.length === 0 ? (
         emptyArt !== undefined ? (
-          <div data-scope="person-section" data-part="empty">
+          <div {...anatomyProps("div", {
+        "data-scope": "person-section",
+        "data-part": "empty",
+      })} >
             <HubEmptyState
               kind={emptyArt.kind}
               title={emptyArt.title}
@@ -515,13 +547,12 @@ export function ContactSection({
           <HubEmptyState description={empty ?? ""} role="status" size="inline" />
         )
       ) : (
-        <ul
-          ref={listRef}
-          data-scope="person-section"
-          data-part="list"
-          data-windowed={windowed ? "" : undefined}
-          style={windowed ? { height: virtualizer.getTotalSize() } : undefined}
-        >
+        <ul ref={listRef} {...anatomyProps("ul", {
+        "data-scope": "person-section",
+        "data-part": "list",
+        "data-windowed": windowed ? "" : undefined,
+        "style": windowed ? { height: virtualizer.getTotalSize() } : undefined,
+      })} >
           {windowed
             ? virtualizer.getVirtualItems().map((virtual) => {
                 const contact = contacts[virtual.index];
@@ -554,15 +585,15 @@ function ContactMessageAction({
     onMessage(contact),
   );
   return (
-    <button
-      data-scope="person-row"
-      data-part="action"
-      type="button"
-      {...(ownerAccountId === undefined ? {} : pointerSource)}
-      onClick={ownerAccountId === undefined ? () => onMessage(contact) : pointerSource.onClick}
-      aria-label={messages.people.messagePerson(displayName)}
-      disabled={disabled}
-    >
+    <button {...anatomyProps("button", {
+        "data-scope": "person-row",
+        "data-part": "action",
+        "type": "button",
+        ...(ownerAccountId === undefined ? {} : pointerSource),
+        "onClick": ownerAccountId === undefined ? () => onMessage(contact) : pointerSource.onClick,
+        "aria-label": messages.people.messagePerson(displayName),
+        "disabled": disabled,
+      })} >
       <MessageCircle aria-hidden="true" size={16} />
     </button>
   );

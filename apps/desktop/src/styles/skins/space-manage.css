@@ -14,19 +14,19 @@
 /* Open Sky: the accent, solid, on rounded ink                                                  */
 
 .hub-exp-sky {
-  [data-scope="unread-count"][data-part="root"] {
+  .hub-scope-unread-count.hub-part-root {
     --_fill: var(--hub-accent);
     --_ink: var(--hub-text-on-accent);
   }
 
   /* Its header keeps the chevron at the start, so the plus has the end to itself. */
-  [data-scope="channel-list"][data-part="category"] {
+  .hub-scope-channel-list.hub-part-category {
     --space-category-head-h: 26px;
     --space-category-tool-end: 2px;
   }
 
-  [data-scope="channel-list"][data-part="category"]:has([data-part="category-tool"])
-    > [data-scope="disclosure"] > [data-part="trigger"] {
+  .hub-scope-channel-list.hub-part-category:has(.hub-part-category-tool)
+    > .hub-scope-disclosure > .hub-part-trigger {
     padding-inline-end: 30px;
   }
 }
@@ -35,7 +35,7 @@
 /* Night Transit: cyan signage with a soft glow; the fold chevron at the end shifts left       */
 
 .hub-exp-night {
-  [data-scope="unread-count"][data-part="root"] {
+  .hub-scope-unread-count.hub-part-root {
     --_fill: var(--hub-accent);
     --_ink: var(--hub-text-on-accent);
     box-shadow: 0 0 9px color-mix(in srgb, var(--hub-accent) 55%, transparent);
@@ -43,14 +43,14 @@
   }
 
   /* Its header is 36 px with the label at the foot: the plus sits with the label. */
-  [data-scope="channel-list"][data-part="category"] {
+  .hub-scope-channel-list.hub-part-category {
     --space-category-tool-top: 9px;
     --space-category-head-h: 27px;
     --space-category-tool-end: 4px;
   }
 
-  [data-scope="channel-list"][data-part="category"]:has([data-part="category-tool"])
-    > [data-scope="disclosure"] > [data-part="trigger"] {
+  .hub-scope-channel-list.hub-part-category:has(.hub-part-category-tool)
+    > .hub-scope-disclosure > .hub-part-trigger {
     padding-inline-end: 34px;
   }
 }
@@ -59,19 +59,19 @@
 /* Lens: monochrome ink, the look's own badge pair                                              */
 
 .hub-exp-lens {
-  [data-scope="unread-count"][data-part="root"] {
+  .hub-scope-unread-count.hub-part-root {
     --_fill: var(--hub-badge-bg);
     --_ink: var(--hub-badge-fg);
   }
 
   /* Its header keeps the chevron at the end: the plus stands to its right. */
-  [data-scope="channel-list"][data-part="category"] {
+  .hub-scope-channel-list.hub-part-category {
     --space-category-head-h: 30px;
     --space-category-tool-end: 2px;
   }
 
-  [data-scope="channel-list"][data-part="category"]:has([data-part="category-tool"])
-    > [data-scope="disclosure"] > [data-part="trigger"] {
+  .hub-scope-channel-list.hub-part-category:has(.hub-part-category-tool)
+    > .hub-scope-disclosure > .hub-part-trigger {
     padding-inline-end: 44px;
   }
 }
@@ -80,19 +80,19 @@
 /* Horizon: the sun                                                                             */
 
 .hub-exp-horizon {
-  [data-scope="unread-count"][data-part="root"] {
+  .hub-scope-unread-count.hub-part-root {
     --_fill: var(--hub-badge-bg);
     --_ink: var(--hub-badge-fg);
     box-shadow: var(--horizon-sun-glow, none);
   }
 
-  [data-scope="channel-list"][data-part="category"] {
+  .hub-scope-channel-list.hub-part-category {
     --space-category-head-h: 30px;
     --space-category-tool-end: 2px;
   }
 
-  [data-scope="channel-list"][data-part="category"]:has([data-part="category-tool"])
-    > [data-scope="disclosure"] > [data-part="trigger"] {
+  .hub-scope-channel-list.hub-part-category:has(.hub-part-category-tool)
+    > .hub-scope-disclosure > .hub-part-trigger {
     padding-inline-end: 30px;
   }
 }
@@ -101,7 +101,7 @@
 /* Pixel: a disc drawn in two-pixel steps                                                       */
 
 .hub-exp-pixel {
-  [data-scope="unread-count"][data-part="root"] {
+  .hub-scope-unread-count.hub-part-root {
     --_s: var(--hub-px);
     --_size: calc(var(--_s) * 9);
     --_fill: var(--hub-accent);
@@ -133,13 +133,13 @@
     );
   }
 
-  [data-scope="channel-list"][data-part="category"] {
+  .hub-scope-channel-list.hub-part-category {
     --space-category-head-h: 28px;
     --space-category-tool-end: 2px;
   }
 
-  [data-scope="channel-list"][data-part="category"]:has([data-part="category-tool"])
-    > [data-scope="disclosure"] > [data-part="trigger"] {
+  .hub-scope-channel-list.hub-part-category:has(.hub-part-category-tool)
+    > .hub-scope-disclosure > .hub-part-trigger {
     padding-inline-end: 30px;
   }
 }
@@ -148,7 +148,7 @@
 /* Relay: lime, in the mono face                                                                */
 
 .hub-exp-relay {
-  [data-scope="unread-count"][data-part="root"] {
+  .hub-scope-unread-count.hub-part-root {
     --_fill: var(--hub-accent);
     --_ink: var(--hub-text-on-accent);
     /* The look sets every radius to nothing; the count is a circle all the same. */
@@ -157,14 +157,14 @@
   }
 
   /* Its header is 32 px with the label at the foot, a hairline to the end, then the chevron. */
-  [data-scope="channel-list"][data-part="category"] {
+  .hub-scope-channel-list.hub-part-category {
     --space-category-tool-top: 12px;
     --space-category-head-h: 20px;
     --space-category-tool-end: 2px;
   }
 
-  [data-scope="channel-list"][data-part="category"]:has([data-part="category-tool"])
-    > [data-scope="disclosure"] > [data-part="trigger"] {
+  .hub-scope-channel-list.hub-part-category:has(.hub-part-category-tool)
+    > .hub-scope-disclosure > .hub-part-trigger {
     padding-inline-end: 34px;
   }
 }

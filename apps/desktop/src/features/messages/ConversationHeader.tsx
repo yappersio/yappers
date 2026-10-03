@@ -50,7 +50,9 @@ export function ConversationHeader({
   const status = contact.profile?.status ?? null;
 
   return (
-    <div data-scope="messages-header" data-part="root" data-view="classic">
+    <div data-scope="messages-header" data-part="root" data-view="classic"
+      className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-root"
+    >
       <h1
         ref={headingRef}
         id="messages-heading"
@@ -67,15 +69,19 @@ export function ConversationHeader({
         aria-label={text.openProfile(name)}
         data-focus-origin="conversation-profile-trigger"
         onClick={(event) => onShowProfile(event.currentTarget)}
+        className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-person"
       >
         <HubAvatar seed={contact.accountId} name={name} size="lg" standalone={false} />
-        <span data-scope="messages-header" data-part="person-copy">
+        <span data-scope="messages-header" data-part="person-copy"
+          className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-person-copy"
+        >
           <span
             data-scope="messages-header"
             data-part="title"
             data-type="channel-title"
             data-truncate=""
             lang={userTextLang(name)}
+            className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-title"
           >
             {name}
           </span>
@@ -86,14 +92,19 @@ export function ConversationHeader({
               data-type="caption"
               data-truncate=""
               dir="auto"
+              className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-subtitle"
             >
               {status}
             </span>
           )}
         </span>
       </button>
-      <div data-scope="messages-header" data-part="actions">
-        <span data-scope="channel-header" data-part="tool" data-tool="shared">
+      <div data-scope="messages-header" data-part="actions"
+        className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-actions"
+      >
+        <span data-scope="channel-header" data-part="tool" data-tool="shared"
+          className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool"
+        >
           <HubIconButton
             size="md"
             label={messages.sharedContent.open}
@@ -103,10 +114,14 @@ export function ConversationHeader({
             onClick={onToggleShared}
           />
         </span>
-        <span data-scope="channel-header" data-part="tool">
+        <span data-scope="channel-header" data-part="tool"
+          className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool"
+        >
           <DmCallButton peerAccountId={contact.accountId} name={name} />
         </span>
-        <span data-scope="channel-header" data-part="tool">
+        <span data-scope="channel-header" data-part="tool"
+          className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool"
+        >
           <HubIconButton
             size="md"
             label={text.appearanceOpenClassic}
@@ -116,7 +131,9 @@ export function ConversationHeader({
             onClick={(event) => onToggleAppearance(event.currentTarget)}
           />
         </span>
-        <span ref={moreTool} data-scope="channel-header" data-part="tool">
+        <span ref={moreTool} data-scope="channel-header" data-part="tool"
+          className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool"
+        >
           <HubMenu
             label={text.conversationActions(name)}
             items={[

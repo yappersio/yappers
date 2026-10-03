@@ -31,28 +31,61 @@ function SurfaceArt({ surface }: { surface: ShareSurface }) {
       viewBox="0 0 160 90"
       focusable="false"
       aria-hidden="true"
+      className="hub-has-scope hub-scope-go-live hub-has-part hub-part-art"
     >
       {surface === "monitor" ? (
         <>
-          <rect data-part="frame" x="24" y="10" width="112" height="62" rx="5" />
-          <rect data-part="display" x="30" y="16" width="100" height="50" rx="2" />
-          <rect data-part="ink" x="36" y="22" width="34" height="5" rx="1.5" />
-          <rect data-part="ink" x="36" y="31" width="54" height="4" rx="1.5" />
-          <rect data-part="ink" x="36" y="39" width="46" height="4" rx="1.5" />
-          <rect data-part="accent" x="96" y="22" width="28" height="38" rx="2" />
-          <path data-part="stand" d="M80 72v8M62 80h36" />
+          <rect data-part="frame" x="24" y="10" width="112" height="62" rx="5"
+            className="hub-has-part hub-part-frame"
+          />
+          <rect data-part="display" x="30" y="16" width="100" height="50" rx="2"
+            className="hub-has-part hub-part-display"
+          />
+          <rect data-part="ink" x="36" y="22" width="34" height="5" rx="1.5"
+            className="hub-has-part hub-part-ink"
+          />
+          <rect data-part="ink" x="36" y="31" width="54" height="4" rx="1.5"
+            className="hub-has-part hub-part-ink"
+          />
+          <rect data-part="ink" x="36" y="39" width="46" height="4" rx="1.5"
+            className="hub-has-part hub-part-ink"
+          />
+          <rect data-part="accent" x="96" y="22" width="28" height="38" rx="2"
+            className="hub-has-part hub-part-accent"
+          />
+          <path data-part="stand" d="M80 72v8M62 80h36"
+            className="hub-has-part hub-part-stand"
+          />
         </>
       ) : (
         <>
-          <rect data-part="backdrop" x="22" y="12" width="116" height="66" rx="5" />
-          <rect data-part="frame" x="40" y="20" width="96" height="58" rx="5" />
-          <path data-part="bar" d="M40 33h96" />
-          <circle data-part="dot" cx="48" cy="26.5" r="2" />
-          <circle data-part="dot" cx="56" cy="26.5" r="2" />
-          <circle data-part="dot" cx="64" cy="26.5" r="2" />
-          <rect data-part="ink" x="48" y="41" width="40" height="5" rx="1.5" />
-          <rect data-part="ink" x="48" y="50" width="70" height="4" rx="1.5" />
-          <rect data-part="ink" x="48" y="58" width="56" height="4" rx="1.5" />
+          <rect data-part="backdrop" x="22" y="12" width="116" height="66" rx="5"
+            className="hub-has-part hub-part-backdrop"
+          />
+          <rect data-part="frame" x="40" y="20" width="96" height="58" rx="5"
+            className="hub-has-part hub-part-frame"
+          />
+          <path data-part="bar" d="M40 33h96"
+            className="hub-has-part hub-part-bar"
+          />
+          <circle data-part="dot" cx="48" cy="26.5" r="2"
+            className="hub-has-part hub-part-dot"
+          />
+          <circle data-part="dot" cx="56" cy="26.5" r="2"
+            className="hub-has-part hub-part-dot"
+          />
+          <circle data-part="dot" cx="64" cy="26.5" r="2"
+            className="hub-has-part hub-part-dot"
+          />
+          <rect data-part="ink" x="48" y="41" width="40" height="5" rx="1.5"
+            className="hub-has-part hub-part-ink"
+          />
+          <rect data-part="ink" x="48" y="50" width="70" height="4" rx="1.5"
+            className="hub-has-part hub-part-ink"
+          />
+          <rect data-part="ink" x="48" y="58" width="56" height="4" rx="1.5"
+            className="hub-has-part hub-part-ink"
+          />
         </>
       )}
     </svg>
@@ -127,13 +160,17 @@ export function GoLiveDialogView({
       contentProps={{ "data-dialog": "go-live" }}
       feedback={
         working ? (
-          <p data-scope="go-live" data-part="working">
+          <p data-scope="go-live" data-part="working"
+            className="hub-has-scope hub-scope-go-live hub-has-part hub-part-working"
+          >
             {text.goLiveWorking}
           </p>
         ) : null
       }
     >
-      <div data-scope="go-live" data-part="body">
+      <div data-scope="go-live" data-part="body"
+        className="hub-has-scope hub-scope-go-live hub-has-part hub-part-body"
+      >
         <HubChoiceCards
           legend={text.whatToShare}
           debounceMs={0}
@@ -156,11 +193,15 @@ export function GoLiveDialogView({
           ]}
         />
         {loading ? (
-          <p data-scope="go-live" data-part="loading" role="status">
+          <p data-scope="go-live" data-part="loading" role="status"
+            className="hub-has-scope hub-scope-go-live hub-has-part hub-part-loading"
+          >
             {text.loadingSettings}
           </p>
         ) : choice.quality === null ? (
-          <p data-scope="go-live" data-part="empty" role="alert">
+          <p data-scope="go-live" data-part="empty" role="alert"
+            className="hub-has-scope hub-scope-go-live hub-has-part hub-part-empty"
+          >
             {text.noQualityOffered}
           </p>
         ) : (
@@ -171,10 +212,16 @@ export function GoLiveDialogView({
               disabled={working}
               onChange={(quality) => onChange({ ...choice, quality })}
             />
-            <div data-scope="go-live" data-part="estimate" data-privacy={privacyMode || undefined}>
+            <div data-scope="go-live" data-part="estimate" data-privacy={privacyMode || undefined}
+              className="hub-has-scope hub-scope-go-live hub-has-part hub-part-estimate"
+            >
               <Users size={16} aria-hidden="true" />
-              <div data-scope="go-live" data-part="estimate-text">
-                <p data-scope="go-live" data-part="direct">
+              <div data-scope="go-live" data-part="estimate-text"
+                className="hub-has-scope hub-scope-go-live hub-has-part hub-part-estimate-text"
+              >
+                <p data-scope="go-live" data-part="direct"
+                  className="hub-has-scope hub-scope-go-live hub-has-part hub-part-direct"
+                >
                   {preset === undefined || preset.directViewers === 0
                     ? text.directViewersNone
                     : text.directViewers(preset.directViewers)}
@@ -183,7 +230,9 @@ export function GoLiveDialogView({
                   )}
                 </p>
                 {privacyMode && (
-                  <p data-scope="go-live" data-part="privacy">
+                  <p data-scope="go-live" data-part="privacy"
+                    className="hub-has-scope hub-scope-go-live hub-has-part hub-part-privacy"
+                  >
                     <b>{text.privacyMode}.</b> {text.privacyModeHint}
                   </p>
                 )}
@@ -192,7 +241,9 @@ export function GoLiveDialogView({
           </>
         )}
         {soundAvailable && (
-          <div data-scope="go-live" data-part="sound">
+          <div data-scope="go-live" data-part="sound"
+            className="hub-has-scope hub-scope-go-live hub-has-part hub-part-sound"
+          >
             <HubSwitch
               checked={choice.sound}
               disabled={working}
@@ -202,7 +253,9 @@ export function GoLiveDialogView({
             />
           </div>
         )}
-        <p data-scope="go-live" data-part="note">
+        <p data-scope="go-live" data-part="note"
+          className="hub-has-scope hub-scope-go-live hub-has-part hub-part-note"
+        >
           <Lock size={13} aria-hidden="true" />
           {text.onlyThisCall} {text.pickerNext(choice.surface)}
         </p>

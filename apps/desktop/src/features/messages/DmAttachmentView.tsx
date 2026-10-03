@@ -190,7 +190,9 @@ export function DmAttachmentView({
           onClick={download}
         />
       ) : (
-        <span data-scope="space-attachment" data-part="state" data-type="meta">
+        <span data-scope="space-attachment" data-part="state" data-type="meta"
+          className="hub-has-scope hub-scope-space-attachment hub-has-part hub-part-state"
+        >
           {messages.scopedSpaces.attachmentUnavailable}
         </span>
       );
@@ -218,6 +220,7 @@ export function DmAttachmentView({
       data-part="root"
       data-attachment-state={shown.state}
       data-kind={kind.toLowerCase()}
+      className="hub-has-scope hub-scope-space-attachment hub-has-part hub-part-root"
     >
       {shown.state === "available" && (
         <button
@@ -227,6 +230,7 @@ export function DmAttachmentView({
           data-part="open"
           aria-label={messages.viewer.open(displayFileName(attachment.fileName))}
           onClick={() => setViewer("open")}
+          className="hub-has-scope hub-scope-space-attachment hub-has-part hub-part-open"
         />
       )}
       <HubAttachmentCard
@@ -241,7 +245,9 @@ export function DmAttachmentView({
       />
       {/* Relay's kind tag on the icon's corner and its seeded barcode before the download rail. */}
       {effective.experience === "relay" && kind.length > 0 && (
-        <span data-scope="space-attachment" data-part="kind-tag" aria-hidden="true">
+        <span data-scope="space-attachment" data-part="kind-tag" aria-hidden="true"
+          className="hub-has-scope hub-scope-space-attachment hub-has-part hub-part-kind-tag"
+        >
           {kind}
         </span>
       )}

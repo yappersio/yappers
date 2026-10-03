@@ -1,3 +1,4 @@
+import { anatomyClass } from "../anatomy";
 import { cloneElement, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactElement } from "react";
 
 import {
@@ -60,14 +61,14 @@ export function HubToolbar({ items, label, orientation = "horizontal", className
       role="toolbar"
       aria-label={label}
       aria-orientation={orientation}
-      className={["hub-toolbar", className].filter(Boolean).join(" ")}
+      className={anatomyClass("toolbar", "root", ["hub-toolbar", className].filter(Boolean).join(" "))}
       data-scope="toolbar"
       data-part="root"
       onKeyDown={handleKeyDown}
       onFocusCapture={handleFocus}
     >
       {items.map((item) => (
-        <span key={item.id} data-toolbar-item={item.id} data-scope="toolbar" data-part="item">
+        <span key={item.id} data-toolbar-item={item.id} data-scope="toolbar" data-part="item" className="hub-has-scope hub-scope-toolbar hub-has-part hub-part-item">
           {cloneElement(item.content, { tabIndex: item.id === focusId ? 0 : -1 })}
         </span>
       ))}

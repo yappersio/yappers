@@ -73,32 +73,50 @@ export function SpacePeek({ item }: SpacePeekProps) {
       data-scope="night-peek"
       data-part="root"
       style={{ "--night-line": lineColor(item.spaceId, item.place) } as CSSProperties}
+      className="hub-has-scope hub-scope-night-peek hub-has-part hub-part-root"
     >
-      <div data-scope="night-peek" data-part="view" aria-hidden="true">
-        <div ref={lens} data-scope="night-peek" data-part="lens">
-          <div ref={content} data-scope="night-peek" data-part="lens-content">
+      <div data-scope="night-peek" data-part="view" aria-hidden="true"
+        className="hub-has-scope hub-scope-night-peek hub-has-part hub-part-view"
+      >
+        <div ref={lens} data-scope="night-peek" data-part="lens"
+          className="hub-has-scope hub-scope-night-peek hub-has-part hub-part-lens"
+        >
+          <div ref={content} data-scope="night-peek" data-part="lens-content"
+            className="hub-has-scope hub-scope-night-peek hub-has-part hub-part-lens-content"
+          >
             <NightPlace place={item.place} use="banner" live={shown && open} />
           </div>
         </div>
-        <span data-scope="night-peek" data-part="hint">
+        <span data-scope="night-peek" data-part="hint"
+          className="hub-has-scope hub-scope-night-peek hub-has-part hub-part-hint"
+        >
           <ArrowRight size={12} />
           {messages.experienceNight.peek.travel}
         </span>
       </div>
-      <div data-scope="night-peek" data-part="meta">
+      <div data-scope="night-peek" data-part="meta"
+        className="hub-has-scope hub-scope-night-peek hub-has-part hub-part-meta"
+      >
         <span
           data-scope="night-peek"
           data-part="badge"
           aria-hidden="true"
           lang={lang}
+          className="hub-has-scope hub-scope-night-peek hub-has-part hub-part-badge"
         >
           {lineCode(item.spaceId, item.name)}
         </span>
-        <div data-scope="night-peek" data-part="text">
-          <p data-scope="night-peek" data-part="name" lang={lang}>
+        <div data-scope="night-peek" data-part="text"
+          className="hub-has-scope hub-scope-night-peek hub-has-part hub-part-text"
+        >
+          <p data-scope="night-peek" data-part="name" lang={lang}
+            className="hub-has-scope hub-scope-night-peek hub-has-part hub-part-name"
+          >
             {item.name}
           </p>
-          <p data-scope="night-peek" data-part="facts">
+          <p data-scope="night-peek" data-part="facts"
+            className="hub-has-scope hub-scope-night-peek hub-has-part hub-part-facts"
+          >
             {facts.join(" · ")}
           </p>
         </div>

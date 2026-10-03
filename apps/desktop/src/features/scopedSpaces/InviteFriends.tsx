@@ -71,6 +71,7 @@ export const InviteFriends = forwardRef<HTMLDivElement, InviteFriendsProps>(func
       data-part="root"
       data-availability={availability}
       data-disabled={disabled ? "" : undefined}
+      className="hub-has-scope hub-scope-invite-friends hub-has-part hub-part-root"
     >
       {availability === "ready" ? (
         <>
@@ -86,13 +87,19 @@ export const InviteFriends = forwardRef<HTMLDivElement, InviteFriendsProps>(func
             />
           )}
           {shown.length === 0 ? (
-            <p data-scope="invite-friends" data-part="none" data-type="caption">
+            <p data-scope="invite-friends" data-part="none" data-type="caption"
+              className="hub-has-scope hub-scope-invite-friends hub-has-part hub-part-none"
+            >
               {words.noMatch(query.trim())}
             </p>
           ) : (
-            <ul aria-label={words.label} data-scope="invite-friends" data-part="list" role="list">
+            <ul aria-label={words.label} data-scope="invite-friends" data-part="list" role="list"
+              className="hub-has-scope hub-scope-invite-friends hub-has-part hub-part-list"
+            >
               {shown.map((candidate) => (
-                <li key={candidate.accountId} data-scope="invite-friends" data-part="item">
+                <li key={candidate.accountId} data-scope="invite-friends" data-part="item"
+                  className="hub-has-scope hub-scope-invite-friends hub-has-part hub-part-item"
+                >
                   <HubCheckbox
                     checked={ticked.has(candidate.accountId)}
                     disabled={disabled}
@@ -100,14 +107,28 @@ export const InviteFriends = forwardRef<HTMLDivElement, InviteFriendsProps>(func
                       onToggle({ accountId: candidate.accountId, name: candidate.name }, next)
                     }
                     label={
-                      <span data-scope="invite-friends" data-part="person">
+                      <span data-scope="invite-friends" data-part="person"
+                        className={
+                          "hub-has-scope " +
+                          "hub-scope-invite-friends " +
+                          "hub-has-part " +
+                          "hub-part-person"
+                        }
+                      >
                         <HubAvatar
                           seed={candidate.accountId}
                           name={candidate.name}
                           size="sm"
                           standalone={false}
                         />
-                        <span data-scope="invite-friends" data-part="name" data-truncate="">
+                        <span data-scope="invite-friends" data-part="name" data-truncate=""
+                          className={
+                            "hub-has-scope " +
+                            "hub-scope-invite-friends " +
+                            "hub-has-part " +
+                            "hub-part-name"
+                          }
+                        >
                           {candidate.label}
                         </span>
                       </span>
@@ -121,16 +142,23 @@ export const InviteFriends = forwardRef<HTMLDivElement, InviteFriendsProps>(func
       ) : (
         <FriendsEmpty availability={availability} onRetry={onRetry} onOtherTab={onOtherTab} />
       )}
-      <div data-scope="invite-friends" data-part="foot">
-        <div data-scope="invite-friends" data-part="note-row">
+      <div data-scope="invite-friends" data-part="foot"
+        className="hub-has-scope hub-scope-invite-friends hub-has-part hub-part-foot"
+      >
+        <div data-scope="invite-friends" data-part="note-row"
+          className="hub-has-scope hub-scope-invite-friends hub-has-part hub-part-note-row"
+        >
           <p
             data-scope="invite-friends"
             data-part="note"
             data-tone={note.tone}
             data-type="caption"
             role="status"
+            className="hub-has-scope hub-scope-invite-friends hub-has-part hub-part-note"
           >
-            <span key={note.text} data-scope="invite-friends" data-part="note-text">
+            <span key={note.text} data-scope="invite-friends" data-part="note-text"
+              className="hub-has-scope hub-scope-invite-friends hub-has-part hub-part-note-text"
+            >
               {note.text}
             </span>
           </p>
@@ -141,6 +169,7 @@ export const InviteFriends = forwardRef<HTMLDivElement, InviteFriendsProps>(func
               data-scope="invite-friends"
               data-part="note-dismiss"
               onClick={onDismissNote}
+              className="hub-has-scope hub-scope-invite-friends hub-has-part hub-part-note-dismiss"
             >
               <X aria-hidden="true" size={12} />
             </button>
@@ -174,7 +203,9 @@ function FriendsEmpty({
   const words = messages.inviteFlow.picker;
   if (availability === "loading") {
     return (
-      <div data-scope="invite-friends" data-part="empty" data-type="caption" role="status">
+      <div data-scope="invite-friends" data-part="empty" data-type="caption" role="status"
+        className="hub-has-scope hub-scope-invite-friends hub-has-part hub-part-empty"
+      >
         <HubSkeleton shape="line" width="short" />
         {words.checking}
       </div>
@@ -182,7 +213,9 @@ function FriendsEmpty({
   }
   if (availability === "failed") {
     return (
-      <div data-scope="invite-friends" data-part="empty" data-type="caption" role="alert">
+      <div data-scope="invite-friends" data-part="empty" data-type="caption" role="alert"
+        className="hub-has-scope hub-scope-invite-friends hub-has-part hub-part-empty"
+      >
         {words.checkFailed}
         <HubButton type="button" variant="secondary" size="xs" onClick={onRetry}>
           {words.checkRetry}
@@ -191,7 +224,9 @@ function FriendsEmpty({
     );
   }
   return (
-    <div data-scope="invite-friends" data-part="empty" data-type="caption">
+    <div data-scope="invite-friends" data-part="empty" data-type="caption"
+      className="hub-has-scope hub-scope-invite-friends hub-has-part hub-part-empty"
+    >
       {availability === "no_friends" ? words.noFriends : words.everyoneIn}
       {onOtherTab !== null && (
         <HubButton type="button" variant="ghost" size="xs" onClick={onOtherTab}>

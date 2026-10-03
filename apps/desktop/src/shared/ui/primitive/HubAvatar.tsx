@@ -1,3 +1,4 @@
+import { anatomyProps } from "../anatomy";
 import type { HTMLAttributes, ReactNode } from "react";
 import { MicOff, Radio, VolumeX } from "lucide-react";
 
@@ -124,33 +125,35 @@ export function HubAvatar({
   // styles, and the absolutely placed ring would then cover the caller's row and take its clicks.
   return (
     <span
-      {...props}
-      className={["hub-avatar", `hub-avatar-${size}`, className].filter(Boolean).join(" ")}
-      role="img"
-      aria-label={standalone ? accessibleName : undefined}
-      aria-hidden={standalone ? undefined : true}
-      data-scope="avatar"
-      data-part="root"
-      data-size={normalizedSize}
-      data-legacy-size={isLegacyAvatarSize(size) ? size : undefined}
-      data-hub-art
+      {...anatomyProps("span", {
+...(props),
+"className": ["hub-avatar", `hub-avatar-${size}`, className].filter(Boolean).join(" "),
+"role": "img",
+"aria-label": standalone ? accessibleName : undefined,
+"aria-hidden": standalone ? undefined : true,
+"data-scope": "avatar",
+"data-part": "root",
+"data-size": normalizedSize,
+"data-legacy-size": isLegacyAvatarSize(size) ? size : undefined,
+"data-hub-art": true
+})}
     >
       {picture !== null ? (
-        <img className="hub-avatar-image" data-scope="avatar" data-part="image" src={picture} alt="" draggable={false} decoding="async" />
+        <img className="hub-avatar-image hub-has-scope hub-scope-avatar hub-has-part hub-part-image" data-scope="avatar" data-part="image" src={picture} alt="" draggable={false} decoding="async" />
       ) : artUrl !== null ? (
-        <img className="hub-avatar-image" data-scope="avatar" data-part="image" src={artUrl} alt="" draggable={false} decoding="async" />
+        <img className="hub-avatar-image hub-has-scope hub-scope-avatar hub-has-part hub-part-image" data-scope="avatar" data-part="image" src={artUrl} alt="" draggable={false} decoding="async" />
       ) : (
-        <span className="hub-avatar-fallback" data-scope="avatar" data-part="fallback">
+        <span className="hub-avatar-fallback hub-has-scope hub-scope-avatar hub-has-part hub-part-fallback" data-scope="avatar" data-part="fallback">
           {icon ?? fallbackText}
         </span>
       )}
-      <span data-scope="avatar" data-part="status" />
+      <span data-scope="avatar" data-part="status" className="hub-has-scope hub-scope-avatar hub-has-part hub-part-status" />
       <SpeakingRing size={pixelSize} speaking={speaking} stage={stage} />
       {presence !== null && (
-        <span data-scope="avatar" data-part="presence" data-presence={presence} aria-hidden="true" />
+        <span data-scope="avatar" data-part="presence" data-presence={presence} aria-hidden="true" className="hub-has-scope hub-scope-avatar hub-has-part hub-part-presence" />
       )}
       {flag !== null && (
-        <span data-scope="avatar" data-part="badge" aria-hidden="true">
+        <span data-scope="avatar" data-part="badge" aria-hidden="true" className="hub-has-scope hub-scope-avatar hub-has-part hub-part-badge">
           {flag === "deafened" ? <VolumeX size={10} /> : flag === "muted" ? <MicOff size={10} /> : <Radio size={10} />}
         </span>
       )}

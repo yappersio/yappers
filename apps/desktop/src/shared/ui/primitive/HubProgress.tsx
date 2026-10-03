@@ -1,3 +1,4 @@
+import { anatomyClass } from "../anatomy";
 import type { CSSProperties } from "react";
 
 export interface HubProgressProps {
@@ -21,7 +22,7 @@ export function HubProgress({ value, label, valueText, className }: HubProgressP
   const clamped = value === undefined ? undefined : Math.min(1, Math.max(0, value));
   return (
     <div
-      className={["hub-progress", className].filter(Boolean).join(" ")}
+      className={anatomyClass("progress", "root", ["hub-progress", className].filter(Boolean).join(" "))}
       role="progressbar"
       aria-valuemin={0}
       aria-valuemax={100}
@@ -32,11 +33,11 @@ export function HubProgress({ value, label, valueText, className }: HubProgressP
       data-part="root"
       data-state={clamped === undefined ? "indeterminate" : "determinate"}
     >
-      <span data-scope="progress" data-part="track">
+      <span data-scope="progress" data-part="track" className="hub-has-scope hub-scope-progress hub-has-part hub-part-track">
         <span
           data-scope="progress"
           data-part="range"
-          style={clamped === undefined ? undefined : ({ "--p": clamped } as CSSProperties)}
+          style={clamped === undefined ? undefined : ({ "--p": clamped } as CSSProperties)} className="hub-has-scope hub-scope-progress hub-has-part hub-part-range"
         />
       </span>
     </div>

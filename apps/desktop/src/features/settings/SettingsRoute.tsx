@@ -62,7 +62,7 @@ export function SettingsRoute({
   return (
     <>
       <SettingsNavigator accountId={account.accountId} activeSection={section} />
-      <div className="settings-route" data-scope="settings-route" data-part="root">
+      <div className="settings-route hub-has-scope hub-scope-settings-route hub-has-part hub-part-root" data-scope="settings-route" data-part="root">
         {section === "profile" && (
           <SettingsProfileSection
             accountId={account.accountId}

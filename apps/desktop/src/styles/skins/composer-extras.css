@@ -12,11 +12,11 @@
 .hub-exp-sky {
   --hub-drop-scrim: color-mix(in srgb, var(--hub-surface-scrim) 45%, transparent);
 
-  [data-scope="composer"][data-part="trailing"] [data-scope="icon-button"][data-part="root"] {
+  .hub-scope-composer.hub-part-trailing .hub-scope-icon-button.hub-part-root {
     border-radius: var(--hub-radius-pill);
   }
 
-  [data-scope="emoji-picker"][data-part="emoji"] {
+  .hub-scope-emoji-picker.hub-part-emoji {
     border-radius: var(--hub-radius-md);
   }
 }
@@ -25,11 +25,11 @@
 .hub-exp-night {
   --hub-drop-shadow: var(--hub-glow-accent);
 
-  [data-scope="composer"][data-part="trailing"] [data-scope="icon-button"][data-part="root"] {
+  .hub-scope-composer.hub-part-trailing .hub-scope-icon-button.hub-part-root {
     border-radius: var(--hub-radius-lg);
   }
 
-  [data-scope="emoji-picker"][data-part="emoji"]:is(:hover, :focus-visible) {
+  .hub-scope-emoji-picker.hub-part-emoji:is(:hover, :focus-visible) {
     box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
   }
 }
@@ -38,11 +38,11 @@
 .hub-exp-lens {
   --hub-drop-shadow: var(--hub-shadow-float);
 
-  [data-scope="composer"][data-part="trailing"] [data-scope="icon-button"][data-part="root"] {
+  .hub-scope-composer.hub-part-trailing .hub-scope-icon-button.hub-part-root {
     border-radius: var(--lens-attach-radius, var(--hub-radius-lg));
   }
 
-  [data-scope="drop-overlay"][data-part="card"] {
+  .hub-scope-drop-overlay.hub-part-card {
     border-style: solid;
     border-width: var(--hub-line-width);
     border-color: var(--hub-line-default);
@@ -51,15 +51,15 @@
 
 /* Horizon: glass with a specular rim and the largest radii. */
 .hub-exp-horizon {
-  [data-scope="composer"][data-part="trailing"] [data-scope="icon-button"][data-part="root"] {
+  .hub-scope-composer.hub-part-trailing .hub-scope-icon-button.hub-part-root {
     border-radius: var(--hub-radius-pill);
   }
 
-  [data-scope="emoji-picker"][data-part="emoji"] {
+  .hub-scope-emoji-picker.hub-part-emoji {
     border-radius: var(--hub-radius-lg);
   }
 
-  [data-scope="drop-overlay"][data-part="card"] {
+  .hub-scope-drop-overlay.hub-part-card {
     border-color: var(--hub-line-accent);
     box-shadow: var(--hub-rim), var(--hub-shadow-float);
   }
@@ -76,27 +76,27 @@
     0 0 0 var(--hub-px) var(--hub-text-primary),
     calc(var(--hub-px) * 3) calc(var(--hub-px) * 3) 0 var(--hub-px) var(--hub-line-strong);
 
-  [data-scope="composer"][data-part="trailing"] [data-scope="icon-button"][data-part="root"] {
+  .hub-scope-composer.hub-part-trailing .hub-scope-icon-button.hub-part-root {
     border-radius: 0;
   }
 
-  [data-scope="emoji-picker"][data-part="emoji"] {
+  .hub-scope-emoji-picker.hub-part-emoji {
     border-radius: 0;
   }
 
-  [data-scope="emoji-picker"][data-part="emoji"]:is(:hover, :focus-visible) {
+  .hub-scope-emoji-picker.hub-part-emoji:is(:hover, :focus-visible) {
     box-shadow: inset 0 0 0 var(--hub-px) var(--hub-text-primary);
   }
 
-  [data-scope="composer"][data-part="long-text-preview"] > pre {
+  .hub-scope-composer.hub-part-long-text-preview > pre {
     box-shadow: 0 0 0 var(--hub-px) var(--hub-line-strong);
   }
 
-  [data-scope="drop-overlay"][data-part="card"] {
+  .hub-scope-drop-overlay.hub-part-card {
     border-width: calc(var(--hub-px) * 2);
   }
 
-  [data-scope="drop-overlay"][data-part="icon"] {
+  .hub-scope-drop-overlay.hub-part-icon {
     border-radius: 0;
     box-shadow: 0 0 0 var(--hub-px) var(--hub-line-strong);
   }
@@ -107,25 +107,25 @@
   --hub-long-text-radius: 0;
   --hub-drop-radius: 0;
 
-  [data-scope="composer"][data-part="trailing"] [data-scope="icon-button"][data-part="root"] {
+  .hub-scope-composer.hub-part-trailing .hub-scope-icon-button.hub-part-root {
     border-radius: 0;
   }
 
-  [data-scope="emoji-picker"][data-part="emoji"] {
+  .hub-scope-emoji-picker.hub-part-emoji {
     border-radius: 0;
   }
 
-  [data-scope="emoji-picker"][data-part="emoji"]:is(:hover, :focus-visible) {
+  .hub-scope-emoji-picker.hub-part-emoji:is(:hover, :focus-visible) {
     box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
   }
 
-  [data-scope="drop-overlay"][data-part="card"] {
+  .hub-scope-drop-overlay.hub-part-card {
     border-color: var(--hub-line-accent);
     clip-path: polygon(0 0, calc(100% - var(--hub-cut-m)) 0, 100% var(--hub-cut-m), 100% 100%, 0 100%);
     box-shadow: none;
   }
 
-  [data-scope="drop-overlay"][data-part="icon"] {
+  .hub-scope-drop-overlay.hub-part-icon {
     border-radius: 0;
   }
 }

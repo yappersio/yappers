@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../shared/ui/anatomy";
 import { FloatingPortal } from "@floating-ui/react";
 import { Search, TriangleAlert } from "lucide-react";
 import {
@@ -158,10 +159,10 @@ export const ScopedChannelSearchField = forwardRef<ScopedChannelSearchFieldHandl
           if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
             setRejection(null);
           }
-        }}
+        }} className="hub-has-scope hub-scope-space-search-field hub-has-part hub-part-root"
       >
         {open ? (
-          <div ref={fieldRef} data-scope="space-search-field" data-part="field">
+          <div ref={fieldRef} data-scope="space-search-field" data-part="field" className="hub-has-scope hub-scope-space-search-field hub-has-part hub-part-field">
             <HubSearchField
               id={fieldId}
               value={value}
@@ -183,17 +184,21 @@ export const ScopedChannelSearchField = forwardRef<ScopedChannelSearchFieldHandl
             </span>
             {floating.mounted && rejection !== null && (
               <FloatingPortal root={layerRoot}>
-                <div {...floating.positionerProps} data-scope="tooltip" data-part="positioner">
+                <div {...anatomyProps("div", {
+...(floating.positionerProps),
+"data-scope": "tooltip",
+"data-part": "positioner"
+})}>
                   <div
                     aria-hidden="true"
                     data-scope="tooltip"
                     data-part="content"
                     data-kind="error"
                     data-status={floating.status}
-                    data-side={floating.side}
+                    data-side={floating.side} className="hub-has-scope hub-scope-tooltip hub-has-part hub-part-content"
                   >
                     <TriangleAlert aria-hidden="true" size={14} />
-                    <span data-scope="tooltip" data-part="label">
+                    <span data-scope="tooltip" data-part="label" className="hub-has-scope hub-scope-tooltip hub-has-part hub-part-label">
                       {text.searchQueryRejectionMessage(rejection)}
                     </span>
                   </div>
@@ -213,10 +218,10 @@ export const ScopedChannelSearchField = forwardRef<ScopedChannelSearchFieldHandl
             onClick={() => {
               focusOnOpen.current = true;
               onOpenChange(true);
-            }}
+            }} className="hub-has-scope hub-scope-space-search-field hub-has-part hub-part-trigger"
           >
-            <Search aria-hidden="true" size={16} data-scope="space-search-field" data-part="icon" />
-            <span data-scope="space-search-field" data-part="placeholder" aria-hidden="true">
+            <Search aria-hidden="true" size={16} data-scope="space-search-field" data-part="icon" className="hub-has-scope hub-scope-space-search-field hub-has-part hub-part-icon" />
+            <span data-scope="space-search-field" data-part="placeholder" aria-hidden="true" className="hub-has-scope hub-scope-space-search-field hub-has-part hub-part-placeholder">
               {text.searchQueryPlaceholder(channelName)}
             </span>
           </button>

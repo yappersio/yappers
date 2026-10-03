@@ -64,11 +64,14 @@ function LoadingState() {
       data-shown={shown ? "" : undefined}
       role="status"
       aria-busy="true"
+      className="hub-has-scope hub-scope-startup hub-has-part hub-part-loading"
     >
       {shown ? (
         <>
           <Wordmark size="lg" />
-          <span data-scope="startup" data-part="loading-line" data-type="body">
+          <span data-scope="startup" data-part="loading-line" data-type="body"
+            className="hub-has-scope hub-scope-startup hub-has-part hub-part-loading-line"
+          >
             <HubSpinner size={20} />
             {messages.app.appOpening}
           </span>
@@ -101,7 +104,9 @@ function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
       title={title}
       lead={<p>{detail}</p>}
       feedback={
-        <p data-scope="onboarding" data-part="code" data-type="micro">
+        <p data-scope="onboarding" data-part="code" data-type="micro"
+          className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-code"
+        >
           {messages.app.diagnosticCode(diagnosticCode)}
         </p>
       }
@@ -121,7 +126,9 @@ function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
         )
       }
     >
-      <span data-scope="startup" data-part="error-mark" aria-hidden="true">
+      <span data-scope="startup" data-part="error-mark" aria-hidden="true"
+        className="hub-has-scope hub-scope-startup hub-has-part hub-part-error-mark"
+      >
         <AlertIcon size={28} />
       </span>
     </OnboardingCard>

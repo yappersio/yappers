@@ -141,7 +141,9 @@ export function DiagnosticsView({
     <>
       <SettingsGroup title={text.title} description={text.description}>
         <SettingsRow label={text.reportLabel} description={text.reportHint}>
-          <div data-scope="settings-page" data-part="actions">
+          <div data-scope="settings-page" data-part="actions"
+            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-actions"
+          >
             <HubButton
               type="button"
               variant="primary"
@@ -164,7 +166,9 @@ export function DiagnosticsView({
           </div>
         </SettingsRow>
         <SettingsRow label={text.logsLabel} description={text.logsHint}>
-          <div data-scope="settings-page" data-part="actions">
+          <div data-scope="settings-page" data-part="actions"
+            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-actions"
+          >
             <HubButton
               type="button"
               variant="secondary"
@@ -180,7 +184,9 @@ export function DiagnosticsView({
       </SettingsGroup>
       {copyState === "failed" && <SettingsResult tone="error">{text.copyFailed}</SettingsResult>}
       {snapshot === null ? (
-        <p role="status" data-scope="settings-page" data-part="loading">
+        <p role="status" data-scope="settings-page" data-part="loading"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading"
+        >
           <HubSpinner size={16} />
           {text.loading}
         </p>

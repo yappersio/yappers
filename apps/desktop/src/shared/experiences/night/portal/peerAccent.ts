@@ -7,6 +7,7 @@
 import type { PortalContext } from "../../../theme/themePack";
 import { NIGHT_EASE } from "./curves";
 import { PORTAL_PAINT } from "./layers";
+import { syncAnatomy } from "../../../ui/anatomy";
 
 /** The trail's length behind the clone, and its run (the clone's 420 ms flight). */
 const TRAIL_PX = 120;
@@ -17,6 +18,7 @@ export function peerAccent(clone: HTMLElement, _ctx: PortalContext): Animation[]
   const trail = doc.createElement("i");
   trail.dataset.scope = "night-portal";
   trail.dataset.part = "peer-trail";
+  syncAnatomy(trail);
   trail.setAttribute("aria-hidden", "true");
   Object.assign(trail.style, {
     position: "absolute",

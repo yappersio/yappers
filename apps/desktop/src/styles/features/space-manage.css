@@ -15,7 +15,7 @@
 /* One digit is a circle, more make it a short pill; the fill stands off */
 /* the list's surface in every look (skins/space-manage.css).            */
 
-[data-scope="unread-count"][data-part="root"] {
+.hub-scope-unread-count.hub-part-root {
   --_size: 18px;
   display: inline-grid;
   flex: none;
@@ -33,11 +33,11 @@
   white-space: nowrap;
 }
 
-[data-scope="unread-count"][data-part="root"][data-digits="many"] {
+.hub-scope-unread-count.hub-part-root[data-digits="many"] {
   padding-inline: 5px;
 }
 
-[data-scope="unread-count"][data-part="label"] {
+.hub-scope-unread-count.hub-part-label {
   display: block;
 }
 
@@ -45,7 +45,7 @@
 /* The list fills its column, so a right click below the last row lands  */
 /* on the list, which offers to create a channel or a category there.    */
 
-[data-scope="channel-list"][data-part="root"] {
+.hub-scope-channel-list.hub-part-root {
   min-block-size: 100%;
 }
 
@@ -53,11 +53,11 @@
 /* Category headers: the plus that creates a channel in the category, and */
 /* the count a folded category hides.                                    */
 
-[data-scope="channel-list"][data-part="category"] {
+.hub-scope-channel-list.hub-part-category {
   position: relative;
 }
 
-[data-scope="channel-list"][data-part="category-tool"] {
+.hub-scope-channel-list.hub-part-category-tool {
   position: absolute;
   inset-block-start: var(--space-category-tool-top, 0);
   inset-inline-end: var(--space-category-tool-end, 2px);
@@ -68,19 +68,19 @@
   opacity: 0.6;
 }
 
-[data-scope="channel-list"][data-part="category-tool"]:hover,
-[data-scope="channel-list"][data-part="category-tool"]:focus-within {
+.hub-scope-channel-list.hub-part-category-tool:hover,
+.hub-scope-channel-list.hub-part-category-tool:focus-within {
   opacity: 1;
 }
 
 /* The header's name gives way to the count a folded category hides. */
-[data-scope="channel-list"][data-part="category-name"] {
+.hub-scope-channel-list.hub-part-category-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-[data-scope="channel-list"][data-part="category-unread"] {
+.hub-scope-channel-list.hub-part-category-unread {
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -94,7 +94,7 @@
 /* the browser must not select the row's text or offer its own callout.  */
 
 @media (pointer: coarse) {
-  [data-scope="channel-row"][data-part="root"] {
+  .hub-scope-channel-row.hub-part-root {
     -webkit-touch-callout: none;
     user-select: none;
   }
@@ -103,31 +103,31 @@
 /* ------------------------------------------------------------------ */
 /* Space settings: the name field and the delete zone.                   */
 
-[data-scope="space-name"][data-part="root"] {
+.hub-scope-space-name.hub-part-root {
   display: flex;
   flex-direction: column;
   gap: var(--hub-space-1);
 }
 
-[data-scope="space-name"][data-part="actions"] {
+.hub-scope-space-name.hub-part-actions {
   display: flex;
   align-items: center;
   gap: var(--hub-space-3);
 }
 
-[data-scope="space-name"][data-part="message"] {
+.hub-scope-space-name.hub-part-message {
   min-block-size: 16px;
   color: var(--hub-positive-ink);
   font: var(--hub-type-caption);
 }
 
-[data-scope="space-settings"][data-part="danger-zone"] {
+.hub-scope-space-settings.hub-part-danger-zone {
   margin-block-start: var(--hub-space-6);
   padding-block-start: var(--hub-space-4);
   border-block-start: var(--hub-line-width) solid var(--hub-danger-line, var(--hub-line-subtle));
 }
 
-[data-scope="space-settings"][data-part="danger-zone"] [data-part="setting-text"] b {
+.hub-scope-space-settings.hub-part-danger-zone .hub-part-setting-text b {
   color: var(--hub-danger-ink);
 }
 
@@ -135,7 +135,7 @@
 /* The channel header's topic: one line under the name, a button to    */
 /* read a long one in full.                                            */
 
-[data-scope="channel-header"][data-part="topic"] {
+.hub-scope-channel-header.hub-part-topic {
   display: block;
   min-width: 0;
   margin: 0;
@@ -146,22 +146,22 @@
   text-align: start;
 }
 
-[data-scope="channel-header"][data-part="topic"][data-expandable] {
+.hub-scope-channel-header.hub-part-topic[data-expandable] {
   cursor: pointer;
 }
 
-[data-scope="channel-header"][data-part="topic"][data-expandable]:hover {
+.hub-scope-channel-header.hub-part-topic[data-expandable]:hover {
   color: var(--hub-text-secondary);
 }
 
-[data-scope="channel-header"][data-part="topic-text"] {
+.hub-scope-channel-header.hub-part-topic-text {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-[data-scope="channel-header"][data-part="topic-full"] {
+.hub-scope-channel-header.hub-part-topic-full {
   max-block-size: 40vh;
   margin: 0;
   overflow-y: auto;

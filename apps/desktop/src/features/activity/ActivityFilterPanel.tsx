@@ -61,9 +61,15 @@ export function ActivityFilterPanel({
 
   return (
     <NavSlot label={text.filters}>
-      <div data-scope="activity-filters" data-part="root" aria-labelledby="activity-filters-title">
-        <div data-scope="activity-filters" data-part="header">
-          <h2 id="activity-filters-title" data-scope="activity-filters" data-part="title" data-type="section-label">
+      <div data-scope="activity-filters" data-part="root" aria-labelledby="activity-filters-title"
+        className="hub-has-scope hub-scope-activity-filters hub-has-part hub-part-root"
+      >
+        <div data-scope="activity-filters" data-part="header"
+          className="hub-has-scope hub-scope-activity-filters hub-has-part hub-part-header"
+        >
+          <h2 id="activity-filters-title" data-scope="activity-filters" data-part="title" data-type="section-label"
+            className="hub-has-scope hub-scope-activity-filters hub-has-part hub-part-title"
+          >
             {text.filters}
           </h2>
           <HubButton
@@ -76,7 +82,9 @@ export function ActivityFilterPanel({
             {text.clearFilters}
           </HubButton>
         </div>
-        <div data-scope="activity-filters" data-part="fields">
+        <div data-scope="activity-filters" data-part="fields"
+          className="hub-has-scope hub-scope-activity-filters hub-has-part hub-part-fields"
+        >
           <HubSelect
             label={text.directionFilter}
             value={filters.direction}
@@ -99,7 +107,9 @@ export function ActivityFilterPanel({
             placeholder={text.filterAll}
           />
         </div>
-        <div data-scope="activity-filters" data-part="actions">
+        <div data-scope="activity-filters" data-part="actions"
+          className="hub-has-scope hub-scope-activity-filters hub-has-part hub-part-actions"
+        >
           <HubCheckbox
             checked={filters.needsAttention}
             onCheckedChange={(checked) => onChange({ ...filters, needsAttention: checked })}

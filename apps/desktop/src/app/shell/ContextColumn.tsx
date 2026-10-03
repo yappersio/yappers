@@ -65,6 +65,7 @@ export function ContextColumn({ mode, title, host, shown, onShownChange, regionR
       ref={mount}
       data-scope="shell"
       data-part="context-content"
+      className="hub-has-scope hub-scope-shell hub-has-part hub-part-context-content"
     />
   );
 
@@ -76,6 +77,7 @@ export function ContextColumn({ mode, title, host, shown, onShownChange, regionR
         data-part="context"
         data-region="context"
         data-state={mode === "docked" && shown ? "docked" : "released"}
+        className="hub-has-scope hub-scope-shell hub-has-part hub-part-context"
       >
         {mode === "docked" && (
           <HubSheet
@@ -101,7 +103,9 @@ export function ContextColumn({ mode, title, host, shown, onShownChange, regionR
           id="hub-shell-context-overlay"
           title={label}
           // The content's own start of this one header row (`ContextLeading`); empty, it takes no room.
-          leading={<span ref={setContextLeadingHost} data-scope="sheet" data-part="leading" />}
+          leading={<span ref={setContextLeadingHost} data-scope="sheet" data-part="leading"
+            className="hub-has-scope hub-scope-sheet hub-has-part hub-part-leading"
+          />}
           closeLabel={text.close}
           width="context"
           inside={(target) =>

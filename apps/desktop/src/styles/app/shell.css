@@ -42,7 +42,7 @@
 
 /* The root is the container the responsive rules measure (at 200 % root zoom
  * too); the layout inside it is the grid. */
-[data-scope="shell"][data-part="root"] {
+.hub-scope-shell.hub-part-root {
   container: hub-shell / size;
   position: fixed;
   inset: 0;
@@ -54,12 +54,12 @@
 
 /* The regions' stable hosts and the layout's placeholders that adopt them
  * (a layout swap remounts only the placeholders) take no box of their own. */
-[data-scope="shell"][data-part="region-mount"],
-[data-scope="shell"][data-part="region-host"] {
+.hub-scope-shell.hub-part-region-mount,
+.hub-scope-shell.hub-part-region-host {
   display: contents;
 }
 
-[data-scope="shell"][data-part="layout"] {
+.hub-scope-shell.hub-part-layout {
   --_nav-w: var(--hub-layout-nav-w);
   --_chrome-h: var(--hub-layout-chrome-h);
   display: grid;
@@ -74,20 +74,20 @@
   height: 100%;
 }
 
-[data-scope="shell"][data-part="root"][data-context="docked"] > [data-part="layout"] {
+.hub-scope-shell.hub-part-root[data-context="docked"] > .hub-part-layout {
   grid-template-columns:
     var(--hub-layout-gutter) var(--_nav-w) var(--hub-layout-gap) minmax(0, 1fr)
     var(--hub-layout-gap) auto var(--hub-layout-gutter);
 }
 
 @container hub-shell (height < 700px) {
-  [data-scope="shell"][data-part="layout"] {
+  .hub-scope-shell.hub-part-layout {
     --_chrome-h: calc(var(--hub-layout-chrome-h) - var(--hub-space-2));
   }
 }
 
 /* The world behind everything (the default draws no place). */
-[data-scope="world"][data-part="root"] {
+.hub-scope-world.hub-part-root {
   grid-area: 1 / 1 / -1 / -1;
   position: relative;
   z-index: var(--hub-layer-world);
@@ -95,7 +95,7 @@
   pointer-events: none;
 }
 
-[data-scope="world"][data-part="slot"] {
+.hub-scope-world.hub-part-slot {
   position: absolute;
   inset: 0;
 }
@@ -107,7 +107,7 @@
  * keeps its contrast. Defaults derive from the look; a look that needs more
  * gets explicit values below; packs override them in their skins. */
 
-[data-scope="shell"]:is([data-part="root"], [data-part="window-strip"]) {
+.hub-scope-shell:is(.hub-part-root, .hub-part-window-strip) {
   --hub-chrome-bg: var(--hub-surface-chrome-solid);
   --hub-chrome-hover: color-mix(in srgb, var(--hub-text-on-chrome) 10%, transparent);
   --hub-chrome-pressed: color-mix(in srgb, var(--hub-text-on-chrome) 16%, transparent);
@@ -123,13 +123,13 @@
 /* Where the current item's plate is opaque, a badge on it is ringed in the
  * plate's colour. */
 :is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-lens-light, .hub-look-lens-dark, .hub-look-pixel-light, .hub-look-pixel-dark)
-  [data-scope="shell"]:is([data-part="root"], [data-part="window-strip"]) {
+  .hub-scope-shell:is(.hub-part-root, .hub-part-window-strip) {
   --hub-chrome-badge-ring-selected: var(--hub-surface-selected);
 }
 
 /* Pixel City by day: white text on a blue strip. A lighter plate would drop
  * white text below 4.5:1, so every state darkens the strip instead. */
-.hub-look-pixel-light [data-scope="shell"]:is([data-part="root"], [data-part="window-strip"]) {
+.hub-look-pixel-light .hub-scope-shell:is(.hub-part-root, .hub-part-window-strip) {
   --hub-chrome-hover: color-mix(in srgb, var(--hub-text-primary) 14%, transparent);
   --hub-chrome-pressed: color-mix(in srgb, var(--hub-text-primary) 22%, transparent);
   --hub-chrome-sunken: color-mix(in srgb, var(--hub-text-primary) 18%, transparent);
@@ -139,7 +139,7 @@
 /* Title strip (9.4). The drag backplate sits behind every item. The default
  * decor draws no art behind the strip, so it is opaque. */
 
-[data-scope="shell"]:is([data-part="titlebar"], [data-part="window-strip"]) {
+.hub-scope-shell:is(.hub-part-titlebar, .hub-part-window-strip) {
   position: relative;
   z-index: var(--hub-layer-chrome);
   isolation: isolate;
@@ -154,28 +154,28 @@
   background: var(--hub-chrome-bg);
 }
 
-[data-scope="shell"][data-part="titlebar"] {
+.hub-scope-shell.hub-part-titlebar {
   grid-area: strip;
 }
 
 /* The window's own strip where the title strip is absent (pre-product
  * frames, activating, whole-window error). */
-[data-scope="shell"][data-part="window-strip"] {
+.hub-scope-shell.hub-part-window-strip {
   block-size: var(--hub-layout-chrome-h);
 }
 
-[data-scope="shell"][data-part="window-strip-actions"] {
+.hub-scope-shell.hub-part-window-strip-actions {
   display: flex;
   align-items: center;
   gap: var(--hub-space-1);
   margin-inline-start: auto;
 }
 
-[data-scope="shell"][data-part="window-strip"] > [data-scope="shell"][data-part="wordmark"] {
+.hub-scope-shell.hub-part-window-strip > .hub-scope-shell.hub-part-wordmark {
   flex: 1 1 auto;
 }
 
-[data-scope="shell"][data-part="titlebar-drag"] {
+.hub-scope-shell.hub-part-titlebar-drag {
   position: absolute;
   inset: 0;
   z-index: var(--hub-layer-local-behind);
@@ -185,16 +185,16 @@
  * backplate (the bare drag region starts a drag only on its own element):
  * the wordmark when it is not a link, list containers and the gaps. Any
  * control a layout or pack adds takes presses again. */
-[data-scope="shell"]:is([data-part="titlebar"], [data-part="window-strip"]) > :not([data-part="titlebar-drag"]) {
+.hub-scope-shell:is(.hub-part-titlebar, .hub-part-window-strip) > :not(.hub-part-titlebar-drag) {
   pointer-events: none;
 }
 
-[data-scope="shell"]:is([data-part="titlebar"], [data-part="window-strip"])
+.hub-scope-shell:is(.hub-part-titlebar, .hub-part-window-strip)
   :is(a[href], button, input, select, [role="button"], [role="tab"], [tabindex]:not([tabindex="-1"])) {
   pointer-events: auto;
 }
 
-[data-scope="shell"][data-part="brand"] {
+.hub-scope-shell.hub-part-brand {
   display: flex;
   align-items: center;
   gap: var(--hub-space-1);
@@ -202,7 +202,7 @@
   padding-inline-end: var(--hub-space-2);
 }
 
-[data-scope="shell"][data-part="wordmark"] {
+.hub-scope-shell.hub-part-wordmark {
   display: flex;
   align-items: center;
   border-radius: var(--hub-radius-control);
@@ -213,22 +213,22 @@
 /* System navigation: icons with label tooltips by default; labels from
  * 1600 px, or always where the experience opts in (--hub-sysnav-labels). */
 
-[data-scope="sysnav"]:is([data-part="root"], [data-part="trailing"]) {
+.hub-scope-sysnav:is(.hub-part-root, .hub-part-trailing) {
   flex: none;
 }
 
-[data-scope="sysnav"][data-part="list"] {
+.hub-scope-sysnav.hub-part-list {
   display: flex;
   align-items: center;
   gap: var(--hub-space-0-5);
 }
 
 /* The default layout reaches Spaces through the switcher (9.4). */
-[data-scope="sysnav"][data-part="entry"][data-destination="spaces"] {
+.hub-scope-sysnav.hub-part-entry[data-destination="spaces"] {
   display: none;
 }
 
-[data-scope="sysnav"][data-part="item"] {
+.hub-scope-sysnav.hub-part-item {
   position: relative;
   display: flex;
   align-items: center;
@@ -240,25 +240,25 @@
   text-decoration: none;
 }
 
-[data-scope="sysnav"][data-part="item"]:hover {
+.hub-scope-sysnav.hub-part-item:hover {
   color: var(--hub-text-on-chrome);
   background: var(--hub-chrome-hover);
 }
 
-[data-scope="sysnav"][data-part="item"]:active {
+.hub-scope-sysnav.hub-part-item:active {
   background: var(--hub-chrome-pressed);
 }
 
-[data-scope="sysnav"][data-part="item"][aria-current="page"] {
+.hub-scope-sysnav.hub-part-item[aria-current="page"] {
   color: var(--hub-chrome-selected-fg);
 }
 
-[data-scope="sysnav"][data-part="icon"] {
+.hub-scope-sysnav.hub-part-icon {
   display: grid;
   place-items: center;
 }
 
-[data-scope="sysnav"][data-part="indicator"] {
+.hub-scope-sysnav.hub-part-indicator {
   position: absolute;
   inset: 0;
   z-index: var(--hub-layer-local-behind);
@@ -269,7 +269,7 @@
 
 /* The count hangs on the icon's top-end corner: a 14 px micro pill beside a
  * label, a dot on an icon alone. It never takes room in the row. */
-[data-scope="sysnav"][data-part="badge"] {
+.hub-scope-sysnav.hub-part-badge {
   position: absolute;
   inset-block-start: calc(var(--hub-space-1) * -1);
   inset-inline-start: calc(var(--hub-space-2) + 18px - var(--hub-space-1-5));
@@ -277,30 +277,30 @@
   display: flex;
 }
 
-[data-scope="sysnav"][data-part="badge"] [data-scope="badge"][data-part="root"] {
+.hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
   min-inline-size: 14px;
   block-size: 14px;
   padding-inline: var(--hub-space-1);
   box-shadow: 0 0 0 var(--hub-space-0-5) var(--hub-chrome-badge-ring);
 }
 
-[data-scope="shell"][data-sysnav="icons"] [data-scope="sysnav"][data-part="label"] {
+.hub-scope-shell[data-sysnav="icons"] .hub-scope-sysnav.hub-part-label {
   display: none;
 }
 
-[data-scope="shell"][data-sysnav="icons"] [data-scope="sysnav"][data-part="badge"] {
+.hub-scope-shell[data-sysnav="icons"] .hub-scope-sysnav.hub-part-badge {
   inset-block-start: var(--hub-space-0-5);
   inset-inline-start: calc(var(--hub-space-2) + 18px - var(--hub-space-1));
 }
 
-[data-scope="shell"][data-sysnav="icons"] [data-scope="sysnav"][data-part="badge"] [data-scope="badge"][data-part="root"] {
+.hub-scope-shell[data-sysnav="icons"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
   min-inline-size: var(--hub-space-2);
   inline-size: var(--hub-space-2);
   block-size: var(--hub-space-2);
   padding: 0;
 }
 
-[data-scope="shell"][data-sysnav="icons"] [data-scope="sysnav"][data-part="badge"] [data-scope="badge"][data-part="label"] {
+.hub-scope-shell[data-sysnav="icons"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-label {
   display: none;
 }
 
@@ -310,12 +310,12 @@
 
 /* The row never shrinks below one item and its padding: "More" always fits,
  * and the voice chip gives way first. */
-[data-scope="switcher"][data-part="root"] {
+.hub-scope-switcher.hub-part-root {
   flex: 1 1 0;
   min-width: calc(var(--hub-control-md) + var(--hub-space-2) + var(--hub-space-3));
 }
 
-[data-scope="switcher"][data-part="list"] {
+.hub-scope-switcher.hub-part-list {
   position: relative;
   display: flex;
   align-items: center;
@@ -324,17 +324,17 @@
   padding: var(--hub-space-0-5) var(--hub-space-1);
 }
 
-[data-scope="switcher"][data-part="list"][data-orientation="vertical"] {
+.hub-scope-switcher.hub-part-list[data-orientation="vertical"] {
   flex-direction: column;
 }
 
-[data-scope="switcher"][data-part="entry"] {
+.hub-scope-switcher.hub-part-entry {
   flex: none;
   display: flex;
   align-items: center;
 }
 
-[data-scope="switcher"][data-part="entry"][data-overflow] {
+.hub-scope-switcher.hub-part-entry[data-overflow] {
   position: absolute;
   inset-block-start: 0;
   inset-inline-start: 0;
@@ -345,7 +345,7 @@
 /* Every item reserves the same room at its end for a count or the voice dot,
  * so no item's width depends on its data. Items fit a short strip (Relay's
  * 40 px) with room for their focus ring and counts. */
-[data-scope="switcher"][data-part="item"] {
+.hub-scope-switcher.hub-part-item {
   --_badge-room: var(--hub-space-2);
   --_item-h: min(var(--hub-control-md), calc(var(--hub-layout-chrome-h) - var(--hub-space-2)));
   position: relative;
@@ -359,16 +359,16 @@
   cursor: pointer;
 }
 
-[data-scope="switcher"][data-part="item"]:hover {
+.hub-scope-switcher.hub-part-item:hover {
   color: var(--hub-text-on-chrome);
   background: var(--hub-chrome-hover);
 }
 
-[data-scope="switcher"][data-part="item"]:is(:active, [aria-expanded="true"]) {
+.hub-scope-switcher.hub-part-item:is(:active, [aria-expanded="true"]) {
   background: var(--hub-chrome-pressed);
 }
 
-[data-scope="switcher"][data-part="item"][aria-current="page"] {
+.hub-scope-switcher.hub-part-item[aria-current="page"] {
   padding-inline-end: var(--hub-space-3);
   color: var(--hub-chrome-selected-fg);
   background: var(--hub-chrome-selected);
@@ -376,13 +376,13 @@
 }
 
 /* The tile and what hangs on its corners. */
-[data-scope="switcher"][data-part="thumb-frame"] {
+.hub-scope-switcher.hub-part-thumb-frame {
   position: relative;
   display: grid;
   flex: none;
 }
 
-[data-scope="switcher"][data-part="thumb"] {
+.hub-scope-switcher.hub-part-thumb {
   display: grid;
   place-items: center;
   width: calc(var(--_item-h) - var(--hub-space-1));
@@ -395,7 +395,7 @@
 
 /* A code tile keeps an inner edge, so it reads as a tile even where the
  * accent is the strip's own colour. */
-[data-scope="switcher"][data-part="entry"][data-kind="space"] [data-part="thumb"] {
+.hub-scope-switcher.hub-part-entry[data-kind="space"] .hub-part-thumb {
   color: var(--hub-text-on-accent);
   background: var(--hub-accent);
   box-shadow: inset 0 0 0 var(--hub-line-width) color-mix(in srgb, var(--hub-text-on-chrome) 30%, transparent);
@@ -403,36 +403,36 @@
 
 /* An avatar fills its tile exactly, and the tile's own colour steps back, so
  * no sliver of it shows at the corners of a Space's picture. */
-[data-scope="switcher"][data-part="thumb"] > [data-scope="avatar"][data-part="root"] {
+.hub-scope-switcher.hub-part-thumb > .hub-scope-avatar.hub-part-root {
   inline-size: 100%;
   block-size: 100%;
   border-radius: inherit;
 }
 
-[data-scope="switcher"][data-part="entry"] [data-part="thumb"]:has(> [data-scope="avatar"]) {
+.hub-scope-switcher.hub-part-entry .hub-part-thumb:has(> .hub-scope-avatar) {
   background: none;
   box-shadow: none;
 }
 
-[data-scope="switcher"][data-part="code"] {
+.hub-scope-switcher.hub-part-code {
   font: var(--hub-type-badge);
   letter-spacing: var(--hub-type-badge-tracking);
 }
 
 /* Three characters take the micro size, so they keep clear of the edges. */
-[data-scope="switcher"][data-part="code"][data-long] {
+.hub-scope-switcher.hub-part-code[data-long] {
   font: var(--hub-type-micro);
   font-weight: 700;
   letter-spacing: 0;
 }
 
 /* Labels show on the current item only; the tooltip and peek name the rest. */
-[data-scope="switcher"][data-part="label"] {
+.hub-scope-switcher.hub-part-label {
   display: none;
   max-width: 160px;
 }
 
-[data-scope="switcher"][data-part="item"][aria-current="page"] [data-part="label"] {
+.hub-scope-switcher.hub-part-item[aria-current="page"] .hub-part-label {
   display: block;
 }
 
@@ -440,7 +440,7 @@
  * a circle, two digits and "99+" wider, growing towards the tile), above the
  * code's cap line and inside the item's reserved room. Its ring is the
  * colour behind it, a clean notch. */
-[data-scope="switcher"][data-part="badge"] {
+.hub-scope-switcher.hub-part-badge {
   position: absolute;
   inset-block-start: calc(var(--hub-space-1) * -1);
   inset-inline-end: calc(var(--_badge-room) * -1);
@@ -448,34 +448,34 @@
   display: flex;
 }
 
-[data-scope="switcher"][data-part="badge"] [data-scope="badge"][data-part="root"] {
+.hub-scope-switcher.hub-part-badge .hub-scope-badge.hub-part-root {
   min-inline-size: 14px;
   block-size: 14px;
   padding-inline: var(--hub-space-1);
   box-shadow: 0 0 0 var(--hub-space-0-5) var(--hub-chrome-badge-ring);
 }
 
-[data-scope="switcher"][data-part="item"][aria-current="page"] [data-part="badge"] [data-scope="badge"][data-part="root"] {
+.hub-scope-switcher.hub-part-item[aria-current="page"] .hub-part-badge .hub-scope-badge.hub-part-root {
   box-shadow: 0 0 0 var(--hub-space-0-5) var(--hub-chrome-badge-ring-selected);
 }
 
-[data-scope="switcher"][data-part="badge"] [data-scope="badge"][data-part="label"] {
+.hub-scope-switcher.hub-part-badge .hub-scope-badge.hub-part-label {
   line-height: 1;
 }
 
 /* A group's count is quiet but solid: the strip's text colour, inverted. */
-[data-scope="switcher"][data-part="badge"][data-kind="group"] [data-scope="badge"][data-part="root"] {
+.hub-scope-switcher.hub-part-badge[data-kind="group"] .hub-scope-badge.hub-part-root {
   color: var(--hub-chrome-bg);
   background: var(--hub-text-on-chrome);
 }
 
 /* "More" marks hidden unread with a dot on its corner. */
-[data-scope="switcher"][data-part="badge"][data-kind="dot"] {
+.hub-scope-switcher.hub-part-badge[data-kind="dot"] {
   inset-block-start: 0;
   inset-inline-end: 0;
 }
 
-[data-scope="switcher"][data-part="badge"][data-kind="dot"] [data-scope="badge"][data-part="root"] {
+.hub-scope-switcher.hub-part-badge[data-kind="dot"] .hub-scope-badge.hub-part-root {
   min-inline-size: var(--hub-space-2);
   inline-size: var(--hub-space-2);
   block-size: var(--hub-space-2);
@@ -484,7 +484,7 @@
 }
 
 /* Live voice: a dot on the tile's bottom-end corner, ringed like the count. */
-[data-scope="switcher"][data-part="voice"] {
+.hub-scope-switcher.hub-part-voice {
   position: absolute;
   inset-block-end: calc(var(--hub-space-0-5) * -1);
   inset-inline-end: calc(var(--hub-space-0-5) * -1);
@@ -495,18 +495,18 @@
   box-shadow: 0 0 0 var(--hub-space-0-5) var(--hub-chrome-badge-ring);
 }
 
-[data-scope="switcher"][data-part="item"][aria-current="page"] [data-part="voice"] {
+.hub-scope-switcher.hub-part-item[aria-current="page"] .hub-part-voice {
   box-shadow: 0 0 0 var(--hub-space-0-5) var(--hub-chrome-badge-ring-selected);
 }
 
 /* Skeleton items take a thumb's box while the Space list loads. */
-[data-scope="switcher"][data-part="entry"][data-kind="skeleton"] {
+.hub-scope-switcher.hub-part-entry[data-kind="skeleton"] {
   width: var(--hub-control-md);
   height: var(--hub-control-md);
   padding: var(--hub-space-0-5);
 }
 
-[data-scope="switcher"][data-part="entry"][data-kind="skeleton"] > [data-scope="skeleton"] {
+.hub-scope-switcher.hub-part-entry[data-kind="skeleton"] > .hub-scope-skeleton {
   width: 100%;
   height: 100%;
   border-radius: var(--hub-radius-md);
@@ -514,7 +514,7 @@
 
 /* The error gives way before anything else in the strip: its words
  * truncate, Retry stays whole. */
-[data-scope="switcher"][data-part="entry"][data-kind="error"] {
+.hub-scope-switcher.hub-part-entry[data-kind="error"] {
   flex: 0 1 auto;
   gap: var(--hub-space-2);
   min-width: 0;
@@ -522,18 +522,18 @@
   color: var(--hub-danger-ink);
 }
 
-[data-scope="switcher"][data-part="error"] {
+.hub-scope-switcher.hub-part-error {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-[data-scope="switcher"][data-part="entry"][data-kind="error"] > :not([data-part="error"]) {
+.hub-scope-switcher.hub-part-entry[data-kind="error"] > :not(.hub-part-error) {
   flex: none;
 }
 
-[data-scope="switcher"][data-part="drag-preview"] {
+.hub-scope-switcher.hub-part-drag-preview {
   position: fixed;
   inset-block-start: 0;
   inset-inline-start: 0;
@@ -548,13 +548,13 @@
 
 /* A group's popover. */
 
-[data-scope="switcher-group"][data-part="list"] {
+.hub-scope-switcher-group.hub-part-list {
   display: grid;
   gap: var(--hub-space-0-5);
   padding-block: var(--hub-space-1);
 }
 
-[data-scope="switcher-group"][data-part="item"] {
+.hub-scope-switcher-group.hub-part-item {
   display: flex;
   align-items: center;
   gap: var(--hub-space-2);
@@ -566,11 +566,11 @@
   text-align: start;
 }
 
-[data-scope="switcher-group"][data-part="item"]:hover {
+.hub-scope-switcher-group.hub-part-item:hover {
   background: var(--hub-menu-item-hover);
 }
 
-[data-scope="switcher-group"][data-part="thumb"] {
+.hub-scope-switcher-group.hub-part-thumb {
   display: grid;
   place-items: center;
   flex: none;
@@ -580,17 +580,17 @@
 
 /* Space peek (hover card content). */
 
-[data-scope="space-peek"][data-part="root"] {
+.hub-scope-space-peek.hub-part-root {
   display: grid;
   gap: var(--hub-space-1-5);
   padding: var(--hub-space-3);
 }
 
-[data-scope="space-peek"][data-part="name"] {
+.hub-scope-space-peek.hub-part-name {
   color: var(--hub-text-primary);
 }
 
-[data-scope="space-peek"][data-part="facts"] {
+.hub-scope-space-peek.hub-part-facts {
   display: grid;
   gap: var(--hub-space-0-5);
   color: var(--hub-text-secondary);
@@ -598,7 +598,7 @@
 
 /* Search pill. */
 
-[data-scope="search-pill"][data-part="root"] {
+.hub-scope-search-pill.hub-part-root {
   display: flex;
   align-items: center;
   gap: var(--hub-space-2);
@@ -613,22 +613,22 @@
   cursor: pointer;
 }
 
-[data-scope="search-pill"][data-part="root"]:hover {
+.hub-scope-search-pill.hub-part-root:hover {
   background: var(--hub-field-bg-hover);
 }
 
-[data-scope="search-pill"][data-part="icon"] {
+.hub-scope-search-pill.hub-part-icon {
   display: grid;
   place-items: center;
   flex: none;
 }
 
-[data-scope="search-pill"][data-part="placeholder"] {
+.hub-scope-search-pill.hub-part-placeholder {
   flex: 1 1 auto;
   text-align: start;
 }
 
-[data-scope="search-pill"][data-part="kbd"] {
+.hub-scope-search-pill.hub-part-kbd {
   flex: none;
 }
 
@@ -638,7 +638,7 @@
  * nothing and no empty pill shows. Both give way before the window
  * controls do. */
 
-[data-scope="shell"][data-part="status"] {
+.hub-scope-shell.hub-part-status {
   display: flex;
   align-items: center;
   gap: var(--hub-space-1-5);
@@ -646,18 +646,18 @@
   min-width: 0;
 }
 
-[data-scope="status-pill"][data-part="cell"] {
+.hub-scope-status-pill.hub-part-cell {
   display: grid;
   flex: none;
   justify-items: end;
   align-items: center;
 }
 
-[data-scope="status-pill"][data-part="cell"] > * {
+.hub-scope-status-pill.hub-part-cell > * {
   grid-area: 1 / 1;
 }
 
-[data-scope="status-pill"]:is([data-part="root"], [data-part="sizer"]) {
+.hub-scope-status-pill:is(.hub-part-root, .hub-part-sizer) {
   display: flex;
   align-items: center;
   gap: var(--hub-space-1-5);
@@ -667,31 +667,31 @@
   border-radius: var(--hub-radius-pill);
 }
 
-[data-scope="status-pill"][data-part="sizer"] {
+.hub-scope-status-pill.hub-part-sizer {
   visibility: hidden;
 }
 
-[data-scope="status-pill"][data-part="root"] {
+.hub-scope-status-pill.hub-part-root {
   color: var(--hub-text-on-chrome);
   background: var(--hub-chrome-sunken);
   cursor: pointer;
 }
 
-[data-scope="status-pill"][data-part="root"][data-quiet] {
+.hub-scope-status-pill.hub-part-root[data-quiet] {
   color: var(--hub-chrome-text-muted);
   background: transparent;
 }
 
-[data-scope="status-pill"][data-part="root"]:hover {
+.hub-scope-status-pill.hub-part-root:hover {
   color: var(--hub-text-on-chrome);
   background: var(--hub-chrome-hover);
 }
 
-[data-scope="status-pill"][data-part="root"]:active {
+.hub-scope-status-pill.hub-part-root:active {
   background: var(--hub-chrome-pressed);
 }
 
-[data-scope="status-pill"][data-part="indicator"] {
+.hub-scope-status-pill.hub-part-indicator {
   display: grid;
   place-items: center;
   flex: none;
@@ -700,7 +700,7 @@
 }
 
 /* A detailed status line's parts (the experience's opt-in), after the state word. */
-[data-scope="status-pill"][data-part="detail"] {
+.hub-scope-status-pill.hub-part-detail {
   display: inline-flex;
   flex: none;
   gap: inherit;
@@ -708,35 +708,35 @@
   white-space: nowrap;
 }
 
-[data-scope="status-pill"][data-part="separator"] {
+.hub-scope-status-pill.hub-part-separator {
   opacity: 0.5;
 }
 
-[data-scope="status-pill"][data-part="dot"] {
+.hub-scope-status-pill.hub-part-dot {
   width: var(--hub-space-2);
   height: var(--hub-space-2);
   border-radius: var(--hub-radius-pill);
   background: var(--_dot, var(--hub-positive));
 }
 
-[data-scope="status-pill"][data-part="label"] {
+.hub-scope-status-pill.hub-part-label {
   display: grid;
   min-width: 0;
   text-align: start;
 }
 
-[data-scope="status-pill"][data-part="label"] > * {
+.hub-scope-status-pill.hub-part-label > * {
   grid-area: 1 / 1;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-[data-scope="status-pill"][data-part="root"][data-tone="pending"] { --_dot: var(--hub-warning); }
-[data-scope="status-pill"][data-part="root"][data-tone="warning"] { --_dot: var(--hub-warning); }
-[data-scope="status-pill"][data-part="root"][data-tone="danger"] { --_dot: var(--hub-danger); }
+.hub-scope-status-pill.hub-part-root[data-tone="pending"] { --_dot: var(--hub-warning); }
+.hub-scope-status-pill.hub-part-root[data-tone="warning"] { --_dot: var(--hub-warning); }
+.hub-scope-status-pill.hub-part-root[data-tone="danger"] { --_dot: var(--hub-danger); }
 
-[data-scope="voice-chip"][data-part="root"] {
+.hub-scope-voice-chip.hub-part-root {
   display: flex;
   align-items: center;
   gap: var(--hub-space-1);
@@ -750,22 +750,22 @@
   box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-voice-panel-edge);
 }
 
-[data-scope="voice-chip"][data-part="root"][data-state="hidden"] {
+.hub-scope-voice-chip.hub-part-root[data-state="hidden"] {
   visibility: hidden;
 }
 
-[data-scope="voice-chip"][data-part="wave"] {
+.hub-scope-voice-chip.hub-part-wave {
   display: grid;
   place-items: center;
   flex: none;
   color: var(--hub-voice-live);
 }
 
-[data-scope="voice-chip"][data-part="wave"][data-speaking] {
+.hub-scope-voice-chip.hub-part-wave[data-speaking] {
   color: var(--hub-voice-speaking);
 }
 
-[data-scope="voice-chip"][data-part="name"] {
+.hub-scope-voice-chip.hub-part-name {
   display: flex;
   flex: 1 1 auto;
   min-width: 0;
@@ -773,7 +773,7 @@
   cursor: pointer;
 }
 
-[data-scope="voice-chip"][data-part="name"] > * {
+.hub-scope-voice-chip.hub-part-name > * {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
@@ -783,37 +783,37 @@
 /* Window controls (Windows caption buttons, 46 px wide, tab stops in visual
  * order), with Lucide's rounded glyphs. */
 
-[data-scope="window-controls"][data-part="root"] {
+.hub-scope-window-controls.hub-part-root {
   display: flex;
   align-self: stretch;
   flex: none;
 }
 
-[data-scope="window-controls"][data-part="menu-anchor"] {
+.hub-scope-window-controls.hub-part-menu-anchor {
   display: none;
 }
 
-[data-scope="window-controls"]:is([data-part="minimize"], [data-part="maximize"], [data-part="close"]) {
+.hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close) {
   display: grid;
   place-items: center;
   width: 46px;
   color: var(--hub-text-on-chrome);
 }
 
-[data-scope="window-controls"][data-part="glyph"] {
+.hub-scope-window-controls.hub-part-glyph {
   display: grid;
   place-items: center;
 }
 
-[data-scope="window-controls"]:is([data-part="minimize"], [data-part="maximize"]):hover {
+.hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize):hover {
   background: var(--hub-chrome-hover);
 }
 
-[data-scope="window-controls"]:is([data-part="minimize"], [data-part="maximize"]):active {
+.hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize):active {
   background: var(--hub-chrome-pressed);
 }
 
-[data-scope="window-controls"][data-part="close"]:hover {
+.hub-scope-window-controls.hub-part-close:hover {
   color: var(--hub-window-close-hover-fg);
   background: var(--hub-window-close-hover);
 }
@@ -822,7 +822,7 @@
 /* Nav column (9.2, 9.6): the surface behind header and content; the footer
  * cards travel with the nav sheets through portals (5.3.9). */
 
-[data-scope="shell"][data-part="nav"] {
+.hub-scope-shell.hub-part-nav {
   grid-area: nav;
   position: relative;
   z-index: var(--hub-layer-shell);
@@ -833,7 +833,7 @@
   color: var(--hub-text-body);
 }
 
-[data-scope="shell"][data-part="nav-surface"] {
+.hub-scope-shell.hub-part-nav-surface {
   position: absolute;
   inset: 0;
   z-index: var(--hub-layer-local-behind);
@@ -842,45 +842,45 @@
   box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
 }
 
-[data-scope="shell"][data-part="nav-header"] {
+.hub-scope-shell.hub-part-nav-header {
   display: grid;
   min-height: 0;
 }
 
-[data-scope="shell"][data-part="nav-title"] {
+.hub-scope-shell.hub-part-nav-title {
   padding: var(--hub-space-4) var(--hub-space-4) var(--hub-space-2);
   color: var(--hub-text-secondary);
 }
 
-[data-scope="shell"][data-part="nav-content"] {
+.hub-scope-shell.hub-part-nav-content {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
-[data-scope="shell"]:is(
-    [data-part="nav-header-host"],
-    [data-part="nav-content-host"],
-    [data-part="stage-header-host"],
-    [data-part="nav-header-slot"],
-    [data-part="nav-slot"],
-    [data-part="stage-header-slot"],
-    [data-part="stage-notice-slot"]
+.hub-scope-shell:is(
+    .hub-part-nav-header-host,
+    .hub-part-nav-content-host,
+    .hub-part-stage-header-host,
+    .hub-part-nav-header-slot,
+    .hub-part-nav-slot,
+    .hub-part-stage-header-slot,
+    .hub-part-stage-notice-slot
   ) {
   display: contents;
 }
 
-[data-scope="shell"][data-part="nav-footer"] {
+.hub-scope-shell.hub-part-nav-footer {
   display: grid;
   gap: var(--hub-space-2);
   padding: var(--hub-space-2);
 }
 
-[data-scope="shell"][data-part="voice-slot"]:empty {
+.hub-scope-shell.hub-part-voice-slot:empty {
   display: none;
 }
 
-[data-scope="identity-strip"][data-part="root"] {
+.hub-scope-identity-strip.hub-part-root {
   position: relative;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
@@ -894,7 +894,7 @@
 }
 
 /* The presence mark sits on the avatar's corner, in the avatar's grid cell (no cell of its own). */
-[data-scope="identity-strip"][data-part="presence"] {
+.hub-scope-identity-strip.hub-part-presence {
   position: absolute;
   /* All four lines: an absolutely positioned item's auto end line is the grid's edge. */
   grid-area: 1 / 1 / 2 / 2;
@@ -908,18 +908,18 @@
   box-shadow: 0 0 0 2px var(--hub-surface-raised);
 }
 
-[data-scope="identity-strip"][data-part="presence"][data-presence="online"] {
+.hub-scope-identity-strip.hub-part-presence[data-presence="online"] {
   background: var(--hub-positive);
 }
 
 /* Profile and friend-code actions are separate buttons in the same text column. */
-[data-scope="identity-strip"][data-part="text"] {
+.hub-scope-identity-strip.hub-part-text {
   display: grid;
   align-content: center;
   min-width: 0;
 }
 
-[data-scope="identity-strip"]:is([data-part="profile"], [data-part="friend-code"]) {
+.hub-scope-identity-strip:is(.hub-part-profile, .hub-part-friend-code) {
   display: grid;
   min-width: 0;
   padding: 0;
@@ -932,43 +932,43 @@
   cursor: pointer;
 }
 
-[data-scope="identity-strip"][data-part="friend-code"] {
+.hub-scope-identity-strip.hub-part-friend-code {
   color: var(--hub-text-tertiary);
   font: 400 11px/14px var(--hub-font-mono);
   min-block-size: 14px;
   justify-items: start;
 }
 
-[data-scope="identity-strip"][data-part="friend-code"]:not(:disabled):hover {
+.hub-scope-identity-strip.hub-part-friend-code:not(:disabled):hover {
   color: var(--hub-accent-ink);
 }
 
-[data-scope="identity-strip"][data-part="friend-code"]:disabled {
+.hub-scope-identity-strip.hub-part-friend-code:disabled {
   cursor: default;
 }
 
-[data-scope="identity-strip"][data-part="name"] {
+.hub-scope-identity-strip.hub-part-name {
   color: var(--hub-text-primary);
 }
 
-[data-scope="identity-strip"][data-part="secondary"] {
+.hub-scope-identity-strip.hub-part-secondary {
   color: var(--hub-text-secondary);
 }
 
-[data-scope="identity-strip"][data-part="actions"] {
+.hub-scope-identity-strip.hub-part-actions {
   display: flex;
   gap: var(--hub-space-0-5);
 }
 
 /* The nav drawer's scrim (below 900 px). */
-[data-scope="shell"][data-part="nav-scrim"] {
+.hub-scope-shell.hub-part-nav-scrim {
   display: none;
 }
 
 /* ---------------------------------------------------------------------- */
 /* Stage (9.6): the query container the Settings picker keys on. */
 
-[data-scope="shell"][data-part="stage"] {
+.hub-scope-shell.hub-part-stage {
   grid-area: stage;
   container: hub-stage / inline-size;
   position: relative;
@@ -984,19 +984,19 @@
   outline: none;
 }
 
-[data-scope="shell"][data-part="stage-header"] {
+.hub-scope-shell.hub-part-stage-header {
   display: flex;
   align-items: center;
   min-width: 0;
 }
 
 /* Space channel headers span both columns; panel content starts below that shared row. */
-[data-scope="shell"][data-part="root"][data-channel-header-span]
-  [data-scope="shell"][data-part="context"][data-state="docked"] {
+.hub-scope-shell.hub-part-root[data-channel-header-span]
+  .hub-scope-shell.hub-part-context[data-state="docked"] {
   margin-block-start: var(--hub-channel-header-offset, 0px);
 }
 
-[data-scope="shell"][data-part="stage-header-end"] {
+.hub-scope-shell.hub-part-stage-header-end {
   display: flex;
   margin-inline-start: auto;
   padding: var(--hub-space-2);
@@ -1011,26 +1011,26 @@
  * (MC2 finding 2). `min-block-size` keeps every existing one-line notice
  * pixel-identical (its content already fits the floor) while letting a
  * taller one grow to fit instead of clipping. */
-[data-scope="shell"][data-part="notice"] {
+.hub-scope-shell.hub-part-notice {
   display: grid;
   align-items: center;
   min-width: 0;
 }
 
-[data-scope="shell"][data-part="notice"][data-reserved] {
+.hub-scope-shell.hub-part-notice[data-reserved] {
   min-block-size: calc(var(--hub-control-xl) + 2 * var(--hub-space-2));
   padding: var(--hub-space-2) var(--hub-space-3);
   overflow: hidden;
 }
 
-[data-scope="shell"][data-part="stage-content"] {
+.hub-scope-shell.hub-part-stage-content {
   min-width: 0;
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
 }
 
-[data-scope="shell"][data-part="route-state"] {
+.hub-scope-shell.hub-part-route-state {
   display: grid;
   place-items: center;
   min-height: 100%;
@@ -1039,18 +1039,18 @@
 }
 
 /* A failure of the shell itself fills the window, under the window strip. */
-[data-scope="shell"][data-part="window-frame"] {
+.hub-scope-shell.hub-part-window-frame {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   min-height: 100vh;
   background: var(--hub-bg-window);
 }
 
-[data-scope="shell"][data-part="route-state"] > [data-scope="callout"] {
+.hub-scope-shell.hub-part-route-state > .hub-scope-callout {
   max-width: 560px;
 }
 
-[data-scope="shell"][data-part="route-error-code"] {
+.hub-scope-shell.hub-part-route-error-code {
   display: block;
   margin-block-start: var(--hub-space-2);
   color: var(--hub-text-tertiary);
@@ -1061,7 +1061,7 @@
 /* Context column (7.7, 9.6): the width is the experience's, then the user's
  * session-only resize; never the content's. */
 
-[data-scope="shell"][data-part="context"] {
+.hub-scope-shell.hub-part-context {
   grid-area: context;
   position: relative;
   z-index: var(--hub-layer-shell);
@@ -1069,30 +1069,30 @@
   min-height: 0;
 }
 
-[data-scope="shell"][data-part="context"][data-state="released"] {
+.hub-scope-shell.hub-part-context[data-state="released"] {
   display: none;
 }
 
-[data-scope="shell"][data-part="context"] > [data-scope="sheet"][data-part="content"] {
+.hub-scope-shell.hub-part-context > .hub-scope-sheet.hub-part-content {
   width: var(--hub-sheet-width, var(--hub-layout-aside-w));
   overflow: hidden;
   border-radius: var(--hub-radius-panel);
   box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
 }
 
-[data-scope="shell"][data-part="context-content"] {
+.hub-scope-shell.hub-part-context-content {
   display: grid;
   min-height: 0;
 }
 
-[data-scope="shell"][data-part="context-slot"] {
+.hub-scope-shell.hub-part-context-slot {
   display: contents;
 }
 
 /* ---------------------------------------------------------------------- */
 /* Shell-level default decor. */
 
-[data-scope="space-header"][data-part="root"] {
+.hub-scope-space-header.hub-part-root {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1101,7 +1101,7 @@
   padding-inline: var(--hub-space-4);
 }
 
-[data-scope="space-header"][data-part="code"] {
+.hub-scope-space-header.hub-part-code {
   display: grid;
   place-items: center;
   flex: none;
@@ -1112,93 +1112,93 @@
   background: var(--hub-accent);
 }
 
-[data-scope="space-header"][data-part="name"] {
+.hub-scope-space-header.hub-part-name {
   flex: 1 1 auto;
   color: var(--hub-text-primary);
 }
 
 /* The counts take their own line under the name. */
-[data-scope="space-header"][data-part="facts"] {
+.hub-scope-space-header.hub-part-facts {
   flex: 1 0 100%;
   margin: 0;
   color: var(--hub-text-secondary);
 }
 
-[data-scope="link-map"][data-part="root"] {
+.hub-scope-link-map.hub-part-root {
   margin: 0;
 }
 
-[data-scope="link-map"][data-part="drawing"] {
+.hub-scope-link-map.hub-part-drawing {
   display: block;
   width: 100%;
   height: auto;
   overflow: visible;
 }
 
-[data-scope="link-map"][data-part="edge"] {
+.hub-scope-link-map.hub-part-edge {
   stroke: var(--hub-link-direct);
   stroke-width: 1.5;
 }
 
-[data-scope="link-map"][data-part="edge"][data-path="relayed"] {
+.hub-scope-link-map.hub-part-edge[data-path="relayed"] {
   stroke: var(--hub-link-relay);
   stroke-dasharray: 4 4;
 }
 
-[data-scope="link-map"][data-part="edge"][data-path="connecting"] {
+.hub-scope-link-map.hub-part-edge[data-path="connecting"] {
   stroke: var(--hub-link-unknown);
   stroke-dasharray: 2 4;
 }
 
 /* A link that reports no path (a device): a plain neutral line, claiming nothing. */
-[data-scope="link-map"][data-part="edge"][data-path="unknown"] {
+.hub-scope-link-map.hub-part-edge[data-path="unknown"] {
   stroke: var(--hub-link-unknown);
 }
 
-[data-scope="link-map"][data-part="node"] circle {
+.hub-scope-link-map.hub-part-node circle {
   fill: var(--hub-surface-raised);
   stroke: var(--hub-line-strong);
   stroke-width: 1.5;
 }
 
-[data-scope="link-map"][data-part="node"][data-kind="self"] circle {
+.hub-scope-link-map.hub-part-node[data-kind="self"] circle {
   fill: var(--hub-accent);
   stroke: var(--hub-accent-pressed);
 }
 
 /* One of your own devices: ringed in the accent, the colour of you. */
-[data-scope="link-map"][data-part="node"][data-kind="device"] circle {
+.hub-scope-link-map.hub-part-node[data-kind="device"] circle {
   stroke: var(--hub-accent);
 }
 
-[data-scope="link-map"][data-part="node"][data-state="revoked"] circle,
-[data-scope="link-map"][data-part="node"][data-state="inactive"] circle {
+.hub-scope-link-map.hub-part-node[data-state="revoked"] circle,
+.hub-scope-link-map.hub-part-node[data-state="inactive"] circle {
   fill: var(--hub-surface-sunken);
   stroke: var(--hub-line-subtle);
 }
 
-[data-scope="link-map"][data-part="node"][data-state="conflict"] circle {
+.hub-scope-link-map.hub-part-node[data-state="conflict"] circle {
   stroke: var(--hub-danger);
 }
 
-[data-scope="link-map"][data-part="node"][data-focused] circle {
+.hub-scope-link-map.hub-part-node[data-focused] circle {
   stroke: var(--hub-focus-ring);
   stroke-width: 2;
 }
 
-[data-scope="link-map"][data-part="node"] text {
+.hub-scope-link-map.hub-part-node text {
   fill: var(--hub-text-secondary);
   font: var(--hub-type-micro);
 }
 
-[data-scope="voice-stage-decor"][data-part="root"] {
+.hub-scope-voice-stage-decor.hub-part-root {
   position: absolute;
   inset: 0;
   z-index: var(--hub-layer-local-behind);
   background: var(--hub-surface-sunken);
 }
 
-[data-scope="home-hero"][data-part="root"] {
+.hub-scope-home-hero.hub-part-root {
   position: relative;
   isolation: isolate;
   display: grid;
@@ -1208,25 +1208,25 @@
   border-radius: var(--hub-radius-panel);
 }
 
-[data-scope="home-hero"][data-part="art"] {
+.hub-scope-home-hero.hub-part-art {
   position: absolute;
   inset: 0;
   z-index: var(--hub-layer-local-behind);
   background: var(--hub-surface-sunken);
 }
 
-[data-scope="home-hero"][data-part="content"] {
+.hub-scope-home-hero.hub-part-content {
   display: flex;
   align-items: center;
   gap: var(--hub-space-3);
   padding: var(--hub-space-5);
 }
 
-[data-scope="home-hero"][data-part="name"] {
+.hub-scope-home-hero.hub-part-name {
   color: var(--hub-text-primary);
 }
 
-[data-scope="onboarding-stage"][data-part="root"] {
+.hub-scope-onboarding-stage.hub-part-root {
   position: fixed;
   inset: 0;
   isolation: isolate;
@@ -1235,14 +1235,14 @@
   overflow: auto;
 }
 
-[data-scope="onboarding-stage"][data-part="backdrop"] {
+.hub-scope-onboarding-stage.hub-part-backdrop {
   position: fixed;
   inset: 0;
   z-index: var(--hub-layer-local-behind);
   background: var(--hub-bg-window);
 }
 
-[data-scope="onboarding-stage"][data-part="content"] {
+.hub-scope-onboarding-stage.hub-part-content {
   width: min(100%, 560px);
   padding: var(--hub-space-6);
 }
@@ -1255,7 +1255,7 @@
 
 /* The keyboard shortcuts dialog. When its rows run past the window, soft
  * shadows at the scrolling edges say there is more (covered at the ends). */
-[data-shell-dialog="shortcuts"] [data-scope="dialog"][data-part="body"] {
+[data-shell-dialog="shortcuts"] .hub-scope-dialog.hub-part-body {
   background:
     linear-gradient(var(--hub-surface-overlay-solid) 30%, transparent) top / 100% var(--hub-space-6) no-repeat local,
     linear-gradient(transparent, var(--hub-surface-overlay-solid) 70%) bottom / 100% var(--hub-space-6) no-repeat local,
@@ -1263,41 +1263,41 @@
     linear-gradient(transparent, color-mix(in srgb, var(--hub-text-primary) 28%, transparent)) bottom / 100% var(--hub-space-3) no-repeat scroll;
 }
 
-[data-scope="shortcuts"][data-part="groups"] {
+.hub-scope-shortcuts.hub-part-groups {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--hub-space-6);
   padding-block-end: var(--hub-space-4);
 }
 
-[data-scope="shortcuts"][data-part="group"] {
+.hub-scope-shortcuts.hub-part-group {
   display: grid;
   align-content: start;
   gap: var(--hub-space-2);
 }
 
-[data-scope="shortcuts"][data-part="group-title"] {
+.hub-scope-shortcuts.hub-part-group-title {
   color: var(--hub-text-secondary);
 }
 
-[data-scope="shortcuts"][data-part="list"] {
+.hub-scope-shortcuts.hub-part-list {
   display: grid;
   gap: var(--hub-space-1-5);
 }
 
-[data-scope="shortcuts"][data-part="row"] {
+.hub-scope-shortcuts.hub-part-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--hub-space-3);
 }
 
-[data-scope="shortcuts"][data-part="row"] dd {
+.hub-scope-shortcuts.hub-part-row dd {
   flex: none;
 }
 
 @container hub-stage (width < 560px) {
-  [data-scope="shortcuts"][data-part="groups"] {
+  .hub-scope-shortcuts.hub-part-groups {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -1306,45 +1306,45 @@
 /* Responsive behaviour (9.8): container queries on the shell. */
 
 @container hub-shell (width >= 1920px) {
-  [data-scope="shell"][data-part="layout"] {
+  .hub-scope-shell.hub-part-layout {
     --_nav-w: calc(var(--hub-layout-nav-w) + 20px);
   }
-  [data-scope="shell"][data-part="context"] > [data-scope="sheet"][data-part="content"] {
+  .hub-scope-shell.hub-part-context > .hub-scope-sheet.hub-part-content {
     width: var(--hub-sheet-width, calc(var(--hub-layout-aside-w) + 40px));
   }
 }
 
 @container hub-shell (width < 1280px) and (width >= 1024px) {
-  [data-scope="shell"][data-part="layout"] {
+  .hub-scope-shell.hub-part-layout {
     --_nav-w: 256px;
   }
 }
 
 @container hub-shell (width < 1024px) {
-  [data-scope="shell"][data-part="layout"] {
+  .hub-scope-shell.hub-part-layout {
     --_nav-w: 232px;
   }
-  [data-scope="search-pill"][data-part="root"] {
+  .hub-scope-search-pill.hub-part-root {
     flex: none;
     justify-content: center;
     width: var(--hub-control-sm);
     min-width: 0;
     padding: 0;
   }
-  [data-scope="search-pill"]:is([data-part="placeholder"], [data-part="kbd"]) {
+  .hub-scope-search-pill:is(.hub-part-placeholder, .hub-part-kbd) {
     display: none;
   }
-  [data-scope="status-pill"][data-part="label"] {
+  .hub-scope-status-pill.hub-part-label {
     display: none;
   }
 }
 
 /* Below 900 px the nav column is a drawer from the start edge. */
 @container hub-shell (width < 900px) {
-  [data-scope="shell"][data-part="layout"] {
+  .hub-scope-shell.hub-part-layout {
     grid-template-columns: var(--hub-layout-gutter) 0 0 minmax(0, 1fr) 0 0 var(--hub-layout-gutter);
   }
-  [data-scope="shell"][data-part="nav"] {
+  .hub-scope-shell.hub-part-nav {
     grid-area: 2 / 1 / 4 / -1;
     z-index: var(--hub-layer-sticky);
     width: min(320px, calc(100% - var(--hub-space-12)));
@@ -1355,16 +1355,16 @@
       visibility var(--hub-motion-instant) linear var(--hub-motion-instant);
   }
   /* The drawer covers the stage: it is opaque in every look. */
-  [data-scope="shell"][data-part="nav-surface"] {
+  .hub-scope-shell.hub-part-nav-surface {
     background: var(--hub-surface-overlay-solid);
   }
-  [data-scope="shell"][data-part="nav"][data-drawer="closed"] {
+  .hub-scope-shell.hub-part-nav[data-drawer="closed"] {
     visibility: hidden;
     transform: translateX(calc(-100% - var(--hub-layout-gutter)));
     transition: transform var(--hub-motion-route) var(--hub-ease-standard),
       visibility var(--hub-motion-instant) linear var(--hub-motion-route);
   }
-  [data-scope="shell"][data-part="nav-scrim"] {
+  .hub-scope-shell.hub-part-nav-scrim {
     grid-area: 2 / 1 / 4 / -1;
     z-index: var(--hub-layer-sticky);
     display: block;
@@ -1372,17 +1372,17 @@
     opacity: 1;
     transition: opacity var(--hub-motion-route) var(--hub-ease-standard);
   }
-  [data-scope="shell"][data-part="nav-scrim"][data-state="closed"] {
+  .hub-scope-shell.hub-part-nav-scrim[data-state="closed"] {
     opacity: 0;
     pointer-events: none;
   }
 }
 
-:root[data-hub-motion="reduced"] [data-scope="shell"][data-part="nav"] {
+:root[data-hub-motion="reduced"] .hub-scope-shell.hub-part-nav {
   transition-property: opacity, visibility;
 }
 
-:root[data-hub-motion="reduced"] [data-scope="shell"][data-part="nav"][data-drawer="closed"] {
+:root[data-hub-motion="reduced"] .hub-scope-shell.hub-part-nav[data-drawer="closed"] {
   opacity: 0;
   transform: none;
 }

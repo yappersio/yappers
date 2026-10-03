@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../../ui/anatomy";
 // Pixel City's skyline (design-system 4.5 "Skyline", 9.5; the mockup's
 // `.lm`): every Space is its landmark's sprite standing on the fisheye
 // horizon, 96 px apart from x 316, with its name on a sign below (the
@@ -119,7 +120,7 @@ function LandmarkArt({ sprite }: { sprite: LandmarkSprite }) {
   const ref = useRef<HTMLSpanElement>(null);
   useLitCells(ref);
   return (
-    <span ref={ref} data-scope="switcher" data-part="thumb">
+    <span ref={ref} data-scope="switcher" data-part="thumb" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb">
       <PixelSprite sprite={sprite} />
     </span>
   );
@@ -132,7 +133,7 @@ function LandmarkArt({ sprite }: { sprite: LandmarkSprite }) {
 function IconChip({ spaceId }: { spaceId: string }) {
   const url = useSpaceIconUrl(spaceId);
   if (url === null) return null;
-  return <img data-scope="switcher" data-part="icon" src={url} alt="" draggable={false} />;
+  return <img data-scope="switcher" data-part="icon" src={url} alt="" draggable={false} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-icon" />;
 }
 
 function LiveBars() {
@@ -148,7 +149,7 @@ function LiveBars() {
     ),
   );
   return (
-    <span ref={ref} data-scope="switcher" data-part="voice" aria-hidden="true">
+    <span ref={ref} data-scope="switcher" data-part="voice" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-voice">
       <i />
       <i />
       <i />
@@ -204,10 +205,10 @@ function Beacon({ rise }: { rise: boolean }) {
       ref={frame}
       data-scope="switcher"
       data-part="beacon"
-      aria-hidden="true"
+      aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-beacon"
     >
-      <span ref={column} data-scope="switcher" data-part="beacon-column">
-        <span ref={bands} data-scope="switcher" data-part="beacon-bands">
+      <span ref={column} data-scope="switcher" data-part="beacon-column" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-beacon-column">
+        <span ref={bands} data-scope="switcher" data-part="beacon-bands" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-beacon-bands">
           <i data-band="3" />
           <i data-band="2" />
           <i data-band="1" />
@@ -241,29 +242,31 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
       const button = (
         <button
           type="button"
-          data-scope="switcher"
-          data-part="item"
-          data-syncing={item.syncing === null ? undefined : ""}
-          data-refreshing={item.refreshing ? "" : undefined}
-          {...bindings}
+          {...anatomyProps("button", {
+"data-scope": "switcher",
+"data-part": "item",
+"data-syncing": item.syncing === null ? undefined : "",
+"data-refreshing": item.refreshing ? "" : undefined,
+...(bindings)
+})}
           ref={(node) => {
             bindings.ref(node);
             if (node !== null) setAnchor(node);
           }}
         >
-          <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
+          <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb-frame">
             <SpaceLandmark item={item} />
             {!current && mentions !== null && (
-              <span data-scope="switcher" data-part="badge" data-kind="count" data-type="badge">
+              <span data-scope="switcher" data-part="badge" data-kind="count" data-type="badge" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge">
                 {formatCount(mentions)}
               </span>
             )}
             {item.voiceLive === true && <LiveBars />}
           </span>
-          <span data-scope="switcher" data-part="label" aria-hidden="true" lang={userTextLang(item.name)}>
-            {unread && <i data-scope="switcher" data-part="dot" />}
+          <span data-scope="switcher" data-part="label" aria-hidden="true" lang={userTextLang(item.name)} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-label">
+            {unread && <i data-scope="switcher" data-part="dot" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-dot" />}
             <IconChip spaceId={item.spaceId} />
-            <span data-scope="switcher" data-part="name">
+            <span data-scope="switcher" data-part="name" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-name">
               {item.name}
             </span>
           </span>
@@ -278,19 +281,24 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
     case "group":
       return (
         <HubTooltip content={<span lang={userTextLang(item.label)}>{item.label}</span>}>
-          <button type="button" data-scope="switcher" data-part="item" data-folder=""
-            style={folderTintStyle(item.folderId)} {...bindings}>
-            <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
-              <span data-scope="switcher" data-part="thumb" data-glyph="">
+          <button type="button" {...anatomyProps("button", {
+"data-scope": "switcher",
+"data-part": "item",
+"data-folder": "",
+"style": folderTintStyle(item.folderId),
+...(bindings)
+})}>
+            <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb-frame">
+              <span data-scope="switcher" data-part="thumb" data-glyph="" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb">
                 <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={18} spaces={item.children} />
               </span>
             </span>
-            <span data-scope="switcher" data-part="label" aria-hidden="true" lang={userTextLang(item.label)}>
-              <span data-scope="switcher" data-part="name">
+            <span data-scope="switcher" data-part="label" aria-hidden="true" lang={userTextLang(item.label)} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-label">
+              <span data-scope="switcher" data-part="name" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-name">
                 {item.label}
               </span>
               {item.unread !== null && item.unread > 0 && (
-                <b data-scope="switcher" data-part="count" data-numeric="">
+                <b data-scope="switcher" data-part="count" data-numeric="" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-count">
                   {formatCount(item.unread)}
                 </b>
               )}
@@ -302,12 +310,16 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
     case "join":
       return (
         <HubTooltip content={bindings["aria-label"]}>
-          <button type="button" data-scope="switcher" data-part="item" {...bindings}>
-            <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
+          <button type="button" {...anatomyProps("button", {
+"data-scope": "switcher",
+"data-part": "item",
+...(bindings)
+})}>
+            <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb-frame">
               <LandmarkArt sprite={item.kind === "create" ? CRANE : DOOR} />
             </span>
-            <span data-scope="switcher" data-part="label" aria-hidden="true">
-              <span data-scope="switcher" data-part="name">
+            <span data-scope="switcher" data-part="label" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-label">
+              <span data-scope="switcher" data-part="name" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-name">
                 {item.kind === "create" ? text.create : text.join}
               </span>
             </span>
@@ -405,17 +417,17 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         data-orientation={orientation}
         data-status={status}
         data-scroller=""
-        style={{ "--pixel-street-w": `${width}px` } as CSSProperties}
+        style={{ "--pixel-street-w": `${width}px` } as CSSProperties} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-list"
       >
         {status === "loading" &&
           Array.from({ length: SKELETON_ITEMS }, (_, index) => (
-            <li key={`skeleton-${index}`} data-scope="switcher" data-part="entry" data-kind="skeleton" aria-hidden="true">
+            <li key={`skeleton-${index}`} data-scope="switcher" data-part="entry" data-kind="skeleton" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
               <HubSkeleton shape="rect" width="short" />
             </li>
           ))}
         {status === "error" && (
-          <li data-scope="switcher" data-part="entry" data-kind="error" role="alert">
-            <span data-scope="switcher" data-part="error" data-type="caption">
+          <li data-scope="switcher" data-part="entry" data-kind="error" role="alert" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
+            <span data-scope="switcher" data-part="error" data-type="caption" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-error">
               {messages.shell.switcher.error}
             </span>
             <HubButton size="xs" variant="ghost" onClick={props.onRetry}>
@@ -436,7 +448,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
               data-index={index}
               data-centre={x}
               data-current={item.id === currentId ? "" : undefined}
-              style={style}
+              style={style} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry"
             >
               {item.id === currentId && <Beacon rise={settled.current} />}
               <SwitcherEntry props={props} index={index} />
@@ -449,13 +461,13 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
           data-scope="switcher"
           data-part="actions"
           data-orientation={orientation}
-          style={{ "--pixel-street-w": `${width}px`, "--pixel-actions-w": `${pinned.width}px` } as CSSProperties}
+          style={{ "--pixel-street-w": `${width}px`, "--pixel-actions-w": `${pinned.width}px` } as CSSProperties} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-actions"
         >
           {actions.map((index, position) => {
             const x = pinned.xs[position];
             const style = { "--_x": `${x}px`, "--_horizon": `${baseOf(start + width + x)}px` } as CSSProperties;
             return (
-              <li key={items[index].id} data-scope="switcher" data-part="entry" data-kind={items[index].kind} data-index={index} style={style}>
+              <li key={items[index].id} data-scope="switcher" data-part="entry" data-kind={items[index].kind} data-index={index} style={style} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
                 <SwitcherEntry props={props} index={index} />
               </li>
             );

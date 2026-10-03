@@ -58,9 +58,15 @@ export function PeopleNav({
 
   return (
     <NavSlot label={text.title}>
-      <div data-scope="people-nav" data-part="root">
-        <div data-scope="people-nav" data-part="header">
-          <h2 data-scope="people-nav" data-part="section-title" data-type="section-label">
+      <div data-scope="people-nav" data-part="root"
+        className="hub-has-scope hub-scope-people-nav hub-has-part hub-part-root"
+      >
+        <div data-scope="people-nav" data-part="header"
+          className="hub-has-scope hub-scope-people-nav hub-has-part hub-part-header"
+        >
+          <h2 data-scope="people-nav" data-part="section-title" data-type="section-label"
+            className="hub-has-scope hub-scope-people-nav hub-has-part hub-part-section-title"
+          >
             {text.title}
           </h2>
           <HubIconButton
@@ -73,17 +79,23 @@ export function PeopleNav({
           />
         </div>
         {profile === null && (
-          <p data-scope="people-nav" data-part="note" data-type="caption">
+          <p data-scope="people-nav" data-part="note" data-type="caption"
+            className="hub-has-scope hub-scope-people-nav hub-has-part hub-part-note"
+          >
             {text.profileRequiredForRequest}
           </p>
         )}
-        <ul data-scope="people-nav" data-part="collections" aria-label={text.title}>
+        <ul data-scope="people-nav" data-part="collections" aria-label={text.title}
+          className="hub-has-scope hub-scope-people-nav hub-has-part hub-part-collections"
+        >
           {collections.map(([value, label]) => {
             const Icon = COLLECTION_ICON[value];
             const selected = active === value;
             const count = counts[value];
             return (
-              <li key={value} data-scope="people-nav" data-part="item">
+              <li key={value} data-scope="people-nav" data-part="item"
+                className="hub-has-scope hub-scope-people-nav hub-has-part hub-part-item"
+              >
                 <button
                   type="button"
                   data-scope="nav-item"
@@ -91,15 +103,22 @@ export function PeopleNav({
                   data-selected={selected ? "" : undefined}
                   aria-current={selected ? "true" : undefined}
                   onClick={() => onSelectCollection(value)}
+                  className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-root"
                 >
-                  <span data-scope="nav-item" data-part="icon" aria-hidden="true">
+                  <span data-scope="nav-item" data-part="icon" aria-hidden="true"
+                    className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-icon"
+                  >
                     <Icon size={17} />
                   </span>
-                  <span data-scope="nav-item" data-part="label" data-type="nav-item">
+                  <span data-scope="nav-item" data-part="label" data-type="nav-item"
+                    className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-label"
+                  >
                     {label}
                   </span>
                   {count > 0 && (
-                    <span data-scope="nav-item" data-part="meta">
+                    <span data-scope="nav-item" data-part="meta"
+                      className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-meta"
+                    >
                       <HubBadge
                         kind={value === "pending" ? "attention" : "count"}
                         tone={value === "pending" ? "warning" : "neutral"}
@@ -114,11 +133,15 @@ export function PeopleNav({
           })}
         </ul>
         <FriendCodeCard accountId={accountId} compact />
-        <div data-scope="people-nav" data-part="invite" aria-label={text.friendInvite}>
+        <div data-scope="people-nav" data-part="invite" aria-label={text.friendInvite}
+          className="hub-has-scope hub-scope-people-nav hub-has-part hub-part-invite"
+        >
           {friendInvite === null ? (
             // The long ticket is only the short code's fallback: when it is missing, one quiet
             // line says so, with a compact retry beside it -- never a standing button.
-            <p data-scope="people-nav" data-part="invite-note" data-type="caption">
+            <p data-scope="people-nav" data-part="invite-note" data-type="caption"
+              className="hub-has-scope hub-scope-people-nav hub-has-part hub-part-invite-note"
+            >
               <span>{text.friendInviteUnavailable}</span>
               <HubButton
                 type="button"

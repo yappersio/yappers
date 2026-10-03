@@ -265,10 +265,18 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
   useGlassClip(root, route, !running);
 
   return (
-    <div ref={root} data-scope="world" data-part="root" data-route={route} data-decor="" aria-hidden="true">
-      <div ref={slotA} data-scope="world" data-part="slot" />
-      <div ref={slotB} data-scope="world" data-part="slot" />
-      <div data-scope="world" data-part="vignette" />
+    <div ref={root} data-scope="world" data-part="root" data-route={route} data-decor="" aria-hidden="true"
+      className="hub-has-scope hub-scope-world hub-has-part hub-part-root"
+    >
+      <div ref={slotA} data-scope="world" data-part="slot"
+        className="hub-has-scope hub-scope-world hub-has-part hub-part-slot"
+      />
+      <div ref={slotB} data-scope="world" data-part="slot"
+        className="hub-has-scope hub-scope-world hub-has-part hub-part-slot"
+      />
+      <div data-scope="world" data-part="vignette"
+        className="hub-has-scope hub-scope-world hub-has-part hub-part-vignette"
+      />
     </div>
   );
 }
@@ -350,5 +358,7 @@ export function NightPlace({
     if (view === null || !live || flying) return undefined;
     return runLoops(view, { drift: "static", beacon: modes.beacon, transient: trails ? modes.transient : "hidden" });
   }, [flying, live, modes, trails, view]);
-  return <div ref={box} data-scope="night-place" data-part="box" data-use={use} aria-hidden="true" />;
+  return <div ref={box} data-scope="night-place" data-part="box" data-use={use} aria-hidden="true"
+    className="hub-has-scope hub-scope-night-place hub-has-part hub-part-box"
+  />;
 }

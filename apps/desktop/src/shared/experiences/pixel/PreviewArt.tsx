@@ -38,6 +38,7 @@ export function PreviewArt({ look }: { look: LookId }) {
       viewBox="0 0 240 150"
       preserveAspectRatio="xMidYMid slice"
       shapeRendering="crispEdges"
+      className="hub-has-scope hub-scope-preview-art hub-has-part hub-part-root"
     >
       <rect x="0" y="0" width="240" height="14" style={fill("--hub-surface-chrome-solid")} />
       <rect x="0" y="4" width="240" height="4" style={fill("--hub-accent", 0.35)} />

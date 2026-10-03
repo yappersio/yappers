@@ -27,9 +27,15 @@ export function ScopedSpaceDeleteZone({
   const headingId = useId();
   const start = useScopedSpaceDelete({ spaceId, name: spaceName }, guard);
   return (
-    <section data-scope="space-settings" data-part="danger-zone" aria-labelledby={headingId}>
-      <div data-scope="space-settings" data-part="setting">
-        <span data-scope="space-settings" data-part="setting-text">
+    <section data-scope="space-settings" data-part="danger-zone" aria-labelledby={headingId}
+      className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-danger-zone"
+    >
+      <div data-scope="space-settings" data-part="setting"
+        className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-setting"
+      >
+        <span data-scope="space-settings" data-part="setting-text"
+          className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-setting-text"
+        >
           <b id={headingId}>{manage.deleteSpaceHeading}</b>
           <span>{manage.deleteSpaceHint}</span>
         </span>

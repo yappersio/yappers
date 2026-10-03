@@ -47,6 +47,7 @@ export const IconOption = memo(function IconOption({
       onFocus={() => onFocusOption(id, def.name)}
       onBlur={onBlurOption}
       onPointerEnter={() => onHint(def.name)}
+      className="hub-has-scope hub-scope-icon-picker hub-has-part hub-part-option"
     >
       <GameIconSvg id={id} def={def} size={ICON_SIZE} />
     </button>

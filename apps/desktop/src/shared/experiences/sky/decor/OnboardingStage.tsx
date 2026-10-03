@@ -75,26 +75,41 @@ export function OnboardingStage({ step, place, children }: OnboardingStageProps)
   const driftBuild = useCallback((element: Element) => driftAnimations([element], 1.03), []);
   useAmbientLoop("scene", drift, driftBuild);
   return (
-    <div data-scope="onboarding-stage" data-part="root" data-step={step}>
-      <div data-scope="onboarding-stage" data-part="backdrop" data-decor="" aria-hidden="true">
-        <div ref={drift} data-scope="world" data-part="world-layer">
-          <canvas ref={canvas} data-scope="onboarding-stage" data-part="world" />
+    <div data-scope="onboarding-stage" data-part="root" data-step={step}
+      className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-root"
+    >
+      <div data-scope="onboarding-stage" data-part="backdrop" data-decor="" aria-hidden="true"
+        className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-backdrop"
+      >
+        <div ref={drift} data-scope="world" data-part="world-layer"
+          className="hub-has-scope hub-scope-world hub-has-part hub-part-world-layer"
+        >
+          <canvas ref={canvas} data-scope="onboarding-stage" data-part="world"
+            className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-world"
+          />
         </div>
-        <div ref={shadows} data-scope="world" data-part="shadows">
+        <div ref={shadows} data-scope="world" data-part="shadows"
+          className="hub-has-scope hub-scope-world hub-has-part hub-part-shadows"
+        >
           {CLOUD_SHADOWS.slice(0, 2).map((shadow) => (
             <i
               key={shadow.y}
               data-scope="world"
               data-part="shadow"
               style={{ top: `${shadow.y}px`, width: `${shadow.w}px`, height: `${shadow.w * 0.42}px` }}
+              className="hub-has-scope hub-scope-world hub-has-part hub-part-shadow"
             />
           ))}
         </div>
-        <div data-scope="world" data-part="light" />
+        <div data-scope="world" data-part="light"
+          className="hub-has-scope hub-scope-world hub-has-part hub-part-light"
+        />
         {look === "sky-light" && !forced && <Flock key={`flock-${width}`} width={width} />}
         {!forced && <AmbientLoop key={`shadows-${width}`} layer="decor" target={shadows} build={shadowLoops(width)} />}
       </div>
-      <div data-scope="onboarding-stage" data-part="content">
+      <div data-scope="onboarding-stage" data-part="content"
+        className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-content"
+      >
         {children}
       </div>
     </div>

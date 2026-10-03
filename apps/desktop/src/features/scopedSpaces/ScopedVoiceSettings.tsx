@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../shared/ui/anatomy";
 import { Settings2, SlidersHorizontal } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
 
@@ -166,9 +167,9 @@ export function ScopedVoiceSettingsControls({
         : text.globalShortcutHint;
 
   return (
-    <div data-scope="voice-settings" data-part="root">
+    <div data-scope="voice-settings" data-part="root" className="hub-has-scope hub-scope-voice-settings hub-has-part hub-part-root">
       {devicesStatus === "error" && devicesErrorCode !== null && (
-        <p data-scope="voice-settings" data-part="error" role="alert">
+        <p data-scope="voice-settings" data-part="error" role="alert" className="hub-has-scope hub-scope-voice-settings hub-has-part hub-part-error">
           {messages.scopedSpaces.errorMessage(devicesErrorCode)}
         </p>
       )}
@@ -192,7 +193,7 @@ export function ScopedVoiceSettingsControls({
       <div
         data-scope="voice-settings"
         data-part="key-row"
-        data-state={pushToTalk ? "enabled" : "disabled"}
+        data-state={pushToTalk ? "enabled" : "disabled"} className="hub-has-scope hub-scope-voice-settings hub-has-part hub-part-key-row"
       >
         <HubField
           label={text.pushToTalkKey}
@@ -222,7 +223,7 @@ export function ScopedVoiceSettingsControls({
         />
       </div>
       {errorCode !== null && (
-        <p data-scope="voice-settings" data-part="error" role="alert">
+        <p data-scope="voice-settings" data-part="error" role="alert" className="hub-has-scope hub-scope-voice-settings hub-has-part hub-part-error">
           {messages.scopedSpaces.errorMessage(errorCode)}
         </p>
       )}
@@ -257,23 +258,25 @@ export function ScopedVoiceSettingsPopover({
       trigger={{
         render: (props) => (
           <button
-            {...props}
-            tabIndex={tabIndex}
-            className="hub-icon-button"
-            data-scope="icon-button"
-            data-part="root"
-            data-size="md"
-            data-tone="neutral"
-            data-voice-part={part}
-            aria-label={text.settings}
+            {...anatomyProps("button", {
+...(props),
+"tabIndex": tabIndex,
+"className": "hub-icon-button",
+"data-scope": "icon-button",
+"data-part": "root",
+"data-size": "md",
+"data-tone": "neutral",
+"data-voice-part": part,
+"aria-label": text.settings
+})}
           >
-            <span data-scope="icon-button" data-part="icon" aria-hidden="true">
+            <span data-scope="icon-button" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-icon-button hub-has-part hub-part-icon">
               {children ?? (
                 <>
-                  <span data-scope="voice-settings" data-part="icon-sliders">
+                  <span data-scope="voice-settings" data-part="icon-sliders" className="hub-has-scope hub-scope-voice-settings hub-has-part hub-part-icon-sliders">
                     <SlidersHorizontal size={18} />
                   </span>
-                  <span data-scope="voice-settings" data-part="icon-gear">
+                  <span data-scope="voice-settings" data-part="icon-gear" className="hub-has-scope hub-scope-voice-settings hub-has-part hub-part-icon-gear">
                     <Settings2 size={18} />
                   </span>
                 </>

@@ -8,7 +8,7 @@
  * row and the day-and-night disclosure. Imported into hub.components by
  * styles/imports/p1a.css. Nothing here changes a box between states.
  */
-[data-scope="experience-picker"][data-part="root"] {
+.hub-scope-experience-picker.hub-part-root {
   container: hub-picker / inline-size;
   display: grid;
   gap: var(--hub-space-4);
@@ -21,12 +21,12 @@
  * 1024 px stage were 744 px wide and cut the third column off at 1920, and two of them left a gap
  * at 1060. The picker's own row now decides: as many columns as fit 200 px, each taking its share.
  */
-[data-scope="experience-picker"] [data-scope="choice-cards"][data-part="items"] {
+.hub-scope-experience-picker .hub-scope-choice-cards.hub-part-items {
   grid-template-columns: repeat(2, 240px);
   gap: var(--hub-space-3);
 }
 
-[data-scope="experience-picker"][data-variant="settings"] [data-scope="choice-cards"][data-part="items"] {
+.hub-scope-experience-picker[data-variant="settings"] .hub-scope-choice-cards.hub-part-items {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
 }
 
@@ -35,18 +35,18 @@
  * when narrower and the stage is at least 800 px high; one scrolling row with
  * snap when the stage (the viewport minus the 40 px strip) is under 620 px.
  */
-[data-scope="experience-picker"][data-variant="onboarding"] [data-scope="choice-cards"][data-part="items"] {
+.hub-scope-experience-picker[data-variant="onboarding"] .hub-scope-choice-cards.hub-part-items {
   grid-template-columns: repeat(3, 184px);
   justify-content: center;
 }
 
 @container hub-picker (max-width: 575.98px) {
-  [data-scope="experience-picker"][data-variant="onboarding"] [data-scope="choice-cards"][data-part="items"] {
+  .hub-scope-experience-picker[data-variant="onboarding"] .hub-scope-choice-cards.hub-part-items {
     grid-template-columns: repeat(2, 184px);
   }
 
   @media (max-height: 839.98px) {
-    [data-scope="experience-picker"][data-variant="onboarding"] [data-scope="choice-cards"][data-part="items"] {
+    .hub-scope-experience-picker[data-variant="onboarding"] .hub-scope-choice-cards.hub-part-items {
       grid-template-columns: none;
       grid-auto-flow: column;
       grid-auto-columns: 184px;
@@ -61,7 +61,7 @@
 }
 
 @media (max-height: 659.98px) {
-  [data-scope="experience-picker"][data-variant="onboarding"] [data-scope="choice-cards"][data-part="items"] {
+  .hub-scope-experience-picker[data-variant="onboarding"] .hub-scope-choice-cards.hub-part-items {
     grid-template-columns: none;
     grid-auto-flow: column;
     grid-auto-columns: 184px;
@@ -75,7 +75,7 @@
 }
 
 /* ---- card geometry: the preview flush at the top, then the text block ---- */
-[data-scope="experience-picker"] [data-scope="choice-cards"][data-part="item"] {
+.hub-scope-experience-picker .hub-scope-choice-cards.hub-part-item {
   grid-template-rows: auto auto auto;
   gap: 0;
   min-width: 0;
@@ -88,11 +88,11 @@
  * place) the preview would cover it, and outside the card a skin's clip-path
  * (Relay's cut corner) would cut it off.
  */
-[data-scope="experience-picker"] [data-scope="choice-cards"][data-part="selection"] {
+.hub-scope-experience-picker .hub-scope-choice-cards.hub-part-selection {
   z-index: var(--hub-layer-local-raised);
 }
 
-[data-scope="experience-picker"] [data-scope="choice-cards"][data-part="item-preview"] {
+.hub-scope-experience-picker .hub-scope-choice-cards.hub-part-item-preview {
   aspect-ratio: 8 / 5;
   border-radius: var(--hub-radius-lg) var(--hub-radius-lg) 0 0;
 }
@@ -101,65 +101,65 @@
  * The Day and Night tags ride on the preview, so the text block never moves;
  * over another look's art they take the badge pair, which is opaque.
  */
-[data-scope="experience-picker"] [data-scope="choice-cards"][data-part="item-tag"] {
+.hub-scope-experience-picker .hub-scope-choice-cards.hub-part-item-tag {
   position: absolute;
   inset-block-start: var(--hub-space-2);
   inset-inline-start: var(--hub-space-2);
 }
 
-[data-scope="experience-picker"] [data-scope="choice-cards"][data-part="item-tag"]:not(:empty) {
+.hub-scope-experience-picker .hub-scope-choice-cards.hub-part-item-tag:not(:empty) {
   background: var(--hub-badge-bg);
   color: var(--hub-badge-fg);
 }
 
-[data-scope="experience-picker"] [data-scope="choice-cards"][data-part="item-label"],
-[data-scope="experience-picker"] [data-scope="choice-cards"][data-part="item-description"] {
+.hub-scope-experience-picker .hub-scope-choice-cards.hub-part-item-label,
+.hub-scope-experience-picker .hub-scope-choice-cards.hub-part-item-description {
   display: grid;
   min-width: 0;
   padding-inline: var(--hub-space-3);
 }
 
-[data-scope="experience-picker"] [data-scope="choice-cards"][data-part="item-label"] {
+.hub-scope-experience-picker .hub-scope-choice-cards.hub-part-item-label {
   padding-block-start: var(--hub-space-3);
 }
 
-[data-scope="experience-picker"] [data-scope="choice-cards"][data-part="item-description"] {
+.hub-scope-experience-picker .hub-scope-choice-cards.hub-part-item-description {
   padding-block: var(--hub-space-1) var(--hub-space-3);
 }
 
 /* onboarding's compact text block: 60 px, two 22 px lines inside 8 px padding */
-[data-scope="experience-picker"][data-variant="onboarding"] [data-scope="choice-cards"][data-part="item"] {
+.hub-scope-experience-picker[data-variant="onboarding"] .hub-scope-choice-cards.hub-part-item {
   grid-template-rows: auto 30px 30px;
 }
 
-[data-scope="experience-picker"][data-variant="onboarding"] [data-scope="choice-cards"][data-part="item-label"],
-[data-scope="experience-picker"][data-variant="onboarding"] [data-scope="choice-cards"][data-part="item-description"] {
+.hub-scope-experience-picker[data-variant="onboarding"] .hub-scope-choice-cards.hub-part-item-label,
+.hub-scope-experience-picker[data-variant="onboarding"] .hub-scope-choice-cards.hub-part-item-description {
   align-content: center;
   padding-inline: var(--hub-space-2);
 }
 
-[data-scope="experience-picker"][data-variant="onboarding"] [data-scope="choice-cards"][data-part="item-label"] {
+.hub-scope-experience-picker[data-variant="onboarding"] .hub-scope-choice-cards.hub-part-item-label {
   padding-block: var(--hub-space-2) 0;
 }
 
-[data-scope="experience-picker"][data-variant="onboarding"] [data-scope="choice-cards"][data-part="item-description"] {
+.hub-scope-experience-picker[data-variant="onboarding"] .hub-scope-choice-cards.hub-part-item-description {
   padding-block: 0 var(--hub-space-2);
 }
 
 /* ---- the text: the name keeps its width, the scheme tag gives way first ---- */
-[data-scope="experience-picker"] [data-part="heading"] {
+.hub-scope-experience-picker .hub-part-heading {
   display: flex;
   align-items: baseline;
   gap: var(--hub-space-2);
   min-width: 0;
 }
 
-[data-scope="experience-picker"] [data-part="name"] {
+.hub-scope-experience-picker .hub-part-name {
   flex: none;
   max-width: 100%;
 }
 
-[data-scope="experience-picker"] [data-part="scheme-tag"] {
+.hub-scope-experience-picker .hub-part-scheme-tag {
   flex: 0 1 auto;
   min-width: 0;
   margin-inline-start: auto;
@@ -169,13 +169,13 @@
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="experience-picker"] [data-part="description"] {
+.hub-scope-experience-picker .hub-part-description {
   display: block;
   color: var(--hub-text-secondary);
 }
 
 /* ---- preview: the look's miniature over its backdrop (11.9) ---- */
-[data-scope="experience-picker"] [data-part="preview"] {
+.hub-scope-experience-picker .hub-part-preview {
   position: relative;
   display: block;
   width: 100%;
@@ -185,20 +185,20 @@
   isolation: isolate;
 }
 
-[data-scope="experience-picker"] [data-part="backdrop"] {
+.hub-scope-experience-picker .hub-part-backdrop {
   position: absolute;
   inset: 0;
   background: var(--hub-bg-window);
 }
 
-[data-scope="experience-picker"] [data-part="preview"] > [data-scope="preview-art"] {
+.hub-scope-experience-picker .hub-part-preview > .hub-scope-preview-art {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
 }
 
-[data-scope="experience-picker"] [data-part="accent"] {
+.hub-scope-experience-picker .hub-part-accent {
   position: absolute;
   inset: 0;
   overflow: clip;
@@ -206,7 +206,7 @@
 }
 
 /* ---- scheme row: reserved, so switching between its forms moves nothing ---- */
-[data-scope="experience-picker"] [data-part="scheme-row"] {
+.hub-scope-experience-picker .hub-part-scheme-row {
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
@@ -215,42 +215,42 @@
   block-size: var(--hub-control-md);
 }
 
-[data-scope="experience-picker"][data-variant="onboarding"] [data-part="scheme-row"] {
+.hub-scope-experience-picker[data-variant="onboarding"] .hub-part-scheme-row {
   justify-content: center;
   block-size: 36px;
 }
 
-[data-scope="experience-picker"] [data-part="scheme-label"] {
+.hub-scope-experience-picker .hub-part-scheme-label {
   flex: none;
   color: var(--hub-text-secondary);
 }
 
 /* a label stack: the row keeps the larger of the control and the note */
-[data-scope="experience-picker"] [data-part="scheme-slot"] {
+.hub-scope-experience-picker .hub-part-scheme-slot {
   display: grid;
   align-items: center;
   min-width: 0;
 }
 
-[data-scope="experience-picker"] [data-part="scheme-slot"] > * {
+.hub-scope-experience-picker .hub-part-scheme-slot > * {
   grid-area: 1 / 1;
 }
 
-[data-scope="experience-picker"] [data-part="scheme-slot"] > [data-hidden] {
+.hub-scope-experience-picker .hub-part-scheme-slot > [data-hidden] {
   visibility: hidden;
 }
 
-[data-scope="experience-picker"] [data-part="scheme-note"] {
+.hub-scope-experience-picker .hub-part-scheme-note {
   color: var(--hub-text-secondary);
 }
 
 /* ---- day and night (Settings): the measured disclosure of design-system 5.2 ---- */
-[data-scope="experience-picker"] [data-part="day-night"] {
+.hub-scope-experience-picker .hub-part-day-night {
   display: grid;
   gap: var(--hub-space-1);
 }
 
-[data-scope="experience-picker"] [data-part="day-night-body"] {
+.hub-scope-experience-picker .hub-part-day-night-body {
   height: 0;
   overflow: clip;
   interpolate-size: allow-keywords;
@@ -260,12 +260,12 @@
     opacity var(--hub-motion-control) var(--hub-ease-standard);
 }
 
-[data-scope="experience-picker"] [data-part="day-night-body"][data-state="open"] {
+.hub-scope-experience-picker .hub-part-day-night-body[data-state="open"] {
   height: auto;
   opacity: 1;
 }
 
-[data-scope="experience-picker"] [data-part="day-night-lists"] {
+.hub-scope-experience-picker .hub-part-day-night-lists {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--hub-space-4);
@@ -273,7 +273,7 @@
 }
 
 @container hub-picker (max-width: 559.98px) {
-  [data-scope="experience-picker"] [data-part="day-night-lists"] {
+  .hub-scope-experience-picker .hub-part-day-night-lists {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -282,7 +282,7 @@
  * A look's swatch in the By day and At night selects: its window colour with
  * its accent dot. Not scoped to the picker: the select's list portals out.
  */
-[data-scope="look-swatch"][data-part="root"] {
+.hub-scope-look-swatch.hub-part-root {
   position: relative;
   display: block;
   width: var(--hub-icon-md);
@@ -292,7 +292,7 @@
   box-shadow: inset 0 0 0 1px var(--hub-line-default);
 }
 
-[data-scope="look-swatch"][data-part="accent"] {
+.hub-scope-look-swatch.hub-part-accent {
   position: absolute;
   inset-block-end: 2px;
   inset-inline-end: 2px;
@@ -304,13 +304,13 @@
 
 /* forced colours: the previews and swatches keep their look's colours */
 @media (forced-colors: active) {
-  [data-scope="experience-picker"] [data-part="preview"],
-  [data-scope="look-swatch"][data-part="root"] {
+  .hub-scope-experience-picker .hub-part-preview,
+  .hub-scope-look-swatch.hub-part-root {
     forced-color-adjust: none;
   }
 }
 
 /* Reduced motion (design-system 8.5, 3.7): the disclosure opens at once with a short fade. */
-:root[data-hub-motion="reduced"] [data-scope="experience-picker"] [data-part="day-night-body"] {
+:root[data-hub-motion="reduced"] .hub-scope-experience-picker .hub-part-day-night-body {
   transition: opacity var(--hub-motion-control) linear;
 }

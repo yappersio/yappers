@@ -6,12 +6,12 @@
  * drives. Tokens only; skins restyle the parts per experience.
  */
 
-[data-scope="dialog"][data-part="positioner"]:has(> [data-command-palette]) {
+.hub-scope-dialog.hub-part-positioner:has(> [data-command-palette]) {
   place-items: start center;
   padding-block-start: min(14vh, 112px);
 }
 
-[data-command-palette][data-scope="dialog"][data-part="content"] {
+[data-command-palette].hub-scope-dialog.hub-part-content {
   --_width: 640px;
   /* No visible header: the body (input and results) and the footer. */
   grid-template-rows: minmax(0, 1fr) auto;
@@ -19,18 +19,18 @@
   transform-origin: 50% 0;
 }
 
-[data-command-palette] [data-scope="dialog"][data-part="header"] {
+[data-command-palette] .hub-scope-dialog.hub-part-header {
   display: none;
 }
 
-[data-command-palette] [data-scope="dialog"][data-part="body"] {
+[data-command-palette] .hub-scope-dialog.hub-part-body {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   padding: 0;
   overflow: hidden;
 }
 
-[data-scope="command"][data-part="input-row"] {
+.hub-scope-command.hub-part-input-row {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
@@ -39,13 +39,13 @@
   border-block-end: var(--hub-line-width) solid var(--hub-line-subtle);
 }
 
-[data-scope="command"][data-part="search-icon"] {
+.hub-scope-command.hub-part-search-icon {
   display: grid;
   place-items: center;
   color: var(--hub-text-secondary);
 }
 
-[data-scope="command"][data-part="input"] {
+.hub-scope-command.hub-part-input {
   min-width: 0;
   height: var(--hub-control-md);
   padding: 0;
@@ -55,11 +55,11 @@
   outline: none;
 }
 
-[data-scope="command"][data-part="input"]::placeholder {
+.hub-scope-command.hub-part-input::placeholder {
   color: var(--hub-text-placeholder);
 }
 
-[data-scope="command"][data-part="results"] {
+.hub-scope-command.hub-part-results {
   display: grid;
   align-content: start;
   gap: var(--hub-space-2);
@@ -69,22 +69,22 @@
   overscroll-behavior: contain;
 }
 
-[data-scope="command"][data-part="empty"] {
+.hub-scope-command.hub-part-empty {
   padding: var(--hub-space-4);
   color: var(--hub-text-secondary);
 }
 
-[data-scope="command"][data-part="group"] {
+.hub-scope-command.hub-part-group {
   display: grid;
   gap: var(--hub-space-0-5);
 }
 
-[data-scope="command"][data-part="group-label"] {
+.hub-scope-command.hub-part-group-label {
   padding: var(--hub-space-2) var(--hub-space-2) var(--hub-space-1);
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="command"][data-part="item"] {
+.hub-scope-command.hub-part-item {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
@@ -96,11 +96,11 @@
   cursor: pointer;
 }
 
-[data-scope="command"][data-part="item"][data-highlighted] {
+.hub-scope-command.hub-part-item[data-highlighted] {
   background: var(--hub-menu-item-hover);
 }
 
-[data-scope="command"][data-part="item-icon"] {
+.hub-scope-command.hub-part-item-icon {
   display: grid;
   place-items: center;
   width: var(--hub-control-sm);
@@ -110,20 +110,20 @@
   background: var(--hub-surface-sunken);
 }
 
-[data-scope="command"][data-part="item-text"] {
+.hub-scope-command.hub-part-item-text {
   display: grid;
   min-width: 0;
 }
 
-[data-scope="command"][data-part="item-title"] {
+.hub-scope-command.hub-part-item-title {
   color: var(--hub-text-primary);
 }
 
-[data-scope="command"][data-part="item-subtitle"] {
+.hub-scope-command.hub-part-item-subtitle {
   color: var(--hub-text-secondary);
 }
 
-[data-scope="command"][data-part="footer"] {
+.hub-scope-command.hub-part-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -133,11 +133,11 @@
 }
 
 /* The action's slot stays (the footer keeps its height); unavailable, hidden. */
-[data-scope="command"][data-part="footer-action"][data-state="hidden"] {
+.hub-scope-command.hub-part-footer-action[data-state="hidden"] {
   visibility: hidden;
 }
 
-[data-command-palette] [data-scope="dialog"][data-part="footer"] {
+[data-command-palette] .hub-scope-dialog.hub-part-footer {
   padding: var(--hub-space-2) var(--hub-space-4);
   border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
 }

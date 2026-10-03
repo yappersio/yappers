@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../../ui/anatomy";
 // Aperture's Space identity (design-system 4.3; the mockup's `.spacehead`):
 // under the lens row, the Space's name in Display 20/28 is the Space menu
 // (`.spacehead__name`, its chevron beside it, from `menu`); under it the
@@ -32,37 +33,37 @@ export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeader
   const title = (
     <>
       <SpaceHeaderIcon spaceId={space.id} />
-      <h2 data-scope="space-header" data-part="name" data-type="space-title" data-truncate="" lang={lang}>
+      <h2 data-scope="space-header" data-part="name" data-type="space-title" data-truncate="" lang={lang} className="hub-has-scope hub-scope-space-header hub-has-part hub-part-name">
         {space.name}
       </h2>
-      {hasMenu && <ChevronDown aria-hidden="true" size={16} data-scope="space-header" data-part="chevron" />}
+      {hasMenu && <ChevronDown aria-hidden="true" size={16} data-scope="space-header" data-part="chevron" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-chevron" />}
     </>
   );
   const known: ReactElement[] = [];
   if (syncing !== null) {
     known.push(
-      <span key="syncing" data-scope="space-header" data-part="syncing">
+      <span key="syncing" data-scope="space-header" data-part="syncing" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-syncing">
         {shellText.syncing[syncing]}
       </span>,
     );
   }
   if (members !== null) {
     known.push(
-      <span key="members" data-scope="space-header" data-part="members">
+      <span key="members" data-scope="space-header" data-part="members" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-members">
         {shellText.members(members, format.format(members))}
       </span>,
     );
   }
   if (online !== null) {
     known.push(
-      <span key="here" data-scope="space-header" data-part="here">
-        <i data-scope="space-header" data-part="here-dot" aria-hidden="true" />
+      <span key="here" data-scope="space-header" data-part="here" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-here">
+        <i data-scope="space-header" data-part="here-dot" aria-hidden="true" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-here-dot" />
         {text.here(format.format(online))}
       </span>,
     );
   }
   return (
-    <div data-scope="space-header" data-part="root" data-status={status}>
+    <div data-scope="space-header" data-part="root" data-status={status} className="hub-has-scope hub-scope-space-header hub-has-part hub-part-root">
       {hasMenu && menu !== undefined ? (
         <HubMenu
           label={menu.label}
@@ -70,25 +71,30 @@ export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeader
           trigger={{
             kind: "custom",
             render: (props) => (
-              <button {...props} aria-label={menu.label} data-scope="space-header" data-part="title">
+              <button {...anatomyProps("button", {
+...(props),
+"aria-label": menu.label,
+"data-scope": "space-header",
+"data-part": "title"
+})}>
                 {title}
               </button>
             ),
           }}
         />
       ) : (
-        <div data-scope="space-header" data-part="title">
+        <div data-scope="space-header" data-part="title" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-title">
           {title}
         </div>
       )}
       {known.length > 0 && (
-        <p data-scope="space-header" data-part="meta" data-type="meta" data-numeric="">
+        <p data-scope="space-header" data-part="meta" data-type="meta" data-numeric="" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-meta">
           {known.flatMap((fact, index) =>
-            index === 0 ? [fact] : [<i key={`sep-${index}`} data-scope="space-header" data-part="sep" aria-hidden="true" />, fact],
+            index === 0 ? [fact] : [<i key={`sep-${index}`} data-scope="space-header" data-part="sep" aria-hidden="true" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-sep" />, fact],
           )}
         </p>
       )}
-      <p data-scope="space-header" data-part="status" data-type="meta" data-state={status} role="status">
+      <p data-scope="space-header" data-part="status" data-type="meta" data-state={status} role="status" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-status">
         {status === "refreshing" ? text.refreshing : status === "error" ? text.failed : ""}
         {status === "error" && onRetry !== undefined && (
           <HubButton variant="quiet" size="xs" onClick={onRetry}>

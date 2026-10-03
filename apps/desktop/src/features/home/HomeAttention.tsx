@@ -57,19 +57,34 @@ export function HomeAttention({
       }
     >
       {calm ? (
-        <div data-scope="home-attention" data-part="empty">
+        <div data-scope="home-attention" data-part="empty"
+          className="hub-has-scope hub-scope-home-attention hub-has-part hub-part-empty"
+        >
           <HubEmptyState kind="nothing-needs-you" size="inline" description={text.attentionEmpty} />
         </div>
       ) : (
         <HubScrollArea tier="a" label={text.attention} className="home-attention-scroll">
-          <div data-scope="home-attention" data-part="stack">
+          <div data-scope="home-attention" data-part="stack"
+            className="hub-has-scope hub-scope-home-attention hub-has-part hub-part-stack"
+          >
             {(inVoice || shown.length > 0) && (
-              <div data-scope="home-attention" data-part="now">
+              <div data-scope="home-attention" data-part="now"
+                className="hub-has-scope hub-scope-home-attention hub-has-part hub-part-now"
+              >
                 <HomeVoiceCard accountId={accountId} />
                 {shown.length > 0 && (
-                  <ul data-scope="home-attention" data-part="list">
+                  <ul data-scope="home-attention" data-part="list"
+                    className="hub-has-scope hub-scope-home-attention hub-has-part hub-part-list"
+                  >
                     {shown.map((item) => (
-                      <li key={attentionKey(item)} data-scope="home-attention" data-part="item">
+                      <li key={attentionKey(item)} data-scope="home-attention" data-part="item"
+                        className={
+                          "hub-has-scope " +
+                          "hub-scope-home-attention " +
+                          "hub-has-part " +
+                          "hub-part-item"
+                        }
+                      >
                         <AttentionCallout accountId={accountId} item={item} localeTag={localeTag} />
                       </li>
                     ))}

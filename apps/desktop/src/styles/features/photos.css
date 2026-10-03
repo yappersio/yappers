@@ -9,18 +9,18 @@
 /* ------------------------------------------------------------------------------------------ */
 /* The crop dialog: a square stage, the zoom slider, one help line.                             */
 
-[data-scope="photo-crop"][data-part="root"] {
+.hub-scope-photo-crop.hub-part-root {
   display: grid;
   justify-items: center;
   gap: var(--hub-space-3);
   min-inline-size: 0;
 }
 
-[data-scope="photo-crop"][data-part="notice"] {
+.hub-scope-photo-crop.hub-part-notice {
   justify-self: stretch;
 }
 
-[data-scope="photo-crop"][data-part="cropper"] {
+.hub-scope-photo-crop.hub-part-cropper {
   display: grid;
   gap: var(--hub-space-3);
   inline-size: 280px;
@@ -28,7 +28,7 @@
 }
 
 /* The stage keeps its box while the picture opens, fails or shows, so the dialog never resizes. */
-[data-scope="photo-crop"]:is([data-part="stage"], [data-part="placeholder"]) {
+.hub-scope-photo-crop:is(.hub-part-stage, .hub-part-placeholder) {
   position: relative;
   inline-size: 280px;
   max-inline-size: 100%;
@@ -39,24 +39,24 @@
   background: var(--hub-surface-sunken);
 }
 
-[data-scope="photo-crop"][data-part="stage"] {
+.hub-scope-photo-crop.hub-part-stage {
   cursor: grab;
   touch-action: none;
   user-select: none;
 }
 
-[data-scope="photo-crop"][data-part="stage"][data-dragging] {
+.hub-scope-photo-crop.hub-part-stage[data-dragging] {
   cursor: grabbing;
 }
 
-[data-scope="photo-crop"][data-part="canvas"] {
+.hub-scope-photo-crop.hub-part-canvas {
   display: block;
   inline-size: 100%;
   block-size: 100%;
 }
 
 /* The shape the avatar will show, over a shaded rest of the square. */
-[data-scope="photo-crop"][data-part="guide"] {
+.hub-scope-photo-crop.hub-part-guide {
   position: absolute;
   inset: 0;
   pointer-events: none;
@@ -66,7 +66,7 @@
     inset 0 0 0 var(--hub-line-width) var(--hub-photo-crop-guide, rgb(255 255 255 / 0.85));
 }
 
-[data-scope="photo-crop"][data-part="placeholder"] {
+.hub-scope-photo-crop.hub-part-placeholder {
   display: grid;
   place-content: center;
   justify-items: center;
@@ -76,15 +76,15 @@
   text-align: center;
 }
 
-[data-scope="photo-crop"][data-part="placeholder"][data-tone="danger"] {
+.hub-scope-photo-crop.hub-part-placeholder[data-tone="danger"] {
   color: var(--hub-danger-ink);
 }
 
-[data-scope="photo-crop"][data-part="placeholder"] > p {
+.hub-scope-photo-crop.hub-part-placeholder > p {
   margin: 0;
 }
 
-[data-scope="photo-crop"][data-part="reserve"] {
+.hub-scope-photo-crop.hub-part-reserve {
   display: grid;
   gap: var(--hub-space-3);
   inline-size: 280px;
@@ -92,7 +92,7 @@
   visibility: hidden;
 }
 
-[data-scope="photo-crop"][data-part="help"] {
+.hub-scope-photo-crop.hub-part-help {
   margin: 0;
   max-inline-size: 280px;
   color: var(--hub-text-tertiary);
@@ -102,7 +102,7 @@
 /* ------------------------------------------------------------------------------------------ */
 /* The profile photo control: the photo, then its buttons and one status line beside it.        */
 
-[data-scope="profile-photo"][data-part="root"] {
+.hub-scope-profile-photo.hub-part-root {
   display: flex;
   align-items: center;
   gap: var(--hub-space-4);
@@ -110,7 +110,7 @@
   margin-block-end: var(--hub-space-3);
 }
 
-[data-scope="profile-photo"][data-part="body"] {
+.hub-scope-profile-photo.hub-part-body {
   display: grid;
   flex: 1;
   gap: var(--hub-space-2);
@@ -119,7 +119,7 @@
 
 /* Kept for a profile not saved yet (onboarding): only the buttons, at the end of the step's own
    preview card, so the step keeps its room for the fields. */
-[data-scope="onboarding"][data-part="profile-head"] {
+.hub-scope-onboarding.hub-part-profile-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -127,40 +127,40 @@
   min-inline-size: 0;
 }
 
-[data-scope="onboarding"][data-part="profile-head"] > [data-part="profile-preview"] {
+.hub-scope-onboarding.hub-part-profile-head > .hub-part-profile-preview {
   flex: 1 1 14rem;
 }
 
-[data-scope="profile-photo"][data-part="root"][data-layout="inline"] {
+.hub-scope-profile-photo.hub-part-root[data-layout="inline"] {
   flex: none;
   margin-block-end: 0;
 }
 
-[data-scope="profile-photo"][data-part="label"] {
+.hub-scope-profile-photo.hub-part-label {
   color: var(--hub-text-primary);
   font: var(--hub-type-body);
   font-weight: 600;
 }
 
-[data-scope="profile-photo"][data-part="actions"] {
+.hub-scope-profile-photo.hub-part-actions {
   display: flex;
   flex-wrap: wrap;
   gap: var(--hub-space-2);
 }
 
-[data-scope="profile-photo"][data-part="message"] {
+.hub-scope-profile-photo.hub-part-message {
   min-block-size: 1lh;
   margin: 0;
   color: var(--hub-text-secondary);
   font: var(--hub-type-caption);
 }
 
-[data-scope="profile-photo"][data-part="message"][data-tone="danger"] {
+.hub-scope-profile-photo.hub-part-message[data-tone="danger"] {
   color: var(--hub-danger-ink);
 }
 
 /* A photo in a Space tile or header fills the tile that already clips it. */
-[data-scope="space-image"][data-part="image"] {
+.hub-scope-space-image.hub-part-image {
   position: absolute;
   inset: 0;
   inline-size: 100%;
@@ -171,16 +171,16 @@
 }
 
 /* A decoded Space photo fills only the header art the look already provides. */
-[data-scope="space-header"][data-part="photo-layer"] {
+.hub-scope-space-header.hub-part-photo-layer {
   position: absolute;
   inset: 0;
   pointer-events: none;
   opacity: 0;
 }
 
-[data-scope="space-header"][data-part="photo-layer"][data-ready] { opacity: 1; }
+.hub-scope-space-header.hub-part-photo-layer[data-ready] { opacity: 1; }
 
-[data-scope="space-header"][data-part="photo"] {
+.hub-scope-space-header.hub-part-photo {
   display: block;
   inline-size: 100%;
   block-size: 100%;
@@ -189,7 +189,7 @@
 }
 
 /* A Space's uploaded icon in front of its name in the Space header. */
-[data-scope="space-header"][data-part="icon"] {
+.hub-scope-space-header.hub-part-icon {
   flex: none;
   inline-size: 26px;
   block-size: 26px;
@@ -200,13 +200,13 @@
 
 /* Forced colours drop shadows: the guide becomes an outline in the system's own colour. */
 @media (forced-colors: active) {
-  [data-scope="photo-crop"][data-part="guide"] {
+  .hub-scope-photo-crop.hub-part-guide {
     box-shadow: none;
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
 
-  [data-scope="photo-crop"]:is([data-part="stage"], [data-part="placeholder"]) {
+  .hub-scope-photo-crop:is(.hub-part-stage, .hub-part-placeholder) {
     border-color: CanvasText;
   }
 }

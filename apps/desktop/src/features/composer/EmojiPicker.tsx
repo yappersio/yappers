@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../shared/ui/anatomy";
 import { Apple, Flag, Hand, Hash, History, LayoutGrid, Leaf, Lightbulb, Plane, Smile, Trophy } from "lucide-react";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
@@ -62,9 +63,17 @@ export function EmojiPicker({ onPick, disabled = false, onOpenChange, portal = t
   const text = messages.composer;
   return <HubPopover label={text.emojiPickerLabel} size="lg" disabled={disabled} portal={portal}
     defaultOpen={defaultOpen} onOpenChange={onOpenChange} trigger={{ render: (props) => (
-      <button {...props} className="hub-icon-button hub-icon-button-md" data-scope="icon-button"
-        data-part="root" data-size="md" data-tone="neutral" data-action="emoji" aria-label={text.emojiButton}>
-        <span data-scope="icon-button" data-part="icon" aria-hidden="true"><Smile /></span>
+      <button {...anatomyProps("button", {
+...(props),
+"className": "hub-icon-button hub-icon-button-md",
+"data-scope": "icon-button",
+"data-part": "root",
+"data-size": "md",
+"data-tone": "neutral",
+"data-action": "emoji",
+"aria-label": text.emojiButton
+})}>
+        <span data-scope="icon-button" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-icon-button hub-has-part hub-part-icon"><Smile /></span>
       </button>
     ) }} renderContent={({ close }) => <EmojiPickerBody onPick={(emoji) => {
       close({ focus: "preserve" }); onPick(emoji);
@@ -151,24 +160,24 @@ export function EmojiPickerBody({ onPick }: { onPick(emoji: string): void }) {
       icon: CATEGORY_ICONS[group.key] ?? Smile,
     })) ?? [])];
 
-  return <div ref={root} data-scope="emoji-picker" data-part="root" data-state={ready ? "ready" : busy ? "loading" : "failed"}>
+  return <div ref={root} data-scope="emoji-picker" data-part="root" data-state={ready ? "ready" : busy ? "loading" : "failed"} className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-root">
     <div data-scope="emoji-picker" data-part="search" onKeyDown={(event) =>
       handleEmojiSearchKey(event, entries[0], pick, () =>
-        root.current?.querySelector<HTMLButtonElement>('[data-part="emoji"][tabindex="0"]')?.focus())}>
+        root.current?.querySelector<HTMLButtonElement>('[data-part="emoji"][tabindex="0"]')?.focus())} className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-search">
       <HubSearchField value={query} onValueChange={(next) => {
         pendingFocus.current = null; setFocusRequest(null);
         setQuery(next); setVariantOf(null); setInspected(null);
       }} clearLabel={text.emojiClearSearch} label={text.emojiSearchLabel} placeholder={text.emojiSearchPlaceholder}
         busy={busy} aria-describedby={resultsId} />
     </div>
-    <div data-scope="emoji-picker" data-part="categories">
+    <div data-scope="emoji-picker" data-part="categories" className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-categories">
       {catalog === null ? <HubSkeleton shape="line" width="long" /> :
         <HubToolbar label={text.emojiCategories} items={categories.map(({ id, label, value, icon: Icon }) => ({
           id, content: <HubIconButton size="sm" label={label} icon={<Icon aria-hidden="true" />}
             pressed={category === value && variantOf === null} onClick={() => chooseCategory(value)} />,
         }))} />}
     </div>
-    <div data-scope="emoji-picker" data-part="tones">
+    <div data-scope="emoji-picker" data-part="tones" className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-tones">
       <HubSegmented label={text.emojiTone} value={String(tone)} disabled={!ready}
         onValueChange={(value) => {
           const next = TONES.find((candidate) => String(candidate) === value);
@@ -181,7 +190,7 @@ export function EmojiPickerBody({ onPick }: { onPick(emoji: string): void }) {
           <span className="hub-visually-hidden">{text.emojiToneLabels[value]}</span>
         </> }))} />
     </div>
-    <div data-scope="emoji-picker" data-part="heading">
+    <div data-scope="emoji-picker" data-part="heading" className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-heading">
       {variantOf !== null && <HubButton type="button" variant="link" size="xs" onClick={() => {
         pendingFocus.current = { preferred: variantOf.char, baseChar: variantOf.baseChar ?? variantOf.char,
           serial: ++focusSerial.current };
@@ -189,10 +198,10 @@ export function EmojiPickerBody({ onPick }: { onPick(emoji: string): void }) {
       }}>{text.emojiBack}</HubButton>}
       <span data-type="caption">{heading}</span>
     </div>
-    <span id={resultsId} data-scope="emoji-picker" data-part="results" role="status" aria-live="polite">
+    <span id={resultsId} data-scope="emoji-picker" data-part="results" role="status" aria-live="polite" className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-results">
       {busy ? text.emojiLoading : searching ? text.emojiResults(entries.length) : ""}
     </span>
-    {!ready ? <div data-scope="emoji-picker" data-part="loading" role="status">
+    {!ready ? <div data-scope="emoji-picker" data-part="loading" role="status" className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-loading">
       {busy ? <HubSpinner size={24} label={text.emojiLoading} /> : <>
         <span>{text.emojiLoadFailed}</span>
         <HubButton type="button" variant="link" size="sm" onClick={() => {
@@ -201,18 +210,18 @@ export function EmojiPickerBody({ onPick }: { onPick(emoji: string): void }) {
           {text.emojiRetry}
         </HubButton>
       </>}
-    </div> : entries.length === 0 ? <p data-scope="emoji-picker" data-part="empty">{text.emojiNone}</p> :
+    </div> : entries.length === 0 ? <p data-scope="emoji-picker" data-part="empty" className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-empty">{text.emojiNone}</p> :
       <EmojiVirtualGrid key={`${category}:${query}:${variantOf?.char ?? "base"}`} items={items}
         focusRequest={focusRequest} onFocusDelivered={() => setFocusRequest(null)}
         label={heading} onFocusSearch={focusSearch}
         onInspect={(item) => setInspected(item.key)} onVariants={(item) => {
           const entry = byKey.get(item.key); if (entry !== undefined) inspectVariants(entry);
         }} onPick={(item) => { const entry = byKey.get(item.key); if (entry !== undefined) pick(entry); }} />}
-    <div data-scope="emoji-picker" data-part="preview">
-      <span data-scope="emoji-picker" data-part="preview-glyph" aria-hidden="true">
+    <div data-scope="emoji-picker" data-part="preview" className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-preview">
+      <span data-scope="emoji-picker" data-part="preview-glyph" aria-hidden="true" className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-preview-glyph">
         {preview !== null && <EmojiGlyph char={preview.char} />}
       </span>
-      <span data-scope="emoji-picker" data-part="preview-copy">
+      <span data-scope="emoji-picker" data-part="preview-copy" className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-preview-copy">
         <span data-type="caption" dir="auto">{preview === null ? "" : emojiName(preview, locale)}</span>
         <span data-type="meta" dir="ltr" translate="no">{preview === null ? "" : `:${preview.shortcode}:`}</span>
       </span>

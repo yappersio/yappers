@@ -104,14 +104,22 @@ export function ScopedVoiceMicTestControls({
   const hearingUnavailable = inCall || !status.active || status.error !== null;
 
   return (
-    <div data-scope="voice-settings" data-part="root" data-section="mic-test">
-      <div data-scope="voice-mic-test" data-part="level">
-        <span data-scope="voice-mic-test" data-part="level-label" data-type="body">
+    <div data-scope="voice-settings" data-part="root" data-section="mic-test"
+      className="hub-has-scope hub-scope-voice-settings hub-has-part hub-part-root"
+    >
+      <div data-scope="voice-mic-test" data-part="level"
+        className="hub-has-scope hub-scope-voice-mic-test hub-has-part hub-part-level"
+      >
+        <span data-scope="voice-mic-test" data-part="level-label" data-type="body"
+          className="hub-has-scope hub-scope-voice-mic-test hub-has-part hub-part-level-label"
+        >
           {text.micLevel}
         </span>
         {meter}
         {line !== null && (
-          <p data-scope="voice-mic-test" data-part="status" role="status">
+          <p data-scope="voice-mic-test" data-part="status" role="status"
+            className="hub-has-scope hub-scope-voice-mic-test hub-has-part hub-part-status"
+          >
             {line}
           </p>
         )}
@@ -131,7 +139,9 @@ export function ScopedVoiceMicTestControls({
           {text.mediaError(status.error)}
         </HubCallout>
       )}
-      <div data-scope="voice-mic-test" data-part="sensitivity">
+      <div data-scope="voice-mic-test" data-part="sensitivity"
+        className="hub-has-scope hub-scope-voice-mic-test hub-has-part hub-part-sensitivity"
+      >
         <HubSlider
           label={text.inputSensitivity}
           value={sensitivity}
@@ -143,11 +153,15 @@ export function ScopedVoiceMicTestControls({
           onValueChange={onSensitivityChange}
           onValueCommit={onSensitivityCommit}
         />
-        <p data-scope="voice-mic-test" data-part="hint" data-type="caption">
+        <p data-scope="voice-mic-test" data-part="hint" data-type="caption"
+          className="hub-has-scope hub-scope-voice-mic-test hub-has-part hub-part-hint"
+        >
           {text.inputSensitivityHint}
         </p>
         {sensitivityErrorCode !== null && (
-          <p data-scope="voice-settings" data-part="error" role="alert">
+          <p data-scope="voice-settings" data-part="error" role="alert"
+            className="hub-has-scope hub-scope-voice-settings hub-has-part hub-part-error"
+          >
             {messages.scopedSpaces.errorMessage(sensitivityErrorCode)}
           </p>
         )}
@@ -162,7 +176,9 @@ export function ScopedVoiceMicTestControls({
         onCheckedChange={onHearingChange}
       />
       {errorCode !== null && (
-        <p data-scope="voice-settings" data-part="error" role="alert">
+        <p data-scope="voice-settings" data-part="error" role="alert"
+          className="hub-has-scope hub-scope-voice-settings hub-has-part hub-part-error"
+        >
           {messages.scopedSpaces.errorMessage(errorCode)}
         </p>
       )}

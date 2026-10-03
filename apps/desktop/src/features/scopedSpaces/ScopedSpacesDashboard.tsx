@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../shared/ui/anatomy";
 import { Link2, Plus, RotateCcw, Volume2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { Link } from "react-router";
@@ -109,7 +110,7 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
       <ScopedSpacesDashboardNav accountId={accountId} spaces={eligible} voice={voice} loading={loading} />
     </NavSlot>
     <StageHeaderSlot>
-      <div data-scope="spaces-dashboard" data-part="header">
+      <div data-scope="spaces-dashboard" data-part="header" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-header">
         <h1 data-type="page-title" data-route-focus-fallback="" tabIndex={-1}>{text.dashboardTitle}</h1>
         {/* The select's value says what it sorts by: its name stays for assistive technology only. */}
         <HubSelect label={text.dashboardSort} labelVisibility="hidden" value={sort} onValueChange={(value) => {
@@ -119,8 +120,8 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
       </div>
     </StageHeaderSlot>
     <section data-scope="spaces-dashboard" data-part="root" aria-label={text.dashboardTitle}
-      aria-busy={loading || undefined}>
-      <div data-scope="spaces-dashboard" data-part="feedback" role="status">
+      aria-busy={loading || undefined} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-root">
+      <div data-scope="spaces-dashboard" data-part="feedback" role="status" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-feedback">
         {errorCode !== null ? <HubCallout tone="warning" title={text.dashboardRefreshFailed}
           actions={<HubButton type="button" variant="link" size="sm" icon={<RotateCcw />} onClick={onRetry}>
             {text.retry}
@@ -128,19 +129,19 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
           {text.errorMessage(errorCode)}
         </HubCallout> : loading ? <HubSpinner size={20} label={text.dashboardLoading} /> : null}
       </div>
-      <ul data-scope="spaces-dashboard" data-part="grid" aria-label={text.railTitle}>
+      <ul data-scope="spaces-dashboard" data-part="grid" aria-label={text.railTitle} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-grid">
         {ordered.map((space) => <DashboardSpaceCard key={space.spaceId} accountId={accountId} space={space}
           contacts={contacts} localName={localName} voice={voice} loading={loading} />)}
-        <li data-scope="spaces-dashboard" data-part="action-card">
+        <li data-scope="spaces-dashboard" data-part="action-card" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-action-card">
           <HubButton type="button" variant="secondary" icon={<Plus />} onClick={onCreate}>{text.createSpace}</HubButton>
           <p data-type="caption">{text.dashboardCreateDescription}</p>
         </li>
-        <li data-scope="spaces-dashboard" data-part="action-card">
+        <li data-scope="spaces-dashboard" data-part="action-card" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-action-card">
           <HubButton type="button" variant="secondary" icon={<Link2 />} onClick={onJoin}>{text.joinWithLink}</HubButton>
           <p data-type="caption">{text.dashboardJoinDescription}</p>
         </li>
       </ul>
-      <div data-scope="spaces-dashboard" data-part="voice-feedback" role="status">
+      <div data-scope="spaces-dashboard" data-part="voice-feedback" role="status" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-voice-feedback">
         {voiceError !== null && <span data-type="caption">{text.errorMessage(voiceError)}</span>}
       </div>
     </section>
@@ -164,14 +165,18 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
     month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
   }).format(at) : null;
 
-  return <li data-scope="spaces-dashboard" data-part="card" data-space-id={space.spaceId}>
+  return <li data-scope="spaces-dashboard" data-part="card" data-space-id={space.spaceId} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-card">
     <article aria-labelledby={`dashboard-space-${space.spaceId}`}>
-      <Link to={buildSpaceRoute(space.spaceId)} state={productLocationState(accountId)} {...prepare}
-        data-scope="spaces-dashboard" data-part="space-link" onClick={(event) => {
+      <Link to={buildSpaceRoute(space.spaceId)} state={productLocationState(accountId)} {...anatomyProps("a", {
+...(prepare),
+"data-scope": "spaces-dashboard",
+"data-part": "space-link",
+"onClick": (event) => {
           if (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
           event.preventDefault(); travel({ spaceId: space.spaceId,
             origin: event.currentTarget.getBoundingClientRect(), keyboard: event.detail === 0 });
-        }}>
+        }
+})}>
         <ScopedSpaceAvatar spaceId={space.spaceId} name={space.name} avatar={space.avatar} size="large" />
         <h2 id={`dashboard-space-${space.spaceId}`} data-type="panel-title" lang={userTextLang(space.name)}>
           {space.name}
@@ -179,20 +184,20 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
         <ScopedDashboardCounts unread={space.unreadCount} mentions={space.mentionCount}
           partial={space.mentionsPartial} />
       </Link>
-      <div data-scope="spaces-dashboard" data-part="facts" data-type="caption">
+      <div data-scope="spaces-dashboard" data-part="facts" data-type="caption" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-facts">
         <span>{space.memberCount === null ? text.dashboardUnknown :
           text.dashboardMembers(numbers.format(space.memberCount))}</span>
         <span>{space.onlineCount === null ? text.dashboardOnlineUnknown :
           text.dashboardOnline(numbers.format(space.onlineCount))}</span>
       </div>
-      <p data-scope="spaces-dashboard" data-part="activity" data-type="caption">
+      <p data-scope="spaces-dashboard" data-part="activity" data-type="caption" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-activity">
         {space.channels === null ? text.dashboardUnknown : when === null ? text.dashboardNoActivity :
           <time dateTime={at!.toISOString()}>{text.dashboardActivity(when)}</time>}
       </p>
-      {space.mentionsPartial && <p data-scope="spaces-dashboard" data-part="mentions-note" data-type="caption">
+      {space.mentionsPartial && <p data-scope="spaces-dashboard" data-part="mentions-note" data-type="caption" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-mentions-note">
         {text.dashboardMentionsPartial}
       </p>}
-      <section data-scope="spaces-dashboard" data-part="recent" aria-label={text.dashboardRecentTitle}>
+      <section data-scope="spaces-dashboard" data-part="recent" aria-label={text.dashboardRecentTitle} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-recent">
         <h3 data-type="section-label">{text.dashboardRecentTitle}</h3>
         {space.channels === null ? (loading ? <HubSkeleton shape="line" width="long" /> :
           <p data-type="caption">{text.dashboardUnknown}</p>) : recent.length === 0 ?
@@ -200,7 +205,7 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
           <ul>{recent.map((channel) => <li key={channel.channelId}>
             <ScopedDashboardChannelLink accountId={accountId} spaceId={space.spaceId}
               spaceName={space.name} channel={channel}>
-              <span data-scope="spaces-dashboard" data-part="channel-name" lang={userTextLang(channel.name)}>
+              <span data-scope="spaces-dashboard" data-part="channel-name" lang={userTextLang(channel.name)} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-channel-name">
                 {channel.name}
               </span>
               <ScopedDashboardCounts unread={channel.unreadCount} mentions={channel.mentionCount}
@@ -209,7 +214,7 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
           </li>)}</ul>}
       </section>
       {channels.length > 0 && <section data-scope="spaces-dashboard" data-part="voice-channels"
-        aria-label={messages.voice.kickerVoice}>
+        aria-label={messages.voice.kickerVoice} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-voice-channels">
         <h3 data-type="section-label">{messages.voice.kickerVoice}</h3>
         <ul>{channels.map((channel) => <DashboardVoiceChannel key={channel.channelId} accountId={accountId}
           spaceId={space.spaceId} channel={channel} contacts={contacts} localName={localName} voice={voice} />)}</ul>
@@ -231,7 +236,7 @@ function DashboardVoiceChannel({ accountId, spaceId, channel, contacts, localNam
     memberNames: scopedMemberNames([person]),
   }).name;
   const people = (participants: readonly ScopedDashboardParticipant[]) => <ul
-    data-scope="spaces-dashboard" data-part="participants" aria-label={messages.voice.participantsLabel(channel.name)}>
+    data-scope="spaces-dashboard" data-part="participants" aria-label={messages.voice.participantsLabel(channel.name)} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-participants">
     {participants.map((person) => {
       const name = nameOf(person);
       return <li key={person.accountId}>
@@ -248,7 +253,7 @@ function DashboardVoiceChannel({ accountId, spaceId, channel, contacts, localNam
   </ul>;
   const more = channel.participants.slice(SHOWN_PARTICIPANTS);
 
-  return <li data-scope="spaces-dashboard" data-part="voice-channel">
+  return <li data-scope="spaces-dashboard" data-part="voice-channel" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-voice-channel">
     <HubButton type="button" variant="quiet" size="sm" icon={<Volume2 />} busy={joining}
       disabled={voice.busy && !connected} aria-label={connected ? messages.voice.connectedChannel(channel.name) :
         messages.voice.joinChannel(channel.name)} onClick={(event) => voice.onJoin(spaceId, channel.channelId, event)}>

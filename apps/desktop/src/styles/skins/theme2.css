@@ -9,21 +9,21 @@
 /* ------------------------------------------------------------------------------------------ */
 /* The stage: fixed rows, so an empty header can leave the flow                                */
 
-[data-scope="shell"][data-part="stage"] > [data-scope="shell"][data-part="stage-header"] {
+.hub-scope-shell.hub-part-stage > .hub-scope-shell.hub-part-stage-header {
   grid-row: 1;
 }
 
-[data-scope="shell"][data-part="stage"] > [data-scope="shell"][data-part="notice"] {
+.hub-scope-shell.hub-part-stage > .hub-scope-shell.hub-part-notice {
   grid-row: 2;
 }
 
-[data-scope="shell"][data-part="stage"] > [data-scope="shell"][data-part="stage-content"] {
+.hub-scope-shell.hub-part-stage > .hub-scope-shell.hub-part-stage-content {
   grid-row: 3;
 }
 
 /* A route without a stage header (Home, an empty Spaces screen): no empty bar across the top,
  * only the context toggle, floating in the stage's top corner. */
-html [data-scope="shell"][data-part="stage"] > [data-scope="shell"][data-part="stage-header"][data-empty] {
+html .hub-scope-shell.hub-part-stage > .hub-scope-shell.hub-part-stage-header[data-empty] {
   position: absolute;
   inset-block-start: 0;
   inset-inline-end: 0;
@@ -37,12 +37,12 @@ html [data-scope="shell"][data-part="stage"] > [data-scope="shell"][data-part="s
   pointer-events: none;
 }
 
-html [data-scope="shell"][data-part="stage"] > [data-scope="shell"][data-part="stage-header"][data-empty]::before,
-html [data-scope="shell"][data-part="stage"] > [data-scope="shell"][data-part="stage-header"][data-empty]::after {
+html .hub-scope-shell.hub-part-stage > .hub-scope-shell.hub-part-stage-header[data-empty]::before,
+html .hub-scope-shell.hub-part-stage > .hub-scope-shell.hub-part-stage-header[data-empty]::after {
   content: none;
 }
 
-html [data-scope="shell"][data-part="stage-header"][data-empty] > [data-scope="shell"][data-part="stage-header-end"] {
+html .hub-scope-shell.hub-part-stage-header[data-empty] > .hub-scope-shell.hub-part-stage-header-end {
   padding: var(--hub-space-2);
   pointer-events: auto;
 }
@@ -51,7 +51,7 @@ html [data-scope="shell"][data-part="stage-header"][data-empty] > [data-scope="s
 /* The channel start's mark: each look's own motif at 40 px beside two short lines, never a    */
 /* hero (the owner, 2026-09-28: no giant heading, no row repeating the same facts)             */
 
-html [data-scope="space-channel"][data-part="start-mark"] > [data-scope="channel-start"][data-part="root"] {
+html .hub-scope-space-channel.hub-part-start-mark > .hub-scope-channel-start.hub-part-root {
   position: relative;
   display: grid;
   place-items: center;
@@ -64,7 +64,7 @@ html [data-scope="space-channel"][data-part="start-mark"] > [data-scope="channel
   text-align: center;
 }
 
-html [data-scope="space-channel"] [data-scope="channel-start"][data-part="mark"] {
+html .hub-scope-space-channel .hub-scope-channel-start.hub-part-mark {
   display: grid;
   place-items: center;
   inline-size: 36px;
@@ -76,7 +76,7 @@ html [data-scope="space-channel"] [data-scope="channel-start"][data-part="mark"]
   clip-path: none;
 }
 
-.hub-exp-relay [data-scope="space-channel"] [data-scope="channel-start"][data-part="mark"] {
+.hub-exp-relay .hub-scope-space-channel .hub-scope-channel-start.hub-part-mark {
   border-radius: 0;
   background: var(--hub-accent);
   color: var(--hub-text-on-accent);
@@ -85,46 +85,46 @@ html [data-scope="space-channel"] [data-scope="channel-start"][data-part="mark"]
   clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%);
 }
 
-.hub-exp-sky [data-scope="space-channel"] [data-scope="channel-start"][data-part="window"] {
+.hub-exp-sky .hub-scope-space-channel .hub-scope-channel-start.hub-part-window {
   width: 40px;
   height: 40px;
 }
 
-.hub-exp-lens [data-scope="space-channel"] [data-scope="channel-start"][data-part="lens"] {
+.hub-exp-lens .hub-scope-space-channel .hub-scope-channel-start.hub-part-lens {
   width: 40px;
   height: 40px;
   margin: 0;
   padding: 2px;
 }
 
-.hub-exp-night [data-scope="space-channel"] [data-scope="channel-start"][data-part="map"] {
+.hub-exp-night .hub-scope-space-channel .hub-scope-channel-start.hub-part-map {
   margin: 0;
 }
 
-.hub-exp-night [data-scope="space-channel"] [data-scope="channel-start"] [data-part="rail"] {
+.hub-exp-night .hub-scope-space-channel .hub-scope-channel-start .hub-part-rail {
   width: 9px;
   height: 3px;
 }
 
-.hub-exp-night [data-scope="space-channel"] [data-scope="channel-start"] [data-part="stop"] {
+.hub-exp-night .hub-scope-space-channel .hub-scope-channel-start .hub-part-stop {
   width: 16px;
   height: 16px;
   border-width: 3px;
   box-shadow: 0 0 10px var(--night-line);
 }
 
-.hub-exp-horizon [data-scope="space-channel"] [data-scope="channel-start"][data-part="motif"] {
+.hub-exp-horizon .hub-scope-space-channel .hub-scope-channel-start.hub-part-motif {
   width: 40px;
   height: 40px;
 }
 
-.hub-exp-horizon [data-scope="space-channel"] [data-scope="channel-start"][data-part="motif"] svg {
+.hub-exp-horizon .hub-scope-space-channel .hub-scope-channel-start.hub-part-motif svg {
   inset: auto 0 2px;
   width: 40px;
   height: 14px;
 }
 
-.hub-exp-horizon [data-scope="space-channel"] [data-scope="channel-start"][data-part="beacon"] {
+.hub-exp-horizon .hub-scope-space-channel .hub-scope-channel-start.hub-part-beacon {
   left: 10px;
   top: 4px;
   width: 20px;
@@ -132,7 +132,7 @@ html [data-scope="space-channel"] [data-scope="channel-start"][data-part="mark"]
   box-shadow: 0 0 0 1.5px var(--horizon-lens-ring-focus), 0 0 10px var(--horizon-sun);
 }
 
-.hub-exp-pixel [data-scope="space-channel"] [data-scope="channel-start"][data-part="art"] {
+.hub-exp-pixel .hub-scope-space-channel .hub-scope-channel-start.hub-part-art {
   width: 40px;
   height: 40px;
   margin: 0;
@@ -146,7 +146,7 @@ html [data-scope="space-channel"] [data-scope="channel-start"][data-part="mark"]
   );
 }
 
-.hub-exp-pixel [data-scope="space-channel"] [data-scope="channel-start"][data-part="art"] > * {
+.hub-exp-pixel .hub-scope-space-channel .hub-scope-channel-start.hub-part-art > * {
   max-width: 30px;
   max-height: 30px;
 }
@@ -158,11 +158,11 @@ html [data-scope="space-channel"] [data-scope="channel-start"][data-part="mark"]
 /* Spaces dashboard (T18) follows the same row.                                              */
 
 html :is(
-    [data-scope="spaces-dashboard"][data-part="header"],
-    [data-scope="people-stage"][data-part="header"],
-    [data-scope="activity-header"][data-part="root"],
-    [data-scope="devices-header"][data-part="root"],
-    [data-scope="messages-header"][data-part="root"][data-view="chooser"]
+    .hub-scope-spaces-dashboard.hub-part-header,
+    .hub-scope-people-stage.hub-part-header,
+    .hub-scope-activity-header.hub-part-root,
+    .hub-scope-devices-header.hub-part-root,
+    .hub-scope-messages-header.hub-part-root[data-view="chooser"]
   ) {
   display: flex;
   flex: 1 1 auto;
@@ -177,14 +177,14 @@ html :is(
 }
 
 /* The dashboard's sort sits at the row's end as its title sits at the start: inset like it. */
-[data-scope="spaces-dashboard"][data-part="header"] {
+.hub-scope-spaces-dashboard.hub-part-header {
   --_header-end: var(--hub-inset-page);
 }
 
 html :is(
-    [data-scope="people-stage"][data-part="title"],
-    [data-scope="activity-header"][data-part="title"],
-    [data-scope="devices-header"][data-part="title"]
+    .hub-scope-people-stage.hub-part-title,
+    .hub-scope-activity-header.hub-part-title,
+    .hub-scope-devices-header.hub-part-title
   ) {
   flex: 0 1 auto;
   min-width: 0;
@@ -196,7 +196,7 @@ html :is(
   white-space: nowrap;
 }
 
-html [data-scope="people-stage"][data-part="search"] {
+html .hub-scope-people-stage.hub-part-search {
   flex: 0 1 18rem;
   min-width: 12rem;
 }
@@ -205,19 +205,19 @@ html [data-scope="people-stage"][data-part="search"] {
 /* Presence rides the avatar's own corner (owner 2026-09-28): the ring takes the surface the   */
 /* avatar sits on; the square looks keep it square.                                            */
 
-[data-scope="identity-strip"][data-part="root"] {
+.hub-scope-identity-strip.hub-part-root {
   --hub-avatar-presence-ring: var(--hub-surface-raised);
 }
 
-:is(.hub-exp-night, .hub-exp-horizon, .hub-exp-relay) [data-scope="identity-strip"][data-part="root"] {
+:is(.hub-exp-night, .hub-exp-horizon, .hub-exp-relay) .hub-scope-identity-strip.hub-part-root {
   --hub-avatar-presence-ring: var(--hub-surface-nav-solid);
 }
 
-:is(.hub-exp-pixel, .hub-exp-relay) [data-scope="avatar"][data-part="presence"] {
+:is(.hub-exp-pixel, .hub-exp-relay) .hub-scope-avatar.hub-part-presence {
   border-radius: 0;
 }
 
-.hub-exp-pixel [data-scope="avatar"][data-part="presence"][data-presence="online"] {
+.hub-exp-pixel .hub-scope-avatar.hub-part-presence[data-presence="online"] {
   background: var(--pixel-go, var(--hub-positive));
 }
 
@@ -229,26 +229,26 @@ html [data-scope="people-stage"][data-part="search"] {
 
 .hub-exp-relay
   :is(
-    [data-scope="voice-panel"][data-part="state"],
-    [data-scope="channel-list"][data-part="category-label"],
-    [data-scope="composer"][data-part="hint"],
-    [data-scope="messages-header"][data-part="title"]
+    .hub-scope-voice-panel.hub-part-state,
+    .hub-scope-channel-list.hub-part-category-label,
+    .hub-scope-composer.hub-part-hint,
+    .hub-scope-messages-header.hub-part-title
   ),
 .hub-exp-night
   :is(
-    [data-scope="voice-panel"][data-part="state"],
-    [data-scope="channel-list"][data-part="category-label"],
-    [data-scope="voice-stage"][data-part="now-name"]
+    .hub-scope-voice-panel.hub-part-state,
+    .hub-scope-channel-list.hub-part-category-label,
+    .hub-scope-voice-stage.hub-part-now-name
   ),
-:is(.hub-exp-sky, .hub-exp-horizon) [data-scope="channel-list"][data-part="category-label"],
-.hub-exp-lens [data-scope="status-pill"][data-part="label"] > span,
-[data-scope="space-channel"][data-part="start-title"] {
+:is(.hub-exp-sky, .hub-exp-horizon) .hub-scope-channel-list.hub-part-category-label,
+.hub-exp-lens .hub-scope-status-pill.hub-part-label > span,
+.hub-scope-space-channel.hub-part-start-title {
   padding-block: 0.14em;
   margin-block: -0.14em;
 }
 
 /* The same for the user strip's "THIS DEVICE" line, whose skin rule sets its 5 px top margin. */
-.hub-exp-relay [data-scope="identity-strip"][data-part="secondary"] {
+.hub-exp-relay .hub-scope-identity-strip.hub-part-secondary {
   padding-block: 0.14em;
   margin-block: calc(5px - 0.14em) -0.14em;
 }
@@ -258,18 +258,18 @@ html [data-scope="people-stage"][data-part="search"] {
 /* ellipsis within its own room; the full name is in the item's hover card and accessible name. */
 
 /* Pixel City: a sign stays within its landmark's 92 px box (the pitch is 96). */
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="label"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-label {
   max-width: calc(var(--_w, 92px) - 2px);
 }
 
-.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="label"] [data-part="name"] {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-label .hub-part-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 /* Horizon: a beacon's caption keeps to 13 em, so side captions stay clear of the focus one. */
-.hub-exp-horizon [data-scope="horizon-beacon"][data-part="label-text"] {
+.hub-exp-horizon .hub-scope-horizon-beacon.hub-part-label-text {
   display: inline-block;
   max-width: 13em;
   overflow: hidden;
@@ -278,7 +278,7 @@ html [data-scope="people-stage"][data-part="search"] {
 }
 
 /* Relay: a door's name is one line that ends in an ellipsis, never a cut glyph. */
-.hub-exp-relay [data-scope="relay-door"][data-part="name"] {
+.hub-exp-relay .hub-scope-relay-door.hub-part-name {
   white-space: nowrap;
   text-overflow: ellipsis;
 }

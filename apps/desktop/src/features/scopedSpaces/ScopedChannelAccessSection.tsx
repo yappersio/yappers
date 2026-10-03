@@ -80,13 +80,19 @@ export function ScopedChannelAccessSection({
   };
 
   return (
-    <section data-scope="space-channel-access" data-part="root" aria-label={text.channelAccessHeading}>
-      <h3 data-scope="space-channel-access" data-part="title">
+    <section data-scope="space-channel-access" data-part="root" aria-label={text.channelAccessHeading}
+      className="hub-has-scope hub-scope-space-channel-access hub-has-part hub-part-root"
+    >
+      <h3 data-scope="space-channel-access" data-part="title"
+        className="hub-has-scope hub-scope-space-channel-access hub-has-part hub-part-title"
+      >
         {text.channelAccessHeading}
       </h3>
 
       {phase === "loading" && (
-        <div data-scope="space-channel-access" data-part="loading" role="status" aria-label={text.channelAccessLoading}>
+        <div data-scope="space-channel-access" data-part="loading" role="status" aria-label={text.channelAccessLoading}
+          className="hub-has-scope hub-scope-space-channel-access hub-has-part hub-part-loading"
+        >
           <HubSkeleton shape="line" width="long" />
           <HubSkeleton shape="line" width="medium" />
         </div>
@@ -110,23 +116,38 @@ export function ScopedChannelAccessSection({
       )}
 
       {phase === "ready" && data?.status === "error" && (
-        <p data-scope="space-channel-access" data-part="message" role="alert">
+        <p data-scope="space-channel-access" data-part="message" role="alert"
+          className="hub-has-scope hub-scope-space-channel-access hub-has-part hub-part-message"
+        >
           {text.errorMessage(data.errorCode)}
         </p>
       )}
 
       {(phase === "ready" || phase === "empty") && (
         <>
-          <p data-scope="space-channel-access" data-part="note" data-private={isPrivate ? "" : undefined}>
+          <p data-scope="space-channel-access" data-part="note" data-private={isPrivate ? "" : undefined}
+            className="hub-has-scope hub-scope-space-channel-access hub-has-part hub-part-note"
+          >
             {isPrivate ? <Lock aria-hidden="true" size={14} /> : <Globe aria-hidden="true" size={14} />}
             {isPrivate ? text.channelAccessPrivateNote : text.channelAccessOpenNote}
           </p>
-          <ul data-scope="space-channel-access" data-part="list">
+          <ul data-scope="space-channel-access" data-part="list"
+            className="hub-has-scope hub-scope-space-channel-access hub-has-part hub-part-list"
+          >
             {orderedScopedChannelGrants(grants).map((grant) => {
               const name = scopedGranteeName(grant.grantee, members, roles, text, naming);
               return (
-                <li key={grant.grantId} data-scope="space-channel-access" data-part="row" data-kind={grant.grantee.kind}>
-                  <span data-scope="space-channel-access" data-part="grantee">
+                <li key={grant.grantId} data-scope="space-channel-access" data-part="row" data-kind={grant.grantee.kind}
+                  className="hub-has-scope hub-scope-space-channel-access hub-has-part hub-part-row"
+                >
+                  <span data-scope="space-channel-access" data-part="grantee"
+                    className={
+                      "hub-has-scope " +
+                      "hub-scope-space-channel-access " +
+                      "hub-has-part " +
+                      "hub-part-grantee"
+                    }
+                  >
                     {grant.grantee.kind === "everyone" ? (
                       <Globe aria-hidden="true" size={14} />
                     ) : grant.grantee.kind === "role" ? (
@@ -136,7 +157,14 @@ export function ScopedChannelAccessSection({
                     )}
                     <span lang={userTextLang(name)}>{name}</span>
                   </span>
-                  <span data-scope="space-channel-access" data-part="mode" data-mode={grant.mode}>
+                  <span data-scope="space-channel-access" data-part="mode" data-mode={grant.mode}
+                    className={
+                      "hub-has-scope " +
+                      "hub-scope-space-channel-access " +
+                      "hub-has-part " +
+                      "hub-part-mode"
+                    }
+                  >
                     {text.channelModeLabel(grant.mode)}
                   </span>
                   <HubIconButton
@@ -169,7 +197,9 @@ export function ScopedChannelAccessSection({
               {text.addAccessRule}
             </HubButton>
           ) : (
-            <p data-scope="space-channel-access" data-part="hint">
+            <p data-scope="space-channel-access" data-part="hint"
+              className="hub-has-scope hub-scope-space-channel-access hub-has-part hub-part-hint"
+            >
               {text.addAccessNoneLeft}
             </p>
           )}

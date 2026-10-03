@@ -271,6 +271,7 @@ export function MessageTimeline({
           data-scope="messages-timeline"
           data-part="group"
           style={{ "--person-color": personColor(seed) } as CSSProperties}
+          className="hub-has-scope hub-scope-messages-timeline hub-has-part hub-part-group"
         >
           <HubMessageGroup
             author={{ name, seed }}
@@ -439,12 +440,18 @@ function ConversationStart({
   const { messages } = useI18n();
   const text = messages.messages;
   return (
-    <div data-scope="messages-start" data-part="root">
+    <div data-scope="messages-start" data-part="root"
+      className="hub-has-scope hub-scope-messages-start hub-has-part hub-part-root"
+    >
       <HubAvatar seed={peer.accountId} name={peer.name} size="2xl" standalone={false} />
-      <p data-scope="messages-start" data-part="title" data-type="channel-title">
+      <p data-scope="messages-start" data-part="title" data-type="channel-title"
+        className="hub-has-scope hub-scope-messages-start hub-has-part hub-part-title"
+      >
         <span lang={userTextLang(peer.name)}>{peer.name}</span>
       </p>
-      <p data-scope="messages-start" data-part="detail" data-type="caption">
+      <p data-scope="messages-start" data-part="detail" data-type="caption"
+        className="hub-has-scope hub-scope-messages-start hub-has-part hub-part-detail"
+      >
         {empty ? text.conversationStartEmpty : text.conversationStart}
       </p>
     </div>
@@ -617,8 +624,17 @@ const DirectMessageRow = memo(function DirectMessageRow({
           tick={<DeliveryIndicator state={tick} />}
           reactions={
             pending.state === "failed" ? (
-              <p data-scope="space-message" data-part="failed" data-type="caption" role="status">
-                <span data-scope="space-message" data-part="failed-text">
+              <p data-scope="space-message" data-part="failed" data-type="caption" role="status"
+                className="hub-has-scope hub-scope-space-message hub-has-part hub-part-failed"
+              >
+                <span data-scope="space-message" data-part="failed-text"
+                  className={
+                    "hub-has-scope " +
+                    "hub-scope-space-message " +
+                    "hub-has-part " +
+                    "hub-part-failed-text"
+                  }
+                >
                   {files.length > 0 ? messages.dmFiles.sendFailed(failedCode) : text.sendFailed(failedCode)}
                 </span>
                 {(files.length === 0 || dmSendRetryable(failedCode)) && (

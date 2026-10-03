@@ -39,15 +39,24 @@ export function DropOverlay({ rect, count, portal = true }: DropOverlayProps) {
           "--drop-height": `${rect.height}px`,
         } as CSSProperties
       }
+      className="hub-has-scope hub-scope-drop-overlay hub-has-part hub-part-root"
     >
-      <div data-scope="drop-overlay" data-part="card">
-        <span data-scope="drop-overlay" data-part="icon">
+      <div data-scope="drop-overlay" data-part="card"
+        className="hub-has-scope hub-scope-drop-overlay hub-has-part hub-part-card"
+      >
+        <span data-scope="drop-overlay" data-part="icon"
+          className="hub-has-scope hub-scope-drop-overlay hub-has-part hub-part-icon"
+        >
           <FilePlus2 focusable={false} />
         </span>
-        <p data-scope="drop-overlay" data-part="title" data-type="panel-title">
+        <p data-scope="drop-overlay" data-part="title" data-type="panel-title"
+          className="hub-has-scope hub-scope-drop-overlay hub-has-part hub-part-title"
+        >
           {text.dropTitle(Math.max(count, 1))}
         </p>
-        <p data-scope="drop-overlay" data-part="hint" data-type="caption">
+        <p data-scope="drop-overlay" data-part="hint" data-type="caption"
+          className="hub-has-scope hub-scope-drop-overlay hub-has-part hub-part-hint"
+        >
           {text.dropHint(ATTACHMENT_MAX_FILES)}
         </p>
       </div>

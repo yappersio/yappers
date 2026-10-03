@@ -63,7 +63,9 @@ function Clouds({ width, palette }: { width: number; palette: (typeof CLOUD_PALE
     }),
   );
   return (
-    <div ref={clouds} data-scope="skyline" data-part="clouds">
+    <div ref={clouds} data-scope="skyline" data-part="clouds"
+      className="hub-has-scope hub-scope-skyline hub-has-part hub-part-clouds"
+    >
       {BAR_CLOUDS.map((cloud, index) => (
         <span
           key={index}
@@ -75,6 +77,7 @@ function Clouds({ width, palette }: { width: number; palette: (typeof CLOUD_PALE
               transform: `translateX(${cloudPose(width + CLOUD_ENTER_PAST, CLOUD_LEAVE_AT, cloud.seconds, cloud.delaySeconds)}px)`,
             } as CSSProperties
           }
+          className="hub-has-scope hub-scope-skyline hub-has-part hub-part-cloud"
         >
           <PixelSprite sprite={{ rows: CLOUD_ROWS[cloud.kind], palette }} />
         </span>
@@ -92,11 +95,21 @@ function SkylineArt() {
   const cell = snappedCell(2, dpr);
   const city = useMemo(() => barArtGrid(size.width, cell, pixelLook), [size.width, cell, pixelLook]);
   return (
-    <div data-scope="skyline" data-part="art" aria-hidden="true">
-      <i data-scope="skyline" data-part="dither" data-band="1" />
-      <i data-scope="skyline" data-part="dither" data-band="2" />
-      <i data-scope="skyline" data-part="dither" data-band="3" />
-      <i data-scope="skyline" data-part="dither" data-band="4" />
+    <div data-scope="skyline" data-part="art" aria-hidden="true"
+      className="hub-has-scope hub-scope-skyline hub-has-part hub-part-art"
+    >
+      <i data-scope="skyline" data-part="dither" data-band="1"
+        className="hub-has-scope hub-scope-skyline hub-has-part hub-part-dither"
+      />
+      <i data-scope="skyline" data-part="dither" data-band="2"
+        className="hub-has-scope hub-scope-skyline hub-has-part hub-part-dither"
+      />
+      <i data-scope="skyline" data-part="dither" data-band="3"
+        className="hub-has-scope hub-scope-skyline hub-has-part hub-part-dither"
+      />
+      <i data-scope="skyline" data-part="dither" data-band="4"
+        className="hub-has-scope hub-scope-skyline hub-has-part hub-part-dither"
+      />
       <Clouds key={size.width} width={size.width} palette={CLOUD_PALETTE[pixelLook]} />
       <PixelCanvas grid={city} cell={cell} scope="skyline" part="city" />
     </div>
@@ -119,10 +132,16 @@ export function ShellLayout({
   const header = useRef<HTMLElement>(null);
   useStatusBlink(header);
   return (
-    <div data-scope="shell" data-part="layout" data-layout="pixel">
+    <div data-scope="shell" data-part="layout" data-layout="pixel"
+      className="hub-has-scope hub-scope-shell hub-has-part hub-part-layout"
+    >
       {world}
-      <header ref={header} data-scope="shell" data-part="titlebar" data-region="banner" data-hub-chrome="" aria-label={bannerLabel}>
-        <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true" />
+      <header ref={header} data-scope="shell" data-part="titlebar" data-region="banner" data-hub-chrome="" aria-label={bannerLabel}
+        className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar"
+      >
+        <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true"
+          className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
+        />
         <SkylineArt />
         {home}
         {sysnav}

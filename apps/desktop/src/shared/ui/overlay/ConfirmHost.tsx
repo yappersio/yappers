@@ -147,14 +147,18 @@ function ConfirmDialog({
       contentProps={{ "data-tone": danger ? "danger" : "neutral" }}
       feedback={
         failure === null ? null : (
-          <p data-scope="dialog" data-part="feedback-notice" data-tone="danger">
+          <p data-scope="dialog" data-part="feedback-notice" data-tone="danger"
+            className="hub-has-scope hub-scope-dialog hub-has-part hub-part-feedback-notice"
+          >
             {failure}
           </p>
         )
       }
       footer={
         <>
-          <div data-scope="dialog" data-part="footer-secondary">
+          <div data-scope="dialog" data-part="footer-secondary"
+            className="hub-has-scope hub-scope-dialog hub-has-part hub-part-footer-secondary"
+          >
             <HubButton
               ref={cancelRef}
               type="button"
@@ -180,7 +184,9 @@ function ConfirmDialog({
       }
     >
       {request.details !== undefined && (
-        <div data-scope="confirm" data-part="details">
+        <div data-scope="confirm" data-part="details"
+          className="hub-has-scope hub-scope-confirm hub-has-part hub-part-details"
+        >
           {request.details}
         </div>
       )}

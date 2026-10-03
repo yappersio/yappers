@@ -21,7 +21,7 @@
 /* ------------------------------------------------------------------ */
 /* Channel rows.                                                       */
 
-[data-scope="voice-channel"][data-part="row"] {
+.hub-scope-voice-channel.hub-part-row {
   position: relative;
   display: flex;
   align-items: center;
@@ -40,36 +40,36 @@
   cursor: pointer;
 }
 
-[data-scope="voice-channel"][data-part="row"]:hover {
+.hub-scope-voice-channel.hub-part-row:hover {
   background: var(--hub-surface-nav-hover);
   color: var(--hub-text-primary);
 }
 
-[data-scope="voice-channel"][data-part="row"][data-active] {
+.hub-scope-voice-channel.hub-part-row[data-active] {
   background: var(--hub-surface-selected);
   box-shadow: var(--hub-surface-selected-edge);
   color: var(--hub-text-primary);
   font-weight: 600;
 }
 
-[data-scope="voice-channel"][data-part="row"][aria-disabled="true"] {
+.hub-scope-voice-channel.hub-part-row[aria-disabled="true"] {
   cursor: default;
 }
 
-[data-scope="voice-channel"][data-part="icon"],
-[data-scope="voice-channel"][data-part="lock"] {
+.hub-scope-voice-channel.hub-part-icon,
+.hub-scope-voice-channel.hub-part-lock {
   display: grid;
   flex: none;
   place-items: center;
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="voice-channel"][data-part="row"][data-connected="true"] [data-part="icon"] {
+.hub-scope-voice-channel.hub-part-row[data-connected="true"] .hub-part-icon {
   color: var(--hub-voice-live);
 }
 
 /* The line box holds descenders: the name never clips a "g" or a "Q". */
-[data-scope="voice-channel"][data-part="name"] {
+.hub-scope-voice-channel.hub-part-name {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -79,7 +79,7 @@
 }
 
 /* The row's end: how long it has been live (the dialects that print it), the count and the Join hint. */
-[data-scope="voice-channel"][data-part="end"] {
+.hub-scope-voice-channel.hub-part-end {
   display: flex;
   flex: none;
   align-items: center;
@@ -87,8 +87,8 @@
   margin-inline-start: auto;
 }
 
-[data-scope="voice-channel"][data-part="count"],
-[data-scope="voice-channel"][data-part="live"] {
+.hub-scope-voice-channel.hub-part-count,
+.hub-scope-voice-channel.hub-part-live {
   display: flex;
   flex: none;
   align-items: center;
@@ -98,18 +98,18 @@
   font-variant-numeric: tabular-nums;
 }
 
-[data-scope="voice-channel"][data-part="live"] {
+.hub-scope-voice-channel.hub-part-live {
   display: none;
   color: var(--hub-voice-live);
   font-family: var(--hub-font-mono);
 }
 
-[data-scope="voice-channel"][data-part="count-in"] {
+.hub-scope-voice-channel.hub-part-count-in {
   display: none;
 }
 
 /* The Join hint takes its room always and only shows on hover or focus. */
-[data-scope="voice-channel"][data-part="join-hint"] {
+.hub-scope-voice-channel.hub-part-join-hint {
   flex: none;
   padding: 3px 8px;
   border-radius: var(--hub-radius-pill);
@@ -121,18 +121,18 @@
   transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
 }
 
-[data-scope="voice-channel"][data-part="row"]:hover [data-part="join-hint"],
-[data-scope="voice-channel"][data-part="row"]:focus-visible [data-part="join-hint"] {
+.hub-scope-voice-channel.hub-part-row:hover .hub-part-join-hint,
+.hub-scope-voice-channel.hub-part-row:focus-visible .hub-part-join-hint {
   opacity: 1;
 }
 
-[data-scope="voice-channel"][data-part="participants"] {
+.hub-scope-voice-channel.hub-part-participants {
   margin: 1px 0 4px 20px;
   padding: 0;
   list-style: none;
 }
 
-[data-scope="voice-participant"][data-part="root"] {
+.hub-scope-voice-participant.hub-part-root {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -144,20 +144,20 @@
   font-size: 13px;
 }
 
-[data-scope="voice-participant"][data-part="root"]:hover {
+.hub-scope-voice-participant.hub-part-root:hover {
   background: var(--hub-surface-nav-hover);
 }
 
-[data-scope="voice-participant"][data-part="root"][data-speaking="true"] [data-part="name"] {
+.hub-scope-voice-participant.hub-part-root[data-speaking="true"] .hub-part-name {
   color: var(--hub-text-primary);
   font-weight: 600;
 }
 
-[data-scope="voice-participant"][data-part="branch"] {
+.hub-scope-voice-participant.hub-part-branch {
   display: none;
 }
 
-[data-scope="voice-participant"][data-part="name"] {
+.hub-scope-voice-participant.hub-part-name {
   display: flex;
   flex: 1;
   align-items: baseline;
@@ -165,7 +165,7 @@
   min-width: 0;
 }
 
-[data-scope="voice-participant"][data-part="name"] > [data-truncate] {
+.hub-scope-voice-participant.hub-part-name > [data-truncate] {
   min-width: 0;
   overflow: hidden;
   line-height: 18px;
@@ -173,19 +173,19 @@
   white-space: nowrap;
 }
 
-[data-scope="voice-participant"][data-part="name-first"],
-[data-scope="voice-participant"][data-part="you-tag"],
-[data-scope="voice-participant"][data-part="speaking-icon"] {
+.hub-scope-voice-participant.hub-part-name-first,
+.hub-scope-voice-participant.hub-part-you-tag,
+.hub-scope-voice-participant.hub-part-speaking-icon {
   display: none;
 }
 
-[data-scope="voice-participant"][data-part="you"] {
+.hub-scope-voice-participant.hub-part-you {
   flex: none;
   color: var(--hub-text-tertiary);
   font-size: 12px;
 }
 
-[data-scope="voice-participant"][data-part="flags"] {
+.hub-scope-voice-participant.hub-part-flags {
   display: flex;
   flex: none;
   align-items: center;
@@ -193,22 +193,22 @@
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="voice-participant"][data-part="speaking-icon"] {
+.hub-scope-voice-participant.hub-part-speaking-icon {
   color: var(--hub-voice-live);
 }
 
-[data-scope="voice-participant"][data-part="flag"] {
+.hub-scope-voice-participant.hub-part-flag {
   display: grid;
   place-items: center;
   color: var(--hub-danger);
 }
 
-[data-scope="voice-participant"][data-part="flag"][data-flag="relayed"] {
+.hub-scope-voice-participant.hub-part-flag[data-flag="relayed"] {
   color: var(--hub-warning);
 }
 
 /* A link still connecting or reconnecting: a quiet dot, never a spinner. */
-[data-scope="voice-participant"][data-part="pending"] {
+.hub-scope-voice-participant.hub-part-pending {
   inline-size: 6px;
   block-size: 6px;
   border-radius: var(--hub-radius-pill);
@@ -219,12 +219,12 @@
 /* ------------------------------------------------------------------ */
 /* The clock: one form per dialect.                                    */
 
-[data-scope="voice-clock"][data-part="root"] {
+.hub-scope-voice-clock.hub-part-root {
   display: inline-flex;
   font-variant-numeric: tabular-nums;
 }
 
-[data-scope="voice-clock"][data-part="long"] {
+.hub-scope-voice-clock.hub-part-long {
   display: none;
 }
 
@@ -232,7 +232,7 @@
 /* Voice panel (nav footer).                                           */
 
 /* The footer's own inset (the pack's) places the card; the card adds none. */
-[data-scope="voice-panel"][data-part="root"] {
+.hub-scope-voice-panel.hub-part-root {
   margin: 0;
   padding: 10px 12px;
   border-radius: var(--hub-radius-lg);
@@ -241,14 +241,14 @@
   color: var(--hub-voice-panel-fg);
 }
 
-[data-scope="voice-panel"][data-part="top"] {
+.hub-scope-voice-panel.hub-part-top {
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
 }
 
-[data-scope="voice-panel"][data-part="signal"] {
+.hub-scope-voice-panel.hub-part-signal {
   display: grid;
   flex: none;
   place-items: center;
@@ -259,37 +259,37 @@
   color: var(--hub-voice-panel-live);
 }
 
-[data-scope="voice-panel"][data-part="bars"] {
+.hub-scope-voice-panel.hub-part-bars {
   display: flex;
   align-items: flex-end;
   gap: 2px;
   block-size: 12px;
 }
 
-[data-scope="voice-panel"][data-part="bars"] > i {
+.hub-scope-voice-panel.hub-part-bars > i {
   inline-size: 3px;
   border-radius: var(--hub-radius-xs);
   background: currentColor;
   transform-origin: 50% 100%;
 }
 
-[data-scope="voice-panel"][data-part="bars"] > i:nth-child(1) {
+.hub-scope-voice-panel.hub-part-bars > i:nth-child(1) {
   block-size: 5px;
   animation-delay: calc(var(--hub-motion-breathe) * -0.1333);
 }
 
-[data-scope="voice-panel"][data-part="bars"] > i:nth-child(2) {
+.hub-scope-voice-panel.hub-part-bars > i:nth-child(2) {
   block-size: 11px;
   animation-delay: calc(var(--hub-motion-breathe) * -0.4);
 }
 
-[data-scope="voice-panel"][data-part="bars"] > i:nth-child(3) {
+.hub-scope-voice-panel.hub-part-bars > i:nth-child(3) {
   block-size: 8px;
   animation-delay: calc(var(--hub-motion-breathe) * -0.6);
 }
 
 /* The bars move only while someone in the channel speaks. */
-[data-scope="voice-panel"][data-part="signal"][data-speaking] [data-part="bars"] > i {
+.hub-scope-voice-panel.hub-part-signal[data-speaking] .hub-part-bars > i {
   animation-name: hub-voice-eq;
   animation-duration: calc(var(--hub-motion-breathe) * 0.7333);
   animation-timing-function: ease-in-out;
@@ -306,12 +306,12 @@
   }
 }
 
-[data-scope="voice-panel"][data-part="text"] {
+.hub-scope-voice-panel.hub-part-text {
   flex: 1;
   min-width: 0;
 }
 
-[data-scope="voice-panel"][data-part="state"] {
+.hub-scope-voice-panel.hub-part-state {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -327,20 +327,20 @@
   white-space: nowrap;
 }
 
-[data-scope="voice-panel"][data-part="state"] > svg {
+.hub-scope-voice-panel.hub-part-state > svg {
   display: none;
 }
 
-[data-scope="voice-panel"][data-part="state"][data-state="no_audio"] {
+.hub-scope-voice-panel.hub-part-state[data-state="no_audio"] {
   color: var(--hub-voice-panel-danger);
 }
 
-[data-scope="voice-panel"][data-part="state"][data-state="joining"] {
+.hub-scope-voice-panel.hub-part-state[data-state="joining"] {
   color: var(--hub-voice-panel-fg-muted);
 }
 
 /* The reserved line: where the call is, push to talk's key; a notice takes the place's room. */
-[data-scope="voice-panel"][data-part="where"] {
+.hub-scope-voice-panel.hub-part-where {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -351,15 +351,15 @@
   line-height: 16px;
 }
 
-[data-scope="voice-panel"][data-part="where"] > * {
+.hub-scope-voice-panel.hub-part-where > * {
   min-width: 0;
 }
 
-[data-scope="voice-panel"][data-part="where"][data-notice] > :not([data-part="notice"], [data-voice-part="media-retry"]) {
+.hub-scope-voice-panel.hub-part-where[data-notice] > :not(.hub-part-notice, [data-voice-part="media-retry"]) {
   display: none;
 }
 
-[data-scope="voice-panel"][data-part="place"] {
+.hub-scope-voice-panel.hub-part-place {
   display: block;
   flex: 1;
   max-inline-size: 100%;
@@ -373,27 +373,27 @@
   cursor: pointer;
 }
 
-[data-scope="voice-panel"][data-part="place"] > [data-truncate],
-[data-scope="voice-panel"][data-part="notice"] > [data-truncate] {
+.hub-scope-voice-panel.hub-part-place > [data-truncate],
+.hub-scope-voice-panel.hub-part-notice > [data-truncate] {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-[data-scope="voice-panel"][data-part="place"]:hover [data-part="channel"] {
+.hub-scope-voice-panel.hub-part-place:hover .hub-part-channel {
   text-decoration: underline;
 }
 
-[data-scope="voice-panel"][data-part="channel"] {
+.hub-scope-voice-panel.hub-part-channel {
   font-weight: inherit;
 }
 
-[data-scope="voice-panel"][data-part="sep-dot"] {
+.hub-scope-voice-panel.hub-part-sep-dot {
   display: none;
 }
 
-[data-scope="voice-panel"][data-part="ptt"] {
+.hub-scope-voice-panel.hub-part-ptt {
   display: none;
   flex: none;
   align-items: center;
@@ -401,16 +401,16 @@
   white-space: nowrap;
 }
 
-[data-scope="voice-panel"][data-part="ptt"][data-transmitting] {
+.hub-scope-voice-panel.hub-part-ptt[data-transmitting] {
   color: var(--hub-voice-panel-live);
 }
 
-[data-scope="voice-panel"][data-part="notice"] {
+.hub-scope-voice-panel.hub-part-notice {
   flex: 0 1 auto;
   color: var(--hub-voice-panel-danger);
 }
 
-[data-scope="voice-panel"][data-part="where"][data-notice] > [data-part="notice"] {
+.hub-scope-voice-panel.hub-part-where[data-notice] > .hub-part-notice {
   flex: 1;
 }
 
@@ -418,8 +418,8 @@
   flex: none;
 }
 
-[data-scope="voice-panel"][data-part="ping"],
-[data-scope="voice-panel"][data-part="timer"] {
+.hub-scope-voice-panel.hub-part-ping,
+.hub-scope-voice-panel.hub-part-timer {
   display: none;
   flex: none;
   align-items: center;
@@ -428,7 +428,7 @@
   font: 500 11px/1 var(--hub-font-mono);
 }
 
-[data-scope="voice-panel"][data-part="relay-chip"] {
+.hub-scope-voice-panel.hub-part-relay-chip {
   display: flex;
   flex: none;
   align-items: center;
@@ -445,13 +445,13 @@
   white-space: nowrap;
 }
 
-[data-scope="voice-panel"][data-part="relayed-count"],
-[data-scope="voice-panel"][data-part="relay-peer"] {
+.hub-scope-voice-panel.hub-part-relayed-count,
+.hub-scope-voice-panel.hub-part-relay-peer {
   display: none;
 }
 
 /* A second line only the dialects that print one show (Horizon's push to talk, Pixel City's links). */
-[data-scope="voice-panel"][data-part="line"] {
+.hub-scope-voice-panel.hub-part-line {
   display: none;
   align-items: center;
   gap: 10px;
@@ -462,8 +462,8 @@
   font-size: 11.5px;
 }
 
-[data-scope="voice-panel"][data-part="links"],
-[data-scope="voice-panel"][data-part="ptt-line"] {
+.hub-scope-voice-panel.hub-part-links,
+.hub-scope-voice-panel.hub-part-ptt-line {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -471,7 +471,7 @@
   white-space: nowrap;
 }
 
-[data-scope="voice-panel"][data-part="controls"] {
+.hub-scope-voice-panel.hub-part-controls {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 6px;
@@ -481,7 +481,7 @@
 /* Each control is one glyph centred in its cell: no padding and no gap, so nothing but the glyph
    shares the box. The primitive's icon slot is 16 px and an 18 px glyph overflowed it (squeezed
    and pushed down and to the right), so here the slot takes the glyph's own size. */
-[data-scope="voice-panel"] [data-voice-part^="panel-"] {
+.hub-scope-voice-panel [data-voice-part^="panel-"] {
   inline-size: 100%;
   block-size: 34px;
   gap: 0;
@@ -491,7 +491,7 @@
   color: var(--hub-voice-button-fg);
 }
 
-[data-scope="voice-panel"] [data-voice-part^="panel-"] > [data-scope="button"][data-part="icon"] {
+.hub-scope-voice-panel [data-voice-part^="panel-"] > .hub-scope-button.hub-part-icon {
   inline-size: auto;
   block-size: auto;
 }
@@ -502,21 +502,21 @@
   display: none;
 }
 
-[data-scope="voice-panel"] [data-voice-part^="panel-"]:hover {
+.hub-scope-voice-panel [data-voice-part^="panel-"]:hover {
   background: var(--hub-voice-button-bg-hover);
 }
 
-[data-scope="voice-panel"] [data-voice-part^="panel-"][data-pressed] {
+.hub-scope-voice-panel [data-voice-part^="panel-"][data-pressed] {
   background: var(--hub-voice-toggle-on-bg);
   color: var(--hub-voice-toggle-on-fg);
 }
 
-[data-scope="voice-panel"] [data-voice-part="panel-leave"] {
+.hub-scope-voice-panel [data-voice-part="panel-leave"] {
   background: var(--hub-danger-fill);
   color: var(--hub-danger-fill-fg);
 }
 
-[data-scope="voice-panel"] [data-voice-part="panel-leave"]:hover {
+.hub-scope-voice-panel [data-voice-part="panel-leave"]:hover {
   background: var(--hub-danger-fill-hover);
   color: var(--hub-danger-fill-hover-fg);
 }
@@ -524,7 +524,7 @@
 /* Leave's word: read always, printed only by the dialects that print it (Relay). The whole label
    stack leaves the flow: an empty label still took its share of the gap and held the glyph off
    the centre. */
-[data-scope="voice-panel"] [data-voice-part="panel-leave"] > [data-scope="button"][data-part="label-stack"] {
+.hub-scope-voice-panel [data-voice-part="panel-leave"] > .hub-scope-button.hub-part-label-stack {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
@@ -534,20 +534,20 @@
 }
 
 /* The settings glyph: the sliders most concepts draw; Open Sky draws the gear. */
-[data-scope="voice-settings"][data-part="icon-sliders"],
-[data-scope="voice-settings"][data-part="icon-gear"] {
+.hub-scope-voice-settings.hub-part-icon-sliders,
+.hub-scope-voice-settings.hub-part-icon-gear {
   display: grid;
   place-items: center;
 }
 
-[data-scope="voice-settings"][data-part="icon-gear"] {
+.hub-scope-voice-settings.hub-part-icon-gear {
   display: none;
 }
 
 /* ------------------------------------------------------------------ */
 /* Voice stage header (the stage header slot).                         */
 
-[data-scope="voice-stage"][data-part="header"] {
+.hub-scope-voice-stage.hub-part-header {
   display: flex;
   flex: 1;
   align-items: center;
@@ -557,7 +557,7 @@
   padding: 0 12px 0 20px;
 }
 
-[data-scope="voice-stage"][data-part="heading"] {
+.hub-scope-voice-stage.hub-part-heading {
   display: flex;
   flex: 1;
   align-items: center;
@@ -565,20 +565,20 @@
   min-width: 0;
 }
 
-[data-scope="voice-stage"][data-part="header-icon"] {
+.hub-scope-voice-stage.hub-part-header-icon {
   display: grid;
   flex: none;
   place-items: center;
   color: var(--hub-voice-live);
 }
 
-[data-scope="voice-stage"][data-part="kicker"] {
+.hub-scope-voice-stage.hub-part-kicker {
   display: none;
   align-items: center;
   gap: 7px;
 }
 
-[data-scope="voice-stage"][data-part="title"] {
+.hub-scope-voice-stage.hub-part-title {
   flex: none;
   min-width: 0;
   max-inline-size: 40%;
@@ -591,16 +591,16 @@
   white-space: nowrap;
 }
 
-[data-scope="voice-stage"][data-part="title"]:focus {
+.hub-scope-voice-stage.hub-part-title:focus {
   outline: none;
 }
 
-[data-scope="voice-stage"][data-part="title"]:focus-visible {
+.hub-scope-voice-stage.hub-part-title:focus-visible {
   border-radius: var(--hub-radius-xs);
   box-shadow: var(--hub-focus-ring);
 }
 
-[data-scope="voice-stage"][data-part="meta"] {
+.hub-scope-voice-stage.hub-part-meta {
   display: flex;
   flex: 1;
   align-items: center;
@@ -616,21 +616,21 @@
   white-space: nowrap;
 }
 
-[data-scope="voice-stage"][data-part="meta-space"] {
+.hub-scope-voice-stage.hub-part-meta-space {
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-[data-scope="voice-stage"][data-part="header-actions"] {
+.hub-scope-voice-stage.hub-part-header-actions {
   display: flex;
   flex: none;
   align-items: center;
   gap: 2px;
 }
 
-[data-scope="voice-stage"][data-part="links-chip"],
-[data-scope="voice-stage"][data-part="header-live"],
-[data-scope="voice-stage"][data-part="more"] {
+.hub-scope-voice-stage.hub-part-links-chip,
+.hub-scope-voice-stage.hub-part-header-live,
+.hub-scope-voice-stage.hub-part-more {
   display: none;
   align-items: center;
 }
@@ -640,11 +640,11 @@
  * each where a concept draws it: the title chip (Open Sky), the topic's clause (Aperture), the
  * kicker's clause (Relay), the stage's chip (Aperture), the footer's part (Night Transit, Relay).
  */
-[data-scope="voice-stage"]:is(
-    [data-part="e2ee-chip"],
-    [data-part="meta-e2ee-sep"],
-    [data-part="meta-e2ee"],
-    [data-part="top-e2ee"]
+.hub-scope-voice-stage:is(
+    .hub-part-e2ee-chip,
+    .hub-part-meta-e2ee-sep,
+    .hub-part-meta-e2ee,
+    .hub-part-top-e2ee
   ) {
   display: none;
   align-items: center;
@@ -662,7 +662,7 @@
  * `--voice-row` cards fits the tile area, narrower in a narrow stage, never below
  * `--voice-pitch-min` (then the rows wrap). `cqi` resolves against the tile area.
  */
-[data-scope="voice-stage"][data-part="root"] {
+.hub-scope-voice-stage.hub-part-root {
   --voice-pitch-max: 212px;
   --voice-pitch-min: 150px;
   --voice-gap: 18px;
@@ -682,19 +682,19 @@
   isolation: isolate;
 }
 
-[data-scope="voice-stage"][data-part="decor"] {
+.hub-scope-voice-stage.hub-part-decor {
   position: absolute;
   inset: 0;
   z-index: -1;
   pointer-events: none;
 }
 
-[data-scope="voice-stage"][data-part="decor"] > * {
+.hub-scope-voice-stage.hub-part-decor > * {
   position: absolute;
   inset: 0;
 }
 
-[data-scope="voice-stage"][data-part="top"] {
+.hub-scope-voice-stage.hub-part-top {
   display: flex;
   grid-area: top;
   justify-content: center;
@@ -702,11 +702,11 @@
   padding: 20px 24px 0;
 }
 
-[data-scope="voice-stage"][data-part="top"]:empty {
+.hub-scope-voice-stage.hub-part-top:empty {
   padding: 0;
 }
 
-[data-scope="voice-stage"][data-part="live"] {
+.hub-scope-voice-stage.hub-part-live {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -722,7 +722,7 @@
   white-space: nowrap;
 }
 
-[data-scope="voice-stage"][data-part="live-dot"] {
+.hub-scope-voice-stage.hub-part-live-dot {
   inline-size: 8px;
   block-size: 8px;
   border-radius: var(--hub-radius-pill);
@@ -730,13 +730,13 @@
 }
 
 /* Who speaks now: the dialects that sign it show it, its room reserved. */
-[data-scope="voice-stage"][data-part="now"] {
+.hub-scope-voice-stage.hub-part-now {
   display: none;
   align-items: center;
   gap: 8px;
 }
 
-[data-scope="voice-stage"][data-part="live"] [data-scope="voice-clock"] {
+.hub-scope-voice-stage.hub-part-live .hub-scope-voice-clock {
   font-family: var(--hub-font-mono);
   font-weight: 500;
 }
@@ -760,13 +760,13 @@
   box-shadow: var(--hub-shadow-float);
 }
 
-[data-voice-part="media-error"] > [data-scope="callout"] {
+[data-voice-part="media-error"] > .hub-scope-callout {
   grid-row: 1;
   grid-column: auto;
   white-space: nowrap;
 }
 
-[data-voice-part="media-error"] > [data-part="body"] {
+[data-voice-part="media-error"] > .hub-part-body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -777,7 +777,7 @@
  * each dialect wants them and fall back to the start when they overflow, so
  * nothing is ever out of reach above the scroll origin.
  */
-[data-scope="voice-stage"][data-part="scroll"] {
+.hub-scope-voice-stage.hub-part-scroll {
   display: flex;
   grid-area: scroll;
   flex-direction: column;
@@ -791,7 +791,7 @@
 }
 
 /* Rows of at most four (`--voice-row`, set by the stage), centred, at the dialect's card pitch. */
-[data-scope="voice-stage"][data-part="tiles"] {
+.hub-scope-voice-stage.hub-part-tiles {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
@@ -804,7 +804,7 @@
   list-style: none;
 }
 
-[data-scope="voice-stage"][data-part="list"] {
+.hub-scope-voice-stage.hub-part-list {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
   align-content: start;
@@ -821,17 +821,17 @@
 }
 
 /* The stage-level relay sentence repeats each relayed tile's own note; only dialects that draw it show it. */
-[data-scope="voice-stage"][data-part="relay-note"] {
+.hub-scope-voice-stage.hub-part-relay-note {
   display: none;
 }
 
 /* The members online but not in the call; only dialects that draw them show them. */
-[data-scope="voice-stage"][data-part="on-line"] {
+.hub-scope-voice-stage.hub-part-on-line {
   display: none;
   grid-area: line;
 }
 
-[data-scope="voice-stage"][data-part="foot"] {
+.hub-scope-voice-stage.hub-part-foot {
   display: grid;
   grid-area: foot;
   justify-items: center;
@@ -839,7 +839,7 @@
   padding: 0 24px 24px;
 }
 
-[data-scope="voice-stage"][data-part="join"] {
+.hub-scope-voice-stage.hub-part-join {
   display: flex;
   justify-content: center;
 }
@@ -847,7 +847,7 @@
 /* ------------------------------------------------------------------ */
 /* Tiles.                                                              */
 
-[data-scope="voice-tile"][data-part="root"] {
+.hub-scope-voice-tile.hub-part-root {
   position: relative;
   display: flex;
   flex: none;
@@ -875,39 +875,39 @@
   }
 }
 
-[data-scope="voice-tile"][data-part="root"][data-speaking] {
+.hub-scope-voice-tile.hub-part-root[data-speaking] {
   outline: 2px solid var(--hub-voice-speaking-glow);
   outline-offset: 0;
 }
 
-[data-scope="voice-tile"][data-part="frame"],
-[data-scope="voice-tile"][data-part="topline"],
-[data-scope="voice-tile"][data-part="relay-badge"],
-[data-scope="voice-tile"][data-part="name-first"],
-[data-scope="voice-tile"][data-part="name-you-tag"],
-[data-scope="voice-tile"][data-part="meter"] {
+.hub-scope-voice-tile.hub-part-frame,
+.hub-scope-voice-tile.hub-part-topline,
+.hub-scope-voice-tile.hub-part-relay-badge,
+.hub-scope-voice-tile.hub-part-name-first,
+.hub-scope-voice-tile.hub-part-name-you-tag,
+.hub-scope-voice-tile.hub-part-meter {
   display: none;
 }
 
-[data-scope="voice-tile"][data-part="avatar"] {
+.hub-scope-voice-tile.hub-part-avatar {
   position: relative;
   display: grid;
   place-items: center;
   margin-block-end: 14px;
 }
 
-[data-scope="voice-tile"][data-part="avatar"] > [data-scope="avatar"][data-part="root"] {
+.hub-scope-voice-tile.hub-part-avatar > .hub-scope-avatar.hub-part-root {
   inline-size: 92px;
   block-size: 92px;
 }
 
-[data-scope="voice-tile"][data-part="ripples"] {
+.hub-scope-voice-tile.hub-part-ripples {
   position: absolute;
   inset: 0;
   pointer-events: none;
 }
 
-[data-scope="voice-tile"][data-part="ripples"] > i {
+.hub-scope-voice-tile.hub-part-ripples > i {
   position: absolute;
   inset: 0;
   border: 2px solid var(--hub-voice-speaking-glow);
@@ -916,11 +916,11 @@
 }
 
 /* The ripples stay mounted and run only while the tile speaks. */
-[data-scope="voice-tile"][data-part="root"][data-speaking] [data-part="ripples"] > i {
+.hub-scope-voice-tile.hub-part-root[data-speaking] .hub-part-ripples > i {
   animation: hub-voice-ripple calc(var(--hub-motion-breathe) * 1.7333) var(--hub-ease-standard) infinite;
 }
 
-[data-scope="voice-tile"][data-part="root"][data-speaking] [data-part="ripples"] > i:nth-child(2) {
+.hub-scope-voice-tile.hub-part-root[data-speaking] .hub-part-ripples > i:nth-child(2) {
   animation-delay: calc(var(--hub-motion-breathe) * 0.8667);
 }
 
@@ -935,7 +935,7 @@
   }
 }
 
-[data-scope="voice-tile"][data-part="badge"] {
+.hub-scope-voice-tile.hub-part-badge {
   position: absolute;
   inset-block-end: -4px;
   inset-inline-end: -8px;
@@ -949,7 +949,7 @@
   color: var(--hub-danger);
 }
 
-[data-scope="voice-tile"][data-part="relay-chip"] {
+.hub-scope-voice-tile.hub-part-relay-chip {
   position: absolute;
   inset-block-start: 12px;
   inset-inline-end: 12px;
@@ -968,11 +968,11 @@
   white-space: nowrap;
 }
 
-[data-scope="voice-tile"][data-part="relay-chip-rtt"] {
+.hub-scope-voice-tile.hub-part-relay-chip-rtt {
   display: none;
 }
 
-[data-scope="voice-tile"][data-part="name"] {
+.hub-scope-voice-tile.hub-part-name {
   display: flex;
   align-items: baseline;
   align-self: stretch;
@@ -983,20 +983,20 @@
   font: 700 16px/1.2 var(--hub-font-display);
 }
 
-[data-scope="voice-tile"][data-part="name"] > [data-truncate] {
+.hub-scope-voice-tile.hub-part-name > [data-truncate] {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-[data-scope="voice-tile"][data-part="you"] {
+.hub-scope-voice-tile.hub-part-you {
   flex: none;
   color: var(--hub-text-tertiary);
   font: 500 12px/1 var(--hub-font-ui);
 }
 
-[data-scope="voice-tile"][data-part="state"] {
+.hub-scope-voice-tile.hub-part-state {
   display: flex;
   align-items: center;
   align-self: stretch;
@@ -1009,25 +1009,25 @@
   font-size: 13px;
 }
 
-[data-scope="voice-tile"][data-part="state"][data-state="speaking"] {
+.hub-scope-voice-tile.hub-part-state[data-state="speaking"] {
   color: var(--hub-voice-live);
   font-weight: 600;
 }
 
-[data-scope="voice-tile"][data-part="state"][data-state="muted"],
-[data-scope="voice-tile"][data-part="state"][data-state="deafened"] {
+.hub-scope-voice-tile.hub-part-state[data-state="muted"],
+.hub-scope-voice-tile.hub-part-state[data-state="deafened"] {
   color: var(--hub-danger);
   font-weight: 600;
 }
 
 /* A level meter some dialects print in the speaking chip. */
-[data-scope="voice-tile"][data-part="meter"] {
+.hub-scope-voice-tile.hub-part-meter {
   align-items: flex-end;
   gap: 2px;
   block-size: 12px;
 }
 
-[data-scope="voice-tile"][data-part="meter"] > i {
+.hub-scope-voice-tile.hub-part-meter > i {
   inline-size: 2.5px;
   block-size: 100%;
   border-radius: var(--hub-radius-xs);
@@ -1036,7 +1036,7 @@
   animation: hub-voice-eq calc(var(--hub-motion-breathe) * 0.6) ease-in-out infinite alternate;
 }
 
-[data-scope="voice-tile"][data-part="path"] {
+.hub-scope-voice-tile.hub-part-path {
   display: flex;
   min-width: 0;
   align-items: center;
@@ -1050,39 +1050,39 @@
   font: 500 11px/1 var(--hub-font-mono);
 }
 
-[data-scope="voice-tile"][data-part="path"] > [data-numeric] {
+.hub-scope-voice-tile.hub-part-path > [data-numeric] {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-[data-scope="voice-tile"][data-part="path-dot"] {
+.hub-scope-voice-tile.hub-part-path-dot {
   inline-size: 6px;
   block-size: 6px;
   border-radius: var(--hub-radius-pill);
   background: var(--hub-link-direct);
 }
 
-[data-scope="voice-tile"][data-part="path"][data-path="self"] [data-part="path-dot"] {
+.hub-scope-voice-tile.hub-part-path[data-path="self"] .hub-part-path-dot {
   background: var(--hub-accent);
 }
 
-[data-scope="voice-tile"][data-part="path"][data-path="relayed"] {
+.hub-scope-voice-tile.hub-part-path[data-path="relayed"] {
   color: var(--hub-warning-ink);
 }
 
-[data-scope="voice-tile"][data-part="path"][data-path="relayed"] [data-part="path-dot"] {
+.hub-scope-voice-tile.hub-part-path[data-path="relayed"] .hub-part-path-dot {
   background: var(--hub-link-relay);
 }
 
-[data-scope="voice-tile"][data-part="path"][data-path="connecting"] [data-part="path-dot"],
-[data-scope="voice-tile"][data-part="path"][data-path="reconnecting"] [data-part="path-dot"] {
+.hub-scope-voice-tile.hub-part-path[data-path="connecting"] .hub-part-path-dot,
+.hub-scope-voice-tile.hub-part-path[data-path="reconnecting"] .hub-part-path-dot {
   background: var(--hub-link-unknown);
 }
 
 /* The relay sentence stays readable to assistive technology in every dialect; only some draw it. */
-[data-scope="voice-tile"][data-part="relay-note"] {
+.hub-scope-voice-tile.hub-part-relay-note {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
@@ -1091,7 +1091,7 @@
   white-space: nowrap;
 }
 
-[data-scope="voice-tile"][data-part="level"] {
+.hub-scope-voice-tile.hub-part-level {
   position: absolute;
   inset-inline: 0;
   inset-block-end: 0;
@@ -1102,14 +1102,14 @@
 }
 
 /* The level bar stays mounted and shows only while the tile speaks. */
-[data-scope="voice-tile"][data-part="level"] > i {
+.hub-scope-voice-tile.hub-part-level > i {
   position: absolute;
   inset: 0;
   background: linear-gradient(90deg, transparent, var(--hub-voice-speaking), transparent);
   opacity: 0;
 }
 
-[data-scope="voice-tile"][data-part="root"][data-speaking] [data-part="level"] > i {
+.hub-scope-voice-tile.hub-part-root[data-speaking] .hub-part-level > i {
   opacity: 1;
   animation: hub-voice-level calc(var(--hub-motion-breathe) * 0.6) ease-in-out infinite alternate;
 }
@@ -1124,7 +1124,7 @@
 }
 
 /* The compact list past 25 participants. */
-[data-scope="voice-list-row"][data-part="root"] {
+.hub-scope-voice-list-row.hub-part-root {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-rows: auto auto;
@@ -1138,11 +1138,11 @@
   contain: layout;
 }
 
-[data-scope="voice-list-row"][data-part="root"] > [data-scope="avatar"] {
+.hub-scope-voice-list-row.hub-part-root > .hub-scope-avatar {
   grid-row: 1 / 3;
 }
 
-[data-scope="voice-list-row"][data-part="name"] {
+.hub-scope-voice-list-row.hub-part-name {
   display: flex;
   gap: 4px;
   min-width: 0;
@@ -1152,13 +1152,13 @@
   font-weight: 600;
 }
 
-[data-scope="voice-list-row"][data-part="name"] > [data-truncate] {
+.hub-scope-voice-list-row.hub-part-name > [data-truncate] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-[data-scope="voice-list-row"][data-part="state"] {
+.hub-scope-voice-list-row.hub-part-state {
   display: flex;
   grid-row: 1 / 3;
   grid-column: 3;
@@ -1168,15 +1168,15 @@
   font: var(--hub-type-meta);
 }
 
-[data-scope="voice-list-row"][data-part="state"][data-state="speaking"] {
+.hub-scope-voice-list-row.hub-part-state[data-state="speaking"] {
   color: var(--hub-voice-live);
 }
 
-[data-scope="voice-list-row"][data-part="state"]:is([data-state="muted"], [data-state="deafened"]) {
+.hub-scope-voice-list-row.hub-part-state:is([data-state="muted"], [data-state="deafened"]) {
   color: var(--hub-danger);
 }
 
-[data-scope="voice-list-row"][data-part="path"] {
+.hub-scope-voice-list-row.hub-part-path {
   grid-column: 2;
   min-width: 0;
   overflow: hidden;
@@ -1186,21 +1186,21 @@
   white-space: nowrap;
 }
 
-[data-scope="voice-list-row"][data-part="path"][data-path="relayed"] {
+.hub-scope-voice-list-row.hub-part-path[data-path="relayed"] {
   color: var(--hub-warning-ink);
 }
 
 /* ------------------------------------------------------------------ */
 /* Stage bar.                                                          */
 
-[data-scope="voice-stage-bar"][data-part="root"] {
+.hub-scope-voice-stage-bar.hub-part-root {
   display: grid;
   justify-items: center;
   gap: 10px;
   inline-size: 100%;
 }
 
-[data-scope="voice-stage-bar"][data-part="root"] > [data-scope="toolbar"] {
+.hub-scope-voice-stage-bar.hub-part-root > .hub-scope-toolbar {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1211,8 +1211,8 @@
   box-shadow: var(--hub-shadow-float);
 }
 
-[data-scope="voice-stage-bar"] [data-voice-part^="bar-"],
-[data-scope="voice-stage-bar"][data-part="ptt"] {
+.hub-scope-voice-stage-bar [data-voice-part^="bar-"],
+.hub-scope-voice-stage-bar.hub-part-ptt {
   min-inline-size: 44px;
   block-size: 44px;
   border-radius: var(--hub-radius-pill);
@@ -1220,12 +1220,12 @@
   color: var(--hub-voice-button-fg);
 }
 
-[data-scope="voice-stage-bar"] [data-voice-part^="bar-"][data-pressed] {
+.hub-scope-voice-stage-bar [data-voice-part^="bar-"][data-pressed] {
   background: var(--hub-voice-toggle-on-bg);
   color: var(--hub-voice-toggle-on-fg);
 }
 
-[data-scope="voice-stage-bar"] [data-voice-part="bar-leave"] {
+.hub-scope-voice-stage-bar [data-voice-part="bar-leave"] {
   padding: 0 18px;
   background: var(--hub-danger-fill);
   color: var(--hub-danger-fill-fg);
@@ -1233,12 +1233,12 @@
 
 /* The 20 px glyph gets a slot of its own size (the primitive's 16 px slot squeezed it and pushed it
    down), so the glyph and the word centre as one group. */
-[data-scope="voice-stage-bar"] [data-voice-part="bar-leave"] > [data-scope="button"][data-part="icon"] {
+.hub-scope-voice-stage-bar [data-voice-part="bar-leave"] > .hub-scope-button.hub-part-icon {
   inline-size: auto;
   block-size: auto;
 }
 
-[data-scope="voice-stage-bar"][data-part="ptt"] {
+.hub-scope-voice-stage-bar.hub-part-ptt {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1250,12 +1250,12 @@
   cursor: pointer;
 }
 
-[data-scope="voice-stage-bar"][data-part="ptt"][aria-disabled="true"] {
+.hub-scope-voice-stage-bar.hub-part-ptt[aria-disabled="true"] {
   cursor: default;
   opacity: 0.6;
 }
 
-[data-scope="voice-stage-bar"][data-part="ptt-track"] {
+.hub-scope-voice-stage-bar.hub-part-ptt-track {
   position: relative;
   flex: none;
   inline-size: 30px;
@@ -1265,7 +1265,7 @@
   box-shadow: var(--hub-switch-edge);
 }
 
-[data-scope="voice-stage-bar"][data-part="ptt-thumb"] {
+.hub-scope-voice-stage-bar.hub-part-ptt-thumb {
   position: absolute;
   inset-block-start: 2px;
   inset-inline-start: 2px;
@@ -1276,20 +1276,20 @@
   transition: transform var(--hub-motion-control) var(--hub-ease-standard);
 }
 
-[data-scope="voice-stage-bar"][data-part="ptt"][data-state="on"] [data-part="ptt-track"] {
+.hub-scope-voice-stage-bar.hub-part-ptt[data-state="on"] .hub-part-ptt-track {
   background: var(--hub-switch-track-on);
 }
 
-[data-scope="voice-stage-bar"][data-part="ptt"][data-state="on"] [data-part="ptt-thumb"] {
+.hub-scope-voice-stage-bar.hub-part-ptt[data-state="on"] .hub-part-ptt-thumb {
   background: var(--hub-switch-thumb-on);
   transform: translateX(12px);
 }
 
-[dir="rtl"] [data-scope="voice-stage-bar"][data-part="ptt"][data-state="on"] [data-part="ptt-thumb"] {
+[dir="rtl"] .hub-scope-voice-stage-bar.hub-part-ptt[data-state="on"] .hub-part-ptt-thumb {
   transform: translateX(-12px);
 }
 
-[data-scope="voice-stage-bar"][data-part="status"] {
+.hub-scope-voice-stage-bar.hub-part-status {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1301,80 +1301,80 @@
 }
 
 /* The status line's parts: each dialect shows the ones its concept prints. */
-[data-scope="voice-stage-bar"][data-part="status"] > span,
-[data-scope="voice-stage-bar"][data-part="mode-sentence"],
-[data-scope="voice-stage-bar"][data-part="mode-ptt"],
-[data-scope="voice-stage-bar"][data-part="mode-kv"],
-[data-scope="voice-stage-bar"][data-part="muted-hint"] {
+.hub-scope-voice-stage-bar.hub-part-status > span,
+.hub-scope-voice-stage-bar.hub-part-mode-sentence,
+.hub-scope-voice-stage-bar.hub-part-mode-ptt,
+.hub-scope-voice-stage-bar.hub-part-mode-kv,
+.hub-scope-voice-stage-bar.hub-part-muted-hint {
   display: none;
   align-items: center;
   gap: 6px;
 }
 
-[data-scope="voice-stage-bar"][data-part="e2ee-short"],
-[data-scope="voice-stage-bar"][data-part="codec-code"] {
+.hub-scope-voice-stage-bar.hub-part-e2ee-short,
+.hub-scope-voice-stage-bar.hub-part-codec-code {
   display: none;
 }
 
-[data-scope="voice-stage-bar"][data-part="muted-chip"] {
+.hub-scope-voice-stage-bar.hub-part-muted-chip {
   display: flex;
   align-items: center;
   gap: 6px;
 }
 
-[data-scope="voice-stage-bar"][data-part="muted-chip"] > svg {
+.hub-scope-voice-stage-bar.hub-part-muted-chip > svg {
   color: var(--hub-danger);
 }
 
 /* ------------------------------------------------------------------ */
 /* Voice session (context column).                                     */
 
-[data-scope="voice-session"][data-part="root"] {
+.hub-scope-voice-session.hub-part-root {
   display: grid;
   align-content: start;
   gap: 16px;
   padding: 16px 20px 20px;
 }
 
-[data-scope="voice-session"][data-part="header"] {
+.hub-scope-voice-session.hub-part-header {
   display: flex;
   align-items: baseline;
   gap: 8px;
 }
 
-[data-scope="voice-session"][data-part="footer-sealed"],
-[data-scope="voice-session"][data-part="kicker"],
-[data-scope="voice-session"][data-part="title-links"],
-[data-scope="voice-session"][data-part="count-connected"],
-[data-scope="voice-session"][data-part="heading-peers"],
-[data-scope="voice-session"][data-part="heading-count"],
-[data-scope="voice-session"][data-part="heading-your-audio"],
-[data-scope="voice-session"][data-part="peer-kind"],
-[data-scope="voice-session"][data-part="peer-latency"],
-[data-scope="voice-session"][data-part="audio-summary"],
-[data-scope="voice-session"][data-part="footer"] {
+.hub-scope-voice-session.hub-part-footer-sealed,
+.hub-scope-voice-session.hub-part-kicker,
+.hub-scope-voice-session.hub-part-title-links,
+.hub-scope-voice-session.hub-part-count-connected,
+.hub-scope-voice-session.hub-part-heading-peers,
+.hub-scope-voice-session.hub-part-heading-count,
+.hub-scope-voice-session.hub-part-heading-your-audio,
+.hub-scope-voice-session.hub-part-peer-kind,
+.hub-scope-voice-session.hub-part-peer-latency,
+.hub-scope-voice-session.hub-part-audio-summary,
+.hub-scope-voice-session.hub-part-footer {
   display: none;
 }
 
-[data-scope="voice-session"][data-part="title"] {
+.hub-scope-voice-session.hub-part-title {
   margin: 0;
   color: var(--hub-text-primary);
   font: var(--hub-type-panel-title);
 }
 
-[data-scope="voice-session"][data-part="count"] {
+.hub-scope-voice-session.hub-part-count {
   color: var(--hub-text-tertiary);
   font: var(--hub-type-meta);
 }
 
 /* The link map spans the column edge to edge. */
-[data-scope="voice-session"][data-part="map"] {
+.hub-scope-voice-session.hub-part-map {
   position: relative;
   min-width: 0;
   margin-inline: -20px;
 }
 
-[data-scope="voice-session"][data-part="heading"] {
+.hub-scope-voice-session.hub-part-heading {
   margin: 0 0 6px;
   color: var(--hub-text-tertiary);
   font: var(--hub-type-section-label);
@@ -1382,7 +1382,7 @@
   text-transform: var(--hub-type-section-label-case);
 }
 
-[data-scope="voice-session"][data-part="peers"] {
+.hub-scope-voice-session.hub-part-peers {
   display: grid;
   gap: 2px;
   margin: 0 0 10px;
@@ -1390,7 +1390,7 @@
   list-style: none;
 }
 
-[data-scope="voice-session"][data-part="peer"] {
+.hub-scope-voice-session.hub-part-peer {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   column-gap: 11px;
@@ -1400,11 +1400,11 @@
   border-radius: var(--hub-radius-md);
 }
 
-[data-scope="voice-session"][data-part="peer"] > [data-scope="avatar"] {
+.hub-scope-voice-session.hub-part-peer > .hub-scope-avatar {
   grid-row: 1 / 4;
 }
 
-[data-scope="voice-session"][data-part="peer-name"] {
+.hub-scope-voice-session.hub-part-peer-name {
   display: flex;
   gap: 4px;
   min-width: 0;
@@ -1414,13 +1414,13 @@
   line-height: 18px;
 }
 
-[data-scope="voice-session"][data-part="peer-name"] > [data-truncate] {
+.hub-scope-voice-session.hub-part-peer-name > [data-truncate] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-[data-scope="voice-session"][data-part="peer-path"] {
+.hub-scope-voice-session.hub-part-peer-path {
   display: flex;
   grid-column: 2;
   align-items: center;
@@ -1429,11 +1429,11 @@
   font: var(--hub-type-meta);
 }
 
-[data-scope="voice-session"][data-part="peer-path"][data-path="relayed"] {
+.hub-scope-voice-session.hub-part-peer-path[data-path="relayed"] {
   color: var(--hub-warning-ink);
 }
 
-[data-scope="voice-session"][data-part="peer-since"] {
+.hub-scope-voice-session.hub-part-peer-since {
   grid-column: 2;
   color: var(--hub-text-tertiary);
   font: 500 10.5px/1.3 var(--hub-font-mono);
@@ -1442,23 +1442,23 @@
 /* ------------------------------------------------------------------ */
 /* Voice settings (popover, session and settings page).                */
 
-[data-scope="voice-settings"][data-part="root"] {
+.hub-scope-voice-settings.hub-part-root {
   display: grid;
   gap: 12px;
   min-width: 0;
 }
 
 /* Disabled under voice activity, never removed: the row keeps its room. */
-[data-scope="voice-settings"][data-part="key-row"] {
+.hub-scope-voice-settings.hub-part-key-row {
   display: grid;
   gap: 8px;
 }
 
-[data-scope="voice-settings"][data-part="key-row"][data-state="disabled"] {
+.hub-scope-voice-settings.hub-part-key-row[data-state="disabled"] {
   opacity: 0.72;
 }
 
-[data-scope="voice-settings"][data-part="error"] {
+.hub-scope-voice-settings.hub-part-error {
   margin: 0;
   color: var(--hub-danger-ink);
   font: var(--hub-type-meta);
@@ -1467,28 +1467,28 @@
 /* ------------------------------------------------------------------ */
 /* The microphone test (test round 1, T27), in the voice section.       */
 
-[data-scope="voice-mic-test"][data-part="level"],
-[data-scope="voice-mic-test"][data-part="sensitivity"] {
+.hub-scope-voice-mic-test.hub-part-level,
+.hub-scope-voice-mic-test.hub-part-sensitivity {
   display: grid;
   gap: 8px;
   min-width: 0;
 }
 
-[data-scope="voice-mic-test"][data-part="level-label"] {
+.hub-scope-voice-mic-test.hub-part-level-label {
   color: var(--hub-text-secondary);
 }
 
 /* The meter is thick enough to read, and the threshold line stands out of it. */
-.hub-voice-meter [data-scope="meter"][data-part="track"] {
+.hub-voice-meter .hub-scope-meter.hub-part-track {
   block-size: 12px;
 }
 
-.hub-voice-meter [data-scope="meter"][data-part="threshold"] {
+.hub-voice-meter .hub-scope-meter.hub-part-threshold {
   inset-block: -4px;
 }
 
-[data-scope="voice-mic-test"][data-part="status"],
-[data-scope="voice-mic-test"][data-part="hint"] {
+.hub-scope-voice-mic-test.hub-part-status,
+.hub-scope-voice-mic-test.hub-part-hint {
   margin: 0;
   color: var(--hub-text-tertiary);
 }
@@ -1497,18 +1497,18 @@
 /* A participant's menu (test round 1, T12): its target and its flag.  */
 
 /* A speaking tile draws its glow as an outline; keyboard focus still shows its ring. */
-[data-scope="voice-tile"][data-part="root"]:focus-visible,
-[data-scope="voice-list-row"][data-part="root"]:focus-visible,
-[data-scope="voice-session"][data-part="peer"]:focus-visible {
+.hub-scope-voice-tile.hub-part-root:focus-visible,
+.hub-scope-voice-list-row.hub-part-root:focus-visible,
+.hub-scope-voice-session.hub-part-peer:focus-visible {
   outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
   outline-offset: var(--hub-focus-offset);
 }
 
 /* The flag of a person muted on this device: quiet, since it is not a state of theirs. */
-[data-scope="voice-participant"][data-part="flag"][data-flag="local-mute"],
-[data-scope="voice-tile"][data-part="flag"][data-flag="local-mute"],
-[data-scope="voice-list-row"][data-part="flag"][data-flag="local-mute"],
-[data-scope="voice-session"][data-part="flag"][data-flag="local-mute"] {
+.hub-scope-voice-participant.hub-part-flag[data-flag="local-mute"],
+.hub-scope-voice-tile.hub-part-flag[data-flag="local-mute"],
+.hub-scope-voice-list-row.hub-part-flag[data-flag="local-mute"],
+.hub-scope-voice-session.hub-part-flag[data-flag="local-mute"] {
   display: inline-grid;
   flex: none;
   align-self: center;
@@ -1519,32 +1519,32 @@
 /* ------------------------------------------------------------------ */
 /* Reduced motion: functional indicators hold a static frame.          */
 
-:root[data-hub-motion="reduced"] [data-scope="voice-panel"][data-part="bars"] > i,
-:root[data-hub-motion="reduced"] [data-scope="voice-tile"][data-part="ripples"] > i,
-:root[data-hub-motion="reduced"] [data-scope="voice-tile"][data-part="level"] > i,
-:root[data-hub-motion="reduced"] [data-scope="voice-tile"][data-part="meter"] > i,
-:root[data-hub-motion="reduced"] [data-scope="voice-tile"][data-part="root"] {
+:root[data-hub-motion="reduced"] .hub-scope-voice-panel.hub-part-bars > i,
+:root[data-hub-motion="reduced"] .hub-scope-voice-tile.hub-part-ripples > i,
+:root[data-hub-motion="reduced"] .hub-scope-voice-tile.hub-part-level > i,
+:root[data-hub-motion="reduced"] .hub-scope-voice-tile.hub-part-meter > i,
+:root[data-hub-motion="reduced"] .hub-scope-voice-tile.hub-part-root {
   animation: none;
 }
 
 /* Forced colours: state stays in words and system colours. */
 @media (forced-colors: active) {
-  [data-scope="voice-tile"][data-part="root"],
-  [data-scope="voice-list-row"][data-part="root"],
-  [data-scope="voice-panel"][data-part="root"],
-  [data-scope="voice-stage-bar"][data-part="root"] > [data-scope="toolbar"] {
+  .hub-scope-voice-tile.hub-part-root,
+  .hub-scope-voice-list-row.hub-part-root,
+  .hub-scope-voice-panel.hub-part-root,
+  .hub-scope-voice-stage-bar.hub-part-root > .hub-scope-toolbar {
     border: 1px solid CanvasText;
   }
 
-  [data-scope="voice-tile"][data-part="root"][data-speaking] {
+  .hub-scope-voice-tile.hub-part-root[data-speaking] {
     outline: 2px solid Highlight;
   }
 
-  [data-scope="voice-tile"][data-part="badge"],
-  [data-scope="voice-tile"][data-part="relay-badge"],
-  [data-scope="voice-tile"][data-part="you-tag"],
-  [data-scope="voice-tile"][data-part="name-you-tag"],
-  [data-scope="voice-participant"][data-part="you-tag"] {
+  .hub-scope-voice-tile.hub-part-badge,
+  .hub-scope-voice-tile.hub-part-relay-badge,
+  .hub-scope-voice-tile.hub-part-you-tag,
+  .hub-scope-voice-tile.hub-part-name-you-tag,
+  .hub-scope-voice-participant.hub-part-you-tag {
     border: 1px solid CanvasText;
     background: Canvas;
     box-shadow: none;
@@ -1553,35 +1553,35 @@
   }
 
   /* The bars paint with their background: keep them, in the text colour. */
-  [data-scope="voice-panel"][data-part="signal"],
-  [data-scope="voice-tile"][data-part="meter"] {
+  .hub-scope-voice-panel.hub-part-signal,
+  .hub-scope-voice-tile.hub-part-meter {
     background: Canvas;
     color: CanvasText;
     forced-color-adjust: none;
   }
 
-  [data-scope="voice-stage-bar"][data-part="ptt-track"] {
+  .hub-scope-voice-stage-bar.hub-part-ptt-track {
     border: 1px solid ButtonText;
     background: ButtonFace;
     box-shadow: none;
     forced-color-adjust: none;
   }
 
-  [data-scope="voice-stage-bar"][data-part="ptt-thumb"] {
+  .hub-scope-voice-stage-bar.hub-part-ptt-thumb {
     background: ButtonText;
   }
 
-  [data-scope="voice-stage-bar"][data-part="ptt"][data-state="on"] [data-part="ptt-track"] {
+  .hub-scope-voice-stage-bar.hub-part-ptt[data-state="on"] .hub-part-ptt-track {
     border-color: Highlight;
     background: Highlight;
   }
 
-  [data-scope="voice-stage-bar"][data-part="ptt"][data-state="on"] [data-part="ptt-thumb"] {
+  .hub-scope-voice-stage-bar.hub-part-ptt[data-state="on"] .hub-part-ptt-thumb {
     background: HighlightText;
   }
 
   :is([data-voice-part^="panel-"], [data-voice-part^="bar-"])[data-pressed],
-  [data-scope="voice-stage-bar"][data-part="ptt"][data-state="on"] {
+  .hub-scope-voice-stage-bar.hub-part-ptt[data-state="on"] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }

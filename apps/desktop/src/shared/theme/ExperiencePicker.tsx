@@ -1,3 +1,4 @@
+import { anatomyClass } from "../ui/anatomy";
 // The experience picker (design-system 10.12.3, 10.13.1 and 11.9), placed by
 // Settings > Appearance (P9) and onboarding's "Pick your experience" step
 // (P10). Six ChoiceCards with a live miniature of each look, the scheme row,
@@ -98,8 +99,8 @@ export function cardOfTarget(target: EventTarget | null): ExperienceId | null {
 /** A look's colour swatch, the `leading` slot of its option in the By day and At night selects. */
 function LookSwatch({ look }: { look: LookId }) {
   return (
-    <span className={`hub-look-${look}`} data-hub-preview="" data-scope="look-swatch" data-part="root">
-      <span data-scope="look-swatch" data-part="accent" />
+    <span className={anatomyClass("look-swatch", "root", `hub-look-${look}`)} data-hub-preview="" data-scope="look-swatch" data-part="root">
+      <span data-scope="look-swatch" data-part="accent" className="hub-has-scope hub-scope-look-swatch hub-has-part hub-part-accent" />
     </span>
   );
 }
@@ -188,25 +189,25 @@ export function ExperiencePickerView({
       value: experience,
       // D7: named by the name and the scheme tag (the label), then the tags (`tagInName`).
       label: (
-        <span data-part="heading">
-          <span data-part="name" data-type="author" data-truncate="" lang="en">
+        <span data-part="heading" className="hub-has-part hub-part-heading">
+          <span data-part="name" data-type="author" data-truncate="" lang="en" className="hub-has-part hub-part-name">
             {entry.name}
           </span>{" "}
-          <span data-part="scheme-tag" data-type="micro">
+          <span data-part="scheme-tag" data-type="micro" className="hub-has-part hub-part-scheme-tag">
             {isTwoScheme(experience) ? copy.schemeTagBoth : copy.schemeTagDarkOnly}
           </span>
         </span>
       ),
       description: (
         <HubTooltip kind="truncation" content={entry.description}>
-          <span data-part="description" data-truncate="">
+          <span data-part="description" data-truncate="" className="hub-has-part hub-part-description">
             {entry.description}
           </span>
         </HubTooltip>
       ),
       preview: (
-        <span className={`hub-look-${look}`} data-hub-preview="" data-part="preview" data-look={look}>
-          <span data-part="backdrop" />
+        <span className={anatomyClass(undefined, "preview", `hub-look-${look}`)} data-hub-preview="" data-part="preview" data-look={look}>
+          <span data-part="backdrop" className="hub-has-part hub-part-backdrop" />
           <PreviewArt look={look} />
           <SwitchAccentHost
             look={look}
@@ -227,7 +228,7 @@ export function ExperiencePickerView({
       data-part="root"
       data-variant={variant}
       onPointerOver={(event) => warm(event.target)}
-      onFocus={(event) => warm(event.target)}
+      onFocus={(event) => warm(event.target)} className="hub-has-scope hub-scope-experience-picker hub-has-part hub-part-root"
     >
       <HubChoiceCards
         legend={copy.experienceGroupLabel}
@@ -242,16 +243,16 @@ export function ExperiencePickerView({
         onActivate={cardInput}
       />
 
-      <div data-part="scheme-row" data-kind={row.kind}>
-        <span id={schemeLabelId} data-part="scheme-label" data-type="section-label">
+      <div data-part="scheme-row" data-kind={row.kind} className="hub-has-part hub-part-scheme-row">
+        <span id={schemeLabelId} data-part="scheme-label" data-type="section-label" className="hub-has-part hub-part-scheme-label">
           {copy.schemeLabel}
         </span>
         {/* One reserved cell: the control and the note take the same space whichever shows. */}
-        <div data-part="scheme-slot">
+        <div data-part="scheme-slot" className="hub-has-part hub-part-scheme-slot">
           <div
             data-part="scheme-group"
             data-hidden={row.kind === "choice" ? undefined : ""}
-            inert={row.kind !== "choice"}
+            inert={row.kind !== "choice"} className="hub-has-part hub-part-scheme-group"
           >
             <HubSegmented
               aria-labelledby={schemeLabelId}
@@ -273,7 +274,7 @@ export function ExperiencePickerView({
               data-part="scheme-note"
               data-type="caption"
               data-truncate=""
-              data-hidden={row.kind === "choice" ? "" : undefined}
+              data-hidden={row.kind === "choice" ? "" : undefined} className="hub-has-part hub-part-scheme-note"
             >
               {note}
             </span>
@@ -282,7 +283,7 @@ export function ExperiencePickerView({
       </div>
 
       {variant === "settings" ? (
-        <div data-part="day-night">
+        <div data-part="day-night" className="hub-has-part hub-part-day-night">
           <HubSwitch
             checked={view.dayNight}
             label={copy.dayNightSwitch}
@@ -291,8 +292,8 @@ export function ExperiencePickerView({
               onInput({ kind: "dayNight", on }, find('[data-part="day-night"] [data-scope="switch"][data-part="root"]'))
             }
           />
-          <div data-part="day-night-body" data-state={view.dayNight ? "open" : "closed"} inert={!view.dayNight}>
-            <div data-part="day-night-lists">
+          <div data-part="day-night-body" data-state={view.dayNight ? "open" : "closed"} inert={!view.dayNight} className="hub-has-part hub-part-day-night-body">
+            <div data-part="day-night-lists" className="hub-has-part hub-part-day-night-lists">
               {(["dayLook", "nightLook"] as const).map((kind) => {
                 const options: SelectOption[] = LOOK_IDS.map((look) => ({
                   value: look,

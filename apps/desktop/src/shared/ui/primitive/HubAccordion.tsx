@@ -1,3 +1,4 @@
+import { anatomyClass } from "../anatomy";
 import { useId, useRef, type KeyboardEvent, type ReactNode } from "react";
 
 import { ChevronGlyph } from "./HubDisclosure";
@@ -69,7 +70,7 @@ export function HubAccordion({ items, mode = "single", value, onValueChange, col
   };
 
   return (
-    <div ref={rootRef} className={["hub-accordion", className].filter(Boolean).join(" ")} data-scope="accordion" data-part="root">
+    <div ref={rootRef} className={anatomyClass("accordion", "root", ["hub-accordion", className].filter(Boolean).join(" "))} data-scope="accordion" data-part="root">
       {items.map((item, index) => {
         const open = value.includes(item.id);
         const contentId = `${groupId}-content-${item.id}`;
@@ -78,9 +79,9 @@ export function HubAccordion({ items, mode = "single", value, onValueChange, col
             key={item.id}
             data-scope="accordion"
             data-part="item"
-            data-state={open ? "open" : "closed"}
+            data-state={open ? "open" : "closed"} className="hub-has-scope hub-scope-accordion hub-has-part hub-part-item"
           >
-            <h3 data-scope="accordion" data-part="item-heading">
+            <h3 data-scope="accordion" data-part="item-heading" className="hub-has-scope hub-scope-accordion hub-has-part hub-part-item-heading">
               <button
                 type="button"
                 id={`${groupId}-header-${item.id}`}
@@ -91,9 +92,9 @@ export function HubAccordion({ items, mode = "single", value, onValueChange, col
                 data-part="header"
                 data-value={item.id}
                 onClick={() => toggle(item.id)}
-                onKeyDown={(event) => handleKeyDown(event, index)}
+                onKeyDown={(event) => handleKeyDown(event, index)} className="hub-has-scope hub-scope-accordion hub-has-part hub-part-header"
               >
-                <span data-scope="accordion" data-part="indicator" aria-hidden="true">
+                <span data-scope="accordion" data-part="indicator" aria-hidden="true" className="hub-has-scope hub-scope-accordion hub-has-part hub-part-indicator">
                   <ChevronGlyph />
                 </span>
                 <span data-type="body">{item.trigger}</span>
@@ -106,9 +107,9 @@ export function HubAccordion({ items, mode = "single", value, onValueChange, col
               hidden={!open}
               data-scope="accordion"
               data-part="content"
-              data-heavy={item.heavy === true ? "" : undefined}
+              data-heavy={item.heavy === true ? "" : undefined} className="hub-has-scope hub-scope-accordion hub-has-part hub-part-content"
             >
-              <div data-scope="accordion" data-part="content-inner">
+              <div data-scope="accordion" data-part="content-inner" className="hub-has-scope hub-scope-accordion hub-has-part hub-part-content-inner">
                 {item.content}
               </div>
             </div>

@@ -1,3 +1,4 @@
+import { anatomyClass } from "../anatomy";
 export type HubStepperStatus = "done" | "current" | "upcoming";
 
 export interface HubStepperStep {
@@ -19,17 +20,17 @@ export interface HubStepperProps {
  */
 export function HubStepper({ steps, className }: HubStepperProps) {
   return (
-    <ol className={["hub-stepper", className].filter(Boolean).join(" ")} role="list" data-scope="stepper" data-part="root">
+    <ol className={anatomyClass("stepper", "root", ["hub-stepper", className].filter(Boolean).join(" "))} role="list" data-scope="stepper" data-part="root">
       {steps.map((step) => (
         <li
           key={step.id}
           aria-current={step.status === "current" ? "step" : undefined}
           data-scope="stepper"
           data-part="step"
-          data-state={step.status}
+          data-state={step.status} className="hub-has-scope hub-scope-stepper hub-has-part hub-part-step"
         >
-          <span data-scope="stepper" data-part="marker" aria-hidden="true" />
-          <span data-scope="stepper" data-part="label" data-type="caption">
+          <span data-scope="stepper" data-part="marker" aria-hidden="true" className="hub-has-scope hub-scope-stepper hub-has-part hub-part-marker" />
+          <span data-scope="stepper" data-part="label" data-type="caption" className="hub-has-scope hub-scope-stepper hub-has-part hub-part-label">
             {step.label}
           </span>
         </li>

@@ -38,11 +38,16 @@ export function DmCallLine({ entry, timeLabel }: { entry: DmCallLogEntry; timeLa
       data-outcome={entry.outcome}
       data-direction={entry.direction}
       data-attention={model.attention ? "" : undefined}
+      className="hub-has-scope hub-scope-dm-call-line hub-has-part hub-part-root"
     >
-      <span data-scope="dm-call-line" data-part="icon" aria-hidden="true">
+      <span data-scope="dm-call-line" data-part="icon" aria-hidden="true"
+        className="hub-has-scope hub-scope-dm-call-line hub-has-part hub-part-icon"
+      >
         {ICONS[model.icon]}
       </span>
-      <span data-scope="dm-call-line" data-part="text" data-type="caption">
+      <span data-scope="dm-call-line" data-part="text" data-type="caption"
+        className="hub-has-scope hub-scope-dm-call-line hub-has-part hub-part-text"
+      >
         {messages.calls.callLine(entry.outcome, entry.direction, length)}
       </span>
       <time
@@ -50,6 +55,7 @@ export function DmCallLine({ entry, timeLabel }: { entry: DmCallLogEntry; timeLa
         data-part="time"
         data-type="meta"
         dateTime={new Date(entry.endedAtMs).toISOString()}
+        className="hub-has-scope hub-scope-dm-call-line hub-has-part hub-part-time"
       >
         {timeLabel}
       </time>

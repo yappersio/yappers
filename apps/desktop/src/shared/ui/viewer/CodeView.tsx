@@ -44,11 +44,16 @@ const Chunk = memo(function Chunk({ chunk }: { chunk: CodeChunk }) {
       data-scope="viewer-code"
       data-part="chunk"
       style={{ "--viewer-chunk-lines": chunk.lineCount } as CSSProperties}
+      className="hub-has-scope hub-scope-viewer-code hub-has-part hub-part-chunk"
     >
-      <pre data-scope="viewer-code" data-part="gutter" aria-hidden="true">
+      <pre data-scope="viewer-code" data-part="gutter" aria-hidden="true"
+        className="hub-has-scope hub-scope-viewer-code hub-has-part hub-part-gutter"
+      >
         {gutterText(chunk)}
       </pre>
-      <pre data-scope="viewer-code" data-part="code" dir="ltr" data-selectable="">
+      <pre data-scope="viewer-code" data-part="code" dir="ltr" data-selectable=""
+        className="hub-has-scope hub-scope-viewer-code hub-has-part hub-part-code"
+      >
         {chunk.runs.map((run, index) =>
           run.role === null ? (
             <Fragment key={index}>{run.text}</Fragment>
@@ -118,8 +123,11 @@ export function CodeView({ text, language, label }: CodeViewProps) {
           "--viewer-code-digits": String(plain.lineCount).length,
         } as CSSProperties
       }
+      className="hub-has-scope hub-scope-viewer-code hub-has-part hub-part-root"
     >
-      <div data-scope="viewer-code" data-part="lines">
+      <div data-scope="viewer-code" data-part="lines"
+        className="hub-has-scope hub-scope-viewer-code hub-has-part hub-part-lines"
+      >
         {plain.chunks.map((chunk, index) => (
           <Chunk
             key={chunk.firstLine}

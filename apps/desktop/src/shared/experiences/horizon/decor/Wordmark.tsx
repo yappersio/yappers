@@ -11,7 +11,9 @@ export function Wordmark({ size }: { size: "sm" | "md" | "lg" }) {
   const { messages } = useI18n();
   const px = MARK_PX[size];
   return (
-    <span data-scope="wordmark" data-part="root" data-size={size} data-type="brand">
+    <span data-scope="wordmark" data-part="root" data-size={size} data-type="brand"
+      className="hub-has-scope hub-scope-wordmark hub-has-part hub-part-root"
+    >
       <svg
         data-scope="wordmark"
         data-part="mark"
@@ -20,12 +22,21 @@ export function Wordmark({ size }: { size: "sm" | "md" | "lg" }) {
         viewBox="0 0 24 24"
         aria-hidden="true"
         focusable="false"
+        className="hub-has-scope hub-scope-wordmark hub-has-part hub-part-mark"
       >
-        <circle data-part="globe" cx="12" cy="12" r="9.6" />
-        <path data-part="limb" d="M2.9 14.6c5.6-3.5 12.6-3.5 18.2 0" />
-        <circle data-part="sun" cx="12" cy="10.4" r="2.1" />
+        <circle data-part="globe" cx="12" cy="12" r="9.6"
+          className="hub-has-part hub-part-globe"
+        />
+        <path data-part="limb" d="M2.9 14.6c5.6-3.5 12.6-3.5 18.2 0"
+          className="hub-has-part hub-part-limb"
+        />
+        <circle data-part="sun" cx="12" cy="10.4" r="2.1"
+          className="hub-has-part hub-part-sun"
+        />
       </svg>
-      <span data-scope="wordmark" data-part="name" lang="en">
+      <span data-scope="wordmark" data-part="name" lang="en"
+        className="hub-has-scope hub-scope-wordmark hub-has-part hub-part-name"
+      >
         {messages.common.appName}
       </span>
     </span>

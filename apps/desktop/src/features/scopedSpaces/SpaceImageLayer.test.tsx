@@ -126,7 +126,7 @@ describe("a Space's avatar", () => {
     expect(byRole(before, "img", "Tokyo Crew icon")).not.toBeNull();
     const release = await showIcon(SPACE_ID);
     const after = render();
-    expect(after).toMatch(/<img[^>]*class="hub-avatar-image"[^>]*src="blob:/u);
+    expect(after).toMatch(/<img[^>]*class="hub-avatar-image hub-has-scope hub-scope-avatar hub-has-part hub-part-image"[^>]*src="blob:/u);
     expect(after).not.toContain(">TC<");
     release();
   });

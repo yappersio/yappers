@@ -268,8 +268,12 @@ export function ScopedCreateChannelFields({
   const form = messages.createForms;
   const locked = state.createdChannelId !== null;
   return (
-    <div data-scope="create-form" data-part="fields">
-      <div data-scope="create-channel" data-part="kinds">
+    <div data-scope="create-form" data-part="fields"
+      className="hub-has-scope hub-scope-create-form hub-has-part hub-part-fields"
+    >
+      <div data-scope="create-channel" data-part="kinds"
+        className="hub-has-scope hub-scope-create-channel hub-has-part hub-part-kinds"
+      >
         <HubChoiceCards
           variant="compact"
           legend={text.channelTypeLegend}

@@ -57,7 +57,7 @@
   --messages-frame-color: var(--hub-accent);
 }
 
-[data-scope="messages-surface"][data-part="root"] {
+.hub-scope-messages-surface.hub-part-root {
   background: var(--messages-fill);
 }
 
@@ -65,12 +65,12 @@
  * The reading plate of the classic view: only over a background, so a plain
  * view reads exactly like a Space's channel. Inset so the background frames it.
  */
-[data-scope="messages-surface"][data-view="classic"]:not([data-appearance-background="none"]) {
+.hub-scope-messages-surface[data-view="classic"]:not([data-appearance-background="none"]) {
   padding: var(--hub-space-3);
 }
 
-[data-scope="messages-surface"][data-view="classic"]:not([data-appearance-background="none"])
-  > [data-scope="messages-conversation"] {
+.hub-scope-messages-surface[data-view="classic"]:not([data-appearance-background="none"])
+  > .hub-scope-messages-conversation {
   border-radius: var(--messages-plate-radius, var(--messages-panel-radius, var(--hub-radius-panel)));
   background: var(--messages-plate);
   outline: var(--hub-line-width) solid var(--messages-frame);
@@ -80,7 +80,7 @@
 }
 
 /* A Canvas panel's plate: its own fill under its own plate, its own frame. */
-[data-scope="messages-canvas"][data-part="panel"]::before {
+.hub-scope-messages-canvas.hub-part-panel::before {
   border-radius: var(--messages-plate-radius, var(--messages-panel-radius, var(--hub-radius-panel)));
   background: linear-gradient(var(--messages-plate), var(--messages-plate)), var(--messages-fill);
   outline: var(--hub-line-width) solid var(--messages-frame);
@@ -89,14 +89,14 @@
   clip-path: var(--messages-plate-clip, none);
 }
 
-[data-scope="messages-canvas"][data-part="panel"][data-focused]::before {
+.hub-scope-messages-canvas.hub-part-panel[data-focused]::before {
   outline-color: var(--hub-line-accent);
 }
 
 /* ------------------------------------------------------------------------------------------ */
 /* The imported picture: baked blur levels crossfaded by opacity, a dim scrim above            */
 
-[data-scope="messages-background"][data-part="root"] {
+.hub-scope-messages-background.hub-part-root {
   position: absolute;
   inset: 0;
   z-index: var(--hub-layer-local-behind);
@@ -105,7 +105,7 @@
   pointer-events: none;
 }
 
-[data-scope="messages-background"][data-part="picture"] {
+.hub-scope-messages-background.hub-part-picture {
   position: absolute;
   inset: 0;
   background-repeat: no-repeat;
@@ -113,42 +113,42 @@
   background-position: var(--messages-background-position, var(--messages-background-position-committed, 50% 50%));
 }
 
-[data-scope="messages-background"][data-part="picture"][data-level="exact"] {
+.hub-scope-messages-background.hub-part-picture[data-level="exact"] {
   opacity: var(--messages-background-exact, 1);
 }
 
-[data-scope="messages-background"][data-part="picture"][data-level="0"] {
+.hub-scope-messages-background.hub-part-picture[data-level="0"] {
   opacity: var(--messages-background-level-0, 0);
 }
 
-[data-scope="messages-background"][data-part="picture"][data-level="1"] {
+.hub-scope-messages-background.hub-part-picture[data-level="1"] {
   opacity: var(--messages-background-level-1, 0);
 }
 
-[data-scope="messages-background"][data-part="picture"][data-level="2"] {
+.hub-scope-messages-background.hub-part-picture[data-level="2"] {
   opacity: var(--messages-background-level-2, 0);
 }
 
-[data-scope="messages-background"][data-part="picture"][data-level="3"] {
+.hub-scope-messages-background.hub-part-picture[data-level="3"] {
   opacity: var(--messages-background-level-3, 0);
 }
 
-[data-scope="messages-background"][data-part="scrim"] {
+.hub-scope-messages-background.hub-part-scrim {
   position: absolute;
   inset: 0;
   background: var(--hub-surface-reading-solid);
   opacity: var(--messages-background-dim, var(--messages-background-dim-committed, 0.55));
 }
 
-[data-scope="messages-background"][data-part="root"][data-tint="dark"] [data-scope="messages-background"][data-part="scrim"] {
+.hub-scope-messages-background.hub-part-root[data-tint="dark"] .hub-scope-messages-background.hub-part-scrim {
   background: var(--hub-surface-scrim);
 }
 
-[data-scope="messages-background"][data-part="root"][data-tint="light"] [data-scope="messages-background"][data-part="scrim"] {
+.hub-scope-messages-background.hub-part-root[data-tint="light"] .hub-scope-messages-background.hub-part-scrim {
   background: var(--hub-surface-raised);
 }
 
-[data-scope="messages-background"][data-part="unavailable"] {
+.hub-scope-messages-background.hub-part-unavailable {
   position: absolute;
   inset-block-start: var(--hub-space-3);
   inset-inline: var(--hub-space-3);
@@ -174,13 +174,13 @@
  * The inspector scrolls with the context column (one scroller, so the wheel
  * chains from any control); its footer stays pinned to the column's foot.
  */
-[data-scope="messages-appearance"][data-part="root"] {
+.hub-scope-messages-appearance.hub-part-root {
   display: grid;
   grid-template-rows: auto auto auto;
   min-width: 0;
 }
 
-[data-scope="messages-appearance"][data-part="header"] {
+.hub-scope-messages-appearance.hub-part-header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -188,25 +188,25 @@
   padding: var(--hub-space-4) var(--hub-space-3) var(--hub-space-2) var(--hub-space-4);
 }
 
-[data-scope="messages-appearance"][data-part="heading"] {
+.hub-scope-messages-appearance.hub-part-heading {
   display: grid;
   gap: var(--hub-space-1);
   min-width: 0;
 }
 
-[data-scope="messages-appearance"][data-part="title"] {
+.hub-scope-messages-appearance.hub-part-title {
   margin: 0;
   color: var(--hub-text-primary);
 }
 
-[data-scope="messages-appearance"][data-part="target"] {
+.hub-scope-messages-appearance.hub-part-target {
   overflow: hidden;
   color: var(--hub-text-tertiary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-[data-scope="messages-appearance"][data-part="body"] {
+.hub-scope-messages-appearance.hub-part-body {
   display: grid;
   align-content: start;
   gap: var(--hub-space-6);
@@ -214,29 +214,29 @@
   padding: var(--hub-space-2) var(--hub-space-4) var(--hub-space-5);
 }
 
-[data-scope="messages-appearance"][data-part="group"] {
+.hub-scope-messages-appearance.hub-part-group {
   display: grid;
   gap: var(--hub-space-3);
   min-width: 0;
 }
 
-[data-scope="messages-appearance"][data-part="group-label"] {
+.hub-scope-messages-appearance.hub-part-group-label {
   margin: 0;
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="messages-appearance"][data-part="import"] {
+.hub-scope-messages-appearance.hub-part-import {
   display: grid;
   justify-items: start;
   gap: var(--hub-space-1-5);
 }
 
-[data-scope="messages-appearance"][data-part="import-note"] {
+.hub-scope-messages-appearance.hub-part-import-note {
   margin: 0;
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="messages-appearance"][data-part="import-note"][data-tone="danger"] {
+.hub-scope-messages-appearance.hub-part-import-note[data-tone="danger"] {
   color: var(--hub-danger-ink);
 }
 
@@ -245,21 +245,21 @@
  * which shows the column's title and its own close: the inspector's and the
  * profile's headers would repeat them.
  */
-#hub-shell-context-overlay [data-scope="messages-appearance"][data-part="title"],
-#hub-shell-context-overlay [data-scope="messages-appearance"][data-part="header"] [data-scope="icon-button"],
-#hub-shell-context-overlay [data-scope="messages-profile"][data-part="header"] {
+#hub-shell-context-overlay .hub-scope-messages-appearance.hub-part-title,
+#hub-shell-context-overlay .hub-scope-messages-appearance.hub-part-header .hub-scope-icon-button,
+#hub-shell-context-overlay .hub-scope-messages-profile.hub-part-header {
   display: none;
 }
 
-#hub-shell-context-overlay [data-scope="messages-appearance"][data-part="header"] {
+#hub-shell-context-overlay .hub-scope-messages-appearance.hub-part-header {
   padding-block-start: 0;
 }
 
-#hub-shell-context-overlay [data-scope="messages-profile"][data-part="root"] {
+#hub-shell-context-overlay .hub-scope-messages-profile.hub-part-root {
   padding-block-start: var(--hub-space-2);
 }
 
-[data-scope="messages-appearance"][data-part="footer"] {
+.hub-scope-messages-appearance.hub-part-footer {
   position: sticky;
   inset-block-end: 0;
   z-index: var(--hub-layer-local-raised);

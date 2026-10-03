@@ -31,10 +31,14 @@ export function InlineAttachmentBody({ source, kind, preview, failed, requested,
   const { messages } = useI18n();
   const ready = preview !== null && !failed;
   return (
-    <div data-scope="inline-attachment" data-part="body" data-kind={kind} data-ready={ready ? "" : undefined}>
+    <div data-scope="inline-attachment" data-part="body" data-kind={kind} data-ready={ready ? "" : undefined}
+      className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-body"
+    >
       {ready && (preview.kind === "image" ? (
         <button type="button" data-scope="inline-attachment" data-part="image-open"
-          aria-label={messages.viewer.open(displayFileName(source.fileName))} onClick={onOpen}>
+          aria-label={messages.viewer.open(displayFileName(source.fileName))} onClick={onOpen}
+          className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-image-open"
+        >
           <img src={preview.url} alt={displayFileName(source.fileName)} onError={onFailed} />
         </button>
       ) : (
@@ -47,11 +51,15 @@ export function InlineAttachmentBody({ source, kind, preview, failed, requested,
         </HubButton>
       )}
       {!ready && kind === "image" && (
-        <div data-scope="inline-attachment" data-part="placeholder" aria-hidden="true">
+        <div data-scope="inline-attachment" data-part="placeholder" aria-hidden="true"
+          className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-placeholder"
+        >
           <FileTypeIcon icon="image" />
         </div>
       )}
-      <div data-scope="inline-attachment" data-part="file">{children}</div>
+      <div data-scope="inline-attachment" data-part="file"
+        className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-file"
+      >{children}</div>
     </div>
   );
 }
@@ -160,7 +168,9 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, source, availa
 
   if (kind === null) return <>{children}</>;
   return (
-    <div ref={root} data-scope="inline-attachment" data-part="root" data-kind={kind}>
+    <div ref={root} data-scope="inline-attachment" data-part="root" data-kind={kind}
+      className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-root"
+    >
       <InlineAttachmentBody source={source} kind={kind} preview={visible && observed.current ? preview : null} failed={failed}
         requested={requested} onRequest={() => setRequested(true)} onFailed={() => {
           network.current.failed = true;

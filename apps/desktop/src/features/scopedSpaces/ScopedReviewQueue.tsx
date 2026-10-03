@@ -116,12 +116,20 @@ export function ScopedReviewQueueView({
   const time = new Intl.DateTimeFormat(localeTag, { dateStyle: "medium", timeStyle: "short" });
 
   return (
-    <div data-scope="review-queue" data-part="root">
-      <div data-scope="review-queue" data-part="head">
-        <h5 data-scope="word-filter" data-part="group-title" data-type="panel-title">
+    <div data-scope="review-queue" data-part="root"
+      className="hub-has-scope hub-scope-review-queue hub-has-part hub-part-root"
+    >
+      <div data-scope="review-queue" data-part="head"
+        className="hub-has-scope hub-scope-review-queue hub-has-part hub-part-head"
+      >
+        <h5 data-scope="word-filter" data-part="group-title" data-type="panel-title"
+          className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-group-title"
+        >
           {text.queueTitle}
           {phase === "ready" && shown.length > 0 && (
-            <span data-scope="review-queue" data-part="count" data-numeric="">
+            <span data-scope="review-queue" data-part="count" data-numeric=""
+              className="hub-has-scope hub-scope-review-queue hub-has-part hub-part-count"
+            >
               {text.queueCount(shown.length)}
             </span>
           )}
@@ -130,12 +138,16 @@ export function ScopedReviewQueueView({
           {text.queueRefresh}
         </HubButton>
       </div>
-      <p data-scope="word-filter" data-part="lead" data-type="caption">
+      <p data-scope="word-filter" data-part="lead" data-type="caption"
+        className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-lead"
+      >
         {text.queueLead}
       </p>
 
       {phase === "loading" && (
-        <div data-scope="review-queue" data-part="loading" role="status" aria-label={text.queueLoading}>
+        <div data-scope="review-queue" data-part="loading" role="status" aria-label={text.queueLoading}
+          className="hub-has-scope hub-scope-review-queue hub-has-part hub-part-loading"
+        >
           <HubSkeleton shape="line" width="long" />
           <HubSkeleton shape="line" width="medium" />
         </div>
@@ -154,7 +166,9 @@ export function ScopedReviewQueueView({
       )}
       {phase === "ready" && shown.length === 0 && <HubEmptyState description={text.queueEmpty} />}
       {phase === "ready" && shown.length > 0 && (
-        <ul data-scope="review-queue" data-part="list">
+        <ul data-scope="review-queue" data-part="list"
+          className="hub-has-scope hub-scope-review-queue hub-has-part hub-part-list"
+        >
           {shown.map((row) => {
             const left = timeLeft(row.expiresAtMs, now);
             return (
@@ -163,10 +177,15 @@ export function ScopedReviewQueueView({
                 data-scope="review-queue"
                 data-part="row"
                 data-busy={row.busy ?? undefined}
+                className="hub-has-scope hub-scope-review-queue hub-has-part hub-part-row"
               >
                 <HubAvatar seed={row.authorId} name={row.authorName} size="md" standalone={false} />
-                <div data-scope="review-queue" data-part="text">
-                  <p data-scope="review-queue" data-part="meta" data-type="caption">
+                <div data-scope="review-queue" data-part="text"
+                  className="hub-has-scope hub-scope-review-queue hub-has-part hub-part-text"
+                >
+                  <p data-scope="review-queue" data-part="meta" data-type="caption"
+                    className="hub-has-scope hub-scope-review-queue hub-has-part hub-part-meta"
+                  >
                     <b lang={userTextLang(row.authorName)}>{row.authorName}</b>
                     <span>{row.channelLabel}</span>
                     <time dateTime={new Date(row.createdAtMs).toISOString()} data-numeric="">
@@ -179,17 +198,24 @@ export function ScopedReviewQueueView({
                     data-type="body"
                     data-selectable=""
                     dir="auto"
+                    className="hub-has-scope hub-scope-review-queue hub-has-part hub-part-body"
                   >
                     {row.body ?? text.queueNotReadable}
                   </p>
-                  <p data-scope="review-queue" data-part="matched" data-type="caption">
+                  <p data-scope="review-queue" data-part="matched" data-type="caption"
+                    className="hub-has-scope hub-scope-review-queue hub-has-part hub-part-matched"
+                  >
                     {text.queueMatched(entriesText(row.entries))}
                   </p>
-                  <p data-scope="review-queue" data-part="left" data-type="caption" data-numeric="">
+                  <p data-scope="review-queue" data-part="left" data-type="caption" data-numeric=""
+                    className="hub-has-scope hub-scope-review-queue hub-has-part hub-part-left"
+                  >
                     {text.timeLeft(left.unit, left.count)}
                   </p>
                 </div>
-                <div data-scope="review-queue" data-part="actions">
+                <div data-scope="review-queue" data-part="actions"
+                  className="hub-has-scope hub-scope-review-queue hub-has-part hub-part-actions"
+                >
                   <HubButton
                     type="button"
                     variant="primary"
@@ -221,7 +247,9 @@ export function ScopedReviewQueueView({
         </ul>
       )}
       {phase === "ready" && truncated && (
-        <p data-scope="word-filter" data-part="lead" data-type="caption">
+        <p data-scope="word-filter" data-part="lead" data-type="caption"
+          className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-lead"
+        >
           {text.queueTruncated}
         </p>
       )}

@@ -190,7 +190,7 @@ describe("a hoisted role in the member panel", () => {
 
   it("counts each group's rows in its heading", () => {
     const html = render(roles, "lens");
-    const counts = [...html.matchAll(/data-part="head-count" data-numeric="">(\d+)</gu)].map((match) => match[1]);
+    const counts = [...html.matchAll(/<span(?=[^>]*data-part="head-count")(?=[^>]*data-numeric="")[^>]*>(\d+)<\/span>/gu)].map((match) => match[1]);
     expect(counts).toEqual(["1", "1", "3", "1"]);
   });
 

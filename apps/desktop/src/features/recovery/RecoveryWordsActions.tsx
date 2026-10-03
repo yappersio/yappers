@@ -126,7 +126,9 @@ export function RecoveryWordsButtons({ actions }: { actions: RecoveryWordsAction
 export function RecoveryWordsStatus({ actions }: { actions: RecoveryWordsActions }) {
   const { status } = actions;
   return (
-    <div data-scope="recovery-words" data-part="status" data-tone={status?.tone}>
+    <div data-scope="recovery-words" data-part="status" data-tone={status?.tone}
+      className="hub-has-scope hub-scope-recovery-words hub-has-part hub-part-status"
+    >
       <p role="status" data-type="caption">
         {status?.tone === "success" ? status.text : null}
       </p>

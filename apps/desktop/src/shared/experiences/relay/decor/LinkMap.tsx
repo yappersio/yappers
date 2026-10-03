@@ -182,8 +182,12 @@ function Flow({ from, to, relayed }: { from: Point; to: Point; relayed: boolean 
   ]);
   const strip = { left: from.x, top: from.y, width: length, transform: `rotate(${angle}deg)`, "--_period": `${period}px` };
   return (
-    <span data-scope="link-map" data-part="flow" data-path={relayed ? "relayed" : "direct"} style={strip as CSSProperties}>
-      <span ref={ref} data-scope="link-map" data-part="flow-dots" style={{ left: -2 * period, width: length + 2 * period }} />
+    <span data-scope="link-map" data-part="flow" data-path={relayed ? "relayed" : "direct"} style={strip as CSSProperties}
+      className="hub-has-scope hub-scope-link-map hub-has-part hub-part-flow"
+    >
+      <span ref={ref} data-scope="link-map" data-part="flow-dots" style={{ left: -2 * period, width: length + 2 * period }}
+        className="hub-has-scope hub-scope-link-map hub-has-part hub-part-flow-dots"
+      />
     </span>
   );
 }
@@ -246,17 +250,27 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
     return from === null || to === null ? [] : [{ edge, points: edgePoints(edge, from, to, relay) }];
   });
   return (
-    <figure data-scope="link-map" data-part="root" data-status={summary.status.kind}>
-      <div data-scope="link-map" data-part="top" aria-hidden="true">
+    <figure data-scope="link-map" data-part="root" data-status={summary.status.kind}
+      className="hub-has-scope hub-scope-link-map hub-has-part hub-part-root"
+    >
+      <div data-scope="link-map" data-part="top" aria-hidden="true"
+        className="hub-has-scope hub-scope-link-map hub-has-part hub-part-top"
+      >
         <span>{text.title}</span>
         <b>{statusWord(summary.status, text.status)}</b>
       </div>
-      <svg data-scope="link-map" data-part="drawing" viewBox={`0 0 ${BOX.w} ${BOX.h}`} aria-hidden="true" focusable="false">
+      <svg data-scope="link-map" data-part="drawing" viewBox={`0 0 ${BOX.w} ${BOX.h}`} aria-hidden="true" focusable="false"
+        className="hub-has-scope hub-scope-link-map hub-has-part hub-part-drawing"
+      >
         {others === 0 && (
-          <g data-scope="link-map" data-part="waiting">
+          <g data-scope="link-map" data-part="waiting"
+            className="hub-has-scope hub-scope-link-map hub-has-part hub-part-waiting"
+          >
             <circle cx={BOX.w / 2} cy={78} r={26} data-ring="inner" />
             <circle cx={BOX.w / 2} cy={78} r={48} data-ring="outer" />
-            <text x={BOX.w / 2} y={140} textAnchor="middle" data-part="label">
+            <text x={BOX.w / 2} y={140} textAnchor="middle" data-part="label"
+              className="hub-has-part hub-part-label"
+            >
               {text.waiting}
             </text>
           </g>
@@ -268,13 +282,18 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
             data-part="edge"
             data-path={edge.path ?? "unknown"}
             points={points.map((spot) => `${spot.x},${spot.y}`).join(" ")}
+            className="hub-has-scope hub-scope-link-map hub-has-part hub-part-edge"
           />
         ))}
         {relay !== null && summary.relayed > 0 && (
-          <g data-scope="link-map" data-part="relay">
+          <g data-scope="link-map" data-part="relay"
+            className="hub-has-scope hub-scope-link-map hub-has-part hub-part-relay"
+          >
             <path d={`M${relay.x} ${relay.y - 7}l7 7l-7 7l-7 -7Z`} />
             {showLabel && (
-              <text x={relay.x} y={relay.y - 12} textAnchor="middle" data-part="label">
+              <text x={relay.x} y={relay.y - 12} textAnchor="middle" data-part="label"
+                className="hub-has-part hub-part-label"
+              >
                 {text.relay}
               </text>
             )}
@@ -289,6 +308,7 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
               textAnchor="end"
               data-scope="link-map"
               data-part="label"
+              className="hub-has-scope hub-scope-link-map hub-has-part hub-part-label"
             >
               {text.more(node.count)}
             </text>
@@ -299,10 +319,17 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
               data-part="node"
               data-kind="self"
               data-state={node.node.state}
+              className="hub-has-scope hub-scope-link-map hub-has-part hub-part-node"
             >
-              <path d={`M${node.x - 7} ${node.y - 7}h14v14h-14Z`} data-part="self" />
-              <path d={`M${node.x - 2.5} ${node.y - 2.5}h5v5h-5Z`} data-part="core" />
-              <text x={node.x} y={node.y + 21} textAnchor="middle" data-part="label" data-kind="self">
+              <path d={`M${node.x - 7} ${node.y - 7}h14v14h-14Z`} data-part="self"
+                className="hub-has-part hub-part-self"
+              />
+              <path d={`M${node.x - 2.5} ${node.y - 2.5}h5v5h-5Z`} data-part="core"
+                className="hub-has-part hub-part-core"
+              />
+              <text x={node.x} y={node.y + 21} textAnchor="middle" data-part="label" data-kind="self"
+                className="hub-has-part hub-part-label"
+              >
                 {text.you}
               </text>
             </g>
@@ -316,16 +343,23 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
               data-state={node.node.state}
               data-focused={node.id === focusId ? "" : undefined}
               style={{ "--relay-node": personColour(node.id) } as CSSProperties}
+              className="hub-has-scope hub-scope-link-map hub-has-part hub-part-node"
             >
-              <path d={`M${node.x - 5} ${node.y - 5}h10v10h-10Z`} data-part="square" />
-              <text x={node.x} y={node.y + 17} textAnchor="middle" data-part="label" lang={userTextLang(node.node.label)}>
+              <path d={`M${node.x - 5} ${node.y - 5}h10v10h-10Z`} data-part="square"
+                className="hub-has-part hub-part-square"
+              />
+              <text x={node.x} y={node.y + 17} textAnchor="middle" data-part="label" lang={userTextLang(node.node.label)}
+                className="hub-has-part hub-part-label"
+              >
                 {linkLabel(node.node, LABEL_CHARS)}
               </text>
             </g>
           ),
         )}
       </svg>
-      <div data-scope="link-map" data-part="packets" aria-hidden="true">
+      <div data-scope="link-map" data-part="packets" aria-hidden="true"
+        className="hub-has-scope hub-scope-link-map hub-has-part hub-part-packets"
+      >
         {drawn
           .filter(({ edge }) => edge.live)
           .flatMap(({ edge, points }) =>
@@ -338,7 +372,9 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
           )}
       </div>
       {others > 0 && summary.status.kind !== "devices" && (
-        <div data-scope="link-map" data-part="legend" aria-hidden="true">
+        <div data-scope="link-map" data-part="legend" aria-hidden="true"
+          className="hub-has-scope hub-scope-link-map hub-has-part hub-part-legend"
+        >
           <span>
             <i data-path="direct" />
             {text.direct(summary.direct)}

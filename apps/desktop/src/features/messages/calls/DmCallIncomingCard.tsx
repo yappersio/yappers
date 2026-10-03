@@ -88,25 +88,36 @@ export function DmCallIncomingCard({
   const text = messages.calls;
   const busy = pending !== null;
   return (
-    <section data-scope="dm-call-card" data-part="root" aria-label={text.incomingLabel}>
-      <span data-scope="dm-call-card" data-part="avatar">
+    <section data-scope="dm-call-card" data-part="root" aria-label={text.incomingLabel}
+      className="hub-has-scope hub-scope-dm-call-card hub-has-part hub-part-root"
+    >
+      <span data-scope="dm-call-card" data-part="avatar"
+        className="hub-has-scope hub-scope-dm-call-card hub-has-part hub-part-avatar"
+      >
         <HubAvatar seed={peerAccountId} name={name} size="3xl" speaking standalone={false} />
       </span>
-      <div data-scope="dm-call-card" data-part="copy">
+      <div data-scope="dm-call-card" data-part="copy"
+        className="hub-has-scope hub-scope-dm-call-card hub-has-part hub-part-copy"
+      >
         <p
           data-scope="dm-call-card"
           data-part="name"
           data-type="author"
           data-truncate=""
           lang={userTextLang(name)}
+          className="hub-has-scope hub-scope-dm-call-card hub-has-part hub-part-name"
         >
           {name}
         </p>
-        <p data-scope="dm-call-card" data-part="caption" data-type="caption">
+        <p data-scope="dm-call-card" data-part="caption" data-type="caption"
+          className="hub-has-scope hub-scope-dm-call-card hub-has-part hub-part-caption"
+        >
           {text.incomingCaption}
         </p>
         {leaves !== null && (
-          <p data-scope="dm-call-card" data-part="leaves" data-type="caption">
+          <p data-scope="dm-call-card" data-part="leaves" data-type="caption"
+            className="hub-has-scope hub-scope-dm-call-card hub-has-part hub-part-leaves"
+          >
             {leaves.channelName === null
               ? leaves.stopsStream
                 ? text.acceptLeavesUnknownStopsStream
@@ -117,7 +128,9 @@ export function DmCallIncomingCard({
           </p>
         )}
       </div>
-      <div data-scope="dm-call-card" data-part="actions">
+      <div data-scope="dm-call-card" data-part="actions"
+        className="hub-has-scope hub-scope-dm-call-card hub-has-part hub-part-actions"
+      >
         <HubButton
           variant="danger"
           icon={<PhoneOff aria-hidden="true" />}

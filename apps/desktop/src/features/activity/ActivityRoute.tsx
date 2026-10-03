@@ -108,11 +108,17 @@ export function ActivityRoute({
     <>
       <ActivityFilterPanel filters={filters} onChange={setFilters} />
       <StageHeaderSlot>
-        <div data-scope="activity-header" data-part="root">
-          <h1 data-stage-heading="" id="activity-route-title" data-scope="activity-header" data-part="title" data-type="channel-title">
+        <div data-scope="activity-header" data-part="root"
+          className="hub-has-scope hub-scope-activity-header hub-has-part hub-part-root"
+        >
+          <h1 data-stage-heading="" id="activity-route-title" data-scope="activity-header" data-part="title" data-type="channel-title"
+            className="hub-has-scope hub-scope-activity-header hub-has-part hub-part-title"
+          >
             {messages.activity.allActivity}
           </h1>
-          <div data-scope="activity-header" data-part="status">
+          <div data-scope="activity-header" data-part="status"
+            className="hub-has-scope hub-scope-activity-header hub-has-part hub-part-status"
+          >
             <ActivityTraffic items={visibleItems} />
             <HubStatus variant={networkStatusVariant(networkState)}>
               {messages.activity.networkState(networkState)}

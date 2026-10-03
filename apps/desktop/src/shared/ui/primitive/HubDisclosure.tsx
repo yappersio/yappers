@@ -1,3 +1,4 @@
+import { anatomyClass } from "../anatomy";
 import { useId, type ReactNode } from "react";
 
 export interface HubDisclosureProps {
@@ -22,7 +23,7 @@ export function HubDisclosure({ open, onOpenChange, trigger, children, heavy = f
   const triggerId = useId();
   return (
     <div
-      className={["hub-disclosure", className].filter(Boolean).join(" ")}
+      className={anatomyClass("disclosure", "root", ["hub-disclosure", className].filter(Boolean).join(" "))}
       data-scope="disclosure"
       data-part="root"
       data-state={open ? "open" : "closed"}
@@ -35,9 +36,9 @@ export function HubDisclosure({ open, onOpenChange, trigger, children, heavy = f
         disabled={disabled}
         data-scope="disclosure"
         data-part="trigger"
-        onClick={() => onOpenChange(!open)}
+        onClick={() => onOpenChange(!open)} className="hub-has-scope hub-scope-disclosure hub-has-part hub-part-trigger"
       >
-        <span data-scope="disclosure" data-part="indicator" aria-hidden="true">
+        <span data-scope="disclosure" data-part="indicator" aria-hidden="true" className="hub-has-scope hub-scope-disclosure hub-has-part hub-part-indicator">
           <ChevronGlyph />
         </span>
         <span data-type="body">{trigger}</span>
@@ -49,9 +50,9 @@ export function HubDisclosure({ open, onOpenChange, trigger, children, heavy = f
         hidden={!open}
         data-scope="disclosure"
         data-part="content"
-        data-heavy={heavy ? "" : undefined}
+        data-heavy={heavy ? "" : undefined} className="hub-has-scope hub-scope-disclosure hub-has-part hub-part-content"
       >
-        <div data-scope="disclosure" data-part="content-inner">
+        <div data-scope="disclosure" data-part="content-inner" className="hub-has-scope hub-scope-disclosure hub-has-part hub-part-content-inner">
           {children}
         </div>
       </div>

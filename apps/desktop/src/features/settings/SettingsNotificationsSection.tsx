@@ -159,7 +159,9 @@ export function SettingsNotificationsView({
         />
       </SettingsGroup>
 
-      <p data-scope="settings-page" data-part="note" data-type="caption">
+      <p data-scope="settings-page" data-part="note" data-type="caption"
+        className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
+      >
         {text.mutesNote}
       </p>
     </SettingsPage>

@@ -1,3 +1,4 @@
+import { anatomyProps } from "../anatomy";
 // Dialog (design-system 7.4): the one modal dialog, replacing native
 // `<dialog>` and bespoke backdrops. It portals into the
 // modal root of its depth (1, or 2 over another dialog), where its floating
@@ -189,8 +190,8 @@ function PortaledDialog(
   return (
     <FloatingPortal root={root} preserveTabOrder={false}>
       <ModalLayerScope depth={depth}>
-        <div ref={attachFrame} data-scope="dialog" data-part="root" data-depth={depth} inert={closing || undefined}>
-          <div data-scope="dialog" data-part="backdrop" data-status={status} data-depth={depth} aria-hidden="true" />
+        <div ref={attachFrame} data-scope="dialog" data-part="root" data-depth={depth} inert={closing || undefined} className="hub-has-scope hub-scope-dialog hub-has-part hub-part-root">
+          <div data-scope="dialog" data-part="backdrop" data-status={status} data-depth={depth} aria-hidden="true" className="hub-has-scope hub-scope-dialog hub-has-part hub-part-backdrop" />
           <DialogSurface {...props} depth={depth} />
         </div>
       </ModalLayerScope>
@@ -281,7 +282,7 @@ function DialogSurface({
         const onBackdrop = pressStartedOnBackdrop.current && event.target === event.currentTarget;
         pressStartedOnBackdrop.current = false;
         if (onBackdrop && !dismissLocked && !staticSpecimen && !closing) onClose();
-      }}
+      }} className="hub-has-scope hub-scope-dialog hub-has-part hub-part-positioner"
     >
       <section
         ref={contentRef}
@@ -291,34 +292,38 @@ function DialogSurface({
         aria-describedby={description === undefined ? undefined : descriptionId}
         aria-busy={busy || undefined}
         tabIndex={-1}
-        data-scope="dialog"
-        data-part="content"
-        data-size={size}
-        data-role={role}
-        data-state="open"
-        data-status={status}
-        data-busy={busy ? "" : undefined}
-        data-draggable={draggable ? "" : undefined}
-        {...contentProps}
+        {...anatomyProps("section", {
+"data-scope": "dialog",
+"data-part": "content",
+"data-size": size,
+"data-role": role,
+"data-state": "open",
+"data-status": status,
+"data-busy": busy ? "" : undefined,
+"data-draggable": draggable ? "" : undefined,
+...(contentProps)
+})}
       >
         <header
-          data-scope="dialog"
-          data-part="header"
-          data-draggable={draggable ? "" : undefined}
-          {...(draggable && portal ? drag : undefined)}
+          {...anatomyProps("header", {
+"data-scope": "dialog",
+"data-part": "header",
+"data-draggable": draggable ? "" : undefined,
+...((draggable && portal ? drag : undefined))
+})}
         >
-          <div data-scope="dialog" data-part="heading">
-            <h2 id={headingId} data-scope="dialog" data-part="title">
+          <div data-scope="dialog" data-part="heading" className="hub-has-scope hub-scope-dialog hub-has-part hub-part-heading">
+            <h2 id={headingId} data-scope="dialog" data-part="title" className="hub-has-scope hub-scope-dialog hub-has-part hub-part-title">
               {title}
             </h2>
             {description !== undefined && (
-              <div id={descriptionId} data-scope="dialog" data-part="description">
+              <div id={descriptionId} data-scope="dialog" data-part="description" className="hub-has-scope hub-scope-dialog hub-has-part hub-part-description">
                 {description}
               </div>
             )}
           </div>
           {headerActions !== undefined && (
-            <div data-scope="dialog" data-part="header-actions">
+            <div data-scope="dialog" data-part="header-actions" className="hub-has-scope hub-scope-dialog hub-has-part hub-part-header-actions">
               {headerActions}
             </div>
           )}
@@ -331,21 +336,21 @@ function DialogSurface({
             data-disabled={dismissLocked ? "" : undefined}
             onClick={() => {
               if (!dismissLocked && !staticSpecimen && !closing) onClose();
-            }}
+            }} className="hub-has-scope hub-scope-dialog hub-has-part hub-part-close"
           >
             <X aria-hidden="true" size={18} />
           </button>
         </header>
-        <div data-scope="dialog" data-part="body">
+        <div data-scope="dialog" data-part="body" className="hub-has-scope hub-scope-dialog hub-has-part hub-part-body">
           {children}
         </div>
         {feedback !== undefined && (
-          <div data-scope="dialog" data-part="feedback" role="status" aria-live="polite">
+          <div data-scope="dialog" data-part="feedback" role="status" aria-live="polite" className="hub-has-scope hub-scope-dialog hub-has-part hub-part-feedback">
             {feedback}
             {routed.map(({ id, options }) => {
               const Icon = TONE_ICON[options.tone];
               return (
-                <p key={id} data-scope="dialog" data-part="feedback-notice" data-tone={options.tone}>
+                <p key={id} data-scope="dialog" data-part="feedback-notice" data-tone={options.tone} className="hub-has-scope hub-scope-dialog hub-has-part hub-part-feedback-notice">
                   <Icon aria-hidden="true" size={16} />
                   <span>
                     <strong>{options.title}</strong>
@@ -357,7 +362,7 @@ function DialogSurface({
           </div>
         )}
         {footer !== undefined && (
-          <footer data-scope="dialog" data-part="footer">
+          <footer data-scope="dialog" data-part="footer" className="hub-has-scope hub-scope-dialog hub-has-part hub-part-footer">
             {footer}
           </footer>
         )}

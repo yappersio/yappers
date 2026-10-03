@@ -19,9 +19,15 @@ export function WorldBackdrop({ route, handleRef }: WorldBackdropProps) {
   }, [handleRef]);
 
   return (
-    <div data-scope="world" data-part="root" data-route={route} data-decor="" aria-hidden="true">
-      <div ref={slotA} data-scope="world" data-part="slot" />
-      <div ref={slotB} data-scope="world" data-part="slot" />
+    <div data-scope="world" data-part="root" data-route={route} data-decor="" aria-hidden="true"
+      className="hub-has-scope hub-scope-world hub-has-part hub-part-root"
+    >
+      <div ref={slotA} data-scope="world" data-part="slot"
+        className="hub-has-scope hub-scope-world hub-has-part hub-part-slot"
+      />
+      <div ref={slotB} data-scope="world" data-part="slot"
+        className="hub-has-scope hub-scope-world hub-has-part hub-part-slot"
+      />
     </div>
   );
 }

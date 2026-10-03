@@ -100,7 +100,9 @@ export function ScopedChannelEditDialog({
       feedback={null}
       onSubmit={submit}
     >
-      <div data-scope="create-form" data-part="fields">
+      <div data-scope="create-form" data-part="fields"
+        className="hub-has-scope hub-scope-create-form hub-has-part hub-part-fields"
+      >
         <HubField label={text.channelNameLabel} error={nameError} messageLines={1} required>
           <HubTextField
             ref={nameRef}

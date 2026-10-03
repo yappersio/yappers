@@ -52,9 +52,13 @@ export function folderTintStyle(folderId: string): CSSProperties {
 function GridCell({ space }: { space: FolderGridSpace }) {
   const { url } = useSpaceImage(space.spaceId, space.avatar);
   return (
-    <span data-scope="folder-art" data-part="cell">
+    <span data-scope="folder-art" data-part="cell"
+      className="hub-has-scope hub-scope-folder-art hub-has-part hub-part-cell"
+    >
       {url === null ? (
-        <span data-scope="folder-art" data-part="initial" lang={userTextLang(space.name)}>
+        <span data-scope="folder-art" data-part="initial" lang={userTextLang(space.name)}
+          className="hub-has-scope hub-scope-folder-art hub-has-part hub-part-initial"
+        >
           {Array.from(space.code || space.name)[0] ?? ""}
         </span>
       ) : (
@@ -78,11 +82,15 @@ export function FolderArtGlyph({ accountId, folderId, size = 18, spaces }: {
   const grid = art === undefined && spaces !== undefined && spaces.length > 0 ? spaces.slice(0, 4) : null;
   return (
     <span data-scope="folder-art" data-part="root" data-photo={photo ? "" : undefined}
-      data-grid={grid === null ? undefined : grid.length} aria-hidden="true">
+      data-grid={grid === null ? undefined : grid.length} aria-hidden="true"
+      className="hub-has-scope hub-scope-folder-art hub-has-part hub-part-root"
+    >
       {photo ? (
         url === undefined ? null : <img src={url} alt="" onError={() => setFailedUrl(url)} />
       ) : grid !== null ? (
-        <span data-scope="folder-art" data-part="grid">
+        <span data-scope="folder-art" data-part="grid"
+          className="hub-has-scope hub-scope-folder-art hub-has-part hub-part-grid"
+        >
           {grid.map((space) => <GridCell key={space.spaceId} space={space} />)}
         </span>
       ) : (

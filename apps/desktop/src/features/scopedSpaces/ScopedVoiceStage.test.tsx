@@ -231,9 +231,9 @@ describe("ScopedVoiceStageView", () => {
     expect(textContent(parseMarkup(html))).toContain("End-to-end encrypted");
     // The footer's part: "E2EE audio" drawn, the full phrase for assistive technology.
     expect(hasPart(html, "voice-stage-bar", "status-e2ee")).toBe(true);
-    expect(html).toMatch(/data-part="e2ee-short" aria-hidden="true">E2EE audio</);
+    expect(html).toMatch(/data-part="e2ee-short" aria-hidden="true" class="hub-has-scope hub-scope-voice-stage-bar hub-has-part hub-part-e2ee-short">E2EE audio</);
     // The links chip: "Encrypted" and the link counts.
-    expect(html).toMatch(/data-part="links-e2ee">Encrypted/);
+    expect(html).toMatch(/data-part="links-e2ee" class="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-links-e2ee">Encrypted/);
     // Opus at 48 kHz is a protocol constant; the adaptive bitrate is never claimed.
     expect(html).toContain("Opus 48 kHz");
     expect(html).not.toMatch(/kbps|bitrate/i);

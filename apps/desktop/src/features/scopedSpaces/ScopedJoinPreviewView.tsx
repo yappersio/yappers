@@ -16,13 +16,19 @@ export function ScopedJoinPreviewView({ preview, onRetry }: { preview: JoinPrevi
   const lines = inviteCardLines(facts, preview.answer?.linkKind ?? "join", text, Date.now(), localeTag);
   const retry = facts.tone === "unreachable";
   return <div data-scope="space-join" data-part="preview" aria-live="polite" aria-atomic="true"
-    aria-busy={preview.phase === "loading"}>
+    aria-busy={preview.phase === "loading"}
+    className="hub-has-scope hub-scope-space-join hub-has-part hub-part-preview"
+  >
     {preview.phase !== "idle" && <>
-      <span data-scope="space-join" data-part="preview-icon" aria-hidden="true">
+      <span data-scope="space-join" data-part="preview-icon" aria-hidden="true"
+        className="hub-has-scope hub-scope-space-join hub-has-part hub-part-preview-icon"
+      >
         {facts.name === null ? <Link2 /> : <HubAvatar name={facts.name} seed={facts.spaceId ?? facts.name}
           size="lg" standalone={false} />}
       </span>
-      <div data-scope="space-join" data-part="preview-copy">
+      <div data-scope="space-join" data-part="preview-copy"
+        className="hub-has-scope hub-scope-space-join hub-has-part hub-part-preview-copy"
+      >
         <strong dir="auto" lang={facts.name === null ? undefined : userTextLang(facts.name)}>{lines.title}</strong>
         {lines.lines.map((line, index) => <p key={index} data-type="caption">{line}</p>)}
         {lines.status !== null && <p data-type="caption">{lines.status}</p>}

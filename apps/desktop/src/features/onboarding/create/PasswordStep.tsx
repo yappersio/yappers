@@ -95,7 +95,9 @@ export function PasswordStep({ path, onSubmit, onBack }: PasswordStepProps) {
       onSubmit={submit}
       feedback={
         error === null ? undefined : (
-          <ul data-scope="onboarding" data-part="errors" role="alert">
+          <ul data-scope="onboarding" data-part="errors" role="alert"
+            className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-errors"
+          >
             <li data-type="caption">{error}</li>
           </ul>
         )

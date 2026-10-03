@@ -28,21 +28,30 @@ export function HomeHero({ place, profile, children }: HomeHeroProps) {
     twinkleAnimations([...element.querySelectorAll('[data-scope="home-hero"][data-part="window"]')]),
   );
   return (
-    <section data-scope="home-hero" data-part="root">
-      <div data-scope="home-hero" data-part="art" data-decor="" aria-hidden="true">
+    <section data-scope="home-hero" data-part="root"
+      className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-root"
+    >
+      <div data-scope="home-hero" data-part="art" data-decor="" aria-hidden="true"
+        className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-art"
+      >
         <NightPlace place={place} use="banner" live />
-        <div ref={windows} data-scope="home-hero" data-part="windows">
+        <div ref={windows} data-scope="home-hero" data-part="windows"
+          className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-windows"
+        >
           {spots.map((spot, index) => (
             <i
               key={index}
               data-scope="home-hero"
               data-part="window"
               style={{ left: `${spot.left.toFixed(2)}%`, top: `${spot.top.toFixed(2)}%` }}
+              className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-window"
             />
           ))}
         </div>
       </div>
-      <div data-scope="home-hero" data-part="content">
+      <div data-scope="home-hero" data-part="content"
+        className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-content"
+      >
         {profile !== null && (
           <HubAvatar seed={profile.accountId} name={profile.displayName ?? ""} size="xl" />
         )}

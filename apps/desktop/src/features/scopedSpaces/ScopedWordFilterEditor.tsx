@@ -78,7 +78,9 @@ export function ScopedWordFilterEditorView({
 
   if (state.phase === "loading") {
     return (
-      <div data-scope="word-filter" data-part="loading" role="status" aria-label={text.loading}>
+      <div data-scope="word-filter" data-part="loading" role="status" aria-label={text.loading}
+        className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-loading"
+      >
         <HubSkeleton shape="line" width="long" />
         <HubSkeleton shape="line" width="medium" />
       </div>
@@ -101,7 +103,9 @@ export function ScopedWordFilterEditorView({
 
   if (!state.saved.canModerate) {
     return (
-      <p data-scope="word-filter" data-part="lead" data-type="caption" role="status">
+      <p data-scope="word-filter" data-part="lead" data-type="caption" role="status"
+        className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-lead"
+      >
         {text.noPermission}
       </p>
     );
@@ -123,8 +127,12 @@ export function ScopedWordFilterEditorView({
   const outcome = state.outcome;
 
   return (
-    <div data-scope="word-filter" data-part="editor">
-      <p data-scope="word-filter" data-part="lead" data-type="caption">
+    <div data-scope="word-filter" data-part="editor"
+      className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-editor"
+    >
+      <p data-scope="word-filter" data-part="lead" data-type="caption"
+        className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-lead"
+      >
         {text.filterLead}
       </p>
 
@@ -136,6 +144,7 @@ export function ScopedWordFilterEditorView({
           event.preventDefault();
           onAdd();
         }}
+        className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-add"
       >
         <HubField
           label={text.addLabel}
@@ -156,7 +165,9 @@ export function ScopedWordFilterEditorView({
             onChange={(event) => onInput(event.target.value)}
           />
         </HubField>
-        <div data-scope="word-filter" data-part="add-row">
+        <div data-scope="word-filter" data-part="add-row"
+          className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-add-row"
+        >
           <HubSegmented
             label={text.actionLabel}
             options={actionOptions}
@@ -170,19 +181,27 @@ export function ScopedWordFilterEditorView({
             {text.addAction}
           </HubButton>
         </div>
-        <p data-scope="word-filter" data-part="action-hint" data-type="caption">
+        <p data-scope="word-filter" data-part="action-hint" data-type="caption"
+          className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-action-hint"
+        >
           {text.actionHints[state.action]}
         </p>
         {state.lastAdded > 0 && (
-          <p data-scope="word-filter" data-part="added" data-type="caption" role="status">
+          <p data-scope="word-filter" data-part="added" data-type="caption" role="status"
+            className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-added"
+          >
             {text.added(state.lastAdded)}
           </p>
         )}
       </form>
 
-      <div data-scope="word-filter" data-part="entries">
+      <div data-scope="word-filter" data-part="entries"
+        className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-entries"
+      >
         {draft.entries.length === 0 ? (
-          <p data-scope="word-filter" data-part="empty" data-type="caption">
+          <p data-scope="word-filter" data-part="empty" data-type="caption"
+            className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-empty"
+          >
             {text.noEntries}
           </p>
         ) : (
@@ -193,11 +212,16 @@ export function ScopedWordFilterEditorView({
               data-part="group"
               data-action={action}
               aria-label={text.groupTitle(action, groups[action].length)}
+              className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-group"
             >
-              <h5 data-scope="word-filter" data-part="group-title" data-type="panel-title">
+              <h5 data-scope="word-filter" data-part="group-title" data-type="panel-title"
+                className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-group-title"
+              >
                 {text.groupTitle(action, groups[action].length)}
               </h5>
-              <ul data-scope="word-filter" data-part="chips">
+              <ul data-scope="word-filter" data-part="chips"
+                className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-chips"
+              >
                 {groups[action].map(({ entry, index }) => {
                   const label = entry.matchMode === "prefix" ? `${entry.text}*` : entry.text;
                   return (
@@ -206,12 +230,19 @@ export function ScopedWordFilterEditorView({
                       data-scope="word-filter"
                       data-part="chip"
                       data-match={entry.matchMode}
+                      className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-chip"
                     >
                       <span
                         data-scope="word-filter"
                         data-part="chip-text"
                         data-type="body"
                         aria-label={entry.matchMode === "prefix" ? text.prefixEntry(label) : undefined}
+                        className={
+                          "hub-has-scope " +
+                          "hub-scope-word-filter " +
+                          "hub-has-part " +
+                          "hub-part-chip-text"
+                        }
                       >
                         {label}
                       </span>
@@ -230,16 +261,26 @@ export function ScopedWordFilterEditorView({
         )}
       </div>
 
-      <div data-scope="word-filter" data-part="presets">
-        <h5 data-scope="word-filter" data-part="group-title" data-type="panel-title">
+      <div data-scope="word-filter" data-part="presets"
+        className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-presets"
+      >
+        <h5 data-scope="word-filter" data-part="group-title" data-type="panel-title"
+          className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-group-title"
+        >
           {text.presetsTitle}
         </h5>
-        <p data-scope="word-filter" data-part="lead" data-type="caption">
+        <p data-scope="word-filter" data-part="lead" data-type="caption"
+          className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-lead"
+        >
           {text.presetsLead}
         </p>
         {SCOPED_WORD_FILTER_LISTS.map((list) => (
-          <div key={list} data-scope="word-filter" data-part="preset">
-            <span data-scope="word-filter" data-part="preset-name" data-type="body">
+          <div key={list} data-scope="word-filter" data-part="preset"
+            className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-preset"
+          >
+            <span data-scope="word-filter" data-part="preset-name" data-type="body"
+              className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-preset-name"
+            >
               {text.presetNames[list]}
             </span>
             <HubSelect
@@ -288,14 +329,18 @@ export function ScopedWordFilterEditorView({
         </HubCallout>
       )}
 
-      <p data-scope="word-filter" data-part="limits" data-type="caption" data-numeric="">
+      <p data-scope="word-filter" data-part="limits" data-type="caption" data-numeric=""
+        className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-limits"
+      >
         {text.limits(
           draft.entries.length,
           SCOPED_WORD_FILTER_MAX_ENTRIES,
           SCOPED_WORD_FILTER_ENTRY_BYTES,
         )}
       </p>
-      <div data-scope="word-filter" data-part="actions">
+      <div data-scope="word-filter" data-part="actions"
+        className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-actions"
+      >
         <HubButton
           type="button"
           variant="primary"
@@ -322,6 +367,7 @@ export function ScopedWordFilterEditorView({
         data-type="caption"
         data-tone={outcome?.kind === "failed" ? "danger" : "positive"}
         role={outcome?.kind === "failed" ? "alert" : "status"}
+        className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-outcome"
       >
         {outcome === null
           ? null
@@ -331,7 +377,9 @@ export function ScopedWordFilterEditorView({
               ? text.nothingChanged
               : `${text.saveFailed} ${errors.errorMessage(outcome.errorCode)}`}
       </p>
-      <p data-scope="word-filter" data-part="honesty" data-type="caption">
+      <p data-scope="word-filter" data-part="honesty" data-type="caption"
+        className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-honesty"
+      >
         {text.honesty}
       </p>
     </div>

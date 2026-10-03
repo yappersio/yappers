@@ -11,7 +11,7 @@
 /* ------------------------------------------------------------------ */
 /* Shared section heading (ledger and map). */
 
-[data-scope="devices-header"][data-part="root"] {
+.hub-scope-devices-header.hub-part-root {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -19,7 +19,7 @@
   inline-size: 100%;
 }
 
-[data-scope="devices-header"][data-part="actions"] {
+.hub-scope-devices-header.hub-part-actions {
   display: flex;
   gap: var(--hub-space-2);
 }
@@ -131,17 +131,17 @@
   overflow: hidden;
 }
 
-.device-map-canvas > [data-scope="link-map"][data-part="root"] { margin: 0; }
-[data-scope="connected-peers"][data-part="root"] { display: grid; gap: var(--hub-space-3); min-inline-size: 0; }
-[data-scope="connected-peers"] .device-section-heading { flex-wrap: wrap; }
-[data-scope="connected-peers"] .device-section-heading p { margin: var(--hub-space-1) 0 0; color: var(--hub-text-secondary); }
+.device-map-canvas > .hub-scope-link-map.hub-part-root { margin: 0; }
+.hub-scope-connected-peers.hub-part-root { display: grid; gap: var(--hub-space-3); min-inline-size: 0; }
+.hub-scope-connected-peers .device-section-heading { flex-wrap: wrap; }
+.hub-scope-connected-peers .device-section-heading p { margin: var(--hub-space-1) 0 0; color: var(--hub-text-secondary); }
 .connected-peers-status { min-block-size: 1.5em; margin: 0; color: var(--hub-text-secondary); }
 .connected-peers-placeholder { display: block; block-size: 260px; }
 .connected-peers-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
   gap: var(--hub-space-3); padding: 0; margin: 0; list-style: none; }
 .connected-peers-list li { display: grid; gap: var(--hub-space-1); min-inline-size: 0; overflow-wrap: anywhere; }
 .connected-peers-list span { color: var(--hub-text-secondary); font: var(--hub-type-caption); }
-[data-scope="connected-peers"] p { margin-block: 0; }
+.hub-scope-connected-peers p { margin-block: 0; }
 .device-map-archive {
   display: flex;
   flex-direction: column;
@@ -336,13 +336,13 @@
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="pairing-motif"] [data-part="node"] {
+.hub-scope-pairing-motif .hub-part-node {
   fill: none;
   stroke: currentColor;
   stroke-width: 2;
 }
 
-[data-scope="pairing-motif"] [data-part="path"] {
+.hub-scope-pairing-motif .hub-part-path {
   fill: none;
   stroke: currentColor;
   stroke-width: 1.5;
@@ -350,43 +350,43 @@
   opacity: 0.6;
 }
 
-[data-scope="pairing-motif"] [data-part="hazard"] {
+.hub-scope-pairing-motif .hub-part-hazard {
   fill: var(--hub-surface-danger-muted);
 }
 
-[data-scope="pairing-motif"] [data-part="dot"] {
+.hub-scope-pairing-motif .hub-part-dot {
   fill: var(--hub-accent-strong);
   offset-distance: 0%;
   offset-rotate: 0deg;
 }
 
-[data-scope="pairing-motif"] [data-part="lens-blur"],
-[data-scope="pairing-motif"] [data-part="lens-sharp"] {
+.hub-scope-pairing-motif .hub-part-lens-blur,
+.hub-scope-pairing-motif .hub-part-lens-sharp {
   fill: var(--hub-surface-content);
   stroke: currentColor;
   stroke-width: 2;
 }
 
-[data-scope="pairing-motif"] [data-part="lens-sharp"] {
+.hub-scope-pairing-motif .hub-part-lens-sharp {
   opacity: 0;
 }
 
 /* ------------------------------------------------------------------ */
 /* Enable-admin's recovery-word grid (design-system 6.12). */
 
-[data-scope="admin-seed"][data-part="root"] {
+.hub-scope-admin-seed.hub-part-root {
   border: 0;
   margin: 0;
   padding: 0;
 }
 
-[data-scope="admin-seed"][data-part="legend"] {
+.hub-scope-admin-seed.hub-part-legend {
   display: block;
   margin-block-end: var(--hub-space-2);
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="admin-seed"][data-part="grid"] {
+.hub-scope-admin-seed.hub-part-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--hub-space-2);
@@ -395,11 +395,11 @@
   padding: 0;
 }
 
-[data-scope="admin-seed"][data-part="cell"] {
+.hub-scope-admin-seed.hub-part-cell {
   position: relative;
 }
 
-[data-scope="admin-seed"][data-part="index"] {
+.hub-scope-admin-seed.hub-part-index {
   position: absolute;
   inset-block-start: 50%;
   inset-inline-start: var(--hub-space-2);
@@ -408,7 +408,7 @@
   pointer-events: none;
 }
 
-[data-scope="admin-seed"][data-part="cell"] [data-scope="secret-field"][data-part="input"] {
+.hub-scope-admin-seed.hub-part-cell .hub-scope-secret-field.hub-part-input {
   padding-inline-start: var(--hub-space-6);
 }
 

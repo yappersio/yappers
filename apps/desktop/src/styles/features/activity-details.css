@@ -102,7 +102,7 @@
 .activity-delivery-explanation [data-type="caption"] { color: var(--hub-text-secondary); }
 .activity-delivery-explanation .activity-delivery-source { color: var(--hub-text-tertiary); }
 .activity-action-feedback { min-block-size: 9rem; overflow-wrap: anywhere; }
-.activity-action-feedback > [data-scope="callout"] { min-block-size: inherit; }
+.activity-action-feedback > .hub-scope-callout { min-block-size: inherit; }
 .activity-action-feedback p { margin-block: var(--hub-space-1); }
 .activity-action-feedback time { font: var(--hub-type-caption); }
 

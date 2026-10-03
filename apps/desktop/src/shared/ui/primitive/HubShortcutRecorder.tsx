@@ -1,3 +1,4 @@
+import { anatomyClass } from "../anatomy";
 import { useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { useLayer } from "../overlay/layerStack";
@@ -98,12 +99,12 @@ export function HubShortcutRecorder({
   return (
     <span
       ref={rootRef}
-      className={["hub-shortcut-recorder", className].filter(Boolean).join(" ")}
+      className={anatomyClass("shortcut-recorder", "root", ["hub-shortcut-recorder", className].filter(Boolean).join(" "))}
       data-scope="shortcut-recorder"
       data-part="root"
       data-state={listening ? "listening" : "idle"}
     >
-      <span data-scope="shortcut-recorder" data-part="trigger" aria-live="polite">
+      <span data-scope="shortcut-recorder" data-part="trigger" aria-live="polite" className="hub-has-scope hub-scope-shortcut-recorder hub-has-part hub-part-trigger">
         <HubButton
           id={id}
           variant="secondary"
@@ -119,14 +120,14 @@ export function HubShortcutRecorder({
         </HubButton>
       </span>
       {value !== null && !listening && onClear !== undefined && (
-        <span data-scope="shortcut-recorder" data-part="clear">
+        <span data-scope="shortcut-recorder" data-part="clear" className="hub-has-scope hub-scope-shortcut-recorder hub-has-part hub-part-clear">
           <HubButton variant="ghost" size="sm" disabled={disabled} onClick={onClear}>
             {clearLabel}
           </HubButton>
         </span>
       )}
       {status !== undefined && statusLabel !== undefined && (
-        <span data-scope="shortcut-recorder" data-part="status" data-tone={status === "unavailable" ? "warning" : "neutral"} data-type="caption">
+        <span data-scope="shortcut-recorder" data-part="status" data-tone={status === "unavailable" ? "warning" : "neutral"} data-type="caption" className="hub-has-scope hub-scope-shortcut-recorder hub-has-part hub-part-status">
           {statusLabel}
         </span>
       )}

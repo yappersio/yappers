@@ -5,7 +5,7 @@
  */
 
 /* Only when the layer roots are missing: a fixed host of the same stacking. */
-[data-scope="portal"][data-part="host"] {
+.hub-scope-portal.hub-part-host {
   position: fixed;
   inset: 0;
   z-index: var(--hub-layer-transition);
@@ -13,20 +13,20 @@
   pointer-events: none;
 }
 
-[data-scope="portal"][data-part="shield"],
-[data-scope="portal"][data-part="container"] {
+.hub-scope-portal.hub-part-shield,
+.hub-scope-portal.hub-part-container {
   position: fixed;
   inset: 0;
   overflow: clip;
 }
 
-[data-scope="portal"][data-part="shield"] {
+.hub-scope-portal.hub-part-shield {
   visibility: hidden;
   pointer-events: auto;
   cursor: default;
 }
 
-[data-scope="portal"][data-part="container"] {
+.hub-scope-portal.hub-part-container {
   pointer-events: none;
 }
 
@@ -39,7 +39,7 @@
 }
 
 /* The crossfade director's centred destination caption. */
-[data-scope="portal"][data-part="caption"] {
+.hub-scope-portal.hub-part-caption {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -51,21 +51,21 @@
   text-align: center;
 }
 
-[data-scope="portal"][data-part="caption-code"] {
+.hub-scope-portal.hub-part-caption-code {
   color: var(--hub-text-secondary);
 }
 
-[data-scope="portal"][data-part="caption-label"] {
+.hub-scope-portal.hub-part-caption-label {
   max-inline-size: 100%;
 }
 
 /* The peer portal's flying avatar clone, placed at the source rectangle. */
-[data-scope="portal"][data-part="peer-clone"] {
+.hub-scope-portal.hub-part-peer-clone {
   inset: auto;
   transform-origin: center;
 }
 
-[data-scope="portal"][data-part="peer-clone"] [data-part="peer-avatar"] {
+.hub-scope-portal.hub-part-peer-clone .hub-part-peer-avatar {
   display: block;
   inline-size: 100%;
   block-size: 100%;
@@ -80,7 +80,7 @@
 }
 
 @media (forced-colors: active) {
-  [data-scope="portal"][data-part="caption"] {
+  .hub-scope-portal.hub-part-caption {
     color: CanvasText;
   }
 }

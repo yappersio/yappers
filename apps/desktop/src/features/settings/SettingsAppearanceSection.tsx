@@ -55,9 +55,13 @@ export function homePlaceFromKey(key: string, accountId: string): PlaceRef | nul
 function HomePlaceThumb({ place }: { place: PlaceRef }) {
   const art = usePlaceArt({ place, kind: "thumb", size: 28 });
   if (art.status === "url") {
-    return <img data-scope="settings-page" data-part="home-place-thumb" src={art.url} alt="" width={28} height={18} />;
+    return <img data-scope="settings-page" data-part="home-place-thumb" src={art.url} alt="" width={28} height={18}
+      className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-home-place-thumb"
+    />;
   }
-  return <span data-scope="settings-page" data-part="home-place-thumb" data-empty="" aria-hidden="true" />;
+  return <span data-scope="settings-page" data-part="home-place-thumb" data-empty="" aria-hidden="true"
+    className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-home-place-thumb"
+  />;
 }
 
 /**
@@ -72,7 +76,9 @@ function PortalPlayPreview({ portals, label }: { portals: AppearancePortals; lab
   const { reduced } = useAppearance();
   const durationMs = portals === "full" ? 480 : 200;
   return (
-    <div data-scope="settings-page" data-part="portal-preview">
+    <div data-scope="settings-page" data-part="portal-preview"
+      className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-portal-preview"
+    >
       <div
         data-scope="settings-page"
         data-part="portal-preview-stage"
@@ -80,9 +86,24 @@ function PortalPlayPreview({ portals, label }: { portals: AppearancePortals; lab
         data-scale={portals === "full" ? "" : undefined}
         style={{ "--hub-portal-preview-ms": reduced.motion ? "0ms" : `${durationMs}ms` } as CSSProperties}
         aria-hidden="true"
+        className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-portal-preview-stage"
       >
-        <span data-scope="settings-page" data-part="portal-preview-card" data-slot="a" />
-        <span data-scope="settings-page" data-part="portal-preview-card" data-slot="b" />
+        <span data-scope="settings-page" data-part="portal-preview-card" data-slot="a"
+          className={
+            "hub-has-scope " +
+            "hub-scope-settings-page " +
+            "hub-has-part " +
+            "hub-part-portal-preview-card"
+          }
+        />
+        <span data-scope="settings-page" data-part="portal-preview-card" data-slot="b"
+          className={
+            "hub-has-scope " +
+            "hub-scope-settings-page " +
+            "hub-has-part " +
+            "hub-part-portal-preview-card"
+          }
+        />
       </div>
       <HubButton type="button" size="compact" onClick={() => setShown((phase) => (phase === "a" ? "b" : "a"))}>
         <Play aria-hidden="true" size={14} />
@@ -260,11 +281,17 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
           preview is on (THEME2: the actions at the page's end sat below the fold, so a look
           "didn't apply"). */}
       {previewActive && (
-        <div data-scope="settings-page" data-part="preview-bar" role="region" aria-label={text.previewBarLabel}>
-          <p data-scope="settings-page" data-part="preview-note" data-type="body">
+        <div data-scope="settings-page" data-part="preview-bar" role="region" aria-label={text.previewBarLabel}
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-preview-bar"
+        >
+          <p data-scope="settings-page" data-part="preview-note" data-type="body"
+            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-preview-note"
+          >
             {text.previewNote}
           </p>
-          <div data-scope="settings-page" data-part="preview-actions">
+          <div data-scope="settings-page" data-part="preview-actions"
+            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-preview-actions"
+          >
             <HubButton type="button" variant="quiet" onClick={() => appearanceStore.getState().rollbackPreview()}>
               {text.cancelPreview}
             </HubButton>

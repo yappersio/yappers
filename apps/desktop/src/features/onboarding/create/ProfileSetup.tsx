@@ -188,13 +188,17 @@ export function ProfileSetup({
       onSubmit={(event) => void save(event)}
       feedback={
         visibleErrorCode !== null && errorField === null ? (
-          <p data-scope="onboarding" data-part="error" data-type="caption" role="alert">
+          <p data-scope="onboarding" data-part="error" data-type="caption" role="alert"
+            className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-error"
+          >
             {visibleErrorCode.startsWith("profile_avatar_")
               ? messages.photos.saveError(visibleErrorCode)
               : copy.error(visibleErrorCode)}
           </p>
         ) : (
-          <p data-scope="onboarding" data-part="note" data-type="caption">
+          <p data-scope="onboarding" data-part="note" data-type="caption"
+            className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-note"
+          >
             {copy.profilePrivacy}
           </p>
         )
@@ -217,20 +221,52 @@ export function ProfileSetup({
         </>
       }
     >
-      <div data-scope="onboarding" data-part="profile-head">
-        <div data-scope="onboarding" data-part="profile-preview" aria-live="polite">
+      <div data-scope="onboarding" data-part="profile-head"
+        className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-profile-head"
+      >
+        <div data-scope="onboarding" data-part="profile-preview" aria-live="polite"
+          className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-profile-preview"
+        >
           <HubAvatar seed={accountId} name={previewName} size="lg" image={photoUrl} standalone={false} />
-          <div data-scope="onboarding" data-part="profile-preview-copy">
-            <span data-scope="onboarding" data-part="profile-preview-name" data-type="author">
+          <div data-scope="onboarding" data-part="profile-preview-copy"
+            className={
+              "hub-has-scope " +
+              "hub-scope-onboarding " +
+              "hub-has-part " +
+              "hub-part-profile-preview-copy"
+            }
+          >
+            <span data-scope="onboarding" data-part="profile-preview-name" data-type="author"
+              className={
+                "hub-has-scope " +
+                "hub-scope-onboarding " +
+                "hub-has-part " +
+                "hub-part-profile-preview-name"
+              }
+            >
               {previewName}
             </span>
             {statusDraft.trim() ? (
-              <span data-scope="onboarding" data-part="profile-preview-status" data-type="caption">
+              <span data-scope="onboarding" data-part="profile-preview-status" data-type="caption"
+                className={
+                  "hub-has-scope " +
+                  "hub-scope-onboarding " +
+                  "hub-has-part " +
+                  "hub-part-profile-preview-status"
+                }
+              >
                 {statusDraft.trim()}
               </span>
             ) : null}
             {about.trim() ? (
-              <span data-scope="onboarding" data-part="profile-preview-about" data-type="caption">
+              <span data-scope="onboarding" data-part="profile-preview-about" data-type="caption"
+                className={
+                  "hub-has-scope " +
+                  "hub-scope-onboarding " +
+                  "hub-has-part " +
+                  "hub-part-profile-preview-about"
+                }
+              >
                 {about.trim()}
               </span>
             ) : null}
@@ -246,7 +282,9 @@ export function ProfileSetup({
           onChange={changePhoto}
         />
       </div>
-      <div data-scope="onboarding" data-part="profile-fields">
+      <div data-scope="onboarding" data-part="profile-fields"
+        className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-profile-fields"
+      >
         <HubField
           label={copy.displayName}
           description={copy.displayNameHelp}

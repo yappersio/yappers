@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../shared/ui/anatomy";
 // The @mention suggestion list (test round 1, T22): a listbox standing above the composer's input,
 // one row per person (their picture, their name with the letters typed marked, and "Online" for
 // someone who is), the one the keys are on highlighted. DOM focus stays in the input, which names the
@@ -97,13 +98,15 @@ export function MentionSuggestionList({
 
   const list = (
     <div
-      {...(staticSpecimen
+      {...anatomyProps("div", {
+...((staticSpecimen
         ? { "data-side": "top" as const, "data-align": "start" as const, "data-positioned": "" }
-        : floating.positionerProps)}
-      data-scope="combobox"
-      data-part="positioner"
-      data-variant="mention"
-      data-static={staticSpecimen ? "" : undefined}
+        : floating.positionerProps)),
+"data-scope": "combobox",
+"data-part": "positioner",
+"data-variant": "mention",
+"data-static": staticSpecimen ? "" : undefined
+})}
     >
       <div
         id={listId}
@@ -117,10 +120,10 @@ export function MentionSuggestionList({
         data-state="open"
         data-status={staticSpecimen ? "open" : floating.status}
         data-side={staticSpecimen ? "top" : floating.side}
-        data-align={staticSpecimen ? "start" : floating.align}
+        data-align={staticSpecimen ? "start" : floating.align} className="hub-has-scope hub-scope-combobox hub-has-part hub-part-content"
       >
-        <div data-scope="combobox" data-part="viewport">
-          {(loading || failed) && <div data-scope="combobox" data-part="emoji-loading" role="status">
+        <div data-scope="combobox" data-part="viewport" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-viewport">
+          {(loading || failed) && <div data-scope="combobox" data-part="emoji-loading" role="status" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-emoji-loading">
             {loading ? <HubSpinner size={20} label={text.emojiLoading} /> : <>
               <span>{text.emojiLoadFailed}</span>
               <HubButton type="button" variant="link" size="xs" onPointerDown={(event) => event.preventDefault()}
@@ -151,29 +154,29 @@ export function MentionSuggestionList({
                 }}
                 // Pressing a row must not take focus from the input.
                 onPointerDown={(event) => event.preventDefault()}
-                onClick={() => onPick(item)}
+                onClick={() => onPick(item)} className="hub-has-scope hub-scope-combobox hub-has-part hub-part-item"
               >
-                <span data-scope="combobox" data-part="item-avatar" aria-hidden="true">
-                  {emoji ? <span data-scope="combobox" data-part="item-emoji"><EmojiGlyph char={item.char} /></span> :
+                <span data-scope="combobox" data-part="item-avatar" aria-hidden="true" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-item-avatar">
+                  {emoji ? <span data-scope="combobox" data-part="item-emoji" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-item-emoji"><EmojiGlyph char={item.char} /></span> :
                     <HubAvatar seed={item.accountId} name={item.name} size="sm" standalone={false} />}
                 </span>
-                <span data-scope="combobox" data-part="item-text" dir="auto" data-truncate="">
+                <span data-scope="combobox" data-part="item-text" dir="auto" data-truncate="" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-item-text">
                   {match === null ? (
                     label
                   ) : (
                     <>
                       {characters.slice(0, match[0]).join("")}
-                      <mark data-scope="combobox" data-part="item-match">
+                      <mark data-scope="combobox" data-part="item-match" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-item-match">
                         {characters.slice(match[0], match[1]).join("")}
                       </mark>
                       {characters.slice(match[1]).join("")}
                     </>
                   )}
                   {name !== null && <span data-scope="combobox" data-part="item-emoji-name"
-                    data-type="caption">{name}</span>}
+                    data-type="caption" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-item-emoji-name">{name}</span>}
                 </span>
                 {!emoji && item.online === true && (
-                  <span data-scope="combobox" data-part="item-status" data-type="meta">
+                  <span data-scope="combobox" data-part="item-status" data-type="meta" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-item-status">
                     {text.mentionOnline}
                   </span>
                 )}

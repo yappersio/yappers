@@ -102,7 +102,9 @@ export function ViewerBody({
 
   if (state.status === "loading") {
     return (
-      <div data-scope="viewer" data-part="loading">
+      <div data-scope="viewer" data-part="loading"
+        className="hub-has-scope hub-scope-viewer hub-has-part hub-part-loading"
+      >
         <HubSpinner size={32} label={text.opening} />
       </div>
     );
@@ -303,7 +305,9 @@ export function AttachmentViewer({
       }
       feedback={
         line === null ? null : (
-          <p data-scope="dialog" data-part="feedback-notice" data-tone={note?.tone}>
+          <p data-scope="dialog" data-part="feedback-notice" data-tone={note?.tone}
+            className="hub-has-scope hub-scope-dialog hub-has-part hub-part-feedback-notice"
+          >
             {line}
           </p>
         )

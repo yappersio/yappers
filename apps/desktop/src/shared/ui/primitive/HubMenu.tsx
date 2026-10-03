@@ -66,6 +66,7 @@ import {
   type HubMenuSliderItem,
   type HubMenuSubmenu,
 } from "./menuModel";
+import { anatomyProps } from "../anatomy";
 
 export type {
   HubMenuCheckboxItem,
@@ -279,18 +280,25 @@ function MenuLevel({
   function renderEntry(entry: HubMenuEntry): ReactNode {
     switch (entry.kind) {
       case "separator":
-        return <div key={entry.id} role="separator" data-scope="menu" data-part="separator" />;
+        return <div key={entry.id} {...anatomyProps("div", {
+        "role": "separator",
+        "data-scope": "menu",
+        "data-part": "separator",
+      })} />;
       case "group":
         return (
-          <div
-            key={entry.id}
-            role="group"
-            aria-labelledby={entry.label === undefined ? undefined : `${id}-group-${entry.id}`}
-            data-scope="menu"
-            data-part="group"
-          >
+          <div key={entry.id} {...anatomyProps("div", {
+        "role": "group",
+        "aria-labelledby": entry.label === undefined ? undefined : `${id}-group-${entry.id}`,
+        "data-scope": "menu",
+        "data-part": "group",
+      })} >
             {entry.label !== undefined && (
-              <div id={`${id}-group-${entry.id}`} data-scope="menu" data-part="group-label">
+              <div {...anatomyProps("div", {
+        "id": `${id}-group-${entry.id}`,
+        "data-scope": "menu",
+        "data-part": "group-label",
+      })} >
                 {entry.label}
               </div>
             )}
@@ -322,22 +330,26 @@ function MenuLevel({
     const disabled = item.disabled === true;
     const busy = busyKey === item.id;
     return (
-      <button
-        key={item.id}
-        type="button"
-        role="menuitem"
-        {...rowProps(item.id, disabled)}
-        data-part="item"
-        data-tone={item.tone === "danger" ? "danger" : undefined}
-        data-busy={busy ? "" : undefined}
-        aria-busy={busy || undefined}
-        aria-keyshortcuts={item.keyShortcuts ?? ariaKeyShortcuts(item.shortcut)}
-        onClick={() => {
+      <button key={item.id} {...anatomyProps("button", {
+        "type": "button",
+        "role": "menuitem",
+        ...rowProps(item.id, disabled),
+        "data-part": "item",
+        "data-tone": item.tone === "danger" ? "danger" : undefined,
+        "data-busy": busy ? "" : undefined,
+        "aria-busy": busy || undefined,
+        "aria-keyshortcuts": item.keyShortcuts ?? ariaKeyShortcuts(item.shortcut),
+        "onClick": () => {
           if (!disabled) activate(item.id, item.onSelect);
-        }}
-      >
+        },
+      })} >
         <RowBody icon={item.icon} icons={icons} label={item.label} description={item.description} shortcut={item.shortcut}>
-          {busy && <LoaderCircle aria-hidden="true" size={16} data-scope="menu" data-part="item-spinner" />}
+          {busy && <LoaderCircle {...anatomyProps("svg", {
+        "aria-hidden": "true",
+        "size": 16,
+        "data-scope": "menu",
+        "data-part": "item-spinner",
+      })} />}
         </RowBody>
       </button>
     );
@@ -351,22 +363,21 @@ function MenuLevel({
       if (!keepOpen) level?.tree.closeAll(level.tree.restoreFocusOnAction);
     };
     return (
-      <button
-        key={item.id}
-        type="button"
-        role="menuitemcheckbox"
-        aria-checked={item.checked}
-        {...rowProps(item.id, disabled)}
-        data-part="checkbox-item"
-        data-state={item.checked ? "checked" : "unchecked"}
-        aria-keyshortcuts={item.keyShortcuts ?? ariaKeyShortcuts(item.shortcut)}
-        onKeyDown={(event) => {
+      <button key={item.id} {...anatomyProps("button", {
+        "type": "button",
+        "role": "menuitemcheckbox",
+        "aria-checked": item.checked,
+        ...rowProps(item.id, disabled),
+        "data-part": "checkbox-item",
+        "data-state": item.checked ? "checked" : "unchecked",
+        "aria-keyshortcuts": item.keyShortcuts ?? ariaKeyShortcuts(item.shortcut),
+        "onKeyDown": (event) => {
           if (event.key !== " ") return;
           event.preventDefault();
           toggle(true);
-        }}
-        onClick={() => toggle(false)}
-      >
+        },
+        "onClick": () => toggle(false),
+      })} >
         <RowBody icon={item.icon} icons={icons} label={item.label} shortcut={item.shortcut}>
           {item.checked && <Check aria-hidden="true" size={16} />}
         </RowBody>
@@ -377,18 +388,17 @@ function MenuLevel({
   function renderSlider(item: HubMenuSliderItem) {
     const disabled = item.disabled === true;
     return (
-      <div
-        key={item.id}
-        data-scope="menu"
-        data-part="slider-item"
-        data-disabled={disabled ? "" : undefined}
-        data-highlighted={highlighted === item.id ? "" : undefined}
-        onPointerMove={(event) => {
+      <div key={item.id} {...anatomyProps("div", {
+        "data-scope": "menu",
+        "data-part": "slider-item",
+        "data-disabled": disabled ? "" : undefined,
+        "data-highlighted": highlighted === item.id ? "" : undefined,
+        "onPointerMove": (event) => {
           if (staticSpecimen || event.pointerType !== "mouse") return;
           const thumb = event.currentTarget.querySelector<HTMLElement>('[role="slider"]');
           if (thumb !== null && document.activeElement !== thumb) thumb.focus({ preventScroll: true });
-        }}
-      >
+        },
+      })} >
         <HubSlider
           className="hub-menu-slider"
           label={item.label}
@@ -407,7 +417,11 @@ function MenuLevel({
           }}
         />
         {item.description !== undefined && (
-          <span data-scope="menu" data-part="item-description" role="status">
+          <span {...anatomyProps("span", {
+        "data-scope": "menu",
+        "data-part": "item-description",
+        "role": "status",
+      })} >
             {item.description}
           </span>
         )}
@@ -417,7 +431,12 @@ function MenuLevel({
 
   function renderRadioGroup(group: HubMenuRadioGroup) {
     return (
-      <div key={group.id} role="group" aria-label={group.label} data-scope="menu" data-part="radio-group">
+      <div key={group.id} {...anatomyProps("div", {
+        "role": "group",
+        "aria-label": group.label,
+        "data-scope": "menu",
+        "data-part": "radio-group",
+      })} >
         {group.items.map((item) => {
           const key = `${group.id}:${item.value}`;
           const disabled = item.disabled === true;
@@ -428,23 +447,27 @@ function MenuLevel({
             if (!keepOpen) level?.tree.closeAll(level.tree.restoreFocusOnAction);
           };
           return (
-            <button
-              key={key}
-              type="button"
-              role="menuitemradio"
-              aria-checked={checked}
-              {...rowProps(key, disabled)}
-              data-part="radio-item"
-              data-state={checked ? "checked" : "unchecked"}
-              onKeyDown={(event) => {
+            <button key={key} {...anatomyProps("button", {
+        "type": "button",
+        "role": "menuitemradio",
+        "aria-checked": checked,
+        ...rowProps(key, disabled),
+        "data-part": "radio-item",
+        "data-state": checked ? "checked" : "unchecked",
+        "onKeyDown": (event) => {
                 if (event.key !== " ") return;
                 event.preventDefault();
                 choose(true);
-              }}
-              onClick={() => choose(false)}
-            >
+              },
+        "onClick": () => choose(false),
+      })} >
               <RowBody icons={icons} label={item.label} description={item.description}>
-                {checked && <Circle aria-hidden="true" size={8} data-scope="menu" data-part="radio-dot" />}
+                {checked && <Circle {...anatomyProps("svg", {
+        "aria-hidden": "true",
+        "size": 8,
+        "data-scope": "menu",
+        "data-part": "radio-dot",
+      })} />}
               </RowBody>
             </button>
           );
@@ -454,49 +477,51 @@ function MenuLevel({
   }
 
   const content = (
-    <div
-      ref={contentRef}
-      id={id}
-      role="menu"
-      aria-label={label}
-      aria-orientation="vertical"
-      aria-busy={busyKey !== null || undefined}
-      tabIndex={-1}
-      data-scope="menu"
-      data-part="content"
-      data-kind={kind}
-      data-state="open"
-      data-status={status}
-      data-side={floating?.side ?? "bottom"}
-      data-align={floating?.align ?? "start"}
-      data-icons={icons ? "" : undefined}
-      onKeyDown={onKeyDown}
-      onPointerLeave={(event) => {
+    <div ref={contentRef} {...anatomyProps("div", {
+        "id": id,
+        "role": "menu",
+        "aria-label": label,
+        "aria-orientation": "vertical",
+        "aria-busy": busyKey !== null || undefined,
+        "tabIndex": -1,
+        "data-scope": "menu",
+        "data-part": "content",
+        "data-kind": kind,
+        "data-state": "open",
+        "data-status": status,
+        "data-side": floating?.side ?? "bottom",
+        "data-align": floating?.align ?? "start",
+        "data-icons": icons ? "" : undefined,
+        "onKeyDown": onKeyDown,
+        "onPointerLeave": (event) => {
         if (staticSpecimen || event.pointerType !== "mouse") return;
         const content = contentRef.current;
         if (content !== null && content.contains(document.activeElement) && document.activeElement !== content) {
           const active = document.activeElement as HTMLElement;
           if (active.getAttribute("aria-expanded") !== "true") content.focus({ preventScroll: true });
         }
-      }}
-      {...getFloatingProps?.()}
-    >
+      },
+        ...getFloatingProps?.(),
+      })} >
       {/* Rows scroll inside the viewport, so the surface (a Relay chamfer) never scrolls away. */}
-      <div data-scope="menu" data-part="viewport">
+      <div {...anatomyProps("div", {
+        "data-scope": "menu",
+        "data-part": "viewport",
+      })} >
         {entries.map(renderEntry)}
       </div>
     </div>
   );
 
   return (
-    <div
-      {...(floating === null
+    <div {...anatomyProps("div", {
+        ...(floating === null
         ? { "data-side": "bottom" as const, "data-align": "start" as const, "data-positioned": "" }
-        : floating.positionerProps)}
-      data-scope="menu"
-      data-part="positioner"
-      data-static={staticSpecimen ? "" : undefined}
-    >
+        : floating.positionerProps),
+        "data-scope": "menu",
+        "data-part": "positioner",
+        "data-static": staticSpecimen ? "" : undefined,
+      })} >
       {content}
     </div>
   );
@@ -520,26 +545,47 @@ function RowBody({
   return (
     <>
       {icons && (
-        <span data-scope="menu" data-part="item-icon" aria-hidden="true">
+        <span {...anatomyProps("span", {
+        "data-scope": "menu",
+        "data-part": "item-icon",
+        "aria-hidden": "true",
+      })} >
           {icon}
         </span>
       )}
-      <span data-scope="menu" data-part="item-text">
-        <span data-scope="menu" data-part="item-label">
+      <span {...anatomyProps("span", {
+        "data-scope": "menu",
+        "data-part": "item-text",
+      })} >
+        <span {...anatomyProps("span", {
+        "data-scope": "menu",
+        "data-part": "item-label",
+      })} >
           {label}
         </span>
         {description !== undefined && (
-          <span data-scope="menu" data-part="item-description">
+          <span {...anatomyProps("span", {
+        "data-scope": "menu",
+        "data-part": "item-description",
+      })} >
             {description}
           </span>
         )}
       </span>
       {shortcut !== undefined && shortcut.length > 0 && (
-        <span data-scope="menu" data-part="item-shortcut" aria-hidden="true">
+        <span {...anatomyProps("span", {
+        "data-scope": "menu",
+        "data-part": "item-shortcut",
+        "aria-hidden": "true",
+      })} >
           <HubKbd keys={shortcut} />
         </span>
       )}
-      <span data-scope="menu" data-part="item-indicator" aria-hidden="true">
+      <span {...anatomyProps("span", {
+        "data-scope": "menu",
+        "data-part": "item-indicator",
+        "aria-hidden": "true",
+      })} >
         {children}
       </span>
     </>
@@ -612,10 +658,10 @@ function SubmenuRow({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
-        {...getReferenceProps({
+        {...anatomyProps("button", { ...getReferenceProps({
           ...rowProps,
           onPointerEnter: () => setInitialFocus("content"),
-        })}
+        }), "data-part": "submenu-trigger" })}
         ref={mergedRef}
         data-part="submenu-trigger"
         data-state={open ? "open" : "closed"}
@@ -633,7 +679,12 @@ function SubmenuRow({
         }}
       >
         <RowBody icon={entry.icon} icons={icons} label={entry.label}>
-          <ChevronRight aria-hidden="true" size={16} data-scope="menu" data-part="submenu-indicator" />
+          <ChevronRight {...anatomyProps("svg", {
+        "aria-hidden": "true",
+        "size": 16,
+        "data-scope": "menu",
+        "data-part": "submenu-indicator",
+      })} />
         </RowBody>
       </button>
       {floating.mounted && level !== null && (
@@ -935,7 +986,13 @@ export function HubContextMenu({
   return (
     <>
       {renderTarget === undefined ? (
-        <div data-scope="context-menu" data-part="target" className="hub-context-target" {...targetProps} tabIndex={0}>
+        <div {...anatomyProps("div", {
+        "data-scope": "context-menu",
+        "data-part": "target",
+        "className": "hub-context-target",
+        ...targetProps,
+        "tabIndex": 0,
+      })} >
           {children}
         </div>
       ) : (

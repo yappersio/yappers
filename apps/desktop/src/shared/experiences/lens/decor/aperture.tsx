@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../../ui/anatomy";
 // A place seen through an aperture (design-system 4.3; the mockup's
 // `frame()` and `.lens__img`): the picture a lens, the channel start or a
 // peek shows is cut from the place at the mockup's framing -- the image
@@ -164,8 +165,16 @@ export function Aperture({ place, w, h, width, f, soft = false, part = "picture"
   }, [key]);
   return (
     <>
-      {soft && <canvas ref={softened} data-scope="lens-aperture" data-part={`${part}-soft`} aria-hidden="true" />}
-      <canvas ref={sharp} data-scope="lens-aperture" data-part={part} aria-hidden="true" />
+      {soft && <canvas ref={softened} {...anatomyProps("canvas", {
+"data-scope": "lens-aperture",
+"data-part": `${part}-soft`,
+"aria-hidden": "true"
+})} />}
+      <canvas ref={sharp} {...anatomyProps("canvas", {
+"data-scope": "lens-aperture",
+"data-part": part,
+"aria-hidden": "true"
+})} />
     </>
   );
 }
@@ -232,8 +241,8 @@ export function FittedAperture({ place, framing, drift = false }: FittedAperture
   const bleed = drift ? DRIFT_BLEED : 0;
   const picture = box === null ? null : framing(box.w + 2 * bleed, box.h);
   return (
-    <span ref={root} data-scope="lens-aperture" data-part="fit">
-      <span ref={pan} data-scope="lens-aperture" data-part="pan" data-drift={drift ? "" : undefined}>
+    <span ref={root} data-scope="lens-aperture" data-part="fit" className="hub-has-scope hub-scope-lens-aperture hub-has-part hub-part-fit">
+      <span ref={pan} data-scope="lens-aperture" data-part="pan" data-drift={drift ? "" : undefined} className="hub-has-scope hub-scope-lens-aperture hub-has-part hub-part-pan">
         {box !== null && picture !== null && (
           <Aperture place={place} w={box.w + 2 * bleed} h={box.h} width={picture.width} f={picture.f} />
         )}

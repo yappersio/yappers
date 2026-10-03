@@ -152,15 +152,21 @@ export function PhotoCropDialog({
         />
       }
     >
-      <div data-scope="photo-crop" data-part="root" data-state={state.kind}>
+      <div data-scope="photo-crop" data-part="root" data-state={state.kind}
+        className="hub-has-scope hub-scope-photo-crop hub-has-part hub-part-root"
+      >
         {notice !== undefined && notice !== null && (
-          <div data-scope="photo-crop" data-part="notice">
+          <div data-scope="photo-crop" data-part="notice"
+            className="hub-has-scope hub-scope-photo-crop hub-has-part hub-part-notice"
+          >
             {notice}
           </div>
         )}
         {state.kind === "ready" && <PhotoCropper source={state.source} cropRef={cropRef} />}
         {state.kind === "reading" && (
-          <div data-scope="photo-crop" data-part="placeholder">
+          <div data-scope="photo-crop" data-part="placeholder"
+            className="hub-has-scope hub-scope-photo-crop hub-has-part hub-part-placeholder"
+          >
             <HubSpinner size={24} />
             <span role="status" data-type="caption">
               {text.opening}
@@ -168,22 +174,30 @@ export function PhotoCropDialog({
           </div>
         )}
         {state.kind === "failed" && (
-          <div data-scope="photo-crop" data-part="placeholder" data-tone="danger">
+          <div data-scope="photo-crop" data-part="placeholder" data-tone="danger"
+            className="hub-has-scope hub-scope-photo-crop hub-has-part hub-part-placeholder"
+          >
             <p role="alert" data-type="body">
               {text.readError(state.error)}
             </p>
           </div>
         )}
         {state.kind === "ready" ? (
-          <p data-scope="photo-crop" data-part="help" data-type="caption">
+          <p data-scope="photo-crop" data-part="help" data-type="caption"
+            className="hub-has-scope hub-scope-photo-crop hub-has-part hub-part-help"
+          >
             {text.cropHelp}
           </p>
         ) : (
           // The zoom and the help line keep their room, so the dialog does not resize when the
           // picture opens or fails.
-          <div data-scope="photo-crop" data-part="reserve" aria-hidden="true">
+          <div data-scope="photo-crop" data-part="reserve" aria-hidden="true"
+            className="hub-has-scope hub-scope-photo-crop hub-has-part hub-part-reserve"
+          >
             <HubSlider label={text.zoom} value={MIN_ZOOM} min={MIN_ZOOM} max={MAX_ZOOM} disabled />
-            <p data-scope="photo-crop" data-part="help" data-type="caption">
+            <p data-scope="photo-crop" data-part="help" data-type="caption"
+              className="hub-has-scope hub-scope-photo-crop hub-has-part hub-part-help"
+            >
               {text.cropHelp}
             </p>
           </div>

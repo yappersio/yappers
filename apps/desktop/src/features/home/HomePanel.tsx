@@ -32,21 +32,32 @@ export function HomePanel({
       data-panel={panel}
       data-busy={busy ? "" : undefined}
       aria-labelledby={id}
+      className="hub-has-scope hub-scope-home-panel hub-has-part hub-part-root"
     >
-      <header data-scope="home-panel" data-part="header">
-        <span data-scope="home-panel" data-part="icon" aria-hidden="true">
+      <header data-scope="home-panel" data-part="header"
+        className="hub-has-scope hub-scope-home-panel hub-has-part hub-part-header"
+      >
+        <span data-scope="home-panel" data-part="icon" aria-hidden="true"
+          className="hub-has-scope hub-scope-home-panel hub-has-part hub-part-icon"
+        >
           {icon}
         </span>
-        <h2 id={id} data-scope="home-panel" data-part="title" data-type="section-label">
+        <h2 id={id} data-scope="home-panel" data-part="title" data-type="section-label"
+          className="hub-has-scope hub-scope-home-panel hub-has-part hub-part-title"
+        >
           {title}
         </h2>
         {meta !== undefined && (
-          <span data-scope="home-panel" data-part="meta">
+          <span data-scope="home-panel" data-part="meta"
+            className="hub-has-scope hub-scope-home-panel hub-has-part hub-part-meta"
+          >
             {meta}
           </span>
         )}
       </header>
-      <div data-scope="home-panel" data-part="body">
+      <div data-scope="home-panel" data-part="body"
+        className="hub-has-scope hub-scope-home-panel hub-has-part hub-part-body"
+      >
         {children}
       </div>
     </section>

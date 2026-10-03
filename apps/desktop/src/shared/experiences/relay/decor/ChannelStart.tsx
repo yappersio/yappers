@@ -8,8 +8,12 @@ import type { ChannelStartProps } from "../../../theme/decorSlots";
 
 export function ChannelStart(_props: ChannelStartProps) {
   return (
-    <span data-scope="channel-start" data-part="root" aria-hidden="true">
-      <span data-scope="channel-start" data-part="mark">
+    <span data-scope="channel-start" data-part="root" aria-hidden="true"
+      className="hub-has-scope hub-scope-channel-start hub-has-part hub-part-root"
+    >
+      <span data-scope="channel-start" data-part="mark"
+        className="hub-has-scope hub-scope-channel-start hub-has-part hub-part-mark"
+      >
         #
       </span>
     </span>

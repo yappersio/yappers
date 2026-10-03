@@ -28,6 +28,7 @@ import {
   type IrisScene,
   type PortalGeometry,
 } from "./spacePortal";
+import { syncAnatomy } from "../../../ui/anatomy";
 
 const { coverAt, revealAt, duration } = SKY_HANDOFF_TIMING;
 /** The iris opens, and the video plays, over this span. */
@@ -60,6 +61,7 @@ function loadVideo(doc: Document): HTMLVideoElement {
   video.preload = "auto";
   video.src = warpVideo;
   video.dataset.part = "video";
+  syncAnatomy(video);
   video.style.position = "absolute";
   video.style.inset = "-1.5%";
   video.style.width = "103%";
@@ -130,6 +132,7 @@ export const handoff: PortalDirector = {
     scene.lensContent.append(video);
     const cue = doc.createElement("div");
     cue.dataset.part = "cue";
+    syncAnatomy(cue);
     cue.style.position = "absolute";
     cue.style.width = "0px";
     cue.style.height = "0px";

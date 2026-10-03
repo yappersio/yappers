@@ -9,11 +9,17 @@ import { NightPlace } from "./WorldBackdrop";
 
 export function VoiceStageDecor({ place }: DecorSlotProps["VoiceStageDecor"]) {
   return (
-    <div data-scope="voice-stage-decor" data-part="root" data-decor="" aria-hidden="true">
-      <div data-scope="voice-stage-decor" data-part="place">
+    <div data-scope="voice-stage-decor" data-part="root" data-decor="" aria-hidden="true"
+      className="hub-has-scope hub-scope-voice-stage-decor hub-has-part hub-part-root"
+    >
+      <div data-scope="voice-stage-decor" data-part="place"
+        className="hub-has-scope hub-scope-voice-stage-decor hub-has-part hub-part-place"
+      >
         <NightPlace place={place} use="stage" live />
       </div>
-      <div data-scope="voice-stage-decor" data-part="platform" />
+      <div data-scope="voice-stage-decor" data-part="platform"
+        className="hub-has-scope hub-scope-voice-stage-decor hub-has-part hub-part-platform"
+      />
     </div>
   );
 }

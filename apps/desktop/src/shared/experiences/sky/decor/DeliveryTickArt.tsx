@@ -41,7 +41,7 @@ export function DeliveryTickArt({ state }: { state: DeliveryTickState }) {
       data-scope="delivery-tick"
       data-part="glyph"
       data-state={state}
-      focusable={false}
+      focusable={false} className="hub-has-scope hub-scope-delivery-tick hub-has-part hub-part-glyph"
     />
   );
 }

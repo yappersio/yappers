@@ -23,16 +23,28 @@ export function BuildingGrid({ value, onValueChange }: { value: BuildingValue; o
   const name = useId();
   const options: BuildingValue[] = [AUTOMATIC, ...PIXEL_BUILDING_IDS];
   return (
-    <div data-scope="pixel-building-picker" data-part="grid" role="radiogroup" aria-label={text.choose}>
+    <div data-scope="pixel-building-picker" data-part="grid" role="radiogroup" aria-label={text.choose}
+      className="hub-has-scope hub-scope-pixel-building-picker hub-has-part hub-part-grid"
+    >
       {options.map((option) => (
         <label key={option} data-scope="pixel-building-picker" data-part="option"
-          data-checked={value === option ? "" : undefined}>
+          data-checked={value === option ? "" : undefined}
+          className="hub-has-scope hub-scope-pixel-building-picker hub-has-part hub-part-option"
+        >
           <input type="radio" name={name} value={option} checked={value === option}
-            data-scope="pixel-building-picker" data-part="input" onChange={() => onValueChange(option)} />
-          <span data-scope="pixel-building-picker" data-part="art" aria-hidden="true">
-            {option === AUTOMATIC ? <span data-part="automatic"><Sparkles size={22} aria-hidden="true" /></span> : <PixelSprite sprite={PIXEL_BUILDINGS[option]} />}
+            data-scope="pixel-building-picker" data-part="input" onChange={() => onValueChange(option)}
+            className="hub-has-scope hub-scope-pixel-building-picker hub-has-part hub-part-input"
+          />
+          <span data-scope="pixel-building-picker" data-part="art" aria-hidden="true"
+            className="hub-has-scope hub-scope-pixel-building-picker hub-has-part hub-part-art"
+          >
+            {option === AUTOMATIC ? <span data-part="automatic"
+              className="hub-has-part hub-part-automatic"
+            ><Sparkles size={22} aria-hidden="true" /></span> : <PixelSprite sprite={PIXEL_BUILDINGS[option]} />}
           </span>
-          <span data-scope="pixel-building-picker" data-part="name" data-type="caption">
+          <span data-scope="pixel-building-picker" data-part="name" data-type="caption"
+            className="hub-has-scope hub-scope-pixel-building-picker hub-has-part hub-part-name"
+          >
             {option === AUTOMATIC ? text.automatic : text.names[option]}
           </span>
         </label>

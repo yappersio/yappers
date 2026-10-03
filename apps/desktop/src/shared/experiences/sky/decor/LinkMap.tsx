@@ -57,9 +57,15 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
   };
   const placed = layoutLinkMap(nodes, LINK_MAP_FRAME, layout).nodes;
   return (
-    <figure data-scope="link-map" data-part="root">
-      <svg data-scope="link-map" data-part="drawing" viewBox={`0 0 ${BOX.w} ${BOX.h}`} aria-hidden="true" focusable="false">
-        <rect data-scope="link-map" data-part="card" x="0" y="0" width={BOX.w} height={BOX.h} rx="14" />
+    <figure data-scope="link-map" data-part="root"
+      className="hub-has-scope hub-scope-link-map hub-has-part hub-part-root"
+    >
+      <svg data-scope="link-map" data-part="drawing" viewBox={`0 0 ${BOX.w} ${BOX.h}`} aria-hidden="true" focusable="false"
+        className="hub-has-scope hub-scope-link-map hub-has-part hub-part-drawing"
+      >
+        <rect data-scope="link-map" data-part="card" x="0" y="0" width={BOX.w} height={BOX.h} rx="14"
+          className="hub-has-scope hub-scope-link-map hub-has-part hub-part-card"
+        />
         {edges.map((edge) => {
           const from = point(placed, edge.from);
           const to = point(placed, edge.to);
@@ -71,6 +77,7 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
               data-part="edge"
               data-path={edge.path ?? "unknown"}
               d={arc(from, to)}
+              className="hub-has-scope hub-scope-link-map hub-has-part hub-part-edge"
             />
           );
         })}
@@ -86,9 +93,14 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
               data-path={node.kind === "more" ? undefined : node.node.path}
               data-state={node.kind === "more" ? undefined : node.node.state}
               data-focused={node.id === focusId ? "" : undefined}
+              className="hub-has-scope hub-scope-link-map hub-has-part hub-part-node"
             >
-              <circle data-part="window" cx={node.x} cy={node.y} r={r} />
-              <circle data-part="crown" cx={node.x} cy={node.y - r * 0.35} r={r * 0.45} />
+              <circle data-part="window" cx={node.x} cy={node.y} r={r}
+                className="hub-has-part hub-part-window"
+              />
+              <circle data-part="crown" cx={node.x} cy={node.y - r * 0.35} r={r * 0.45}
+                className="hub-has-part hub-part-crown"
+              />
               <text
                 x={node.x}
                 y={node.y + r + 12}

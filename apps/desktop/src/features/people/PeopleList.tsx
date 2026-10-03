@@ -100,7 +100,9 @@ export function PeopleList({
   return (
     <>
       <StageHeaderSlot>
-        <div data-scope="people-stage" data-part="header">
+        <div data-scope="people-stage" data-part="header"
+          className="hub-has-scope hub-scope-people-stage hub-has-part hub-part-header"
+        >
           <h1
             id="people-heading"
             tabIndex={-1}
@@ -108,10 +110,13 @@ export function PeopleList({
             data-scope="people-stage"
             data-part="title"
             data-type="page-title"
+            className="hub-has-scope hub-scope-people-stage hub-has-part hub-part-title"
           >
             {title}
           </h1>
-          <div ref={searchWrapRef} data-scope="people-stage" data-part="search">
+          <div ref={searchWrapRef} data-scope="people-stage" data-part="search"
+            className="hub-has-scope hub-scope-people-stage hub-has-part hub-part-search"
+          >
             <HubSearchField
               value={query}
               onValueChange={onQueryChange}
@@ -163,14 +168,19 @@ export function PeopleList({
                 : current - 1;
           results[next]?.focus();
         }}
+        className="hub-has-scope hub-scope-people-stage hub-has-part hub-part-body"
       >
         {errorCode !== null && (
-          <p data-scope="people-stage" data-part="error" role="alert">
+          <p data-scope="people-stage" data-part="error" role="alert"
+            className="hub-has-scope hub-scope-people-stage hub-has-part hub-part-error"
+          >
             {text.error(errorCode)}
           </p>
         )}
         {relationshipErrorCode !== null && (
-          <p data-scope="people-stage" data-part="error" role="alert" data-error-code={relationshipErrorCode}>
+          <p data-scope="people-stage" data-part="error" role="alert" data-error-code={relationshipErrorCode}
+            className="hub-has-scope hub-scope-people-stage hub-has-part hub-part-error"
+          >
             {text.relationshipError(relationshipErrorCode)}
           </p>
         )}
@@ -180,7 +190,9 @@ export function PeopleList({
             : ""}
         </span>
         {library.queryActive ? (
-          <div data-scope="people-stage" data-part="search-groups" aria-label={text.searchResults}>
+          <div data-scope="people-stage" data-part="search-groups" aria-label={text.searchResults}
+            className="hub-has-scope hub-scope-people-stage hub-has-part hub-part-search-groups"
+          >
             {library.accepted.length > 0 && (
               <ContactSection
                 state="accepted"
@@ -220,7 +232,14 @@ export function PeopleList({
               />
             )}
             {friendInviteActionAvailable && (
-              <section data-scope="people-stage" data-part="search-actions" aria-labelledby="people-search-actions-title">
+              <section data-scope="people-stage" data-part="search-actions" aria-labelledby="people-search-actions-title"
+                className={
+                  "hub-has-scope " +
+                  "hub-scope-people-stage " +
+                  "hub-has-part " +
+                  "hub-part-search-actions"
+                }
+              >
                 <h2 id="people-search-actions-title" data-type="section-label">
                   {text.actions}
                 </h2>
@@ -231,7 +250,9 @@ export function PeopleList({
               </section>
             )}
             {searchResultCount === 0 && !friendInviteActionAvailable && (
-              <p data-scope="people-stage" data-part="search-empty" role="status">
+              <p data-scope="people-stage" data-part="search-empty" role="status"
+                className="hub-has-scope hub-scope-people-stage hub-has-part hub-part-search-empty"
+              >
                 {text.noSearchResults}
               </p>
             )}

@@ -13,7 +13,7 @@
 /* ------------------------------------------------------------------------------------------ */
 /* The view's surface on the stage                                                             */
 
-[data-scope="messages-surface"][data-part="root"] {
+.hub-scope-messages-surface.hub-part-root {
   position: relative;
   isolation: isolate;
   display: grid;
@@ -22,7 +22,7 @@
   block-size: 100%;
 }
 
-[data-scope="messages-surface"][data-part="root"] > :not([data-scope="messages-background"]) {
+.hub-scope-messages-surface.hub-part-root > :not(.hub-scope-messages-background) {
   position: relative;
   min-height: 0;
 }
@@ -31,7 +31,7 @@
 /* The conversation: history, then the composer (which some looks float over the history)     */
 
 /* `--space-history-end` as in a channel: zero here, set by the looks whose composer floats over the history. */
-[data-scope="messages-conversation"][data-part="root"] {
+.hub-scope-messages-conversation.hub-part-root {
   --space-history-end: 0px;
   position: relative;
   display: grid;
@@ -41,7 +41,7 @@
   block-size: 100%;
 }
 
-[data-scope="messages-conversation"][data-part="timeline"] {
+.hub-scope-messages-conversation.hub-part-timeline {
   position: relative;
   display: grid;
   grid-row: 1;
@@ -49,12 +49,12 @@
   min-height: 0;
 }
 
-[data-scope="messages-conversation"][data-part="timeline"] > [data-scope="timeline"][data-part="root"] {
+.hub-scope-messages-conversation.hub-part-timeline > .hub-scope-timeline.hub-part-root {
   min-height: 0;
 }
 
 /* A conversation with no history anchors its start above the composer, as an empty channel does. */
-[data-scope="messages-conversation"][data-part="root"][data-empty] [data-scope="timeline"][data-part="content"] {
+.hub-scope-messages-conversation.hub-part-root[data-empty] .hub-scope-timeline.hub-part-content {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
@@ -65,7 +65,7 @@
  * A notice (design-system 8.1, 10.1): one compact line over the top of the
  * history (or of the Canvas), reserving nothing, moving nothing.
  */
-:is([data-scope="messages-conversation"], [data-scope="messages-canvas"])[data-part="notice"] {
+:is(.hub-scope-messages-conversation, .hub-scope-messages-canvas).hub-part-notice {
   position: absolute;
   inset-block-start: var(--hub-space-2);
   inset-inline-start: 50%;
@@ -90,21 +90,21 @@
   }
 }
 
-:is([data-scope="messages-conversation"], [data-scope="messages-canvas"])[data-part="notice-icon"] {
+:is(.hub-scope-messages-conversation, .hub-scope-messages-canvas).hub-part-notice-icon {
   flex: none;
   inline-size: var(--hub-icon-sm);
   block-size: var(--hub-icon-sm);
   color: var(--hub-warning-ink);
 }
 
-:is([data-scope="messages-conversation"], [data-scope="messages-canvas"])[data-part="notice-text"] {
+:is(.hub-scope-messages-conversation, .hub-scope-messages-canvas).hub-part-notice-text {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-[data-scope="messages-conversation"][data-part="notice-action"] {
+.hub-scope-messages-conversation.hub-part-notice-action {
   flex: none;
   padding: var(--hub-space-0-5) var(--hub-space-2);
   border-radius: var(--hub-radius-pill);
@@ -113,12 +113,12 @@
   font-weight: 600;
 }
 
-[data-scope="messages-conversation"][data-part="notice-action"]:hover {
+.hub-scope-messages-conversation.hub-part-notice-action:hover {
   background: var(--hub-surface-hover);
 }
 
 /* Loading: eight group skeletons in the final geometry, shown after the skeleton delay. */
-[data-scope="messages-conversation"][data-part="loading"] {
+.hub-scope-messages-conversation.hub-part-loading {
   display: grid;
   align-content: end;
   gap: var(--hub-space-5);
@@ -138,32 +138,32 @@
   }
 }
 
-[data-scope="messages-conversation"][data-part="skeleton-group"] {
+.hub-scope-messages-conversation.hub-part-skeleton-group {
   display: grid;
   grid-template-columns: var(--hub-layout-msg-avatar) minmax(0, 1fr);
   gap: var(--hub-layout-msg-gap);
   align-items: start;
 }
 
-[data-scope="messages-conversation"][data-part="skeleton-group"] > [data-scope="skeleton"] {
+.hub-scope-messages-conversation.hub-part-skeleton-group > .hub-scope-skeleton {
   inline-size: var(--hub-layout-msg-avatar);
   block-size: var(--hub-layout-msg-avatar);
 }
 
-[data-scope="messages-conversation"][data-part="skeleton-lines"] {
+.hub-scope-messages-conversation.hub-part-skeleton-lines {
   display: grid;
   gap: var(--hub-space-2);
   padding-block-start: var(--hub-space-1);
 }
 
-[data-scope="messages-conversation"][data-part="error"] {
+.hub-scope-messages-conversation.hub-part-error {
   display: grid;
   place-items: center;
   block-size: 100%;
   padding: var(--hub-space-8) var(--hub-space-6);
 }
 
-[data-scope="messages-conversation"][data-part="error"] code {
+.hub-scope-messages-conversation.hub-part-error code {
   color: var(--hub-text-tertiary);
   user-select: text;
 }
@@ -171,24 +171,24 @@
 /* ------------------------------------------------------------------------------------------ */
 /* The start of the conversation (the timeline's head)                                         */
 
-[data-scope="messages-start"][data-part="root"] {
+.hub-scope-messages-start.hub-part-root {
   display: grid;
   justify-items: start;
   gap: var(--hub-space-1-5);
   padding-block-end: var(--hub-space-2);
 }
 
-[data-scope="messages-start"][data-part="root"] > [data-scope="avatar"] {
+.hub-scope-messages-start.hub-part-root > .hub-scope-avatar {
   margin-block-end: var(--hub-space-2);
 }
 
-[data-scope="messages-start"][data-part="title"] {
+.hub-scope-messages-start.hub-part-title {
   margin: 0;
   color: var(--hub-text-primary);
   overflow-wrap: anywhere;
 }
 
-[data-scope="messages-start"][data-part="detail"] {
+.hub-scope-messages-start.hub-part-detail {
   max-inline-size: 36rem;
   margin: 0;
   color: var(--hub-text-secondary);
@@ -197,11 +197,11 @@
 /* ------------------------------------------------------------------------------------------ */
 /* Rows                                                                                        */
 
-[data-scope="messages-timeline"][data-part="group"] {
+.hub-scope-messages-timeline.hub-part-group {
   display: contents;
 }
 
-[data-scope="message-row"][data-part="row"][data-emoji-only] [data-scope="message-row"][data-part="body"] {
+.hub-scope-message-row.hub-part-row[data-emoji-only] .hub-scope-message-row.hub-part-body {
   font-size: 2em;
   line-height: 1.2;
 }
@@ -211,19 +211,19 @@
 /* for soft or accent bubbles. The surface's direct conversation child is matched, so a        */
 /* Canvas's own setting never reaches into a panel that sets its own.                          */
 
-:is([data-scope="messages-surface"], [data-scope="messages-canvas"][data-part="panel"]) {
+:is(.hub-scope-messages-surface, .hub-scope-messages-canvas.hub-part-panel) {
   --messages-bubble-pad-block: var(--hub-space-1-5);
   --messages-bubble-pad-inline: var(--hub-space-3);
 }
 
-:is([data-scope="messages-surface"], [data-scope="messages-canvas"][data-part="panel"]):is([data-appearance-incoming="soft"], [data-appearance-incoming="accent"])
-  > [data-scope="messages-conversation"]
-  [data-scope="message-row"][data-part="row"]:not([data-own]):not([data-emoji-only])
-  :is([data-part="body"], [data-part="attachments"]),
-:is([data-scope="messages-surface"], [data-scope="messages-canvas"][data-part="panel"]):is([data-appearance-outgoing="soft"], [data-appearance-outgoing="accent"])
-  > [data-scope="messages-conversation"]
-  [data-scope="message-row"][data-part="row"][data-own]:not([data-emoji-only])
-  :is([data-part="body"], [data-part="attachments"]) {
+:is(.hub-scope-messages-surface, .hub-scope-messages-canvas.hub-part-panel):is([data-appearance-incoming="soft"], [data-appearance-incoming="accent"])
+  > .hub-scope-messages-conversation
+  .hub-scope-message-row.hub-part-row:not([data-own]):not([data-emoji-only])
+  :is(.hub-part-body, .hub-part-attachments),
+:is(.hub-scope-messages-surface, .hub-scope-messages-canvas.hub-part-panel):is([data-appearance-outgoing="soft"], [data-appearance-outgoing="accent"])
+  > .hub-scope-messages-conversation
+  .hub-scope-message-row.hub-part-row[data-own]:not([data-emoji-only])
+  :is(.hub-part-body, .hub-part-attachments) {
   inline-size: fit-content;
   max-inline-size: 100%;
   margin-block: var(--hub-space-0-5);
@@ -235,29 +235,29 @@
   clip-path: var(--messages-bubble-clip, none);
 }
 
-:is([data-scope="messages-surface"], [data-scope="messages-canvas"][data-part="panel"])[data-appearance-incoming="soft"]
-  > [data-scope="messages-conversation"]
-  [data-scope="message-row"][data-part="row"]:not([data-own]),
-:is([data-scope="messages-surface"], [data-scope="messages-canvas"][data-part="panel"])[data-appearance-outgoing="soft"]
-  > [data-scope="messages-conversation"]
-  [data-scope="message-row"][data-part="row"][data-own] {
+:is(.hub-scope-messages-surface, .hub-scope-messages-canvas.hub-part-panel)[data-appearance-incoming="soft"]
+  > .hub-scope-messages-conversation
+  .hub-scope-message-row.hub-part-row:not([data-own]),
+:is(.hub-scope-messages-surface, .hub-scope-messages-canvas.hub-part-panel)[data-appearance-outgoing="soft"]
+  > .hub-scope-messages-conversation
+  .hub-scope-message-row.hub-part-row[data-own] {
   --messages-bubble-fill: var(--hub-surface-sunken);
   --messages-bubble-edge: var(--hub-line-subtle);
 }
 
-:is([data-scope="messages-surface"], [data-scope="messages-canvas"][data-part="panel"])[data-appearance-incoming="accent"]
-  > [data-scope="messages-conversation"]
-  [data-scope="message-row"][data-part="row"]:not([data-own]),
-:is([data-scope="messages-surface"], [data-scope="messages-canvas"][data-part="panel"])[data-appearance-outgoing="accent"]
-  > [data-scope="messages-conversation"]
-  [data-scope="message-row"][data-part="row"][data-own] {
+:is(.hub-scope-messages-surface, .hub-scope-messages-canvas.hub-part-panel)[data-appearance-incoming="accent"]
+  > .hub-scope-messages-conversation
+  .hub-scope-message-row.hub-part-row:not([data-own]),
+:is(.hub-scope-messages-surface, .hub-scope-messages-canvas.hub-part-panel)[data-appearance-outgoing="accent"]
+  > .hub-scope-messages-conversation
+  .hub-scope-message-row.hub-part-row[data-own] {
   --messages-bubble-fill: var(--messages-accent-fill, var(--hub-accent-soft));
   --messages-bubble-edge: var(--hub-line-accent);
 }
 
 /* Forced colours drop fills: bubbles keep a system-coloured edge, and no shape clips it. */
 @media (forced-colors: active) {
-  [data-scope="message-row"][data-part="row"] :is([data-part="body"], [data-part="attachments"]) {
+  .hub-scope-message-row.hub-part-row :is(.hub-part-body, .hub-part-attachments) {
     --messages-bubble-edge: CanvasText;
     clip-path: none;
   }

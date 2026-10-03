@@ -117,5 +117,7 @@ export function SwitchAccentHost({ look, playKey, onAccent }: SwitchAccentHostPr
   }, [reduced]);
   useEffect(() => () => stopCurrent.current(), []);
 
-  return <div ref={rootRef} aria-hidden="true" data-scope="experience-picker" data-part="accent" />;
+  return <div ref={rootRef} aria-hidden="true" data-scope="experience-picker" data-part="accent"
+    className="hub-has-scope hub-scope-experience-picker hub-has-part hub-part-accent"
+  />;
 }

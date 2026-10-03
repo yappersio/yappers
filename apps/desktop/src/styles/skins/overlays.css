@@ -37,7 +37,7 @@
   --hub-row-radius: var(--hub-radius-xs);
   --hub-row-bar: 3px;
 
-  [data-scope="dialog"][data-part="title"]::after {
+  .hub-scope-dialog.hub-part-title::after {
     content: "";
     display: block;
     width: var(--hub-space-8);
@@ -91,30 +91,30 @@
     calc(var(--hub-px) * 3) calc(var(--hub-px) * 3) 0 var(--hub-px) var(--hub-line-strong);
   --hub-tooltip-edge: 0 0 0 var(--hub-px) var(--hub-text-primary);
 
-  [data-scope="toast"][data-part="root"],
-  [data-scope="sheet"][data-part="content"][data-presentation="overlay"] {
+  .hub-scope-toast.hub-part-root,
+  .hub-scope-sheet.hub-part-content[data-presentation="overlay"] {
     box-shadow:
       0 0 0 var(--hub-px) var(--hub-text-primary),
       0 calc(var(--hub-px) * 2) 0 var(--hub-px) var(--hub-line-strong);
   }
 
-  [data-scope="select"][data-part="trigger"],
-  [data-scope="combobox"][data-part="input"] {
+  .hub-scope-select.hub-part-trigger,
+  .hub-scope-combobox.hub-part-input {
     border-width: var(--hub-px);
   }
 
   /* The dithered header band of a dialog. */
-  [data-scope="dialog"][data-part="header"] {
+  .hub-scope-dialog.hub-part-header {
     border-bottom: var(--hub-px) solid var(--hub-line-default);
     margin-bottom: var(--hub-space-3);
   }
 
-  [data-scope="scroll-area"][data-part="thumb"] {
+  .hub-scope-scroll-area.hub-part-thumb {
     border-radius: var(--hub-radius-xs);
   }
 
-  :is([data-scope="menu"], [data-scope="select"], [data-scope="combobox"], [data-scope="tooltip"], [data-scope="popover"], [data-scope="dialog"], [data-scope="toast"])[data-part="content"],
-  [data-scope="toast"][data-part="root"] {
+  :is(.hub-scope-menu, .hub-scope-select, .hub-scope-combobox, .hub-scope-tooltip, .hub-scope-popover, .hub-scope-dialog, .hub-scope-toast).hub-part-content,
+  .hub-scope-toast.hub-part-root {
     transition-timing-function: var(--hub-motion-quantize-enter);
   }
 }
@@ -129,9 +129,9 @@
   --hub-row-bar: 3px;
   --hub-tooltip-edge: 0 0 0 var(--hub-line-width) var(--hub-line-default);
 
-  :is([data-scope="menu"], [data-scope="select"], [data-scope="combobox"], [data-scope="popover"], [data-scope="hover-card"])[data-part="content"],
-  [data-scope="dialog"][data-part="content"],
-  [data-scope="toast"][data-part="root"] {
+  :is(.hub-scope-menu, .hub-scope-select, .hub-scope-combobox, .hub-scope-popover, .hub-scope-hover-card).hub-part-content,
+  .hub-scope-dialog.hub-part-content,
+  .hub-scope-toast.hub-part-root {
     --_cut: var(--hub-cut-m);
     --_edge: var(--hub-line-strong);
     isolation: isolate;
@@ -140,17 +140,17 @@
     box-shadow: none;
   }
 
-  [data-scope="dialog"][data-part="content"] {
+  .hub-scope-dialog.hub-part-content {
     --_cut: var(--hub-cut-l);
   }
 
-  [data-scope="toast"][data-tone="warning"] {
+  .hub-scope-toast[data-tone="warning"] {
     --_edge: var(--hub-warning);
   }
 
-  :is([data-scope="menu"], [data-scope="select"], [data-scope="combobox"], [data-scope="popover"], [data-scope="hover-card"])[data-part="content"]::before,
-  [data-scope="dialog"][data-part="content"]::before,
-  [data-scope="toast"][data-part="root"]::before {
+  :is(.hub-scope-menu, .hub-scope-select, .hub-scope-combobox, .hub-scope-popover, .hub-scope-hover-card).hub-part-content::before,
+  .hub-scope-dialog.hub-part-content::before,
+  .hub-scope-toast.hub-part-root::before {
     content: "";
     position: absolute;
     inset: 0;
@@ -160,9 +160,9 @@
     pointer-events: none;
   }
 
-  :is([data-scope="menu"], [data-scope="select"], [data-scope="combobox"], [data-scope="popover"], [data-scope="hover-card"])[data-part="content"]::after,
-  [data-scope="dialog"][data-part="content"]::after,
-  [data-scope="toast"][data-part="root"]::after {
+  :is(.hub-scope-menu, .hub-scope-select, .hub-scope-combobox, .hub-scope-popover, .hub-scope-hover-card).hub-part-content::after,
+  .hub-scope-dialog.hub-part-content::after,
+  .hub-scope-toast.hub-part-root::after {
     content: "";
     position: absolute;
     inset: var(--hub-line-width);
@@ -172,20 +172,20 @@
     pointer-events: none;
   }
 
-  [data-scope="tooltip"][data-part="content"],
-  [data-scope="menu"][data-part="item-shortcut"],
-  [data-scope="toast"][data-part="count"] {
+  .hub-scope-tooltip.hub-part-content,
+  .hub-scope-menu.hub-part-item-shortcut,
+  .hub-scope-toast.hub-part-count {
     font-family: var(--hub-font-mono);
     letter-spacing: 0.04em;
     text-transform: uppercase;
   }
 
-  [data-scope="dialog"][data-part="title"] {
+  .hub-scope-dialog.hub-part-title {
     font-family: var(--hub-font-label);
     text-transform: uppercase;
   }
 
-  [data-scope="scroll-area"][data-part="thumb"] {
+  .hub-scope-scroll-area.hub-part-thumb {
     border-radius: var(--hub-radius-xs);
   }
 }

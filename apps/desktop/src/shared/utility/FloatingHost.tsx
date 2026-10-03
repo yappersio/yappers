@@ -1,3 +1,4 @@
+import { anatomyProps } from "../ui/anatomy";
 import { FloatingPortal } from "@floating-ui/react";
 import { X } from "lucide-react";
 import { useLayoutEffect } from "react";
@@ -52,7 +53,11 @@ export function FloatingHost() {
 
   return (
     <FloatingPortal root={root}>
-      <div {...position.positionerProps} data-scope="popover" data-part="positioner">
+      <div {...anatomyProps("div", {
+...(position.positionerProps),
+"data-scope": "popover",
+"data-part": "positioner"
+})}>
         <section
           role="dialog"
           aria-labelledby="utility-help-title"
@@ -61,11 +66,11 @@ export function FloatingHost() {
           data-size="md"
           data-state="open"
           data-status={position.status}
-          data-side={position.side}
+          data-side={position.side} className="hub-has-scope hub-scope-popover hub-has-part hub-part-content"
         >
-          <header data-scope="popover" data-part="header">
-            <div data-scope="popover" data-part="heading">
-              <h2 id="utility-help-title" data-scope="popover" data-part="title">
+          <header data-scope="popover" data-part="header" className="hub-has-scope hub-scope-popover hub-has-part hub-part-header">
+            <div data-scope="popover" data-part="heading" className="hub-has-scope hub-scope-popover hub-has-part hub-part-heading">
+              <h2 id="utility-help-title" data-scope="popover" data-part="title" className="hub-has-scope hub-scope-popover hub-has-part hub-part-title">
                 {messages.app.utilityHelp}
               </h2>
             </div>
@@ -75,12 +80,12 @@ export function FloatingHost() {
               data-scope="popover"
               data-part="close"
               autoFocus
-              onClick={() => void closeFloating(floating.sessionId)}
+              onClick={() => void closeFloating(floating.sessionId)} className="hub-has-scope hub-scope-popover hub-has-part hub-part-close"
             >
               <X aria-hidden="true" size={16} />
             </button>
           </header>
-          <div data-scope="popover" data-part="body">
+          <div data-scope="popover" data-part="body" className="hub-has-scope hub-scope-popover hub-has-part hub-part-body">
             <p>{copy}</p>
           </div>
         </section>

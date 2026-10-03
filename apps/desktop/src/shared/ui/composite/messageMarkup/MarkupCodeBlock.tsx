@@ -82,10 +82,15 @@ export function MarkupCodeBlock({ code, language }: { code: string; language: st
       data-scope="message-markup"
       data-part="code-block"
       data-coloured={runs === null ? undefined : ""}
+      className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-code-block"
     >
-      <div data-scope="message-markup" data-part="code-bar">
+      <div data-scope="message-markup" data-part="code-bar"
+        className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-code-bar"
+      >
         {language !== null && (
-          <span data-scope="message-markup" data-part="code-language" data-type="micro" dir="ltr">
+          <span data-scope="message-markup" data-part="code-language" data-type="micro" dir="ltr"
+            className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-code-language"
+          >
             {language.toLowerCase()}
           </span>
         )}
@@ -104,6 +109,7 @@ export function MarkupCodeBlock({ code, language }: { code: string; language: st
         data-selectable=""
         data-scope="message-markup"
         data-part="code-body"
+        className="hub-has-scope hub-scope-message-markup hub-has-part hub-part-code-body"
       >
         <code>
           {runs === null

@@ -88,20 +88,26 @@ export function ScopedJoinPolicyControls({ spaceId }: { spaceId: string }) {
 
   if (loadErrorCode !== null) {
     return (
-      <p data-scope="space-join-policy" data-part="error" role="alert">
+      <p data-scope="space-join-policy" data-part="error" role="alert"
+        className="hub-has-scope hub-scope-space-join-policy hub-has-part hub-part-error"
+      >
         {text.errorMessage(loadErrorCode)}
       </p>
     );
   }
   if (policy === null) {
     return (
-      <div data-scope="space-join-policy" data-part="loading" role="status" aria-label={text.joinPolicyLoading}>
+      <div data-scope="space-join-policy" data-part="loading" role="status" aria-label={text.joinPolicyLoading}
+        className="hub-has-scope hub-scope-space-join-policy hub-has-part hub-part-loading"
+      >
         <HubSkeleton shape="rect" />
       </div>
     );
   }
   const link = (
-    <div data-scope="space-join-policy" data-part="link">
+    <div data-scope="space-join-policy" data-part="link"
+      className="hub-has-scope hub-scope-space-join-policy hub-has-part hub-part-link"
+    >
       {joinLink === null ? (
         <HubButton type="button" variant="secondary" size="sm" busy={creatingLink} onClick={() => void createLink()}>
           <Link2 aria-hidden="true" size={14} />
@@ -116,14 +122,18 @@ export function ScopedJoinPolicyControls({ spaceId }: { spaceId: string }) {
           failedLabel={text.copyFailed}
         />
       )}
-      <p data-scope="space-join-policy" data-part="message" role={linkErrorCode !== null ? "alert" : undefined}>
+      <p data-scope="space-join-policy" data-part="message" role={linkErrorCode !== null ? "alert" : undefined}
+        className="hub-has-scope hub-scope-space-join-policy hub-has-part hub-part-message"
+      >
         {linkErrorCode !== null ? text.errorMessage(linkErrorCode) : null}
       </p>
     </div>
   );
 
   return (
-    <div data-scope="space-join-policy" data-part="root">
+    <div data-scope="space-join-policy" data-part="root"
+      className="hub-has-scope hub-scope-space-join-policy hub-has-part hub-part-root"
+    >
       <HubChoiceCards
         variant="compact"
         legend={text.joinPolicyHeading}
@@ -143,7 +153,9 @@ export function ScopedJoinPolicyControls({ spaceId }: { spaceId: string }) {
         }))}
       />
       {policy === "invite_only" ? (
-        <p data-scope="space-join-policy" data-part="note">
+        <p data-scope="space-join-policy" data-part="note"
+          className="hub-has-scope hub-scope-space-join-policy hub-has-part hub-part-note"
+        >
           {text.joinLinkUnavailable}
         </p>
       ) : (

@@ -69,22 +69,22 @@ export function ScopedReviewNoteView({
   const sectionText = messages.wordFilter.section;
   const left = timeLeft(review.expiresAtMs, now);
   return (
-    <div data-scope="review-note" data-part="root" data-role={own ? "author" : "moderator"}>
-      <p data-scope="review-note" data-part="title" data-type="meta">
-        <Clock aria-hidden="true" size={12} data-scope="review-note" data-part="icon" />
+    <div data-scope="review-note" data-part="root" data-role={own ? "author" : "moderator"} className="hub-has-scope hub-scope-review-note hub-has-part hub-part-root">
+      <p data-scope="review-note" data-part="title" data-type="meta" className="hub-has-scope hub-scope-review-note hub-has-part hub-part-title">
+        <Clock aria-hidden="true" size={12} data-scope="review-note" data-part="icon" className="hub-has-scope hub-scope-review-note hub-has-part hub-part-icon" />
         <span>{text.waiting}</span>
-        <span data-scope="review-note" data-part="left" data-numeric="">
+        <span data-scope="review-note" data-part="left" data-numeric="" className="hub-has-scope hub-scope-review-note hub-has-part hub-part-left">
           {sectionText.timeLeft(left.unit, left.count)}
         </span>
       </p>
-      <p data-scope="review-note" data-part="detail" data-type="caption">
+      <p data-scope="review-note" data-part="detail" data-type="caption" className="hub-has-scope hub-scope-review-note hub-has-part hub-part-detail">
         {own ? text.forAuthor : text.forModerator}
       </p>
-      <p data-scope="review-note" data-part="matched" data-type="caption">
+      <p data-scope="review-note" data-part="matched" data-type="caption" className="hub-has-scope hub-scope-review-note hub-has-part hub-part-matched">
         {text.matched(entriesText(review.entries))}
       </p>
       {canModerate && (
-        <div data-scope="review-note" data-part="actions">
+        <div data-scope="review-note" data-part="actions" className="hub-has-scope hub-scope-review-note hub-has-part hub-part-actions">
           <HubButton
             type="button"
             variant="primary"

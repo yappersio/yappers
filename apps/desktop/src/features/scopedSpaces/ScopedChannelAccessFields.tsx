@@ -54,14 +54,18 @@ export function ScopedChannelAccessFields({
   const chosenKeys = new Set(chosen.map(scopedGranteeKey));
 
   return (
-    <div data-scope="channel-access" data-part="root">
+    <div data-scope="channel-access" data-part="root"
+      className="hub-has-scope hub-scope-channel-access hub-has-part hub-part-root"
+    >
       {!announcement && (
         <HubSwitch
           checked={isPrivate}
           disabled={disabled}
           onCheckedChange={onPrivateChange}
           label={
-            <span data-scope="channel-access" data-part="private-label">
+            <span data-scope="channel-access" data-part="private-label"
+              className="hub-has-scope hub-scope-channel-access hub-has-part hub-part-private-label"
+            >
               <Lock aria-hidden="true" size={14} />
               {text.privateChannel}
             </span>
@@ -75,16 +79,22 @@ export function ScopedChannelAccessFields({
           legend={announcement ? messages.createForms.writersLegend : text.channelGranteesLegend}
         >
           {announcement && (
-            <p data-scope="channel-access" data-part="status" data-type="caption">
+            <p data-scope="channel-access" data-part="status" data-type="caption"
+              className="hub-has-scope hub-scope-channel-access hub-has-part hub-part-status"
+            >
               {messages.createForms.writersDescription}
             </p>
           )}
           {loading && options.length === 0 ? (
-            <p data-scope="channel-access" data-part="status" data-type="caption" role="status">
+            <p data-scope="channel-access" data-part="status" data-type="caption" role="status"
+              className="hub-has-scope hub-scope-channel-access hub-has-part hub-part-status"
+            >
               {text.channelGranteesLoading}
             </p>
           ) : options.length === 0 ? (
-            <p data-scope="channel-access" data-part="status" data-type="caption">
+            <p data-scope="channel-access" data-part="status" data-type="caption"
+              className="hub-has-scope hub-scope-channel-access hub-has-part hub-part-status"
+            >
               {text.channelGranteesEmpty}
             </p>
           ) : (
@@ -99,9 +109,23 @@ export function ScopedChannelAccessFields({
                   disabled={disabled}
                   onCheckedChange={(checked) => onToggle(grantee, checked)}
                   label={
-                    <span data-scope="channel-access" data-part="grantee">
+                    <span data-scope="channel-access" data-part="grantee"
+                      className={
+                        "hub-has-scope " +
+                        "hub-scope-channel-access " +
+                        "hub-has-part " +
+                        "hub-part-grantee"
+                      }
+                    >
                       <Icon aria-hidden="true" size={14} />
-                      <span data-scope="channel-access" data-part="grantee-name">
+                      <span data-scope="channel-access" data-part="grantee-name"
+                        className={
+                          "hub-has-scope " +
+                          "hub-scope-channel-access " +
+                          "hub-has-part " +
+                          "hub-part-grantee-name"
+                        }
+                      >
                         {scopedGranteeName(grantee, members, roles, text, naming)}
                       </span>
                     </span>

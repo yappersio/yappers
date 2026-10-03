@@ -47,8 +47,11 @@ export function PersonCard({
       data-part="root"
       aria-labelledby="person-card-name"
       data-contact-account-id={contact.accountId}
+      className="hub-has-scope hub-scope-person-card hub-has-part hub-part-root"
     >
-      <div data-scope="person-card" data-part="identity">
+      <div data-scope="person-card" data-part="identity"
+        className="hub-has-scope hub-scope-person-card hub-has-part hub-part-identity"
+      >
         <HubAvatar seed={contact.accountId} name={name} size="2xl" standalone={false} />
         <h3
           id="person-card-name"
@@ -56,23 +59,32 @@ export function PersonCard({
           data-part="name"
           data-type="space-title"
           lang={userTextLang(name)}
+          className="hub-has-scope hub-scope-person-card hub-has-part hub-part-name"
         >
           {name}
         </h3>
         {contact.state === "accepted" && contact.profile?.status !== null && contact.profile?.status !== undefined && contact.profile.status.length > 0 && (
-          <p data-scope="person-card" data-part="status" data-type="caption" dir="auto">
+          <p data-scope="person-card" data-part="status" data-type="caption" dir="auto"
+            className="hub-has-scope hub-scope-person-card hub-has-part hub-part-status"
+          >
             {contact.profile.status}
           </p>
         )}
       </div>
-      <dl data-scope="person-card" data-part="fields">
-        <div data-scope="person-card" data-part="field">
+      <dl data-scope="person-card" data-part="fields"
+        className="hub-has-scope hub-scope-person-card hub-has-part hub-part-fields"
+      >
+        <div data-scope="person-card" data-part="field"
+          className="hub-has-scope hub-scope-person-card hub-has-part hub-part-field"
+        >
           <dt data-type="section-label">{text.aboutLabel}</dt>
           <dd data-type="body" dir="auto" data-empty={about === null || about.length === 0 ? "" : undefined}>
             {about === null || about.length === 0 ? text.notProvided : about}
           </dd>
         </div>
-        <div data-scope="person-card" data-part="field" data-field="account">
+        <div data-scope="person-card" data-part="field" data-field="account"
+          className="hub-has-scope hub-scope-person-card hub-has-part hub-part-field"
+        >
           <dt data-type="section-label">{text.accountIdLabel}</dt>
           <dd>
             <HubCopyField
@@ -86,7 +98,9 @@ export function PersonCard({
           </dd>
         </div>
       </dl>
-      <div data-scope="person-card" data-part="actions">
+      <div data-scope="person-card" data-part="actions"
+        className="hub-has-scope hub-scope-person-card hub-has-part hub-part-actions"
+      >
         {contact.state === "accepted" && (
           <>
             <HubButton

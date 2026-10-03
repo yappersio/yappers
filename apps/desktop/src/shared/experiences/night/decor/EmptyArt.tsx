@@ -17,8 +17,12 @@ export function EmptyArt({ kind, size }: { kind: EmptyArtKind; size: "inline" | 
   const px = EMPTY_ART_PX[size];
   const url = pictureUrls.get(pictureKey(look, "empty", kind, px), () => svgUrl(renderEmpty(kind, look, size)));
   return (
-    <span aria-hidden="true" data-scope="empty-art" data-part="root" data-kind={kind} data-size={size}>
-      <img data-scope="empty-art" data-part="image" data-decor="" src={url} alt="" width={px} height={px} draggable={false} />
+    <span aria-hidden="true" data-scope="empty-art" data-part="root" data-kind={kind} data-size={size}
+      className="hub-has-scope hub-scope-empty-art hub-has-part hub-part-root"
+    >
+      <img data-scope="empty-art" data-part="image" data-decor="" src={url} alt="" width={px} height={px} draggable={false}
+        className="hub-has-scope hub-scope-empty-art hub-has-part hub-part-image"
+      />
     </span>
   );
 }

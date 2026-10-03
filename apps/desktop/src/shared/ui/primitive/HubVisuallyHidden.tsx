@@ -1,3 +1,4 @@
+import { anatomyProps } from "../anatomy";
 import type { ElementType, HTMLAttributes, ReactNode } from "react";
 
 /**
@@ -13,10 +14,12 @@ export function HubVisuallyHidden({
 }: HTMLAttributes<HTMLElement> & { as?: ElementType; children: ReactNode }) {
   return (
     <Element
-      className={["hub-visually-hidden", className].filter(Boolean).join(" ")}
-      data-scope="visually-hidden"
-      data-part="root"
-      {...props}
+      {...anatomyProps("div", {
+"className": ["hub-visually-hidden", className].filter(Boolean).join(" "),
+"data-scope": "visually-hidden",
+"data-part": "root",
+...(props)
+})}
     >
       {children}
     </Element>

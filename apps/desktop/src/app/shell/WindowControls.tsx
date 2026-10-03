@@ -29,7 +29,9 @@ const GLYPH: Record<"minimize" | "maximize" | "restore" | "close", ReactNode> = 
 
 function Glyph({ of }: { of: keyof typeof GLYPH }) {
   return (
-    <span data-scope="window-controls" data-part="glyph" aria-hidden="true">
+    <span data-scope="window-controls" data-part="glyph" aria-hidden="true"
+      className="hub-has-scope hub-scope-window-controls hub-has-part hub-part-glyph"
+    >
       {GLYPH[of]}
     </span>
   );
@@ -48,7 +50,9 @@ export function WindowControls() {
   if (!CUSTOM_WINDOW_CHROME) return null;
   const text = messages.shell.window;
   return (
-    <div data-scope="window-controls" data-part="root">
+    <div data-scope="window-controls" data-part="root"
+      className="hub-has-scope hub-scope-window-controls hub-has-part hub-part-root"
+    >
       <WindowMenu maximized={maximized} />
       <button
         type="button"
@@ -56,6 +60,7 @@ export function WindowControls() {
         data-part="minimize"
         aria-label={text.minimize}
         onClick={() => void minimizeWindow()}
+        className="hub-has-scope hub-scope-window-controls hub-has-part hub-part-minimize"
       >
         <Glyph of="minimize" />
       </button>
@@ -65,6 +70,7 @@ export function WindowControls() {
         data-part="maximize"
         aria-label={maximized ? text.restore : text.maximize}
         onClick={() => void toggleMaximizeWindow()}
+        className="hub-has-scope hub-scope-window-controls hub-has-part hub-part-maximize"
       >
         <Glyph of={maximized ? "restore" : "maximize"} />
       </button>
@@ -74,6 +80,7 @@ export function WindowControls() {
         data-part="close"
         aria-label={text.close}
         onClick={() => void closeWindow()}
+        className="hub-has-scope hub-scope-window-controls hub-has-part hub-part-close"
       >
         <Glyph of="close" />
       </button>

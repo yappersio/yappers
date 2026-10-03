@@ -109,18 +109,18 @@ function SysnavLink({ to, active, accountId, label, name, icon, badge, tooltip, 
       data-scope="sysnav"
       data-part="item"
       data-kind={name === null ? "settings" : "destination"}
-      data-route-focus-fallback={fallback ? "" : undefined}
+      data-route-focus-fallback={fallback ? "" : undefined} className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-item"
     >
-      <span data-scope="sysnav" data-part="icon" aria-hidden="true">
+      <span data-scope="sysnav" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-icon">
         {icon}
       </span>
       {name !== null && (
-        <span data-scope="sysnav" data-part="label" data-type="nav-item" aria-hidden="true">
+        <span data-scope="sysnav" data-part="label" data-type="nav-item" aria-hidden="true" className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-label">
           {name}
         </span>
       )}
       {badge}
-      {active && <SlidingIndicator group={INDICATOR_GROUP} data-scope="sysnav" data-part="indicator" aria-hidden="true" />}
+      {active && <SlidingIndicator group={INDICATOR_GROUP} data-scope="sysnav" data-part="indicator" aria-hidden="true" className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-indicator" />}
     </Link>
   );
   return (
@@ -153,7 +153,7 @@ function DestinationEntry({ id, icon: Icon, accountId, count }: DestinationEntry
           ? text.sysnav.messagesUnread(count)
           : text.routes[id];
   return (
-    <li data-scope="sysnav" data-part="entry" data-destination={id}>
+    <li data-scope="sysnav" data-part="entry" data-destination={id} className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-entry">
       <SysnavLink
         to={productRoutePaths[id]}
         active={isUnder(pathname, productRoutePaths[id])}
@@ -165,7 +165,7 @@ function DestinationEntry({ id, icon: Icon, accountId, count }: DestinationEntry
         fallback={id === "home"}
         badge={
           count > 0 ? (
-            <span data-scope="sysnav" data-part="badge">
+            <span data-scope="sysnav" data-part="badge" className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-badge">
               <HubBadge kind="attention" tone="danger" emphasis="solid" size="xs" value={count} format={formatCount} />
             </span>
           ) : null
@@ -203,18 +203,18 @@ export function SystemNav({
 
   if (trailing) {
     return shown.length === 0 ? null : (
-      <div data-scope="sysnav" data-part="trailing">
-        <ul data-scope="sysnav" data-part="list">
+      <div data-scope="sysnav" data-part="trailing" className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-trailing">
+        <ul data-scope="sysnav" data-part="list" className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-list">
           {entries}
         </ul>
       </div>
     );
   }
   return (
-    <nav data-scope="sysnav" data-part="root" data-region="sysnav" aria-label={text.regions.sysnav}>
-      <ul data-scope="sysnav" data-part="list">
+    <nav data-scope="sysnav" data-part="root" data-region="sysnav" aria-label={text.regions.sysnav} className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-root">
+      <ul data-scope="sysnav" data-part="list" className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-list">
         {entries}
-        <li data-scope="sysnav" data-part="entry" data-destination="settings">
+        <li data-scope="sysnav" data-part="entry" data-destination="settings" className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-entry">
           <SysnavLink
             to={buildSettingsRoute("appearance")}
             active={isUnder(pathname, productRoutePaths.settings)}

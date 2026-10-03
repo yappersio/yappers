@@ -59,7 +59,9 @@ function Packet({ from, to }: { from: Point; to: Point }) {
       { duration: PACKET_MS, iterations: Infinity, easing: `steps(${PACKET_STEPS}, jump-end)` },
     ),
   ]);
-  return <i ref={ref} data-scope="link-map" data-part="packet" style={{ transform: `translate(${from.x}px, ${from.y}px)` }} />;
+  return <i ref={ref} data-scope="link-map" data-part="packet" style={{ transform: `translate(${from.x}px, ${from.y}px)` }}
+    className="hub-has-scope hub-scope-link-map hub-has-part hub-part-packet"
+  />;
 }
 
 export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotProps["LinkMap"]) {
@@ -86,7 +88,9 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
     return from === null || to === null ? [] : [{ edge, from, to }];
   });
   return (
-    <figure data-scope="link-map" data-part="root" data-live={edges.some((edge) => edge.live) ? "" : undefined}>
+    <figure data-scope="link-map" data-part="root" data-live={edges.some((edge) => edge.live) ? "" : undefined}
+      className="hub-has-scope hub-scope-link-map hub-has-part hub-part-root"
+    >
       <svg
         data-scope="link-map"
         data-part="wires"
@@ -94,6 +98,7 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
         shapeRendering="crispEdges"
         aria-hidden="true"
         focusable="false"
+        className="hub-has-scope hub-scope-link-map hub-has-part hub-part-wires"
       >
         {wires.map(({ edge, from, to }) => (
           <line
@@ -105,15 +110,20 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
             y1={from.y}
             x2={to.x}
             y2={to.y}
+            className="hub-has-scope hub-scope-link-map hub-has-part hub-part-edge"
           />
         ))}
       </svg>
-      <div data-scope="link-map" data-part="nodes" aria-hidden="true">
+      <div data-scope="link-map" data-part="nodes" aria-hidden="true"
+        className="hub-has-scope hub-scope-link-map hub-has-part hub-part-nodes"
+      >
         {placed.map((node) => {
           const style = { "--_x": `${Math.round(node.x)}px`, "--_y": `${Math.round(node.y)}px` } as CSSProperties;
           if (node.kind === "more") {
             return (
-              <span key={node.id} data-scope="link-map" data-part="more" style={style}>
+              <span key={node.id} data-scope="link-map" data-part="more" style={style}
+                className="hub-has-scope hub-scope-link-map hub-has-part hub-part-more"
+              >
                 {text.more(node.count)}
               </span>
             );
@@ -129,16 +139,21 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
               data-state={node.node.state}
               data-focused={node.id === focusId ? "" : undefined}
               style={style}
+              className="hub-has-scope hub-scope-link-map hub-has-part hub-part-node"
             >
               <PixelSprite sprite={sprite} />
-              <span data-scope="link-map" data-part="label" lang={userTextLang(node.node.label)}>
+              <span data-scope="link-map" data-part="label" lang={userTextLang(node.node.label)}
+                className="hub-has-scope hub-scope-link-map hub-has-part hub-part-label"
+              >
                 {node.node.kind === "self" ? text.you : linkLabel(node.node, LABEL_CHARS)}
               </span>
             </span>
           );
         })}
       </div>
-      <div data-scope="link-map" data-part="packets" aria-hidden="true">
+      <div data-scope="link-map" data-part="packets" aria-hidden="true"
+        className="hub-has-scope hub-scope-link-map hub-has-part hub-part-packets"
+      >
         {wires
           .filter(({ edge }) => edge.live)
           .map(({ edge, from, to }) => (

@@ -53,12 +53,16 @@ export function NewPasswordFields({
           onChange={(event) => onPasswordChange(event.target.value)}
         />
       </HubField>
-      <div data-scope="app-password" data-part="strength" data-level={strength.level}>
+      <div data-scope="app-password" data-part="strength" data-level={strength.level}
+        className="hub-has-scope hub-scope-app-password hub-has-part hub-part-strength"
+      >
         <HubMeter
           value={strength.ratio}
           label={graded === null ? text.strengthTitle : text.strengthLabel(graded)}
         />
-        <p data-scope="app-password" data-part="strength-hint" data-type="caption">
+        <p data-scope="app-password" data-part="strength-hint" data-type="caption"
+          className="hub-has-scope hub-scope-app-password hub-has-part hub-part-strength-hint"
+        >
           {graded === null ? "" : text.strengthHint(graded)}
         </p>
       </div>

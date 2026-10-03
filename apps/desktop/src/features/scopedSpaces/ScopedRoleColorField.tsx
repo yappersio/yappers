@@ -54,12 +54,14 @@ export function ScopedRoleColorField({
       aria-describedby={describedBy}
       data-scope="role-color"
       data-part="root"
+      className="hub-has-scope hub-scope-role-color hub-has-part hub-part-root"
     >
       <div
         role="radiogroup"
         aria-label={words.colorLabel}
         data-scope="role-color"
         data-part="swatches"
+        className="hub-has-scope hub-scope-role-color hub-has-part hub-part-swatches"
       >
         <label
           data-scope="role-color"
@@ -67,6 +69,7 @@ export function ScopedRoleColorField({
           data-none=""
           data-state={none ? "checked" : "unchecked"}
           data-disabled={disabled ? "" : undefined}
+          className="hub-has-scope hub-scope-role-color hub-has-part hub-part-swatch"
         >
           <input
             type="radio"
@@ -77,8 +80,11 @@ export function ScopedRoleColorField({
             data-scope="role-color"
             data-part="swatch-input"
             onChange={() => onTextChange("")}
+            className="hub-has-scope hub-scope-role-color hub-has-part hub-part-swatch-input"
           />
-          <span data-scope="role-color" data-part="swatch-fill" aria-hidden="true">
+          <span data-scope="role-color" data-part="swatch-fill" aria-hidden="true"
+            className="hub-has-scope hub-scope-role-color hub-has-part hub-part-swatch-fill"
+          >
             <Ban size={16} />
           </span>
         </label>
@@ -91,6 +97,7 @@ export function ScopedRoleColorField({
               data-part="swatch"
               data-state={checked ? "checked" : "unchecked"}
               data-disabled={disabled ? "" : undefined}
+              className="hub-has-scope hub-scope-role-color hub-has-part hub-part-swatch"
             >
               <input
                 type="radio"
@@ -101,12 +108,14 @@ export function ScopedRoleColorField({
                 data-scope="role-color"
                 data-part="swatch-input"
                 onChange={() => onTextChange(roleColorText(swatch.color))}
+                className="hub-has-scope hub-scope-role-color hub-has-part hub-part-swatch-input"
               />
               <span
                 data-scope="role-color"
                 data-part="swatch-fill"
                 style={{ "--swatch": roleColorCss(swatch.color) } as CSSProperties}
                 aria-hidden="true"
+                className="hub-has-scope hub-scope-role-color hub-has-part hub-part-swatch-fill"
               />
             </label>
           );
@@ -127,6 +136,7 @@ export function ScopedRoleColorField({
               color === null ? undefined : ({ "--swatch": roleColorCss(color) } as CSSProperties)
             }
             aria-hidden="true"
+            className="hub-has-scope hub-scope-role-color hub-has-part hub-part-chip"
           />
         }
         onChange={(event) => onTextChange(event.target.value)}

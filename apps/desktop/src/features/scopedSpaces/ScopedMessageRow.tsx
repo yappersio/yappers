@@ -431,7 +431,7 @@ export function ScopedMessageRow({
                 description={tick === "delivered" ? text.messageDeliveredDescription : text.messageSentDescription}
               />
               {/* The state in words beside the tick, for the concepts that write it (Relay's "SENT"). */}
-              <span data-scope="space-message" data-part="tick-label" data-type="micro" aria-hidden="true">
+              <span data-scope="space-message" data-part="tick-label" data-type="micro" aria-hidden="true" className="hub-has-scope hub-scope-space-message hub-has-part hub-part-tick-label">
                 {tick === "delivered" ? text.messageDelivered : text.messageSent}
               </span>
             </>
@@ -445,7 +445,7 @@ export function ScopedMessageRow({
         marker={
           message.pinned && live ? (
             <>
-              <Pin aria-hidden="true" size={12} data-scope="message-row" data-part="marker-icon" />
+              <Pin aria-hidden="true" size={12} data-scope="message-row" data-part="marker-icon" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-marker-icon" />
               {text.pinnedMarker}
             </>
           ) : undefined
@@ -522,15 +522,15 @@ export function pendingMessageRow(
       tick={
         <>
           <HubDeliveryTick state={tick} label={label} />
-          <span data-scope="space-message" data-part="tick-label" data-type="micro" aria-hidden="true">
+          <span data-scope="space-message" data-part="tick-label" data-type="micro" aria-hidden="true" className="hub-has-scope hub-scope-space-message hub-has-part hub-part-tick-label">
             {label}
           </span>
         </>
       }
       reactions={
         status.state === "failed" ? (
-          <p data-scope="space-message" data-part="failed" data-type="caption" role="status">
-            <span data-scope="space-message" data-part="failed-text">
+          <p data-scope="space-message" data-part="failed" data-type="caption" role="status" className="hub-has-scope hub-scope-space-message hub-has-part hub-part-failed">
+            <span data-scope="space-message" data-part="failed-text" className="hub-has-scope hub-scope-space-message hub-has-part hub-part-failed-text">
               {text.sendFailed(text.errorMessage(status.errorCode))}
             </span>
             <HubButton variant="link" size="xs" onClick={() => scopedSendQueue.retry(localId)}>

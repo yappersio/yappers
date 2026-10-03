@@ -35,12 +35,19 @@ export function Limb({ width, shade = true }: { width: number; shade?: boolean }
       width={width}
       height={LIMB_SHADE_BOTTOM}
       focusable="false"
+      className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-limb"
     >
       <defs>
         <linearGradient id={earth} x1="0" y1="50" x2="0" y2="150" gradientUnits="userSpaceOnUse">
-          <stop data-part="shade-0" offset="0" />
-          <stop data-part="shade-1" offset="0.55" />
-          <stop data-part="shade-2" offset="1" />
+          <stop data-part="shade-0" offset="0"
+            className="hub-has-part hub-part-shade-0"
+          />
+          <stop data-part="shade-1" offset="0.55"
+            className="hub-has-part hub-part-shade-1"
+          />
+          <stop data-part="shade-2" offset="1"
+            className="hub-has-part hub-part-shade-2"
+          />
         </linearGradient>
         <filter id={blur} x="-10%" y="-200%" width="120%" height="500%">
           <feGaussianBlur stdDeviation="2.4" />
@@ -49,11 +56,21 @@ export function Limb({ width, shade = true }: { width: number; shade?: boolean }
           <feGaussianBlur stdDeviation="9" />
         </filter>
       </defs>
-      {shade && <path data-part="shade" d={limbShadePath(width)} fill={`url(#${earth})`} />}
-      <path data-part="haze" d={d} filter={`url(#${haze})`} />
-      <path data-part="air" d={d} filter={`url(#${blur})`} />
-      <path data-part="glow" d={d} filter={`url(#${blur})`} />
-      <path data-part="line" d={d} />
+      {shade && <path data-part="shade" d={limbShadePath(width)} fill={`url(#${earth})`}
+        className="hub-has-part hub-part-shade"
+      />}
+      <path data-part="haze" d={d} filter={`url(#${haze})`}
+        className="hub-has-part hub-part-haze"
+      />
+      <path data-part="air" d={d} filter={`url(#${blur})`}
+        className="hub-has-part hub-part-air"
+      />
+      <path data-part="glow" d={d} filter={`url(#${blur})`}
+        className="hub-has-part hub-part-glow"
+      />
+      <path data-part="line" d={d}
+        className="hub-has-part hub-part-line"
+      />
     </svg>
   );
 }
@@ -70,15 +87,21 @@ export function Glint({ width, layer }: { width: number; layer: AmbientLayer }) 
     }),
   ]);
   return (
-    <div ref={sprite} data-scope="horizon-world" data-part="glint">
+    <div ref={sprite} data-scope="horizon-world" data-part="glint"
+      className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-glint"
+    >
       <svg
         viewBox={`${width / 2 - 10} 40 ${GLINT_DASHES.wide + 20} 30`}
         width={GLINT_DASHES.wide + 20}
         height={30}
         focusable="false"
       >
-        <path data-part="glint-wide" d={glintArc(width, GLINT_DASHES.wide)} />
-        <path data-part="glint-line" d={glintArc(width, GLINT_DASHES.thin)} />
+        <path data-part="glint-wide" d={glintArc(width, GLINT_DASHES.wide)}
+          className="hub-has-part hub-part-glint-wide"
+        />
+        <path data-part="glint-line" d={glintArc(width, GLINT_DASHES.thin)}
+          className="hub-has-part hub-part-glint-line"
+        />
       </svg>
     </div>
   );

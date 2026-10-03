@@ -57,12 +57,16 @@ export function FinalizationStatus({
         status.network !== "ready" || continueDisabled ? (
           <>
             {status.network !== "ready" ? (
-              <p data-scope="onboarding" data-part="note" data-type="caption">
+              <p data-scope="onboarding" data-part="note" data-type="caption"
+                className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-note"
+              >
                 {copy.finalizationNetworkNonBlocking}
               </p>
             ) : null}
             {continueDisabled ? (
-              <p id={reasonId} data-scope="onboarding" data-part="note" data-type="caption">
+              <p id={reasonId} data-scope="onboarding" data-part="note" data-type="caption"
+                className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-note"
+              >
                 {copy.finalizationPreparing}
               </p>
             ) : null}
@@ -87,7 +91,9 @@ export function FinalizationStatus({
         ) : undefined
       }
     >
-      <ul data-scope="onboarding" data-part="status-list">
+      <ul data-scope="onboarding" data-part="status-list"
+        className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-status-list"
+      >
         <StatusRow
           icon={<CircleUserRound aria-hidden="true" size={20} />}
           label={copy.finalizationIdentity}
@@ -145,11 +151,17 @@ function StatusRow({
   detail: string;
 }) {
   return (
-    <li data-scope="onboarding" data-part="status-row">
-      <span data-scope="onboarding" data-part="status-icon">
+    <li data-scope="onboarding" data-part="status-row"
+      className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-status-row"
+    >
+      <span data-scope="onboarding" data-part="status-icon"
+        className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-status-icon"
+      >
         {icon}
       </span>
-      <span data-scope="onboarding" data-part="status-label" data-type="author">
+      <span data-scope="onboarding" data-part="status-label" data-type="author"
+        className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-status-label"
+      >
         {label}
       </span>
       <HubStatus variant={variant}>{detail}</HubStatus>

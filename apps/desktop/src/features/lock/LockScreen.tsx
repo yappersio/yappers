@@ -53,7 +53,9 @@ export function LockFrame({ children, plain = false }: { children: ReactNode; pl
 
 /** Nothing shows until the lock is known: the window's own colour, no words, no controls. */
 export function LockCover() {
-  return <div data-scope="lock" data-part="cover" aria-hidden="true" />;
+  return <div data-scope="lock" data-part="cover" aria-hidden="true"
+    className="hub-has-scope hub-scope-lock hub-has-part hub-part-cover"
+  />;
 }
 
 /** The status could not be read: nothing of the app shows, and reading it again is offered. */
@@ -124,7 +126,9 @@ export function LockScreen({ phase }: { phase: AppLockPhase }) {
   if (panic) {
     return (
       <Framed>
-        <div data-scope="panic" data-part="root">
+        <div data-scope="panic" data-part="root"
+          className="hub-has-scope hub-scope-panic hub-has-part hub-part-root"
+        >
           <PanicPrompt />
         </div>
       </Framed>
@@ -135,7 +139,9 @@ export function LockScreen({ phase }: { phase: AppLockPhase }) {
   if (phase === "failed") return <LockUnreadable />;
   return (
     <Framed>
-      <div data-scope="lock" data-part="root" data-kind={phase}>
+      <div data-scope="lock" data-part="root" data-kind={phase}
+        className="hub-has-scope hub-scope-lock hub-has-part hub-part-root"
+      >
         <LockPrompt kind={phase} />
       </div>
     </Framed>

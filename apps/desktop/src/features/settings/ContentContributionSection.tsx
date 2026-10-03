@@ -145,11 +145,15 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
       title={text.contributionTitle}
       description={text.contributionDescription}
     >
-      <p data-scope="settings-page" data-part="note" data-type="caption">
+      <p data-scope="settings-page" data-part="note" data-type="caption"
+        className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
+      >
         {text.contributionBoundary}
       </p>
       {loading && settings === null && (
-        <p role="status" data-scope="settings-page" data-part="loading">
+        <p role="status" data-scope="settings-page" data-part="loading"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading"
+        >
           <HubSpinner size={16} />
           {messages.common.loading}
         </p>
@@ -166,7 +170,9 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
         </SettingsResult>
       )}
       {settings !== null && draft !== null && (
-        <form data-scope="settings-contribution" data-part="form" aria-busy={saving || undefined} onSubmit={(event) => void save(event)}>
+        <form data-scope="settings-contribution" data-part="form" aria-busy={saving || undefined} onSubmit={(event) => void save(event)}
+          className="hub-has-scope hub-scope-settings-contribution hub-has-part hub-part-form"
+        >
           <SettingsGroup title={text.sharingTitle}>
             {/* HubSwitch already renders its own label and description (it is
                 a complete, self-labeled row by design); SettingsRow would
@@ -313,7 +319,9 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
             </SettingsRow>
           </SettingsGroup>
 
-          <footer data-scope="settings-page" data-part="actions">
+          <footer data-scope="settings-page" data-part="actions"
+            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-actions"
+          >
             <HubButton
               variant="primary"
               type="submit"
@@ -384,7 +392,9 @@ function Usage({
   maximum: number;
 }) {
   return (
-    <div data-scope="settings-page" data-part="usage">
+    <div data-scope="settings-page" data-part="usage"
+      className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-usage"
+    >
       <span data-type="body">{value}</span>
       <HubProgress value={maximum <= 0 ? undefined : Math.min(1, current / Math.max(1, maximum))} valueText={value} />
     </div>

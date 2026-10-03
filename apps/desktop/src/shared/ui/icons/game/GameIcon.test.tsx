@@ -45,7 +45,11 @@ describe("GameIcon", () => {
     const svg = svgOf(renderToStaticMarkup(<GameIcon id="crown" className="badge-icon" />));
     expect(svg.attrs.width).toBe("20");
     expect(svg.attrs.height).toBe("20");
-    expect(svg.attrs.class).toBe("badge-icon");
+    expect(svg.attrs.class.split(/\s+/)).toEqual([
+      "badge-icon", "hub-has-scope", "hub-scope-game-icon", "hub-has-part", "hub-part-root",
+    ]);
+    expect(svg.attrs["data-scope"]).toBe("game-icon");
+    expect(svg.attrs["data-part"]).toBe("root");
   });
 
   it("is decorative without a title", () => {

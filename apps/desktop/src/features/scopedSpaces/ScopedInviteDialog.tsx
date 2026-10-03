@@ -60,11 +60,17 @@ function StackedText({
 }) {
   const showingSending = phase === "sending";
   return (
-    <span data-scope="invite-flow" data-part="titles" data-phase={phase}>
-      <span data-scope="invite-flow" data-part="title-compose" aria-hidden={showingSending || undefined}>
+    <span data-scope="invite-flow" data-part="titles" data-phase={phase}
+      className="hub-has-scope hub-scope-invite-flow hub-has-part hub-part-titles"
+    >
+      <span data-scope="invite-flow" data-part="title-compose" aria-hidden={showingSending || undefined}
+        className="hub-has-scope hub-scope-invite-flow hub-has-part hub-part-title-compose"
+      >
         {compose}
       </span>
-      <span data-scope="invite-flow" data-part="title-sending" aria-hidden={!showingSending || undefined}>
+      <span data-scope="invite-flow" data-part="title-sending" aria-hidden={!showingSending || undefined}
+        className="hub-has-scope hub-scope-invite-flow hub-has-part hub-part-title-sending"
+      >
         {sending}
       </span>
     </span>
@@ -188,7 +194,9 @@ export function InviteDialogContent({
   const tabs = inviteTabs(policy);
   const tab = tabs.includes(chosenTab) ? chosenTab : "friends";
   const friends = (
-    <div data-scope="invite-flow" data-part="friends">
+    <div data-scope="invite-flow" data-part="friends"
+      className="hub-has-scope hub-scope-invite-flow hub-has-part hub-part-friends"
+    >
       <InviteFriends
         ref={friendsRoot}
         candidates={candidates}
@@ -204,8 +212,12 @@ export function InviteDialogContent({
         onRetry={members.retry}
         onDismissNote={() => flow?.dismissSummary()}
       />
-      <section data-scope="invite-flow" data-part="section" aria-labelledby={sentId}>
-        <h3 id={sentId} data-scope="invite-flow" data-part="heading" data-type="section-label">
+      <section data-scope="invite-flow" data-part="section" aria-labelledby={sentId}
+        className="hub-has-scope hub-scope-invite-flow hub-has-part hub-part-section"
+      >
+        <h3 id={sentId} data-scope="invite-flow" data-part="heading" data-type="section-label"
+          className="hub-has-scope hub-scope-invite-flow hub-has-part hub-part-heading"
+        >
           {text.sent.heading}
         </h3>
         <InvitesSent
@@ -223,6 +235,7 @@ export function InviteDialogContent({
       data-part="stage"
       data-phase={state.phase}
       data-busy={sending && inviteInFlight(state.rows) ? "" : undefined}
+      className="hub-has-scope hub-scope-invite-flow hub-has-part hub-part-stage"
     >
       <div
         data-scope="invite-flow"
@@ -230,6 +243,7 @@ export function InviteDialogContent({
         data-pane="compose"
         inert={sending || undefined}
         aria-hidden={sending || undefined}
+        className="hub-has-scope hub-scope-invite-flow hub-has-part hub-part-pane"
       >
         {tabs.length === 1 ? (
           friends
@@ -258,6 +272,7 @@ export function InviteDialogContent({
         data-pane="sending"
         inert={!sending || undefined}
         aria-hidden={!sending || undefined}
+        className="hub-has-scope hub-scope-invite-flow hub-has-part hub-part-pane"
       >
         <InviteSendingView
           rows={state.rows}
@@ -280,6 +295,7 @@ function InviteLinkTab({ spaceId, policy }: { spaceId: string; policy: InvitePol
         data-part="link-loading"
         role="status"
         aria-label={messages.inviteFlow.share.policyLoading}
+        className="hub-has-scope hub-scope-invite-flow hub-has-part hub-part-link-loading"
       >
         <HubSkeleton shape="rect" />
       </div>
@@ -287,7 +303,9 @@ function InviteLinkTab({ spaceId, policy }: { spaceId: string; policy: InvitePol
   }
   if (policy.phase === "failed") {
     return (
-      <p data-scope="invite-flow" data-part="link-error" role="alert">
+      <p data-scope="invite-flow" data-part="link-error" role="alert"
+        className="hub-has-scope hub-scope-invite-flow hub-has-part hub-part-link-error"
+      >
         {messages.scopedSpaces.errorMessage(policy.errorCode)}
       </p>
     );

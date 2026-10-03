@@ -38,6 +38,7 @@ import {
   type Trail,
 } from "../art/renderPlace";
 import { NIGHT_EASE, NIGHT_LOOPS, SAMPLES, lerp } from "./curves";
+import { syncAnatomy } from "../../../ui/anatomy";
 
 /** Every texture of the pack is keyed under its one look (released on an experience switch). */
 const LOOK = "night-dark";
@@ -398,6 +399,7 @@ function part(doc: Document, tag: string, scope: string, name: string, style: Pa
   const element = doc.createElement(tag);
   element.dataset.scope = scope;
   element.dataset.part = name;
+  syncAnatomy(element);
   Object.assign(element.style, style);
   return element;
 }

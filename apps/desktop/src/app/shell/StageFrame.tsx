@@ -170,6 +170,7 @@ export function StageFrame({
       aria-owns={span === null ? undefined : `${spanningHeaderId} ${stageBodyId}`}
       data-has-composer={composer ? "" : undefined}
       tabIndex={-1}
+      className="hub-has-scope hub-scope-shell hub-has-part hub-part-stage"
     >
       <div
         ref={headerRef}
@@ -178,11 +179,16 @@ export function StageFrame({
         data-empty={header ? undefined : ""}
         data-placeholder={span === null ? undefined : ""}
         style={span === null ? undefined : { height: span.height }}
+        className="hub-has-scope hub-scope-shell hub-has-part hub-part-stage-header"
       >
         {span === null ? (
           <>
-            <div ref={mountHost(headerHost)} data-scope="shell" data-part="stage-header-host" />
-            {toggle !== null && <div data-scope="shell" data-part="stage-header-end">{toggle}</div>}
+            <div ref={mountHost(headerHost)} data-scope="shell" data-part="stage-header-host"
+              className="hub-has-scope hub-scope-shell hub-has-part hub-part-stage-header-host"
+            />
+            {toggle !== null && <div data-scope="shell" data-part="stage-header-end"
+              className="hub-has-scope hub-scope-shell hub-has-part hub-part-stage-header-end"
+            >{toggle}</div>}
           </>
         ) : (
           <>
@@ -204,8 +210,16 @@ export function StageFrame({
                   data-spanning=""
                   data-layout={span.layout}
                   style={span.style}
+                  className="hub-has-scope hub-scope-shell hub-has-part hub-part-stage-header"
                 >
-                  <div ref={mountHost(headerHost)} data-scope="shell" data-part="stage-header-host" />
+                  <div ref={mountHost(headerHost)} data-scope="shell" data-part="stage-header-host"
+                    className={
+                      "hub-has-scope " +
+                      "hub-scope-shell " +
+                      "hub-has-part " +
+                      "hub-part-stage-header-host"
+                    }
+                  />
                 </div>
               </FloatingFocusManager>
             </FloatingPortal>
@@ -217,8 +231,9 @@ export function StageFrame({
         data-scope="shell"
         data-part="notice"
         data-reserved={notices ? "" : undefined}
+        className="hub-has-scope hub-scope-shell hub-has-part hub-part-notice"
       />
-      <div id={stageBodyId} ref={contentRef} data-scope="shell" data-part="stage-content" className="product-view">
+      <div id={stageBodyId} ref={contentRef} data-scope="shell" data-part="stage-content" className="product-view hub-has-scope hub-scope-shell hub-has-part hub-part-stage-content">
         {children}
       </div>
     </main>

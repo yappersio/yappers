@@ -65,6 +65,7 @@ import type { SwitcherItemBindings, SwitcherProps, SwitcherStatus } from "./useS
 import { useSwitcherKeyboard, type SwitcherOrientation } from "./useSwitcherKeyboard";
 import { usePrepareSpace } from "./usePortalPrepare";
 import { useShellMetrics } from "./RegionSlots";
+import { syncAnatomy, anatomyProps } from "../../shared/ui/anatomy";
 
 /** A pointer that moves this far from its press starts a reorder drag (px). */
 const DRAG_THRESHOLD_PX = 6;
@@ -438,6 +439,7 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
     const preview = document.createElement("div");
     preview.dataset.scope = "switcher";
     preview.dataset.part = "drag-preview";
+    syncAnatomy(preview);
     preview.textContent = itemName(state.item);
     layer.append(preview);
     state.preview = preview;
@@ -576,7 +578,12 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
   };
 
   return (
-    <nav ref={root} data-scope="switcher" data-part="root" data-region="switcher" aria-label={messages.shell.regions.switcher}>
+    <nav ref={root} {...anatomyProps("nav", {
+        "data-scope": "switcher",
+        "data-part": "root",
+        "data-region": "switcher",
+        "aria-label": messages.shell.regions.switcher,
+      })} >
       <Switcher {...props} />
       <SwitcherFolderFrames root={root} items={items} open={openFolders} currentId={currentId} />
       {menu !== null && (

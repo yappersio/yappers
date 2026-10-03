@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../shared/ui/anatomy";
 import {
   ChevronDown,
   ChevronUp,
@@ -133,30 +134,30 @@ export function MessagesNav({
 
   return (
     <NavSlot label={text.navLabel}>
-      <div data-scope="messages-nav" data-part="root">
+      <div data-scope="messages-nav" data-part="root" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-root">
         <section
           data-scope="messages-nav"
           data-part="section"
           data-section="direct"
-          aria-labelledby="messages-nav-direct"
+          aria-labelledby="messages-nav-direct" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-section"
         >
-          <div data-scope="messages-nav" data-part="section-header">
+          <div data-scope="messages-nav" data-part="section-header" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-section-header">
             <h2
               id="messages-nav-direct"
               data-scope="messages-nav"
               data-part="section-title"
-              data-type="section-label"
+              data-type="section-label" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-section-title"
             >
               {text.directMessages}
             </h2>
             {acceptedCount > 0 && (
-              <span data-scope="messages-nav" data-part="section-count" data-type="meta" data-numeric="">
+              <span data-scope="messages-nav" data-part="section-count" data-type="meta" data-numeric="" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-section-count">
                 {acceptedCount}
               </span>
             )}
           </div>
           {acceptedCount > 0 && (
-            <div data-scope="messages-nav" data-part="search">
+            <div data-scope="messages-nav" data-part="search" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-search">
               <HubSearchField
                 value={query}
                 onValueChange={setQuery}
@@ -170,23 +171,23 @@ export function MessagesNav({
             </div>
           )}
           {acceptedCount === 0 ? (
-            <p data-scope="messages-nav" data-part="note" data-type="caption">
+            <p data-scope="messages-nav" data-part="note" data-type="caption" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-note">
               {text.noAcceptedPeopleNav}{" "}
               <Link to={productRoutePaths.people} state={productLocationState(accountId)}>
                 {text.goToPeople}
               </Link>
             </p>
           ) : entries.length === 0 ? (
-            <p data-scope="messages-nav" data-part="note" data-type="caption">
+            <p data-scope="messages-nav" data-part="note" data-type="caption" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-note">
               {text.noMatchingPeople}
             </p>
           ) : (
-            <ul data-scope="messages-nav" data-part="list" aria-labelledby="messages-nav-direct">
+            <ul data-scope="messages-nav" data-part="list" aria-labelledby="messages-nav-direct" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-list">
               {entries.map((entry) => {
                 const current = entry.contact.accountId === activePeer;
                 const status = entry.contact.profile?.status ?? null;
                 return (
-                  <li key={entry.contact.accountId} data-scope="messages-nav" data-part="item">
+                  <li key={entry.contact.accountId} data-scope="messages-nav" data-part="item" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-item">
                     <Link
                       to={buildConversationRoute(entry.contact.accountId)}
                       state={productLocationState(accountId)}
@@ -196,19 +197,19 @@ export function MessagesNav({
                       data-selected={current ? "" : undefined}
                       data-row="person"
                       data-pinned={entry.pinned ? "" : undefined}
-                      onClick={(event) => openPerson(event, entry.contact.accountId)}
+                      onClick={(event) => openPerson(event, entry.contact.accountId)} className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-root"
                     >
-                      <span data-scope="nav-item" data-part="icon" aria-hidden="true">
+                      <span data-scope="nav-item" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-icon">
                         <HubAvatar seed={entry.contact.accountId} name={entry.name} size="lg" standalone={false} />
                       </span>
-                      <span data-scope="nav-item" data-part="label" data-type="nav-item">
-                        <span data-scope="messages-nav" data-part="name" lang={userTextLang(entry.name)}>
+                      <span data-scope="nav-item" data-part="label" data-type="nav-item" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-label">
+                        <span data-scope="messages-nav" data-part="name" lang={userTextLang(entry.name)} className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-name">
                           {entry.name}
                         </span>
                         {status !== null && status.length > 0 && (
                           <>
                             {/* A real space, so the name and the status never run together when read out. */}{" "}
-                            <span data-scope="messages-nav" data-part="status" data-type="caption" dir="auto">
+                            <span data-scope="messages-nav" data-part="status" data-type="caption" dir="auto" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-status">
                               {status}
                             </span>
                           </>
@@ -300,23 +301,23 @@ function CanvasSection({
       data-scope="messages-nav"
       data-part="section"
       data-section="canvases"
-      aria-labelledby="messages-nav-canvases"
+      aria-labelledby="messages-nav-canvases" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-section"
     >
-      <div data-scope="messages-nav" data-part="section-header">
+      <div data-scope="messages-nav" data-part="section-header" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-section-header">
         <h2
           id="messages-nav-canvases"
           data-scope="messages-nav"
           data-part="section-title"
-          data-type="section-label"
+          data-type="section-label" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-section-title"
         >
           {text.canvasesTitle}
         </h2>
-        <span data-scope="messages-nav" data-part="section-count" data-type="meta" data-numeric="">
+        <span data-scope="messages-nav" data-part="section-count" data-type="meta" data-numeric="" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-section-count">
           {text.canvasCount(canvasOrder.length, UI_LAYOUT_MAX_CANVASES)}
         </span>
       </div>
       {canvasOrder.length > 0 && (
-        <ul data-scope="messages-nav" data-part="list" aria-labelledby="messages-nav-canvases">
+        <ul data-scope="messages-nav" data-part="list" aria-labelledby="messages-nav-canvases" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-list">
           {canvasOrder.map((canvasId) => {
             const canvas = canvases[canvasId];
             if (canvas === undefined) return null;
@@ -324,35 +325,37 @@ function CanvasSection({
             const label = text.canvasViewActions(canvas.name);
             const items = canvasItems(canvasId);
             return (
-              <li key={canvasId} data-scope="messages-nav" data-part="item" data-row="canvas">
+              <li key={canvasId} data-scope="messages-nav" data-part="item" data-row="canvas" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-item">
                 <HubContextMenu
                   label={label}
                   items={items}
                   renderTarget={(props) => (
                     <Link
-                      {...props}
-                      aria-label={undefined}
-                      to={buildMessagesCanvasRoute(canvasId)}
-                      state={productLocationState(accountId)}
-                      aria-current={current ? "page" : undefined}
-                      data-scope="nav-item"
-                      data-part="root"
-                      data-selected={current ? "" : undefined}
-                      data-row="canvas"
-                      data-focus-target={`canvas:${canvasId}`}
+                      {...anatomyProps("a", {
+...(props),
+"aria-label": undefined,
+"to": buildMessagesCanvasRoute(canvasId),
+"state": productLocationState(accountId),
+"aria-current": current ? "page" : undefined,
+"data-scope": "nav-item",
+"data-part": "root",
+"data-selected": current ? "" : undefined,
+"data-row": "canvas",
+"data-focus-target": `canvas:${canvasId}`
+})}
                     >
-                      <span data-scope="nav-item" data-part="icon" aria-hidden="true">
+                      <span data-scope="nav-item" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-icon">
                         <LayoutGrid focusable={false} />
                       </span>
-                      <span data-scope="nav-item" data-part="label" data-type="nav-item">
-                        <span data-scope="messages-nav" data-part="name" lang={userTextLang(canvas.name)}>
+                      <span data-scope="nav-item" data-part="label" data-type="nav-item" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-label">
+                        <span data-scope="messages-nav" data-part="name" lang={userTextLang(canvas.name)} className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-name">
                           {canvas.name}
                         </span>
                       </span>
                     </Link>
                   )}
                 />
-                <span data-scope="messages-nav" data-part="row-actions">
+                <span data-scope="messages-nav" data-part="row-actions" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-row-actions">
                   <HubMenu
                     label={label}
                     items={items}
@@ -368,7 +371,7 @@ function CanvasSection({
           })}
         </ul>
       )}
-      <div data-scope="messages-nav" data-part="create">
+      <div data-scope="messages-nav" data-part="create" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-create">
         <HubButton
           type="button"
           variant="quiet"
@@ -387,7 +390,7 @@ function CanvasSection({
           {text.createCanvas}
         </HubButton>
         {full && (
-          <p data-scope="messages-nav" data-part="note" data-type="caption">
+          <p data-scope="messages-nav" data-part="note" data-type="caption" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-note">
             {text.canvasLimitNote(UI_LAYOUT_MAX_CANVASES)}
           </p>
         )}

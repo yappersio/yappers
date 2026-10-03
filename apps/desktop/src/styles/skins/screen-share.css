@@ -6,60 +6,60 @@
 
 .hub-exp-sky {
   /* Soft: the badge floats a little, the stage keeps the sheet's warm edge. */
-  [data-scope="live-badge"][data-part="root"] {
+  .hub-scope-live-badge.hub-part-root {
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
   }
 }
 
 .hub-exp-night {
   /* Condensed caps for the small labels. */
-  [data-scope="quality-fields"][data-part="label"] {
+  .hub-scope-quality-fields.hub-part-label {
     letter-spacing: 0.14em;
   }
 }
 
 .hub-exp-lens {
   /* Engraved hairlines: the live section is a printed card. */
-  [data-scope="share-live"][data-part="root"] {
+  .hub-scope-share-live.hub-part-root {
     background: transparent;
   }
 
   /* The name rides up over the big avatar; under the badge it steps below it. */
-  [data-scope="voice-tile"][data-live] [data-scope="voice-tile"][data-part="name"] {
+  .hub-scope-voice-tile[data-live] .hub-scope-voice-tile.hub-part-name {
     margin-block-start: 0;
   }
 }
 
 .hub-exp-horizon {
   /* Instrument labels. */
-  [data-scope="quality-fields"][data-part="label"] {
+  .hub-scope-quality-fields.hub-part-label {
     letter-spacing: 0.2em;
   }
 }
 
 .hub-exp-pixel {
   /* The deck is 130 px by the concept; with screen sharing in it, it grows past that. */
-  [data-scope="voice-panel"][data-part="root"]:has([data-scope="share-panel"]) {
+  .hub-scope-voice-panel.hub-part-root:has(.hub-scope-share-panel) {
     block-size: auto;
     min-block-size: 130px;
   }
 
   /* Square: no rounded corners, the board's one-pixel shadow. */
-  [data-scope="live-badge"][data-part="root"],
-  [data-scope="share-live"][data-part="root"],
-  [data-scope="share-watching"][data-part="root"],
-  [data-scope="stream-stage"][data-part="root"],
-  [data-scope="voice-strip"][data-part="item"],
-  [data-scope="peer-stream"][data-part="root"],
-  [data-scope="go-live"][data-part="estimate"] {
+  .hub-scope-live-badge.hub-part-root,
+  .hub-scope-share-live.hub-part-root,
+  .hub-scope-share-watching.hub-part-root,
+  .hub-scope-stream-stage.hub-part-root,
+  .hub-scope-voice-strip.hub-part-item,
+  .hub-scope-peer-stream.hub-part-root,
+  .hub-scope-go-live.hub-part-estimate {
     border-radius: 0;
   }
 }
 
 .hub-exp-relay {
   /* Terminal: corners are cut, labels carry the slashes. */
-  [data-scope="quality-fields"][data-part="label"]::before,
-  [data-scope="go-live"] [data-scope="choice-cards"][data-part="label"]::before {
+  .hub-scope-quality-fields.hub-part-label::before,
+  .hub-scope-go-live .hub-scope-choice-cards.hub-part-label::before {
     content: "// " / "";
     color: var(--hub-accent);
   }

@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../../ui/anatomy";
 // Night Transit route bar (design-system 4.2 "Route bar"; the mockup's
 // `nav.route`): every Space is a station on one line. A station is a pill
 // with a porthole onto its place (graded, lite), the name in condensed caps,
@@ -72,8 +73,8 @@ function Segment({ from, to }: { from: string | null; to: string | null }) {
     ...(to === null ? {} : { "--night-seg-b": to }),
   } as CSSProperties;
   return (
-    <i data-scope="night-route" data-part="seg" aria-hidden="true" style={style}>
-      <i data-scope="night-route" data-part="seg-train" />
+    <i data-scope="night-route" data-part="seg" aria-hidden="true" style={style} className="hub-has-scope hub-scope-night-route hub-has-part hub-part-seg">
+      <i data-scope="night-route" data-part="seg-train" className="hub-has-scope hub-scope-night-route hub-has-part hub-part-seg-train" />
     </i>
   );
 }
@@ -89,20 +90,25 @@ function Station({ props, index }: { props: SpaceSwitcherProps; index: number })
     case "space": {
       const badge = badgeOf(item);
       const button = (
-        <button type="button" data-scope="switcher" data-part="item" style={lineStyle(lineOf(item))} {...bindings}>
-          <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
-            <span data-scope="switcher" data-part="thumb">
+        <button type="button" {...anatomyProps("button", {
+"data-scope": "switcher",
+"data-part": "item",
+"style": lineStyle(lineOf(item)),
+...(bindings)
+})}>
+          <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb-frame">
+            <span data-scope="switcher" data-part="thumb" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb">
               <NightPlace place={item.place} use="port" lite />
               <SpaceImageLayer spaceId={item.spaceId} />
             </span>
-            <i data-scope="night-route" data-part="halo" data-current={current ? "" : undefined} />
+            <i data-scope="night-route" data-part="halo" data-current={current ? "" : undefined} className="hub-has-scope hub-scope-night-route hub-has-part hub-part-halo" />
           </span>
-          <span data-scope="switcher" data-part="label" data-truncate="" lang={userTextLang(item.name)}>
+          <span data-scope="switcher" data-part="label" data-truncate="" lang={userTextLang(item.name)} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-label">
             {item.name}
           </span>
-          {badge === "dot" && <i data-scope="switcher" data-part="badge" data-kind="dot" aria-hidden="true" />}
+          {badge === "dot" && <i data-scope="switcher" data-part="badge" data-kind="dot" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge" />}
           {badge !== "" && badge !== "dot" && (
-            <span data-scope="switcher" data-part="badge" data-kind="attention" aria-hidden="true">
+            <span data-scope="switcher" data-part="badge" data-kind="attention" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge">
               {badge}
             </span>
           )}
@@ -118,23 +124,25 @@ function Station({ props, index }: { props: SpaceSwitcherProps; index: number })
       return (
         <button
           type="button"
-          data-scope="switcher"
-          data-part="item"
-          data-expanded={bindings["aria-expanded"] === true ? "" : undefined}
-          data-folder=""
-          style={folderTintStyle(item.folderId)}
-          {...bindings}
+          {...anatomyProps("button", {
+"data-scope": "switcher",
+"data-part": "item",
+"data-expanded": bindings["aria-expanded"] === true ? "" : undefined,
+"data-folder": "",
+"style": folderTintStyle(item.folderId),
+...(bindings)
+})}
         >
-          <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
-            <span data-scope="switcher" data-part="thumb" data-glyph="">
+          <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb-frame">
+            <span data-scope="switcher" data-part="thumb" data-glyph="" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb">
               <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={15} spaces={item.children} />
             </span>
           </span>
-          <span data-scope="switcher" data-part="label" data-truncate="" lang={userTextLang(item.label)}>
+          <span data-scope="switcher" data-part="label" data-truncate="" lang={userTextLang(item.label)} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-label">
             {item.label}
           </span>
           {item.unread !== null && item.unread > 0 && (
-            <span data-scope="switcher" data-part="badge" data-kind="group" aria-hidden="true">
+            <span data-scope="switcher" data-part="badge" data-kind="group" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge">
               {formatCount(item.unread)}
             </span>
           )}
@@ -144,9 +152,14 @@ function Station({ props, index }: { props: SpaceSwitcherProps; index: number })
     case "join":
       return (
         <HubTooltip content={bindings["aria-label"]}>
-          <button type="button" data-scope="switcher" data-part="item" data-action="" {...bindings}>
-            <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
-              <span data-scope="switcher" data-part="thumb" data-glyph="">
+          <button type="button" {...anatomyProps("button", {
+"data-scope": "switcher",
+"data-part": "item",
+"data-action": "",
+...(bindings)
+})}>
+            <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb-frame">
+              <span data-scope="switcher" data-part="thumb" data-glyph="" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb">
                 {item.kind === "create" ? <Plus size={15} /> : <Link2 size={15} />}
               </span>
             </span>
@@ -270,17 +283,17 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         data-part="list"
         data-orientation={orientation}
         data-status={status}
-        data-scroller=""
+        data-scroller="" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-list"
       >
         {status === "loading" &&
           Array.from({ length: SKELETON_ITEMS }, (_, index) => (
-            <li key={`skeleton-${index}`} data-scope="switcher" data-part="entry" data-kind="skeleton" aria-hidden="true">
+            <li key={`skeleton-${index}`} data-scope="switcher" data-part="entry" data-kind="skeleton" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
               <HubSkeleton shape="control" width="short" />
             </li>
           ))}
         {status === "error" && (
-          <li data-scope="switcher" data-part="entry" data-kind="error" role="alert">
-            <span data-scope="switcher" data-part="error" data-type="caption">
+          <li data-scope="switcher" data-part="entry" data-kind="error" role="alert" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
+            <span data-scope="switcher" data-part="error" data-type="caption" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-error">
               {messages.shell.switcher.error}
             </span>
             <HubButton size="xs" variant="ghost" icon={<RotateCcw size={14} aria-hidden="true" />} onClick={props.onRetry}>
@@ -292,7 +305,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
           const item = items[index];
           const previous = position === 0 ? null : items[places[position - 1]];
           return (
-            <li key={item.id} data-scope="switcher" data-part="entry" data-kind={item.kind} data-index={index}>
+            <li key={item.id} data-scope="switcher" data-part="entry" data-kind={item.kind} data-index={index} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
               {position === 0 ? null : <Segment from={lineOf(previous ?? undefined)} to={lineOf(item)} />}
               <Station props={props} index={index} />
             </li>
@@ -300,9 +313,9 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         })}
       </ul>
       {actions.length > 0 && (
-        <ul data-scope="switcher" data-part="actions" data-orientation={orientation}>
+        <ul data-scope="switcher" data-part="actions" data-orientation={orientation} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-actions">
           {actions.map((index, position) => (
-            <li key={items[index].id} data-scope="switcher" data-part="entry" data-kind={items[index].kind} data-index={index}>
+            <li key={items[index].id} data-scope="switcher" data-part="entry" data-kind={items[index].kind} data-index={index} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
               {/* The line runs on from its last station into the dashed ones at its end. */}
               {(position > 0 || places.length > 0) && <Segment from={position === 0 ? lastLine : null} to={null} />}
               <Station props={props} index={index} />

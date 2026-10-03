@@ -282,18 +282,26 @@ export function ScopedJoinDialogView({
       portal={portal}
     >
       {state.pending ? (
-        <div data-scope="space-join" data-part="fields">
-          <p data-scope="space-join" data-part="pending" data-type="body">
+        <div data-scope="space-join" data-part="fields"
+          className="hub-has-scope hub-scope-space-join hub-has-part hub-part-fields"
+        >
+          <p data-scope="space-join" data-part="pending" data-type="body"
+            className="hub-has-scope hub-scope-space-join hub-has-part hub-part-pending"
+          >
             {text.joinRequestPending}
           </p>
           {state.stillWaiting && (
-            <p data-scope="space-join" data-part="waiting" data-type="caption">
+            <p data-scope="space-join" data-part="waiting" data-type="caption"
+              className="hub-has-scope hub-scope-space-join hub-has-part hub-part-waiting"
+            >
               {text.joinStillWaiting}
             </p>
           )}
         </div>
       ) : (
-        <div data-scope="space-join" data-part="fields">
+        <div data-scope="space-join" data-part="fields"
+          className="hub-has-scope hub-scope-space-join hub-has-part hub-part-fields"
+        >
           <HubField
             label={messages.shortCodes.spaceFieldLabel}
             description={messages.shortCodes.spaceFieldHint}

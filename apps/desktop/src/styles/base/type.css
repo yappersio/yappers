@@ -181,7 +181,7 @@ body {
 
 /* search and filter matches (design-system 6.17) */
 mark,
-[data-part="item-match"] {
+.hub-part-item-match {
   border-radius: var(--hub-radius-xs);
   background: var(--hub-match-bg);
   color: var(--hub-match-fg);

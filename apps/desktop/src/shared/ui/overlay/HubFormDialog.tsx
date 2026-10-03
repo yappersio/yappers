@@ -106,7 +106,9 @@ export function HubFormDialog({
         <>
           {feedback}
           {failure !== null && (
-            <p data-scope="dialog" data-part="feedback-notice" data-tone="danger">
+            <p data-scope="dialog" data-part="feedback-notice" data-tone="danger"
+              className="hub-has-scope hub-scope-dialog hub-has-part hub-part-feedback-notice"
+            >
               {failure}
             </p>
           )}
@@ -114,7 +116,9 @@ export function HubFormDialog({
       }
       footer={
         <>
-          <div data-scope="dialog" data-part="footer-secondary">
+          <div data-scope="dialog" data-part="footer-secondary"
+            className="hub-has-scope hub-scope-dialog hub-has-part hub-part-footer-secondary"
+          >
             <HubButton type="button" variant="secondary" disabled={working} onClick={() => void requestClose()}>
               {cancelLabel ?? messages.common.cancel}
             </HubButton>
@@ -138,6 +142,7 @@ export function HubFormDialog({
         data-scope="dialog"
         data-part="form"
         onSubmit={(event) => void submit(event)}
+        className="hub-has-scope hub-scope-dialog hub-has-part hub-part-form"
       >
         {children}
       </form>

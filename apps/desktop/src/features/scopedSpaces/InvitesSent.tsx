@@ -187,15 +187,21 @@ export function InvitesSentView({
   let body;
   if (state.phase === "loading" && invites.length === 0) {
     body = (
-      <div data-scope="invite-sent" data-part="loading" role="status" aria-label={text.loading}>
+      <div data-scope="invite-sent" data-part="loading" role="status" aria-label={text.loading}
+        className="hub-has-scope hub-scope-invite-sent hub-has-part hub-part-loading"
+      >
         <HubSkeleton shape="line" width="long" />
         <HubSkeleton shape="line" width="short" />
       </div>
     );
   } else if (state.phase === "error") {
     body = (
-      <div data-scope="invite-sent" data-part="empty">
-        <p data-scope="invite-sent" data-part="message" role="alert">
+      <div data-scope="invite-sent" data-part="empty"
+        className="hub-has-scope hub-scope-invite-sent hub-has-part hub-part-empty"
+      >
+        <p data-scope="invite-sent" data-part="message" role="alert"
+          className="hub-has-scope hub-scope-invite-sent hub-has-part hub-part-message"
+        >
           {messages.scopedSpaces.errorMessage(state.errorCode ?? "")}
         </p>
         <HubButton
@@ -211,19 +217,25 @@ export function InvitesSentView({
     );
   } else if (state.phase === "unavailable") {
     body = (
-      <p data-scope="invite-sent" data-part="none" data-type="caption">
+      <p data-scope="invite-sent" data-part="none" data-type="caption"
+        className="hub-has-scope hub-scope-invite-sent hub-has-part hub-part-none"
+      >
         {text.unavailable}
       </p>
     );
   } else if (invites.length === 0 && state.nextCursor === null) {
     body = (
-      <p data-scope="invite-sent" data-part="none" data-type="caption">
+      <p data-scope="invite-sent" data-part="none" data-type="caption"
+        className="hub-has-scope hub-scope-invite-sent hub-has-part hub-part-none"
+      >
         {text.none}
       </p>
     );
   } else {
     body = (
-      <ul aria-label={text.heading} data-scope="invite-sent" data-part="list" role="list">
+      <ul aria-label={text.heading} data-scope="invite-sent" data-part="list" role="list"
+        className="hub-has-scope hub-scope-invite-sent hub-has-part hub-part-list"
+      >
         {invites.map((invite) => (
           <SentInviteRow
             key={invite.inviteOperationId}
@@ -239,10 +251,14 @@ export function InvitesSentView({
   }
   const more = state.phase === "ready" && state.nextCursor !== null;
   return (
-    <div data-scope="invite-sent" data-part="root" aria-busy={state.pending || undefined}>
+    <div data-scope="invite-sent" data-part="root" aria-busy={state.pending || undefined}
+      className="hub-has-scope hub-scope-invite-sent hub-has-part hub-part-root"
+    >
       {body}
       {state.phase === "ready" && state.partial && (
-        <p data-scope="invite-sent" data-part="partial" data-type="caption">
+        <p data-scope="invite-sent" data-part="partial" data-type="caption"
+          className="hub-has-scope hub-scope-invite-sent hub-has-part hub-part-partial"
+        >
           {more ? text.partialMore : text.partial}
         </p>
       )}
@@ -287,19 +303,29 @@ function SentInviteRow({
   const showDelivery = invite.code === null || invite.delivery !== "unknown";
   const code = invite.code;
   return (
-    <li data-scope="invite-sent" data-part="item" data-state={invite.state}>
+    <li data-scope="invite-sent" data-part="item" data-state={invite.state}
+      className="hub-has-scope hub-scope-invite-sent hub-has-part hub-part-item"
+    >
       {invite.targetAccountId === null ? (
-        <span data-scope="invite-sent" data-part="blank" aria-hidden="true">
+        <span data-scope="invite-sent" data-part="blank" aria-hidden="true"
+          className="hub-has-scope hub-scope-invite-sent hub-has-part hub-part-blank"
+        >
           <KeyRound size={16} />
         </span>
       ) : (
         <HubAvatar seed={invite.targetAccountId} name={name ?? ""} size="md" standalone={false} />
       )}
-      <div data-scope="invite-sent" data-part="who">
-        <span data-scope="invite-sent" data-part="name" data-type="author" data-truncate="">
+      <div data-scope="invite-sent" data-part="who"
+        className="hub-has-scope hub-scope-invite-sent hub-has-part hub-part-who"
+      >
+        <span data-scope="invite-sent" data-part="name" data-type="author" data-truncate=""
+          className="hub-has-scope hub-scope-invite-sent hub-has-part hub-part-name"
+        >
           {name ?? text.someone}
         </span>
-        <span data-scope="invite-sent" data-part="state" data-type="caption">
+        <span data-scope="invite-sent" data-part="state" data-type="caption"
+          className="hub-has-scope hub-scope-invite-sent hub-has-part hub-part-state"
+        >
           {state}
         </span>
         {showDelivery && (
@@ -308,17 +334,22 @@ function SentInviteRow({
             data-part="delivery"
             data-delivery={invite.delivery}
             data-type="caption"
+            className="hub-has-scope hub-scope-invite-sent hub-has-part hub-part-delivery"
           >
             {text.delivery(invite.delivery)}
           </span>
         )}
       </div>
       {code !== null && (
-        <p data-scope="invite-sent" data-part="code" translate="no">
+        <p data-scope="invite-sent" data-part="code" translate="no"
+          className="hub-has-scope hub-scope-invite-sent hub-has-part hub-part-code"
+        >
           {code}
         </p>
       )}
-      <div data-scope="invite-sent" data-part="actions">
+      <div data-scope="invite-sent" data-part="actions"
+        className="hub-has-scope hub-scope-invite-sent hub-has-part hub-part-actions"
+      >
         {code !== null && (
           <HubButton
             type="button"

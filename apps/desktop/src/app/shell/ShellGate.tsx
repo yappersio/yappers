@@ -166,7 +166,7 @@ function ProductRouterGate({
 
   if (activeAccountId !== accountId) {
     return (
-      <main className="shell" data-scope="shell" data-part="activating">
+      <main className="shell hub-has-scope hub-scope-shell hub-has-part hub-part-activating" data-scope="shell" data-part="activating">
         <WindowChromeStrip />
         <section className="content" aria-live="polite">
           <div className="status-panel">

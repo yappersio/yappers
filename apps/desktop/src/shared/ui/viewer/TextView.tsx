@@ -14,8 +14,11 @@ export function TextView({ text, label }: { text: string; label: string }) {
       role="region"
       aria-label={label}
       tabIndex={0}
+      className="hub-has-scope hub-scope-viewer-text hub-has-part hub-part-root"
     >
-      <pre data-scope="viewer-text" data-part="text" dir="auto" data-selectable="">
+      <pre data-scope="viewer-text" data-part="text" dir="auto" data-selectable=""
+        className="hub-has-scope hub-scope-viewer-text hub-has-part hub-part-text"
+      >
         {text}
       </pre>
     </div>

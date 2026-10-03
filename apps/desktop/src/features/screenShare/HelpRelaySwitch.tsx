@@ -31,7 +31,9 @@ export function HelpRelaySwitchView({
   const text = messages.screenShare;
   const busy = state.requested !== null;
   return (
-    <div data-scope="help-relay" data-part="root">
+    <div data-scope="help-relay" data-part="root"
+      className="hub-has-scope hub-scope-help-relay hub-has-part hub-part-root"
+    >
       <HubSwitch
         checked={state.requested ?? state.value ?? true}
         disabled={state.value === null}
@@ -41,7 +43,9 @@ export function HelpRelaySwitchView({
         onCheckedChange={onChange}
       />
       {state.failed && (
-        <p data-scope="help-relay" data-part="failed" role="alert">
+        <p data-scope="help-relay" data-part="failed" role="alert"
+          className="hub-has-scope hub-scope-help-relay hub-has-part hub-part-failed"
+        >
           {text.helpRelayFailed}
         </p>
       )}

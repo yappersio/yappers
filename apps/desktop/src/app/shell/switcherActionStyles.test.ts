@@ -26,8 +26,8 @@ function rules(css: string, selector: string): string[] {
     .map((rule) => rule[2].replace(/\s+/gu, " ").trim());
 }
 
-const RELAY_BUTTON = '[data-part="item"][data-door="action"]';
-const RELAY_ENTRY = '[data-part="entry"]';
+const RELAY_BUTTON = '.hub-part-item[data-door="action"]';
+const RELAY_ENTRY = '.hub-part-entry';
 const PIXEL_ACTION = ':is([data-kind="create"], [data-kind="join"])';
 
 describe("Relay's create and join buttons", () => {
@@ -36,7 +36,7 @@ describe("Relay's create and join buttons", () => {
     expect(rules(RELAY, `${RELAY_BUTTON}:active`).join(" ")).toContain("background: var(--hub-accent)");
     expect(rules(RELAY, `${RELAY_BUTTON}:focus-visible`).join(" ")).toContain("border-color: transparent");
     // The doors' focus ring is drawn on the button's ::after, so the ring is the same as theirs.
-    expect(rules(RELAY, '[data-part="item"][data-door]:focus-visible::after')).not.toHaveLength(0);
+    expect(rules(RELAY, '.hub-part-item[data-door]:focus-visible::after')).not.toHaveLength(0);
   });
 
   it("draw the dashed edge on each button, not on a tile around both", () => {
@@ -59,17 +59,17 @@ describe("Relay's create and join buttons", () => {
 
 describe("Pixel City's crane and door", () => {
   it("whiten their sign on hover and set the sprite and the sign down on a press", () => {
-    const hover = rules(PIXEL, `${PIXEL_ACTION}:hover [data-part="label"]`);
+    const hover = rules(PIXEL, `${PIXEL_ACTION}:hover .hub-part-label`);
     expect(hover).toEqual(["color: var(--pixel-sign-hover);"]);
     const down = ["transform: translate(-50%, var(--hub-px));"];
-    expect(rules(PIXEL, `${PIXEL_ACTION}:active [data-part="thumb-frame"]`)).toEqual(down);
-    expect(rules(PIXEL, `${PIXEL_ACTION}:active [data-part="label"]`)).toEqual(down);
+    expect(rules(PIXEL, `${PIXEL_ACTION}:active .hub-part-thumb-frame`)).toEqual(down);
+    expect(rules(PIXEL, `${PIXEL_ACTION}:active .hub-part-label`)).toEqual(down);
   });
 });
 
 describe("a button's icon slot", () => {
   it("centres a glyph taller than the slot, so an unsized lucide icon stays on the label's middle", () => {
-    const slots = rules(PRIMITIVES, '[data-scope="button"][data-part="icon"]');
+    const slots = rules(PRIMITIVES, '.hub-scope-button.hub-part-icon');
     expect(slots.find((body) => body.includes("inline-size"))).toContain("align-content: center");
   });
 });

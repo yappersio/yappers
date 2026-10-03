@@ -80,6 +80,7 @@ import {
   textureCanvas,
   type SkyTextureKind,
 } from "./layers";
+import { syncAnatomy } from "../../../ui/anatomy";
 
 /** The iris's reference radius at the corners of 1440 x 900 (`R_end_ref`). */
 const R_END_REF = 1_500;
@@ -186,6 +187,7 @@ function worldView(
 ): { view: HTMLDivElement; drift: HTMLDivElement } {
   const view = doc.createElement("div");
   view.dataset.part = "world-view";
+  syncAnatomy(view);
   view.style.position = "absolute";
   view.style.left = "0px";
   view.style.top = "0px";
@@ -194,6 +196,7 @@ function worldView(
   view.style.transformOrigin = "0 0";
   const drift = doc.createElement("div");
   drift.dataset.part = "world-drift";
+  syncAnatomy(drift);
   drift.style.position = "absolute";
   drift.style.inset = "0";
   canvas.style.position = "absolute";
@@ -343,20 +346,24 @@ function titleLayer(doc: Document, req: PortalRequest): HTMLDivElement {
   const text = lang === "tr" ? trSky.portal : enSky.portal;
   const halo = doc.createElement("div");
   halo.dataset.part = "halo";
+  syncAnatomy(halo);
   const from = doc.createElement("div");
   from.dataset.part = "from";
+  syncAnatomy(from);
   from.dataset.type = "kicker";
   const arrow = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
   arrow.setAttribute("viewBox", "0 0 24 24");
   arrow.setAttribute("width", "14");
   arrow.setAttribute("height", "14");
   arrow.dataset.part = "arrow";
+  syncAnatomy(arrow);
   const path = doc.createElementNS("http://www.w3.org/2000/svg", "path");
   path.setAttribute("d", "M5 12h14M12 5l7 7-7 7");
   arrow.append(path);
   from.append(nameSpan(doc, req.from.label), arrow, nameSpan(doc, req.to.label));
   const name = doc.createElement("div");
   name.dataset.part = "name";
+  syncAnatomy(name);
   name.dataset.type = "display";
   name.append(nameSpan(doc, req.to.label));
   layer.append(halo, from, name);
@@ -367,10 +374,12 @@ function titleLayer(doc: Document, req: PortalRequest): HTMLDivElement {
   if (facts.length > 0) {
     const pill = doc.createElement("div");
     pill.dataset.part = "facts";
+    syncAnatomy(pill);
     for (const [index, fact] of facts.entries()) {
       if (index > 0) {
         const rule = doc.createElement("span");
         rule.dataset.part = "rule";
+        syncAnatomy(rule);
         pill.append(rule);
       }
       const span = doc.createElement("span");
@@ -545,6 +554,7 @@ export async function buildIrisScene(
   const lensFrame = portalLayer(doc, "lens-frame");
   const lens = doc.createElement("div");
   lens.dataset.part = "lens";
+  syncAnatomy(lens);
   lens.style.width = px(LENS_R * 2);
   lens.style.height = px(LENS_R * 2);
   const { view: lensContent, drift: lensDrift } = worldView(doc, destination, geometry);
@@ -556,6 +566,7 @@ export async function buildIrisScene(
   // Rendered but empty (no layer, no compositing to fail): a hidden element's animation still ends on time.
   const marker = doc.createElement("div");
   marker.dataset.part = "marker";
+  syncAnatomy(marker);
   marker.style.position = "absolute";
   marker.style.width = "0px";
   marker.style.height = "0px";

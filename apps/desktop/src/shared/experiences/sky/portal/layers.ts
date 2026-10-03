@@ -38,6 +38,7 @@ import {
 } from "../art/renderPlace";
 import { SKY_ART_VERSION } from "../artVersion";
 import { RIM_R0, RIM_SIZE, VEIL_H, VEIL_W } from "./curves";
+import { syncAnatomy } from "../../../ui/anatomy";
 
 // ---------------------------------------------------------------------------
 // World slots.
@@ -606,6 +607,7 @@ export function portalLayer(doc: Document, part: string): HTMLDivElement {
   layer.setAttribute("aria-hidden", "true");
   layer.dataset.scope = "sky-portal";
   layer.dataset.part = part;
+  syncAnatomy(layer);
   return layer;
 }
 

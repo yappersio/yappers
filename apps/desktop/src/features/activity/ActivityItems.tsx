@@ -32,11 +32,16 @@ export function ProviderActivityRow({ item }: { item: ContentProviderActivitySna
       data-part="root"
       data-kind="provider"
       data-outcome={item.outcome}
+      className="hub-has-scope hub-scope-activity-row hub-has-part hub-part-root"
     >
-      <span data-scope="activity-row" data-part="direction" title={messages.activity.outgoingContent}>
+      <span data-scope="activity-row" data-part="direction" title={messages.activity.outgoingContent}
+        className="hub-has-scope hub-scope-activity-row hub-has-part hub-part-direction"
+      >
         <HardDriveUpload aria-hidden="true" size={17} />
       </span>
-      <span data-scope="activity-row" data-part="summary">
+      <span data-scope="activity-row" data-part="summary"
+        className="hub-has-scope hub-scope-activity-row hub-has-part hub-part-summary"
+      >
         <strong>
           {item.authorizedPeerAccountId ?? item.endpointIdPrefix ?? messages.common.unknownPeer}
         </strong>
@@ -46,7 +51,9 @@ export function ProviderActivityRow({ item }: { item: ContentProviderActivitySna
           {formatBytes(item.byteCount, localeTag, messages.common.units)}
         </span>
       </span>
-      <time data-scope="activity-row" data-part="time" dateTime={activityTimestampIso(item.occurredAtMs)}>
+      <time data-scope="activity-row" data-part="time" dateTime={activityTimestampIso(item.occurredAtMs)}
+        className="hub-has-scope hub-scope-activity-row hub-has-part hub-part-time"
+      >
         {formatRelativeTime(item.occurredAtMs, localeTag)}
       </time>
     </div>
@@ -75,28 +82,39 @@ export function ActivityRow({
       data-tone={activityDeliveryTone(item)}
       data-selected={selected === true ? "" : undefined}
       data-attention={issue.needsUserAction ? "" : undefined}
+      className="hub-has-scope hub-scope-activity-row hub-has-part hub-part-root"
     >
-      <span data-scope="activity-row" data-part="direction" title={messages.activity.direction(item.direction)}>
+      <span data-scope="activity-row" data-part="direction" title={messages.activity.direction(item.direction)}
+        className="hub-has-scope hub-scope-activity-row hub-has-part hub-part-direction"
+      >
         {item.direction === "incoming" ? (
           <ArrowDownLeft aria-hidden="true" size={17} />
         ) : (
           <ArrowUpRight aria-hidden="true" size={17} />
         )}
       </span>
-      <span data-scope="activity-row" data-part="summary">
+      <span data-scope="activity-row" data-part="summary"
+        className="hub-has-scope hub-scope-activity-row hub-has-part hub-part-summary"
+      >
         <strong>{peerName}</strong>
         {/* Human words, never the raw content type or size: those sit in the
          * expandable detail panel a row's own click opens
          * (`ActivityDetails.tsx`), not crowding this row (design-system
          * 10.16). */}
         <span>{messages.activity.packetKind(item.packetKind)}</span>
-        {issue.reason !== "none" && <span data-part="reason">{messages.activity.deliveryReason(issue.reason)}</span>}
+        {issue.reason !== "none" && <span data-part="reason"
+          className="hub-has-part hub-part-reason"
+        >{messages.activity.deliveryReason(issue.reason)}</span>}
       </span>
-      <span data-scope="activity-row" data-part="state">
+      <span data-scope="activity-row" data-part="state"
+        className="hub-has-scope hub-scope-activity-row hub-has-part hub-part-state"
+      >
         <StateIcon state={state} />
         <span>{messages.activity.state(state)}</span>
       </span>
-      <time data-scope="activity-row" data-part="time" dateTime={activityTimestampIso(item.createdAtMs)}>
+      <time data-scope="activity-row" data-part="time" dateTime={activityTimestampIso(item.createdAtMs)}
+        className="hub-has-scope hub-scope-activity-row hub-has-part hub-part-time"
+      >
         {formatRelativeTime(item.createdAtMs, localeTag)}
       </time>
     </div>

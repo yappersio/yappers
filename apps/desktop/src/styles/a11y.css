@@ -195,17 +195,17 @@
     outline-offset: var(--hub-focus-offset);
   }
 
-  [data-scope="avatar"][data-part="ring"] {
+  .hub-scope-avatar.hub-part-ring {
     box-shadow: none;
     outline: 2px solid Highlight;
     animation: none;
   }
 
-  [data-scope="delivery-tick"] {
+  .hub-scope-delivery-tick {
     color: CanvasText;
   }
 
-  [data-scope="delivery-tick"][data-state="failed"] {
+  .hub-scope-delivery-tick[data-state="failed"] {
     color: Mark;
   }
 
@@ -213,29 +213,29 @@
    * Functional parts (design-system 3.8, part names of 6.20, 6.21 and 2.7):
    * box-shadow edges vanish in forced colours, so boundaries become borders.
    */
-  [data-scope="switch"][data-part="track"] {
+  .hub-scope-switch.hub-part-track {
     border: 1px solid CanvasText;
   }
 
-  [data-scope="switch"][data-part="thumb"] {
+  .hub-scope-switch.hub-part-thumb {
     background: CanvasText;
   }
 
-  [data-scope="switch"][data-state="checked"] [data-part="thumb"],
-  [data-scope="switch"][data-part="thumb"][data-state="checked"] {
+  .hub-scope-switch[data-state="checked"] .hub-part-thumb,
+  .hub-scope-switch.hub-part-thumb[data-state="checked"] {
     background: Highlight;
   }
 
-  [data-scope="slider"][data-part="thumb"] {
+  .hub-scope-slider.hub-part-thumb {
     border: 1px solid CanvasText;
     background: Highlight;
   }
 
-  [data-scope="link-map"] [data-part="edge"] {
+  .hub-scope-link-map .hub-part-edge {
     stroke: CanvasText;
   }
 
-  [data-scope="link-map"] [data-part="edge"][data-path="relayed"] {
+  .hub-scope-link-map .hub-part-edge[data-path="relayed"] {
     stroke-dasharray: 4 3;
   }
 

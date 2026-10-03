@@ -127,19 +127,29 @@ export function ScopedPinnedPanel({
 
   const titleId = `space-pins-title-${channelId}`;
   return (
-    <section data-scope="space-search" data-part="root" data-panel="pins" aria-labelledby={titleId}>
-      <header data-scope="space-search" data-part="header">
-        <h2 id={titleId} data-scope="space-search" data-part="title" data-type="panel-title">
+    <section data-scope="space-search" data-part="root" data-panel="pins" aria-labelledby={titleId}
+      className="hub-has-scope hub-scope-space-search hub-has-part hub-part-root"
+    >
+      <header data-scope="space-search" data-part="header"
+        className="hub-has-scope hub-scope-space-search hub-has-part hub-part-header"
+      >
+        <h2 id={titleId} data-scope="space-search" data-part="title" data-type="panel-title"
+          className="hub-has-scope hub-scope-space-search hub-has-part hub-part-title"
+        >
           {text.pinnedPanelTitle(channelName)}
         </h2>
         <HubIconButton label={text.pinnedClose} size="sm" icon={<X aria-hidden="true" />} onClick={onClose} />
       </header>
 
-      <div data-scope="space-search" data-part="body" aria-busy={state.status === "loading" || undefined}>
+      <div data-scope="space-search" data-part="body" aria-busy={state.status === "loading" || undefined}
+        className="hub-has-scope hub-scope-space-search hub-has-part hub-part-body"
+      >
         {state.status === "loading" && skeletons && (
           <HubSkeletonGroup label={text.pinnedLoading}>
             {Array.from({ length: SKELETON_ROWS }, (_, index) => (
-              <span key={index} data-scope="space-search" data-part="skeleton-row">
+              <span key={index} data-scope="space-search" data-part="skeleton-row"
+                className="hub-has-scope hub-scope-space-search hub-has-part hub-part-skeleton-row"
+              >
                 <HubSkeleton width="short" />
                 <HubSkeleton width="long" />
               </span>
@@ -174,7 +184,9 @@ export function ScopedPinnedPanel({
         )}
 
         {state.status === "ready" && state.messages.length > 0 && (
-          <ul data-scope="space-search" data-part="list" aria-label={text.pinnedListLabel(channelName)}>
+          <ul data-scope="space-search" data-part="list" aria-label={text.pinnedListLabel(channelName)}
+            className="hub-has-scope hub-scope-space-search hub-has-part hub-part-list"
+          >
             {state.messages.map((message, index, all) => {
               const current = jump?.messageId === message.messageId ? jump : null;
               return (

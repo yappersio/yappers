@@ -65,6 +65,10 @@ describe("GameIconWithFallback", () => {
     const svg = parseMarkup(html).children[0];
     expect(svg.attrs.width).toBe("14");
     expect(svg.attrs["aria-label"]).toBe("Owner");
-    expect(svg.attrs.class).toBe("mark");
+    expect(svg.attrs.class.split(/\s+/)).toEqual([
+      "mark", "hub-has-scope", "hub-scope-game-icon", "hub-has-part", "hub-part-root",
+    ]);
+    expect(svg.attrs["data-scope"]).toBe("game-icon");
+    expect(svg.attrs["data-part"]).toBe("root");
   });
 });

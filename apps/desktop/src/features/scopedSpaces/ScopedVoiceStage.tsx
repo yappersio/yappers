@@ -409,11 +409,17 @@ export function VoiceClock({
   const seconds = useElapsedSeconds(since);
   const minutes = Math.floor(seconds / 60);
   return (
-    <span data-scope="voice-clock" data-part="root">
-      <span data-scope="voice-clock" data-part="short" data-numeric="" aria-hidden="true">
+    <span data-scope="voice-clock" data-part="root"
+      className="hub-has-scope hub-scope-voice-clock hub-has-part hub-part-root"
+    >
+      <span data-scope="voice-clock" data-part="short" data-numeric="" aria-hidden="true"
+        className="hub-has-scope hub-scope-voice-clock hub-has-part hub-part-short"
+      >
         {formatVoiceDuration(seconds)}
       </span>
-      <span data-scope="voice-clock" data-part="long" data-numeric="" aria-hidden="true">
+      <span data-scope="voice-clock" data-part="long" data-numeric="" aria-hidden="true"
+        className="hub-has-scope hub-scope-voice-clock hub-has-part hub-part-long"
+      >
         {formatVoiceClock(seconds)}
       </span>
       <HubVisuallyHidden>{label(minutes)}</HubVisuallyHidden>
@@ -494,14 +500,19 @@ function VoiceNowSpeaking({
     nowSpeakingName(state.speakers, spaceId, channelId, tiles),
   );
   return (
-    <span data-scope="voice-stage" data-part="now" data-state={name === null ? "idle" : "speaking"}>
-      <span data-scope="voice-stage" data-part="now-label">
+    <span data-scope="voice-stage" data-part="now" data-state={name === null ? "idle" : "speaking"}
+      className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-now"
+    >
+      <span data-scope="voice-stage" data-part="now-label"
+        className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-now-label"
+      >
         {messages.voice.nowSpeaking}
       </span>
       <span
         data-scope="voice-stage"
         data-part="now-name"
         lang={name === null ? undefined : userTextLang(name)}
+        className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-now-name"
       >
         {name}
       </span>
@@ -721,9 +732,15 @@ export function ScopedVoiceStageView({
   return (
     <>
       <StageHeaderSlot>
-        <div data-scope="voice-stage" data-part="header">
-          <div data-scope="voice-stage" data-part="heading">
-            <span data-scope="voice-stage" data-part="header-icon" aria-hidden="true">
+        <div data-scope="voice-stage" data-part="header"
+          className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-header"
+        >
+          <div data-scope="voice-stage" data-part="heading"
+            className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-heading"
+          >
+            <span data-scope="voice-stage" data-part="header-icon" aria-hidden="true"
+              className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-header-icon"
+            >
               <GameIconWithFallback
                 id={view.channel?.icon ?? null}
                 size={18}
@@ -731,16 +748,33 @@ export function ScopedVoiceStageView({
               />
             </span>
             {view.channelNumber !== null && (
-              <span data-scope="voice-stage" data-part="kicker" aria-hidden="true">
-                <span data-scope="voice-stage" data-part="kicker-number">
+              <span data-scope="voice-stage" data-part="kicker" aria-hidden="true"
+                className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-kicker"
+              >
+                <span data-scope="voice-stage" data-part="kicker-number"
+                  className={
+                    "hub-has-scope " +
+                    "hub-scope-voice-stage " +
+                    "hub-has-part " +
+                    "hub-part-kicker-number"
+                  }
+                >
                   {text.kickerChannel(view.channelNumber)}
                 </span>
-                <span data-scope="voice-stage" data-part="kicker-sep" />
-                <span data-scope="voice-stage" data-part="kicker-kind">
+                <span data-scope="voice-stage" data-part="kicker-sep"
+                  className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-kicker-sep"
+                />
+                <span data-scope="voice-stage" data-part="kicker-kind"
+                  className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-kicker-kind"
+                >
                   {text.kickerVoice}
                 </span>
-                <span data-scope="voice-stage" data-part="kicker-sep" />
-                <span data-scope="voice-stage" data-part="kicker-e2ee">
+                <span data-scope="voice-stage" data-part="kicker-sep"
+                  className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-kicker-sep"
+                />
+                <span data-scope="voice-stage" data-part="kicker-e2ee"
+                  className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-kicker-e2ee"
+                >
                   <Lock size={10} />
                   {text.e2eeAudio}
                 </span>
@@ -754,15 +788,22 @@ export function ScopedVoiceStageView({
               data-part="title"
               data-truncate=""
               lang={userTextLang(channelName)}
+              className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-title"
             >
               {channelName}
             </h1>
-            <p data-scope="voice-stage" data-part="meta">
-              <span data-scope="voice-stage" data-part="meta-count">
+            <p data-scope="voice-stage" data-part="meta"
+              className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-meta"
+            >
+              <span data-scope="voice-stage" data-part="meta-count"
+                className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-meta-count"
+              >
                 {loaded ? text.stageMeta(view.counts.connected) : text.stageMetaLoading}
               </span>
               {view.spaceName !== null && (
-                <span data-scope="voice-stage" data-part="meta-sep" aria-hidden="true">
+                <span data-scope="voice-stage" data-part="meta-sep" aria-hidden="true"
+                  className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-meta-sep"
+                >
                   {"\u00b7"}
                 </span>
               )}
@@ -771,29 +812,44 @@ export function ScopedVoiceStageView({
                   data-scope="voice-stage"
                   data-part="meta-space"
                   lang={userTextLang(view.spaceName)}
+                  className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-meta-space"
                 >
                   {view.spaceName}
                 </span>
               )}
-              <span data-scope="voice-stage" data-part="meta-e2ee-sep" aria-hidden="true">
+              <span data-scope="voice-stage" data-part="meta-e2ee-sep" aria-hidden="true"
+                className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-meta-e2ee-sep"
+              >
                 {"\u00b7"}
               </span>
-              <span data-scope="voice-stage" data-part="meta-e2ee">
+              <span data-scope="voice-stage" data-part="meta-e2ee"
+                className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-meta-e2ee"
+              >
                 {text.e2eeTopic}
               </span>
             </p>
-            <span data-scope="voice-stage" data-part="e2ee-chip">
+            <span data-scope="voice-stage" data-part="e2ee-chip"
+              className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-e2ee-chip"
+            >
               <Lock size={12} aria-hidden="true" />
               <span aria-hidden="true">{text.e2eeShort}</span>
               <HubVisuallyHidden>{text.e2eeLong}</HubVisuallyHidden>
             </span>
           </div>
-          <div data-scope="voice-stage" data-part="header-actions">
+          <div data-scope="voice-stage" data-part="header-actions"
+            className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-header-actions"
+          >
             {view.joined && view.counts.direct + view.counts.relayed > 0 && (
               <HubTooltip kind="description" content={text.e2eeVoiceHint}>
-                <span data-scope="voice-stage" data-part="links-chip" tabIndex={0}>
-                  <span data-scope="voice-stage" data-part="links-dot" aria-hidden="true" />
-                  <span data-scope="voice-stage" data-part="links-e2ee">
+                <span data-scope="voice-stage" data-part="links-chip" tabIndex={0}
+                  className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-links-chip"
+                >
+                  <span data-scope="voice-stage" data-part="links-dot" aria-hidden="true"
+                    className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-links-dot"
+                  />
+                  <span data-scope="voice-stage" data-part="links-e2ee"
+                    className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-links-e2ee"
+                  >
                     {text.e2eeWord}
                     <span aria-hidden="true">{" \u00b7 "}</span>
                   </span>
@@ -804,11 +860,27 @@ export function ScopedVoiceStageView({
               </HubTooltip>
             )}
             {view.liveSinceMs !== null && loaded && crowd !== "empty" && (
-              <span data-scope="voice-stage" data-part="header-live">
-                <span data-scope="voice-stage" data-part="header-live-label">
+              <span data-scope="voice-stage" data-part="header-live"
+                className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-header-live"
+              >
+                <span data-scope="voice-stage" data-part="header-live-label"
+                  className={
+                    "hub-has-scope " +
+                    "hub-scope-voice-stage " +
+                    "hub-has-part " +
+                    "hub-part-header-live-label"
+                  }
+                >
                   {text.live}
                 </span>
-                <span data-scope="voice-stage" data-part="header-live-sep" aria-hidden="true" />
+                <span data-scope="voice-stage" data-part="header-live-sep" aria-hidden="true"
+                  className={
+                    "hub-has-scope " +
+                    "hub-scope-voice-stage " +
+                    "hub-has-part " +
+                    "hub-part-header-live-sep"
+                  }
+                />
                 <VoiceClock sinceMs={view.liveSinceMs} label={text.liveFor} />
               </span>
             )}
@@ -835,7 +907,9 @@ export function ScopedVoiceStageView({
                 {text.chat}
               </HubButton>
             )}
-            <span data-scope="voice-stage" data-part="more">
+            <span data-scope="voice-stage" data-part="more"
+              className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-more"
+            >
               <ScopedVoiceSettingsPopover part="more">
                 <Ellipsis size={18} />
               </ScopedVoiceSettingsPopover>
@@ -857,15 +931,26 @@ export function ScopedVoiceStageView({
             "--voice-row": Math.max(1, Math.min(view.tiles.length, VOICE_STAGE_ROW)),
           } as CSSProperties
         }
+        className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-root"
       >
-        <div data-scope="voice-stage" data-part="decor" aria-hidden="true">
+        <div data-scope="voice-stage" data-part="decor" aria-hidden="true"
+          className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-decor"
+        >
           <VoiceStageDecor place={place} participantsCount={view.tiles.length} />
         </div>
-        <div data-scope="voice-stage" data-part="top">
+        <div data-scope="voice-stage" data-part="top"
+          className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-top"
+        >
           {view.liveSinceMs !== null && loaded && crowd !== "empty" && (
-            <p data-scope="voice-stage" data-part="live">
-              <span data-scope="voice-stage" data-part="live-dot" aria-hidden="true" />
-              <span data-scope="voice-stage" data-part="live-label">
+            <p data-scope="voice-stage" data-part="live"
+              className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-live"
+            >
+              <span data-scope="voice-stage" data-part="live-dot" aria-hidden="true"
+                className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-live-dot"
+              />
+              <span data-scope="voice-stage" data-part="live-label"
+                className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-live-label"
+              >
                 {text.live}
               </span>
               {view.joined && (
@@ -874,7 +959,9 @@ export function ScopedVoiceStageView({
               <VoiceClock sinceMs={view.liveSinceMs} label={text.liveFor} />
             </p>
           )}
-          <p data-scope="voice-stage" data-part="top-e2ee">
+          <p data-scope="voice-stage" data-part="top-e2ee"
+            className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-top-e2ee"
+          >
             <ShieldCheck size={14} aria-hidden="true" />
             {text.e2eeLong}
           </p>
@@ -894,9 +981,13 @@ export function ScopedVoiceStageView({
             {text.mediaError(mediaError)}
           </HubCallout>
         )}
-        <div ref={scrollRef} data-scope="voice-stage" data-part="scroll">
+        <div ref={scrollRef} data-scope="voice-stage" data-part="scroll"
+          className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-scroll"
+        >
           {watching && watchedTile !== undefined && (
-            <div data-scope="stream-layout" data-part="root">
+            <div data-scope="stream-layout" data-part="root"
+              className="hub-has-scope hub-scope-stream-layout hub-has-part hub-part-root"
+            >
               <StreamStage name={watchedTile.name} />
               <ScopedVoiceStrip tiles={view.tiles} spaceId={spaceId} channelId={channelId} />
             </div>
@@ -906,6 +997,7 @@ export function ScopedVoiceStageView({
               data-scope="voice-stage"
               data-part="tiles"
               aria-label={text.participantsLabel(channelName)}
+              className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-tiles"
             >
               {view.tiles.map((tile) => (
                 <ConnectedVoiceTile
@@ -922,6 +1014,7 @@ export function ScopedVoiceStageView({
               data-scope="voice-stage"
               data-part="list"
               aria-label={text.participantsLabel(channelName)}
+              className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-list"
             >
               {view.tiles.map((tile) => (
                 <ConnectedVoiceListRow
@@ -959,14 +1052,20 @@ export function ScopedVoiceStageView({
           )}
         </div>
         {firstRelayed !== undefined && (
-          <p data-scope="voice-stage" data-part="relay-note" aria-hidden="true">
+          <p data-scope="voice-stage" data-part="relay-note" aria-hidden="true"
+            className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-relay-note"
+          >
             <TriangleAlert size={14} />
             <span>{text.linkRelayed(firstRelayed.name)}</span>
           </p>
         )}
         {view.joined && shownOnline.length > 0 && (
-          <p data-scope="voice-stage" data-part="on-line">
-            <span data-scope="voice-stage" data-part="on-line-avatars" aria-hidden="true">
+          <p data-scope="voice-stage" data-part="on-line"
+            className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-on-line"
+          >
+            <span data-scope="voice-stage" data-part="on-line-avatars" aria-hidden="true"
+              className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-on-line-avatars"
+            >
               {shownOnline.map((member) => (
                 <HubAvatar
                   key={member.accountId}
@@ -977,7 +1076,9 @@ export function ScopedVoiceStageView({
                 />
               ))}
             </span>
-            <span data-scope="voice-stage" data-part="on-line-text">
+            <span data-scope="voice-stage" data-part="on-line-text"
+              className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-on-line-text"
+            >
               {text.onThisLine(
                 shownOnline.map((member) => voiceFirstName(member.name)),
                 view.othersOnline.length - shownOnline.length,
@@ -986,7 +1087,9 @@ export function ScopedVoiceStageView({
             </span>
           </p>
         )}
-        <div data-scope="voice-stage" data-part="foot">
+        <div data-scope="voice-stage" data-part="foot"
+          className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-foot"
+        >
           {view.joined && view.voice !== null && view.voice.channel !== null ? (
             <ScopedVoiceStageBar
               voice={view.voice}
@@ -1002,7 +1105,9 @@ export function ScopedVoiceStageView({
           ) : (
             loaded &&
             crowd !== "empty" && (
-              <div data-scope="voice-stage" data-part="join">
+              <div data-scope="voice-stage" data-part="join"
+                className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-join"
+              >
                 {joinButton("lg")}
               </div>
             )

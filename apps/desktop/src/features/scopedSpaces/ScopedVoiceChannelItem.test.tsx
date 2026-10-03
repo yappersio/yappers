@@ -158,7 +158,7 @@ describe("ScopedVoiceChannelItem", () => {
     const html = render({ participants: everyone, connected: true });
     const list = byRole(html, "list", "In lounge");
     expect(list).not.toBeNull();
-    const names = [...html.matchAll(/data-scope="voice-participant" data-part="name"><span[^>]*>([^<]+)</g)].map(
+    const names = [...html.matchAll(/<span(?=[^>]*data-scope="voice-participant")(?=[^>]*data-part="name")[^>]*><span[^>]*>([^<]+)<\/span>/g)].map(
       (match) => match[1],
     );
     expect(names).toEqual(["Lena", "Mert", "You", "Aiko"]);

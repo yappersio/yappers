@@ -276,7 +276,7 @@
   --horizon-spring-ring: linear(0, 0.04, 0.136, 0.26, 0.393, 0.525, 0.641, 0.742, 0.825, 0.891, 0.941, 0.977,
       1.001, 1.017, 1.025, 1.029, 1.029, 1.027, 1.024, 1.02, 1.016, 1.012, 1.009, 1.006, 1.004, 1.002, 1.001, 1, 1);
 
-  [data-scope="shell"][data-part="root"] {
+  .hub-scope-shell.hub-part-root {
     /* The dock shows its labels from 1440 px, in a column of its own; below that it is icons with
        tooltips (test round 1). */
     --hub-sysnav-labels-from: 1440;
@@ -289,11 +289,11 @@
     background: var(--hub-bg-window);
   }
 
-  [data-scope="shell"][data-part="root"][data-sysnav="labels"] {
+  .hub-scope-shell.hub-part-root[data-sysnav="labels"] {
     --_dock-w: var(--hub-layout-ornament-w-expanded);
   }
 
-  [data-scope="shell"][data-part="layout"][data-layout="horizon"] {
+  .hub-scope-shell.hub-part-layout[data-layout="horizon"] {
     --_nav-w: var(--hub-layout-nav-w);
     --_lead: calc(var(--hub-layout-gutter) + 2px + var(--_dock-w) + 10px);
     --_trail: calc(var(--hub-layout-gutter) + 2px);
@@ -301,8 +301,8 @@
     grid-template-rows: var(--hub-layout-switcher-extent) minmax(0, 1fr) var(--hub-layout-gutter);
   }
 
-  [data-scope="shell"][data-part="root"][data-context="docked"]
-    > [data-part="layout"][data-layout="horizon"] {
+  .hub-scope-shell.hub-part-root[data-context="docked"]
+    > .hub-part-layout[data-layout="horizon"] {
     grid-template-columns:
       var(--_lead) var(--_nav-w) var(--hub-layout-gap) minmax(0, 1fr) var(--hub-layout-gap) auto
       var(--_trail);
@@ -310,9 +310,9 @@
 
   /* Below 900 px the nav is the shell's drawer: the stage takes its column (the ornament stays). */
   @container hub-shell (width < 900px) {
-    [data-scope="shell"][data-part="layout"][data-layout="horizon"],
-    [data-scope="shell"][data-part="root"][data-context="docked"]
-      > [data-part="layout"][data-layout="horizon"] {
+    .hub-scope-shell.hub-part-layout[data-layout="horizon"],
+    .hub-scope-shell.hub-part-root[data-context="docked"]
+      > .hub-part-layout[data-layout="horizon"] {
       grid-template-columns: var(--_lead) 0 0 minmax(0, 1fr) 0 0 var(--_trail);
     }
   }
@@ -320,46 +320,46 @@
   /* ---------------------------------------------------------------------------------------- */
   /* The world (.world, the slots, .atmo, .limb, the glint).                                   */
 
-  [data-scope="world"][data-part="root"] {
+  .hub-scope-world.hub-part-root {
     overflow: hidden;
     background: var(--horizon-world);
   }
 
-  [data-scope="world"][data-part="slot"] {
+  .hub-scope-world.hub-part-slot {
     overflow: hidden;
   }
 
   /* The destination slot waits unseen; a crossfade outside a portal fades it in. */
-  [data-scope="world"][data-part="slot"][data-world-slot="back"] {
+  .hub-scope-world.hub-part-slot[data-world-slot="back"] {
     opacity: 0;
   }
 
   /* During a crossfade the incoming slot shows its world and frost only, so the glass never doubles. */
-  [data-scope="world"][data-part="slot"][data-crossfade]
-    [data-scope="horizon-world"][data-part="pane"] {
+  .hub-scope-world.hub-part-slot[data-crossfade]
+    .hub-scope-horizon-world.hub-part-pane {
     visibility: hidden;
   }
 
-  [data-scope="horizon-world"]:is([data-part="window"], [data-part="roll"]) {
+  .hub-scope-horizon-world:is(.hub-part-window, .hub-part-roll) {
     position: absolute;
     inset: 0;
   }
 
-  [data-scope="horizon-world"][data-part="window"] {
+  .hub-scope-horizon-world.hub-part-window {
     overflow: hidden;
   }
 
   /* Every roll turns about the globe's pivot (W / 2, 3250). */
-  [data-scope="horizon-world"][data-part="roll"] {
+  .hub-scope-horizon-world.hub-part-roll {
     transform-origin: 50% 3250px;
   }
 
-  [data-scope="horizon-world"][data-part="roll"][data-ghost] {
+  .hub-scope-horizon-world.hub-part-roll[data-ghost] {
     opacity: 0;
   }
 
   /* The place: the window's width, with the world's bleed above (96) and below (64). */
-  [data-scope="horizon-world"][data-part="place"] {
+  .hub-scope-horizon-world.hub-part-place {
     position: absolute;
     left: 0;
     top: -96px;
@@ -368,36 +368,36 @@
     max-width: none;
   }
 
-  [data-scope="horizon-world"][data-part="atmo"] {
+  .hub-scope-horizon-world.hub-part-atmo {
     position: absolute;
     inset: 0;
     background: var(--horizon-atmo);
     pointer-events: none;
   }
 
-  [data-scope="horizon-world"][data-part="limb"] {
+  .hub-scope-horizon-world.hub-part-limb {
     position: absolute;
     left: 0;
     top: 0;
     overflow: visible;
     pointer-events: none;
 
-    [data-part="shade-0"] {
+    .hub-part-shade-0 {
       stop-color: var(--horizon-earth);
       stop-opacity: 0.52;
     }
 
-    [data-part="shade-1"] {
+    .hub-part-shade-1 {
       stop-color: var(--horizon-earth);
       stop-opacity: 0.26;
     }
 
-    [data-part="shade-2"] {
+    .hub-part-shade-2 {
       stop-color: var(--horizon-earth);
       stop-opacity: 0;
     }
 
-    [data-part="haze"] {
+    .hub-part-haze {
       fill: none;
       stroke: var(--horizon-haze);
       stroke-width: 40;
@@ -405,7 +405,7 @@
       transform: translateY(-22px);
     }
 
-    [data-part="air"] {
+    .hub-part-air {
       fill: none;
       stroke: var(--hub-accent);
       stroke-width: 10;
@@ -413,14 +413,14 @@
       transform: translateY(-4px);
     }
 
-    [data-part="glow"] {
+    .hub-part-glow {
       fill: none;
       stroke: var(--hub-accent);
       stroke-width: 5;
       opacity: 0.55;
     }
 
-    [data-part="line"] {
+    .hub-part-line {
       fill: none;
       stroke: var(--horizon-sun);
       stroke-width: 1.25;
@@ -429,7 +429,7 @@
   }
 
   /* The glint: a sprite at the apex, turned about the pivot (at rest where its loop starts). */
-  [data-scope="horizon-world"][data-part="glint"] {
+  .hub-scope-horizon-world.hub-part-glint {
     position: absolute;
     left: calc(50% - 10px);
     top: 40px;
@@ -444,7 +444,7 @@
       overflow: visible;
     }
 
-    [data-part="glint-line"] {
+    .hub-part-glint-line {
       fill: none;
       stroke: var(--horizon-glint);
       stroke-width: 1.8;
@@ -452,7 +452,7 @@
       opacity: 0.9;
     }
 
-    [data-part="glint-wide"] {
+    .hub-part-glint-wide {
       fill: none;
       stroke: var(--hub-accent);
       stroke-width: 7;
@@ -464,17 +464,17 @@
   /* Glass (.glass): under each surface a group holding its frost and the pane (the smoked     */
   /* tint, the panel's shadow, the specular rim and the sheen). A portal sinks the group.      */
 
-  [data-scope="horizon-world"][data-part="glass"] {
+  .hub-scope-horizon-world.hub-part-glass {
     position: absolute;
     transform-origin: 50% 100%;
   }
 
-  [data-scope="horizon-world"][data-part="glass"][hidden],
-  [data-scope="horizon-world"][data-part="frost"][hidden] {
+  .hub-scope-horizon-world.hub-part-glass[hidden],
+  .hub-scope-horizon-world.hub-part-frost[hidden] {
     display: none;
   }
 
-  [data-scope="horizon-world"][data-part="frost"] {
+  .hub-scope-horizon-world.hub-part-frost {
     position: absolute;
     inset: 0;
     width: 100%;
@@ -482,11 +482,11 @@
     border-radius: inherit;
   }
 
-  [data-scope="horizon-world"][data-part="frost"][data-frost="other"] {
+  .hub-scope-horizon-world.hub-part-frost[data-frost="other"] {
     opacity: 0;
   }
 
-  [data-scope="horizon-world"][data-part="pane"] {
+  .hub-scope-horizon-world.hub-part-pane {
     position: absolute;
     inset: 0;
     isolation: isolate;
@@ -495,21 +495,21 @@
     box-shadow: var(--hub-shadow-panel);
   }
 
-  [data-scope="horizon-world"][data-part="pane"][data-pane="stage"] {
+  .hub-scope-horizon-world.hub-part-pane[data-pane="stage"] {
     background: var(--hub-surface-reading);
   }
 
-  [data-scope="horizon-world"][data-part="pane"][data-pane="context"] {
+  .hub-scope-horizon-world.hub-part-pane[data-pane="context"] {
     background: var(--hub-surface-aside);
   }
 
-  [data-scope="horizon-world"][data-part="pane"][data-pane="ornament"] {
+  .hub-scope-horizon-world.hub-part-pane[data-pane="ornament"] {
     background: var(--horizon-glass-ornament);
     box-shadow: var(--hub-shadow-float);
   }
 
   /* .glass::before: the rim, a 1 px gradient border */
-  [data-scope="horizon-world"][data-part="pane"]::before {
+  .hub-scope-horizon-world.hub-part-pane::before {
     content: "";
     position: absolute;
     inset: 0;
@@ -524,7 +524,7 @@
   }
 
   /* .glass::after: the sheen */
-  [data-scope="horizon-world"][data-part="pane"]::after {
+  .hub-scope-horizon-world.hub-part-pane::after {
     content: "";
     position: absolute;
     inset: 0;
@@ -533,14 +533,14 @@
   }
 
   /* The pills carry their own tint and edges (.pill-glass): their glass is frost only. */
-  [data-scope="horizon-world"][data-part="pane"][data-pane="pills"] {
+  .hub-scope-horizon-world.hub-part-pane[data-pane="pills"] {
     display: none;
   }
 
   /* ---------------------------------------------------------------------------------------- */
   /* The top bar (.topbar): pills over the world, where the mockup places them.                 */
 
-  [data-scope="shell"][data-part="titlebar"] {
+  .hub-scope-shell.hub-part-titlebar {
     display: block;
     align-self: start;
     height: var(--hub-layout-chrome-h);
@@ -548,7 +548,7 @@
     background: none;
   }
 
-  [data-scope="shell"][data-part="brand"] {
+  .hub-scope-shell.hub-part-brand {
     position: absolute;
     left: 18px;
     top: 13px;
@@ -562,7 +562,7 @@
     text-shadow: var(--horizon-brand-shadow);
   }
 
-  [data-scope="wordmark"][data-part="root"] {
+  .hub-scope-wordmark.hub-part-root {
     display: flex;
     align-items: center;
     gap: 9px;
@@ -570,30 +570,30 @@
     letter-spacing: 0.01em;
   }
 
-  [data-scope="wordmark"][data-part="mark"] {
+  .hub-scope-wordmark.hub-part-mark {
     flex: none;
     filter: var(--horizon-brand-mark-shadow);
 
-    [data-part="globe"] {
+    .hub-part-globe {
       fill: none;
       stroke: var(--hub-text-primary);
       stroke-width: 1.7;
     }
 
-    [data-part="limb"] {
+    .hub-part-limb {
       fill: none;
       stroke: var(--hub-accent);
       stroke-width: 1.7;
       stroke-linecap: round;
     }
 
-    [data-part="sun"] {
+    .hub-part-sun {
       fill: var(--horizon-sun);
     }
   }
 
   /* .jump: "Jump to..." 214 x 32 at (86, 13) */
-  [data-scope="search-pill"][data-part="root"] {
+  .hub-scope-search-pill.hub-part-root {
     position: absolute;
     left: 86px;
     top: 13px;
@@ -610,26 +610,26 @@
     box-shadow: var(--horizon-pill-edge);
   }
 
-  [data-scope="search-pill"][data-part="root"]:hover {
+  .hub-scope-search-pill.hub-part-root:hover {
     background: var(--horizon-pill-hover);
   }
 
-  [data-scope="search-pill"][data-part="icon"] svg {
+  .hub-scope-search-pill.hub-part-icon svg {
     width: 15px;
     height: 15px;
   }
 
-  [data-scope="search-pill"][data-part="placeholder"] {
+  .hub-scope-search-pill.hub-part-placeholder {
     color: var(--hub-text-secondary);
     font: 400 13px/1.35 var(--hub-font-ui);
   }
 
-  [data-scope="search-pill"][data-part="kbd"] {
+  .hub-scope-search-pill.hub-part-kbd {
     margin-inline-start: auto;
   }
 
   /* "Ctrl K": the keys one Fira space apart */
-  [data-scope="search-pill"] [data-scope="kbd"][data-part="root"] {
+  .hub-scope-search-pill .hub-scope-kbd.hub-part-root {
     display: flex;
     align-items: center;
     gap: 0.6em;
@@ -643,7 +643,7 @@
     box-shadow: none;
   }
 
-  [data-scope="search-pill"] [data-scope="kbd"]:is([data-part="key"], [data-part="separator"]) {
+  .hub-scope-search-pill .hub-scope-kbd:is(.hub-part-key, .hub-part-separator) {
     min-width: 0;
     height: auto;
     padding: 0;
@@ -654,13 +654,13 @@
     box-shadow: none;
   }
 
-  [data-scope="search-pill"] [data-scope="kbd"][data-part="separator"] {
+  .hub-scope-search-pill .hub-scope-kbd.hub-part-separator {
     display: none;
   }
 
   /* .netpill: the status pill at the right, 162 px in: 24 px clear of the 138 px caption buttons
      (the concept's 152 left it against them, T66) */
-  [data-scope="shell"][data-part="status"] {
+  .hub-scope-shell.hub-part-status {
     position: absolute;
     right: 162px;
     top: 13px;
@@ -668,7 +668,7 @@
     height: 32px;
   }
 
-  [data-scope="status-pill"]:is([data-part="root"], [data-part="sizer"]) {
+  .hub-scope-status-pill:is(.hub-part-root, .hub-part-sizer) {
     gap: 8px;
     height: 32px;
     padding: 0 12px 0 11px;
@@ -676,30 +676,30 @@
     font: 400 12px/1.35 var(--hub-font-ui);
   }
 
-  [data-scope="status-pill"][data-part="root"] {
+  .hub-scope-status-pill.hub-part-root {
     color: var(--hub-text-secondary);
     background: var(--hub-surface-chrome);
     box-shadow: var(--horizon-pill-edge);
   }
 
-  [data-scope="status-pill"][data-part="root"]:hover {
+  .hub-scope-status-pill.hub-part-root:hover {
     color: var(--hub-text-primary);
     background: var(--horizon-pill-hover);
   }
 
-  [data-scope="status-pill"][data-part="indicator"] {
+  .hub-scope-status-pill.hub-part-indicator {
     width: 8px;
     height: 8px;
   }
 
-  [data-scope="status-pill"][data-part="dot"] {
+  .hub-scope-status-pill.hub-part-dot {
     width: 8px;
     height: 8px;
     box-shadow: var(--horizon-live-halo);
   }
 
   /* .caption: 46 x 34 caption buttons in the top-right corner */
-  [data-scope="window-controls"][data-part="root"] {
+  .hub-scope-window-controls.hub-part-root {
     position: absolute;
     right: 0;
     top: 0;
@@ -707,12 +707,12 @@
     height: 34px;
   }
 
-  [data-scope="window-controls"]:is([data-part="minimize"], [data-part="maximize"], [data-part="close"]) {
+  .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close) {
     height: 34px;
     color: var(--hub-text-secondary);
   }
 
-  [data-scope="window-controls"]:is([data-part="minimize"], [data-part="maximize"]):hover {
+  .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize):hover {
     color: var(--hub-text-primary);
     background: var(--horizon-caption-hover);
   }
@@ -721,7 +721,7 @@
   /* The arc (.ring, .beacon): the switcher spans the window; each beacon's parts are placed    */
   /* from its pose (SpaceSwitcher's custom properties) and glide on the look's ring spring.     */
 
-  [data-scope="switcher"][data-part="root"] {
+  .hub-scope-switcher.hub-part-root {
     position: absolute;
     left: 0;
     top: 0;
@@ -731,7 +731,7 @@
     min-width: 0;
   }
 
-  [data-scope="switcher"][data-part="list"] {
+  .hub-scope-switcher.hub-part-list {
     position: absolute;
     inset: 0;
     display: block;
@@ -739,11 +739,11 @@
   }
 
   /* While a portal runs, its still copy of the arc stands in for the beacons. */
-  [data-scope="switcher"][data-part="list"][data-portal-hidden] > [data-arc] {
+  .hub-scope-switcher.hub-part-list[data-portal-hidden] > [data-arc] {
     visibility: hidden;
   }
 
-  [data-scope="switcher"][data-part="entry"][data-arc] {
+  .hub-scope-switcher.hub-part-entry[data-arc] {
     --_glide: 630ms var(--horizon-spring-ring);
     position: absolute;
     left: 0;
@@ -756,11 +756,11 @@
   }
 
   /* A beacon beyond reach leaves the keys and presses, not the arc: it fades where it stands. */
-  [data-scope="switcher"][data-part="entry"][data-arc][data-overflow] {
+  .hub-scope-switcher.hub-part-entry[data-arc][data-overflow] {
     visibility: visible;
   }
 
-  [data-scope="switcher"][data-part="entry"][data-arc] > * {
+  .hub-scope-switcher.hub-part-entry[data-arc] > * {
     position: absolute;
     left: 0;
     top: 0;
@@ -770,7 +770,7 @@
   }
 
   /* The lens box: 58 px scaled to the pose's size, centred on the arc. */
-  [data-scope="switcher"][data-part="entry"][data-arc] [data-scope="switcher"][data-part="item"] {
+  .hub-scope-switcher.hub-part-entry[data-arc] .hub-scope-switcher.hub-part-item {
     --_ring: calc(1.5px / var(--hs));
     position: absolute;
     left: 0;
@@ -788,18 +788,18 @@
     cursor: pointer;
   }
 
-  [data-scope="switcher"][data-part="entry"][data-arc]
-    [data-scope="switcher"][data-part="item"]:is(:hover, [aria-current="page"]) {
+  .hub-scope-switcher.hub-part-entry[data-arc]
+    .hub-scope-switcher.hub-part-item:is(:hover, [aria-current="page"]) {
     background: none;
     box-shadow: none;
   }
 
-  [data-scope="switcher"][data-part="entry"][data-arc]
-    [data-scope="switcher"][data-part="item"]:focus-visible {
+  .hub-scope-switcher.hub-part-entry[data-arc]
+    .hub-scope-switcher.hub-part-item:focus-visible {
     outline: none;
   }
 
-  [data-scope="horizon-beacon"][data-part="lens"] {
+  .hub-scope-horizon-beacon.hub-part-lens {
     position: absolute;
     inset: 0;
     display: grid;
@@ -819,7 +819,7 @@
     transition: transform 260ms var(--horizon-spring-lift);
   }
 
-  [data-scope="horizon-beacon"][data-part="lens"]::after {
+  .hub-scope-horizon-beacon.hub-part-lens::after {
     content: "";
     position: absolute;
     inset: 0;
@@ -827,18 +827,18 @@
     background: var(--horizon-lens-gloss);
   }
 
-  [data-scope="switcher"][data-part="item"]:hover [data-scope="horizon-beacon"][data-part="lens"] {
+  .hub-scope-switcher.hub-part-item:hover .hub-scope-horizon-beacon.hub-part-lens {
     transform: scale(1.08) translateY(-1px);
   }
 
-  [data-scope="switcher"][data-part="item"]:focus-visible
-    [data-scope="horizon-beacon"][data-part="lens"] {
+  .hub-scope-switcher.hub-part-item:focus-visible
+    .hub-scope-horizon-beacon.hub-part-lens {
     box-shadow:
       0 0 0 calc(2px / var(--hs)) var(--hub-focus-halo),
       0 0 0 calc(4px / var(--hs)) var(--hub-focus-ring);
   }
 
-  [data-scope="horizon-beacon"][data-part="picture"] {
+  .hub-scope-horizon-beacon.hub-part-picture {
     position: absolute;
     inset: 0;
     width: 100%;
@@ -846,17 +846,17 @@
     object-fit: cover;
   }
 
-  [data-scope="horizon-beacon"][data-part="code"] {
+  .hub-scope-horizon-beacon.hub-part-code {
     font: 700 13px/1 var(--hub-font-ui);
     letter-spacing: 0.02em;
   }
 
-  [data-scope="horizon-beacon"][data-part="lens"][data-glyph] {
+  .hub-scope-horizon-beacon.hub-part-lens[data-glyph] {
     color: var(--hub-text-secondary);
   }
 
   /* .sonar: one ring leaving the beacon when a message arrives in its Space */
-  [data-scope="horizon-beacon"][data-part="sonar"] {
+  .hub-scope-horizon-beacon.hub-part-sonar {
     position: absolute;
     inset: 0;
     border-radius: 50%;
@@ -866,7 +866,7 @@
   }
 
   /* .halo: 260 % of the beacon, lit by the focus */
-  [data-scope="horizon-beacon"][data-part="halo"] {
+  .hub-scope-horizon-beacon.hub-part-halo {
     width: 150.8px;
     height: 150.8px;
     border-radius: 50%;
@@ -877,7 +877,7 @@
   }
 
   /* .orbit: the focused beacon's dashed ring and satellite, 9 px outside the lens */
-  [data-scope="horizon-beacon"][data-part="orbit"] {
+  .hub-scope-horizon-beacon.hub-part-orbit {
     width: 76px;
     height: 76px;
     opacity: var(--act);
@@ -885,7 +885,7 @@
       scale(calc((var(--hs) * 58 + 18) / 76));
     pointer-events: none;
 
-    [data-part="orbit-turn"],
+    .hub-part-orbit-turn,
     svg {
       display: block;
       width: 100%;
@@ -893,7 +893,7 @@
       overflow: visible;
     }
 
-    [data-part="orbit-ring"] {
+    .hub-part-orbit-ring {
       fill: none;
       stroke: var(--hub-accent);
       stroke-width: 1.3;
@@ -901,14 +901,14 @@
       stroke-linecap: round;
     }
 
-    [data-part="orbit-sun"] {
+    .hub-part-orbit-sun {
       fill: var(--horizon-sun);
       filter: drop-shadow(0 0 3px var(--horizon-sun));
     }
   }
 
   /* .blabel: tracked caps under the lens, larger at the focus */
-  [data-scope="horizon-beacon"][data-part="label"] {
+  .hub-scope-horizon-beacon.hub-part-label {
     padding-inline-start: 0.22em;
     color: rgb(var(--horizon-label-ink) / calc(0.9 + var(--act) * 0.1));
     font: 500 calc(10px + var(--act) * 2.5px) / 1.35 "Hub Bahnschrift", "Bahnschrift",
@@ -924,7 +924,7 @@
     pointer-events: none;
   }
 
-  [data-scope="horizon-beacon"][data-part="label"]::before {
+  .hub-scope-horizon-beacon.hub-part-label::before {
     content: "";
     position: absolute;
     inset: -7px -12px;
@@ -934,7 +934,7 @@
   }
 
   /* .bbadge: an ember count on the lens's top-right corner */
-  [data-scope="horizon-beacon"][data-part="badge"] {
+  .hub-scope-horizon-beacon.hub-part-badge {
     min-width: 18px;
     height: 18px;
     padding: 0 5px;
@@ -950,13 +950,13 @@
     pointer-events: none;
   }
 
-  [data-scope="horizon-beacon"][data-part="badge"][data-kind="count"] {
+  .hub-scope-horizon-beacon.hub-part-badge[data-kind="count"] {
     color: var(--hub-surface-overlay-solid);
     background: var(--hub-text-primary);
   }
 
   /* .bvoice: a green disc with audio lines on the lens's bottom-right corner */
-  [data-scope="horizon-beacon"][data-part="voice"] {
+  .hub-scope-horizon-beacon.hub-part-voice {
     display: grid;
     place-items: center;
     width: 17px;
@@ -973,7 +973,7 @@
     pointer-events: none;
   }
 
-  [data-scope="horizon-beacon"][data-part="skeleton"] {
+  .hub-scope-horizon-beacon.hub-part-skeleton {
     width: 58px;
     height: 58px;
     border-radius: 50%;
@@ -981,7 +981,7 @@
     transform: translate(calc(var(--hx) - 29px), calc(var(--hy) - 29px)) scale(var(--hs));
   }
 
-  [data-scope="switcher"][data-part="entry"][data-kind="error"] {
+  .hub-scope-switcher.hub-part-entry[data-kind="error"] {
     position: absolute;
     left: 50%;
     top: 64px;
@@ -991,7 +991,7 @@
   }
 
   /* Create, join and More: glass pills after "Jump to" (.newspace, 32 px, at x 308) */
-  [data-scope="switcher"][data-part="entry"]:is(
+  .hub-scope-switcher.hub-part-entry:is(
       [data-kind="create"],
       [data-kind="join"],
       [data-kind="more"]
@@ -1001,27 +1001,27 @@
     top: 13px;
   }
 
-  [data-scope="switcher"][data-part="entry"][data-kind="join"] {
+  .hub-scope-switcher.hub-part-entry[data-kind="join"] {
     left: 348px;
   }
 
-  [data-scope="switcher"][data-part="entry"][data-kind="more"] {
+  .hub-scope-switcher.hub-part-entry[data-kind="more"] {
     left: 388px;
   }
 
   /* Below 1280 px "Jump to" is its magnifier alone and the pills close up behind it. */
   @container hub-shell (width < 1280px) {
-    [data-scope="search-pill"][data-part="root"] {
+    .hub-scope-search-pill.hub-part-root {
       width: 32px;
       padding: 0;
       justify-content: center;
     }
 
-    [data-scope="search-pill"]:is([data-part="placeholder"], [data-part="kbd"]) {
+    .hub-scope-search-pill:is(.hub-part-placeholder, .hub-part-kbd) {
       display: none;
     }
 
-    [data-scope="switcher"][data-part="entry"]:is(
+    .hub-scope-switcher.hub-part-entry:is(
         [data-kind="create"],
         [data-kind="join"],
         [data-kind="more"]
@@ -1029,22 +1029,22 @@
       left: 126px;
     }
 
-    [data-scope="switcher"][data-part="entry"][data-kind="join"] {
+    .hub-scope-switcher.hub-part-entry[data-kind="join"] {
       left: 166px;
     }
 
-    [data-scope="switcher"][data-part="entry"][data-kind="more"] {
+    .hub-scope-switcher.hub-part-entry[data-kind="more"] {
       left: 206px;
     }
   }
 
   /* Below 900 px the drawer's toggle leads the brand: the pills move one step along. */
   @container hub-shell (width < 900px) {
-    [data-scope="search-pill"][data-part="root"] {
+    .hub-scope-search-pill.hub-part-root {
       left: 126px;
     }
 
-    [data-scope="switcher"][data-part="entry"]:is(
+    .hub-scope-switcher.hub-part-entry:is(
         [data-kind="create"],
         [data-kind="join"],
         [data-kind="more"]
@@ -1052,16 +1052,16 @@
       left: 166px;
     }
 
-    [data-scope="switcher"][data-part="entry"][data-kind="join"] {
+    .hub-scope-switcher.hub-part-entry[data-kind="join"] {
       left: 206px;
     }
 
-    [data-scope="switcher"][data-part="entry"][data-kind="more"] {
+    .hub-scope-switcher.hub-part-entry[data-kind="more"] {
       left: 246px;
     }
   }
 
-  [data-scope="switcher"][data-part="item"][data-pill] {
+  .hub-scope-switcher.hub-part-item[data-pill] {
     position: relative;
     display: grid;
     place-items: center;
@@ -1074,17 +1074,17 @@
     box-shadow: var(--horizon-pill-edge);
   }
 
-  [data-scope="switcher"][data-part="item"][data-pill]:hover {
+  .hub-scope-switcher.hub-part-item[data-pill]:hover {
     background: var(--horizon-pill-hover);
   }
 
-  [data-scope="horizon-beacon"][data-part="more"] {
+  .hub-scope-horizon-beacon.hub-part-more {
     padding: 0 10px;
     font: 600 12px/1 var(--hub-font-ui);
   }
 
-  [data-scope="switcher"][data-part="item"][data-pill]
-    [data-scope="horizon-beacon"][data-part="dot"] {
+  .hub-scope-switcher.hub-part-item[data-pill]
+    .hub-scope-horizon-beacon.hub-part-dot {
     position: absolute;
     top: 0;
     right: -1px;
@@ -1101,7 +1101,7 @@
   /* the labels show and the bar is 170 wide, taking its own column of the layout, so the pane   */
   /* frosts everything the bar holds; below that it is 52 wide, icons with tooltips.             */
 
-  [data-scope="sysnav"][data-part="root"] {
+  .hub-scope-sysnav.hub-part-root {
     position: absolute;
     left: calc(var(--hub-layout-gutter) + 2px);
     top: calc(50cqh - 114px);
@@ -1111,17 +1111,17 @@
     border-radius: 26px;
   }
 
-  [data-scope="sysnav"][data-part="list"] {
+  .hub-scope-sysnav.hub-part-list {
     flex-direction: column;
     align-items: stretch;
     gap: 4px;
   }
 
-  [data-scope="sysnav"][data-part="entry"][data-destination="spaces"] {
+  .hub-scope-sysnav.hub-part-entry[data-destination="spaces"] {
     display: block;
   }
 
-  [data-scope="sysnav"][data-part="item"] {
+  .hub-scope-sysnav.hub-part-item {
     gap: 12px;
     width: calc(var(--_dock-w) - 12px);
     height: 40px;
@@ -1131,45 +1131,45 @@
     white-space: nowrap;
   }
 
-  [data-scope="sysnav"][data-part="item"]:hover {
+  .hub-scope-sysnav.hub-part-item:hover {
     color: var(--hub-text-primary);
     background: var(--hub-surface-hover);
   }
 
-  [data-scope="sysnav"][data-part="item"][aria-current="page"] {
+  .hub-scope-sysnav.hub-part-item[aria-current="page"] {
     color: var(--hub-text-primary);
   }
 
-  [data-scope="sysnav"][data-part="indicator"] {
+  .hub-scope-sysnav.hub-part-indicator {
     border-radius: 20px;
     background: var(--horizon-tab-active);
     box-shadow: var(--horizon-tab-active-edge);
   }
 
-  [data-scope="sysnav"][data-part="icon"] {
+  .hub-scope-sysnav.hub-part-icon {
     flex: none;
   }
 
-  [data-scope="sysnav"][data-part="icon"] svg {
+  .hub-scope-sysnav.hub-part-icon svg {
     width: 19px;
     height: 19px;
   }
 
   /* .tl: the labels, shown from 1440 px (the shell hides them below, `data-sysnav="icons"`) */
-  [data-scope="shell"][data-sysnav="labels"] [data-scope="sysnav"][data-part="label"] {
+  .hub-scope-shell[data-sysnav="labels"] .hub-scope-sysnav.hub-part-label {
     display: block;
     flex: none;
     font: 500 13px/1.35 var(--hub-font-ui);
   }
 
   /* .tcount: an ember count on the icon's corner */
-  [data-scope="shell"] [data-scope="sysnav"][data-part="badge"] {
+  .hub-scope-shell .hub-scope-sysnav.hub-part-badge {
     inset-block-start: 4px;
     inset-inline-start: 23px;
   }
 
-  [data-scope="shell"] [data-scope="sysnav"][data-part="badge"]
-    [data-scope="badge"][data-part="root"] {
+  .hub-scope-shell .hub-scope-sysnav.hub-part-badge
+    .hub-scope-badge.hub-part-root {
     min-inline-size: 16px;
     inline-size: auto;
     block-size: 16px;
@@ -1182,13 +1182,13 @@
   }
 
   /* The count keeps its number without the labels too, as the concept's collapsed bar does. */
-  [data-scope="shell"][data-sysnav="icons"] [data-scope="sysnav"][data-part="badge"]
-    [data-scope="badge"][data-part="label"] {
+  .hub-scope-shell[data-sysnav="icons"] .hub-scope-sysnav.hub-part-badge
+    .hub-scope-badge.hub-part-label {
     display: inline;
   }
 
   /* .tsep: the rule before Settings */
-  [data-scope="sysnav"][data-part="entry"][data-destination="settings"]::before {
+  .hub-scope-sysnav.hub-part-entry[data-destination="settings"]::before {
     content: "";
     display: block;
     height: 1px;
@@ -1199,41 +1199,41 @@
   /* ---------------------------------------------------------------------------------------- */
   /* Regions: content only, over their panes.                                                   */
 
-  [data-scope="shell"][data-part="nav"] {
+  .hub-scope-shell.hub-part-nav {
     border-radius: var(--hub-radius-panel);
   }
 
-  [data-scope="shell"][data-part="nav-surface"] {
+  .hub-scope-shell.hub-part-nav-surface {
     border-radius: var(--hub-radius-panel);
     background: none;
     box-shadow: none;
   }
 
   /* .sb-list: the channels fade 28 px above the footer */
-  [data-scope="shell"][data-part="nav-content"] {
+  .hub-scope-shell.hub-part-nav-content {
     mask-image: linear-gradient(180deg, #000 calc(100% - 28px), transparent);
   }
 
   /* .me and .vdock: the footer's cards 8 px in; the voice dock 8 above the identity card */
-  [data-scope="shell"][data-part="nav-footer"] {
+  .hub-scope-shell.hub-part-nav-footer {
     gap: 8px;
     padding: 0 8px 8px;
   }
 
-  [data-scope="shell"][data-part="stage"] {
+  .hub-scope-shell.hub-part-stage {
     border-radius: var(--hub-radius-stage);
     background: none;
     box-shadow: none;
   }
 
-  [data-scope="shell"][data-part="context"] > [data-scope="sheet"][data-part="content"] {
+  .hub-scope-shell.hub-part-context > .hub-scope-sheet.hub-part-content {
     border-radius: var(--hub-radius-panel);
     background: none;
     box-shadow: none;
   }
 
   /* .me: the identity card, 60 px, radius 20 */
-  [data-scope="identity-strip"][data-part="root"] {
+  .hub-scope-identity-strip.hub-part-root {
     gap: 10px;
     min-height: 60px;
     height: 60px;
@@ -1243,12 +1243,12 @@
     box-shadow: var(--horizon-card-edge), var(--hub-shadow-raised);
   }
 
-  [data-scope="identity-strip"][data-part="root"] > [data-scope="avatar"][data-part="root"] {
+  .hub-scope-identity-strip.hub-part-root > .hub-scope-avatar.hub-part-root {
     width: 36px;
     height: 36px;
   }
 
-  [data-scope="identity-strip"][data-part="presence"] {
+  .hub-scope-identity-strip.hub-part-presence {
     width: 11.8px;
     height: 11.8px;
     margin: 0 -1px -1px 0;
@@ -1256,42 +1256,42 @@
   }
 
   /* Profile and code occupy three compact lines in the identity card. */
-  [data-scope="identity-strip"][data-part="text"] {
+  .hub-scope-identity-strip.hub-part-text {
     grid-template-columns: minmax(0, 1fr);
     align-content: center;
     row-gap: 0;
   }
 
-  [data-scope="identity-strip"][data-part="name"] {
+  .hub-scope-identity-strip.hub-part-name {
     color: var(--hub-text-primary);
     font: 600 14px/18px var(--hub-font-ui);
   }
 
-  [data-scope="identity-strip"][data-part="secondary"] {
+  .hub-scope-identity-strip.hub-part-secondary {
     color: var(--hub-text-tertiary);
     font: 400 12px/16px var(--hub-font-ui);
   }
 
-  [data-scope="identity-strip"][data-part="actions"] {
+  .hub-scope-identity-strip.hub-part-actions {
     gap: 0;
   }
 
-  [data-scope="identity-strip"][data-part="actions"] [data-scope="icon-button"][data-part="root"] {
+  .hub-scope-identity-strip.hub-part-actions .hub-scope-icon-button.hub-part-root {
     width: 32px;
     height: 32px;
     border-radius: 50%;
     color: var(--hub-text-secondary);
   }
 
-  [data-scope="identity-strip"][data-part="actions"]
-    [data-scope="icon-button"][data-part="root"] svg {
+  .hub-scope-identity-strip.hub-part-actions
+    .hub-scope-icon-button.hub-part-root svg {
     width: 18px;
     height: 18px;
   }
 
   /* .av: the person's disc is the pack's art (art/renderAvatar.ts); the initials under it, set as the
      mockup sets them, show only until the art arrives. */
-  [data-scope="avatar"][data-part="root"] {
+  .hub-scope-avatar.hub-part-root {
     background: none;
     color: var(--horizon-initials);
     font-weight: 650;
@@ -1299,16 +1299,16 @@
     box-shadow: var(--horizon-avatar-edge);
   }
 
-  [data-scope="avatar"][data-part="fallback"] {
+  .hub-scope-avatar.hub-part-fallback {
     background: var(--hub-surface-raised);
   }
 
-  [data-scope="avatar"][data-part="root"][data-size="xl"] {
+  .hub-scope-avatar.hub-part-root[data-size="xl"] {
     font-size: 14.4px;
     line-height: 1.35;
   }
 
-  [data-scope="identity-strip"][data-part="root"] > [data-scope="avatar"][data-part="root"] {
+  .hub-scope-identity-strip.hub-part-root > .hub-scope-avatar.hub-part-root {
     font-size: 12.96px;
     line-height: 1.35;
   }
@@ -1318,7 +1318,7 @@
   /* the place line 3 under it, the meta line 8 under that; the list starts 104 down.          */
 
   /* .sb-list starts 104 px down: 16.8 under the header's 87.2. */
-  [data-scope="space-nav"][data-part="header"] {
+  .hub-scope-space-nav.hub-part-header {
     position: relative;
     display: block;
     margin-block-end: 16.8px;
@@ -1326,7 +1326,7 @@
   }
 
   /* The screen's actions stand left of the Space menu, where the mockup's invite button is. */
-  [data-scope="space-nav"][data-part="header"] > [data-scope="space-nav"][data-part="actions"] {
+  .hub-scope-space-nav.hub-part-header > .hub-scope-space-nav.hub-part-actions {
     position: absolute;
     top: 16px;
     right: 44px;
@@ -1337,21 +1337,21 @@
     padding: 0;
   }
 
-  [data-scope="space-nav"][data-part="header"] > [data-scope="space-nav"][data-part="actions"]
-    [data-scope="icon-button"][data-part="root"] {
+  .hub-scope-space-nav.hub-part-header > .hub-scope-space-nav.hub-part-actions
+    .hub-scope-icon-button.hub-part-root {
     width: 30px;
     height: 30px;
     border-radius: 50%;
     color: var(--hub-text-secondary);
   }
 
-  [data-scope="space-nav"][data-part="header"] > [data-scope="space-nav"][data-part="actions"] svg {
+  .hub-scope-space-nav.hub-part-header > .hub-scope-space-nav.hub-part-actions svg {
     width: 17px;
     height: 17px;
   }
 
   /* The screen's member count takes the meta line's start while the header has no counts of its own. */
-  [data-scope="space-nav"][data-part="header"] > [data-scope="space-nav"][data-part="count"] {
+  .hub-scope-space-nav.hub-part-header > .hub-scope-space-nav.hub-part-count {
     position: absolute;
     top: 71px;
     left: 18px;
@@ -1360,18 +1360,18 @@
     font: 400 12px/16px var(--hub-font-ui);
   }
 
-  [data-scope="space-nav"][data-part="header"]:has([data-scope="space-header"][data-part="members"])
-    > [data-scope="space-nav"][data-part="count"] {
+  .hub-scope-space-nav.hub-part-header:has(.hub-scope-space-header.hub-part-members)
+    > .hub-scope-space-nav.hub-part-count {
     display: none;
   }
 
-  [data-scope="space-header"][data-part="root"] {
+  .hub-scope-space-header.hub-part-root {
     display: block;
     min-height: 0;
     padding: 0;
   }
 
-  [data-scope="space-header"][data-part="row"] {
+  .hub-scope-space-header.hub-part-row {
     display: flex;
     align-items: center;
     gap: 2px;
@@ -1379,7 +1379,7 @@
   }
 
   /* The Space menu ends the row (.sb-row .icon-btn.sm) */
-  [data-scope="space-header"][data-part="row"] > [data-scope="icon-button"][data-part="root"] {
+  .hub-scope-space-header.hub-part-row > .hub-scope-icon-button.hub-part-root {
     width: 30px;
     height: 30px;
     padding: 0;
@@ -1388,7 +1388,7 @@
   }
 
   /* A 26 px line leaves the accents their room: no clip box beyond it. */
-  [data-scope="space-header"][data-part="name"] {
+  .hub-scope-space-header.hub-part-name {
     flex: 1;
     min-width: 0;
     /* The room of one screen action (the mockup's invite button) before the menu */
@@ -1400,7 +1400,7 @@
     letter-spacing: -0.012em;
   }
 
-  [data-scope="space-header"][data-part="place"] {
+  .hub-scope-space-header.hub-part-place {
     display: flex;
     align-items: center;
     margin: 3px 0 0;
@@ -1411,11 +1411,11 @@
     white-space: nowrap;
   }
 
-  [data-scope="space-header"][data-part="place"] > [data-part="sep"] {
+  .hub-scope-space-header.hub-part-place > .hub-part-sep {
     white-space: pre;
   }
 
-  [data-scope="space-header"][data-part="state"] {
+  .hub-scope-space-header.hub-part-state {
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -1423,12 +1423,12 @@
     color: var(--hub-text-secondary);
   }
 
-  [data-scope="space-header"][data-part="state"][data-state="error"] {
+  .hub-scope-space-header.hub-part-state[data-state="error"] {
     color: var(--hub-warning-ink);
   }
 
   /* The facts wrap under each other before Retry or "E2EE" would be cut (a refresh error). */
-  [data-scope="space-header"][data-part="meta"] {
+  .hub-scope-space-header.hub-part-meta {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -1439,18 +1439,18 @@
     font: 400 12px/1.35 var(--hub-font-ui);
   }
 
-  [data-scope="space-header"]:is([data-part="online"], [data-part="members"], [data-part="syncing"]) {
+  .hub-scope-space-header:is(.hub-part-online, .hub-part-members, .hub-part-syncing) {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     white-space: nowrap;
   }
 
-  [data-scope="space-header"][data-part="meta"] > [data-part="sep"] {
+  .hub-scope-space-header.hub-part-meta > .hub-part-sep {
     color: var(--hub-text-tertiary);
   }
 
-  [data-scope="space-header"][data-part="dot"] {
+  .hub-scope-space-header.hub-part-dot {
     width: 7px;
     height: 7px;
     border-radius: 50%;
@@ -1458,11 +1458,11 @@
   }
 
   /* .e2e: the shield and "E2EE" at the meta line's end */
-  [data-scope="space-header"][data-part="meta"] > [data-scope="button"][data-part="root"] {
+  .hub-scope-space-header.hub-part-meta > .hub-scope-button.hub-part-root {
     flex: none;
   }
 
-  [data-scope="space-header"][data-part="e2ee"] {
+  .hub-scope-space-header.hub-part-e2ee {
     display: flex;
     flex: none;
     align-items: center;
@@ -1476,7 +1476,7 @@
   /* ---------------------------------------------------------------------------------------- */
   /* The peek (.peek): the hover card steps back, the peek is the card.                        */
 
-  [data-scope="hover-card"][data-part="content"]:has(> [data-scope="space-peek"][data-part="root"]) {
+  .hub-scope-hover-card.hub-part-content:has(> .hub-scope-space-peek.hub-part-root) {
     padding: 0;
     border: 0;
     border-radius: 18px;
@@ -1484,7 +1484,7 @@
     box-shadow: none;
   }
 
-  [data-scope="space-peek"][data-part="root"] {
+  .hub-scope-space-peek.hub-part-root {
     display: block;
     width: 236px;
     padding: 12px;
@@ -1493,13 +1493,13 @@
     box-shadow: var(--hub-shadow-float), var(--horizon-peek-edge);
   }
 
-  [data-scope="space-peek"][data-part="head"] {
+  .hub-scope-space-peek.hub-part-head {
     display: flex;
     align-items: center;
     gap: 10px;
   }
 
-  [data-scope="space-peek"][data-part="lens"] {
+  .hub-scope-space-peek.hub-part-lens {
     position: relative;
     flex: none;
     width: 38px;
@@ -1516,7 +1516,7 @@
     }
   }
 
-  [data-scope="space-peek"][data-part="name"] {
+  .hub-scope-space-peek.hub-part-name {
     margin: 0;
     color: var(--hub-text-primary);
     font: 500 12px/1.2 "Hub Bahnschrift", "Bahnschrift", var(--hub-font-ui);
@@ -1524,13 +1524,13 @@
     text-transform: uppercase;
   }
 
-  [data-scope="space-peek"][data-part="sub"] {
+  .hub-scope-space-peek.hub-part-sub {
     margin: 4px 0 0;
     color: var(--hub-text-secondary);
     font: 400 12px/1.35 var(--hub-font-ui);
   }
 
-  [data-scope="space-peek"][data-part="rows"] {
+  .hub-scope-space-peek.hub-part-rows {
     display: grid;
     gap: 6px;
     margin: 10px 0 0;
@@ -1539,7 +1539,7 @@
     list-style: none;
   }
 
-  [data-scope="space-peek"][data-part="row"] {
+  .hub-scope-space-peek.hub-part-row {
     display: flex;
     align-items: center;
     gap: 7px;
@@ -1552,15 +1552,15 @@
     }
   }
 
-  [data-scope="space-peek"][data-part="row"][data-tone="ember"] svg {
+  .hub-scope-space-peek.hub-part-row[data-tone="ember"] svg {
     color: var(--hub-attention);
   }
 
-  [data-scope="space-peek"][data-part="row"][data-tone="voice"] svg {
+  .hub-scope-space-peek.hub-part-row[data-tone="voice"] svg {
     color: var(--hub-voice-live);
   }
 
-  [data-scope="space-peek"][data-part="hint"] {
+  .hub-scope-space-peek.hub-part-hint {
     margin: 10px 0 0;
     color: var(--hub-text-tertiary);
     font: 500 10.5px/1 var(--hub-font-mono);
@@ -1570,7 +1570,7 @@
   /* ---------------------------------------------------------------------------------------- */
   /* The Network card (.sync) and its mesh.                                                     */
 
-  [data-scope="horizon-network"][data-part="root"] {
+  .hub-scope-horizon-network.hub-part-root {
     display: flex;
     gap: 12px;
     min-height: 128px;
@@ -1580,19 +1580,19 @@
     box-shadow: var(--horizon-sync-rim);
   }
 
-  [data-scope="horizon-network"][data-part="body"] {
+  .hub-scope-horizon-network.hub-part-body {
     flex: 1;
     min-width: 0;
   }
 
-  [data-scope="horizon-network"][data-part="title"] {
+  .hub-scope-horizon-network.hub-part-title {
     margin: 1px 0 6px;
     color: var(--hub-text-primary);
     font: 650 13px/18px var(--hub-font-ui);
     white-space: nowrap;
   }
 
-  [data-scope="horizon-network"][data-part="line"] {
+  .hub-scope-horizon-network.hub-part-line {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -1607,12 +1607,12 @@
     }
   }
 
-  [data-scope="horizon-network"][data-part="line"][data-tone="warn"],
-  [data-scope="horizon-network"][data-part="line"][data-tone="warn"] svg {
+  .hub-scope-horizon-network.hub-part-line[data-tone="warn"],
+  .hub-scope-horizon-network.hub-part-line[data-tone="warn"] svg {
     color: var(--hub-warning);
   }
 
-  [data-scope="horizon-network"][data-part="foot"] {
+  .hub-scope-horizon-network.hub-part-foot {
     display: flex;
     align-items: center;
     gap: 5px;
@@ -1623,7 +1623,7 @@
     white-space: nowrap;
   }
 
-  [data-scope="horizon-mesh"] {
+  .hub-scope-horizon-mesh {
     position: relative;
     flex: none;
     width: 96px;
@@ -1637,57 +1637,57 @@
       overflow: visible;
     }
 
-    [data-part="line"] {
+    .hub-part-line {
       fill: none;
       stroke: var(--hub-accent);
       stroke-opacity: 0.4;
       stroke-width: 1;
     }
 
-    [data-part="line"][data-path="relayed"] {
+    .hub-part-line[data-path="relayed"] {
       stroke: var(--hub-warning);
       stroke-opacity: 0.7;
       stroke-dasharray: 2 3;
     }
 
-    [data-part="line"][data-path="faint"] {
+    .hub-part-line[data-path="faint"] {
       stroke-opacity: 0.22;
       stroke-dasharray: 1 3;
     }
 
-    [data-part="node"] {
+    .hub-part-node {
       fill: var(--horizon-mesh-node);
       stroke: var(--hub-accent);
       stroke-width: 1.4;
     }
 
-    [data-part="node"][data-path="relayed"] {
+    .hub-part-node[data-path="relayed"] {
       fill: var(--horizon-mesh-node-relay);
       stroke: var(--hub-warning);
     }
 
-    [data-part="node"][data-path="faint"] {
+    .hub-part-node[data-path="faint"] {
       stroke-opacity: 0.4;
     }
 
-    [data-part="hub-glow"] {
+    .hub-part-hub-glow {
       fill: var(--horizon-mesh-hub-glow);
     }
 
-    [data-part="hub"] {
+    .hub-part-hub {
       fill: var(--hub-accent);
     }
 
-    [data-part="hub-core"] {
+    .hub-part-hub-core {
       fill: var(--horizon-mesh-hub-core);
     }
 
-    [data-part="lights"] {
+    .hub-part-lights {
       position: absolute;
       inset: 0;
     }
 
-    [data-part="light"] {
+    .hub-part-light {
       position: absolute;
       width: 3.6px;
       height: 3.6px;
@@ -1697,7 +1697,7 @@
       opacity: 0;
     }
 
-    [data-part="light"][data-path="relayed"] {
+    .hub-part-light[data-path="relayed"] {
       background: var(--hub-warning);
     }
   }
@@ -1705,7 +1705,7 @@
   /* ---------------------------------------------------------------------------------------- */
   /* The link map: the mesh grown to a column.                                                  */
 
-  [data-scope="link-map"][data-part="stage"] {
+  .hub-scope-link-map.hub-part-stage {
     position: relative;
     display: block;
     width: 264px;
@@ -1713,48 +1713,48 @@
     margin-inline: auto;
   }
 
-  [data-scope="link-map"][data-part="drawing"] {
+  .hub-scope-link-map.hub-part-drawing {
     width: 264px;
     height: 220px;
     overflow: visible;
   }
 
-  [data-scope="link-map"][data-part="edge"] {
+  .hub-scope-link-map.hub-part-edge {
     fill: none;
     stroke: var(--hub-link-direct);
     stroke-opacity: 0.4;
     stroke-width: 1;
   }
 
-  [data-scope="link-map"][data-part="edge"][data-path="relayed"] {
+  .hub-scope-link-map.hub-part-edge[data-path="relayed"] {
     stroke: var(--hub-link-relay);
     stroke-opacity: 0.7;
     stroke-dasharray: 2 3;
   }
 
-  [data-scope="link-map"][data-part="edge"][data-path="connecting"] {
+  .hub-scope-link-map.hub-part-edge[data-path="connecting"] {
     stroke-opacity: 0.22;
     stroke-dasharray: 1 3;
   }
 
   /* A link that reports no path (a device): a faint neutral line, no atmosphere colour. */
-  [data-scope="link-map"][data-part="edge"][data-path="unknown"] {
+  .hub-scope-link-map.hub-part-edge[data-path="unknown"] {
     stroke: var(--hub-link-unknown);
     stroke-opacity: 0.5;
   }
 
-  [data-scope="link-map"][data-part="node"] {
-    [data-part="disc"] {
+  .hub-scope-link-map.hub-part-node {
+    .hub-part-disc {
       fill: var(--horizon-mesh-node);
       stroke: var(--hub-link-direct);
       stroke-width: 1.4;
     }
 
-    [data-part="glow"] {
+    .hub-part-glow {
       fill: var(--horizon-mesh-hub-glow);
     }
 
-    [data-part="core"] {
+    .hub-part-core {
       fill: var(--horizon-mesh-hub-core);
     }
 
@@ -1764,49 +1764,49 @@
     }
   }
 
-  [data-scope="link-map"][data-part="node"][data-kind="self"] [data-part="disc"] {
+  .hub-scope-link-map.hub-part-node[data-kind="self"] .hub-part-disc {
     fill: var(--hub-accent);
     stroke: none;
   }
 
   /* One of your own devices: ringed in the accent, the colour of you, until its path colours it. */
-  [data-scope="link-map"][data-part="node"][data-kind="device"] [data-part="disc"] {
+  .hub-scope-link-map.hub-part-node[data-kind="device"] .hub-part-disc {
     stroke: var(--hub-accent);
     stroke-width: 2;
   }
 
-  [data-scope="link-map"][data-part="node"][data-path="relayed"] [data-part="disc"] {
+  .hub-scope-link-map.hub-part-node[data-path="relayed"] .hub-part-disc {
     fill: var(--horizon-mesh-node-relay);
     stroke: var(--hub-link-relay);
   }
 
-  [data-scope="link-map"][data-part="node"][data-path="connecting"] [data-part="disc"] {
+  .hub-scope-link-map.hub-part-node[data-path="connecting"] .hub-part-disc {
     stroke-opacity: 0.4;
   }
 
-  [data-scope="link-map"][data-part="node"][data-speaking] [data-part="disc"] {
+  .hub-scope-link-map.hub-part-node[data-speaking] .hub-part-disc {
     stroke: var(--hub-voice-speaking);
     stroke-width: 2;
   }
 
-  [data-scope="link-map"][data-part="node"][data-focused] text {
+  .hub-scope-link-map.hub-part-node[data-focused] text {
     fill: var(--hub-text-primary);
   }
 
   /* A device that is not active, or a peer that just left: dimmed; a conflict wears the danger colour. */
-  [data-scope="link-map"][data-part="node"]:is([data-state="revoked"], [data-state="inactive"]) {
+  .hub-scope-link-map.hub-part-node:is([data-state="revoked"], [data-state="inactive"]) {
     opacity: 0.45;
   }
 
-  [data-scope="link-map"][data-part="node"][data-state="conflict"] [data-part="disc"] {
+  .hub-scope-link-map.hub-part-node[data-state="conflict"] .hub-part-disc {
     stroke: var(--hub-danger);
   }
 
-  [data-scope="link-map"][data-part="lights"] {
+  .hub-scope-link-map.hub-part-lights {
     position: absolute;
     inset: 0;
 
-    [data-part="light"] {
+    .hub-part-light {
       position: absolute;
       width: 3.6px;
       height: 3.6px;
@@ -1816,7 +1816,7 @@
       opacity: 0;
     }
 
-    [data-part="light"][data-path="relayed"] {
+    .hub-part-light[data-path="relayed"] {
       background: var(--hub-link-relay);
     }
   }
@@ -1824,7 +1824,7 @@
   /* ---------------------------------------------------------------------------------------- */
   /* The voice stage floor (.floor-glow, svg.floor).                                            */
 
-  [data-scope="voice-stage-decor"][data-part="root"] {
+  .hub-scope-voice-stage-decor.hub-part-root {
     position: absolute;
     inset: 0;
     overflow: hidden;
@@ -1832,30 +1832,30 @@
     pointer-events: none;
   }
 
-  [data-scope="voice-stage-decor"][data-part="glow"] {
+  .hub-scope-voice-stage-decor.hub-part-glow {
     position: absolute;
     inset: 0;
     background: var(--horizon-floor-glow);
   }
 
-  [data-scope="voice-stage-decor"][data-part="floor"] {
+  .hub-scope-voice-stage-decor.hub-part-floor {
     position: absolute;
     left: 0;
     top: 0;
     width: 776px;
     height: 700px;
 
-    [data-part="line-edge"] {
+    .hub-part-line-edge {
       stop-color: var(--horizon-sun);
       stop-opacity: 0;
     }
 
-    [data-part="line-mid"] {
+    .hub-part-line-mid {
       stop-color: var(--horizon-sun);
       stop-opacity: 0.55;
     }
 
-    [data-part="line"] {
+    .hub-part-line {
       fill: none;
       stroke: url(#horizon-floor-line);
       stroke-width: 1.2;
@@ -1866,15 +1866,15 @@
   /* The speaking ring: 2 px round a listed avatar; on the stage 3 px, 7 px out, with a glow    */
   /* that breathes and a halo that widens.                                                     */
 
-  [data-scope="avatar"][data-part="ring"][data-state="on"] {
+  .hub-scope-avatar.hub-part-ring[data-state="on"] {
     inset: 0;
     border-radius: 50%;
     box-shadow: 0 0 0 2px var(--hub-voice-speaking);
     opacity: 1;
   }
 
-  [data-scope="avatar"][data-part="ring"][data-state="on"]
-    > [data-scope="speaking-ring"][data-part="glow"] {
+  .hub-scope-avatar.hub-part-ring[data-state="on"]
+    > .hub-scope-speaking-ring.hub-part-glow {
     position: absolute;
     inset: -5px;
     z-index: -1;
@@ -1883,20 +1883,20 @@
     opacity: 0.35;
   }
 
-  [data-scope="avatar"][data-part="ring"][data-state="on"][data-stage] {
+  .hub-scope-avatar.hub-part-ring[data-state="on"][data-stage] {
     inset: -7px;
     box-shadow: var(--horizon-speak-ring);
   }
 
-  [data-scope="avatar"][data-part="ring"][data-state="on"][data-stage]
-    > [data-scope="speaking-ring"][data-part="glow"] {
+  .hub-scope-avatar.hub-part-ring[data-state="on"][data-stage]
+    > .hub-scope-speaking-ring.hub-part-glow {
     inset: -19px;
     background: var(--horizon-speak-stage-glow);
     opacity: 0.55;
   }
 
-  [data-scope="avatar"][data-part="ring"][data-state="on"][data-stage]
-    > [data-scope="speaking-ring"][data-part="halo"] {
+  .hub-scope-avatar.hub-part-ring[data-state="on"][data-stage]
+    > .hub-scope-speaking-ring.hub-part-halo {
     position: absolute;
     inset: 0;
     border-radius: 50%;
@@ -1904,7 +1904,7 @@
     opacity: 0;
   }
 
-  [data-scope="avatar"][data-part="ring"][data-state="off"] > * {
+  .hub-scope-avatar.hub-part-ring[data-state="off"] > * {
     display: none;
   }
 
@@ -1912,7 +1912,7 @@
   /* Delivery ticks (.tick), the arrival (.arrive), the channel start, the frame.               */
 
   /* The two strokes stacked in one 16 px box; delivered, the first stands 2 units back */
-  span[data-scope="delivery-tick"][data-part="glyph"] {
+  span.hub-scope-delivery-tick.hub-part-glyph {
     display: inline-grid;
     width: 16px;
     height: 16px;
@@ -1925,24 +1925,24 @@
     }
   }
 
-  [data-scope="delivery-tick"][data-part="glyph"][data-state="delivered"] [data-part="first"] {
+  .hub-scope-delivery-tick.hub-part-glyph[data-state="delivered"] .hub-part-first {
     transform: translateX(-1.33px);
   }
 
-  [data-scope="horizon-arrival"][data-part="layer"] {
+  .hub-scope-horizon-arrival.hub-part-layer {
     position: absolute;
     inset: 0;
     overflow: hidden;
     border-radius: var(--horizon-radius-message);
     pointer-events: none;
 
-    [data-part="tint"] {
+    .hub-part-tint {
       position: absolute;
       inset: 0;
       background: var(--horizon-arrival-tint);
     }
 
-    [data-part="sweep"] {
+    .hub-part-sweep {
       position: absolute;
       left: 0;
       top: 0;
@@ -1953,13 +1953,13 @@
     }
   }
 
-  [data-scope="channel-start"][data-part="root"] {
+  .hub-scope-channel-start.hub-part-root {
     display: grid;
     justify-items: start;
     gap: 8px;
   }
 
-  [data-scope="channel-start"][data-part="motif"] {
+  .hub-scope-channel-start.hub-part-motif {
     position: relative;
     display: block;
     width: 120px;
@@ -1973,7 +1973,7 @@
       overflow: visible;
     }
 
-    [data-part="limb"] {
+    .hub-part-limb {
       fill: none;
       stroke: var(--horizon-sun);
       stroke-width: 1.2;
@@ -1981,7 +1981,7 @@
     }
   }
 
-  [data-scope="channel-start"][data-part="beacon"] {
+  .hub-scope-channel-start.hub-part-beacon {
     position: absolute;
     left: 45px;
     top: -4px;
@@ -1999,11 +1999,11 @@
     }
   }
 
-  [data-scope="frame"][data-part="root"]:has(> [data-scope="frame"][data-part="rim"]) {
+  .hub-scope-frame.hub-part-root:has(> .hub-scope-frame.hub-part-rim) {
     position: relative;
   }
 
-  [data-scope="frame"][data-part="rim"] {
+  .hub-scope-frame.hub-part-rim {
     position: absolute;
     inset: 0;
     padding: 1px;
@@ -2016,7 +2016,7 @@
     pointer-events: none;
   }
 
-  [data-scope="empty-art"][data-part="image"] {
+  .hub-scope-empty-art.hub-part-image {
     display: block;
     width: 100%;
     height: 100%;
@@ -2027,7 +2027,7 @@
 
   /* The band, and over its foot, on the readability gradient: the artwork's name and
      coordinates, your avatar, the greeting and Edit profile. */
-  [data-scope="home-hero"][data-part="root"] {
+  .hub-scope-home-hero.hub-part-root {
     position: relative;
     display: block;
     min-height: 0;
@@ -2035,7 +2035,7 @@
     border-radius: 26px;
   }
 
-  [data-scope="home-hero"][data-part="art"] {
+  .hub-scope-home-hero.hub-part-art {
     position: relative;
     inset: auto;
     z-index: auto;
@@ -2045,7 +2045,7 @@
     background: var(--horizon-world);
   }
 
-  [data-scope="home-hero"][data-part="art"]::after {
+  .hub-scope-home-hero.hub-part-art::after {
     content: "";
     position: absolute;
     inset: 40% 0 0;
@@ -2053,7 +2053,7 @@
     pointer-events: none;
   }
 
-  [data-scope="home-hero"][data-part="content"] {
+  .hub-scope-home-hero.hub-part-content {
     position: absolute;
     inset-inline: 0;
     inset-block-end: 0;
@@ -2064,17 +2064,17 @@
     padding: var(--hub-space-4) var(--hub-space-6) var(--hub-space-5);
   }
 
-  [data-scope="home-hero"][data-part="greeting"] {
+  .hub-scope-home-hero.hub-part-greeting {
     color: var(--hub-text-on-art);
     text-shadow: var(--hub-text-on-art-shadow);
   }
 
-  [data-scope="home-hero"][data-part="status"] {
+  .hub-scope-home-hero.hub-part-status {
     color: var(--hub-text-on-art);
     opacity: 0.86;
   }
 
-  [data-scope="home-hero"][data-part="world"] {
+  .hub-scope-home-hero.hub-part-world {
     position: absolute;
     inset: 0;
     width: 100%;
@@ -2082,19 +2082,19 @@
   }
 
   /* The limb's apex (y 50 in its drawing) on the band's horizon, 132 px down. */
-  [data-scope="home-hero"][data-part="horizon"] {
+  .hub-scope-home-hero.hub-part-horizon {
     position: absolute;
     inset: 0;
     transform: translateY(82px);
   }
 
-  [data-scope="home-hero"][data-part="shade"] {
+  .hub-scope-home-hero.hub-part-shade {
     position: absolute;
     inset: 0;
     background: var(--horizon-atmo);
   }
 
-  [data-scope="home-hero"][data-part="place"] {
+  .hub-scope-home-hero.hub-part-place {
     grid-area: place;
     margin: 0;
     color: var(--hub-text-on-art);
@@ -2104,12 +2104,12 @@
     text-transform: uppercase;
   }
 
-  [data-scope="onboarding-stage"][data-part="backdrop"] {
+  .hub-scope-onboarding-stage.hub-part-backdrop {
     overflow: hidden;
     background: var(--horizon-world);
   }
 
-  [data-scope="onboarding-stage"][data-part="world"] {
+  .hub-scope-onboarding-stage.hub-part-world {
     position: absolute;
     left: 0;
     top: -96px;
@@ -2117,7 +2117,7 @@
     height: calc(100% + 160px);
   }
 
-  [data-scope="onboarding-stage"][data-part="horizon"] {
+  .hub-scope-onboarding-stage.hub-part-horizon {
     position: absolute;
     inset: 0;
     transform: translateY(var(--horizon-stage-shift));
@@ -2127,35 +2127,35 @@
   /* Through a portal: the destination's window slides with the seam, its edge soft over 92 px;  */
   /* the live arc and ornament wait unseen while their still copies move.                      */
 
-  [data-scope="horizon-world"][data-part="window"] {
+  .hub-scope-horizon-world.hub-part-window {
     transform-origin: 0 0;
   }
 
-  [data-scope="horizon-world"][data-part="window"][data-edge="start"] {
+  .hub-scope-horizon-world.hub-part-window[data-edge="start"] {
     mask-image: linear-gradient(90deg, transparent 0, #000 92px);
   }
 
-  [data-scope="horizon-world"][data-part="window"][data-edge="end"] {
+  .hub-scope-horizon-world.hub-part-window[data-edge="end"] {
     mask-image: linear-gradient(270deg, transparent 0, #000 92px);
   }
 
-  [data-scope="sysnav"][data-part="root"][data-portal-hidden] {
+  .hub-scope-sysnav.hub-part-root[data-portal-hidden] {
     visibility: hidden;
   }
 
-  [data-scope="horizon-portal"]:is([data-part="copies"], [data-part="ring"]) {
+  .hub-scope-horizon-portal:is(.hub-part-copies, .hub-part-ring) {
     width: 100vw;
     height: 100vh;
     pointer-events: none;
   }
 
-  [data-scope="shell"][data-part="portal-copy"] {
+  .hub-scope-shell.hub-part-portal-copy {
     position: absolute;
     inset: 0;
   }
 
   /* A beacon's copy: the lens, badge and voice disc in one body, its origin the arc's own */
-  [data-scope="switcher"][data-part="entry"][data-arc] > [data-part="ring-body"] {
+  .hub-scope-switcher.hub-part-entry[data-arc] > .hub-part-ring-body {
     width: 0;
     height: 0;
     transform-origin: 0 0;
@@ -2168,31 +2168,31 @@
   }
 
   /* The nav's still copy carries its header and channels; the footer stays live. */
-  [data-portal-copy="nav"] :is([data-part="nav-footer"], [data-part="nav-surface"]) {
+  [data-portal-copy="nav"] :is(.hub-part-nav-footer, .hub-part-nav-surface) {
     visibility: hidden;
   }
 
-  [data-scope="horizon-portal"]:is([data-part="peer-halo"], [data-part="peer-ring"]) {
+  .hub-scope-horizon-portal:is(.hub-part-peer-halo, .hub-part-peer-ring) {
     border-radius: 50%;
     pointer-events: none;
   }
 
-  [data-scope="horizon-portal"][data-part="peer-halo"] {
+  .hub-scope-horizon-portal.hub-part-peer-halo {
     z-index: -1;
     background: var(--horizon-beacon-halo);
   }
 
-  [data-scope="horizon-portal"][data-part="peer-ring"] {
+  .hub-scope-horizon-portal.hub-part-peer-ring {
     box-shadow: 0 0 0 1.5px var(--hub-accent);
   }
 
-  [data-scope="horizon-portal"][data-part="switch-accent"] {
+  .hub-scope-horizon-portal.hub-part-switch-accent {
     position: fixed;
     inset: 0;
     overflow: hidden;
     pointer-events: none;
 
-    [data-part="seam"] {
+    .hub-part-seam {
       position: absolute;
       left: 0;
       top: 0;
@@ -2201,7 +2201,7 @@
       mix-blend-mode: screen;
     }
 
-    [data-part="beam"] {
+    .hub-part-beam {
       position: absolute;
       left: -170px;
       top: 0;
@@ -2211,7 +2211,7 @@
       mask-image: var(--horizon-seam-beam-mask);
     }
 
-    [data-part="core"] {
+    .hub-part-core {
       position: absolute;
       left: -1px;
       top: 0;
@@ -2226,20 +2226,20 @@
   /* The portal's layers (portal/spacePortal.ts): the seam of light (the one screen layer) and  */
   /* the title card; the arc's and the content's still copies take the live parts' styles.     */
 
-  [data-scope="horizon-portal"][data-part="seam"] {
+  .hub-scope-horizon-portal.hub-part-seam {
     width: 100vw;
     height: 100vh;
     overflow: hidden;
     mix-blend-mode: screen;
     pointer-events: none;
 
-    [data-part] {
+    .hub-has-part {
       position: absolute;
       left: 0;
       top: 0;
     }
 
-    [data-part="beam"] {
+    .hub-part-beam {
       left: -170px;
       top: -40px;
       width: 340px;
@@ -2249,7 +2249,7 @@
       mask-image: var(--horizon-seam-beam-mask);
     }
 
-    [data-part="core"] {
+    .hub-part-core {
       left: -1px;
       width: 2px;
       height: 100vh;
@@ -2258,7 +2258,7 @@
       box-shadow: var(--horizon-seam-core-glow);
     }
 
-    [data-part="flare"] {
+    .hub-part-flare {
       left: -130px;
       top: -130px;
       width: 260px;
@@ -2267,7 +2267,7 @@
       background: var(--horizon-seam-flare);
     }
 
-    [data-part="streak"] {
+    .hub-part-streak {
       left: -520px;
       top: -6px;
       width: 1040px;
@@ -2276,7 +2276,7 @@
       background: var(--horizon-seam-streak);
     }
 
-    [data-part="rays"] {
+    .hub-part-rays {
       left: -300px;
       top: -300px;
       width: 600px;
@@ -2286,7 +2286,7 @@
       mask-image: var(--horizon-seam-rays-mask);
     }
 
-    [data-part="sparks"] {
+    .hub-part-sparks {
       left: -60px;
       top: 80px;
       width: 120px;
@@ -2297,14 +2297,14 @@
     }
   }
 
-  [data-scope="horizon-portal"][data-part="title"] {
+  .hub-scope-horizon-portal.hub-part-title {
     width: 776px;
     color: var(--hub-text-primary);
     font: 400 14px/1.35 var(--hub-font-ui);
     text-align: center;
     pointer-events: none;
 
-    [data-part="veil"] {
+    .hub-part-veil {
       position: absolute;
       left: 50%;
       top: 50%;
@@ -2315,7 +2315,7 @@
       background: var(--horizon-title-veil);
     }
 
-    [data-part="kicker"] {
+    .hub-part-kicker {
       display: inline-flex;
       align-items: center;
       gap: 12px;
@@ -2326,11 +2326,11 @@
       text-shadow: var(--horizon-title-shadow);
     }
 
-    [data-part="arrow"] {
+    .hub-part-arrow {
       color: var(--horizon-sun);
     }
 
-    [data-part="name"] {
+    .hub-part-name {
       margin-top: 16px;
       padding-inline-start: 0.3em;
       color: var(--horizon-title-name);
@@ -2342,19 +2342,19 @@
       white-space: nowrap;
     }
 
-    [data-part="name"] > span {
+    .hub-part-name > span {
       display: inline-block;
     }
 
-    [data-part="name"][data-length="long"] {
+    .hub-part-name[data-length="long"] {
       font-size: 48px;
     }
 
-    [data-part="name"][data-length="longer"] {
+    .hub-part-name[data-length="longer"] {
       font-size: 34px;
     }
 
-    [data-part="facts"] {
+    .hub-part-facts {
       margin-top: 16px;
       color: var(--hub-text-primary);
       font: 400 12.5px/1 var(--hub-font-mono);
@@ -2368,28 +2368,28 @@
 /* ------------------------------------------------------------------------------------------ */
 /* Materials: tinted glass has no frost (the tint thickens); solid glass is opaque.             */
 
-:root[data-hub-material="tinted"].hub-exp-horizon [data-scope="horizon-world"][data-part="pane"] {
+:root[data-hub-material="tinted"].hub-exp-horizon .hub-scope-horizon-world.hub-part-pane {
   background: var(--hub-surface-overlay);
 }
 
 :root[data-hub-material="solid"].hub-exp-horizon {
-  [data-scope="horizon-world"][data-part="pane"] {
+  .hub-scope-horizon-world.hub-part-pane {
     background: var(--hub-surface-nav-solid);
   }
 
-  [data-scope="horizon-world"][data-part="pane"][data-pane="stage"] {
+  .hub-scope-horizon-world.hub-part-pane[data-pane="stage"] {
     background: var(--hub-surface-reading-solid);
   }
 
-  [data-scope="horizon-world"][data-part="pane"][data-pane="context"] {
+  .hub-scope-horizon-world.hub-part-pane[data-pane="context"] {
     background: var(--hub-surface-aside-solid);
   }
 
-  [data-scope="horizon-world"][data-part="pane"][data-pane="ornament"],
+  .hub-scope-horizon-world.hub-part-pane[data-pane="ornament"],
   :is(
-      [data-scope="search-pill"][data-part="root"],
-      [data-scope="status-pill"][data-part="root"],
-      [data-scope="switcher"][data-part="item"][data-pill]
+      .hub-scope-search-pill.hub-part-root,
+      .hub-scope-status-pill.hub-part-root,
+      .hub-scope-switcher.hub-part-item[data-pill]
     ) {
     background: var(--hub-surface-chrome-solid);
   }
@@ -2397,10 +2397,10 @@
 
 /* Reduced motion: beacons move at once; functional state still shows. */
 :root[data-hub-motion="reduced"].hub-exp-horizon {
-  [data-scope="switcher"][data-part="entry"][data-arc],
-  [data-scope="switcher"][data-part="entry"][data-arc] > *,
-  [data-scope="switcher"][data-part="entry"][data-arc] [data-scope="switcher"][data-part="item"],
-  [data-scope="horizon-beacon"][data-part="lens"] {
+  .hub-scope-switcher.hub-part-entry[data-arc],
+  .hub-scope-switcher.hub-part-entry[data-arc] > *,
+  .hub-scope-switcher.hub-part-entry[data-arc] .hub-scope-switcher.hub-part-item,
+  .hub-scope-horizon-beacon.hub-part-lens {
     transition-duration: 1ms;
   }
 }
@@ -2408,30 +2408,30 @@
 /* Forced colours: the world and its glass go; every surface takes the system's colours. */
 @media (forced-colors: active) {
   .hub-exp-horizon {
-    [data-scope="world"][data-part="root"] {
+    .hub-scope-world.hub-part-root {
       display: none;
     }
 
     :is(
-        [data-scope="shell"]:is([data-part="nav"], [data-part="stage"]),
-        [data-scope="shell"][data-part="context"] > [data-scope="sheet"][data-part="content"],
-        [data-scope="sysnav"][data-part="root"],
-        [data-scope="search-pill"][data-part="root"],
-        [data-scope="status-pill"][data-part="root"],
-        [data-scope="switcher"][data-part="item"][data-pill],
-        [data-scope="space-peek"][data-part="root"],
-        [data-scope="horizon-network"][data-part="root"]
+        .hub-scope-shell:is(.hub-part-nav, .hub-part-stage),
+        .hub-scope-shell.hub-part-context > .hub-scope-sheet.hub-part-content,
+        .hub-scope-sysnav.hub-part-root,
+        .hub-scope-search-pill.hub-part-root,
+        .hub-scope-status-pill.hub-part-root,
+        .hub-scope-switcher.hub-part-item[data-pill],
+        .hub-scope-space-peek.hub-part-root,
+        .hub-scope-horizon-network.hub-part-root
       ) {
       border: 1px solid CanvasText;
       background: Canvas;
     }
 
-    [data-scope="horizon-beacon"][data-part="lens"] {
+    .hub-scope-horizon-beacon.hub-part-lens {
       border: 1px solid CanvasText;
     }
 
-    [data-scope="horizon-beacon"]:is([data-part="halo"], [data-part="orbit"]),
-    [data-scope="horizon-beacon"][data-part="label"]::before {
+    .hub-scope-horizon-beacon:is(.hub-part-halo, .hub-part-orbit),
+    .hub-scope-horizon-beacon.hub-part-label::before {
       display: none;
     }
   }

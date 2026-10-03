@@ -25,6 +25,7 @@ export function DmPendingFiles({
       aria-label={messages.dmFiles.pendingFilesLabel}
       data-scope="dm-pending-files"
       data-part="root"
+      className="hub-has-scope hub-scope-dm-pending-files hub-has-part hub-part-root"
     >
       {files.map((file) => {
         const kind = scopedFileKind(file.fileName, file.mediaType);
@@ -35,6 +36,7 @@ export function DmPendingFiles({
             data-part="root"
             data-attachment-state={failed ? "failed" : "pending"}
             data-kind={kind.toLowerCase()}
+            className="hub-has-scope hub-scope-space-attachment hub-has-part hub-part-root"
           >
             <HubAttachmentCard
               name={file.fileName}

@@ -22,26 +22,26 @@
    code sits on paper. */
 
 .hub-exp-sky {
-  [data-scope="button"][data-part="root"][data-variant="primary"] {
+  .hub-scope-button.hub-part-root[data-variant="primary"] {
     transition:
       color var(--hub-motion-control) var(--hub-ease-standard),
       transform var(--hub-motion-micro) var(--hub-ease-standard);
   }
-  [data-scope="button"][data-part="root"][data-variant="primary"]:hover:not([aria-disabled="true"]) {
+  .hub-scope-button.hub-part-root[data-variant="primary"]:hover:not([aria-disabled="true"]) {
     transform: translateY(calc(-1px * var(--hub-button-travel, 1)));
   }
-  [data-scope="button"][data-part="root"][data-variant="primary"]:active:not([aria-disabled="true"]) {
+  .hub-scope-button.hub-part-root[data-variant="primary"]:active:not([aria-disabled="true"]) {
     transform: scale(var(--hub-press-scale));
   }
-  [data-scope="badge"][data-part="root"][data-kind="attention"] {
+  .hub-scope-badge.hub-part-root[data-kind="attention"] {
     box-shadow: 0 0 0 2px var(--hub-surface-raised);
   }
-  [data-scope="stepper"][data-part="step"]:not(:last-child)::after {
+  .hub-scope-stepper.hub-part-step:not(:last-child)::after {
     content: "";
     inline-size: var(--hub-space-6);
     border-block-start: 1px dashed var(--hub-line-strong);
   }
-  [data-scope="qr-frame"][data-part="root"] {
+  .hub-scope-qr-frame.hub-part-root {
     padding: var(--hub-space-3);
     border-radius: var(--hub-radius-lg);
   }
@@ -54,7 +54,7 @@
    is stations on a line; dividers are the transit line. */
 
 .hub-exp-night {
-  [data-scope="button"][data-part="root"][data-variant="primary"]::after {
+  .hub-scope-button.hub-part-root[data-variant="primary"]::after {
     content: "";
     position: absolute;
     inset: 0;
@@ -65,37 +65,37 @@
     pointer-events: none;
     transition: opacity var(--hub-motion-control) var(--hub-ease-standard);
   }
-  [data-scope="button"][data-part="root"][data-variant="primary"]:hover:not([aria-disabled="true"])::after {
+  .hub-scope-button.hub-part-root[data-variant="primary"]:hover:not([aria-disabled="true"])::after {
     opacity: 1;
   }
-  [data-scope="icon-button"][data-part="root"]:hover:not(:disabled)::before {
+  .hub-scope-icon-button.hub-part-root:hover:not(:disabled)::before {
     box-shadow: inset 0 0 0 1px var(--hub-line-default);
   }
-  [data-scope="segmented"][data-part="indicator"] {
+  .hub-scope-segmented.hub-part-indicator {
     inset-block-start: auto;
     block-size: 2px;
     border-radius: 0;
     background: var(--hub-line-accent);
     box-shadow: none;
   }
-  [data-scope="slider"][data-part="thumb"] {
+  .hub-scope-slider.hub-part-thumb {
     box-shadow: var(--hub-slider-thumb-edge), var(--hub-glow-accent);
   }
-  [data-scope="stepper"][data-part="marker"] {
+  .hub-scope-stepper.hub-part-marker {
     inline-size: var(--hub-space-2-5);
     block-size: var(--hub-space-2-5);
     background: var(--hub-surface-raised);
     box-shadow: inset 0 0 0 2px currentColor;
   }
-  [data-scope="stepper"][data-part="step"][data-state="done"] [data-part="marker"] {
+  .hub-scope-stepper.hub-part-step[data-state="done"] .hub-part-marker {
     background: currentColor;
   }
-  [data-scope="stepper"][data-part="step"]:not(:last-child)::after {
+  .hub-scope-stepper.hub-part-step:not(:last-child)::after {
     content: "";
     inline-size: var(--hub-space-6);
     border-block-start: 2px solid var(--hub-line-accent);
   }
-  hr[data-scope="divider"][data-part="root"] {
+  hr.hub-scope-divider.hub-part-root {
     border-block-start: 2px solid var(--hub-line-accent);
   }
 }
@@ -105,15 +105,15 @@
    f-stop ticks. */
 
 .hub-exp-lens {
-  [data-scope="icon-button"][data-part="root"]:hover:not(:disabled)::before {
+  .hub-scope-icon-button.hub-part-root:hover:not(:disabled)::before {
     box-shadow: inset 0 0 0 1px var(--hub-line-default);
   }
-  [data-scope="stepper"][data-part="marker"] {
+  .hub-scope-stepper.hub-part-marker {
     inline-size: 2px;
     block-size: var(--hub-space-2-5);
     border-radius: 0;
   }
-  [data-scope="stepper"][data-part="step"][data-state="current"] [data-part="marker"] {
+  .hub-scope-stepper.hub-part-step[data-state="current"] .hub-part-marker {
     block-size: var(--hub-space-4);
     background: var(--hub-accent);
   }
@@ -124,12 +124,12 @@
    beacons, the current one haloed. */
 
 .hub-exp-horizon {
-  [data-scope="button"][data-part="root"][data-variant="primary"]::before {
+  .hub-scope-button.hub-part-root[data-variant="primary"]::before {
     box-shadow: var(--hub-rim);
   }
   /* Text fields are glass pills; the boundary edge and the focus ring follow the pill (4.7).
      Search fields keep the shapes their screens' skins give them. */
-  :is([data-scope="text-field"], [data-scope="secret-field"])[data-part="control"] {
+  :is(.hub-scope-text-field, .hub-scope-secret-field).hub-part-control {
     --hub-field-padding-lg: var(--hub-space-5);
     padding-inline: var(--hub-space-4);
 
@@ -137,10 +137,10 @@
       border-radius: var(--hub-radius-pill);
     }
   }
-  :is([data-scope="text-field"], [data-scope="secret-field"])[data-part="control"][data-size="lg"] {
+  :is(.hub-scope-text-field, .hub-scope-secret-field).hub-part-control[data-size="lg"] {
     padding-inline: var(--hub-field-padding-lg);
   }
-  [data-scope="stepper"][data-part="step"][data-state="current"] [data-part="marker"] {
+  .hub-scope-stepper.hub-part-step[data-state="current"] .hub-part-marker {
     background: var(--hub-accent);
     box-shadow: 0 0 0 3px var(--hub-accent-soft);
   }
@@ -156,12 +156,12 @@
 
 .hub-exp-pixel {
   :is(
-      [data-scope="text-field"],
-      [data-scope="secret-field"],
-      [data-scope="search-field"],
-      [data-scope="number-field"],
-      [data-scope="text-area"]
-    )[data-part="control"] {
+      .hub-scope-text-field,
+      .hub-scope-secret-field,
+      .hub-scope-search-field,
+      .hub-scope-number-field,
+      .hub-scope-text-area
+    ).hub-part-control {
     --_frame: var(--hub-field-edge, var(--hub-check-border));
 
     &::before,
@@ -176,39 +176,39 @@
       --_frame: var(--hub-danger);
     }
   }
-  [data-scope="field"][data-part="control"] > :is(input, textarea, select):not([data-part]) {
+  .hub-scope-field.hub-part-control > :is(input, textarea, select):not(.hub-has-part) {
     box-shadow: inset 0 0 0 var(--hub-px) var(--hub-field-edge, var(--hub-check-border));
   }
-  [data-scope="field"][data-part="root"][data-invalid] [data-part="control"] > :is(input, textarea, select):not([data-part]) {
+  .hub-scope-field.hub-part-root[data-invalid] .hub-part-control > :is(input, textarea, select):not(.hub-has-part) {
     box-shadow: inset 0 0 0 var(--hub-px) var(--hub-danger);
   }
-  [data-scope="field"][data-part="control"] > :is(input, textarea, select):not([data-part]):focus-visible {
+  .hub-scope-field.hub-part-control > :is(input, textarea, select):not(.hub-has-part):focus-visible {
     box-shadow: inset 0 0 0 var(--hub-px) var(--hub-accent);
   }
 
-  [data-scope="button"][data-part="root"]:is([data-variant="secondary"], [data-variant="danger"])::before {
+  .hub-scope-button.hub-part-root:is([data-variant="secondary"], [data-variant="danger"])::before {
     box-shadow: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
   }
-  [data-scope="button"][data-part="root"][data-variant="primary"] {
+  .hub-scope-button.hub-part-root[data-variant="primary"] {
     transition:
       color var(--hub-motion-control) var(--hub-ease-standard),
       transform var(--hub-motion-micro) var(--hub-motion-quantize);
   }
-  [data-scope="button"][data-part="root"][data-variant="primary"]::before {
+  .hub-scope-button.hub-part-root[data-variant="primary"]::before {
     box-shadow:
       inset 0 0 0 var(--hub-px) var(--hub-line-strong),
       0 calc(var(--hub-px) * 2) 0 0 var(--hub-line-strong);
   }
-  [data-scope="button"][data-part="root"][data-variant="primary"]:hover:not([aria-disabled="true"]) {
+  .hub-scope-button.hub-part-root[data-variant="primary"]:hover:not([aria-disabled="true"]) {
     transform: translateY(calc(var(--hub-px) * -1 * var(--hub-button-travel, 1)));
   }
-  [data-scope="button"][data-part="root"][data-variant="primary"]:active:not([aria-disabled="true"]) {
+  .hub-scope-button.hub-part-root[data-variant="primary"]:active:not([aria-disabled="true"]) {
     transform: translateY(calc(var(--hub-px) * var(--hub-button-travel, 1)));
   }
-  [data-scope="button"][data-part="root"][data-variant="primary"]:active:not([aria-disabled="true"])::before {
+  .hub-scope-button.hub-part-root[data-variant="primary"]:active:not([aria-disabled="true"])::before {
     box-shadow: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
   }
-  [data-scope="button"][data-part="root"][data-variant="ghost"]:hover:not([aria-disabled="true"])::before {
+  .hub-scope-button.hub-part-root[data-variant="ghost"]:hover:not([aria-disabled="true"])::before {
     clip-path: polygon(
       var(--hub-px) 0,
       calc(100% - var(--hub-px)) 0,
@@ -224,14 +224,14 @@
       var(--hub-px) var(--hub-px)
     );
   }
-  [data-scope="icon-button"][data-part="root"]:is(:hover:not(:disabled), [data-pressed])::before {
+  .hub-scope-icon-button.hub-part-root:is(:hover:not(:disabled), [data-pressed])::before {
     box-shadow: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
   }
 
-  [data-scope="choice-cards"][data-part="item"],
-  [data-scope="callout"][data-part="root"],
-  [data-scope="surface"][data-part="root"][data-material="raised"],
-  [data-scope="qr-frame"][data-part="root"] {
+  .hub-scope-choice-cards.hub-part-item,
+  .hub-scope-callout.hub-part-root,
+  .hub-scope-surface.hub-part-root[data-material="raised"],
+  .hub-scope-qr-frame.hub-part-root {
     box-shadow:
       inset 0 0 0 var(--hub-px) var(--hub-line-strong),
       0 calc(var(--hub-px) * 2) 0 0 var(--hub-line-strong);
@@ -239,40 +239,40 @@
 
   /* 16 px framed squares; a square switch with a framed thumb that moves in
      two steps; a segmented (stepped) slider track with a framed thumb. */
-  [data-scope="checkbox"][data-part="control"] {
+  .hub-scope-checkbox.hub-part-control {
     box-shadow: inset 0 0 0 var(--hub-px) var(--hub-check-border);
   }
-  [data-scope="checkbox"][data-part="root"]:is([data-state="checked"], [data-state="indeterminate"]) [data-part="control"] {
+  .hub-scope-checkbox.hub-part-root:is([data-state="checked"], [data-state="indeterminate"]) .hub-part-control {
     box-shadow: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
   }
-  [data-scope="switch"][data-part="track"] {
+  .hub-scope-switch.hub-part-track {
     box-shadow: inset 0 0 0 var(--hub-px) var(--hub-switch-edge);
   }
-  [data-scope="switch"][data-part="thumb"],
-  [data-scope="switch"][data-part="thumb"][data-state="checked"] {
+  .hub-scope-switch.hub-part-thumb,
+  .hub-scope-switch.hub-part-thumb[data-state="checked"] {
     box-shadow: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
     transition:
       transform var(--hub-motion-control) var(--hub-motion-quantize),
       background var(--hub-motion-control) var(--hub-motion-quantize);
   }
-  [data-scope="slider"][data-part="track"],
-  [data-scope="progress"][data-part="track"] {
+  .hub-scope-slider.hub-part-track,
+  .hub-scope-progress.hub-part-track {
     block-size: 6px;
     mask-image: repeating-linear-gradient(to right, currentColor 0 calc(10% - var(--hub-px)), transparent calc(10% - var(--hub-px)) 10%);
   }
-  [data-scope="slider"][data-part="thumb"] {
+  .hub-scope-slider.hub-part-thumb {
     box-shadow: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
   }
-  [data-scope="segmented"][data-part="root"] {
+  .hub-scope-segmented.hub-part-root {
     box-shadow: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
   }
-  [data-scope="segmented"][data-part="indicator"] {
+  .hub-scope-segmented.hub-part-indicator {
     background: var(--hub-surface-raised);
     box-shadow: inset 0 0 0 var(--hub-px) var(--hub-line-strong);
   }
 
   /* Notched Bahnschrift labels. */
-  [data-scope="badge"][data-part="root"]:not([data-kind="dot"]) {
+  .hub-scope-badge.hub-part-root:not([data-kind="dot"]) {
     clip-path: polygon(
       var(--hub-px) 0,
       calc(100% - var(--hub-px)) 0,
@@ -286,27 +286,27 @@
   }
 
   /* The stepper is segments; dividers are a dither band. */
-  [data-scope="stepper"][data-part="root"] {
+  .hub-scope-stepper.hub-part-root {
     gap: var(--hub-px);
   }
-  [data-scope="stepper"][data-part="marker"] {
+  .hub-scope-stepper.hub-part-marker {
     inline-size: var(--hub-space-6);
     block-size: var(--hub-space-2);
     border-radius: 0;
   }
-  [data-scope="stepper"][data-part="step"]:is([data-state="done"], [data-state="current"]) [data-part="marker"] {
+  .hub-scope-stepper.hub-part-step:is([data-state="done"], [data-state="current"]) .hub-part-marker {
     background: var(--hub-accent);
   }
-  hr[data-scope="divider"][data-part="root"],
-  div[data-scope="divider"][data-part="root"]::before,
-  div[data-scope="divider"][data-part="root"]::after {
+  hr.hub-scope-divider.hub-part-root,
+  div.hub-scope-divider.hub-part-root::before,
+  div.hub-scope-divider.hub-part-root::after {
     border: 0;
     block-size: calc(var(--hub-px) * 2);
     background: repeating-conic-gradient(var(--hub-line-strong) 0 25%, transparent 0 50%) 0 0 / calc(var(--hub-px) * 2) calc(var(--hub-px) * 2);
   }
 
   /* The spinner rotates in eight whole steps. */
-  [data-scope="spinner"][data-part="arc"] {
+  .hub-scope-spinner.hub-part-arc {
     animation-name: hub-spin-steps;
   }
 }
@@ -339,17 +339,17 @@
    barcode and the QR code sits in corner brackets. */
 
 .hub-exp-relay {
-  [data-scope="button"][data-part="root"],
-  [data-scope="icon-button"][data-part="root"] {
+  .hub-scope-button.hub-part-root,
+  .hub-scope-icon-button.hub-part-root {
     --_cut: var(--hub-cut-s);
   }
   :is(
-      [data-scope="text-field"],
-      [data-scope="secret-field"],
-      [data-scope="search-field"],
-      [data-scope="number-field"],
-      [data-scope="text-area"]
-    )[data-part="control"] {
+      .hub-scope-text-field,
+      .hub-scope-secret-field,
+      .hub-scope-search-field,
+      .hub-scope-number-field,
+      .hub-scope-text-area
+    ).hub-part-control {
     --_cut: var(--hub-cut-m);
     --_fill: var(--hub-field-bg);
     --_line: var(--hub-field-edge, var(--hub-check-border));
@@ -373,113 +373,113 @@
       box-shadow: none;
     }
   }
-  [data-scope="button"][data-part="root"]::before,
-  [data-scope="icon-button"][data-part="root"]::before {
+  .hub-scope-button.hub-part-root::before,
+  .hub-scope-icon-button.hub-part-root::before {
     clip-path: polygon(0 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% 100%, 0 100%);
   }
   /* Secondary: ink-3 with a 1 px line (the ring), the diagonal included. */
-  [data-scope="button"][data-part="root"][data-variant="secondary"] {
+  .hub-scope-button.hub-part-root[data-variant="secondary"] {
     --_fill: var(--hub-action-secondary-bg);
   }
-  [data-scope="button"][data-part="root"][data-variant="secondary"]:hover:not([aria-disabled="true"]) {
+  .hub-scope-button.hub-part-root[data-variant="secondary"]:hover:not([aria-disabled="true"]) {
     --_fill: var(--hub-action-secondary-bg-hover);
   }
-  [data-scope="button"][data-part="root"][data-variant="secondary"]::before,
-  [data-scope="button"][data-part="root"][data-variant="secondary"]:hover::before {
+  .hub-scope-button.hub-part-root[data-variant="secondary"]::before,
+  .hub-scope-button.hub-part-root[data-variant="secondary"]:hover::before {
     background: var(--_fill);
     box-shadow: none;
   }
   /* Ghost and icon buttons stay transparent; lime text or icon on hover. */
-  [data-scope="button"][data-part="root"][data-variant="ghost"]:hover:not([aria-disabled="true"]),
-  [data-scope="icon-button"][data-part="root"]:hover:not(:disabled) {
+  .hub-scope-button.hub-part-root[data-variant="ghost"]:hover:not([aria-disabled="true"]),
+  .hub-scope-icon-button.hub-part-root:hover:not(:disabled) {
     color: var(--hub-accent);
   }
-  [data-scope="button"][data-part="root"][data-variant="ghost"]:hover:not([aria-disabled="true"])::before,
-  [data-scope="icon-button"][data-part="root"]:hover:not(:disabled)::before {
+  .hub-scope-button.hub-part-root[data-variant="ghost"]:hover:not([aria-disabled="true"])::before,
+  .hub-scope-icon-button.hub-part-root:hover:not(:disabled)::before {
     background: transparent;
   }
   /* The focus ring sits inside the chamfer (6.3): the notched ring in the focus colour
      (styles/skins/relay-notch.css). */
-  :is([data-scope="button"], [data-scope="icon-button"])[data-part="root"]:focus-visible {
+  :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root:focus-visible {
     outline: none;
   }
 
-  [data-scope="choice-cards"][data-part="item"],
-  [data-scope="callout"][data-part="root"],
-  [data-scope="surface"][data-part="root"][data-material="raised"] {
+  .hub-scope-choice-cards.hub-part-item,
+  .hub-scope-callout.hub-part-root,
+  .hub-scope-surface.hub-part-root[data-material="raised"] {
     --_cut: var(--hub-cut-m);
     clip-path: polygon(0 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% 100%, 0 100%);
   }
-  [data-scope="badge"][data-part="root"] {
+  .hub-scope-badge.hub-part-root {
     border-radius: 0;
   }
-  [data-scope="checkbox"][data-part="control"] {
+  .hub-scope-checkbox.hub-part-control {
     --_cut: 3px;
     border-radius: 0;
     clip-path: polygon(0 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% 100%, 0 100%);
   }
-  [data-scope="segmented"][data-part="indicator"] {
+  .hub-scope-segmented.hub-part-indicator {
     --_cut: 4px;
     border-radius: 0;
     clip-path: polygon(0 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% 100%, 0 100%);
   }
 
   /* Numbered tabs with the lime underline. */
-  [data-scope="tabs"][data-part="list"] {
+  .hub-scope-tabs.hub-part-list {
     counter-reset: hub-tab;
   }
-  [data-scope="tabs"][data-part="trigger"] {
+  .hub-scope-tabs.hub-part-trigger {
     counter-increment: hub-tab;
   }
-  [data-scope="tabs"][data-part="trigger"]::before {
+  .hub-scope-tabs.hub-part-trigger::before {
     content: counter(hub-tab, decimal-leading-zero) / "";
     font: var(--hub-type-micro);
     color: var(--hub-text-tertiary);
   }
-  [data-scope="tabs"][data-part="trigger"][data-state="open"] {
+  .hub-scope-tabs.hub-part-trigger[data-state="open"] {
     color: var(--hub-accent);
   }
 
   /* The stepper reads "01 // 02 // 03": markers become step numbers. */
-  [data-scope="stepper"][data-part="root"] {
+  .hub-scope-stepper.hub-part-root {
     counter-reset: hub-step;
   }
-  [data-scope="stepper"][data-part="step"] {
+  .hub-scope-stepper.hub-part-step {
     counter-increment: hub-step;
   }
-  [data-scope="stepper"][data-part="step"] + [data-part="step"]::before {
+  .hub-scope-stepper.hub-part-step + .hub-part-step::before {
     content: "//" / "";
     color: var(--hub-text-tertiary);
     font: var(--hub-type-micro);
   }
-  [data-scope="stepper"][data-part="marker"],
-  [data-scope="stepper"][data-part="step"][data-state="upcoming"] [data-part="marker"] {
+  .hub-scope-stepper.hub-part-marker,
+  .hub-scope-stepper.hub-part-step[data-state="upcoming"] .hub-part-marker {
     inline-size: auto;
     block-size: auto;
     border-radius: 0;
     background: none;
     font: var(--hub-type-micro);
   }
-  [data-scope="stepper"][data-part="marker"]::before {
+  .hub-scope-stepper.hub-part-marker::before {
     content: counter(hub-step, decimal-leading-zero) / "";
   }
-  [data-scope="stepper"][data-part="step"][data-state="current"] [data-part="marker"] {
+  .hub-scope-stepper.hub-part-step[data-state="current"] .hub-part-marker {
     color: var(--hub-accent);
   }
 
   /* Dividers are "//" rules; progress is a barcode. */
-  hr[data-scope="divider"][data-part="root"],
-  div[data-scope="divider"][data-part="root"]::before,
-  div[data-scope="divider"][data-part="root"]::after {
+  hr.hub-scope-divider.hub-part-root,
+  div.hub-scope-divider.hub-part-root::before,
+  div.hub-scope-divider.hub-part-root::after {
     border: 0;
     block-size: 6px;
     background: repeating-linear-gradient(-60deg, var(--hub-line-default) 0 1px, transparent 1px 6px);
   }
-  [data-scope="divider"][data-part="label"]::before {
+  .hub-scope-divider.hub-part-label::before {
     content: "// " / "";
     color: var(--hub-accent);
   }
-  [data-scope="progress"][data-part="track"] {
+  .hub-scope-progress.hub-part-track {
     block-size: 6px;
     mask-image: repeating-linear-gradient(
       to right,
@@ -491,7 +491,7 @@
   }
 
   /* The QR frame is four lime corner brackets. */
-  [data-scope="qr-frame"][data-part="root"] {
+  .hub-scope-qr-frame.hub-part-root {
     padding: var(--hub-space-3);
     box-shadow: none;
     background:

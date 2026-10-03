@@ -347,9 +347,13 @@ export function CommandSurface() {
   // unavailable, it is hidden and inert. Clearing moves focus back to the input.
   const canClear = account !== null && recents.length > 0 && query.length === 0;
   const footer = (
-    <div data-scope="command" data-part="footer">
+    <div data-scope="command" data-part="footer"
+      className="hub-has-scope hub-scope-command hub-has-part hub-part-footer"
+    >
       <span data-type="caption">{text.closeHint}</span>
-      <span data-scope="command" data-part="footer-action" data-state={canClear ? undefined : "hidden"} inert={!canClear || undefined}>
+      <span data-scope="command" data-part="footer-action" data-state={canClear ? undefined : "hidden"} inert={!canClear || undefined}
+        className="hub-has-scope hub-scope-command hub-has-part hub-part-footer-action"
+      >
         <HubButton
           size="xs"
           variant="ghost"
@@ -379,8 +383,12 @@ export function CommandSurface() {
       footer={footer}
       contentProps={{ "data-command-palette": "" }}
     >
-      <div data-scope="command" data-part="input-row">
-        <span data-scope="command" data-part="search-icon" aria-hidden="true">
+      <div data-scope="command" data-part="input-row"
+        className="hub-has-scope hub-scope-command hub-has-part hub-part-input-row"
+      >
+        <span data-scope="command" data-part="search-icon" aria-hidden="true"
+          className="hub-has-scope hub-scope-command hub-has-part hub-part-search-icon"
+        >
           <Search size={18} />
         </span>
         <input
@@ -403,21 +411,32 @@ export function CommandSurface() {
             if (command.status === "open") updateQuery(command.sessionId, event.currentTarget.value);
           }}
           onKeyDown={onKeyDown}
+          className="hub-has-scope hub-scope-command hub-has-part hub-part-input"
         />
-        <span data-scope="command" data-part="kbd" aria-hidden="true">
+        <span data-scope="command" data-part="kbd" aria-hidden="true"
+          className="hub-has-scope hub-scope-command hub-has-part hub-part-kbd"
+        >
           <HubKbd keys={[messages.shell.keys.ctrl, messages.shell.keys.names.k]} />
         </span>
       </div>
-      <div ref={listRef} id={listId} role="listbox" aria-label={text.label} data-scope="command" data-part="results">
+      <div ref={listRef} id={listId} role="listbox" aria-label={text.label} data-scope="command" data-part="results"
+        className="hub-has-scope hub-scope-command hub-has-part hub-part-results"
+      >
         {results.length === 0 ? (
-          <p data-scope="command" data-part="empty" data-type="caption" role="status">
+          <p data-scope="command" data-part="empty" data-type="caption" role="status"
+            className="hub-has-scope hub-scope-command hub-has-part hub-part-empty"
+          >
             {query.length === 0 ? text.emptyQuery : text.empty(query)}
           </p>
         ) : (
           groups.map(([group, members]) => {
             return (
-              <div key={group} role="group" aria-labelledby={`command-group-${group}`} data-scope="command" data-part="group">
-                <span id={`command-group-${group}`} data-scope="command" data-part="group-label" data-type="section-label">
+              <div key={group} role="group" aria-labelledby={`command-group-${group}`} data-scope="command" data-part="group"
+                className="hub-has-scope hub-scope-command hub-has-part hub-part-group"
+              >
+                <span id={`command-group-${group}`} data-scope="command" data-part="group-label" data-type="section-label"
+                  className="hub-has-scope hub-scope-command hub-has-part hub-part-group-label"
+                >
                   {text.groups[group]}
                 </span>
                 {members.map((result) => (
@@ -434,16 +453,30 @@ export function CommandSurface() {
                       if (command.status === "open" && result.id !== selectedId) selectResult(command.sessionId, result.id);
                     }}
                     onClick={(event) => run(result, event.detail === 0)}
+                    className="hub-has-scope hub-scope-command hub-has-part hub-part-item"
                   >
-                    <span data-scope="command" data-part="item-icon" aria-hidden="true">
+                    <span data-scope="command" data-part="item-icon" aria-hidden="true"
+                      className="hub-has-scope hub-scope-command hub-has-part hub-part-item-icon"
+                    >
                       <CommandResultIcon icon={result.icon} gameIcon={result.gameIcon} />
                     </span>
-                    <span data-scope="command" data-part="item-text">
-                      <span data-scope="command" data-part="item-title" data-type="nav-item" data-truncate="" lang={result.titleLang}>
+                    <span data-scope="command" data-part="item-text"
+                      className="hub-has-scope hub-scope-command hub-has-part hub-part-item-text"
+                    >
+                      <span data-scope="command" data-part="item-title" data-type="nav-item" data-truncate="" lang={result.titleLang}
+                        className="hub-has-scope hub-scope-command hub-has-part hub-part-item-title"
+                      >
                         {result.title}
                       </span>
                       {result.subtitle !== null && (
-                        <span data-scope="command" data-part="item-subtitle" data-type="meta" data-truncate="">
+                        <span data-scope="command" data-part="item-subtitle" data-type="meta" data-truncate=""
+                          className={
+                            "hub-has-scope " +
+                            "hub-scope-command " +
+                            "hub-has-part " +
+                            "hub-part-item-subtitle"
+                          }
+                        >
                           {result.subtitle}
                         </span>
                       )}

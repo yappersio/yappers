@@ -54,18 +54,32 @@ export function HomeHero({ place, profile, children }: HomeHeroProps) {
   const artwork = derivePlace(place).artwork;
   const format = new Intl.NumberFormat(localeTag, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   return (
-    <section data-scope="home-hero" data-part="root">
-      <div data-scope="home-hero" data-part="art" data-decor="" aria-hidden="true">
-        <canvas ref={canvas} data-scope="home-hero" data-part="world" />
-        <div data-scope="home-hero" data-part="horizon">
+    <section data-scope="home-hero" data-part="root"
+      className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-root"
+    >
+      <div data-scope="home-hero" data-part="art" data-decor="" aria-hidden="true"
+        className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-art"
+      >
+        <canvas ref={canvas} data-scope="home-hero" data-part="world"
+          className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-world"
+        />
+        <div data-scope="home-hero" data-part="horizon"
+          className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-horizon"
+        >
           <Limb width={width} shade={false} />
           {width > 0 && <Glint key={width} width={width} layer="decor" />}
         </div>
-        <div data-scope="home-hero" data-part="shade" />
+        <div data-scope="home-hero" data-part="shade"
+          className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-shade"
+        />
       </div>
-      <div data-scope="home-hero" data-part="content">
+      <div data-scope="home-hero" data-part="content"
+        className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-content"
+      >
         {artwork !== null && (
-          <p data-scope="home-hero" data-part="place" data-numeric="">
+          <p data-scope="home-hero" data-part="place" data-numeric=""
+            className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-place"
+          >
             <span>{text.artworks[artwork.id]}</span>
             <span aria-hidden="true">{" \u00b7 "}</span>
             <span>{text.coordinates(format.format(artwork.latitude), format.format(artwork.longitude))}</span>

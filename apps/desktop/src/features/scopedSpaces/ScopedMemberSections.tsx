@@ -216,7 +216,9 @@ export function ScopedMemberSections({
 
   const virtualItems = windowed ? virtualizer.getVirtualItems() : [];
   return (
-    <div ref={scrollRef} data-scope="space-members" data-part="scroll" onKeyDown={onKeyDown} onFocus={onFocus}>
+    <div ref={scrollRef} data-scope="space-members" data-part="scroll" onKeyDown={onKeyDown} onFocus={onFocus}
+      className="hub-has-scope hub-scope-space-members hub-has-part hub-part-scroll"
+    >
       <div
         role="list"
         aria-label={label}
@@ -224,6 +226,7 @@ export function ScopedMemberSections({
         data-part="list"
         data-windowed={windowed ? "" : undefined}
         style={windowed ? { height: total } : undefined}
+        className="hub-has-scope hub-scope-space-members hub-has-part hub-part-list"
       >
         {windowed
           ? virtualItems.map((virtual) => {
@@ -265,8 +268,11 @@ function MemberHead({
       data-first={item.first ? "" : undefined}
       data-sticky={sticky ? "" : undefined}
       style={style}
+      className="hub-has-scope hub-scope-space-members hub-has-part hub-part-head"
     >
-      <h3 data-scope="space-members" data-part="head-label">
+      <h3 data-scope="space-members" data-part="head-label"
+        className="hub-has-scope hub-scope-space-members hub-has-part hub-part-head-label"
+      >
         {children}
       </h3>
     </div>

@@ -1,3 +1,4 @@
+import { anatomyClass } from "../../anatomy";
 import "./GameIcon.css";
 
 import { gameIconDef, useGameIcons } from "./registry";
@@ -34,7 +35,7 @@ export function GameIconSvg({ id, def, size = 20, title, className }: GameIconSv
   const named = title !== undefined && title !== "";
   return (
     <svg
-      className={className}
+      className={anatomyClass("game-icon", "root", className)}
       data-scope="game-icon"
       data-part="root"
       data-icon={id}

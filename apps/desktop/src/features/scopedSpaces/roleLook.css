@@ -16,7 +16,7 @@
 
 @layer hub.features {
   /* The badge beside a name: the role's icon in the name's colour. */
-  [data-scope="role-badge"][data-part="root"] {
+  .hub-scope-role-badge.hub-part-root {
     display: inline-flex;
     flex: none;
     align-items: center;
@@ -25,14 +25,14 @@
   }
 
   /* A role's label: its badge, then its name in its colour. */
-  [data-scope="role-label"][data-part="root"] {
+  .hub-scope-role-label.hub-part-root {
     display: inline-flex;
     align-items: center;
     gap: var(--hub-space-1-5);
     min-inline-size: 0;
     max-inline-size: 100%;
   }
-  [data-scope="role-label"][data-part="name"] {
+  .hub-scope-role-label.hub-part-name {
     min-inline-size: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -43,15 +43,15 @@
   }
 
   /* The role form's preview: the name as chat draws it, on the reading surface. */
-  [data-scope="role-preview"][data-part="root"] {
+  .hub-scope-role-preview.hub-part-root {
     display: grid;
     gap: var(--hub-space-1);
     min-inline-size: 0;
   }
-  [data-scope="role-preview"][data-part="label"] {
+  .hub-scope-role-preview.hub-part-label {
     color: var(--hub-text-secondary);
   }
-  [data-scope="role-preview"][data-part="sample"] {
+  .hub-scope-role-preview.hub-part-sample {
     display: flex;
     align-items: center;
     gap: var(--hub-space-2);
@@ -63,18 +63,18 @@
     color: var(--hub-text-primary);
     font-weight: 600;
   }
-  [data-scope="role-preview"][data-part="note"] {
+  .hub-scope-role-preview.hub-part-note {
     margin: 0;
     color: var(--hub-text-tertiary);
   }
 
   /* The colour field: a swatch for none, the palette, then the hex text. */
-  [data-scope="role-color"][data-part="root"] {
+  .hub-scope-role-color.hub-part-root {
     display: grid;
     gap: var(--hub-space-2);
     min-inline-size: 0;
   }
-  [data-scope="role-color"][data-part="swatches"] {
+  .hub-scope-role-color.hub-part-swatches {
     display: flex;
     flex-wrap: wrap;
     gap: var(--hub-space-1-5);
@@ -83,7 +83,7 @@
     padding: 0;
     border: 0;
   }
-  [data-scope="role-color"][data-part="swatch"] {
+  .hub-scope-role-color.hub-part-swatch {
     position: relative;
     display: grid;
     place-items: center;
@@ -93,12 +93,12 @@
     color: var(--hub-text-secondary);
     cursor: pointer;
   }
-  [data-scope="role-color"][data-part="swatch"][data-disabled] {
+  .hub-scope-role-color.hub-part-swatch[data-disabled] {
     opacity: 0.5;
     cursor: default;
   }
   /* The native radio stays the accessibility substrate: focusable, laid over the swatch. */
-  [data-scope="role-color"][data-part="swatch-input"] {
+  .hub-scope-role-color.hub-part-swatch-input {
     position: absolute;
     inset: 0;
     inline-size: 100%;
@@ -107,7 +107,7 @@
     opacity: 0;
     cursor: inherit;
   }
-  [data-scope="role-color"][data-part="swatch-fill"] {
+  .hub-scope-role-color.hub-part-swatch-fill {
     display: grid;
     place-items: center;
     inline-size: calc(100% - var(--hub-space-2));
@@ -118,23 +118,23 @@
     transition: transform var(--hub-motion-micro) var(--hub-ease-standard);
     pointer-events: none;
   }
-  [data-scope="role-color"][data-part="swatch"]:hover [data-part="swatch-fill"] {
+  .hub-scope-role-color.hub-part-swatch:hover .hub-part-swatch-fill {
     transform: scale(1.08);
   }
-  [data-scope="role-color"][data-part="swatch"][data-state="checked"] {
+  .hub-scope-role-color.hub-part-swatch[data-state="checked"] {
     box-shadow: 0 0 0 var(--hub-space-0-5) var(--hub-accent);
   }
-  [data-scope="role-color"][data-part="swatch-input"]:focus-visible + [data-part="swatch-fill"] {
+  .hub-scope-role-color.hub-part-swatch-input:focus-visible + .hub-part-swatch-fill {
     outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
     outline-offset: var(--hub-focus-offset);
   }
   /* "No colour" is a plain circle with a slash, not a colour. */
-  [data-scope="role-color"][data-none] [data-part="swatch-fill"] {
+  .hub-scope-role-color[data-none] .hub-part-swatch-fill {
     background: var(--hub-surface-sunken);
     color: var(--hub-text-secondary);
   }
   /* The custom field's leading chip previews the colour typed. */
-  [data-scope="role-color"][data-part="chip"] {
+  .hub-scope-role-color.hub-part-chip {
     display: block;
     inline-size: var(--hub-icon-md);
     block-size: var(--hub-icon-md);
@@ -144,20 +144,20 @@
   }
 
   /* The icon field: the chosen icon and its name, then the picker on demand. */
-  [data-scope="icon-field"][data-part="root"] {
+  .hub-scope-icon-field.hub-part-root {
     display: grid;
     gap: var(--hub-space-2);
     min-inline-size: 0;
     --hub-icon-picker-grid-max: 11rem;
   }
-  [data-scope="icon-field"][data-part="summary"] {
+  .hub-scope-icon-field.hub-part-summary {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--hub-space-2);
     min-inline-size: 0;
   }
-  [data-scope="icon-field"][data-part="preview"] {
+  .hub-scope-icon-field.hub-part-preview {
     display: grid;
     flex: none;
     place-items: center;
@@ -168,7 +168,7 @@
     box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
     color: var(--hub-text-primary);
   }
-  [data-scope="icon-field"][data-part="name"] {
+  .hub-scope-icon-field.hub-part-name {
     flex: 1 1 6rem;
     min-inline-size: 0;
     overflow: hidden;
@@ -178,23 +178,23 @@
     margin-block: -0.2em;
     color: var(--hub-text-secondary);
   }
-  [data-scope="icon-field"][data-part="notice"] {
+  .hub-scope-icon-field.hub-part-notice {
     margin: 0;
     color: var(--hub-warning-ink);
   }
-  [data-scope="icon-field"][data-part="error"] {
+  .hub-scope-icon-field.hub-part-error {
     margin: 0;
     color: var(--hub-danger-ink);
   }
 
   /* A channel's Icon section in its settings, headed like the Access section beside it. */
-  [data-scope="channel-icon"][data-part="root"] {
+  .hub-scope-channel-icon.hub-part-root {
     display: flex;
     flex-direction: column;
     gap: 12px;
     padding-block-end: 16px;
   }
-  [data-scope="channel-icon"][data-part="title"] {
+  .hub-scope-channel-icon.hub-part-title {
     margin: 0;
     color: var(--hub-text-tertiary);
     font: var(--hub-type-section-label);
@@ -203,22 +203,22 @@
     text-transform: var(--hub-type-section-label-case);
   }
   /* The line keeps its height, so a saving notice or an error never moves the section below. */
-  [data-scope="channel-icon"][data-part="message"] {
+  .hub-scope-channel-icon.hub-part-message {
     min-block-size: 1lh;
     margin: 0;
     color: var(--hub-text-secondary);
   }
-  [data-scope="channel-icon"][data-part="message"][role="alert"] {
+  .hub-scope-channel-icon.hub-part-message[role="alert"] {
     color: var(--hub-danger-ink);
   }
 
   /* The member list's role group: its badge before the name, the name clipped with room for marks. */
-  [data-scope="space-members"][data-part="head-badge"] {
+  .hub-scope-space-members.hub-part-head-badge {
     display: inline-flex;
     flex: none;
     align-items: center;
   }
-  [data-scope="space-members"][data-part="head-text"][data-role] {
+  .hub-scope-space-members.hub-part-head-text[data-role] {
     min-inline-size: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -228,8 +228,8 @@
   }
 
   /* An author's badge in a message header and a search result. */
-  [data-scope="message-group"][data-part="header"] > [data-scope="role-badge"],
-  [data-scope="space-search-result"][data-part="header"] > [data-scope="role-badge"] {
+  .hub-scope-message-group.hub-part-header > .hub-scope-role-badge,
+  .hub-scope-space-search-result.hub-part-header > .hub-scope-role-badge {
     margin-inline-start: calc(var(--hub-space-1) * -1);
   }
 
@@ -237,20 +237,20 @@
    * The channel header's own icon: a box that the look sizes (each skin's rule for the sign), the
    * picture filling it. A look that sizes none (Relay) gets the 20 px the picture is drawn at.
    */
-  [data-scope="channel-header"][data-part="icon"][data-custom] {
+  .hub-scope-channel-header.hub-part-icon[data-custom] {
     display: grid;
     place-items: center;
     inline-size: 20px;
     block-size: 20px;
   }
-  [data-scope="channel-header"][data-part="icon"][data-custom] > [data-scope="game-icon"] {
+  .hub-scope-channel-header.hub-part-icon[data-custom] > .hub-scope-game-icon {
     inline-size: 100%;
     block-size: 100%;
   }
 
   /* The create-channel dialog's three kinds in two columns: the odd one out takes a whole row. */
-  [data-scope="create-channel"][data-part="kinds"]
-    [data-scope="choice-cards"][data-part="item"]:last-child:nth-child(odd) {
+  .hub-scope-create-channel.hub-part-kinds
+    .hub-scope-choice-cards.hub-part-item:last-child:nth-child(odd) {
     grid-column: 1 / -1;
   }
 }
@@ -262,7 +262,7 @@
    * that icon before the name in every look, so here it takes the glyph slot back and a private
    * channel's lock moves to the end mark beside it.
    */
-  .hub-exp-night [data-scope="channel-row"][data-part="root"][data-custom-icon] [data-part="icon"] {
+  .hub-exp-night .hub-scope-channel-row.hub-part-root[data-custom-icon] .hub-part-icon {
     display: grid;
     order: 0;
     margin-inline-start: 0;
@@ -270,13 +270,13 @@
     color: var(--night-text-lo, var(--hub-text-tertiary));
   }
   .hub-exp-night
-    [data-scope="channel-row"][data-part="root"][data-custom-icon]
-    [data-part="icon"]
+    .hub-scope-channel-row.hub-part-root[data-custom-icon]
+    .hub-part-icon
     svg {
     inline-size: 15px;
     block-size: 15px;
   }
-  .hub-exp-night [data-scope="channel-row"][data-part="root"][data-custom-icon] [data-part="end"] {
+  .hub-exp-night .hub-scope-channel-row.hub-part-root[data-custom-icon] .hub-part-end {
     margin-inline-start: auto;
   }
 }
@@ -284,18 +284,18 @@
 @layer hub.a11y {
   @media (forced-colors: active) {
     /* A swatch is a colour the person chose: it keeps it, and the ring is the system's. */
-    [data-scope="role-color"][data-part="swatch-fill"] {
+    .hub-scope-role-color.hub-part-swatch-fill {
       forced-color-adjust: none;
     }
-    [data-scope="role-color"][data-part="swatch"][data-state="checked"] {
+    .hub-scope-role-color.hub-part-swatch[data-state="checked"] {
       box-shadow: 0 0 0 2px Highlight;
     }
   }
 
   /* Reduced motion (design-system 8.5): no scale on hover. */
   :root[data-hub-motion="reduced"]
-    [data-scope="role-color"][data-part="swatch"]:hover
-    [data-part="swatch-fill"] {
+    .hub-scope-role-color.hub-part-swatch:hover
+    .hub-part-swatch-fill {
     transform: none;
   }
 }

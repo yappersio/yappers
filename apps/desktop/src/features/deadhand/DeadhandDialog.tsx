@@ -93,7 +93,9 @@ export function DeadhandDialogView({
       submitDisabled={waitMs > 0}
       feedback={
         outcome === null ? null : (
-          <p data-scope="dialog" data-part="feedback-notice" data-tone="danger" role="alert">
+          <p data-scope="dialog" data-part="feedback-notice" data-tone="danger" role="alert"
+            className="hub-has-scope hub-scope-dialog hub-has-part hub-part-feedback-notice"
+          >
             <HubVisuallyHidden>{outcome.announced}</HubVisuallyHidden>
             <span aria-hidden="true">{outcome.line}</span>
           </p>
@@ -102,7 +104,9 @@ export function DeadhandDialogView({
       onSubmit={onSubmit}
       portal={portal}
     >
-      <div data-scope="deadhand" data-part="dialog-body">
+      <div data-scope="deadhand" data-part="dialog-body"
+        className="hub-has-scope hub-scope-deadhand hub-has-part hub-part-dialog-body"
+      >
         {arming && trigger === "panic" && (
           <HubField
             label={text.shortcutLabel}

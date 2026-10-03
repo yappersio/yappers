@@ -28,7 +28,7 @@ export function HubLiveRegion({ children }: { children?: ReactNode }) {
         aria-live="polite"
         aria-atomic="true"
         data-scope="live-region"
-        data-part="polite"
+        data-part="polite" className="hub-has-scope hub-scope-live-region hub-has-part hub-part-polite"
       >
         {/* Keyed by the write id: a repeated message still replaces the node, so it is spoken again. */}
         <span key={politeId}>{polite}</span>
@@ -39,7 +39,7 @@ export function HubLiveRegion({ children }: { children?: ReactNode }) {
         aria-live="assertive"
         aria-atomic="true"
         data-scope="live-region"
-        data-part="assertive"
+        data-part="assertive" className="hub-has-scope hub-scope-live-region hub-has-part hub-part-assertive"
       >
         <span key={assertiveId}>{assertive}</span>
       </HubVisuallyHidden>

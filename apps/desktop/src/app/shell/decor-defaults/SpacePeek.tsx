@@ -14,12 +14,18 @@ export function SpacePeek({ item }: SpacePeekProps) {
   if (item.voiceLive === true) facts.push(text.voiceHere);
   if (item.owner) facts.push(text.owner);
   return (
-    <div data-scope="space-peek" data-part="root">
-      <p data-scope="space-peek" data-part="name" data-type="panel-title" lang={userTextLang(item.name)}>
+    <div data-scope="space-peek" data-part="root"
+      className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-root"
+    >
+      <p data-scope="space-peek" data-part="name" data-type="panel-title" lang={userTextLang(item.name)}
+        className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-name"
+      >
         {item.name}
       </p>
       {facts.length > 0 && (
-        <ul data-scope="space-peek" data-part="facts">
+        <ul data-scope="space-peek" data-part="facts"
+          className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-facts"
+        >
           {facts.map((fact) => (
             <li key={fact} data-type="caption">
               {fact}

@@ -1,3 +1,4 @@
+import { anatomyClass } from "../anatomy";
 import type { ReactNode } from "react";
 
 export type HubBadgeKind = "count" | "attention" | "dot" | "label";
@@ -42,7 +43,7 @@ export function HubBadge({
         : (value ?? null);
   return (
     <span
-      className={["hub-badge", className].filter(Boolean).join(" ")}
+      className={anatomyClass("badge", "root", ["hub-badge", className].filter(Boolean).join(" "))}
       aria-hidden="true"
       data-scope="badge"
       data-part="root"
@@ -52,12 +53,12 @@ export function HubBadge({
       data-size={size}
     >
       {icon !== undefined && (
-        <span data-scope="badge" data-part="icon">
+        <span data-scope="badge" data-part="icon" className="hub-has-scope hub-scope-badge hub-has-part hub-part-icon">
           {icon}
         </span>
       )}
       {display !== null && (
-        <span data-scope="badge" data-part="label" data-type="badge" data-numeric="">
+        <span data-scope="badge" data-part="label" data-type="badge" data-numeric="" className="hub-has-scope hub-scope-badge hub-has-part hub-part-label">
           {display}
         </span>
       )}

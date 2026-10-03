@@ -60,12 +60,40 @@ let rootAnimations: RootAnimation[] = [];
 let frameCallbacks: FrameRequestCallback[] = [];
 /** The root animation refuses transforms (an engine that cannot parse the standard set). */
 let rootRefusesTransform = false;
+let elementAttributes: Record<string, string>[] = [];
 
 function fakeElement(): Record<string, unknown> {
+  const attributes: Record<string, string> = {};
+  elementAttributes.push(attributes);
+  const dataAttribute = (key: string) => `data-${key.replace(/[A-Z]/gu, (letter) => `-${letter.toLowerCase()}`)}`;
+  const dataset = new Proxy<Record<string, string>>({}, {
+    get: (_target, key) => typeof key === "string" ? attributes[dataAttribute(key)] : undefined,
+    set: (_target, key, value) => {
+      if (typeof key !== "string") return false;
+      attributes[dataAttribute(key)] = String(value);
+      return true;
+    },
+    deleteProperty: (_target, key) => {
+      if (typeof key !== "string") return false;
+      delete attributes[dataAttribute(key)];
+      return true;
+    },
+    ownKeys: () => Object.keys(attributes).filter((key) => key.startsWith("data-")).map((key) =>
+      key.slice(5).replace(/-([a-z])/gu, (_match, letter: string) => letter.toUpperCase()),
+    ),
+    getOwnPropertyDescriptor: (_target, key) => typeof key === "string" && dataAttribute(key) in attributes
+      ? { configurable: true, enumerable: true, writable: true, value: attributes[dataAttribute(key)] }
+      : undefined,
+  });
   return {
-    dataset: {},
+    dataset,
+    attributes,
+    get className() { return attributes.class ?? ""; },
+    set className(value: string) { attributes.class = String(value); },
     style: {},
-    setAttribute: () => undefined,
+    getAttribute: (name: string) => attributes[name.toLowerCase()] ?? null,
+    setAttribute: (name: string, value: string) => { attributes[name.toLowerCase()] = String(value); },
+    removeAttribute: (name: string) => { delete attributes[name.toLowerCase()]; },
     remove: () => undefined,
     append: () => undefined,
     animate: () => ({ finished: scrimRejects ? Promise.reject(new Error("AbortError")) : Promise.resolve() }),
@@ -73,6 +101,7 @@ function fakeElement(): Record<string, unknown> {
 }
 
 function installDom(): void {
+  elementAttributes = [];
   const classes = new Set<string>();
   const root = {
     classList: {
@@ -210,6 +239,11 @@ describe("experience switch requests", () => {
     await tick();
     expect(switchStatusStore.getState().phase).toBe("preparing");
     expect(lookOnScreen()).toBe("sky-light");
+    const shield = elementAttributes.find((attributes) => attributes["data-part"] === "shield")!;
+    expect(shield["data-scope"]).toBe("switch");
+    expect(shield.class.split(/\s+/u).sort()).toEqual([
+      "hub-has-part", "hub-has-scope", "hub-part-shield", "hub-scope-switch",
+    ]);
     fonts.open();
     await done;
     expect(lookOnScreen()).toBe("relay-dark");

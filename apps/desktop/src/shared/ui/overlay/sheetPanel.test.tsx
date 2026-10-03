@@ -13,7 +13,11 @@ describe("SheetPanel", () => {
     );
     expect(hasPart(html, "sheet", "panel")).toBe(true);
     const root = parseMarkup(html).children[0];
-    expect(root.attrs.class).toBe("device-inspector");
+    expect(root.attrs.class.split(/\s+/)).toEqual([
+      "device-inspector", "hub-has-scope", "hub-scope-sheet", "hub-has-part", "hub-part-panel",
+    ]);
+    expect(root.attrs["data-scope"]).toBe("sheet");
+    expect(root.attrs["data-part"]).toBe("panel");
     expect(root.attrs["data-device-target"]).toBe("a:1");
     expect(textContent(root)).toBe("Body");
   });

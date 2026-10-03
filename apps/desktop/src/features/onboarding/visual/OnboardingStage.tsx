@@ -12,10 +12,15 @@ import { createPortal } from "react-dom";
 import { captureHostState, moveHost, restoreHostState, type HostState } from "../../../app/shell/hostMove";
 import { useDecor } from "../../../shared/theme/decorSlots";
 import { ONBOARDING_PLACE } from "../../../state/appearance/spaceArtStore";
+import { syncAnatomy, anatomyProps } from "../../../shared/ui/anatomy";
 
 export function OnboardingStage({ children, role }: { children: ReactNode; role: string }) {
   return (
-    <div data-scope="pre-product" data-part="root" data-role={role}>
+    <div {...anatomyProps("div", {
+        "data-scope": "pre-product",
+        "data-part": "root",
+        "data-role": role,
+      })} >
       {children}
     </div>
   );
@@ -68,6 +73,7 @@ export function KeptThrough({
     const element = document.createElement("div");
     element.dataset.scope = "pre-product";
     element.dataset.part = part;
+    syncAnatomy(element);
     element.style.display = "contents";
     return element;
   });
@@ -76,7 +82,11 @@ export function KeptThrough({
   return (
     <>
       {frame(<HostMount host={host} park={park} />)}
-      <div ref={park} data-scope="pre-product" data-part="park" hidden />
+      <div ref={park} {...anatomyProps("div", {
+        "data-scope": "pre-product",
+        "data-part": "park",
+        "hidden": true,
+      })} />
       {createPortal(children, host)}
     </>
   );
@@ -102,5 +112,9 @@ function HostMount({ host, park }: { host: HTMLElement; park: RefObject<HTMLDivE
     },
     [host, park],
   );
-  return <div ref={adopt} data-scope="pre-product" data-part="mount" style={{ display: "contents" }} />;
+  return <div ref={adopt} {...anatomyProps("div", {
+        "data-scope": "pre-product",
+        "data-part": "mount",
+        "style": { display: "contents" },
+      })} />;
 }

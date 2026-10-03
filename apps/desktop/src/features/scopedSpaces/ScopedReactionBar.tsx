@@ -42,7 +42,9 @@ export function ScopedReactionBar({
   const text = messages.scopedSpaces;
   if (reactions.length === 0) return null;
   return (
-    <div role="group" aria-label={text.reactionsLabel} data-scope="reaction" data-part="bar">
+    <div role="group" aria-label={text.reactionsLabel} data-scope="reaction" data-part="bar"
+      className="hub-has-scope hub-scope-reaction hub-has-part hub-part-bar"
+    >
       {reactions.map((reaction) => (
         <HubTooltip
           key={reaction.emoji}
@@ -58,11 +60,16 @@ export function ScopedReactionBar({
             aria-disabled={onToggle === null ? true : undefined}
             aria-label={text.reactionChipLabel(reaction.emoji, reaction.count, reaction.reactedByMe)}
             onClick={() => onToggle?.(reaction.emoji, !reaction.reactedByMe)}
+            className="hub-has-scope hub-scope-reaction hub-has-part hub-part-chip"
           >
-            <span data-scope="reaction" data-part="emoji" aria-hidden="true">
+            <span data-scope="reaction" data-part="emoji" aria-hidden="true"
+              className="hub-has-scope hub-scope-reaction hub-has-part hub-part-emoji"
+            >
               <EmojiGlyph char={reaction.emoji} />
             </span>
-            <span data-scope="reaction" data-part="count" data-numeric="" aria-hidden="true">
+            <span data-scope="reaction" data-part="count" data-numeric="" aria-hidden="true"
+              className="hub-has-scope hub-scope-reaction hub-has-part hub-part-count"
+            >
               {reaction.count}
             </span>
           </button>

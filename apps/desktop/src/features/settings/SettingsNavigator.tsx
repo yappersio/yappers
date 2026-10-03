@@ -104,7 +104,9 @@ export function SettingsNavigator({
 
   return wide ? (
     <NavSlot label={messages.settings.routeTitle}>
-      <div data-scope="settings-navigator" data-part="root" onKeyDown={moveNavigatorFocus}>
+      <div data-scope="settings-navigator" data-part="root" onKeyDown={moveNavigatorFocus}
+        className="hub-has-scope hub-scope-settings-navigator hub-has-part hub-part-root"
+      >
         {settingsGroupIds.map((group) => {
           const groupId = `settings-nav-${group}`;
           return (
@@ -113,18 +115,34 @@ export function SettingsNavigator({
               data-scope="settings-navigator"
               data-part="group"
               aria-labelledby={groupId}
+              className="hub-has-scope hub-scope-settings-navigator hub-has-part hub-part-group"
             >
               <h3
                 id={groupId}
                 data-scope="settings-navigator"
                 data-part="group-label"
                 data-type="section-label"
+                className={
+                  "hub-has-scope " +
+                  "hub-scope-settings-navigator " +
+                  "hub-has-part " +
+                  "hub-part-group-label"
+                }
               >
                 {groupLabel(group, messages.settings)}
               </h3>
-              <ul data-scope="settings-navigator" data-part="items">
+              <ul data-scope="settings-navigator" data-part="items"
+                className="hub-has-scope hub-scope-settings-navigator hub-has-part hub-part-items"
+              >
                 {settingsSectionsOf(group).map(({ id, icon: Icon }) => (
-                  <li key={id} data-scope="settings-navigator" data-part="item">
+                  <li key={id} data-scope="settings-navigator" data-part="item"
+                    className={
+                      "hub-has-scope " +
+                      "hub-scope-settings-navigator " +
+                      "hub-has-part " +
+                      "hub-part-item"
+                    }
+                  >
                     <HubNavItem
                       to={`${productRoutePaths.settings}/${id}`}
                       state={productLocationState(accountId)}

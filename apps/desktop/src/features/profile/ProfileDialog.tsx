@@ -76,7 +76,9 @@ export function ProfileDialog({
       onSubmit={submit}
       feedback={
         error === null ? null : (
-          <div data-scope="dialog" data-part="feedback-notice" role="alert">
+          <div data-scope="dialog" data-part="feedback-notice" role="alert"
+            className="hub-has-scope hub-scope-dialog hub-has-part hub-part-feedback-notice"
+          >
             <p>{error}</p>
             {errorCode !== null && <code>{messages.feedback.diagnosticCode(errorCode)}</code>}
           </div>

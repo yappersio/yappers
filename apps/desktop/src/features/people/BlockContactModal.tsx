@@ -167,14 +167,18 @@ export function BlockContactModal({
       contentProps={{ "data-tone": "danger" }}
       feedback={
         errorCode === null ? null : (
-          <p data-scope="dialog" data-part="feedback-notice" role="alert">
+          <p data-scope="dialog" data-part="feedback-notice" role="alert"
+            className="hub-has-scope hub-scope-dialog hub-has-part hub-part-feedback-notice"
+          >
             {text.relationshipError(errorCode)}
           </p>
         )
       }
       footer={
         <>
-          <div data-scope="dialog" data-part="footer-secondary">
+          <div data-scope="dialog" data-part="footer-secondary"
+            className="hub-has-scope hub-scope-dialog hub-has-part hub-part-footer-secondary"
+          >
             <HubButton
               type="button"
               variant="secondary"
@@ -192,14 +196,22 @@ export function BlockContactModal({
         </>
       }
     >
-      <div data-scope="confirm" data-part="details">
-        <span data-scope="confirm" data-part="icon" aria-hidden="true">
+      <div data-scope="confirm" data-part="details"
+        className="hub-has-scope hub-scope-confirm hub-has-part hub-part-details"
+      >
+        <span data-scope="confirm" data-part="icon" aria-hidden="true"
+          className="hub-has-scope hub-scope-confirm hub-has-part hub-part-icon"
+        >
           <Ban aria-hidden="true" size={25} />
         </span>
-        <p data-scope="confirm" data-part="subject">
+        <p data-scope="confirm" data-part="subject"
+          className="hub-has-scope hub-scope-confirm hub-has-part hub-part-subject"
+        >
           {displayName}
         </p>
-        <p data-scope="confirm" data-part="boundary">
+        <p data-scope="confirm" data-part="boundary"
+          className="hub-has-scope hub-scope-confirm hub-has-part hub-part-boundary"
+        >
           {text.blockContactBoundary}
         </p>
       </div>

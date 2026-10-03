@@ -33,11 +33,17 @@ export function useMinuteClock(): number {
 
 export function LockClockView({ now, localeTag }: { now: number; localeTag: string }) {
   return (
-    <div data-scope="lock" data-part="clock">
-      <time data-scope="lock" data-part="time" dateTime={new Date(now).toISOString()}>
+    <div data-scope="lock" data-part="clock"
+      className="hub-has-scope hub-scope-lock hub-has-part hub-part-clock"
+    >
+      <time data-scope="lock" data-part="time" dateTime={new Date(now).toISOString()}
+        className="hub-has-scope hub-scope-lock hub-has-part hub-part-time"
+      >
         {formatClockTime(now, localeTag)}
       </time>
-      <p data-scope="lock" data-part="date" data-type="body">
+      <p data-scope="lock" data-part="date" data-type="body"
+        className="hub-has-scope hub-scope-lock hub-has-part hub-part-date"
+      >
         {formatClockDate(now, localeTag)}
       </p>
     </div>

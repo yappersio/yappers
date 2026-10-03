@@ -1,3 +1,4 @@
+import { anatomyClass } from "../anatomy";
 import { useRef, type ReactNode } from "react";
 
 import { HubButton, type HubButtonSize, type HubButtonVariant } from "./HubButton";
@@ -46,7 +47,7 @@ export function HubFileTrigger({
   };
 
   return (
-    <span className={["hub-file-trigger", className].filter(Boolean).join(" ")} data-scope="file-trigger" data-part="root">
+    <span className={anatomyClass("file-trigger", "root", ["hub-file-trigger", className].filter(Boolean).join(" "))} data-scope="file-trigger" data-part="root">
       <HubButton variant={variant} size={size} icon={icon} disabled={disabled} busy={busy} onClick={handleClick}>
         {label}
       </HubButton>
@@ -56,7 +57,7 @@ export function HubFileTrigger({
           type="file"
           tabIndex={-1}
           aria-hidden="true"
-          className="hub-visually-hidden"
+          className="hub-visually-hidden hub-has-scope hub-scope-file-trigger hub-has-part hub-part-input"
           accept={accept}
           multiple={multiple}
           data-scope="file-trigger"

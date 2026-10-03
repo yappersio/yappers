@@ -35,7 +35,9 @@ export function ShellLayout({
   const line = spaceId === null ? null : lineColor(spaceId, place);
   const style = line === null ? undefined : ({ "--space-accent": line, "--night-line": line } as CSSProperties);
   return (
-    <div data-scope="shell" data-part="layout" data-layout="night">
+    <div data-scope="shell" data-part="layout" data-layout="night"
+      className="hub-has-scope hub-scope-shell hub-has-part hub-part-layout"
+    >
       {world}
       <header
         data-scope="shell"
@@ -44,23 +46,34 @@ export function ShellLayout({
         data-hub-chrome=""
         aria-label={bannerLabel}
         style={style}
+        className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar"
       >
-        <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true" />
+        <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true"
+          className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
+        />
         {brand}
         {sysnav}
-        <span data-scope="night-route" data-part="separator" aria-hidden="true" />
+        <span data-scope="night-route" data-part="separator" aria-hidden="true"
+          className="hub-has-scope hub-scope-night-route hub-has-part hub-part-separator"
+        />
         {switcher}
         {search}
         {status}
         {windowControls}
       </header>
-      <div data-scope="night-line" data-part="region" style={style}>
+      <div data-scope="night-line" data-part="region" style={style}
+        className="hub-has-scope hub-scope-night-line hub-has-part hub-part-region"
+      >
         {nav}
       </div>
-      <div data-scope="night-line" data-part="region" style={style}>
+      <div data-scope="night-line" data-part="region" style={style}
+        className="hub-has-scope hub-scope-night-line hub-has-part hub-part-region"
+      >
         {stage}
       </div>
-      <div data-scope="night-line" data-part="region" style={style}>
+      <div data-scope="night-line" data-part="region" style={style}
+        className="hub-has-scope hub-scope-night-line hub-has-part hub-part-region"
+      >
         {context}
       </div>
     </div>

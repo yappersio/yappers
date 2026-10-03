@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../../ui/anatomy";
 // Relay's place card (design-system 4.6 "Place card"; the mockup's
 // `section.place` and `.syncbar`): the Space's place in full colour with
 // static scanlines, a bottom and a top gradient, the lime sweep line
@@ -57,7 +58,12 @@ export function PlaceCanvas({ place, part, portal = false }: { place: SpaceHeade
     const frame = portal ? { w: window.innerWidth - box.left, h: window.innerHeight - box.top } : undefined;
     drawCover(element, key, PLACE_FOCUS.x, PLACE_FOCUS.y, frame);
   }, [key, size, portal]);
-  return <canvas ref={canvas} data-scope="relay-place" data-part={part} data-ready={key === null ? undefined : ""} aria-hidden="true" />;
+  return <canvas ref={canvas} {...anatomyProps("canvas", {
+"data-scope": "relay-place",
+"data-part": part,
+"data-ready": key === null ? undefined : "",
+"aria-hidden": "true"
+})} />;
 }
 
 export function SpaceHeader({ space, place, status, facts, onRetry, menu }: SpaceHeaderProps) {
@@ -88,13 +94,13 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
   );
   return (
     <>
-      <section data-scope="space-header" data-part="root" data-status={status}>
+      <section data-scope="space-header" data-part="root" data-status={status} className="hub-has-scope hub-scope-space-header hub-has-part hub-part-root">
         <PlaceCanvas place={place} part="art" portal />
         <SpaceHeaderPhoto spaceId={space.id} />
-        <span data-scope="space-header" data-part="shade" data-decor="" aria-hidden="true" />
-        <span ref={sweep} data-scope="space-header" data-part="sweep" data-decor="" aria-hidden="true" />
-        <div data-scope="space-header" data-part="top">
-          <span data-scope="space-header" data-part="node" aria-hidden="true">
+        <span data-scope="space-header" data-part="shade" data-decor="" aria-hidden="true" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-shade" />
+        <span ref={sweep} data-scope="space-header" data-part="sweep" data-decor="" aria-hidden="true" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-sweep" />
+        <div data-scope="space-header" data-part="top" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-top">
+          <span data-scope="space-header" data-part="node" aria-hidden="true" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-node">
             {index === null ? text.node("").trim() : text.node(index)} <i>{"//"}</i>{" "}
             <b lang={lang}>{space.code}</b>
           </span>
@@ -106,43 +112,43 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
             />
           )}
         </div>
-        <div data-scope="space-header" data-part="bottom">
+        <div data-scope="space-header" data-part="bottom" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-bottom">
           <SpaceHeaderIcon spaceId={space.id} />
-          <h2 data-scope="space-header" data-part="name" data-type="space-title" data-truncate="" lang={lang}>
+          <h2 data-scope="space-header" data-part="name" data-type="space-title" data-truncate="" lang={lang} className="hub-has-scope hub-scope-space-header hub-has-part hub-part-name">
             {space.name}
           </h2>
-          <span data-scope="space-header" data-part="meta" data-numeric="">
+          <span data-scope="space-header" data-part="meta" data-numeric="" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-meta">
             {syncing !== null && (
-              <span data-scope="space-header" data-part="syncing">
+              <span data-scope="space-header" data-part="syncing" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-syncing">
                 {shellText.syncing[syncing]}
               </span>
             )}
             {syncing !== null && (online !== null || members !== null) && (
-              <span data-scope="space-header" data-part="sep" aria-hidden="true">
+              <span data-scope="space-header" data-part="sep" aria-hidden="true" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-sep">
                 {"\u00b7"}
               </span>
             )}
             {online !== null && (
-              <span data-scope="space-header" data-part="online">
-                <span data-scope="space-header" data-part="online-dot" aria-hidden="true" />
+              <span data-scope="space-header" data-part="online" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-online">
+                <span data-scope="space-header" data-part="online-dot" aria-hidden="true" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-online-dot" />
                 {shellText.online(format.format(online))}
               </span>
             )}
             {online !== null && members !== null && (
-              <span data-scope="space-header" data-part="sep" aria-hidden="true">
+              <span data-scope="space-header" data-part="sep" aria-hidden="true" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-sep">
                 {"\u00b7"}
               </span>
             )}
             {members !== null && (
-              <span data-scope="space-header" data-part="members">
+              <span data-scope="space-header" data-part="members" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-members">
                 {shellText.members(members, format.format(members))}
               </span>
             )}
           </span>
         </div>
       </section>
-      <div data-scope="space-header" data-part="sync" data-state={status}>
-        <p data-scope="space-header" data-part="sync-state" role="status">
+      <div data-scope="space-header" data-part="sync" data-state={status} className="hub-has-scope hub-scope-space-header hub-has-part hub-part-sync">
+        <p data-scope="space-header" data-part="sync-state" role="status" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-sync-state">
           {(status === "refreshing" || status === "error") && (
             <>
               <RefreshCw size={11} aria-hidden="true" />
@@ -155,7 +161,7 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
             </HubButton>
           )}
         </p>
-        <span data-scope="space-header" data-part="e2ee">
+        <span data-scope="space-header" data-part="e2ee" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-e2ee">
           <Lock size={11} aria-hidden="true" />
           <span aria-hidden="true">{encryption.short}</span>
           <HubVisuallyHidden>{encryption.full}</HubVisuallyHidden>

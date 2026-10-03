@@ -60,7 +60,7 @@ describe("profile setup fields", () => {
 
   it("keeps the privacy note as the card's footnote, in its reserved feedback lines", () => {
     const html = render();
-    const feedback = /data-part="feedback" data-lines="2"><p ([^>]*)>([^<]*)</.exec(html);
+    const feedback = /data-part="feedback" data-lines="2" class="hub-has-scope hub-scope-onboarding-card hub-has-part hub-part-feedback"><p ([^>]*)>([^<]*)</.exec(html);
     expect(feedback?.[1]).toContain('data-part="note"');
     expect(feedback?.[2]).toMatch(/^Display names are not globally unique/);
   });

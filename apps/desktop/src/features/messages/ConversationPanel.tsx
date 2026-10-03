@@ -206,12 +206,12 @@ export const ConversationPanel = memo(function ConversationPanel({
         data-scope="messages-conversation"
         data-part="loading"
         role="status"
-        aria-label={text.loadingHistory}
+        aria-label={text.loadingHistory} className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-loading"
       >
         {Array.from({ length: SKELETON_GROUPS }, (_, index) => (
-          <div key={index} data-scope="messages-conversation" data-part="skeleton-group">
+          <div key={index} data-scope="messages-conversation" data-part="skeleton-group" className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-skeleton-group">
             <HubSkeleton shape="avatar" />
-            <span data-scope="messages-conversation" data-part="skeleton-lines">
+            <span data-scope="messages-conversation" data-part="skeleton-lines" className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-skeleton-lines">
               <HubSkeleton width="short" />
               <HubSkeleton width={index % 3 === 0 ? "long" : "medium"} />
             </span>
@@ -224,7 +224,7 @@ export const ConversationPanel = memo(function ConversationPanel({
   if (entry.status === "error") {
     const code = entry.errorCode ?? "message_history_failed";
     return (
-      <div data-scope="messages-conversation" data-part="error">
+      <div data-scope="messages-conversation" data-part="error" className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-error">
         <HubEmptyState
           kind="error"
           size="panel"
@@ -285,25 +285,25 @@ export const ConversationPanel = memo(function ConversationPanel({
       data-empty={
         entry.messages.length === 0 && entry.nextBeforeSeq === null ? "" : undefined
       }
-      aria-busy={entry.status === "refreshing" || undefined}
+      aria-busy={entry.status === "refreshing" || undefined} className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-root"
     >
-      <div data-scope="messages-conversation" data-part="timeline">
+      <div data-scope="messages-conversation" data-part="timeline" className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-timeline">
         {notice !== null && (
-          <p data-scope="messages-conversation" data-part="notice" data-type="caption" role="status">
+          <p data-scope="messages-conversation" data-part="notice" data-type="caption" role="status" className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-notice">
             <notice.Icon
               aria-hidden="true"
               focusable={false}
               data-scope="messages-conversation"
-              data-part="notice-icon"
+              data-part="notice-icon" className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-notice-icon"
             />
-            <span data-scope="messages-conversation" data-part="notice-text" data-truncate="">
+            <span data-scope="messages-conversation" data-part="notice-text" data-truncate="" className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-notice-text">
               {notice.text}
             </span>
             <button
               type="button"
               data-scope="messages-conversation"
               data-part="notice-action"
-              onClick={notice.onAction}
+              onClick={notice.onAction} className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-notice-action"
             >
               {notice.action}
             </button>

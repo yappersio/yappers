@@ -18,12 +18,12 @@
 
 .hub-exp-horizon {
   /* ---- the strip: the brand pill and the window-control pills over the environment ---- */
-  [data-scope="shell"][data-part="window-strip"][data-pre-product] {
+  .hub-scope-shell.hub-part-window-strip[data-pre-product] {
     background: none;
   }
 
   /* The wordmark pill at the start; the strip's actions and the window controls at the end. */
-  [data-scope="shell"][data-part="window-strip"][data-pre-product] > [data-part="wordmark"] {
+  .hub-scope-shell.hub-part-window-strip[data-pre-product] > .hub-part-wordmark {
     flex: 0 0 auto;
     margin-inline-end: auto;
     padding: var(--hub-space-1) var(--hub-space-3);
@@ -32,16 +32,16 @@
     box-shadow: var(--horizon-pill-edge);
   }
 
-  [data-scope="shell"][data-part="window-strip"][data-pre-product]
-    [data-scope="window-controls"][data-part="root"] {
+  .hub-scope-shell.hub-part-window-strip[data-pre-product]
+    .hub-scope-window-controls.hub-part-root {
     margin-inline-start: 0;
     border-radius: var(--hub-radius-pill);
     background: var(--horizon-glass-ornament);
     box-shadow: var(--horizon-pill-edge);
   }
 
-  [data-scope="shell"][data-part="window-strip"][data-pre-product]
-    > [data-part="window-strip-actions"] {
+  .hub-scope-shell.hub-part-window-strip[data-pre-product]
+    > .hub-part-window-strip-actions {
     margin-inline-start: 0;
     padding: var(--hub-space-0-5);
     border-radius: var(--hub-radius-pill);
@@ -50,20 +50,20 @@
   }
 
   /* ---- the panel: smoked glass, radius 26, the specular rim (the pack's Frame) ---- */
-  [data-scope="onboarding-card"][data-part="root"] {
+  .hub-scope-onboarding-card.hub-part-root {
     border-radius: var(--hub-radius-panel);
     background: var(--horizon-sheen), var(--horizon-peek);
     box-shadow: var(--hub-shadow-dialog);
   }
 
-  [data-scope="onboarding-card"][data-kind="journey"] {
+  .hub-scope-onboarding-card[data-kind="journey"] {
     --onb-enter-y: var(--hub-space-4);
     --onb-enter-duration: var(--hub-motion-spring-soft);
     --onb-enter-ease: var(--hub-ease-spring-soft);
   }
 
   /* The title: light Bahnschrift, spaced caps, the display role at the panel's size. */
-  [data-scope="onboarding-card"][data-part="title"] {
+  .hub-scope-onboarding-card.hub-part-title {
     font: var(--hub-type-display);
     font-size: 28px;
     line-height: 1.15;
@@ -73,12 +73,12 @@
   }
 
   /* ---- progress: beacons on the horizon arc, each named beneath ---- */
-  [data-scope="onboarding-card"][data-part="topline"] {
+  .hub-scope-onboarding-card.hub-part-topline {
     position: relative;
     min-block-size: var(--hub-space-10);
   }
 
-  [data-scope="onboarding-card"][data-part="progress"] {
+  .hub-scope-onboarding-card.hub-part-progress {
     position: absolute;
     inset-inline: 0;
     inset-block-start: 0;
@@ -87,13 +87,13 @@
     pointer-events: none;
   }
 
-  [data-scope="onboarding-card"][data-part="back"] {
+  .hub-scope-onboarding-card.hub-part-back {
     position: relative;
     z-index: var(--hub-layer-local-raised);
     align-self: flex-start;
   }
 
-  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="root"] {
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-root {
     position: relative;
     align-items: flex-start;
     gap: var(--hub-space-5);
@@ -101,7 +101,7 @@
   }
 
   /* The limb the beacons stand on: a faint arc across the row. */
-  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="root"]::before {
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-root::before {
     content: "";
     position: absolute;
     inset-inline: calc(var(--hub-space-4) * -1);
@@ -111,7 +111,7 @@
     border-radius: 50% 50% 0 0 / 100% 100% 0 0;
   }
 
-  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"] {
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step {
     flex-direction: column;
     align-items: center;
     gap: var(--hub-space-1-5);
@@ -119,64 +119,64 @@
   }
 
   /* The arc: the middle beacon at the apex, the outer ones lower. */
-  [data-scope="onboarding-card"]
-    [data-scope="stepper"][data-part="step"]:first-child:nth-last-child(5),
-  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"]:last-child:nth-child(5) {
+  .hub-scope-onboarding-card
+    .hub-scope-stepper.hub-part-step:first-child:nth-last-child(5),
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step:last-child:nth-child(5) {
     transform: translateY(7px);
   }
 
-  [data-scope="onboarding-card"]
-    [data-scope="stepper"][data-part="step"]:nth-child(2):nth-last-child(4),
-  [data-scope="onboarding-card"]
-    [data-scope="stepper"][data-part="step"]:nth-child(4):nth-last-child(2) {
+  .hub-scope-onboarding-card
+    .hub-scope-stepper.hub-part-step:nth-child(2):nth-last-child(4),
+  .hub-scope-onboarding-card
+    .hub-scope-stepper.hub-part-step:nth-child(4):nth-last-child(2) {
     transform: translateY(2px);
   }
 
-  [data-scope="onboarding-card"]
-    [data-scope="stepper"][data-part="step"]:first-child:nth-last-child(3),
-  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"]:last-child:nth-child(3) {
+  .hub-scope-onboarding-card
+    .hub-scope-stepper.hub-part-step:first-child:nth-last-child(3),
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step:last-child:nth-child(3) {
     transform: translateY(4px);
   }
 
-  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="marker"] {
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-marker {
     inline-size: var(--hub-space-2);
     block-size: var(--hub-space-2);
     background: var(--hub-surface-sunken);
     box-shadow: inset 0 0 0 1px var(--hub-line-strong), var(--horizon-beacon-ring);
   }
 
-  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"][data-state="done"]
-    [data-part="marker"] {
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step[data-state="done"]
+    .hub-part-marker {
     background: var(--horizon-haze);
     box-shadow: var(--horizon-beacon-ring);
   }
 
-  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"][data-state="current"]
-    [data-part="marker"] {
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step[data-state="current"]
+    .hub-part-marker {
     inline-size: var(--hub-space-2-5);
     block-size: var(--hub-space-2-5);
     background: var(--horizon-sun);
     box-shadow: var(--horizon-beacon-ring), var(--horizon-pip-glow);
   }
 
-  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="label"] {
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-label {
     font: 500 10px/1 var(--hub-font-ui);
     letter-spacing: 0.24em;
     text-transform: uppercase;
   }
 
-  [data-scope="onboarding-card"]
-    [data-scope="stepper"][data-part="step"]:is([data-state="done"], [data-state="current"]) {
+  .hub-scope-onboarding-card
+    .hub-scope-stepper.hub-part-step:is([data-state="done"], [data-state="current"]) {
     color: var(--hub-text-secondary);
   }
 
-  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"][data-state="current"] {
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step[data-state="current"] {
     color: var(--hub-text-primary);
   }
 
   /* ---- fields: glass pills with the composer's rim and drop ---- */
-  [data-scope="onboarding-card"]
-    :is([data-scope="text-field"], [data-scope="secret-field"])[data-part="control"] {
+  .hub-scope-onboarding-card
+    :is(.hub-scope-text-field, .hub-scope-secret-field).hub-part-control {
     --_edge: var(--horizon-composer-rim);
 
     &::before,
@@ -202,7 +202,7 @@
     }
   }
 
-  [data-scope="onboarding-card"] [data-scope="combobox"][data-part="input"] {
+  .hub-scope-onboarding-card .hub-scope-combobox.hub-part-input {
     --hub-select-radius: var(--hub-radius-pill);
     padding-inline-start: var(--hub-space-5);
     border-color: transparent;
@@ -217,42 +217,42 @@
   }
 
   /* ---- entry: two glass tiles, each path behind a beacon ---- */
-  [data-scope="onboarding"][data-part="choice"] {
+  .hub-scope-onboarding.hub-part-choice {
     border-radius: var(--hub-radius-lg);
     background: var(--horizon-card);
     box-shadow: var(--horizon-card-edge);
   }
 
-  [data-scope="onboarding"][data-part="choice-icon"] {
+  .hub-scope-onboarding.hub-part-choice-icon {
     border-radius: var(--hub-radius-pill);
     background: var(--horizon-send-bg);
     box-shadow: var(--horizon-send-glow);
     color: var(--hub-text-on-accent);
   }
 
-  [data-scope="onboarding"][data-part="choice-title"] {
+  .hub-scope-onboarding.hub-part-choice-title {
     font: 600 17px/1.3 var(--hub-font-display);
   }
 
   /* ---- backup: the words on glass tiles ---- */
-  [data-scope="onboarding"][data-part="word-cell"] {
+  .hub-scope-onboarding.hub-part-word-cell {
     border-radius: var(--hub-radius-md);
     background: var(--horizon-tile);
     box-shadow: var(--horizon-tile-rim);
   }
 
-  [data-scope="onboarding"][data-part="profile-preview"] {
+  .hub-scope-onboarding.hub-part-profile-preview {
     border-radius: var(--hub-radius-lg);
     background: var(--horizon-card);
     box-shadow: var(--horizon-card-edge);
   }
 
   /* ---- the pairing motif: an arc with two beacons, a light pulse travelling it ---- */
-  [data-scope="pairing-motif"][data-part="root"] {
+  .hub-scope-pairing-motif.hub-part-root {
     block-size: 96px;
   }
 
-  [data-scope="pairing-motif"][data-part="track"] {
+  .hub-scope-pairing-motif.hub-part-track {
     inset-inline: var(--hub-space-6);
     inset-block: var(--hub-space-4) 0;
     block-size: auto;
@@ -262,7 +262,7 @@
     background: none;
   }
 
-  [data-scope="pairing-motif"][data-part="end"] {
+  .hub-scope-pairing-motif.hub-part-end {
     inset-block-start: auto;
     inset-block-end: calc(-1 * var(--hub-space-1));
     inline-size: var(--hub-space-2-5);
@@ -272,16 +272,16 @@
     box-shadow: var(--horizon-sun-glow);
   }
 
-  [data-scope="pairing-motif"][data-part="end"][data-end="this"] {
+  .hub-scope-pairing-motif.hub-part-end[data-end="this"] {
     inset-inline-start: calc(var(--hub-space-6) - var(--hub-space-1));
   }
 
-  [data-scope="pairing-motif"][data-part="end"][data-end="other"] {
+  .hub-scope-pairing-motif.hub-part-end[data-end="other"] {
     inset-inline-end: calc(var(--hub-space-6) - var(--hub-space-1));
   }
 
   /* The pulse sits at the apex and swings about the arc's centre. */
-  [data-scope="pairing-motif"][data-part="traveller"] {
+  .hub-scope-pairing-motif.hub-part-traveller {
     inset-block-start: calc(var(--hub-space-4) - var(--hub-space-1));
     inset-inline-start: calc(50% - var(--hub-space-1));
     background: var(--horizon-glint);
@@ -292,6 +292,6 @@
 }
 
 :root[data-hub-motion="reduced"].hub-exp-horizon
-  [data-scope="pairing-motif"][data-part="traveller"] {
+  .hub-scope-pairing-motif.hub-part-traveller {
   transform: none;
 }

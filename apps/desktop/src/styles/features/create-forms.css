@@ -4,25 +4,25 @@
  * (the Pixel and Relay looks square the icon tile through their radius token).
  */
 
-[data-scope="create-form"][data-part="fields"] {
+.hub-scope-create-form.hub-part-fields {
   display: grid;
   gap: var(--hub-space-3);
 }
 
 /* Who can join: one card to a row, so each description reads on one line. */
-[data-scope="create-form"][data-part="admission"] [data-scope="choice-cards"][data-part="items"] {
+.hub-scope-create-form.hub-part-admission .hub-scope-choice-cards.hub-part-items {
   grid-template-columns: minmax(0, 1fr);
 }
 
 /* The Space icon field: a preview tile, the file button, then Remove once an image is chosen. */
-[data-scope="create-form"][data-part="icon"] {
+.hub-scope-create-form.hub-part-icon {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--hub-space-2);
 }
 
-[data-scope="create-form"][data-part="icon-preview"] {
+.hub-scope-create-form.hub-part-icon-preview {
   display: grid;
   flex: none;
   place-items: center;
@@ -35,7 +35,7 @@
   color: var(--hub-text-tertiary);
 }
 
-[data-scope="create-form"][data-part="icon-preview"] > img {
+.hub-scope-create-form.hub-part-icon-preview > img {
   display: block;
   inline-size: 100%;
   block-size: 100%;
@@ -43,7 +43,7 @@
 }
 
 /* The private switch's label: the lock beside the words. */
-[data-scope="channel-access"][data-part="private-label"] {
+.hub-scope-channel-access.hub-part-private-label {
   display: inline-flex;
   align-items: center;
   gap: var(--hub-space-1-5);

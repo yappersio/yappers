@@ -41,6 +41,7 @@ export function PreviewArt({ look }: { look: LookId }) {
       focusable="false"
       viewBox="0 0 240 150"
       preserveAspectRatio="xMidYMid slice"
+      className="hub-has-scope hub-scope-preview-art hub-has-part hub-part-root"
     >
       <rect x="60" y="7" width="134" height="143" style={fill("--hub-surface-reading-solid")} />
       <rect x="0" y="0" width="240" height="7" style={fill("--hub-surface-chrome-solid")} />

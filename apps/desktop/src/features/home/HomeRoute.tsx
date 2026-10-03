@@ -83,7 +83,9 @@ export function HomeRoute({
   return (
     <>
       <HomeNav accountId={accountId} contacts={contacts} />
-      <section data-scope="home" data-part="root" aria-labelledby="home-title">
+      <section data-scope="home" data-part="root" aria-labelledby="home-title"
+        className="hub-has-scope hub-scope-home hub-has-part hub-part-root"
+      >
         <h1
           id="home-title"
           tabIndex={-1}
@@ -97,21 +99,40 @@ export function HomeRoute({
           displayName: profile.displayName,
           status: profile.status,
         }}>
-          <div data-scope="home-hero" data-part="identity">
+          <div data-scope="home-hero" data-part="identity"
+            className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-identity"
+          >
             {profile === null ? (
-              <p data-scope="home-hero" data-part="greeting" data-type="page-title">
+              <p data-scope="home-hero" data-part="greeting" data-type="page-title"
+                className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-greeting"
+              >
                 {text.setUpProfileTitle}
               </p>
             ) : (
               <>
-                <p data-scope="home-hero" data-part="greeting" data-type="page-title">
-                  <span data-scope="home-hero" data-part="greeting-lead">
+                <p data-scope="home-hero" data-part="greeting" data-type="page-title"
+                  className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-greeting"
+                >
+                  <span data-scope="home-hero" data-part="greeting-lead"
+                    className={
+                      "hub-has-scope " +
+                      "hub-scope-home-hero " +
+                      "hub-has-part " +
+                      "hub-part-greeting-lead"
+                    }
+                  >
                     {text.greetingLead(period)}
                   </span>{" "}
                   <span
                     data-scope="home-hero"
                     data-part="greeting-name"
                     lang={userTextLang(profile.displayName ?? "")}
+                    className={
+                      "hub-has-scope " +
+                      "hub-scope-home-hero " +
+                      "hub-has-part " +
+                      "hub-part-greeting-name"
+                    }
                   >
                     {profile.displayName}
                   </span>
@@ -123,6 +144,7 @@ export function HomeRoute({
                     data-type="body"
                     dir="auto"
                     lang={userTextLang(profile.status)}
+                    className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-status"
                   >
                     {profile.status}
                   </p>
@@ -130,7 +152,9 @@ export function HomeRoute({
               </>
             )}
           </div>
-          <div data-scope="home-hero" data-part="actions">
+          <div data-scope="home-hero" data-part="actions"
+            className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-actions"
+          >
             <HubButton
               type="button"
               variant={profile === null ? "primary" : "secondary"}
@@ -145,7 +169,9 @@ export function HomeRoute({
         </HomeHero>
         {/* Needs attention leads the row (owner 2026-09-29: the call, requests and unread Spaces
             come first); with something to show it takes the whole row (styles/features/home.css). */}
-        <div data-scope="home" data-part="panels">
+        <div data-scope="home" data-part="panels"
+          className="hub-has-scope hub-scope-home hub-has-part hub-part-panels"
+        >
           <HomeAttention accountId={accountId} items={attention} />
           <HomePanel
             id="home-code-title"
@@ -204,7 +230,9 @@ function HomeContext({
   }
 
   return (
-    <div data-scope="home-context" data-part="root">
+    <div data-scope="home-context" data-part="root"
+      className="hub-has-scope hub-scope-home-context hub-has-part hub-part-root"
+    >
       <ContextCard
         network={{
           network: backend.network.state,
@@ -219,12 +247,15 @@ function HomeContext({
           local: device.isLocal,
         }))}
       />
-      <section data-scope="home-context" data-part="activity" aria-labelledby="home-context-activity-title">
+      <section data-scope="home-context" data-part="activity" aria-labelledby="home-context-activity-title"
+        className="hub-has-scope hub-scope-home-context hub-has-part hub-part-activity"
+      >
         <h3
           id="home-context-activity-title"
           data-scope="home-context"
           data-part="activity-title"
           data-type="section-label"
+          className="hub-has-scope hub-scope-home-context hub-has-part hub-part-activity-title"
         >
           {messages.home.recentActivityTitle}
         </h3>
@@ -237,23 +268,55 @@ function HomeContext({
         ) : activity.items.length === 0 ? (
           <HubEmptyState kind="no-activity" size="inline" description={messages.home.recentActivityEmpty} />
         ) : (
-          <ul data-scope="home-context" data-part="activity-list">
+          <ul data-scope="home-context" data-part="activity-list"
+            className="hub-has-scope hub-scope-home-context hub-has-part hub-part-activity-list"
+          >
             {activity.items.slice(0, 6).map((item) => (
-              <li key={item.deliveryId} data-scope="home-context" data-part="activity-item">
-                <span data-scope="home-context" data-part="activity-direction" aria-hidden="true">
+              <li key={item.deliveryId} data-scope="home-context" data-part="activity-item"
+                className="hub-has-scope hub-scope-home-context hub-has-part hub-part-activity-item"
+              >
+                <span data-scope="home-context" data-part="activity-direction" aria-hidden="true"
+                  className={
+                    "hub-has-scope " +
+                    "hub-scope-home-context " +
+                    "hub-has-part " +
+                    "hub-part-activity-direction"
+                  }
+                >
                   {item.direction === "incoming" ? (
                     <ArrowLeftRight aria-hidden="true" size={14} />
                   ) : (
                     <ArrowRight aria-hidden="true" size={14} />
                   )}
                 </span>
-                <span data-scope="home-context" data-part="activity-peer" lang={userTextLang(peerName(item.peerAccountId))}>
+                <span data-scope="home-context" data-part="activity-peer" lang={userTextLang(peerName(item.peerAccountId))}
+                  className={
+                    "hub-has-scope " +
+                    "hub-scope-home-context " +
+                    "hub-has-part " +
+                    "hub-part-activity-peer"
+                  }
+                >
                   {peerName(item.peerAccountId)}
                 </span>
-                <span data-scope="home-context" data-part="activity-time" data-type="caption">
+                <span data-scope="home-context" data-part="activity-time" data-type="caption"
+                  className={
+                    "hub-has-scope " +
+                    "hub-scope-home-context " +
+                    "hub-has-part " +
+                    "hub-part-activity-time"
+                  }
+                >
                   {formatDateTime(item.createdAtMs, localeTag)}
                 </span>
-                <span data-scope="home-context" data-part="activity-state" data-type="caption" data-state={item.state}>
+                <span data-scope="home-context" data-part="activity-state" data-type="caption" data-state={item.state}
+                  className={
+                    "hub-has-scope " +
+                    "hub-scope-home-context " +
+                    "hub-has-part " +
+                    "hub-part-activity-state"
+                  }
+                >
                   {messages.home.activityState(item.state)}
                 </span>
               </li>

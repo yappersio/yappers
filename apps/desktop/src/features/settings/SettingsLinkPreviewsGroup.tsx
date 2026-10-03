@@ -36,15 +36,23 @@ export function LinkPreviewsView({
         description={text.previewsDescription}
         onCheckedChange={onPreviewsChange}
       />
-      <div data-scope="link-trust" data-part="root">
-        <p data-scope="link-trust" data-part="title" data-type="body">
+      <div data-scope="link-trust" data-part="root"
+        className="hub-has-scope hub-scope-link-trust hub-has-part hub-part-root"
+      >
+        <p data-scope="link-trust" data-part="title" data-type="body"
+          className="hub-has-scope hub-scope-link-trust hub-has-part hub-part-title"
+        >
           {text.trustedTitle}
         </p>
-        <p data-scope="link-trust" data-part="description" data-type="caption">
+        <p data-scope="link-trust" data-part="description" data-type="caption"
+          className="hub-has-scope hub-scope-link-trust hub-has-part hub-part-description"
+        >
           {trusted.length === 0 ? text.trustedEmpty : text.trustedDescription}
         </p>
         {trusted.length > 0 && (
-          <ul data-scope="link-trust" data-part="list" aria-label={text.trustedTitle}>
+          <ul data-scope="link-trust" data-part="list" aria-label={text.trustedTitle}
+            className="hub-has-scope hub-scope-link-trust hub-has-part hub-part-list"
+          >
             {trusted.map((host) => (
               <HubListRow
                 key={host}

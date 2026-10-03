@@ -132,9 +132,15 @@ export function VoiceStageDecor({ place }: DecorSlotProps["VoiceStageDecor"]) {
     // `placeId` names the place (the ref object is new on every render).
   }, [placeId, dpr, tones]);
   return (
-    <div ref={root} data-scope="voice-stage-decor" data-part="root" data-decor="" aria-hidden="true">
-      <canvas ref={canvas} data-scope="voice-stage-decor" data-part="place" />
-      <div data-scope="voice-stage-decor" data-part="frame" />
+    <div ref={root} data-scope="voice-stage-decor" data-part="root" data-decor="" aria-hidden="true"
+      className="hub-has-scope hub-scope-voice-stage-decor hub-has-part hub-part-root"
+    >
+      <canvas ref={canvas} data-scope="voice-stage-decor" data-part="place"
+        className="hub-has-scope hub-scope-voice-stage-decor hub-has-part hub-part-place"
+      />
+      <div data-scope="voice-stage-decor" data-part="frame"
+        className="hub-has-scope hub-scope-voice-stage-decor hub-has-part hub-part-frame"
+      />
     </div>
   );
 }

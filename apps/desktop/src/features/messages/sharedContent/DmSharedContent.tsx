@@ -117,7 +117,9 @@ export function DmSharedContent({
   });
 
   return (
-    <div ref={root} data-scope="shared-content" data-part="host">
+    <div ref={root} data-scope="shared-content" data-part="host"
+      className="hub-has-scope hub-scope-shared-content hub-has-part hub-part-host"
+    >
       <SharedContentPanel
         scope="dm"
         title={text.titleDm(peerName)}

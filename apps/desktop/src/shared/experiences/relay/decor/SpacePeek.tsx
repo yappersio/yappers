@@ -40,26 +40,48 @@ export function SpacePeek({ item }: SpacePeekProps) {
   if (item.voiceLive === true) facts.push(text.voice);
   if (item.owner) facts.push(text.owner);
   return (
-    <div data-scope="space-peek" data-part="root" data-decor-host="relay">
-      <span data-scope="space-peek" data-part="art" aria-hidden="true">
-        <span data-scope="relay-door" data-part="duo">
-          <span data-scope="relay-door" data-part="grey">
-            {url !== null && <img data-scope="relay-door" data-part="image" src={url} alt="" draggable={false} />}
+    <div data-scope="space-peek" data-part="root" data-decor-host="relay"
+      className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-root"
+    >
+      <span data-scope="space-peek" data-part="art" aria-hidden="true"
+        className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-art"
+      >
+        <span data-scope="relay-door" data-part="duo"
+          className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-duo"
+        >
+          <span data-scope="relay-door" data-part="grey"
+            className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-grey"
+          >
+            {url !== null && <img data-scope="relay-door" data-part="image" src={url} alt="" draggable={false}
+              className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-image"
+            />}
           </span>
         </span>
-        <span ref={colour} data-scope="space-peek" data-part="colour">
-          <span data-scope="space-peek" data-part="colour-inner">
-            {url !== null && <img data-scope="relay-door" data-part="image" src={url} alt="" draggable={false} />}
+        <span ref={colour} data-scope="space-peek" data-part="colour"
+          className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-colour"
+        >
+          <span data-scope="space-peek" data-part="colour-inner"
+            className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-colour-inner"
+          >
+            {url !== null && <img data-scope="relay-door" data-part="image" src={url} alt="" draggable={false}
+              className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-image"
+            />}
           </span>
         </span>
       </span>
-      <span data-scope="space-peek" data-part="code" aria-hidden="true" lang={lang}>
+      <span data-scope="space-peek" data-part="code" aria-hidden="true" lang={lang}
+        className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-code"
+      >
         {item.code}
       </span>
-      <p data-scope="space-peek" data-part="name" lang={lang}>
+      <p data-scope="space-peek" data-part="name" lang={lang}
+        className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-name"
+      >
         {item.name}
       </p>
-      <ul data-scope="space-peek" data-part="facts">
+      <ul data-scope="space-peek" data-part="facts"
+        className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-facts"
+      >
         {facts.map((fact) => (
           <li key={fact}>{fact}</li>
         ))}

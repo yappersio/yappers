@@ -140,21 +140,31 @@ export function ScopedChannelSearchPanel({
   };
 
   return (
-    <section data-scope="space-search" data-part="root" aria-labelledby={`space-search-title-${channelId}`}>
-      <header data-scope="space-search" data-part="header">
-        <h2 id={`space-search-title-${channelId}`} data-scope="space-search" data-part="title" data-type="panel-title">
+    <section data-scope="space-search" data-part="root" aria-labelledby={`space-search-title-${channelId}`}
+      className="hub-has-scope hub-scope-space-search hub-has-part hub-part-root"
+    >
+      <header data-scope="space-search" data-part="header"
+        className="hub-has-scope hub-scope-space-search hub-has-part hub-part-header"
+      >
+        <h2 id={`space-search-title-${channelId}`} data-scope="space-search" data-part="title" data-type="panel-title"
+          className="hub-has-scope hub-scope-space-search hub-has-part hub-part-title"
+        >
           {text.searchResultsTitle(channelName)}
         </h2>
         <HubIconButton label={text.searchClose} size="sm" icon={<X aria-hidden="true" />} onClick={onClose} />
       </header>
 
-      <div data-scope="space-search" data-part="body" aria-busy={phase === "loading" || undefined}>
+      <div data-scope="space-search" data-part="body" aria-busy={phase === "loading" || undefined}
+        className="hub-has-scope hub-scope-space-search hub-has-part hub-part-body"
+      >
         {phase === "prompt" && <HubEmptyState kind="no-results" size="panel" description={text.searchPrompt} />}
 
         {phase === "loading" && skeletons && (
           <HubSkeletonGroup label={text.searching}>
             {Array.from({ length: SKELETON_ROWS }, (_, index) => (
-              <span key={index} data-scope="space-search" data-part="skeleton-row">
+              <span key={index} data-scope="space-search" data-part="skeleton-row"
+                className="hub-has-scope hub-scope-space-search hub-has-part hub-part-skeleton-row"
+              >
                 <HubSkeleton width="short" />
                 <HubSkeleton width="long" />
               </span>
@@ -170,7 +180,9 @@ export function ScopedChannelSearchPanel({
             description={text.errorMessage(entry?.errorCode ?? null)}
             actions={
               <>
-                <code data-scope="space-search" data-part="code" data-type="micro" data-selectable="">
+                <code data-scope="space-search" data-part="code" data-type="micro" data-selectable=""
+                  className="hub-has-scope hub-scope-space-search hub-has-part hub-part-code"
+                >
                   {safeDiagnosticCode(entry?.errorCode ?? null)}
                 </code>
                 <HubButton
@@ -196,7 +208,9 @@ export function ScopedChannelSearchPanel({
 
         {phase === "ready" && entry !== null && (
           <>
-            <ul data-scope="space-search" data-part="list" aria-label={text.searchResultsLabel(channelName)}>
+            <ul data-scope="space-search" data-part="list" aria-label={text.searchResultsLabel(channelName)}
+              className="hub-has-scope hub-scope-space-search hub-has-part hub-part-list"
+            >
               {results.map((message, index) => {
                 const author = scopedAuthor(message.authorAccountId, naming);
                 const state = jump?.messageId === message.messageId ? jump : null;
@@ -233,9 +247,13 @@ export function ScopedChannelSearchPanel({
                 );
               })}
             </ul>
-            <div data-scope="space-search" data-part="more">
+            <div data-scope="space-search" data-part="more"
+              className="hub-has-scope hub-scope-space-search hub-has-part hub-part-more"
+            >
               {entry.status === "error" && (
-                <p data-scope="space-search" data-part="more-error" data-type="caption" role="alert">
+                <p data-scope="space-search" data-part="more-error" data-type="caption" role="alert"
+                  className="hub-has-scope hub-scope-space-search hub-has-part hub-part-more-error"
+                >
                   {text.searchMoreFailed}
                 </p>
               )}
@@ -250,7 +268,9 @@ export function ScopedChannelSearchPanel({
                   {text.searchMore}
                 </HubButton>
               ) : (
-                <p data-scope="space-search" data-part="end" data-type="caption">
+                <p data-scope="space-search" data-part="end" data-type="caption"
+                  className="hub-has-scope hub-scope-space-search hub-has-part hub-part-end"
+                >
                   {text.searchNoMore}
                 </p>
               )}

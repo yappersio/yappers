@@ -51,8 +51,12 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
   };
   const placed = layoutLinkMap(nodes, LINK_MAP_FRAME, layout).nodes;
   return (
-    <figure data-scope="link-map" data-part="root">
-      <svg data-scope="link-map" data-part="drawing" viewBox={`0 0 ${BOX.w} ${BOX.h}`} aria-hidden="true" focusable="false">
+    <figure data-scope="link-map" data-part="root"
+      className="hub-has-scope hub-scope-link-map hub-has-part hub-part-root"
+    >
+      <svg data-scope="link-map" data-part="drawing" viewBox={`0 0 ${BOX.w} ${BOX.h}`} aria-hidden="true" focusable="false"
+        className="hub-has-scope hub-scope-link-map hub-has-part hub-part-drawing"
+      >
         {edges.map((edge) => {
           const from = point(placed, edge.from);
           const to = point(placed, edge.to);
@@ -64,6 +68,7 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
               data-part="edge"
               data-path={edge.path ?? "unknown"}
               d={`M${r1(from.x)} ${r1(from.y)}L${r1(to.x)} ${r1(to.y)}`}
+              className="hub-has-scope hub-scope-link-map hub-has-part hub-part-edge"
             />
           );
         })}
@@ -80,11 +85,20 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
               data-state={node.kind === "more" ? undefined : node.node.state}
               data-speaking={node.kind !== "more" && node.node.speaking === true ? "" : undefined}
               data-focused={node.id === focusId ? "" : undefined}
+              className="hub-has-scope hub-scope-link-map hub-has-part hub-part-node"
             >
-              <circle data-part="ring" cx={node.x} cy={node.y} r={r} />
-              <circle data-part="glass" cx={node.x} cy={node.y} r={r - 1.5} />
-              <ellipse data-part="highlight" cx={r1(node.x - r * 0.3)} cy={r1(node.y - r * 0.4)} rx={r1(r * 0.4)} ry={r1(r * 0.22)} />
-              {self && <circle data-part="index" cx={node.x} cy={node.y + r + 4} r="2" />}
+              <circle data-part="ring" cx={node.x} cy={node.y} r={r}
+                className="hub-has-part hub-part-ring"
+              />
+              <circle data-part="glass" cx={node.x} cy={node.y} r={r - 1.5}
+                className="hub-has-part hub-part-glass"
+              />
+              <ellipse data-part="highlight" cx={r1(node.x - r * 0.3)} cy={r1(node.y - r * 0.4)} rx={r1(r * 0.4)} ry={r1(r * 0.22)}
+                className="hub-has-part hub-part-highlight"
+              />
+              {self && <circle data-part="index" cx={node.x} cy={node.y + r + 4} r="2"
+                className="hub-has-part hub-part-index"
+              />}
               <text
                 x={node.x}
                 y={node.y + r + (self ? 16 : 12)}

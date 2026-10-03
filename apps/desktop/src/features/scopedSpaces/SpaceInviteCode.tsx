@@ -104,19 +104,33 @@ export function InviteCodeView({
   const { messages } = useI18n();
   const text = messages.inviteFlow.share;
   return (
-    <div data-scope="invite-code" data-part="root">
-      <div data-scope="invite-code" data-part="card">
-        <div data-scope="invite-code" data-part="main">
-          <p data-scope="invite-code" data-part="code" translate="no">
+    <div data-scope="invite-code" data-part="root"
+      className="hub-has-scope hub-scope-invite-code hub-has-part hub-part-root"
+    >
+      <div data-scope="invite-code" data-part="card"
+        className="hub-has-scope hub-scope-invite-code hub-has-part hub-part-card"
+      >
+        <div data-scope="invite-code" data-part="main"
+          className="hub-has-scope hub-scope-invite-code hub-has-part hub-part-main"
+        >
+          <p data-scope="invite-code" data-part="code" translate="no"
+            className="hub-has-scope hub-scope-invite-code hub-has-part hub-part-code"
+          >
             {code}
           </p>
-          <p data-scope="invite-code" data-part="works" data-type="caption">
+          <p data-scope="invite-code" data-part="works" data-type="caption"
+            className="hub-has-scope hub-scope-invite-code hub-has-part hub-part-works"
+          >
             {works}
           </p>
-          <p data-scope="invite-code" data-part="uses" data-type="caption">
+          <p data-scope="invite-code" data-part="uses" data-type="caption"
+            className="hub-has-scope hub-scope-invite-code hub-has-part hub-part-uses"
+          >
             {uses}
           </p>
-          <div data-scope="invite-code" data-part="actions">
+          <div data-scope="invite-code" data-part="actions"
+            className="hub-has-scope hub-scope-invite-code hub-has-part hub-part-actions"
+          >
             <HubButton
               type="button"
               variant="primary"
@@ -141,7 +155,9 @@ export function InviteCodeView({
         </div>
         <HubQrFrame value={code} label={text.qr(code)} size={INVITE_QR_SIZE} />
       </div>
-      <p data-scope="invite-code" data-part="message" role="status">
+      <p data-scope="invite-code" data-part="message" role="status"
+        className="hub-has-scope hub-scope-invite-code hub-has-part hub-part-message"
+      >
         {problem}
       </p>
       <HubDisclosure
@@ -149,7 +165,9 @@ export function InviteCodeView({
         onOpenChange={onLinkOpenChange}
         trigger={linkOpen ? text.hideLink : text.showLink}
       >
-        <div data-scope="invite-code" data-part="link">
+        <div data-scope="invite-code" data-part="link"
+          className="hub-has-scope hub-scope-invite-code hub-has-part hub-part-link"
+        >
           {link.phase === "ready" ? (
             <HubCopyField
               value={link.text}
@@ -160,7 +178,9 @@ export function InviteCodeView({
             />
           ) : link.phase === "failed" ? (
             <>
-              <p data-scope="invite-code" data-part="message" role="alert">
+              <p data-scope="invite-code" data-part="message" role="alert"
+                className="hub-has-scope hub-scope-invite-code hub-has-part hub-part-message"
+              >
                 {messages.scopedSpaces.errorMessage(link.errorCode)}
               </p>
               <HubButton
@@ -174,7 +194,9 @@ export function InviteCodeView({
               </HubButton>
             </>
           ) : (
-            <p data-scope="invite-code" data-part="message" role="status">
+            <p data-scope="invite-code" data-part="message" role="status"
+              className="hub-has-scope hub-scope-invite-code hub-has-part hub-part-message"
+            >
               {text.linkPreparing}
             </p>
           )}
@@ -287,7 +309,9 @@ export function SpaceInviteCode({
 
   if (state.phase === "loading") {
     return (
-      <div data-scope="invite-code" data-part="loading" role="status" aria-label={text.preparing}>
+      <div data-scope="invite-code" data-part="loading" role="status" aria-label={text.preparing}
+        className="hub-has-scope hub-scope-invite-code hub-has-part hub-part-loading"
+      >
         <HubSkeleton shape="rect" />
       </div>
     );
@@ -300,11 +324,14 @@ export function SpaceInviteCode({
           ? text.revoked
           : text.expiredNotice;
     return (
-      <div data-scope="invite-code" data-part="empty">
+      <div data-scope="invite-code" data-part="empty"
+        className="hub-has-scope hub-scope-invite-code hub-has-part hub-part-empty"
+      >
         <p
           data-scope="invite-code"
           data-part="message"
           role={state.phase === "failed" ? "alert" : "status"}
+          className="hub-has-scope hub-scope-invite-code hub-has-part hub-part-message"
         >
           {message}
         </p>

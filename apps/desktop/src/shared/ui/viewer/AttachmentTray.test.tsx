@@ -47,8 +47,8 @@ describe("AttachmentTray", () => {
     const html = render({
       files: [{ fileName: "raw-footage-shonan-2026-full-day-take-1.mov", sizeBytes: 5_000_000 }],
     });
-    expect(html).toContain('data-part="start">raw-footage-shonan-2026-full-day-<');
-    expect(html).toContain('data-part="end">take-1.mov<');
+    expect(html).toContain('data-part="start" class="hub-has-scope hub-scope-file-name hub-has-part hub-part-start">raw-footage-shonan-2026-full-day-<');
+    expect(html).toContain('data-part="end" class="hub-has-scope hub-scope-file-name hub-has-part hub-part-end">take-1.mov<');
   });
 
   it("names each remove button after its file", () => {

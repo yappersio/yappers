@@ -157,8 +157,8 @@ describe("ScopedChannelAccessSection", () => {
     expect(writers).toBeGreaterThan(everyone);
     expect(alice).toBeGreaterThan(writers);
     expect(local).toBeGreaterThan(writers);
-    expect(html).toContain('data-mode="read_only">Read only<');
-    expect(html).toContain('data-mode="read_write">Read and write<');
+    expect(html).toMatch(/<span(?=[^>]*data-mode="read_only")[^>]*>Read only<\/span>/);
+    expect(html).toMatch(/<span(?=[^>]*data-mode="read_write")[^>]*>Read and write<\/span>/);
     expect(html).toContain("Every member can read this channel.");
     // Each rule is edited in the dialog now: no "remove and add again" hint (owner 2026-10-03).
     expect(html).not.toContain("To change a permission");

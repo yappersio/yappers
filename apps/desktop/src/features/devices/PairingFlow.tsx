@@ -84,7 +84,9 @@ export function PairDeviceModal({
       description={approved === null ? messages.devices.pairNewDeviceSubtitle : undefined}
       feedback={
         errorCode === null ? null : (
-          <p data-scope="dialog" data-part="feedback-notice" data-tone="danger">
+          <p data-scope="dialog" data-part="feedback-notice" data-tone="danger"
+            className="hub-has-scope hub-scope-dialog hub-has-part hub-part-feedback-notice"
+          >
             {messages.devices.error(errorCode)} <code>{errorCode}</code>
           </p>
         )
@@ -92,7 +94,9 @@ export function PairDeviceModal({
       footer={
         approved === null ? (
           <>
-            <div data-scope="dialog" data-part="footer-secondary">
+            <div data-scope="dialog" data-part="footer-secondary"
+              className="hub-has-scope hub-scope-dialog hub-has-part hub-part-footer-secondary"
+            >
               <HubButton type="button" variant="secondary" disabled={busy} onClick={close}>
                 {messages.common.cancel}
               </HubButton>
@@ -116,7 +120,9 @@ export function PairDeviceModal({
       }
     >
       {approved === null ? (
-        <form id={formId} noValidate data-scope="dialog" data-part="form" onSubmit={(event) => void submit(event)}>
+        <form id={formId} noValidate data-scope="dialog" data-part="form" onSubmit={(event) => void submit(event)}
+          className="hub-has-scope hub-scope-dialog hub-has-part hub-part-form"
+        >
           <p>{messages.devices.pairingAuthorityExplanation}</p>
           <HubField label={messages.devices.pairingCode}>
             <HubTextArea
@@ -149,7 +155,7 @@ export function PairDeviceModal({
 function PairingMotif({ look }: { look: ExperienceId }) {
   return (
     <svg
-      className="pairing-motif"
+      className="pairing-motif hub-has-scope hub-scope-pairing-motif hub-has-part hub-part-root"
       data-scope="pairing-motif"
       data-part="root"
       data-look={look}
@@ -159,50 +165,98 @@ function PairingMotif({ look }: { look: ExperienceId }) {
     >
       {look === "sky" && (
         <>
-          <circle data-part="node" cx="52" cy="60" r="28" />
-          <circle data-part="node" cx="188" cy="60" r="28" />
-          <path data-part="path" d="M 80 60 L 160 60" />
-          <circle data-part="dot" cx="0" cy="0" r="5" />
+          <circle data-part="node" cx="52" cy="60" r="28"
+            className="hub-has-part hub-part-node"
+          />
+          <circle data-part="node" cx="188" cy="60" r="28"
+            className="hub-has-part hub-part-node"
+          />
+          <path data-part="path" d="M 80 60 L 160 60"
+            className="hub-has-part hub-part-path"
+          />
+          <circle data-part="dot" cx="0" cy="0" r="5"
+            className="hub-has-part hub-part-dot"
+          />
         </>
       )}
       {look === "night" && (
         <>
-          <rect data-part="node" x="30" y="52" width="20" height="16" rx="2" />
-          <rect data-part="node" x="190" y="52" width="20" height="16" rx="2" />
-          <path data-part="path" d="M 50 60 L 190 60" />
-          <rect data-part="dot" x="-9" y="0" width="18" height="6" rx="3" />
+          <rect data-part="node" x="30" y="52" width="20" height="16" rx="2"
+            className="hub-has-part hub-part-node"
+          />
+          <rect data-part="node" x="190" y="52" width="20" height="16" rx="2"
+            className="hub-has-part hub-part-node"
+          />
+          <path data-part="path" d="M 50 60 L 190 60"
+            className="hub-has-part hub-part-path"
+          />
+          <rect data-part="dot" x="-9" y="0" width="18" height="6" rx="3"
+            className="hub-has-part hub-part-dot"
+          />
         </>
       )}
       {look === "lens" && (
         <>
-          <circle data-part="lens-blur" cx="60" cy="60" r="32" />
-          <circle data-part="lens-sharp" cx="60" cy="60" r="32" />
-          <circle data-part="lens-blur" cx="180" cy="60" r="32" />
-          <circle data-part="lens-sharp" cx="180" cy="60" r="32" />
+          <circle data-part="lens-blur" cx="60" cy="60" r="32"
+            className="hub-has-part hub-part-lens-blur"
+          />
+          <circle data-part="lens-sharp" cx="60" cy="60" r="32"
+            className="hub-has-part hub-part-lens-sharp"
+          />
+          <circle data-part="lens-blur" cx="180" cy="60" r="32"
+            className="hub-has-part hub-part-lens-blur"
+          />
+          <circle data-part="lens-sharp" cx="180" cy="60" r="32"
+            className="hub-has-part hub-part-lens-sharp"
+          />
         </>
       )}
       {look === "horizon" && (
         <>
-          <path data-part="path" d="M 24 84 Q 120 12 216 84" />
-          <circle data-part="node" cx="24" cy="84" r="5" />
-          <circle data-part="node" cx="216" cy="84" r="5" />
-          <circle data-part="dot" cx="0" cy="0" r="5" />
+          <path data-part="path" d="M 24 84 Q 120 12 216 84"
+            className="hub-has-part hub-part-path"
+          />
+          <circle data-part="node" cx="24" cy="84" r="5"
+            className="hub-has-part hub-part-node"
+          />
+          <circle data-part="node" cx="216" cy="84" r="5"
+            className="hub-has-part hub-part-node"
+          />
+          <circle data-part="dot" cx="0" cy="0" r="5"
+            className="hub-has-part hub-part-dot"
+          />
         </>
       )}
       {look === "pixel" && (
         <>
-          <rect data-part="node" x="36" y="52" width="12" height="12" />
-          <rect data-part="node" x="192" y="52" width="12" height="12" />
-          <rect data-part="dot" x="0" y="0" width="8" height="8" />
+          <rect data-part="node" x="36" y="52" width="12" height="12"
+            className="hub-has-part hub-part-node"
+          />
+          <rect data-part="node" x="192" y="52" width="12" height="12"
+            className="hub-has-part hub-part-node"
+          />
+          <rect data-part="dot" x="0" y="0" width="8" height="8"
+            className="hub-has-part hub-part-dot"
+          />
         </>
       )}
       {look === "relay" && (
         <>
-          <rect data-part="node" x="36" y="36" width="32" height="48" />
-          <rect data-part="node" x="172" y="36" width="32" height="48" />
-          <path data-part="path" d="M 68 60 L 172 60" />
-          <rect data-part="dot" x="-6" y="-6" width="12" height="12" />
-          <rect data-part="hazard" x="20" y="96" width="200" height="6" />
+          <rect data-part="node" x="36" y="36" width="32" height="48"
+            className="hub-has-part hub-part-node"
+          />
+          <rect data-part="node" x="172" y="36" width="32" height="48"
+            className="hub-has-part hub-part-node"
+          />
+          <path data-part="path" d="M 68 60 L 172 60"
+            className="hub-has-part hub-part-path"
+          />
+          <rect data-part="dot" x="-6" y="-6" width="12" height="12"
+            className="hub-has-part hub-part-dot"
+          />
+          <rect data-part="hazard" x="20" y="96" width="200" height="6"
+            className="hub-has-part hub-part-hazard"
+          />
         </>
       )}
     </svg>

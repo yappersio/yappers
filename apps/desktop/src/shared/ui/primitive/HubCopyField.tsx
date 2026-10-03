@@ -1,3 +1,4 @@
+import { anatomyClass } from "../anatomy";
 import { useEffect, useId, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 
@@ -68,12 +69,12 @@ export function HubCopyField({
   const copied = status === "copied";
   return (
     <span
-      className={["hub-copy-field", className].filter(Boolean).join(" ")}
+      className={anatomyClass("copy-field", "root", ["hub-copy-field", className].filter(Boolean).join(" "))}
       data-scope="copy-field"
       data-part="root"
       data-state={status}
     >
-      <span data-scope="copy-field" data-part="value" data-type="body" aria-hidden="true">
+      <span data-scope="copy-field" data-part="value" data-type="body" aria-hidden="true" className="hub-has-scope hub-scope-copy-field hub-has-part hub-part-value">
         {format === "middle" ? middleTruncate(value) : value}
       </span>
       <HubVisuallyHidden>{value}</HubVisuallyHidden>
@@ -92,7 +93,7 @@ export function HubCopyField({
         data-state={copied ? "done" : "idle"}
       />
       {failedLabel !== undefined && (
-        <span data-scope="copy-field" data-part="message" data-type="caption">
+        <span data-scope="copy-field" data-part="message" data-type="caption" className="hub-has-scope hub-scope-copy-field hub-has-part hub-part-message">
           {status === "failed" ? failedLabel : null}
         </span>
       )}

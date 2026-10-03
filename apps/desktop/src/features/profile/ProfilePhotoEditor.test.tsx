@@ -51,7 +51,7 @@ describe("the profile photo control", () => {
     expect(html).toContain("Change photo");
     expect(html).toContain("Remove photo");
     // The status is there for a screen reader and drawn nowhere.
-    expect(html).toMatch(/class="hub-visually-hidden"[^>]*><span role="status">Friends see it\./u);
+    expect(html).toMatch(/class="hub-visually-hidden hub-has-scope hub-scope-visually-hidden hub-has-part hub-part-root"[^>]*><span role="status">Friends see it\./u);
   });
 
   it("tells the reader when the change reaches others later: offline", () => {

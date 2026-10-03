@@ -54,11 +54,16 @@ export function HubMessageGroup({ author, time, own = false, children }: HubMess
       data-scope="message-group"
       data-part="group"
       data-own={own ? "" : undefined}
+      className="hub-has-scope hub-scope-message-group hub-has-part hub-part-group"
     >
-      <div data-scope="message-group" data-part="avatar">
+      <div data-scope="message-group" data-part="avatar"
+        className="hub-has-scope hub-scope-message-group hub-has-part hub-part-avatar"
+      >
         <HubAvatar name={author.name} seed={author.seed} image={author.image ?? null} size="xl" standalone={false} />
       </div>
-      <div id={headerId} data-scope="message-group" data-part="header">
+      <div id={headerId} data-scope="message-group" data-part="header"
+        className="hub-has-scope hub-scope-message-group hub-has-part hub-part-header"
+      >
         <span
           id={authorId}
           data-scope="message-group"
@@ -67,20 +72,27 @@ export function HubMessageGroup({ author, time, own = false, children }: HubMess
           data-truncate=""
           lang={userTextLang(author.name)}
           style={author.color == null ? undefined : { color: author.color }}
+          className="hub-has-scope hub-scope-message-group hub-has-part hub-part-author"
         >
           {author.name}
         </span>
         {author.badge}
         {author.roleLabel !== undefined && author.roleLabel !== null && (
-          <span data-scope="message-group" data-part="role" data-type="badge" data-truncate="">
+          <span data-scope="message-group" data-part="role" data-type="badge" data-truncate=""
+            className="hub-has-scope hub-scope-message-group hub-has-part hub-part-role"
+          >
             {author.roleLabel}
           </span>
         )}
-        <time id={timeId} data-scope="message-group" data-part="time" data-type="meta" dateTime={time.dateTime}>
+        <time id={timeId} data-scope="message-group" data-part="time" data-type="meta" dateTime={time.dateTime}
+          className="hub-has-scope hub-scope-message-group hub-has-part hub-part-time"
+        >
           {time.label}
         </time>
       </div>
-      <div data-scope="message-group" data-part="rows">
+      <div data-scope="message-group" data-part="rows"
+        className="hub-has-scope hub-scope-message-group hub-has-part hub-part-rows"
+      >
         <MessageGroupContext.Provider value={ids}>{children}</MessageGroupContext.Provider>
       </div>
     </div>

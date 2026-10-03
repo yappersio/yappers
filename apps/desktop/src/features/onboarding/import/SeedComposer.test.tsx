@@ -53,7 +53,7 @@ describe("seed composer", () => {
     const html = render(emptySeedComposer(), false);
     const leading = html.match(/data-scope="secret-field" data-part="leading"/g) ?? [];
     expect(leading).toHaveLength(12);
-    const last = /data-part="leading"><span data-scope="seed-composer" data-part="index"[^>]*>12</;
+    const last = /data-part="leading" class="hub-has-scope hub-scope-secret-field hub-has-part hub-part-leading"><span data-scope="seed-composer" data-part="index"[^>]*>12</;
     expect(html).toMatch(last);
   });
 

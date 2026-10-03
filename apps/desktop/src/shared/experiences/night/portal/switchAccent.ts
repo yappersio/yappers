@@ -7,6 +7,7 @@
 import type { SwitchAccent, SwitchAccentContext } from "../../../theme/themePack";
 import { NIGHT_EASE, NIGHT_LOOPS } from "./curves";
 import { PORTAL_PAINT } from "./layers";
+import { syncAnatomy } from "../../../ui/anatomy";
 
 /** The ring's resting radius; it scales from 0.2x to 4x of it. */
 const RING_PX = 120;
@@ -16,6 +17,7 @@ export function switchAccent(ctx: SwitchAccentContext): Promise<SwitchAccent> {
   const element = doc.createElement("div");
   element.dataset.scope = "night-portal";
   element.dataset.part = "switch-accent";
+  syncAnatomy(element);
   element.setAttribute("aria-hidden", "true");
   Object.assign(element.style, { position: "absolute", inset: "0", overflow: "hidden", pointerEvents: "none" });
   const rootBox = ctx.root.getBoundingClientRect();

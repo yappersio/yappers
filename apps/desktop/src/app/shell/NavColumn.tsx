@@ -82,7 +82,9 @@ export function NavColumn({
   return (
     <>
       {drawerMode && (
-        <div data-scope="shell" data-part="nav-scrim" data-state={open ? "open" : "closed"} aria-hidden="true" />
+        <div data-scope="shell" data-part="nav-scrim" data-state={open ? "open" : "closed"} aria-hidden="true"
+          className="hub-has-scope hub-scope-shell hub-has-part hub-part-nav-scrim"
+        />
       )}
       <aside
         ref={aside}
@@ -93,21 +95,36 @@ export function NavColumn({
         data-drawer={drawerMode ? (open ? "open" : "closed") : undefined}
         aria-label={slotLabel ?? routeLabel}
         inert={drawerMode && !open ? true : undefined}
+        className="hub-has-scope hub-scope-shell hub-has-part hub-part-nav"
       >
-        <div ref={parts.surface} data-scope="shell" data-part="nav-surface" aria-hidden="true" />
-        <div ref={parts.header} data-scope="shell" data-part="nav-header">
-          <div ref={mountHost(hosts.header)} data-scope="shell" data-part="nav-header-host" />
+        <div ref={parts.surface} data-scope="shell" data-part="nav-surface" aria-hidden="true"
+          className="hub-has-scope hub-scope-shell hub-has-part hub-part-nav-surface"
+        />
+        <div ref={parts.header} data-scope="shell" data-part="nav-header"
+          className="hub-has-scope hub-scope-shell hub-has-part hub-part-nav-header"
+        >
+          <div ref={mountHost(hosts.header)} data-scope="shell" data-part="nav-header-host"
+            className="hub-has-scope hub-scope-shell hub-has-part hub-part-nav-header-host"
+          />
           {/* The landmark already carries the name; the visible title repeats it, not as a second heading. */}
           {slotLabel === null && (
-            <p data-scope="shell" data-part="nav-title" data-type="section-label" aria-hidden="true">
+            <p data-scope="shell" data-part="nav-title" data-type="section-label" aria-hidden="true"
+              className="hub-has-scope hub-scope-shell hub-has-part hub-part-nav-title"
+            >
               {routeLabel}
             </p>
           )}
         </div>
-        <div ref={parts.content} data-scope="shell" data-part="nav-content">
-          <div ref={mountHost(hosts.content)} data-scope="shell" data-part="nav-content-host" />
+        <div ref={parts.content} data-scope="shell" data-part="nav-content"
+          className="hub-has-scope hub-scope-shell hub-has-part hub-part-nav-content"
+        >
+          <div ref={mountHost(hosts.content)} data-scope="shell" data-part="nav-content-host"
+            className="hub-has-scope hub-scope-shell hub-has-part hub-part-nav-content-host"
+          />
         </div>
-        <div ref={parts.footer} data-scope="shell" data-part="nav-footer">
+        <div ref={parts.footer} data-scope="shell" data-part="nav-footer"
+          className="hub-has-scope hub-scope-shell hub-has-part hub-part-nav-footer"
+        >
           <NavFooter accountId={accountId} profile={profile} spaces={spaces} />
         </div>
       </aside>

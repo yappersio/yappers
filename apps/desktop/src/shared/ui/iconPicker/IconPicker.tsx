@@ -1,3 +1,4 @@
+import { anatomyClass } from "../anatomy";
 // The icon picker (T11): choose one icon of the fantasy library, or none. A search field (name,
 // id and search words, English and Turkish), a category tab strip, a scrolling grid the arrow
 // keys walk, and a "No icon" button that stays reachable while searching. Built for the role
@@ -178,7 +179,7 @@ export function IconPickerView(props: IconPickerViewProps) {
   let body: ReactNode;
   if (load.status === "loading") {
     body = (
-      <div data-scope="icon-picker" data-part="status">
+      <div data-scope="icon-picker" data-part="status" className="hub-has-scope hub-scope-icon-picker hub-has-part hub-part-status">
         <HubSpinner size={24} label={text.loading} />
       </div>
     );
@@ -195,7 +196,7 @@ export function IconPickerView(props: IconPickerViewProps) {
         data-scope="icon-picker"
         data-part="grid"
         onKeyDown={onGridKeyDown}
-        onPointerLeave={clearHint}
+        onPointerLeave={clearHint} className="hub-has-scope hub-scope-icon-picker hub-has-part hub-part-grid"
       >
         {shown.map((entry) => (
           <IconOption
@@ -216,13 +217,13 @@ export function IconPickerView(props: IconPickerViewProps) {
 
   return (
     <div
-      className={["hub-icon-picker", className].filter(Boolean).join(" ")}
+      className={anatomyClass("icon-picker", "root", ["hub-icon-picker", className].filter(Boolean).join(" "))}
       data-scope="icon-picker"
       data-part="root"
       data-state={load.status}
     >
-      <div data-scope="icon-picker" data-part="bar">
-        <div data-scope="icon-picker" data-part="search" onKeyDown={onSearchKeyDown}>
+      <div data-scope="icon-picker" data-part="bar" className="hub-has-scope hub-scope-icon-picker hub-has-part hub-part-bar">
+        <div data-scope="icon-picker" data-part="search" onKeyDown={onSearchKeyDown} className="hub-has-scope hub-scope-icon-picker hub-has-part hub-part-search">
           <HubSearchField
             value={query}
             onValueChange={props.onQueryChange}
@@ -260,11 +261,11 @@ export function IconPickerView(props: IconPickerViewProps) {
         id={panelId}
         aria-labelledby={categoryTabId(panelId, category)}
         data-scope="icon-picker"
-        data-part="panel"
+        data-part="panel" className="hub-has-scope hub-scope-icon-picker hub-has-part hub-part-panel"
       >
         {body}
       </div>
-      <p data-scope="icon-picker" data-part="caption" data-type="caption">
+      <p data-scope="icon-picker" data-part="caption" data-type="caption" className="hub-has-scope hub-scope-icon-picker hub-has-part hub-part-caption">
         {caption}
       </p>
     </div>

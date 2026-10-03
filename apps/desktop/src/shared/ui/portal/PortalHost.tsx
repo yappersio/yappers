@@ -32,13 +32,19 @@ export function PortalHost() {
 
   const parts = (
     <>
-      <div ref={shield} aria-hidden="true" data-scope="portal" data-part="shield" />
-      <div ref={root} data-scope="portal" data-part="container" />
+      <div ref={shield} aria-hidden="true" data-scope="portal" data-part="shield"
+        className="hub-has-scope hub-scope-portal hub-has-part hub-part-shield"
+      />
+      <div ref={root} data-scope="portal" data-part="container"
+        className="hub-has-scope hub-scope-portal hub-has-part hub-part-container"
+      />
     </>
   );
   if (layerRoot !== null) return createPortal(parts, layerRoot);
   return (
-    <div data-scope="portal" data-part="host">
+    <div data-scope="portal" data-part="host"
+      className="hub-has-scope hub-scope-portal hub-has-part hub-part-host"
+    >
       {parts}
     </div>
   );

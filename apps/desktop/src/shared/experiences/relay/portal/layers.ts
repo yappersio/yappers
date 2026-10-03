@@ -28,6 +28,7 @@ import { PORTAL_LAYER_ATTRIBUTE } from "../../../ui/portal/types";
 import { aroundName } from "../catalogParts";
 import { barcodeBars } from "../decor/Texture";
 import { BAND_LAG, BAND_SKEW_DEG, BAND_SLANT, BAND_W, HC_REF, WC_REF } from "./curves";
+import { syncAnatomy } from "../../../ui/anatomy";
 
 export const LIME = "#d4ff00";
 export const ORANGE = "#ff5a1f";
@@ -219,6 +220,7 @@ export function el(doc: Document, tag: string, style: Style, part?: string): HTM
   if (part !== undefined) {
     element.dataset.scope = "relay-portal";
     element.dataset.part = part;
+    syncAnatomy(element);
   }
   return element;
 }

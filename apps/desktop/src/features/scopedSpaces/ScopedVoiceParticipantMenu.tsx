@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../shared/ui/anatomy";
 // The context menu of a voice participant (test round 1, T12): right-click, the
 // Menu key or Shift+F10 on a participant of the voice channel list, the voice
 // stage or the voice session opens a volume slider, Mute for me and the person
@@ -258,11 +259,13 @@ export function VoiceLocalMuteBadge({ scope }: { scope: string }) {
   const { messages } = useI18n();
   return (
     <span
-      data-scope={scope}
-      data-part="flag"
-      data-flag="local-mute"
-      role="img"
-      aria-label={messages.voice.mutedForMe}
+      {...anatomyProps("span", {
+"data-scope": scope,
+"data-part": "flag",
+"data-flag": "local-mute",
+"role": "img",
+"aria-label": messages.voice.mutedForMe
+})}
     >
       <VolumeX aria-hidden="true" size={14} />
     </span>

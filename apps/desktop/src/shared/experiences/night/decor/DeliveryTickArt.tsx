@@ -35,7 +35,7 @@ export function DeliveryTickArt({ state }: { state: DeliveryTickState }) {
   }, [reduced, state]);
   return (
     <>
-      {state === "delivered" && <span ref={flash} data-scope="night-tick" data-part="flash" aria-hidden="true" />}
+      {state === "delivered" && <span ref={flash} data-scope="night-tick" data-part="flash" aria-hidden="true" className="hub-has-scope hub-scope-night-tick hub-has-part hub-part-flash" />}
       <Glyph
         ref={glyph}
         aria-hidden="true"
@@ -43,7 +43,7 @@ export function DeliveryTickArt({ state }: { state: DeliveryTickState }) {
         data-part="glyph"
         data-state={state}
         focusable={false}
-        strokeWidth={2.3}
+        strokeWidth={2.3} className="hub-has-scope hub-scope-delivery-tick hub-has-part hub-part-glyph"
       />
     </>
   );

@@ -36,6 +36,7 @@ export function ShareLocalPreview({
       autoPlay
       disablePictureInPicture
       aria-label={label}
+      className="hub-has-scope hub-scope-share-preview hub-has-part hub-part-video"
     />
   );
 }

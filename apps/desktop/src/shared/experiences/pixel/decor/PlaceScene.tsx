@@ -1,3 +1,4 @@
+import { anatomyProps } from "../../../ui/anatomy";
 // A place filling a box, as Pixel City draws it (design-system 4.5.1: the
 // Home hero, the onboarding stage, the peek): an artwork as a covering
 // picture, a generated place as its pixel scene with about `columns` cells
@@ -53,7 +54,13 @@ export function PlaceScene({ place, columns, scope, part }: { place: PlaceRef; c
   const style =
     place.kind === "artwork" ? ({ backgroundImage: `url("${ARTWORK_SOURCE[place.id]}")` } as CSSProperties) : undefined;
   return (
-    <span ref={root} data-scope={scope} data-part={part} data-artwork={place.kind === "artwork" ? "" : undefined} aria-hidden="true" style={style}>
+    <span ref={root} {...anatomyProps("span", {
+"data-scope": scope,
+"data-part": part,
+"data-artwork": place.kind === "artwork" ? "" : undefined,
+"aria-hidden": "true",
+"style": style
+})}>
       {scene !== null && <PixelCanvas grid={scene.grid} cell={scene.cell} scope={scope} part={`${part}-scene`} />}
     </span>
   );

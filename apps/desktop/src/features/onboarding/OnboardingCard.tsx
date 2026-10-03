@@ -33,6 +33,7 @@ import { useDecor } from "../../shared/theme/decorSlots";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubStepper, type HubStepperStep } from "../../shared/ui/primitive/HubStepper";
 import { KeptThrough } from "./visual/OnboardingStage";
+import { anatomyProps } from "../../shared/ui/anatomy";
 
 /** Which way this device joins (design-system 10.13: Import and Pair replace Account and Backup). */
 export type OnboardingPath = "create" | "import" | "pair";
@@ -214,16 +215,31 @@ export function OnboardingCard({
   // The pack's Frame changes component with the look; the body inside stays mounted.
   const body = (
     <KeptThrough part="card-body" frame={(mount) => <Frame as="div">{mount}</Frame>}>
-      <div data-scope="onboarding-card" data-part="body">
-        <header data-scope="onboarding-card" data-part="header">
+      <div {...anatomyProps("div", {
+        "data-scope": "onboarding-card",
+        "data-part": "body",
+      })} >
+        <header {...anatomyProps("header", {
+        "data-scope": "onboarding-card",
+        "data-part": "header",
+      })} >
           {hero !== undefined ? (
-            <div data-scope="onboarding-card" data-part="hero">
+            <div {...anatomyProps("div", {
+        "data-scope": "onboarding-card",
+        "data-part": "hero",
+      })} >
               {hero}
             </div>
           ) : null}
-          <div data-scope="onboarding-card" data-part="topline">
+          <div {...anatomyProps("div", {
+        "data-scope": "onboarding-card",
+        "data-part": "topline",
+      })} >
             {back !== undefined ? (
-              <span data-scope="onboarding-card" data-part="back">
+              <span {...anatomyProps("span", {
+        "data-scope": "onboarding-card",
+        "data-part": "back",
+      })} >
                 <HubIconButton
                   size="sm"
                   label={back.label}
@@ -237,57 +253,74 @@ export function OnboardingCard({
               </span>
             ) : null}
             {wordmark ? (
-              <span data-scope="onboarding-card" data-part="wordmark">
+              <span {...anatomyProps("span", {
+        "data-scope": "onboarding-card",
+        "data-part": "wordmark",
+      })} >
                 <Wordmark size="md" />
               </span>
             ) : null}
             {steps !== null ? (
-              <div
-                data-scope="onboarding-card"
-                data-part="progress"
-                role="group"
-                aria-label={copy.progressLabel}
-              >
+              <div {...anatomyProps("div", {
+        "data-scope": "onboarding-card",
+        "data-part": "progress",
+        "role": "group",
+        "aria-label": copy.progressLabel,
+      })} >
                 <HubStepper steps={steps} />
               </div>
             ) : null}
           </div>
-          <h1
-            ref={titleRef}
-            id={titleId}
-            tabIndex={-1}
-            data-scope="onboarding-card"
-            data-part="title"
-            data-type={titleRole}
-          >
+          <h1 ref={titleRef} {...anatomyProps("h1", {
+        "id": titleId,
+        "tabIndex": -1,
+        "data-scope": "onboarding-card",
+        "data-part": "title",
+        "data-type": titleRole,
+      })} >
             {number > 0 ? (
-              <span data-scope="onboarding-card" data-part="step-number" aria-hidden="true">
+              <span {...anatomyProps("span", {
+        "data-scope": "onboarding-card",
+        "data-part": "step-number",
+        "aria-hidden": "true",
+      })} >
                 {String(number).padStart(2, "0")}
               </span>
             ) : null}
             {title}
           </h1>
           {lead !== undefined ? (
-            <div data-scope="onboarding-card" data-part="lead" data-type="body">
+            <div {...anatomyProps("div", {
+        "data-scope": "onboarding-card",
+        "data-part": "lead",
+        "data-type": "body",
+      })} >
               {lead}
             </div>
           ) : null}
         </header>
-        <div
-          data-scope="onboarding-card"
-          data-part="content"
-          role={status ? "status" : undefined}
-          aria-live={status ? "polite" : undefined}
-        >
+        <div {...anatomyProps("div", {
+        "data-scope": "onboarding-card",
+        "data-part": "content",
+        "role": status ? "status" : undefined,
+        "aria-live": status ? "polite" : undefined,
+      })} >
           {children}
         </div>
         {feedbackLines > 0 ? (
-          <div data-scope="onboarding-card" data-part="feedback" data-lines={feedbackLines}>
+          <div {...anatomyProps("div", {
+        "data-scope": "onboarding-card",
+        "data-part": "feedback",
+        "data-lines": feedbackLines,
+      })} >
             {feedback}
           </div>
         ) : null}
         {actions !== undefined ? (
-          <div data-scope="onboarding-card" data-part="actions">
+          <div {...anatomyProps("div", {
+        "data-scope": "onboarding-card",
+        "data-part": "actions",
+      })} >
             {actions}
           </div>
         ) : null}
@@ -323,10 +356,16 @@ export function OnboardingCard({
   } as const;
 
   return onSubmit !== undefined ? (
-    <form noValidate onSubmit={onSubmit} {...shared}>
+    <form {...anatomyProps("form", {
+        "noValidate": true,
+        "onSubmit": onSubmit,
+        ...shared,
+      })} >
       {body}
     </form>
   ) : (
-    <section {...shared}>{body}</section>
+    <section {...anatomyProps("section", {
+        ...shared,
+      })} >{body}</section>
   );
 }

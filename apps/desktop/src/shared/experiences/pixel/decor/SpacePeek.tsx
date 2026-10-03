@@ -21,14 +21,22 @@ export function SpacePeek({ item }: SpacePeekProps) {
   if (item.voiceLive === true) facts.push(text.voice);
   if (item.owner) facts.push(text.owner);
   return (
-    <div data-scope="space-peek" data-part="root" data-decor-host="pixel">
-      <span data-scope="space-peek" data-part="art" aria-hidden="true">
+    <div data-scope="space-peek" data-part="root" data-decor-host="pixel"
+      className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-root"
+    >
+      <span data-scope="space-peek" data-part="art" aria-hidden="true"
+        className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-art"
+      >
         <PixelSprite sprite={sprite} unit={2} />
       </span>
-      <p data-scope="space-peek" data-part="name" lang={lang}>
+      <p data-scope="space-peek" data-part="name" lang={lang}
+        className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-name"
+      >
         {item.name}
       </p>
-      <ul data-scope="space-peek" data-part="facts">
+      <ul data-scope="space-peek" data-part="facts"
+        className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-facts"
+      >
         {facts.map((fact) => (
           <li key={fact}>{fact}</li>
         ))}

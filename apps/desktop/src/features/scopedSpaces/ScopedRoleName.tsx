@@ -60,6 +60,7 @@ export function ScopedRoleBadge({
       aria-label={decorative ? undefined : roleName}
       aria-hidden={decorative ? true : undefined}
       style={roleNameStyle(color)}
+      className="hub-has-scope hub-scope-role-badge hub-has-part hub-part-root"
     >
       <GameIcon id={badge} size={size} />
     </span>
@@ -71,7 +72,9 @@ export function ScopedRoleBadge({
 export function ScopedRoleLabel({ role }: { role: Pick<ScopedRoleSummary, "name" | "color" | "badge"> }) {
   const color = useRoleColor(role.color);
   return (
-    <span data-scope="role-label" data-part="root">
+    <span data-scope="role-label" data-part="root"
+      className="hub-has-scope hub-scope-role-label hub-has-part hub-part-root"
+    >
       {role.badge !== null && (
         <ScopedRoleBadge badge={role.badge} roleName={role.name} color={color} decorative />
       )}
@@ -80,6 +83,7 @@ export function ScopedRoleLabel({ role }: { role: Pick<ScopedRoleSummary, "name"
         data-part="name"
         lang={userTextLang(role.name)}
         style={roleNameStyle(color)}
+        className="hub-has-scope hub-scope-role-label hub-has-part hub-part-name"
       >
         {role.name}
       </span>

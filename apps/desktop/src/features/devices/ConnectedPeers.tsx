@@ -53,7 +53,9 @@ export function ConnectedPeersView({ state, onRefresh }: { state: ConnectedPeers
   const LinkMap = useDecor("LinkMap");
   const snapshot = state.snapshot;
   const map = snapshot === null ? null : connectedPeersMap(snapshot, text);
-  return <section data-scope="connected-peers" data-part="root" aria-labelledby="connected-peers-heading">
+  return <section data-scope="connected-peers" data-part="root" aria-labelledby="connected-peers-heading"
+    className="hub-has-scope hub-scope-connected-peers hub-has-part hub-part-root"
+  >
     <div className="device-section-heading">
       <div><h2 id="connected-peers-heading">{text.connectedTitle}</h2><p>{text.connectedDescription}</p></div>
       {/* Never disabled: a poll or a press in flight must not drop the keyboard focus on it. */}

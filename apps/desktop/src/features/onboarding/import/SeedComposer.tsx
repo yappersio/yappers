@@ -85,20 +85,29 @@ export function SeedComposer({
   }
 
   return (
-    <fieldset data-scope="seed-composer" data-part="root" aria-describedby={describedBy}>
-      <legend data-scope="seed-composer" data-part="legend" data-type="section-label">
+    <fieldset data-scope="seed-composer" data-part="root" aria-describedby={describedBy}
+      className="hub-has-scope hub-scope-seed-composer hub-has-part hub-part-root"
+    >
+      <legend data-scope="seed-composer" data-part="legend" data-type="section-label"
+        className="hub-has-scope hub-scope-seed-composer hub-has-part hub-part-legend"
+      >
         {copy.seedWords}
       </legend>
-      <p data-scope="seed-composer" data-part="hint" data-type="caption">
+      <p data-scope="seed-composer" data-part="hint" data-type="caption"
+        className="hub-has-scope hub-scope-seed-composer hub-has-part hub-part-hint"
+      >
         {copy.seedPasteHint}
       </p>
-      <ol data-scope="seed-composer" data-part="grid" data-count={words.length}>
+      <ol data-scope="seed-composer" data-part="grid" data-count={words.length}
+        className="hub-has-scope hub-scope-seed-composer hub-has-part hub-part-grid"
+      >
         {words.map((word, index) => (
           <li
             key={index}
             data-scope="seed-composer"
             data-part="cell"
             data-invalid={invalid.has(index) ? "" : undefined}
+            className="hub-has-scope hub-scope-seed-composer hub-has-part hub-part-cell"
           >
             <HubSecretField
               ref={(element) => {
@@ -110,6 +119,7 @@ export function SeedComposer({
                   data-part="index"
                   data-type="micro"
                   aria-hidden="true"
+                  className="hub-has-scope hub-scope-seed-composer hub-has-part hub-part-index"
                 >
                   {index + 1}
                 </span>

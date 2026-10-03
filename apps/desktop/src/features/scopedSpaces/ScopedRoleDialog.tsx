@@ -276,7 +276,9 @@ export function ScopedRoleFields({
   const colorInvalid = readRoleColorDraft(colorText).kind === "invalid";
   const canSelectAll = SCOPED_PERMISSIONS.every((permission) => held.includes(permission));
   return (
-    <div data-scope="space-role-form" data-part="fields">
+    <div data-scope="space-role-form" data-part="fields"
+      className="hub-has-scope hub-scope-space-role-form hub-has-part hub-part-fields"
+    >
       <HubField label={text.roleNameLabel} error={nameError} required>
         <HubTextField
           ref={nameRef}
@@ -371,11 +373,17 @@ function ScopedRolePreview({
   const adjusted = color !== null && readable !== roleColorCss(color);
   const shownName = name.trim() === "" ? messages.scopedSpaces.roleNameLabel : name.trim();
   return (
-    <div data-scope="role-preview" data-part="root">
-      <span data-scope="role-preview" data-part="label" data-type="caption">
+    <div data-scope="role-preview" data-part="root"
+      className="hub-has-scope hub-scope-role-preview hub-has-part hub-part-root"
+    >
+      <span data-scope="role-preview" data-part="label" data-type="caption"
+        className="hub-has-scope hub-scope-role-preview hub-has-part hub-part-label"
+      >
         {messages.roleLooks.previewLabel}
       </span>
-      <span data-scope="role-preview" data-part="sample" data-type="author">
+      <span data-scope="role-preview" data-part="sample" data-type="author"
+        className="hub-has-scope hub-scope-role-preview hub-has-part hub-part-sample"
+      >
         <span lang={userTextLang(shownName)} style={roleNameStyle(readable)}>
           {shownName}
         </span>
@@ -384,7 +392,9 @@ function ScopedRolePreview({
         )}
       </span>
       {adjusted && (
-        <p data-scope="role-preview" data-part="note" data-type="caption">
+        <p data-scope="role-preview" data-part="note" data-type="caption"
+          className="hub-has-scope hub-scope-role-preview hub-has-part hub-part-note"
+        >
           {messages.roleLooks.previewAdjusted}
         </p>
       )}

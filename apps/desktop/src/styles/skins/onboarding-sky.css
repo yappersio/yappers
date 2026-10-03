@@ -18,12 +18,12 @@
 
 .hub-exp-sky {
   /* ---- the strip: glass pills on the world ---- */
-  [data-scope="shell"][data-part="window-strip"][data-pre-product] {
+  .hub-scope-shell.hub-part-window-strip[data-pre-product] {
     background: none;
   }
 
   /* The wordmark pill at the start; the strip's actions and the window controls at the end. */
-  [data-scope="shell"][data-part="window-strip"][data-pre-product] > [data-part="wordmark"] {
+  .hub-scope-shell.hub-part-window-strip[data-pre-product] > .hub-part-wordmark {
     flex: 0 0 auto;
     margin-inline-end: auto;
     padding: var(--hub-space-1) var(--hub-space-3);
@@ -33,16 +33,16 @@
     color: var(--hub-text-primary);
   }
 
-  [data-scope="shell"][data-part="window-strip"][data-pre-product]
-    [data-scope="window-controls"][data-part="root"] {
+  .hub-scope-shell.hub-part-window-strip[data-pre-product]
+    .hub-scope-window-controls.hub-part-root {
     margin-inline-start: 0;
     border-end-start-radius: var(--hub-radius-lg);
     background: var(--sky-glass-strong);
     box-shadow: var(--sky-shadow-glass);
   }
 
-  [data-scope="shell"][data-part="window-strip"][data-pre-product]
-    > [data-part="window-strip-actions"] {
+  .hub-scope-shell.hub-part-window-strip[data-pre-product]
+    > .hub-part-window-strip-actions {
     margin-inline-start: 0;
     padding: var(--hub-space-0-5);
     border-radius: var(--hub-radius-pill);
@@ -51,55 +51,55 @@
   }
 
   /* ---- the composition: the sheet on the start side, the tower beside it ---- */
-  [data-scope="pre-product"] [data-scope="onboarding-stage"][data-part="content"] {
+  .hub-scope-pre-product .hub-scope-onboarding-stage.hub-part-content {
     justify-items: start;
     padding-inline-start: clamp(var(--onb-margin), 8cqw, var(--hub-space-20) * 1.5);
   }
 
   /* ---- the sheet: cream paper, radius 22, the sky-tinted dialog shadow ---- */
-  [data-scope="onboarding-card"][data-part="root"] {
+  .hub-scope-onboarding-card.hub-part-root {
     border-radius: var(--hub-radius-panel);
     background: var(--hub-surface-overlay-solid);
     box-shadow: var(--hub-shadow-dialog);
   }
 
-  [data-scope="onboarding-card"][data-kind="journey"] {
+  .hub-scope-onboarding-card[data-kind="journey"] {
     --onb-enter-y: var(--hub-space-3);
     --onb-enter-duration: var(--hub-motion-spring-soft);
     --onb-enter-ease: var(--hub-ease-spring-soft);
   }
 
-  [data-scope="onboarding-card"][data-part="title"] {
+  .hub-scope-onboarding-card.hub-part-title {
     font: 700 30px/1.15 var(--hub-font-display);
     letter-spacing: -0.01em;
   }
 
-  [data-scope="onboarding-card"][data-part="lead"] {
+  .hub-scope-onboarding-card.hub-part-lead {
     font: var(--hub-type-body);
   }
 
   /* ---- progress: a flight line of round windows ---- */
-  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="root"] {
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-root {
     gap: 0;
   }
 
-  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"] {
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step {
     gap: var(--hub-space-2);
   }
 
-  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"]:not(:last-child)::after {
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step:not(:last-child)::after {
     inline-size: var(--hub-space-5);
     margin-inline: var(--hub-space-1);
     border-block-start: 1.5px dashed var(--hub-line-strong);
   }
 
-  [data-scope="onboarding-card"]
-    [data-scope="stepper"][data-part="step"][data-state="done"]::after {
+  .hub-scope-onboarding-card
+    .hub-scope-stepper.hub-part-step[data-state="done"]::after {
     border-block-start-style: solid;
     border-block-start-color: var(--hub-accent);
   }
 
-  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="marker"] {
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-marker {
     inline-size: var(--hub-space-2-5);
     block-size: var(--hub-space-2-5);
     border-radius: var(--hub-radius-pill);
@@ -107,22 +107,22 @@
     box-shadow: inset 0 0 0 1.5px var(--hub-line-strong);
   }
 
-  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"][data-state="done"]
-    [data-part="marker"] {
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step[data-state="done"]
+    .hub-part-marker {
     background: var(--hub-accent);
     box-shadow: none;
   }
 
   /* The current step is a round window onto the sky, ringed like the places row. */
-  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"][data-state="current"]
-    [data-part="marker"] {
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step[data-state="current"]
+    .hub-part-marker {
     inline-size: var(--hub-space-4);
     block-size: var(--hub-space-4);
     background: var(--sky-window-glass), var(--sky-window-sky);
     box-shadow: var(--sky-window-ring);
   }
 
-  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="label"] {
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-label {
     font: var(--hub-type-kicker);
     font-stretch: var(--hub-type-kicker-stretch);
     letter-spacing: 0.12em;
@@ -131,8 +131,8 @@
   }
 
   /* Only the current step is named; the others stay in the list for assistive technology. */
-  [data-scope="onboarding-card"]
-    [data-scope="stepper"][data-part="step"]:not([data-state="current"]) [data-part="label"] {
+  .hub-scope-onboarding-card
+    .hub-scope-stepper.hub-part-step:not([data-state="current"]) .hub-part-label {
     position: absolute;
     inline-size: 1px;
     block-size: 1px;
@@ -141,8 +141,8 @@
   }
 
   /* ---- fields: white wells on the paper, the composer's hairline, drop and halo ---- */
-  [data-scope="onboarding-card"]
-    :is([data-scope="text-field"], [data-scope="secret-field"])[data-part="control"] {
+  .hub-scope-onboarding-card
+    :is(.hub-scope-text-field, .hub-scope-secret-field).hub-part-control {
     --_ring: 0 0 0 1px transparent;
 
     &::before,
@@ -170,7 +170,7 @@
     }
   }
 
-  [data-scope="onboarding-card"] [data-scope="combobox"][data-part="input"] {
+  .hub-scope-onboarding-card .hub-scope-combobox.hub-part-input {
     border-color: transparent;
     border-radius: var(--hub-radius-lg);
     background: var(--hub-surface-reading);
@@ -192,45 +192,45 @@
   }
 
   /* ---- entry: two paper cards, each path behind a round window ---- */
-  [data-scope="onboarding"][data-part="choice"] {
+  .hub-scope-onboarding.hub-part-choice {
     border-radius: var(--hub-radius-xl);
     background: var(--hub-surface-nav);
     box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
   }
 
-  [data-scope="onboarding"][data-part="choice-icon"] {
+  .hub-scope-onboarding.hub-part-choice-icon {
     border-radius: var(--hub-radius-pill);
     background: var(--sky-window-glass), var(--sky-window-sky);
     box-shadow: var(--sky-window-ring);
     color: var(--hub-text-on-accent);
   }
 
-  [data-scope="onboarding"][data-part="choice-title"] {
+  .hub-scope-onboarding.hub-part-choice-title {
     font: 700 17px/1.25 var(--hub-font-display);
   }
 
   /* ---- backup: the words on white chips, numbered in Fira ---- */
-  [data-scope="onboarding"][data-part="word-cell"] {
+  .hub-scope-onboarding.hub-part-word-cell {
     border-radius: var(--hub-radius-md);
     background: var(--hub-surface-reading);
     box-shadow: var(--sky-composer-shadow);
   }
 
-  [data-scope="onboarding"][data-part="profile-preview"] {
+  .hub-scope-onboarding.hub-part-profile-preview {
     border-radius: var(--hub-radius-xl);
     background: var(--hub-surface-nav);
     box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
   }
 
   /* ---- the pairing motif: two round windows, a dotted flight line, a paper plane ---- */
-  [data-scope="pairing-motif"][data-part="track"] {
+  .hub-scope-pairing-motif.hub-part-track {
     block-size: var(--hub-space-1);
     inset-block-start: calc(50% - var(--hub-space-0-5));
     background: radial-gradient(circle, var(--hub-line-strong) 0 1px, transparent 1.5px) 0 50% /
       var(--hub-space-2) var(--hub-space-1) repeat-x;
   }
 
-  [data-scope="pairing-motif"][data-part="end"] {
+  .hub-scope-pairing-motif.hub-part-end {
     inset-block-start: calc(50% - var(--hub-space-7));
     inline-size: var(--hub-space-14);
     block-size: var(--hub-space-14);
@@ -240,7 +240,7 @@
   }
 
   /* The paper plane: a 16 px dart riding the dotted flight line. */
-  [data-scope="pairing-motif"][data-part="traveller"] {
+  .hub-scope-pairing-motif.hub-part-traveller {
     inset-block-start: calc(50% - var(--hub-space-2));
     inset-inline-start: var(--hub-space-14);
     inline-size: var(--hub-space-4);
@@ -249,14 +249,14 @@
     clip-path: polygon(0 0, 100% 50%, 0 100%, 28% 50%);
   }
 
-  [data-scope="pairing-motif"][data-part="root"] {
+  .hub-scope-pairing-motif.hub-part-root {
     --_travel: 112px;
   }
 }
 
 /* Below 900 px the sheet centres; the tower gives way. */
 @container onb-stage (width < 900px) {
-  .hub-exp-sky [data-scope="pre-product"] [data-scope="onboarding-stage"][data-part="content"] {
+  .hub-exp-sky .hub-scope-pre-product .hub-scope-onboarding-stage.hub-part-content {
     justify-items: center;
     padding-inline-start: var(--onb-margin);
   }

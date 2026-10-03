@@ -17,6 +17,7 @@ export function SpaceHeaderIcon({ spaceId }: { spaceId: string }) {
       alt=""
       draggable={false}
       decoding="async"
+      className="hub-has-scope hub-scope-space-header hub-has-part hub-part-icon"
     />
   );
 }

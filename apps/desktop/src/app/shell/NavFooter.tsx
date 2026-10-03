@@ -27,7 +27,9 @@ export function NavFooter({ accountId, profile, spaces }: NavFooterProps) {
   );
   return (
     <>
-      <div data-scope="shell" data-part="voice-slot">
+      <div data-scope="shell" data-part="voice-slot"
+        className="hub-has-scope hub-scope-shell hub-has-part hub-part-voice-slot"
+      >
         <ScopedVoicePanelContainer accountId={accountId} spaces={spaces} />
         <DmCallPanelContainer accountId={accountId} />
       </div>

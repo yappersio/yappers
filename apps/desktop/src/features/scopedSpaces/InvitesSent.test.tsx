@@ -116,7 +116,7 @@ describe("InvitesSentView: the invites you sent", () => {
       state: ready([signed(1)], [code("AAAA-1111", 1)]),
       book: { [id(1)]: { accountId: KENJI, spaceId: SPACE, expiresAtMs: NOW + 5 * DAY + 1000 } },
     });
-    expect(html).toContain('data-part="code" translate="no">AAAA-1111</p>');
+    expect(html).toMatch(/<p(?=[^>]*data-part="code")(?=[^>]*translate="no")[^>]*>AAAA-1111<\/p>/);
     expect(byRole(html, "button", "Copy the code for Aiko Tanaka")).not.toBeNull();
     expect(byRole(html, "button", "Copy the code for Kenji Sato")).toBeNull();
   });

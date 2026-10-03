@@ -616,8 +616,12 @@ export function ScopedComposer({
 
   if (readOnly) {
     return (
-      <div data-scope="space-composer" data-part="root" data-read-only="">
-        <p data-scope="space-composer" data-part="read-only" data-type="caption" role="status">
+      <div data-scope="space-composer" data-part="root" data-read-only=""
+        className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-root"
+      >
+        <p data-scope="space-composer" data-part="read-only" data-type="caption" role="status"
+          className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-read-only"
+        >
           {text.readOnlyChannelNote}
         </p>
       </div>
@@ -626,9 +630,13 @@ export function ScopedComposer({
 
   return (
     // Leaving the text box (or the window) ends the typing signal.
-    <div ref={root} data-scope="space-composer" data-part="root" onBlur={() => typing.stop()}>
+    <div ref={root} data-scope="space-composer" data-part="root" onBlur={() => typing.stop()}
+      className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-root"
+    >
       {/* The typing line, in the room the concept keeps for it; its end holds Night's statement. */}
-      <div data-scope="space-composer" data-part="typing">
+      <div data-scope="space-composer" data-part="typing"
+        className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-typing"
+      >
         <ScopedTypingLine spaceId={spaceId} channelId={channelId} />
         {securityNote !== null && <ChatSecurityNote wording={securityNote} placement="band" />}
       </div>
@@ -676,7 +684,9 @@ export function ScopedComposer({
         hint={
           <>
             {securityNote !== null && <ChatSecurityNote wording={securityNote} placement="footer" />}
-            <span data-scope="space-composer" data-part="enter-hint">
+            <span data-scope="space-composer" data-part="enter-hint"
+              className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-enter-hint"
+            >
               {text.enterToSend}
             </span>
           </>

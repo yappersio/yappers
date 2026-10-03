@@ -172,7 +172,9 @@ export function PhotoCropper({ source, cropRef }: { source: PhotoSource; cropRef
   }
 
   return (
-    <div data-scope="photo-crop" data-part="cropper">
+    <div data-scope="photo-crop" data-part="cropper"
+      className="hub-has-scope hub-scope-photo-crop hub-has-part hub-part-cropper"
+    >
       <div
         ref={stageRef}
         data-scope="photo-crop"
@@ -185,9 +187,14 @@ export function PhotoCropper({ source, cropRef }: { source: PhotoSource; cropRef
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
         onKeyDown={onKeyDown}
+        className="hub-has-scope hub-scope-photo-crop hub-has-part hub-part-stage"
       >
-        <canvas ref={canvasRef} data-scope="photo-crop" data-part="canvas" aria-hidden="true" />
-        <span data-scope="photo-crop" data-part="guide" aria-hidden="true" />
+        <canvas ref={canvasRef} data-scope="photo-crop" data-part="canvas" aria-hidden="true"
+          className="hub-has-scope hub-scope-photo-crop hub-has-part hub-part-canvas"
+        />
+        <span data-scope="photo-crop" data-part="guide" aria-hidden="true"
+          className="hub-has-scope hub-scope-photo-crop hub-has-part hub-part-guide"
+        />
       </div>
       <HubSlider
         label={text.zoom}
