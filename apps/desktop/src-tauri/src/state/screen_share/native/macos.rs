@@ -242,7 +242,11 @@ struct Picks {
 }
 
 /// Closes the open pick -- the one numbered `serial`, or any for `None` --
-/// as cancelled, and takes its observer off the picker on the main thread.
+/// as cancelled, and takes its observer off the picker on the main thread,
+/// in the order Apple's sample does. On macOS 26 the system's picker stays
+/// on screen even so -- Control Center owns it, and it outlives Hub quitting
+/// -- until the person closes it; with the observer gone, nothing they pick
+/// in it is captured.
 fn close_pick(picks: &Mutex<Picks>, serial: Option<u64>) {
     let open = {
         let mut picks = lock(picks);
@@ -262,8 +266,8 @@ fn close_pick(picks: &Mutex<Picks>, serial: Option<u64>) {
         // closure, which owns it, ends.
         unsafe {
             let picker = SCContentSharingPicker::sharedPicker();
-            picker.removeObserver(ProtocolObject::from_ref(&*observer));
             picker.setActive(false);
+            picker.removeObserver(ProtocolObject::from_ref(&*observer));
         }
     });
 }

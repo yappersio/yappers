@@ -17,7 +17,8 @@
 //! stops listening ends it too, since nothing would feed it.
 //!
 //! A share with sound ("Include sound", SS7) runs a capture of what the
-//! system plays, less this app's own sound, beside it (`sound.rs`); the
+//! system plays, less this app's own sound, beside it (`sound.rs`: process
+//! loopback on Windows, a Core Audio tap on macOS 14.2 and later); the
 //! capture starts before the share goes live, turns on and off with the
 //! share's settings, and stops with the share, whichever way it ends.
 //!
@@ -42,14 +43,16 @@
 //!
 //! [`CaptureGate`] lets the webview capture only while a user click armed it
 //! (`capture.rs`); `screen_share_commands.rs` hooks it into the webview. On
-//! macOS the webview never captures: Rust captures natively, frames and sound
-//! alike (`native.rs`, SS8), and its frames reach the share through the same
-//! push gate.
+//! macOS the webview never captures: Rust captures the pictures natively
+//! (`native.rs`, SS8) and they reach the share through the same push gate;
+//! the share's sound is the same platform capture a webview's share has.
 //!
 //! ## The app lock
 //!
 //! Locking the app stops the share, its sound capture first, and the watch
 //! ([`DesktopState::screen_share_lock_stop`]), and a locked app starts neither.
+//! On macOS the system picker, if one is open, closes as cancelled and the
+//! native capture stops before hub-app hears of the lock.
 
 use std::{
     path::{Path, PathBuf},
