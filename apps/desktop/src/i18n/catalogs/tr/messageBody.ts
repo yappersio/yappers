@@ -85,6 +85,7 @@ export const messageBodyMessages: MessageCatalog["messageBody"] = {
     spotifyManualPlay: "Spotify, yüklendikten sonra kendi oynatıcısındaki Oynat düğmesine basmanı gerektirir.",
     stopVideo: "Durdur",
     openInBrowser: "Tarayıcıda aç",
+    playingInWindow: "Kendi penceresinde oynuyor",
   },
 
   // The line above a reply.

@@ -319,7 +319,7 @@ impl DesktopState {
         }
     }
 
-    pub(super) fn require_app_unlocked(&self) -> Result<(), DesktopStateError> {
+    pub(crate) fn require_app_unlocked(&self) -> Result<(), DesktopStateError> {
         if self.app_lock_status()?.locked {
             Err(DesktopStateError::AppLock(AppLockErrorKind::Locked))
         } else {

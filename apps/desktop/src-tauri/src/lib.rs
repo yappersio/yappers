@@ -15,6 +15,7 @@ mod latency_trace;
 mod link_image;
 mod link_metadata;
 mod link_preview_commands;
+mod link_video_window;
 mod log_capture;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod log_redaction;
@@ -354,7 +355,12 @@ pub fn run() {
             link_preview_commands::scoped_preview_join,
             link_preview_commands::fetch_link_image,
             link_preview_commands::fetch_link_metadata,
-            link_preview_commands::fetch_link_media
+            link_preview_commands::fetch_link_media,
+            link_video_window::link_video_window_supported,
+            #[cfg(target_os = "macos")]
+            link_video_window::macos::link_video_open,
+            #[cfg(target_os = "macos")]
+            link_video_window::macos::link_video_close
         ])
         // The files the operating system drops on the window are the only paths a drop may add to
         // a message's files (`state/composer_attachments.rs`): the page cannot name others.
