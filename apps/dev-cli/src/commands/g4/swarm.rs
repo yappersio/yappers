@@ -263,12 +263,13 @@ impl SwarmSeat {
     }
 }
 
-/// Joins the Space, finds its voice channel and sits in it muted.
-pub async fn take_seat(
+/// Joins the Space by the link or code `args` name, waiting for an approval
+/// until `--join-timeout`; the Space and how long joining took.
+pub async fn join_space(
     node: &mut G4Node,
     args: &SwarmArgs,
     stop: &mut watch::Receiver<bool>,
-) -> Result<SwarmSeat, G4Error> {
+) -> Result<(RoomId, u64), G4Error> {
     let started = Instant::now();
     let deadline = started + args.join_timeout();
     let link = match (&args.join_link, &args.code) {
@@ -277,6 +278,17 @@ pub async fn take_seat(
         (None, None) => return Err("give one of --join-link and --code".into()),
     };
     let room_id = redeem(node, &link, &args.label, deadline, stop).await?;
+    Ok((room_id, super::ms_since(started)))
+}
+
+/// Joins the Space, finds its voice channel and sits in it muted.
+pub async fn take_seat(
+    node: &mut G4Node,
+    args: &SwarmArgs,
+    stop: &mut watch::Receiver<bool>,
+) -> Result<SwarmSeat, G4Error> {
+    let started = Instant::now();
+    let (room_id, _) = join_space(node, args, stop).await?;
     println!("g4: joined; waiting for the voice channel");
     let channel_id = voice_channel(node, room_id, args.channel.as_deref(), stop).await?;
     let rooms = node.app.scoped_rooms();

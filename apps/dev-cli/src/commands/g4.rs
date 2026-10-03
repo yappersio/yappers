@@ -14,6 +14,7 @@ mod report;
 mod scenario;
 mod stats;
 mod swarm;
+mod swarm_probe;
 mod swarm_report;
 mod swarm_share;
 mod swarm_watch;
@@ -51,6 +52,7 @@ use self::{
         check_addresses,
     },
     stats::{Outage, PathTimeline, PeerState, RttSummary, StateSeconds, Transition},
+    swarm_probe::ProbeArgs,
     swarm_share::ShareArgs,
     swarm_watch::WatchArgs,
     text::{G4Space, HostText, JoinerText, QUIESCENCE_TIMEOUT},
@@ -117,6 +119,10 @@ pub enum G4Command {
     /// Join an existing Space's voice channel as a muted bot on a fresh
     /// account and share a synthetic screen stream.
     Share(ShareArgs),
+    /// Join an existing Space on a fresh account, without voice, and report
+    /// every few seconds which channels this member is shown, how many of
+    /// their messages it can read and which channels' operations reached it.
+    Probe(ProbeArgs),
     /// Sum up every swarm bot's result under a results root.
     SwarmReport {
         /// The results root the bots wrote into, or a folder holding the
@@ -182,6 +188,7 @@ pub async fn run(command: G4Command) -> Result<(), G4Error> {
         }
         G4Command::Watch(args) => Box::pin(swarm_watch::run_watch(args)).await,
         G4Command::Share(args) => Box::pin(swarm_share::run_share(args)).await,
+        G4Command::Probe(args) => Box::pin(swarm_probe::run_probe(args)).await,
         G4Command::SwarmReport { results_root } => swarm_report::run_swarm_report(&results_root),
     }
 }
