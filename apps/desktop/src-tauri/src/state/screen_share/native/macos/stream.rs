@@ -481,3 +481,360 @@ impl Drop for MacCapture {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::mpsc, time::Duration};
+
+    use objc2::ProtocolType;
+    use objc2_core_video::{CVPixelBuffer, CVPixelBufferCreate};
+    use objc2_foundation::NSObject as Stand;
+    use objc2_screen_capture_kit::SCStreamErrorDomain;
+
+    use super::super::super::NativeFrame;
+    use super::super::super::plan::AvcLevel;
+    use super::*;
+
+    /// A sink that keeps what the capture hands on, and answers frames with
+    /// `verdict`.
+    struct Recorder {
+        frames: Mutex<mpsc::Sender<NativeFrame>>,
+        ends: Mutex<Vec<CaptureEnd>>,
+        verdict: FrameVerdict,
+    }
+
+    impl CaptureSink for Recorder {
+        fn video(&self, frame: NativeFrame) -> FrameVerdict {
+            let _ = lock(&self.frames).send(frame);
+            self.verdict
+        }
+
+        fn audio(&self, _frame: SystemAudioFrame) {}
+
+        fn ended(&self, end: CaptureEnd) {
+            lock(&self.ends).push(end);
+        }
+    }
+
+    fn recorder(verdict: FrameVerdict) -> (Arc<Recorder>, mpsc::Receiver<NativeFrame>) {
+        let (frames, received) = mpsc::channel();
+        let recorder = Arc::new(Recorder {
+            frames: Mutex::new(frames),
+            ends: Mutex::new(Vec::new()),
+            verdict,
+        });
+        (recorder, received)
+    }
+
+    fn shared(sink: Arc<dyn CaptureSink>, window: bool) -> Arc<CaptureShared> {
+        let config = CaptureConfig {
+            width: 640,
+            height: 360,
+            capture_fps: 30,
+            rate: RateTargets {
+                bitrate_bps: 1_000_000,
+                fps: 30,
+            },
+            level: AvcLevel::L3_0,
+            sound: false,
+        };
+        Arc::new(CaptureShared {
+            sink,
+            stopped: AtomicBool::new(false),
+            keyframe_next: AtomicBool::new(false),
+            encoder: Mutex::new(Encoder::new(config)),
+            sound: Mutex::new(FrameAssembler::default()),
+            window,
+        })
+    }
+
+    /// A 640 x 360 picture in the capture's format.
+    fn picture() -> CFRetained<CVPixelBuffer> {
+        let mut out: *mut CVPixelBuffer = ptr::null_mut();
+        // SAFETY: a valid size and format, no attributes, and a valid
+        // out-pointer; the buffer comes back retained once.
+        let status = unsafe {
+            CVPixelBufferCreate(
+                None,
+                640,
+                360,
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                None,
+                NonNull::from(&mut out),
+            )
+        };
+        assert_eq!(status, 0);
+        // SAFETY: as above.
+        unsafe { CFRetained::from_raw(NonNull::new(out).expect("a picture")) }
+    }
+
+    /// The NAL unit types of an Annex B frame, in order.
+    fn nal_types(annex_b: &[u8]) -> Vec<u8> {
+        annex_b
+            .windows(5)
+            .filter(|window| window[..4] == [0, 0, 0, 1])
+            .map(|window| window[4] & 0x1f)
+            .collect()
+    }
+
+    fn next(received: &mpsc::Receiver<NativeFrame>) -> NativeFrame {
+        received
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the encoder handed on a frame")
+    }
+
+    #[test]
+    fn video_toolbox_encodes_annex_b_with_parameter_sets_on_every_keyframe() {
+        let (sink, received) = recorder(FrameVerdict::Taken);
+        let shared = shared(sink, false);
+        let picture = picture();
+
+        let first = lock(&shared.encoder).encode(&shared, &picture, 1_000_000, true);
+        assert_eq!(first, Ok(true));
+        let keyframe = next(&received);
+        assert!(keyframe.keyframe);
+        assert_eq!(keyframe.timestamp_us, 1_000_000);
+        let units = nal_types(&keyframe.payload);
+        assert_eq!(units[..2], [7, 8], "SPS and PPS lead: {units:?}");
+        assert!(units.contains(&5), "an IDR slice: {units:?}");
+        // The SPS says High (profile 100) at the level asked for (3.0).
+        assert_eq!(keyframe.payload[4] & 0x1f, 7);
+        assert_eq!((keyframe.payload[5], keyframe.payload[7]), (100, 30));
+
+        let second = lock(&shared.encoder).encode(&shared, &picture, 1_033_333, false);
+        assert_eq!(second, Ok(true));
+        let delta = next(&received);
+        assert!(!delta.keyframe);
+        assert!(!nal_types(&delta.payload).contains(&7));
+
+        // A picture not later than the last one is no new picture.
+        let stale = lock(&shared.encoder).encode(&shared, &picture, 1_033_333, false);
+        assert_eq!(stale, Ok(false));
+
+        // A keyframe request encodes the last picture again.
+        lock(&shared.encoder).last_picture = Some(picture.clone());
+        shared.encode_last_picture();
+        let again = next(&received);
+        assert!(again.keyframe);
+        assert_eq!(nal_types(&again.payload)[..2], [7, 8]);
+        assert!(again.timestamp_us > 1_033_333);
+        lock(&shared.encoder).close();
+    }
+
+    #[test]
+    fn a_frame_the_share_turned_back_makes_the_next_picture_a_keyframe() {
+        let (sink, received) = recorder(FrameVerdict::KeyframeNext);
+        let shared = shared(sink, false);
+        let picture = picture();
+        let encoded = lock(&shared.encoder).encode(&shared, &picture, 2_000_000, true);
+        assert_eq!(encoded, Ok(true));
+        next(&received);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !shared.keyframe_next.load(Ordering::Acquire) {
+            assert!(std::time::Instant::now() < deadline, "asked for a keyframe");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        lock(&shared.encoder).close();
+    }
+
+    #[test]
+    fn a_stopped_capture_hands_nothing_on() {
+        let (sink, received) = recorder(FrameVerdict::Taken);
+        let shared = shared(sink, false);
+        shared.stopped.store(true, Ordering::Release);
+        lock(&shared.encoder).last_picture = Some(picture());
+        shared.encode_last_picture();
+        assert!(received.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+
+    /// A sample buffer of `frames` frames of 32-bit float sound at
+    /// `sample_rate`, one plane a channel, as ScreenCaptureKit delivers it:
+    /// the left plane holds `left`, the right `right`.
+    fn sound_sample(
+        frames: usize,
+        sample_rate: f64,
+        left: f32,
+        right: f32,
+        at: CMTime,
+    ) -> CFRetained<CMSampleBuffer> {
+        let description = objc2_core_audio_types::AudioStreamBasicDescription {
+            mSampleRate: sample_rate,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat
+                | kAudioFormatFlagIsNonInterleaved
+                | objc2_core_audio_types::kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 4,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 4,
+            mChannelsPerFrame: 2,
+            mBitsPerChannel: 32,
+            mReserved: 0,
+        };
+        let mut format: *const objc2_core_media::CMFormatDescription = ptr::null();
+        // SAFETY: a valid description, no layout, cookie or extensions, and a
+        // valid out-pointer; the format comes back retained once.
+        let status = unsafe {
+            objc2_core_media::CMAudioFormatDescriptionCreate(
+                None,
+                NonNull::from(&description),
+                0,
+                ptr::null(),
+                0,
+                ptr::null(),
+                None,
+                NonNull::from(&mut format),
+            )
+        };
+        assert_eq!(status, 0);
+        // SAFETY: as above.
+        let format = unsafe { CFRetained::from_raw(NonNull::new(format.cast_mut()).unwrap()) };
+        let mut samples = vec![left; frames];
+        samples.extend(std::iter::repeat_n(right, frames));
+        let length = samples.len() * size_of::<f32>();
+        let mut block: *mut CMBlockBuffer = ptr::null_mut();
+        // SAFETY: CoreMedia allocates `length` bytes now, and the samples
+        // are copied in; the block comes back retained once.
+        let block = unsafe {
+            let status = CMBlockBuffer::create_with_memory_block(
+                None,
+                ptr::null_mut(),
+                length,
+                None,
+                ptr::null(),
+                0,
+                length,
+                objc2_core_media::kCMBlockBufferAssureMemoryNowFlag,
+                NonNull::from(&mut block),
+            );
+            assert_eq!(status, 0);
+            let block = CFRetained::from_raw(NonNull::new(block).unwrap());
+            let source = NonNull::new(samples.as_mut_ptr()).unwrap().cast();
+            assert_eq!(
+                CMBlockBuffer::replace_data_bytes(source, &block, 0, length),
+                0
+            );
+            block
+        };
+        let mut sample: *mut CMSampleBuffer = ptr::null_mut();
+        // SAFETY: a filled block of `frames` frames in `format`, constant-size
+        // packets so no packet descriptions, and a valid out-pointer.
+        let status = unsafe {
+            objc2_core_media::CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+                None,
+                &block,
+                &format,
+                isize::try_from(frames).unwrap(),
+                at,
+                ptr::null(),
+                NonNull::from(&mut sample),
+            )
+        };
+        assert_eq!(status, 0);
+        // SAFETY: as above.
+        unsafe { CFRetained::from_raw(NonNull::new(sample).unwrap()) }
+    }
+
+    #[test]
+    fn screen_capture_kits_planar_float_sound_becomes_interleaved_16_bit_stereo() {
+        let at = time_of_micros(2_000_000);
+        let sample = sound_sample(480, 48_000.0, 0.5, -0.25, at);
+        let (pcm, at_us) = sound_of(&sample).expect("sound in the asked-for format");
+        assert_eq!(at_us, 2_000_000);
+        assert_eq!(pcm.len(), 960);
+        assert!(pcm.chunks(2).all(|frame| frame == [16_384, -8_192]));
+
+        // Sound at another rate than the one asked for is left out.
+        let other = sound_sample(441, 44_100.0, 0.5, 0.5, at);
+        assert!(sound_of(&other).is_none());
+    }
+
+    #[test]
+    fn the_capture_cuts_its_sound_into_20_ms_frames_for_the_share() {
+        struct Sound(Mutex<Vec<SystemAudioFrame>>);
+        impl CaptureSink for Sound {
+            fn video(&self, _frame: NativeFrame) -> FrameVerdict {
+                FrameVerdict::Taken
+            }
+            fn audio(&self, frame: SystemAudioFrame) {
+                lock(&self.0).push(frame);
+            }
+            fn ended(&self, _end: CaptureEnd) {}
+        }
+        let sink = Arc::new(Sound(Mutex::new(Vec::new())));
+        let shared = shared(Arc::clone(&sink) as Arc<dyn CaptureSink>, false);
+        // Two 10 ms buffers make one 20 ms frame at the first one's time.
+        shared.sound(&sound_sample(
+            480,
+            48_000.0,
+            0.5,
+            0.5,
+            time_of_micros(5_000_000),
+        ));
+        shared.sound(&sound_sample(
+            480,
+            48_000.0,
+            0.5,
+            0.5,
+            time_of_micros(5_010_000),
+        ));
+        let frames = lock(&sink.0);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].capture_timestamp_us(), 5_000_000);
+        assert_eq!(frames[0].pcm().len(), 1_920);
+    }
+
+    fn time_of_micros(micros: i64) -> CMTime {
+        // SAFETY: CMTimeMake builds a plain value.
+        unsafe { CMTime::new(micros, 1_000_000) }
+    }
+
+    fn stream_error(code: SCStreamErrorCode) -> Retained<NSError> {
+        // SAFETY: ScreenCaptureKit's constant error domain, alive for the
+        // process; no user info.
+        unsafe { NSError::errorWithDomain_code_userInfo(SCStreamErrorDomain, code.0, None) }
+    }
+
+    /// Tells `output` the stream stopped with `error`, as ScreenCaptureKit
+    /// does.
+    fn stop(output: &StreamOutput, error: &NSError) {
+        let stream = Stand::new();
+        // SAFETY: the delegate's selector, with an error valid for the call;
+        // the output reads no stream, so a plain object stands in for it.
+        let () = unsafe { msg_send![output, stream: &*stream, didStopWithError: error] };
+    }
+
+    #[test]
+    fn the_stream_output_conforms_and_says_why_the_stream_stopped_once() {
+        // The system's "Stop sharing" is the person's own stop.
+        let (sink, _received) = recorder(FrameVerdict::Taken);
+        let output = StreamOutput::new(shared(Arc::clone(&sink) as Arc<dyn CaptureSink>, false));
+        for protocol in [
+            <dyn SCStreamOutput>::protocol(),
+            <dyn SCStreamDelegate>::protocol(),
+        ] {
+            let protocol = protocol.expect("ScreenCaptureKit's protocol");
+            assert!(output.conformsToProtocol(protocol));
+        }
+        stop(&output, &stream_error(SCStreamErrorCode::UserStopped));
+        stop(&output, &stream_error(SCStreamErrorCode::InternalError));
+        assert_eq!(*lock(&sink.ends), [CaptureEnd::Stopped]);
+
+        // A window's stream that stops on its own: the window closed.
+        let (sink, _received) = recorder(FrameVerdict::Taken);
+        let output = StreamOutput::new(shared(Arc::clone(&sink) as Arc<dyn CaptureSink>, true));
+        stop(
+            &output,
+            &stream_error(SCStreamErrorCode::FailedApplicationConnectionInterrupted),
+        );
+        assert_eq!(*lock(&sink.ends), [CaptureEnd::SourceClosed]);
+
+        // A display's: the capture failed.
+        let (sink, _received) = recorder(FrameVerdict::Taken);
+        let output = StreamOutput::new(shared(Arc::clone(&sink) as Arc<dyn CaptureSink>, false));
+        stop(
+            &output,
+            &stream_error(SCStreamErrorCode::SystemStoppedStream),
+        );
+        assert_eq!(*lock(&sink.ends), [CaptureEnd::Failed]);
+    }
+}

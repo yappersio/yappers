@@ -359,3 +359,64 @@ impl CapturePlatform for MacPlatform {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use objc2_foundation::NSObject as Stand;
+    use objc2_screen_capture_kit::SCStreamErrorDomain;
+
+    use super::*;
+
+    fn stream_error(code: SCStreamErrorCode) -> Retained<NSError> {
+        // SAFETY: ScreenCaptureKit's constant error domain, alive for the
+        // process; no user info.
+        unsafe { NSError::errorWithDomain_code_userInfo(SCStreamErrorDomain, code.0, None) }
+    }
+
+    #[test]
+    fn the_picker_observer_takes_the_pickers_calls_and_answers_once() {
+        let (reply, mut answer) = oneshot::channel();
+        // Making the observer registers its class, which checks in a debug
+        // build that every selector is one of the protocol's.
+        let observer = PickerObserver::new(reply);
+        let error = stream_error(SCStreamErrorCode::UserDeclined);
+        // SAFETY: the selector the picker calls when it cannot start, with an
+        // error valid for the call.
+        let () =
+            unsafe { msg_send![&*observer, contentSharingPickerStartDidFailWithError: &*error] };
+        let picker = Stand::new();
+        // SAFETY: the selector the picker calls when the person closes it; the
+        // observer reads neither argument, so a plain object stands in for
+        // the picker, and the stream is nil as for a new pick.
+        let () = unsafe {
+            msg_send![
+                &*observer,
+                contentSharingPicker: &*picker,
+                didCancelForStream: std::ptr::null::<SCStream>()
+            ]
+        };
+        match answer.try_recv() {
+            Ok(PickerAnswer::Failed(CaptureFailure::Denied)) => {}
+            _ => panic!("the first answer is the refusal"),
+        }
+    }
+
+    #[test]
+    fn a_refused_permission_is_told_apart_from_other_failures() {
+        assert_eq!(
+            failure_of(&stream_error(SCStreamErrorCode::UserDeclined)),
+            CaptureFailure::Denied
+        );
+        assert_eq!(
+            failure_of(&stream_error(SCStreamErrorCode::FailedToStart)),
+            CaptureFailure::Failed
+        );
+    }
+
+    #[test]
+    fn times_go_to_microseconds_and_back() {
+        assert_eq!(micros(time_of(1_234_567)), 1_234_567);
+        // SAFETY: CoreMedia's constant, a plain value.
+        assert_eq!(micros(unsafe { objc2_core_media::kCMTimeInvalid }), 0);
+    }
+}
