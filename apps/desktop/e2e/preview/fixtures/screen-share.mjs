@@ -18,6 +18,15 @@ const SCREEN_SHARE_WORLDS = {
   "screen-share-privacy": { streamers: [], viewers: ["aiko"], privacyMode: true },
   // A device that cannot capture: no Share screen anywhere.
   "screen-share-unsupported": { streamers: LOUNGE_STREAM, viewers: [], capture: "none" },
+  // A Mac: Rust captures natively behind the system's picker (SS8).
+  "screen-share-native": { streamers: LOUNGE_STREAM, viewers: ["aiko", "kenji"], capture: "native" },
+  // A Mac whose Screen Recording permission is off: the capture is refused.
+  "screen-share-native-denied": {
+    streamers: [],
+    viewers: [],
+    capture: "native",
+    nativeDenied: true,
+  },
   // A DM call with Aiko, who shares her screen in it.
   "screen-share-dm": { streamers: [], viewers: [], dmPeer: "aiko", dmSharing: true },
 };

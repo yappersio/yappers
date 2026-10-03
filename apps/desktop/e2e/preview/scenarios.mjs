@@ -71,6 +71,8 @@ export const PREVIEW_SCENARIOS = {
   "screen-share-voice": "Like voice-connected, with Aiko sharing her screen in the Lounge: Watch, and this device's own share to try",
   "screen-share-privacy": "Like voice-connected, in privacy mode: the Go Live modal offers 720p and 1080p at 30 fps at most",
   "screen-share-unsupported": "Like voice-connected, on a device that cannot capture the screen: no Share screen anywhere",
+  "screen-share-native": "Like screen-share-voice, on a Mac: Rust captures, the system's picker chooses, no local preview",
+  "screen-share-native-denied": "Like screen-share-native, with Screen Recording not allowed: Go live says where to allow it",
   "screen-share-dm": "Like dm-call-in-call, with Aiko sharing her screen in the call",
   "message-body": "Like default, with a message-lab channel in Tokyo Crew and Aiko's conversation full of formatted text, links, cards and replies",
 };
@@ -273,7 +275,9 @@ export function buildPreviewWorld(scenario, options = {}) {
     scenario === "dm-call-incoming-in-voice" ||
     scenario === "screen-share-voice" ||
     scenario === "screen-share-privacy" ||
-    scenario === "screen-share-unsupported"
+    scenario === "screen-share-unsupported" ||
+    scenario === "screen-share-native" ||
+    scenario === "screen-share-native-denied"
   ) {
     const tokyo = spaces.find((space) => space.spaceId === spaceId("tokyo"));
     const loungeId = channelId("tokyo", "lounge");
@@ -381,6 +385,8 @@ export function buildPreviewWorld(scenario, options = {}) {
     "screen-share-voice": spacesRoute("tokyo", "lounge"),
     "screen-share-privacy": spacesRoute("tokyo", "lounge"),
     "screen-share-unsupported": spacesRoute("tokyo", "lounge"),
+    "screen-share-native": spacesRoute("tokyo", "lounge"),
+    "screen-share-native-denied": spacesRoute("tokyo", "lounge"),
     "link-map-mixed": spacesRoute("tokyo", "general"),
     "link-map-alone": spacesRoute("tokyo", "general"),
     "link-map-voice": spacesRoute("tokyo", "general"),

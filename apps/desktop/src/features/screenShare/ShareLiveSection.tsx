@@ -123,10 +123,12 @@ export function ShareLiveSection({ nameOf }: { nameOf(accountId: string): string
   const { messages } = useI18n();
   const text = messages.screenShare;
   const share = useShareState();
+  const native = useScreenShareCapabilities()?.native === true;
   return (
     <ShareLiveView
       share={share}
       nameOf={nameOf}
+      showPreview={!native}
       onStop={() => void stopShare()}
       onChangeSource={() => void changeShareSource()}
       onQuality={(quality) => void changeShareQuality(quality)}
@@ -141,6 +143,7 @@ export function ShareLiveView({
   share,
   nameOf,
   previewLabel,
+  showPreview = true,
   onStop,
   onChangeSource,
   onQuality,
@@ -160,6 +163,8 @@ export function ShareLiveView({
   >;
   nameOf(accountId: string): string;
   previewLabel: string;
+  /** `false` where Rust captures natively (macOS): the page holds no stream to preview. */
+  showPreview?: boolean;
   onStop(): void;
   onChangeSource(): void;
   onQuality(quality: ShareQuality): void;
@@ -194,10 +199,16 @@ export function ShareLiveView({
           {text.stop}
         </HubButton>
       </div>
-      <div data-scope="share-live" data-part="body">
-        <div data-scope="share-live" data-part="preview">
-          <ShareLocalPreview stream={share.preview} label={previewLabel} />
-        </div>
+      <div
+        data-scope="share-live"
+        data-part="body"
+        data-preview={showPreview ? undefined : "none"}
+      >
+        {showPreview && (
+          <div data-scope="share-live" data-part="preview">
+            <ShareLocalPreview stream={share.preview} label={previewLabel} />
+          </div>
+        )}
         <div data-scope="share-live" data-part="facts">
           {share.quality !== null && (
             <p data-scope="share-live" data-part="quality-line" data-numeric="">

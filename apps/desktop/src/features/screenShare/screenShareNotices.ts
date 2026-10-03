@@ -59,6 +59,8 @@ export function shareFailureText(text: Text, failure: ShareFailure): string | nu
       return text.startFailure("unsupported", "");
     case "capture_failed":
       return text.startFailure("capture_failed", failure.name);
+    case "capture_denied":
+      return text.captureDenied;
     case "backend":
       return text.startFailure("backend", failure.code);
   }

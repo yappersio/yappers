@@ -28,6 +28,7 @@ import {
   getScreenShareStreamers,
   parseScreenShareState,
   setScreenShareHelpRelay,
+  startNativeScreenShare,
   startScreenShare,
   watchScreenShare,
   type EncoderTargets,
@@ -457,6 +458,57 @@ describe("sharing", () => {
     await settle(0);
     expect(seen.ended).toEqual(["call_left"]);
     expect((await getScreenShareState()).live).toBeNull();
+  });
+});
+
+describe("sharing from a Mac", () => {
+  const request = {
+    surface: "window",
+    quality: { resolution: "p720", frameRate: 15 },
+    sound: true,
+  } as const;
+  const handlers = (): SharerHandlers => ({
+    onTargets: () => undefined,
+    onKeyframeWanted: () => undefined,
+    onNotice: () => undefined,
+    onViewers: () => undefined,
+    onEnded: () => undefined,
+  });
+
+  it("says the Mac captures natively, with sound", async () => {
+    installScenario("screen-share-native");
+    const settings = await getScreenShareSettings();
+    expect(settings.capture).toBe("native");
+    expect(settings.streamAudio).toBe(true);
+  });
+
+  it("goes live, changes the source and the quality, and stops", async () => {
+    installScenario("screen-share-native");
+    const handle = await startNativeScreenShare(request, handlers());
+    const live = (await getScreenShareState()).live;
+    expect(live?.stream).toEqual({
+      codec: "h264_annexb",
+      width: 1_280,
+      height: 720,
+      fps: 15,
+      audio: true,
+    });
+    await handle.changeSource();
+    await handle.update({ quality: { resolution: "p1080", frameRate: 30 }, sound: false });
+    expect((await getScreenShareState()).live?.stream.audio).toBe(false);
+    await handle.stop();
+    expect((await getScreenShareState()).live).toBeNull();
+  });
+
+  it("refuses the capture where Screen Recording is not allowed, and on a webview device", async () => {
+    installScenario("screen-share-native-denied");
+    expect(await refusal(startNativeScreenShare(request, handlers()))).toBe(
+      "screen_share_capture_denied",
+    );
+    installScenario("screen-share-voice");
+    expect(await refusal(startNativeScreenShare(request, handlers()))).toBe(
+      "screen_share_capture_unavailable",
+    );
   });
 });
 

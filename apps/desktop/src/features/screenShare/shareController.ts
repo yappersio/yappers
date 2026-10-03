@@ -56,6 +56,11 @@ import {
 
 import { presetOf, type PresetCapability, type ScreenShareCapabilities } from "./capabilityProbe";
 import { createEncodeClient, type EncodeClient, type EncodeHandlers } from "./encodeClient";
+import {
+  createNativeShareController,
+  createRoutedShareController,
+  nativeShareDependencies,
+} from "./nativeShareController";
 import { createPushPipeline, type PushPipeline } from "./pushPipeline";
 import { contentHintFor, fitSize, type EncoderChoice, type Size } from "./screenSharePresets";
 
@@ -63,8 +68,15 @@ export type ShareSurface = "monitor" | "window";
 
 export type SharePhase = "idle" | "picking" | "starting" | "live" | "stopping";
 
-/** Why a share ended besides the reasons the backend gives. */
-export type ShareEndedReason = ShareEndReason | "source_closed" | "encoder_failed";
+/**
+ * Why a share ended besides the reasons the backend gives; `capture_failed` is a native capture's
+ * (macOS) own failure.
+ */
+export type ShareEndedReason =
+  | ShareEndReason
+  | "source_closed"
+  | "encoder_failed"
+  | "capture_failed";
 
 export interface ShareEncoding {
   codec: ScreenShareCodec;
@@ -117,6 +129,8 @@ export type ShareFailure =
   /** The picker was cancelled, or the share ended meanwhile. It is nothing to report. */
   | { reason: "cancelled" }
   | { reason: "capture_failed"; name: string }
+  /** macOS refused the capture: Hub is not allowed to record the screen. */
+  | { reason: "capture_denied" }
   | { reason: "backend"; code: string };
 
 export type ShareResult = { ok: true } | ({ ok: false } & ShareFailure);
@@ -735,5 +749,11 @@ function browserDependencies(): ShareControllerDependencies {
   };
 }
 
-/** The app's one share controller. */
-export const shareController: ShareController = createShareController(browserDependencies());
+/**
+ * The app's one share controller: this webview's, or the native capture's where Rust captures
+ * (macOS, `nativeShareController.ts`), as the capabilities a start is asked with say.
+ */
+export const shareController: ShareController = createRoutedShareController(
+  createShareController(browserDependencies()),
+  createNativeShareController(nativeShareDependencies()),
+);
