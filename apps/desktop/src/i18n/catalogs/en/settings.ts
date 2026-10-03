@@ -157,7 +157,7 @@ export const settingsMessages = {
   resources: "Resources",
   diskLimit: "Disk limit",
   diskLimitDetail:
-    "Space for copies of others' files; the least recently used go first. A file opened in the last hour stays. 0: keep none.",
+    "Space for copies of others' files; the least recently used go first. 0: keep none.",
   contentLimit: "Content limit",
   contentLimitDetail: "How many copies to keep. 0: keep none.",
   concurrentTransfers: "Concurrent transfers",

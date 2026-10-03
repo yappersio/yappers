@@ -155,7 +155,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   resources: "Kaynaklar",
   diskLimit: "Disk sınırı",
   diskLimitDetail:
-    "Başkalarının dosyalarının kopyaları için alan; en uzun süredir kullanılmayanlar önce gider. Son bir saatte açılan dosya kalır. 0: hiçbirini tutma.",
+    "Başkalarının dosyalarının kopyaları için alan; en uzun süredir kullanılmayanlar önce gider. 0: hiçbirini tutma.",
   contentLimit: "İçerik sınırı",
   contentLimitDetail: "Tutulacak kopya sayısı. 0: hiçbirini tutma.",
   concurrentTransfers: "Eşzamanlı aktarımlar",

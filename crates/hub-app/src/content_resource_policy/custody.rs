@@ -20,8 +20,7 @@ use hub_store::{
 use super::{ContentResourcePolicyError, ContentResourceUsage};
 use crate::HubApp;
 
-/// A copy used this recently is never released: the file someone just
-/// downloaded or opened stays, even with a limit of 0.
+/// Recent use postpones age-only eviction, never a hard disk or content quota.
 const IN_USE_MS: u64 = 60 * 60 * 1_000;
 
 /// What one [`enforce_content_custody`] pass released.
@@ -36,7 +35,8 @@ pub struct ContentCustodyReport {
 /// Releases copies of other people's files until what remains fits the
 /// contribution settings' disk and content limits, the least recently used
 /// first, and releases every copy unused for their retention. The user's own
-/// uploads, and copies used in the last hour, are never released. A copy that
+/// uploads are never released. Recent use delays age-only eviction, but hard
+/// disk and content limits still release recent copies. A copy that
 /// cannot be released now is counted in the report and tried again on the
 /// next pass.
 pub async fn enforce_content_custody(
@@ -132,12 +132,12 @@ fn walk_copies(
     let mut count = copies.len() as u64;
     let mut report = ContentCustodyReport::default();
     for (blob, releases) in copies {
-        if blob.last_used_at_ms.saturating_add(IN_USE_MS) > now_ms {
-            break;
-        }
         let expired = policy.retention_ms != 0
             && blob.last_used_at_ms.saturating_add(policy.retention_ms) <= now_ms;
         let over = bytes > policy.max_disk_bytes || count > u64::from(policy.max_content_count);
+        if !over && blob.last_used_at_ms.saturating_add(IN_USE_MS) > now_ms {
+            break;
+        }
         if !expired && !over {
             break;
         }

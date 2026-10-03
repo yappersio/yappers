@@ -186,9 +186,9 @@ async fn retention_releases_copies_unused_for_longer_and_zero_never_by_age() {
 }
 
 #[tokio::test]
-async fn a_copy_used_in_the_last_hour_is_kept_and_opening_one_counts_as_use() {
+async fn hard_quota_evicts_recent_copies_in_last_use_order() {
     let (_directory, app) = open();
-    set_limits(&app, 0, 10, 0);
+    set_limits(&app, 10, 10, 0);
     hold_scoped(&app, 1, 10, false, HOUR_MS);
     hold_scoped(&app, 2, 10, false, 2 * HOUR_MS);
     assert!(
@@ -201,17 +201,186 @@ async fn a_copy_used_in_the_last_hour_is_kept_and_opening_one_counts_as_use() {
     let report = enforce_content_custody(&app, 29 * HOUR_MS / 10)
         .await
         .unwrap();
-    assert_eq!(report.released_count, 0, "both were used within the hour");
-
-    let report = enforce_content_custody(&app, 32 * HOUR_MS / 10)
-        .await
-        .unwrap();
     assert_eq!(report.released_count, 1);
     assert!(
         !held(&app, 2),
         "the copy not opened since its download goes first"
     );
     assert!(held(&app, 1), "the opened copy is still within its hour");
+}
+
+#[tokio::test]
+async fn zero_custody_limits_release_recent_copies_but_preserve_owned_uploads_and_pending() {
+    use hub_store::{
+        PhysicalBlobLeaseInput, PhysicalBlobLeaseKind, PhysicalBlobLeaseScope,
+        PhysicalBlobLeaseToken,
+    };
+
+    for (disk, count) in [(0, 10), (1_000, 0)] {
+        let (_directory, app) = open();
+        set_limits(&app, disk, count, 0);
+        hold_scoped(&app, 1, 10, false, HOUR_MS);
+        hold_dm_file(&app, 2, 20, ContentPinReason::ReceivedCopy, HOUR_MS);
+        hold_scoped(&app, 3, 30, true, HOUR_MS);
+        hold_dm_file(&app, 4, 40, ContentPinReason::OutgoingTransfer, HOUR_MS);
+        hold_dm_file(&app, 5, 50, ContentPinReason::User, HOUR_MS);
+        hold_scoped(&app, 6, 60, false, HOUR_MS);
+        hold_scoped(&app, 6, 60, true, HOUR_MS);
+        let pending = PhysicalBlobLeaseToken::from_bytes([7; 16]);
+        app.store()
+            .physical_blobs()
+            .acquire_lease(PhysicalBlobLeaseInput {
+                key: key(7),
+                exact_bytes: 70,
+                token: pending,
+                scope: PhysicalBlobLeaseScope::ScopedAttachment(ContentId::from_bytes([7; 32])),
+                kind: PhysicalBlobLeaseKind::Download,
+                now_ms: HOUR_MS,
+                ttl_ms: 60_000,
+            })
+            .unwrap();
+        let report = enforce_content_custody(&app, HOUR_MS + 1).await.unwrap();
+        assert_eq!((report.released_count, report.released_bytes), (2, 30));
+        assert!(!held(&app, 1) && !held(&app, 2));
+        for byte in 3..=7 {
+            assert!(
+                held(&app, byte),
+                "own/mixed ownership or pending lease must remain"
+            );
+        }
+        let remaining = usage(&app, 0).unwrap();
+        assert_eq!(
+            (remaining.content_count, remaining.ciphertext_bytes),
+            (0, 0)
+        );
+        assert_eq!(
+            (remaining.own_content_count, remaining.own_ciphertext_bytes),
+            (4, 180)
+        );
+        app.store()
+            .physical_blobs()
+            .release_lease(pending, HOUR_MS + 1)
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn zero_custody_limits_do_not_invalidate_live_physical_or_content_leases() {
+    use hub_store::{
+        ContentLeaseKind, ContentLeaseToken, PhysicalBlobGcClaimToken, PhysicalBlobLeaseInput,
+        PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken,
+        PhysicalBlobStoreError,
+    };
+
+    let (_directory, app) = open();
+    set_limits(&app, 0, 0, 0);
+    hold_scoped(&app, 1, 10, false, HOUR_MS);
+    hold_dm_file(&app, 2, 20, ContentPinReason::ReceivedCopy, HOUR_MS);
+    let scoped_token = PhysicalBlobLeaseToken::from_bytes([1; 16]);
+    app.store()
+        .physical_blobs()
+        .acquire_lease(PhysicalBlobLeaseInput {
+            key: key(1),
+            exact_bytes: 10,
+            token: scoped_token,
+            scope: PhysicalBlobLeaseScope::ScopedAttachment(ContentId::from_bytes([1; 32])),
+            kind: PhysicalBlobLeaseKind::Serve,
+            now_ms: HOUR_MS,
+            ttl_ms: 60_000,
+        })
+        .unwrap();
+    let dm_token = ContentLeaseToken::from_bytes([2; 16]);
+    app.store()
+        .content_pins()
+        .acquire_lease(
+            ContentId::from_bytes([2; 32]),
+            CiphertextBlobHash::from_bytes([2; 32]),
+            20,
+            dm_token,
+            ContentLeaseKind::Serve,
+            HOUR_MS,
+            60_000,
+        )
+        .unwrap();
+    let report = enforce_content_custody(&app, HOUR_MS + 1).await.unwrap();
+    assert_eq!(report.released_count, 2);
+    assert_eq!(usage(&app, 0).unwrap().content_count, 0);
+    assert!(
+        held(&app, 1) && held(&app, 2),
+        "live leases still hold physical bytes"
+    );
+    let dm_leases = app
+        .store()
+        .content_pins()
+        .list_active_leases(ContentId::from_bytes([2; 32]))
+        .unwrap();
+    assert_eq!(dm_leases.len(), 1);
+    assert_eq!(dm_leases[0].token, dm_token);
+    let renewed = app
+        .store()
+        .physical_blobs()
+        .renew_lease(scoped_token, HOUR_MS + 2, 60_000)
+        .unwrap();
+    assert_eq!(renewed.0.token, scoped_token);
+    for (byte, bytes) in [(1, 10), (2, 20)] {
+        let record = app
+            .store()
+            .physical_blobs()
+            .get(key(byte))
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            app.store().physical_blobs().claim(
+                key(byte),
+                bytes,
+                record.revision,
+                PhysicalBlobGcClaimToken::from_bytes([byte; 16]),
+                Vec::new(),
+                HOUR_MS + 2,
+            ),
+            Err(PhysicalBlobStoreError::GcNotEligible)
+        ));
+    }
+    app.store()
+        .physical_blobs()
+        .release_lease(scoped_token, HOUR_MS + 3)
+        .unwrap();
+    app.store()
+        .content_pins()
+        .release_lease(ContentId::from_bytes([2; 32]), dm_token, HOUR_MS + 3)
+        .unwrap();
+    assert!(
+        !held(&app, 1) && !held(&app, 2),
+        "unleased copies become GC candidates"
+    );
+}
+
+#[tokio::test]
+async fn preview_and_enforcement_apply_hard_quota_before_recent_use() {
+    let (_directory, app) = open();
+    hold_scoped(&app, 1, 10, false, HOUR_MS);
+    hold_scoped(&app, 2, 20, false, HOUR_MS + 1);
+    hold_scoped(&app, 3, 30, true, HOUR_MS);
+    let current = app.store().content_resource_policy().get().unwrap();
+    let draft = ContentResourcePolicy {
+        max_disk_bytes: 0,
+        max_content_count: 0,
+        retention_ms: 0,
+        ..current.policy
+    };
+    let preview = super::preview_content_custody(&app, current.revision, draft, HOUR_MS + 2)
+        .await
+        .unwrap();
+    assert_eq!((preview.release_count, preview.release_bytes), (2, 30));
+    assert_eq!((preview.remaining_count, preview.remaining_bytes), (0, 0));
+    assert!(held(&app, 1) && held(&app, 2) && held(&app, 3));
+    replace_content_resource_policy(&app, current.revision, draft).unwrap();
+    let actual = enforce_content_custody(&app, HOUR_MS + 2).await.unwrap();
+    assert_eq!(
+        (actual.released_count, actual.released_bytes),
+        (preview.release_count, preview.release_bytes)
+    );
+    assert!(held(&app, 3));
 }
 
 #[tokio::test]
@@ -234,7 +403,7 @@ async fn dry_run_counts_physical_copies_once_preserves_all_rows_and_matches_enfo
     hold_scoped(&app, 2, 200, true, HOUR_MS); // any own owner protects the entire blob
     hold_dm_file(&app, 3, 300, ContentPinReason::ReceivedCopy, HOUR_MS);
     hold_dm_file(&app, 4, 400, ContentPinReason::User, HOUR_MS);
-    hold_scoped(&app, 5, 500, false, 10 * HOUR_MS); // recent-use protection
+    hold_scoped(&app, 5, 500, false, 10 * HOUR_MS); // a hard quota also releases this recent copy
     app.store()
         .physical_blobs()
         .add_owner(
@@ -265,7 +434,7 @@ async fn dry_run_counts_physical_copies_once_preserves_all_rows_and_matches_enfo
             preview.remaining_count,
             preview.remaining_bytes
         ),
-        (2, 400, 1, 500)
+        (3, 900, 0, 0)
     );
     assert_eq!(app.store().physical_blobs().custody().unwrap(), before);
     assert_eq!(app.store().content_pins().list().unwrap(), pins);
@@ -276,7 +445,8 @@ async fn dry_run_counts_physical_copies_once_preserves_all_rows_and_matches_enfo
         (actual.released_count, actual.released_bytes),
         (preview.release_count, preview.release_bytes)
     );
-    assert!(held(&app, 2) && held(&app, 4) && held(&app, 5) && held(&app, 6));
+    assert!(held(&app, 2) && held(&app, 4) && held(&app, 6));
+    assert!(!held(&app, 5), "the recent copy cannot bypass a zero quota");
 }
 
 #[tokio::test]
@@ -284,9 +454,9 @@ async fn dry_run_validates_policy_revision_and_one_hour_boundary_without_writing
     let (_directory, app) = open();
     hold_scoped(&app, 1, 100, false, HOUR_MS);
     let draft = ContentResourcePolicy {
-        max_disk_bytes: 0,
-        max_content_count: 0,
-        retention_ms: 0,
+        max_disk_bytes: 100,
+        max_content_count: 1,
+        retention_ms: 60_000,
         ..ContentResourcePolicy::default()
     };
     assert_eq!(

@@ -37,6 +37,9 @@ use crate::{
     content_resource_policy::evaluate_content_resource_runtime,
 };
 
+mod pacing;
+use pacing::BandwidthPacer;
+
 const EVENT_CAPACITY: usize = 64;
 const MAX_PENDING_THROTTLES: usize = EVENT_CAPACITY;
 const LEASE_HEARTBEAT_MS: u64 = 60_000;
@@ -58,6 +61,9 @@ enum ServeClass {
 struct ActiveRequest {
     class: ServeClass,
     scoped: Option<Arc<ScopedTransferAuthority>>,
+    lifetime: Arc<CancellationToken>,
+    /// A throttle work item's already-written group, charged before dispatch.
+    chunk_charge: Option<pacing::Reservation>,
 }
 
 type RequestKey = (u64, u64);
@@ -173,7 +179,7 @@ async fn run(
     let active_policy_serves = Arc::new(AtomicU16::new(0));
     let active_requests = ActiveRequests::default();
     let mut connections = BTreeMap::new();
-    let bandwidth_cursor = Arc::new(Mutex::new(Instant::now()));
+    let bandwidth_cursor = Arc::new(BandwidthPacer::new());
     let mut holders = JoinSet::new();
     let mut pacing = JoinSet::new();
     loop {
@@ -215,12 +221,17 @@ async fn run(
                         .await;
                         match admission {
                             Ok(admission) => {
-                                active_requests
+                                let active_request = admission.active_request();
+                                let request_lifetime = Arc::clone(&active_request.lifetime);
+                                if let Some(previous) = active_requests
                                     .lock()
                                     .await
-                                    .insert(request_key, admission.active_request());
+                                    .insert(request_key, active_request)
+                                {
+                                    previous.lifetime.cancel();
+                                }
                                 if message.tx.send(Ok(())).await.is_err() {
-                                    active_requests.lock().await.remove(&request_key);
+                                    remove_active_request(&active_requests, request_key, &request_lifetime).await;
                                     record_provider_activity(
                                         &app,
                                         account_id,
@@ -250,6 +261,9 @@ async fn run(
                                         tokio::select! {
                                             () = holder_cancel.cancelled() => {
                                                 break (LocalDiagnosticOutcome::TransportError, 0);
+                                            }
+                                            () = request_lifetime.cancelled() => {
+                                                break (LocalDiagnosticOutcome::Rejected, 0);
                                             }
                                             update = updates.recv() => match update {
                                                 Ok(Some(RequestUpdate::Completed(completed))) => {
@@ -302,7 +316,7 @@ async fn run(
                                             }
                                         }
                                     };
-                                    holder_requests.lock().await.remove(&request_key);
+                                    remove_active_request(&holder_requests, request_key, &request_lifetime).await;
                                     record_provider_activity(
                                         &holder_app,
                                         account_id,
@@ -338,13 +352,23 @@ async fn run(
                     }
                     ProviderMessage::Throttle(message) => {
                         let request_key = (message.inner.connection_id, message.inner.request_id);
-                        let request = active_requests.lock().await.get(&request_key).cloned();
-                        let current_signals = *signals.borrow();
+                        let mut request = active_requests.lock().await.get(&request_key).cloned();
+                        if let Some(request) = &mut request
+                            && request.class == ServeClass::Policy
+                        {
+                            // Progress runs after the provider wrote these bytes. Charge
+                            // them even if this work is refused or cancelled before polling.
+                            let Some(charge) = bandwidth_cursor.reserve(message.inner.size).await else {
+                                let _ = message.tx.send(Err(AbortReason::RateLimited)).await;
+                                continue;
+                            };
+                            request.chunk_charge = Some(charge);
+                        }
                         if request.as_ref().is_none_or(|request| request.class == ServeClass::Direct) {
                             let allowed = throttle(
                                 &app,
-                                current_signals,
-                                active_policy_serves.load(Ordering::Acquire),
+                                signals.clone(),
+                                Arc::clone(&active_policy_serves),
                                 request,
                                 message.inner.size,
                                 Arc::clone(&bandwidth_cursor),
@@ -358,7 +382,8 @@ async fn run(
                             continue;
                         }
                         let pacing_app = Arc::clone(&app);
-                        let active = active_policy_serves.load(Ordering::Acquire);
+                        let active = Arc::clone(&active_policy_serves);
+                        let pacing_signals = signals.clone();
                         let cursor = Arc::clone(&bandwidth_cursor);
                         let pacing_cancel = cancel.child_token();
                         pacing.spawn(async move {
@@ -366,7 +391,7 @@ async fn run(
                                 &pacing_cancel,
                                 throttle(
                                     &pacing_app,
-                                    current_signals,
+                                    pacing_signals,
                                     active,
                                     request,
                                     message.inner.size,
@@ -388,6 +413,22 @@ async fn run(
     cancel.cancel();
     while pacing.join_next().await.is_some() {}
     while holders.join_next().await.is_some() {}
+}
+
+async fn remove_active_request(
+    requests: &ActiveRequests,
+    key: RequestKey,
+    lifetime: &Arc<CancellationToken>,
+) {
+    let mut requests = requests.lock().await;
+    if requests
+        .get(&key)
+        .is_some_and(|request| Arc::ptr_eq(&request.lifetime, lifetime))
+    {
+        requests.remove(&key);
+    }
+    drop(requests);
+    lifetime.cancel();
 }
 
 fn reap_completed_tasks(tasks: &mut JoinSet<()>) {
@@ -456,6 +497,8 @@ impl ServeAdmission {
         ActiveRequest {
             class: self.class,
             scoped: self.scoped.clone(),
+            lifetime: Arc::new(CancellationToken::new()),
+            chunk_charge: None,
         }
     }
 
@@ -912,45 +955,95 @@ fn require_policy_admission(
 
 async fn throttle(
     app: &Arc<HubApp>,
-    signals: ContentResourceSignals,
-    active_policy_serves: u16,
+    mut signals: watch::Receiver<ContentResourceSignals>,
+    active_policy_serves: Arc<AtomicU16>,
     request: Option<ActiveRequest>,
     bytes: u64,
-    bandwidth_cursor: Arc<Mutex<Instant>>,
+    bandwidth_cursor: Arc<BandwidthPacer>,
 ) -> Result<(), AbortReason> {
     let Some(request) = request else {
         return Err(AbortReason::Permission);
     };
-    // A scoped attachment transfer is admitted once, but the authority it was
-    // admitted under can end while it sends: an error from this hook is what
-    // aborts the send.
-    if request
-        .scoped
-        .as_ref()
-        .is_some_and(|scoped| !scoped.revalidate_if_due(app))
-    {
-        return Err(AbortReason::Permission);
+    let reservation = if request.class == ServeClass::Policy {
+        Some(match request.chunk_charge {
+            Some(reserved) => reserved,
+            None => bandwidth_cursor
+                .reserve(bytes)
+                .await
+                .ok_or(AbortReason::RateLimited)?,
+        })
+    } else {
+        None
+    };
+    let validate_request = || {
+        if request.lifetime.is_cancelled()
+            || request
+                .scoped
+                .as_ref()
+                .is_some_and(|scoped| !scoped.revalidate_if_due(app))
+        {
+            Err(AbortReason::Permission)
+        } else {
+            Ok(())
+        }
+    };
+    if request.class == ServeClass::Direct {
+        validate_request()?;
+        return Ok(());
     }
-    match request.class {
-        ServeClass::Direct => return Ok(()),
-        ServeClass::Policy => {}
-    }
-    let (policy, decision) =
-        evaluate_content_resource_runtime(app, signals, active_policy_serves.saturating_sub(1))
+    let reserved = reservation.expect("a policy chunk was charged before any denial");
+    let mut signals_closed = false;
+    loop {
+        let current_signals = *signals.borrow_and_update();
+        let (policy, decision) = evaluate_content_resource_runtime(
+            app,
+            current_signals,
+            active_policy_serves
+                .load(Ordering::Acquire)
+                .saturating_sub(1),
+        )
+        .map_err(|_| AbortReason::Permission)?;
+        let rate = policy.policy.max_upload_bytes_per_second;
+        let changed = bandwidth_cursor.changed.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        bandwidth_cursor.configure(policy.revision, rate).await;
+        validate_request()?;
+        if decision != ContentResourceDecision::Allowed {
+            return Err(policy_abort(decision));
+        }
+        let deadline = bandwidth_cursor
+            .deadline(reserved)
+            .await
+            .ok_or(AbortReason::RateLimited)?;
+        if deadline <= Instant::now() {
+            validate_request()?;
+            let (current, decision) = evaluate_content_resource_runtime(
+                app,
+                *signals.borrow(),
+                active_policy_serves
+                    .load(Ordering::Acquire)
+                    .saturating_sub(1),
+            )
             .map_err(|_| AbortReason::Permission)?;
-    if decision != ContentResourceDecision::Allowed {
-        return Err(policy_abort(decision));
+            if decision != ContentResourceDecision::Allowed {
+                return Err(policy_abort(decision));
+            }
+            if current.revision != policy.revision {
+                continue;
+            }
+            return Ok(());
+        }
+        tokio::select! {
+            biased;
+            () = request.lifetime.cancelled() => return Err(AbortReason::Permission),
+            result = signals.changed(), if !signals_closed => {
+                signals_closed = result.is_err();
+            }
+            () = &mut changed => {}
+            () = tokio::time::sleep_until(deadline) => {}
+        }
     }
-    let rate = policy.policy.max_upload_bytes_per_second;
-    let nanos = bytes.saturating_mul(1_000_000_000).div_ceil(rate.max(1));
-    let duration = Duration::from_nanos(nanos);
-    let mut cursor = bandwidth_cursor.lock().await;
-    let now = Instant::now();
-    let start = (*cursor).max(now);
-    *cursor = start + duration;
-    drop(cursor);
-    tokio::time::sleep_until(start + duration).await;
-    Ok(())
 }
 
 fn exact_live_pin(
@@ -1103,7 +1196,7 @@ mod tests {
         let cancel = CancellationToken::new();
         let worker_cancel = cancel.child_token();
         let app = Arc::clone(&fixture.app);
-        let signals = *allowed_signals().borrow();
+        let signals = allowed_signals();
         let started = Instant::now();
         let worker = tokio::spawn(async move {
             cancellable_throttle(
@@ -1111,13 +1204,15 @@ mod tests {
                 throttle(
                     &app,
                     signals,
-                    1,
+                    Arc::new(AtomicU16::new(1)),
                     Some(ActiveRequest {
                         class: ServeClass::Policy,
                         scoped: None,
+                        lifetime: Arc::new(CancellationToken::new()),
+                        chunk_charge: None,
                     }),
                     100,
-                    Arc::new(Mutex::new(Instant::now())),
+                    Arc::new(BandwidthPacer::new()),
                 ),
             )
             .await
@@ -1488,6 +1583,332 @@ mod tests {
         rx
     }
 
+    fn policy_request() -> ActiveRequest {
+        ActiveRequest {
+            class: ServeClass::Policy,
+            scoped: None,
+            lifetime: Arc::new(CancellationToken::new()),
+            chunk_charge: None,
+        }
+    }
+
+    fn live_signals() -> (
+        watch::Sender<ContentResourceSignals>,
+        watch::Receiver<ContentResourceSignals>,
+    ) {
+        watch::channel(*allowed_signals().borrow())
+    }
+
+    fn notify_policy_change(signals: &watch::Sender<ContentResourceSignals>) {
+        let current = *signals.borrow();
+        signals.send_replace(current);
+    }
+
+    fn spawn_test_throttle(
+        app: Arc<HubApp>,
+        signals: watch::Receiver<ContentResourceSignals>,
+        active: Arc<AtomicU16>,
+        request: ActiveRequest,
+        pacer: Arc<BandwidthPacer>,
+        bytes: u64,
+    ) -> JoinHandle<Result<(), AbortReason>> {
+        tokio::spawn(
+            async move { throttle(&app, signals, active, Some(request), bytes, pacer).await },
+        )
+    }
+
+    async fn wait_for_pacer(pacer: &BandwidthPacer, bytes: u128, rate: u64) {
+        for _ in 0..100 {
+            if pacer.charged_bytes().await == bytes && pacer.observed_rate().await == rate {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("pacing worker did not charge {bytes} bytes at rate {rate}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sleeping_copy_throttle_rejects_a_pause_before_budget_wake() {
+        let fixture = setup_scoped_attachment_fixture().await;
+        for mode in 0..3 {
+            change_policy(&fixture, |policy| {
+                policy.enabled = true;
+                policy.paused = false;
+                policy.max_upload_bytes_per_second = 1;
+            });
+            let (tx, rx) = live_signals();
+            let pacer = Arc::new(BandwidthPacer::new());
+            let worker = spawn_test_throttle(
+                Arc::clone(&fixture.app),
+                rx,
+                Arc::new(AtomicU16::new(1)),
+                policy_request(),
+                Arc::clone(&pacer),
+                100,
+            );
+            wait_for_pacer(&pacer, 100, 1).await;
+            assert!(!worker.is_finished());
+            let changed_at = Instant::now();
+            change_policy(&fixture, |policy| match mode {
+                0 => policy.paused = true,
+                1 => policy.enabled = false,
+                _ => policy.max_upload_bytes_per_second = 0,
+            });
+            notify_policy_change(&tx);
+            let expected = if mode == 1 {
+                AbortReason::Permission
+            } else {
+                AbortReason::RateLimited
+            };
+            assert_eq!(worker.await.unwrap(), Err(expected));
+            assert_eq!(
+                Instant::now(),
+                changed_at,
+                "policy denial must not wait for the budget"
+            );
+            assert_eq!(pacer.charged_bytes().await, 100);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sleeping_copy_throttle_rejects_changed_metered_and_battery_signals() {
+        let fixture = setup_scoped_attachment_fixture().await;
+        change_policy(&fixture, |policy| policy.max_upload_bytes_per_second = 1);
+        for network in [true, false] {
+            let (tx, rx) = live_signals();
+            let pacer = Arc::new(BandwidthPacer::new());
+            let worker = spawn_test_throttle(
+                Arc::clone(&fixture.app),
+                rx,
+                Arc::new(AtomicU16::new(1)),
+                policy_request(),
+                Arc::clone(&pacer),
+                100,
+            );
+            wait_for_pacer(&pacer, 100, 1).await;
+            let changed_at = Instant::now();
+            let mut constrained = *tx.borrow();
+            if network {
+                constrained.network = crate::ContentResourceCondition::Constrained;
+            } else {
+                constrained.battery = crate::ContentResourceCondition::Constrained;
+            }
+            tx.send_replace(constrained);
+            assert_eq!(worker.await.unwrap(), Err(AbortReason::RateLimited));
+            assert_eq!(Instant::now(), changed_at);
+            assert_eq!(pacer.charged_bytes().await, 100);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sleeping_copy_throttle_repaces_a_nonzero_rate_downgrade() {
+        let fixture = setup_scoped_attachment_fixture().await;
+        change_policy(&fixture, |policy| policy.max_upload_bytes_per_second = 100);
+        let (tx, rx) = live_signals();
+        let pacer = Arc::new(BandwidthPacer::new());
+        let worker = spawn_test_throttle(
+            Arc::clone(&fixture.app),
+            rx,
+            Arc::new(AtomicU16::new(1)),
+            policy_request(),
+            Arc::clone(&pacer),
+            100,
+        );
+        wait_for_pacer(&pacer, 100, 100).await;
+        tokio::time::advance(Duration::from_millis(200)).await;
+        change_policy(&fixture, |policy| policy.max_upload_bytes_per_second = 10);
+        notify_policy_change(&tx);
+        wait_for_pacer(&pacer, 100, 10).await;
+        tokio::time::advance(Duration::from_millis(7_999)).await;
+        assert!(
+            !worker.is_finished(),
+            "the remaining 80 bytes need eight seconds"
+        );
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_eq!(worker.await.unwrap(), Ok(()));
+        assert_eq!(
+            pacer.charged_bytes().await,
+            100,
+            "rate changes do not charge again"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sleeping_copy_throttle_repaces_a_rate_increase_without_double_charging() {
+        let fixture = setup_scoped_attachment_fixture().await;
+        change_policy(&fixture, |policy| policy.max_upload_bytes_per_second = 10);
+        let (tx, rx) = live_signals();
+        let pacer = Arc::new(BandwidthPacer::new());
+        let worker = spawn_test_throttle(
+            Arc::clone(&fixture.app),
+            rx,
+            Arc::new(AtomicU16::new(1)),
+            policy_request(),
+            Arc::clone(&pacer),
+            100,
+        );
+        wait_for_pacer(&pacer, 100, 10).await;
+        tokio::time::advance(Duration::from_millis(200)).await;
+        change_policy(&fixture, |policy| policy.max_upload_bytes_per_second = 100);
+        notify_policy_change(&tx);
+        wait_for_pacer(&pacer, 100, 100).await;
+        tokio::time::advance(Duration::from_millis(979)).await;
+        assert!(!worker.is_finished(), "the remaining 98 bytes need 980 ms");
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_eq!(worker.await.unwrap(), Ok(()));
+        assert_eq!(pacer.charged_bytes().await, 100);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sleeping_copy_throttle_cancels_when_its_holder_ends_without_refunding_debt() {
+        let fixture = setup_scoped_attachment_fixture().await;
+        change_policy(&fixture, |policy| policy.max_upload_bytes_per_second = 10);
+        let (_tx, rx) = live_signals();
+        let pacer = Arc::new(BandwidthPacer::new());
+        let request = policy_request();
+        let lifetime = Arc::clone(&request.lifetime);
+        let requests = ActiveRequests::default();
+        requests.lock().await.insert((1, 1), request.clone());
+        let first = spawn_test_throttle(
+            Arc::clone(&fixture.app),
+            rx.clone(),
+            Arc::new(AtomicU16::new(2)),
+            request,
+            Arc::clone(&pacer),
+            100,
+        );
+        wait_for_pacer(&pacer, 100, 10).await;
+        let second = spawn_test_throttle(
+            Arc::clone(&fixture.app),
+            rx,
+            Arc::new(AtomicU16::new(1)),
+            policy_request(),
+            Arc::clone(&pacer),
+            100,
+        );
+        wait_for_pacer(&pacer, 200, 10).await;
+        let removed_at = Instant::now();
+        remove_active_request(&requests, (1, 1), &lifetime).await;
+        assert_eq!(first.await.unwrap(), Err(AbortReason::Permission));
+        assert_eq!(Instant::now(), removed_at);
+        tokio::time::advance(Duration::from_millis(19_999)).await;
+        assert!(
+            !second.is_finished(),
+            "the cancelled group still consumes aggregate bandwidth"
+        );
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_eq!(second.await.unwrap(), Ok(()));
+        assert_eq!(pacer.charged_bytes().await, 200);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retired_policy_work_charges_bytes_before_its_first_poll_denies_it() {
+        let fixture = setup_scoped_attachment_fixture().await;
+        change_policy(&fixture, |policy| policy.max_upload_bytes_per_second = 10);
+        let (_tx, rx) = live_signals();
+        let pacer = Arc::new(BandwidthPacer::new());
+        let request = policy_request();
+        request.lifetime.cancel();
+        assert_eq!(
+            throttle(
+                &fixture.app,
+                rx.clone(),
+                Arc::new(AtomicU16::new(1)),
+                Some(request),
+                100,
+                Arc::clone(&pacer)
+            )
+            .await,
+            Err(AbortReason::Permission)
+        );
+        let worker = spawn_test_throttle(
+            Arc::clone(&fixture.app),
+            rx,
+            Arc::new(AtomicU16::new(1)),
+            policy_request(),
+            Arc::clone(&pacer),
+            100,
+        );
+        wait_for_pacer(&pacer, 200, 10).await;
+        tokio::time::advance(Duration::from_millis(19_999)).await;
+        assert!(!worker.is_finished());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_eq!(worker.await.unwrap(), Ok(()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn old_holder_cleanup_does_not_remove_or_cancel_a_reused_request_key() {
+        let requests = ActiveRequests::default();
+        let old = policy_request();
+        let current = policy_request();
+        requests.lock().await.insert((1, 1), current.clone());
+        remove_active_request(&requests, (1, 1), &old.lifetime).await;
+        assert!(old.lifetime.is_cancelled());
+        assert!(!current.lifetime.is_cancelled());
+        assert!(requests.lock().await.contains_key(&(1, 1)));
+        remove_active_request(&requests, (1, 1), &current.lifetime).await;
+        assert!(current.lifetime.is_cancelled());
+        assert!(requests.lock().await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sleeping_copy_throttle_uses_current_active_count() {
+        let fixture = setup_scoped_attachment_fixture().await;
+        change_policy(&fixture, |policy| policy.max_upload_bytes_per_second = 10);
+        let (_tx, rx) = live_signals();
+        let pacer = Arc::new(BandwidthPacer::new());
+        let active = Arc::new(AtomicU16::new(1));
+        let worker = spawn_test_throttle(
+            Arc::clone(&fixture.app),
+            rx,
+            Arc::clone(&active),
+            policy_request(),
+            Arc::clone(&pacer),
+            100,
+        );
+        wait_for_pacer(&pacer, 100, 10).await;
+        active.store(3, Ordering::Release);
+        tokio::time::advance(Duration::from_secs(10)).await;
+        assert_eq!(worker.await.unwrap(), Err(AbortReason::RateLimited));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sleeping_copy_throttle_rejects_a_revoke_before_budget_wake() {
+        let fixture = setup_scoped_attachment_fixture().await;
+        make_copy(&fixture);
+        change_policy(&fixture, |policy| policy.max_upload_bytes_per_second = 1);
+        let member = admit_member(&fixture);
+        reserve_fixture_permit(&fixture, member.account_id, member.endpoint_id);
+        let (_tx, rx) = live_signals();
+        let active = Arc::new(AtomicU16::new(0));
+        let admission = admit_get(
+            &fixture.app,
+            &fixture.blobs,
+            &rx,
+            Arc::clone(&active),
+            Some(member.endpoint_id),
+            &whole_blob_get_request(fixture.reference.ciphertext_blob_hash),
+        )
+        .await
+        .unwrap();
+        let pacer = Arc::new(BandwidthPacer::new());
+        let worker = spawn_test_throttle(
+            Arc::clone(&fixture.app),
+            rx,
+            active,
+            admission.active_request(),
+            Arc::clone(&pacer),
+            100,
+        );
+        wait_for_pacer(&pacer, 100, 1).await;
+        tokio::time::advance(SCOPED_REVALIDATE_INTERVAL + Duration::from_secs(1)).await;
+        revoke_member_endpoint(&fixture, &member);
+        assert!(!worker.is_finished());
+        tokio::time::advance(Duration::from_secs(94)).await;
+        assert_eq!(worker.await.unwrap(), Err(AbortReason::Permission));
+        admission.release(&fixture.app).await;
+    }
+
     fn whole_blob_get_request(hash: CiphertextBlobHash) -> iroh_blobs::protocol::GetRequest {
         iroh_blobs::protocol::GetRequest::blob(iroh_blobs::Hash::from_bytes(hash.into_bytes()))
     }
@@ -1684,13 +2105,13 @@ mod tests {
         )
         .await
         .expect("current member endpoint admitted");
-        let cursor = Arc::new(Mutex::new(Instant::now()));
+        let cursor = Arc::new(BandwidthPacer::new());
         tokio::time::advance(SCOPED_REVALIDATE_INTERVAL).await;
         assert_eq!(
             throttle(
                 &fixture.app,
-                *signals.borrow(),
-                0,
+                signals.clone(),
+                Arc::new(AtomicU16::new(0)),
                 Some(admission.active_request()),
                 16 * 1024,
                 Arc::clone(&cursor)
@@ -1713,8 +2134,8 @@ mod tests {
         assert_eq!(
             throttle(
                 &fixture.app,
-                *signals.borrow(),
-                0,
+                signals.clone(),
+                Arc::new(AtomicU16::new(0)),
                 Some(admission.active_request()),
                 16 * 1024,
                 Arc::clone(&cursor)
@@ -1920,12 +2341,12 @@ mod tests {
 
         // One chunk group goes out; `Direct` transfers are otherwise never
         // throttled.
-        let bandwidth_cursor = Arc::new(Mutex::new(Instant::now()));
+        let bandwidth_cursor = Arc::new(BandwidthPacer::new());
         let throttle_once = || {
             throttle(
                 &fixture.app,
-                *signals.borrow(),
-                0,
+                signals.clone(),
+                Arc::new(AtomicU16::new(0)),
                 Some(admission.active_request()),
                 16 * 1_024,
                 Arc::clone(&bandwidth_cursor),
@@ -2100,12 +2521,12 @@ mod tests {
             .expect("the local account's own upload is always served");
         assert_eq!(admission.class, ServeClass::Direct);
         assert_eq!(active.load(Ordering::Acquire), 0);
-        let bandwidth_cursor = Arc::new(Mutex::new(Instant::now()));
+        let bandwidth_cursor = Arc::new(BandwidthPacer::new());
         assert_eq!(
             throttle(
                 &fixture.app,
-                *signals.borrow(),
-                0,
+                signals.clone(),
+                Arc::new(AtomicU16::new(0)),
                 Some(admission.active_request()),
                 16 * 1_024,
                 bandwidth_cursor,
@@ -2177,13 +2598,13 @@ mod tests {
             .expect("a copy is served under the defaults");
 
         // 1 MiB at the default 1 MiB/s takes a second, however it is split.
-        let bandwidth_cursor = Arc::new(Mutex::new(Instant::now()));
+        let bandwidth_cursor = Arc::new(BandwidthPacer::new());
         let started = Instant::now();
         for _ in 0..2 {
             let sent = throttle(
                 &fixture.app,
-                *signals.borrow(),
-                1,
+                signals.clone(),
+                Arc::new(AtomicU16::new(1)),
                 Some(admission.active_request()),
                 512 * 1_024,
                 Arc::clone(&bandwidth_cursor),
@@ -2200,8 +2621,8 @@ mod tests {
         change_policy(&fixture, |policy| policy.max_upload_bytes_per_second = 0);
         let stopped = throttle(
             &fixture.app,
-            *signals.borrow(),
-            1,
+            signals.clone(),
+            Arc::new(AtomicU16::new(1)),
             Some(admission.active_request()),
             512 * 1_024,
             bandwidth_cursor,
