@@ -14,10 +14,13 @@
 //!   samples into a lock-free ring: anything slower there makes every app's
 //!   sound crackle.
 //! - A thread of this module's own drains the ring every 10 ms, resamples to
-//!   48 kHz where the device runs at another rate, and cuts 20 ms frames on a
-//!   clock that starts with the tap and moves with its samples.
-//! - A new default output device sets the tap up again, and a tap that could
-//!   not be set up is tried again, once a second.
+//!   48 kHz where the tap's stream runs at another rate, and cuts 20 ms
+//!   frames on a clock that starts with the tap and moves with its samples.
+//!   The rate is the aggregate's input stream's, at which the IO block runs,
+//!   read from that stream's format.
+//! - A change of that format -- its rate follows the output device's -- sets
+//!   the tap up again, and a tap that could not be set up is tried again,
+//!   once a second.
 //! - The first tap asks the person once for "System Audio Recording Only"
 //!   (`NSAudioCaptureUsageDescription` in the app's Info.plist). Refused, the
 //!   tap delivers silence, which a share does not send.
@@ -52,7 +55,6 @@ use objc2_core_audio::{
     CATapDescription, kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceNameKey,
     kAudioAggregateDeviceTapAutoStartKey, kAudioAggregateDeviceTapListKey,
     kAudioAggregateDeviceUIDKey, kAudioDevicePropertyStreams,
-    kAudioHardwarePropertyDefaultSystemOutputDevice,
     kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioObjectPropertyElementMain,
     kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput, kAudioObjectSystemObject,
     kAudioObjectUnknown, kAudioStreamPropertyVirtualFormat, kAudioSubTapDriftCompensationKey,
@@ -70,8 +72,8 @@ use crate::{callback_ring::CallbackRing, resampler::MonoResampler};
 
 /// How often the thread drains the ring.
 const DRAIN_EVERY: Duration = Duration::from_millis(10);
-/// How often the thread checks the default output device, and tries again
-/// a tap that could not be set up.
+/// How often the thread checks the tap's stream format, and tries again a
+/// tap that could not be set up.
 const CHECK_EVERY: Duration = Duration::from_secs(1);
 /// The ring holds about a second of stereo, at up to 96 kHz.
 const RING_SAMPLES: usize = 96_000 * STREAM_AUDIO_CHANNELS;
@@ -108,7 +110,7 @@ impl Capture {
         let thread = thread::Builder::new()
             .name("hub-system-audio".to_owned())
             .spawn(move || {
-                run(&thread_stop, sink, |result| {
+                run(&thread_stop, sink, SystemTaps, |result| {
                     let _ = ready.send(result);
                 });
             })
@@ -142,15 +144,56 @@ impl Drop for Capture {
     }
 }
 
+/// What a tap's IO block delivers: its layout and its rate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct InputFormat {
+    layout: Layout,
+    rate_hz: u32,
+}
+
+/// The taps the capture thread sets up: the system's ([`SystemTaps`]), or a
+/// fake in the tests.
+trait Taps {
+    type Tap;
+    /// Sets a tap up, its IO feeding `ring`; what it delivers.
+    fn open(
+        &mut self,
+        ring: &Arc<CallbackRing>,
+    ) -> Result<(Self::Tap, InputFormat), SystemAudioError>;
+    /// What `tap` delivers now; `None` once it cannot say.
+    fn format(&self, tap: &Self::Tap) -> Option<InputFormat>;
+}
+
+/// The system's process taps.
+struct SystemTaps;
+
+impl Taps for SystemTaps {
+    type Tap = TapStream;
+
+    fn open(
+        &mut self,
+        ring: &Arc<CallbackRing>,
+    ) -> Result<(TapStream, InputFormat), SystemAudioError> {
+        let stream = TapStream::open(ring)?;
+        let format = stream.format;
+        Ok((stream, format))
+    }
+
+    fn format(&self, tap: &TapStream) -> Option<InputFormat> {
+        input_format(tap.input)
+    }
+}
+
 /// The capture thread: sets the tap up, says whether it runs, then drains it
 /// until `stop` is set or the sink refuses a frame (see the module doc).
-fn run(
+fn run<T: Taps>(
     stop: &AtomicBool,
     mut sink: Box<dyn SystemAudioSink>,
+    mut taps: T,
     ready: impl FnOnce(Result<(), SystemAudioError>),
 ) {
     let ring = Arc::new(CallbackRing::new(RING_SAMPLES));
-    let mut running = match Running::open(&ring) {
+    let mut running = match Running::open(&mut taps, &ring) {
         Ok(running) => Some(running),
         Err(error) => return ready(Err(error)),
     };
@@ -167,35 +210,38 @@ fn run(
             continue;
         }
         checked = Instant::now();
-        let output = default_output();
-        if running.as_ref().is_some_and(|tap| tap.output == output) {
+        if running
+            .as_ref()
+            .is_some_and(|running| taps.format(&running.tap) == Some(running.format))
+        {
             continue;
         }
         // The old tap is gone before the new one is set up; what it left in
         // the ring goes with it.
         drop(running.take());
         let _ = ring.drain(usize::MAX);
-        running = Running::open(&ring).ok();
+        running = Running::open(&mut taps, &ring).ok();
     }
 }
 
-/// A tap that runs, and what turns its samples into frames.
-struct Running {
-    _stream: TapStream,
+/// A tap that runs, what it delivers, and what turns that into frames.
+struct Running<Tap> {
+    tap: Tap,
+    format: InputFormat,
     convert: Converter,
-    /// The default output device when the tap was set up.
-    output: Option<AudioObjectID>,
 }
 
-impl Running {
-    fn open(ring: &Arc<CallbackRing>) -> Result<Self, SystemAudioError> {
-        let output = default_output();
-        let stream = TapStream::open(ring)?;
-        let convert = Converter::new(stream.rate_hz)?;
+impl<Tap> Running<Tap> {
+    fn open<T: Taps<Tap = Tap>>(
+        taps: &mut T,
+        ring: &Arc<CallbackRing>,
+    ) -> Result<Self, SystemAudioError> {
+        let (tap, format) = taps.open(ring)?;
+        let convert = Converter::new(format.rate_hz)?;
         Ok(Self {
-            _stream: stream,
+            tap,
+            format,
             convert,
-            output,
         })
     }
 
@@ -211,10 +257,10 @@ struct TapStream {
     tap: AudioObjectID,
     device: AudioObjectID,
     io: AudioDeviceIOProcID,
-    /// How the tap's samples sit in each IO cycle's input.
-    layout: Layout,
-    /// The tap's sample rate.
-    rate_hz: u32,
+    /// The aggregate's input stream, the tap's.
+    input: AudioObjectID,
+    /// What that stream delivers.
+    format: InputFormat,
 }
 
 impl TapStream {
@@ -226,7 +272,7 @@ impl TapStream {
         let own = own_process().ok_or(SystemAudioError::Setup)?;
         let mut stream = Self::build(&[own])?;
         let ring = Arc::clone(ring);
-        let layout = stream.layout;
+        let layout = stream.format.layout;
         let block = RcBlock::new(
             move |_now: NonNull<AudioTimeStamp>,
                   input: NonNull<AudioBufferList>,
@@ -263,11 +309,14 @@ impl TapStream {
             tap: kAudioObjectUnknown,
             device: kAudioObjectUnknown,
             io: None,
-            layout: Layout {
-                channels: 0,
-                interleaved: true,
+            input: kAudioObjectUnknown,
+            format: InputFormat {
+                layout: Layout {
+                    channels: 0,
+                    interleaved: true,
+                },
+                rate_hz: 0,
             },
-            rate_hz: 0,
         };
         let processes: Vec<_> = exclude.iter().map(|&id| NSNumber::new_u32(id)).collect();
         // SAFETY: a new description of a private stereo tap of every process
@@ -288,7 +337,6 @@ impl TapStream {
         let format: AudioStreamBasicDescription =
             unsafe { property(stream.tap, kAudioTapPropertyFormat, None::<&()>) }
                 .ok_or(SystemAudioError::Setup)?;
-        stream.rate_hz = float_rate(&format).ok_or(SystemAudioError::Setup)?;
         // SAFETY: reads the description's own UUID.
         let tap_uid = unsafe { description.UUID().UUIDString() };
         let aggregate = aggregate_description(&tap_uid);
@@ -300,7 +348,8 @@ impl TapStream {
                 NonNull::from(&mut stream.device),
             )
         })?;
-        stream.layout = tap_input(stream.device, &format).ok_or(SystemAudioError::Setup)?;
+        (stream.input, stream.format) =
+            tap_input(stream.device, &format).ok_or(SystemAudioError::Setup)?;
         Ok(stream)
     }
 }
@@ -382,17 +431,30 @@ impl Layout {
     }
 }
 
-/// The layout of `device`'s input, which must be one stream with the tap's
-/// channels: anything beside it would not be the tap's.
-fn tap_input(device: AudioObjectID, tap_format: &AudioStreamBasicDescription) -> Option<Layout> {
+/// `device`'s input stream and what it delivers. It must be one stream with
+/// the tap's channels: anything beside it would not be the tap's.
+fn tap_input(
+    device: AudioObjectID,
+    tap_format: &AudioStreamBasicDescription,
+) -> Option<(AudioObjectID, InputFormat)> {
     let [stream] = input_streams(device)?[..] else {
         return None;
     };
+    let format = input_format(stream)?;
+    let channels = usize::try_from(tap_format.mChannelsPerFrame).ok()?;
+    (format.layout.channels == channels).then_some((stream, format))
+}
+
+/// What `stream` delivers now: its layout and its rate, from its virtual
+/// format, in which the IO block gets its samples.
+fn input_format(stream: AudioObjectID) -> Option<InputFormat> {
     // SAFETY: a stream's virtual format is an AudioStreamBasicDescription.
     let format: AudioStreamBasicDescription =
         unsafe { property(stream, kAudioStreamPropertyVirtualFormat, None::<&()>) }?;
-    let layout = Layout::of(&format)?;
-    (layout.channels == usize::try_from(tap_format.mChannelsPerFrame).ok()?).then_some(layout)
+    Some(InputFormat {
+        layout: Layout::of(&format)?,
+        rate_hz: float_rate(&format)?,
+    })
 }
 
 /// `device`'s input streams.
@@ -728,19 +790,6 @@ fn own_pid() -> i32 {
     i32::try_from(std::process::id()).unwrap_or(0)
 }
 
-/// The device that plays the system's sounds now.
-fn default_output() -> Option<AudioObjectID> {
-    // SAFETY: the property is an AudioObjectID.
-    unsafe {
-        property::<AudioObjectID, ()>(
-            SYSTEM_OBJECT,
-            kAudioHardwarePropertyDefaultSystemOutputDevice,
-            None,
-        )
-    }
-    .filter(|device| *device != kAudioObjectUnknown)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -850,6 +899,72 @@ mod tests {
         );
     }
 
+    /// Taps that open with the rate `rate` holds now, each open counted.
+    struct FakeTaps {
+        rate: Arc<std::sync::atomic::AtomicU32>,
+        opened: Arc<std::sync::Mutex<Vec<u32>>>,
+    }
+
+    impl FakeTaps {
+        fn format(&self) -> InputFormat {
+            InputFormat {
+                layout: STEREO,
+                rate_hz: self.rate.load(Ordering::Acquire),
+            }
+        }
+    }
+
+    impl Taps for FakeTaps {
+        type Tap = ();
+
+        fn open(
+            &mut self,
+            _ring: &Arc<CallbackRing>,
+        ) -> Result<((), InputFormat), SystemAudioError> {
+            let format = Taps::format(self, &()).unwrap();
+            self.opened.lock().unwrap().push(format.rate_hz);
+            Ok(((), format))
+        }
+
+        fn format(&self, (): &()) -> Option<InputFormat> {
+            Some(FakeTaps::format(self))
+        }
+    }
+
+    /// R06: the tap's stream moving to another rate -- a new output device
+    /// -- sets the tap up again at that rate.
+    #[test]
+    fn a_new_stream_rate_sets_the_tap_up_again_at_that_rate() {
+        let rate = Arc::new(std::sync::atomic::AtomicU32::new(44_100));
+        let opened = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let taps = FakeTaps {
+            rate: Arc::clone(&rate),
+            opened: Arc::clone(&opened),
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let (ready, started) = sync_channel(1);
+        let thread_stop = Arc::clone(&stop);
+        let thread = thread::spawn(move || {
+            run(
+                &thread_stop,
+                Box::new(Recorder(Vec::new())),
+                taps,
+                |result| {
+                    let _ = ready.send(result);
+                },
+            );
+        });
+        assert_eq!(started.recv_timeout(Duration::from_secs(5)), Ok(Ok(())));
+        rate.store(48_000, Ordering::Release);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while opened.lock().unwrap().len() < 2 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        stop.store(true, Ordering::Release);
+        thread.join().unwrap();
+        assert_eq!(*opened.lock().unwrap(), [44_100, 48_000]);
+    }
+
     /// R01, on a Mac with macOS 14.2 or later (`cargo test -- --ignored`):
     /// the aggregate a tap is built into shows the tap's stereo stream and
     /// nothing else, whatever the default output device is. It is not
@@ -860,8 +975,9 @@ mod tests {
         assert!(probe(), "macOS 14.2 or later");
         let stream = TapStream::build(&[]).expect("a tap and its aggregate");
         assert_eq!(input_streams(stream.device).map(|s| s.len()), Some(1));
-        assert_eq!(stream.layout.channels, 2);
-        assert!(stream.rate_hz > 0);
+        assert_eq!(stream.format.layout.channels, 2);
+        assert!(stream.format.rate_hz > 0);
+        assert_eq!(input_format(stream.input), Some(stream.format));
     }
 
     #[test]
