@@ -1,0 +1,68 @@
+/* Pixel City's building picker (owner 2026-10-03): the bar's buildings as framed tiles on the
+   sky, the chosen one in the accent frame. */
+
+[data-scope="pixel-building-picker"][data-part="grid"] {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: var(--hub-space-2);
+}
+
+[data-scope="pixel-building-picker"][data-part="option"] {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: var(--hub-space-1);
+  padding: var(--hub-space-2) var(--hub-space-1) var(--hub-space-1-5);
+  color: var(--hub-text-primary);
+  background: var(--hub-surface-sunken);
+  box-shadow: inset 0 0 0 var(--hub-px, 2px) var(--hub-line-subtle);
+  cursor: pointer;
+}
+
+[data-scope="pixel-building-picker"][data-part="option"]:hover {
+  box-shadow: inset 0 0 0 var(--hub-px, 2px) var(--hub-line-strong);
+}
+
+[data-scope="pixel-building-picker"][data-part="option"][data-checked] {
+  box-shadow: inset 0 0 0 var(--hub-px, 2px) var(--hub-accent);
+}
+
+[data-scope="pixel-building-picker"][data-part="option"]:has([data-part="input"]:focus-visible) {
+  outline: 2px solid var(--hub-focus-ring, var(--hub-accent));
+  outline-offset: 2px;
+}
+
+/* The radio stays in the tab and arrow-key order, drawn by the tile. */
+[data-scope="pixel-building-picker"][data-part="input"] {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+[data-scope="pixel-building-picker"][data-part="art"] {
+  display: grid;
+  place-items: end center;
+  block-size: 56px;
+  inline-size: 100%;
+  background: linear-gradient(to bottom, var(--pixel-stage-1, #8fc0ea), var(--pixel-stage-3, #b8d7f3));
+}
+
+[data-scope="pixel-building-picker"][data-part="art"] [data-scope="pixel-sprite"] {
+  --hub-px: 2px;
+}
+
+[data-scope="pixel-building-picker"][data-part="art"] [data-part="automatic"] {
+  align-self: center;
+  color: var(--hub-text-primary);
+  font: 700 22px/1 var(--hub-font-display);
+}
+
+[data-scope="pixel-building-picker"][data-part="name"] {
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

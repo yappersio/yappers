@@ -3,3 +3,4 @@
  * The package has no pre-existing stylesheets.
  */
 @import url("../skins/shell-pixel.css") layer(hub.skins);
+@import url("../skins/pixel-buildings.css") layer(hub.skins);

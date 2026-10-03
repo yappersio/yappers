@@ -8,15 +8,14 @@
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpacePeekProps } from "../../../theme/decorSlots";
 import { userTextLang } from "../../../theme/userTextLang";
-import { derivePlace } from "../../../ui/art/placeModel";
-import { SCAFFOLD, landmarkSprite } from "../art/sprites";
+import { useSpaceBuildingSprite } from "./barBuildings";
 import { PixelSprite } from "./PixelSprite";
 
 export function SpacePeek({ item }: SpacePeekProps) {
   const { messages } = useI18n();
   const text = messages.experiencePixel.peek;
   const lang = userTextLang(item.name);
-  const sprite = item.syncing !== null ? SCAFFOLD : landmarkSprite(derivePlace(item.place));
+  const sprite = useSpaceBuildingSprite(item);
   const facts: string[] = [text.channels(item.channelCount)];
   if (item.unread !== null && item.unread > 0) facts.push(text.unread(item.unread));
   if (item.voiceLive === true) facts.push(text.voice);

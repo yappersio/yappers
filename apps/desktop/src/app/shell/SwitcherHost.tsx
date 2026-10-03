@@ -13,7 +13,7 @@
 // than it can show scrolls them, with `create` and `join` pinned after the
 // scroll (useSwitcherScroller; owner 2026-09-29).
 
-import { ArrowDown, ArrowUp, FolderInput, FolderMinus, FolderPlus, LogOut, Pin, PinOff } from "lucide-react";
+import { ArrowDown, ArrowUp, Building2, FolderInput, FolderMinus, FolderPlus, LogOut, Pin, PinOff } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { useStore } from "zustand";
@@ -40,6 +40,8 @@ import {
 } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import { useScopedVoiceStore } from "../../features/scopedSpaces/scopedVoiceStore";
 import { useI18n } from "../../i18n/I18nProvider";
+import { BuildingPicker } from "../../shared/experiences/pixel/decor/BuildingPicker";
+import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { spaceCodes } from "../../shared/ui/art/spaceCode";
 import { toast } from "../../shared/ui/overlay/toast";
@@ -193,6 +195,9 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
   const [expanded, setExpanded] = useState({ accountId, ids: new Set<string>() });
   const openFolders = expanded.accountId === accountId ? expanded.ids : NO_OPEN_FOLDERS;
   const [artTarget, setArtTarget] = useState<{ accountId: string; folderId: string } | null>(null);
+  // Pixel City draws each Space as a building, which a person can choose (owner 2026-10-03).
+  const pixel = useStore(appliedAppearanceStore, (state) => state.effective.experience === "pixel");
+  const [buildingTarget, setBuildingTarget] = useState<{ accountId: string; spaceId: string; name: string } | null>(null);
   const root = useRef<HTMLElement>(null);
   const drag = useRef<DragState | null>(null);
   const suppressClick = useRef(false);
@@ -316,6 +321,10 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
         icon: <FolderMinus size={14} aria-hidden="true" />,
         onSelect: () => commit(store.removeFromFolder(item.ref)),
       });
+    }
+    if (pixel) {
+      entries.push({ id: "building", label: messages.experiencePixel.building.choose, icon: <Building2 size={14} aria-hidden="true" />,
+        onSelect: () => setBuildingTarget({ accountId, spaceId: item.spaceId, name: item.name }) });
     }
     entries.push(spaceMuteMenuItem(item.spaceId, messages.notifications));
     if (!item.owner) {
@@ -582,6 +591,10 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
       {artTarget !== null && artTarget.accountId === accountId && (
         <FolderArtDialog key={`${accountId}:${artTarget.folderId}`} accountId={accountId} folderId={artTarget.folderId}
           onClose={() => setArtTarget(null)} />
+      )}
+      {pixel && buildingTarget !== null && buildingTarget.accountId === accountId && (
+        <BuildingPicker key={`${accountId}:${buildingTarget.spaceId}`} accountId={accountId} spaceId={buildingTarget.spaceId}
+          spaceName={buildingTarget.name} onClose={() => setBuildingTarget(null)} />
       )}
     </nav>
   );

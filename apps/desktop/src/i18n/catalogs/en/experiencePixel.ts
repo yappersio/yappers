@@ -45,6 +45,31 @@ export const experiencePixelMessages = {
     pathOnline: "online, no live link",
     yourDevice: "your device",
   },
+  building: {
+    /** The Space menu's entry, in Pixel City only. */
+    choose: "Choose building",
+    title: (space: string) => `Building: ${space}`,
+    description: "Pick the building this Space stands as on your skyline. Saved on this device.",
+    automatic: "Automatic",
+    use: "Use building",
+    failed: "The building could not be saved on this device.",
+    names: {
+      "lattice-tower": "Lattice tower",
+      "round-tower": "Round tower",
+      "clock-tower": "Clock tower",
+      lighthouse: "Lighthouse",
+      "radio-mast": "Radio mast",
+      "suspension-bridge": "Suspension bridge",
+      "ferris-wheel": "Ferris wheel",
+      observatory: "Observatory",
+      "wind-turbines": "Wind turbines",
+      kiln: "Kiln",
+      "water-tower": "Water tower",
+      skyscraper: "Skyscraper",
+      windmill: "Windmill",
+      "tv-tower": "TV tower",
+    },
+  },
   portal: {
     /** The travel card's kicker after the departing name: "TOKYO CREW -> ENTERING". */
     entering: "Entering",

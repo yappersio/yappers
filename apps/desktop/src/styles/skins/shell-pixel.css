@@ -1123,8 +1123,10 @@
   text-align: start;
 }
 
-.hub-exp-pixel button[data-scope="space-header"][data-part="plate"]:hover {
-  background: var(--hub-surface-raised);
+/* Hovered, the plate stays a cream plate (lighter), so its ink name reads by day and by night. */
+.hub-exp-pixel button[data-scope="space-header"][data-part="plate"]:is(:hover, :active) {
+  color: var(--pixel-plate-ink);
+  background: var(--pixel-cloud-50);
 }
 
 .hub-exp-pixel [data-scope="space-header"][data-part="name"] {

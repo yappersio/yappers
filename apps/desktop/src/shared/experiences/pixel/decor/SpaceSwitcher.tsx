@@ -42,7 +42,7 @@ import { windowSizeStore } from "../../../ui/portal/worldBakeQueue";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubSkeleton } from "../../../ui/primitive/HubSkeleton";
 import { HubTooltip } from "../../../ui/primitive/HubTooltip";
-import { CRANE, DOOR, SCAFFOLD, landmarkSprite, type LandmarkSprite } from "../art/sprites";
+import { CRANE, DOOR, SCAFFOLD, type LandmarkSprite } from "../art/sprites";
 import {
   BLINK_KEYS,
   BLINK_MS,
@@ -58,6 +58,7 @@ import {
   TWINKLE_MS,
 } from "../portal/curves";
 import { warmPictures } from "../portal/layers";
+import { BarBuildingsContext, useBarBuildings, useSpaceBuildingSprite } from "./barBuildings";
 import { PixelSprite } from "./PixelSprite";
 import { BAR_H, LANDMARK_FIRST_X, LANDMARK_PITCH, horizonY } from "./skyline";
 
@@ -219,8 +220,9 @@ function Beacon({ rise }: { rise: boolean }) {
 // ---------------------------------------------------------------------------
 // Items.
 
-function spriteOf(item: SwitcherSpaceItem): LandmarkSprite {
-  return item.syncing !== null ? SCAFFOLD : landmarkSprite(derivePlace(item.place));
+/** A Space's building on the bar (`barBuildings.ts`). */
+function SpaceLandmark({ item }: { item: SwitcherSpaceItem }) {
+  return <LandmarkArt sprite={useSpaceBuildingSprite(item)} />;
 }
 
 function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: number }) {
@@ -250,7 +252,7 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
           }}
         >
           <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
-            <LandmarkArt sprite={spriteOf(item)} />
+            <SpaceLandmark item={item} />
             {!current && mentions !== null && (
               <span data-scope="switcher" data-part="badge" data-kind="count" data-type="badge">
                 {formatCount(mentions)}
@@ -392,9 +394,10 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   );
   const contentKey = useMemo(() => ({ items, status, width }), [items, status, width]);
   useSwitcherScroller(list, { orientation, currentId, contentKey, onScroll: restand });
+  const buildings = useBarBuildings(props.accountId, items.filter((item): item is SwitcherSpaceItem => item.kind === "space"));
 
   return (
-    <>
+    <BarBuildingsContext.Provider value={buildings}>
       <ul
         ref={list}
         data-scope="switcher"
@@ -459,6 +462,6 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
           })}
         </ul>
       )}
-    </>
+    </BarBuildingsContext.Provider>
   );
 }
