@@ -19,7 +19,9 @@
 //! - belongs to one embed (its owner): one window at a time, a new one closes
 //!   the last, the embed's Stop or its message going away closes it, and the
 //!   app lock closes it. Whichever way it closes, `link-video-closed` names
-//!   its owner, so the embed shows its card again.
+//!   its owner, so the embed shows its card again;
+//! - stops playing when it closes: wry keeps a closed window's web view
+//!   alive, so its page is emptied once the window is destroyed.
 
 /// Whether a YouTube embed plays in a window of its own on this platform.
 #[tauri::command]
@@ -43,10 +45,11 @@ pub(crate) mod macos {
 
     use block2::DynBlock;
     use objc2::{
-        MainThreadMarker, MainThreadOnly, define_class, msg_send,
+        MainThreadMarker, MainThreadOnly, available, define_class, msg_send,
         rc::Retained,
         runtime::{NSObject, NSObjectProtocol, ProtocolObject},
     };
+    use objc2_foundation::ns_string;
     use objc2_web_kit::{
         WKFrameInfo, WKMediaCaptureType, WKPermissionDecision, WKSecurityOrigin, WKUIDelegate,
         WKWebView,
@@ -76,13 +79,46 @@ pub(crate) mod macos {
 
     /// The open window's label and its owner.
     static OPEN: Mutex<Option<(String, String)>> = Mutex::new(None);
+    static NEXT: AtomicU64 = AtomicU64::new(1);
 
     thread_local! {
-        /// Each window's UI delegate, by its label: a web view holds its
-        /// delegate weakly. Used on the main thread only, as the delegates
-        /// are; a window's goes when it is destroyed.
-        static DELEGATES: RefCell<HashMap<String, Retained<NoMediaDelegate>>> =
-            RefCell::default();
+        /// Each window's web view and its UI delegate, by its label: a web
+        /// view holds its delegate weakly. Used on the main thread only, as
+        /// both are; a window's go when it is destroyed ([`empty_closed`]).
+        static GUARDED: RefCell<HashMap<String, Guarded>> = RefCell::default();
+    }
+
+    /// A window's web view, and the UI delegate it holds weakly.
+    struct Guarded {
+        web_view: Retained<WKWebView>,
+        _delegate: Retained<NoMediaDelegate>,
+    }
+
+    /// The window `label` was destroyed: wry keeps its web view alive, and
+    /// the page in it would play on unseen. Its media is suspended -- paused,
+    /// and kept from resuming whatever the page does (macOS 12 and later) --
+    /// and it gets an empty page, which unloads YouTube's. Runs on the main
+    /// thread.
+    fn empty_closed(label: &str) {
+        let Some(guarded) = GUARDED.with_borrow_mut(|guarded| guarded.remove(label)) else {
+            return;
+        };
+        if available!(macos = 12.0) {
+            // SAFETY: on the main thread, a web view this module kept; no
+            // completion handler is needed.
+            unsafe {
+                guarded
+                    .web_view
+                    .setAllMediaPlaybackSuspended_completionHandler(true, None);
+            }
+        }
+        // SAFETY: as above; an empty HTML string with no base URL loads
+        // nothing from anywhere.
+        let _ = unsafe {
+            guarded
+                .web_view
+                .loadHTMLString_baseURL(ns_string!(""), None)
+        };
     }
 
     define_class!(
@@ -142,20 +178,29 @@ pub(crate) mod macos {
             };
             let delegate = NoMediaDelegate::new(mtm);
             // SAFETY: on macOS the platform web view is the window's
-            // WKWebView, alive while the window is; its delegate is set on
-            // the main thread, and kept alive in DELEGATES until the window
-            // is destroyed.
-            unsafe {
-                let web_view = &*webview.inner().cast::<WKWebView>();
-                web_view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-            }
-            DELEGATES.with_borrow_mut(|delegates| delegates.insert(label, delegate));
+            // WKWebView, alive while the window is; it is retained here and
+            // stays in GUARDED until the window is destroyed.
+            let Some(web_view) = (unsafe { Retained::retain(webview.inner().cast::<WKWebView>()) })
+            else {
+                return;
+            };
+            // SAFETY: on the main thread; the web view holds the delegate
+            // weakly, and GUARDED keeps it as long as the web view.
+            unsafe { web_view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
+            GUARDED.with_borrow_mut(|guarded| {
+                guarded.insert(
+                    label,
+                    Guarded {
+                        web_view,
+                        _delegate: delegate,
+                    },
+                )
+            });
         });
         if installed.is_err() || window.navigate(url).is_err() {
             let _ = window.close();
         }
     }
-    static NEXT: AtomicU64 = AtomicU64::new(1);
 
     /// A refusal, in the `{ code }` shape every command's error takes:
     /// `link_video_invalid` (no YouTube video, start or owner),
@@ -272,7 +317,8 @@ pub(crate) mod macos {
         let closed = app.clone();
         window.on_window_event(move |event| {
             if matches!(event, WindowEvent::Destroyed) {
-                DELEGATES.with_borrow_mut(|delegates| delegates.remove(&label));
+                let emptied = label.clone();
+                let _ = closed.run_on_main_thread(move || empty_closed(&emptied));
                 let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
                 if open.as_ref().is_some_and(|(held, _)| *held == label) {
                     *open = None;
