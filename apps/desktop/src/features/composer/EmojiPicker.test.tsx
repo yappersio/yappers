@@ -7,7 +7,7 @@ import { buildEmojiGraphics } from "../../shared/emoji/emojiGraphicsData";
 import { normalizedEmojiHex } from "../../shared/emoji/emojiUnicode";
 import { useEmojiCatalog } from "./emojiCatalog";
 import { buildEmojiCatalog } from "./emojiCatalogData";
-import { EmojiPicker, handleEmojiSearchKey, type EmojiPickerProps } from "./EmojiPicker";
+import { EmojiPicker, handleEmojiSearchKey, shownEmojiCategory, type EmojiPickerProps } from "./EmojiPicker";
 
 const stored = vi.hoisted(() => ({ recents: [] as string[], phase: "ready" as "ready" | "loading" | "failed",
   graphicsPhase: "ready" as "ready" | "loading" | "failed",
@@ -71,6 +71,17 @@ describe("the full emoji picker", () => {
     const rows = cells(render());
     expect(rows.filter((cell) => cell.attrs.tabindex === "0")).toHaveLength(1);
     expect(rows.slice(0, 2).map(textContent)).toEqual(stored.recents);
+  });
+  it("opens on Recent when there are recents, else on the first tab, and searches across All (owner 2026-10-03)", () => {
+    stored.recents = ["\u{1F525}"];
+    expect(byRole(render(), "button", "Recently used")?.attrs["aria-pressed"]).toBe("true");
+    stored.recents = [];
+    expect(byRole(render(), "button", "All emoji")?.attrs["aria-pressed"]).toBe("true");
+    // Typing shows All whatever tab was chosen; clearing the search shows that tab again.
+    expect(shownEmojiCategory("recent", true)).toBe("all");
+    expect(shownEmojiCategory(3, true)).toBe("all");
+    expect(shownEmojiCategory("recent", false)).toBe("recent");
+    expect(shownEmojiCategory(3, false)).toBe(3);
   });
   it("keeps isolated tone and hair components out of normal insertion even in recents", () => {
     const components = stored.catalog!.entries.filter((entry) => entry.group === 2);

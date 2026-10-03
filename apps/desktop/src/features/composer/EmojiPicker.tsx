@@ -21,6 +21,14 @@ import { EmojiVirtualGrid, type EmojiGridItem } from "./EmojiVirtualGrid";
 import { emojiPickerReturnKey } from "./emojiPickerFocus";
 
 type Category = "all" | "recent" | number;
+
+/**
+ * The tab the picker shows (owner 2026-10-03): a search looks through every emoji, so it shows All;
+ * clearing it shows the tab the reader had chosen again.
+ */
+export function shownEmojiCategory(chosen: Category, searching: boolean): Category {
+  return searching ? "all" : chosen;
+}
 const CATEGORY_ICONS: Readonly<Record<string, typeof Smile>> = {
   "smileys-emotion": Smile, "people-body": Hand, "animals-nature": Leaf,
   "food-drink": Apple, "travel-places": Plane, activities: Trophy, objects: Lightbulb,
@@ -72,8 +80,9 @@ export function EmojiPickerBody({ onPick }: { onPick(emoji: string): void }) {
   const { catalog } = state;
   const tone = useEmojiTone();
   const [query, setQuery] = useState("");
-  const [category, setCategory] = useState<Category>("all");
   const [recents] = useState(readRecentEmoji);
+  // Null until the reader picks a tab: Recently used while it holds any insertable emoji, else All.
+  const [chosen, setCategory] = useState<Category | null>(null);
   const [variantOf, setVariantOf] = useState<EmojiEntry | null>(null);
   const [inspected, setInspected] = useState<string | null>(null);
   const [focusRequest, setFocusRequest] = useState<{ key: string; serial: number } | null>(null);
@@ -82,6 +91,9 @@ export function EmojiPickerBody({ onPick }: { onPick(emoji: string): void }) {
   const root = useRef<HTMLDivElement | null>(null);
   const resultsId = useId();
   const searching = query.trim() !== "";
+  const hasRecents = useMemo(() => catalog !== null &&
+    recentEmojiEntries(recents, catalog).some((entry) => entry.group !== 2), [catalog, recents]);
+  const category = shownEmojiCategory(chosen ?? (hasRecents ? "recent" : "all"), searching);
   const ready = catalog !== null && graphics.phase === "ready";
   const busy = state.phase === "idle" || state.phase === "loading" || graphics.phase === "idle" || graphics.phase === "loading";
   const entries = useMemo(() => {
