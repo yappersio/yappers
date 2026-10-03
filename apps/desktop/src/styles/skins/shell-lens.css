@@ -129,6 +129,7 @@
 .hub-exp-lens {
   /* The shell root: the strip's state tokens (`.navbtn`, `.cap` over the frame). */
   .hub-scope-shell.hub-part-root {
+    --hub-layout-chrome-h: 72px;
     --hub-chrome-bg: transparent;
     --hub-chrome-hover: var(--hub-surface-nav-hover);
     --hub-chrome-pressed: var(--hub-surface-pressed);
@@ -204,11 +205,10 @@
   }
 
   /* ---------------------------------------------------------------------------------------- */
-  /* The title band (`.band`): 44 px on the frame; `.band__left` 280 px (the mark, the          */
-  /* destinations), `.band__center` the search, `.band__right` the status and caption buttons. */
+  /* The title band keeps natural side groups; Dock fills the centre beside compact search. */
 
   [data-layout="lens"] > .hub-scope-shell.hub-part-titlebar {
-    gap: 0;
+    gap: var(--hub-space-2);
     padding-inline-start: 0;
     background: none;
   }
@@ -218,7 +218,7 @@
     flex: none;
     align-items: center;
     gap: 2px;
-    width: var(--_nav-w);
+    width: auto;
     height: 100%;
     padding-inline-start: 12px;
   }
@@ -226,18 +226,19 @@
   .hub-scope-lens-band.hub-part-centre {
     display: flex;
     flex: 1 1 0;
-    justify-content: center;
+    align-items: center;
+    gap: var(--hub-space-2);
     min-width: 0;
+    height: 100%;
   }
 
-  /* `.band__right` keeps the concept's width (the status, 6 px, three caption buttons), so the search
-   * stays centred where the concept centres it whatever the status says. */
+  /* Status and caption buttons keep their natural size at the right edge. */
   .hub-scope-lens-band.hub-part-end {
     display: flex;
     flex: none;
     justify-content: flex-end;
     align-items: center;
-    min-width: calc(137px + 6px + 3 * 46px);
+    min-width: 0;
     height: 100%;
   }
 
@@ -337,9 +338,9 @@
     display: block;
   }
 
-  /* `.search`: 420 x 30, radius 9, translucent white on the frame, a hairline ring. */
+  /* Compact search stays at the centre group's edge; its accessible name remains complete. */
   [data-layout="lens"] .hub-scope-search-pill.hub-part-root {
-    flex: 0 1 420px;
+    flex: 0 0 clamp(128px, 10vw, 176px);
     gap: 9px;
     min-width: 0;
     height: 30px;
@@ -435,32 +436,40 @@
   }
 
   /* ---------------------------------------------------------------------------------------- */
-  /* The lens row (`.lensrow`, the switcher): out of the band into the sidebar's top 66 px.     */
+  /* The Dock shares the whole remaining top-band width; its places scroll before pinned actions. */
 
   [data-layout="lens"] .hub-scope-switcher.hub-part-root {
-    position: absolute;
-    inset-block-start: 100%;
-    inset-inline-start: 0;
+    position: relative;
+    flex: 1 1 0;
     z-index: var(--hub-layer-local-raised);
-    width: var(--_nav-w);
+    width: auto;
     min-width: 0;
-    height: var(--hub-layout-switcher-extent);
+    height: 100%;
   }
 
   [data-layout="lens"] .hub-scope-switcher.hub-part-list {
+    flex: 1 1 0;
+    /* Centre a fitting cluster; overflow must start at the first reachable lens. */
+    justify-content: flex-start;
+    justify-content: safe center;
     gap: 8px;
     height: 100%;
-    padding: 0 16px;
+    padding: 0 var(--hub-space-2);
+  }
+
+  /* The shared sidebar row has asymmetric padding; top-Dock content centres in its full box. */
+  [data-layout="lens"] .hub-scope-switcher.hub-part-root > .hub-scope-switcher.hub-part-list[data-scroller] {
+    padding-inline: var(--hub-space-2);
   }
 
   [data-layout="lens"] .hub-scope-switcher.hub-part-entry:not([data-overflow]) {
     position: relative;
   }
 
-  /* `.lens`: 34 px (the current one 42), a 2 px metal ring, the lens drop; it lifts on hover and
+  /* `.lens`: 42 px (the current one 50), a 2 px metal ring, the lens drop; it lifts on hover and
    * presses to 0.94 on the spring. */
   [data-layout="lens"] .hub-scope-switcher.hub-part-item {
-    --_lens: 34px;
+    --_lens: 42px;
     display: block;
     width: var(--_lens);
     height: var(--_lens);
@@ -473,7 +482,7 @@
   }
 
   [data-layout="lens"] .hub-scope-switcher.hub-part-item[aria-current="page"] {
-    --_lens: 42px;
+    --_lens: 50px;
     padding: 2px;
     color: var(--hub-text-tertiary);
     background: var(--lens-metal);
@@ -642,15 +651,15 @@
   }
 
   [data-layout="lens"] .hub-scope-switcher.hub-part-entry[data-kind="skeleton"] .hub-scope-skeleton {
-    width: 34px;
-    height: 34px;
+    width: 42px;
+    height: 42px;
   }
 
   /* ---------------------------------------------------------------------------------------- */
-  /* The sidebar (`.side`): on the frame, the lens row's 66 px at its top.                     */
+  /* The sidebar starts immediately below the top band, with no old Dock reservation. */
 
   [data-layout="lens"] .hub-scope-shell.hub-part-nav {
-    padding-block-start: var(--hub-layout-switcher-extent);
+    padding-block-start: 0;
   }
 
   [data-layout="lens"] .hub-scope-shell.hub-part-nav-surface {
@@ -1369,7 +1378,7 @@
   }
 }
 
-/* Below 900 px the sidebar is a drawer: the lens row returns to the band, before the search. */
+/* Below 900 px the sidebar is a drawer; the Dock keeps the same top-band arrangement. */
 @container hub-shell (width < 900px) {
   .hub-exp-lens .hub-scope-shell.hub-part-layout[data-layout="lens"] {
     grid-template-columns: 0 minmax(0, 1fr) var(--hub-layout-gutter);
@@ -1382,23 +1391,6 @@
   .hub-exp-lens [data-layout="lens"] .hub-scope-lens-band.hub-part-start {
     width: auto;
     padding-inline-end: 8px;
-  }
-
-  .hub-exp-lens [data-layout="lens"] .hub-scope-switcher.hub-part-root {
-    position: relative;
-    inset: auto;
-    flex: 1 1 0;
-    width: auto;
-    min-width: 60px;
-    height: 100%;
-  }
-
-  .hub-exp-lens [data-layout="lens"] .hub-scope-switcher.hub-part-list {
-    padding: 0 4px;
-  }
-
-  .hub-exp-lens [data-layout="lens"] .hub-scope-lens-band.hub-part-centre {
-    flex: none;
   }
 
   .hub-exp-lens [data-layout="lens"] .hub-scope-shell.hub-part-nav {

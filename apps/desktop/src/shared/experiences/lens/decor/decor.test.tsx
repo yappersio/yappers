@@ -10,6 +10,7 @@ import type { SwitcherItem, SwitcherSpaceItem } from "../../../../app/shell/swit
 import type { SwitcherItemBindings, SwitcherProps } from "../../../../app/shell/useSwitcherItem";
 import { I18nProvider } from "../../../../i18n/I18nProvider";
 import { defaultSpacePlace } from "../../../../state/appearance/spaceArtStore";
+import { Wordmark as DefaultWordmark } from "../../../theme/decor-defaults/Wordmark";
 import { hasPart, parseMarkup, textContent, type MarkupNode } from "../../../../test/markup";
 import { ChannelStart } from "./ChannelStart";
 import { DeliveryTickArt } from "./DeliveryTickArt";
@@ -218,10 +219,17 @@ describe("Aperture Space identity", () => {
 });
 
 describe("Aperture small decor", () => {
-  it("names the product in the wordmark and keeps the mark decorative", () => {
-    const root = parseMarkup(render(<Wordmark size="md" />));
-    expect(textContent(root)).toBe("Hub");
-    expect(findAll(root, { "data-part": "mark" })[0].attrs["aria-hidden"]).toBe("true");
+  it("retires the old aperture mark while keeping the product named Hub in both locales", () => {
+    for (const locale of ["en", "tr"] as const) {
+      for (const size of ["sm", "md", "lg"] as const) {
+        const retired = render(<Wordmark size={size} />, locale);
+        expect(retired).toBe("");
+        expect(parseMarkup(retired).children).toHaveLength(0);
+      }
+      const product = parseMarkup(render(<DefaultWordmark size="md" />, locale));
+      expect(textContent(product)).toBe("Hub");
+      expect(findAll(product, { "data-scope": "wordmark", "data-part": "root", lang: "en" })).toHaveLength(1);
+    }
   });
 
   // THEME2: the start is the small glass only; the welcome is the channel view's own line.

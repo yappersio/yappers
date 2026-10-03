@@ -1,11 +1,11 @@
 import { anatomyProps } from "../../../ui/anatomy";
 // Aperture's lens row (design-system 4.3 "Lens row", 9.5; the mockup's
 // `.lensrow`, `.lens`): every Space is a camera lens onto its own place, in
-// a row at the top of the sidebar. A lens is a 2 px brushed metal ring
+// a row across the title band's centre. A lens is a 2 px brushed metal ring
 // around graphite glass; its picture is the place at the mockup's lens
 // framing, softened and desaturated until the lens is hovered or current,
 // when the sharp picture fades in (opacity) and, on hover, scales 1.12. The
-// current lens is 42 px (the others 34) with the red index dot under it;
+// current lens is 50 px (the others 42) with the red index dot under it;
 // a change of Space grows the new lens from its old size and lets the
 // lenses it moves glide to their places on the spring (FLIP, from indices,
 // no layout read). Mentions carry a red count, unread messages an ink dot,
@@ -42,9 +42,9 @@ import { LENS_SPRING, LENS_SPRING_MS, SYNC_TURN_MS } from "../portal/curves";
 import { Aperture } from "./aperture";
 
 const SKELETON_ITEMS = 4;
-/** The lenses' boxes (`.lens`: 34 px, the current one 42) and their 2 px metal ring. */
-export const LENS_PX = 34;
-export const CURRENT_LENS_PX = 42;
+/** The lenses' boxes (`.lens`: 42 px, the current one 50) and their 2 px metal ring. */
+export const LENS_PX = 42;
+export const CURRENT_LENS_PX = 50;
 export const RING_PX = 2;
 /** How much wider the current lens's box is than the others'. */
 const CURRENT_GROWTH = CURRENT_LENS_PX - LENS_PX;

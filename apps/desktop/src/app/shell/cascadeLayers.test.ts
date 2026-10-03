@@ -1,7 +1,6 @@
-import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
-
-const html = readFileSync(new URL("../../../index.html", import.meta.url), "utf8");
+import { describe, expect, it, vi } from "vitest";
+import html from "../../../index.html?raw";
+const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: "utf8"): string }>("node:fs");
 const bootstrap = readFileSync(new URL("../../../public/cascade-layer-order.css", import.meta.url), "utf8");
 const source = readFileSync(new URL("../../styles/layers.css", import.meta.url), "utf8");
 const layerNames = (css: string) => css.match(/@layer\s+([^;{]+);/)?.[1].split(",").map((name) => name.trim());
