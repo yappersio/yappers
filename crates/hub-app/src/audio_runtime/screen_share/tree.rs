@@ -230,7 +230,7 @@ impl RelayTree {
         let height = self.height(viewer);
         let relayed = node.relayed;
         let subtree = self.subtree(viewer);
-        let root = (self.fits(None, relayed) && 1 + height <= STREAM_MAX_DEPTH).then_some((
+        let root = (self.fits(None, relayed) && height < STREAM_MAX_DEPTH).then_some((
             0,
             Reverse(self.free(None)),
             Duration::ZERO,

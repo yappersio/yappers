@@ -308,10 +308,8 @@ async fn run_runtime(
                             &snapshots,
                             &completions,
                         );
-                    } else {
-                        if let Err(reply) = queue_manual_poll(&mut pending, reply) {
-                            let _ = reply.send(Err(MailboxPollRuntimeError::RuntimeBusy));
-                        }
+                    } else if let Err(reply) = queue_manual_poll(&mut pending, reply) {
+                        let _ = reply.send(Err(MailboxPollRuntimeError::RuntimeBusy));
                     }
                 }
                 Some(RuntimeCommand::ReplaceDestinations { destinations: next, reply }) => {

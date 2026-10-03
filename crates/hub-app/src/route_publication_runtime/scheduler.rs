@@ -517,7 +517,7 @@ pub(super) fn accepted_accounts_for_work(
         Some(targets) if targets.local_account_id() == identity.account_id() => {
             Ok(targets.accepted_accounts().to_vec())
         }
-        Some(_) => return Err(RoutePublicationRuntimeError::TargetDerivation),
+        Some(_) => Err(RoutePublicationRuntimeError::TargetDerivation),
         None => Ok(app
             .rebuild_account_view(identity.account_id())
             .map_err(|error| RoutePublicationRuntimeError::target_checkpoint_rebuild(&error))?

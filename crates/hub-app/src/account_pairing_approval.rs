@@ -325,7 +325,7 @@ pub enum AccountPairingApprovalError {
     #[error(transparent)]
     PairingClient(#[from] PairingClientError),
     #[error(transparent)]
-    Approval(#[from] PairingApprovalError),
+    Approval(Box<PairingApprovalError>),
     #[error(transparent)]
     Network(#[from] AccountNetworkSupervisorError),
     #[error(
@@ -346,6 +346,12 @@ pub enum AccountPairingApprovalError {
     },
     #[error(transparent)]
     Crypto(#[from] CryptoError),
+}
+
+impl From<PairingApprovalError> for AccountPairingApprovalError {
+    fn from(error: PairingApprovalError) -> Self {
+        Self::Approval(Box::new(error))
+    }
 }
 
 #[cfg(test)]

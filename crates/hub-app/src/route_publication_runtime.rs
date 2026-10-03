@@ -314,11 +314,17 @@ pub enum RoutePublicationRuntimeError {
     #[error(transparent)]
     Manifest(#[from] hub_viewbase::ManifestError),
     #[error(transparent)]
-    ManifestRefresh(#[from] crate::ManifestRefreshNetworkError),
+    ManifestRefresh(Box<crate::ManifestRefreshNetworkError>),
     #[error(transparent)]
     EndpointHints(#[from] hub_net::EndpointHintError),
     #[error("accepted-contact resolver reconciliation failed")]
     AcceptedContactResolver,
+}
+
+impl From<crate::ManifestRefreshNetworkError> for RoutePublicationRuntimeError {
+    fn from(error: crate::ManifestRefreshNetworkError) -> Self {
+        Self::ManifestRefresh(Box::new(error))
+    }
 }
 
 impl RoutePublicationRuntimeError {

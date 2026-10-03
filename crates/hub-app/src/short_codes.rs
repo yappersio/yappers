@@ -113,6 +113,8 @@ pub(crate) struct ShortCodeState {
 
 /// What a code stands for, as [`ShortCodes::resolve`] opens it.
 #[derive(Clone, Debug, PartialEq, Eq)]
+// Keep the opened invite carrier inline; resolution adds no heap indirection to the public result.
+#[allow(clippy::large_enum_variant)]
 pub enum ResolvedShortCode {
     /// A personal friend code: the account's friend invite.
     FriendInvite(FriendInvite),

@@ -87,6 +87,8 @@ impl RoomScopedSupportDocument {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Bounded support records stay allocation-free and Copy.
+#[allow(clippy::large_enum_variant)]
 pub enum RoomScopedSupportRecord {
     Operation(RoomScopedSupportOperation),
     Document(RoomScopedSupportDocument),
@@ -222,7 +224,7 @@ pub fn room_scoped_support_page_count(total: u64) -> Result<u64, RoomScopedSuppo
         return Err(RoomScopedSupportError::InvalidCounts);
     }
     let width = ROOM_SCOPED_SUPPORT_PAGE_RECORDS as u64;
-    Ok(total / width + u64::from(total % width != 0))
+    Ok(total / width + u64::from(!total.is_multiple_of(width)))
 }
 
 impl RoomScopedSupportPage {

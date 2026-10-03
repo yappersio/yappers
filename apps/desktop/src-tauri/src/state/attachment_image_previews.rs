@@ -18,6 +18,172 @@ fn bounded_image(bytes: Vec<u8>) -> Option<Vec<u8>> {
     attachment_inline_image_is_bounded(&bytes).then_some(bytes)
 }
 
+impl DesktopState {
+    pub(crate) async fn attachment_selection_image_preview(
+        &self,
+        target: AttachmentThumbnailTarget,
+        selection_token: String,
+        generation: u32,
+        attachment_index: u32,
+    ) -> Result<Option<Vec<u8>>, DesktopStateError> {
+        let target = target.resolve()?;
+        let _lease = self
+            .app
+            .begin_content_operation()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let binding = self
+            .capture_device_unlock_binding(DesktopStateError::DeviceUnlock)
+            .await?;
+        let permit = THUMBNAIL_WORKERS
+            .acquire()
+            .await
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let account = self
+            .event_account_id()
+            .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
+        {
+            let _operation = self.operations.lock().await;
+            if !self.device_unlock_binding_is_current(&binding) {
+                return Err(DesktopStateError::SpaceAttachmentSelectionInvalid);
+            }
+        }
+        let selected = self
+            .attachment_selections
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?
+            .thumbnail_file(
+                &selection_token,
+                account,
+                self.session_id,
+                target,
+                generation,
+                attachment_index,
+                now_ms()?,
+            )
+            .map_err(map_attachment_selection_error)?;
+        let reading = selected.clone();
+        let (bytes, _permit) = match tokio::task::spawn_blocking(move || {
+            let bytes = selected_preview_bytes(&reading).and_then(bounded_image);
+            (bytes, permit)
+        })
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => return Ok(None),
+        };
+        let _operation = self.operations.lock().await;
+        if !self.device_unlock_binding_is_current(&binding)
+            || self.event_account_id() != Some(account)
+        {
+            return Err(DesktopStateError::SpaceAttachmentSelectionInvalid);
+        }
+        let current = self
+            .attachment_selections
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?
+            .thumbnail_file(
+                &selection_token,
+                account,
+                self.session_id,
+                target,
+                generation,
+                attachment_index,
+                now_ms()?,
+            )
+            .map_err(map_attachment_selection_error)?;
+        if current.source_path != selected.source_path
+            || current.size_bytes != selected.size_bytes
+            || current.file_name != selected.file_name
+        {
+            return Err(DesktopStateError::SpaceAttachmentSelectionInvalid);
+        }
+        Ok(bytes)
+    }
+
+    pub(crate) async fn attachment_stored_image_preview(
+        &self,
+        target: StoredAttachmentThumbnailTarget,
+    ) -> Result<Option<Vec<u8>>, DesktopStateError> {
+        let _lease = self
+            .app
+            .begin_content_operation()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let binding = self
+            .capture_device_unlock_binding(DesktopStateError::DeviceUnlock)
+            .await?;
+        let account = self
+            .event_account_id()
+            .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
+        // Acquired before the authorized <=8 MiB decrypt, not just its parser.
+        let permit = THUMBNAIL_WORKERS
+            .acquire()
+            .await
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        {
+            let _operation = self.operations.lock().await;
+            if !self.device_unlock_binding_is_current(&binding)
+                || self.event_account_id() != Some(account)
+            {
+                return Err(DesktopStateError::StateUnavailable);
+            }
+        }
+        let bytes = match self.stored_thumbnail_plaintext(target.clone(), false).await {
+            Ok(bytes) => bytes,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::AttachmentPreviewTooLarge))
+            | Err(DesktopStateError::DmAttachment(DmAttachmentErrorKind::PreviewTooLarge)) => {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        let (bytes, _permit) =
+            match tokio::task::spawn_blocking(move || (bounded_image(bytes), permit)).await {
+                Ok(result) => result,
+                Err(_) => return Ok(None),
+            };
+        // Only current metadata/authority is read again. These safety helpers
+        // inspect Some(bytes), so no second original-file decrypt is performed.
+        if let Some(bytes) = &bytes {
+            let safety = match target.clone() {
+                StoredAttachmentThumbnailTarget::DirectMessage {
+                    peer_account_id,
+                    delivery_id,
+                    content_id,
+                } => {
+                    self.dm_attachment_safety(peer_account_id, delivery_id, content_id, Some(bytes))
+                        .await?
+                }
+                StoredAttachmentThumbnailTarget::SpaceChannel {
+                    space_id,
+                    channel_id,
+                    create_operation_id,
+                    origin_operation_id,
+                } => {
+                    self.scoped_attachment_safety(
+                        space_id,
+                        channel_id,
+                        create_operation_id,
+                        origin_operation_id,
+                        Some(bytes),
+                    )
+                    .await?
+                }
+            };
+            if !safety.preview_allowed || safety.mismatch {
+                return Ok(None);
+            }
+        } else {
+            self.stored_thumbnail_plaintext(target, true).await?;
+        }
+        let _operation = self.operations.lock().await;
+        if !self.device_unlock_binding_is_current(&binding)
+            || self.event_account_id() != Some(account)
+        {
+            return Err(DesktopStateError::StateUnavailable);
+        }
+        Ok(bytes)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{attachment_selections::SelectionTarget, encode_id};
@@ -393,171 +559,5 @@ mod tests {
             state.attachment_stored_image_preview(target).await,
             Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected))
         ));
-    }
-}
-
-impl DesktopState {
-    pub(crate) async fn attachment_selection_image_preview(
-        &self,
-        target: AttachmentThumbnailTarget,
-        selection_token: String,
-        generation: u32,
-        attachment_index: u32,
-    ) -> Result<Option<Vec<u8>>, DesktopStateError> {
-        let target = target.resolve()?;
-        let _lease = self
-            .app
-            .begin_content_operation()
-            .map_err(|_| DesktopStateError::StateUnavailable)?;
-        let binding = self
-            .capture_device_unlock_binding(DesktopStateError::DeviceUnlock)
-            .await?;
-        let permit = THUMBNAIL_WORKERS
-            .acquire()
-            .await
-            .map_err(|_| DesktopStateError::StateUnavailable)?;
-        let account = self
-            .event_account_id()
-            .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
-        {
-            let _operation = self.operations.lock().await;
-            if !self.device_unlock_binding_is_current(&binding) {
-                return Err(DesktopStateError::SpaceAttachmentSelectionInvalid);
-            }
-        }
-        let selected = self
-            .attachment_selections
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?
-            .thumbnail_file(
-                &selection_token,
-                account,
-                self.session_id,
-                target,
-                generation,
-                attachment_index,
-                now_ms()?,
-            )
-            .map_err(map_attachment_selection_error)?;
-        let reading = selected.clone();
-        let (bytes, _permit) = match tokio::task::spawn_blocking(move || {
-            let bytes = selected_preview_bytes(&reading).and_then(bounded_image);
-            (bytes, permit)
-        })
-        .await
-        {
-            Ok(result) => result,
-            Err(_) => return Ok(None),
-        };
-        let _operation = self.operations.lock().await;
-        if !self.device_unlock_binding_is_current(&binding)
-            || self.event_account_id() != Some(account)
-        {
-            return Err(DesktopStateError::SpaceAttachmentSelectionInvalid);
-        }
-        let current = self
-            .attachment_selections
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?
-            .thumbnail_file(
-                &selection_token,
-                account,
-                self.session_id,
-                target,
-                generation,
-                attachment_index,
-                now_ms()?,
-            )
-            .map_err(map_attachment_selection_error)?;
-        if current.source_path != selected.source_path
-            || current.size_bytes != selected.size_bytes
-            || current.file_name != selected.file_name
-        {
-            return Err(DesktopStateError::SpaceAttachmentSelectionInvalid);
-        }
-        Ok(bytes)
-    }
-
-    pub(crate) async fn attachment_stored_image_preview(
-        &self,
-        target: StoredAttachmentThumbnailTarget,
-    ) -> Result<Option<Vec<u8>>, DesktopStateError> {
-        let _lease = self
-            .app
-            .begin_content_operation()
-            .map_err(|_| DesktopStateError::StateUnavailable)?;
-        let binding = self
-            .capture_device_unlock_binding(DesktopStateError::DeviceUnlock)
-            .await?;
-        let account = self
-            .event_account_id()
-            .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
-        // Acquired before the authorized <=8 MiB decrypt, not just its parser.
-        let permit = THUMBNAIL_WORKERS
-            .acquire()
-            .await
-            .map_err(|_| DesktopStateError::StateUnavailable)?;
-        {
-            let _operation = self.operations.lock().await;
-            if !self.device_unlock_binding_is_current(&binding)
-                || self.event_account_id() != Some(account)
-            {
-                return Err(DesktopStateError::StateUnavailable);
-            }
-        }
-        let bytes = match self.stored_thumbnail_plaintext(target.clone(), false).await {
-            Ok(bytes) => bytes,
-            Err(DesktopStateError::Scoped(ScopedErrorKind::AttachmentPreviewTooLarge))
-            | Err(DesktopStateError::DmAttachment(DmAttachmentErrorKind::PreviewTooLarge)) => {
-                return Ok(None);
-            }
-            Err(error) => return Err(error),
-        };
-        let (bytes, _permit) =
-            match tokio::task::spawn_blocking(move || (bounded_image(bytes), permit)).await {
-                Ok(result) => result,
-                Err(_) => return Ok(None),
-            };
-        // Only current metadata/authority is read again. These safety helpers
-        // inspect Some(bytes), so no second original-file decrypt is performed.
-        if let Some(bytes) = &bytes {
-            let safety = match target.clone() {
-                StoredAttachmentThumbnailTarget::DirectMessage {
-                    peer_account_id,
-                    delivery_id,
-                    content_id,
-                } => {
-                    self.dm_attachment_safety(peer_account_id, delivery_id, content_id, Some(bytes))
-                        .await?
-                }
-                StoredAttachmentThumbnailTarget::SpaceChannel {
-                    space_id,
-                    channel_id,
-                    create_operation_id,
-                    origin_operation_id,
-                } => {
-                    self.scoped_attachment_safety(
-                        space_id,
-                        channel_id,
-                        create_operation_id,
-                        origin_operation_id,
-                        Some(bytes),
-                    )
-                    .await?
-                }
-            };
-            if !safety.preview_allowed || safety.mismatch {
-                return Ok(None);
-            }
-        } else {
-            self.stored_thumbnail_plaintext(target, true).await?;
-        }
-        let _operation = self.operations.lock().await;
-        if !self.device_unlock_binding_is_current(&binding)
-            || self.event_account_id() != Some(account)
-        {
-            return Err(DesktopStateError::StateUnavailable);
-        }
-        Ok(bytes)
     }
 }

@@ -241,6 +241,8 @@ struct PreviewNetwork<'a> {
 }
 
 /// A parsed invite or join link.
+// Parsed bounded link carriers stay inline without another allocation during preview.
+#[allow(clippy::large_enum_variant)]
 enum PreviewedLink {
     Invite(ScopedInviteLink),
     Join(ScopedJoinLink),

@@ -377,6 +377,31 @@ fn map_scope(scope: StateInvalidationScope) -> InvalidationScope {
     }
 }
 
+/// Separate transient cause event; the fresh readonly query repairs missed events.
+fn spawn_device_revocations(app: AppHandle) {
+    let mut events = app.state::<DesktopState>().subscribe_device_revocation();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match events.recv().await {
+                Ok(event) => {
+                    // An event queued before a device/account transition is never attributed to the new one.
+                    if let Ok(current) = app
+                        .state::<DesktopState>()
+                        .current_device_revocation()
+                        .await
+                        && current == event
+                        && current.revoked
+                    {
+                        let _ = app.emit("current-device-revoked", &current);
+                    }
+                }
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => return,
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use hub_app::BoundedInvalidationScopes;
@@ -668,29 +693,4 @@ mod tests {
             })
         );
     }
-}
-
-/// Separate transient cause event; the fresh readonly query repairs missed events.
-fn spawn_device_revocations(app: AppHandle) {
-    let mut events = app.state::<DesktopState>().subscribe_device_revocation();
-    tauri::async_runtime::spawn(async move {
-        loop {
-            match events.recv().await {
-                Ok(event) => {
-                    // An event queued before a device/account transition is never attributed to the new one.
-                    if let Ok(current) = app
-                        .state::<DesktopState>()
-                        .current_device_revocation()
-                        .await
-                    {
-                        if current == event && current.revoked {
-                            let _ = app.emit("current-device-revoked", &current);
-                        }
-                    }
-                }
-                Err(RecvError::Lagged(_)) => continue,
-                Err(RecvError::Closed) => return,
-            }
-        }
-    });
 }

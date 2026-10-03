@@ -438,9 +438,9 @@ fn draft_reads(
         }
         Action::RoleUpdated(update) => {
             let incarnation = authority.filter(|first| {
-                !ctx.lookup(*first)
+                ctx.lookup(*first)
                     .and_then(|node| ownership_of(ctx.graph(), node))
-                    .is_some_and(|(owner, _)| owner == draft.author_account_id)
+                    .is_none_or(|(owner, _)| owner != draft.author_account_id)
             });
             incarnation
                 .map(|membership_operation_id| SubjectKey::Assign {

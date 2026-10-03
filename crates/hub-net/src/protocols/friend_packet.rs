@@ -448,90 +448,6 @@ fn validate_outbound_authority_bytes(authority_bytes: u64) -> Result<(), FrameIo
     Ok(())
 }
 
-#[cfg(test)]
-mod outbound_authority_byte_tests {
-    use hub_core::{
-        bounded::BoundedVec,
-        governance::GovernanceRefs,
-        ids::{AccountId, DeviceId, GovernanceOpId, ManifestId, PacketId},
-        manifest_authority::ManifestAuthorityCommitment,
-        sender_authority::{
-            ArtifactAuthorityCarrier, ArtifactAuthorityEvidence, ArtifactSubject,
-            CurrentCarriageProof, CurrentCarriageProofUnsigned, CurrentCarriageSlot,
-            proofless_artifact_authority_page_wire_allowance,
-        },
-        wire::{Ed25519Signature, WireVersion},
-    };
-
-    use super::{ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT, validate_outbound_authority_bytes};
-
-    fn commitment(manifest: u8) -> ManifestAuthorityCommitment {
-        ManifestAuthorityCommitment {
-            version: WireVersion::new(),
-            account_id: AccountId::from_bytes([1; 32]),
-            target_manifest_id: ManifestId::from_bytes([manifest; 32]),
-            target_manifest_generation: 1,
-            target_governance_heads: GovernanceRefs::new(vec![GovernanceOpId::from_bytes([4; 32])])
-                .unwrap(),
-            evidence_set_hash: hub_core::ids::ManifestAuthorityEvidenceSetHash::from_bytes([5; 32]),
-            operation_count: 100_000,
-            aggregate_closure_byte_count: 64 * 1024 * 1024,
-        }
-    }
-
-    #[test]
-    fn outbound_authority_bytes_have_no_body_slack() {
-        assert!(validate_outbound_authority_bytes(ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT).is_ok());
-        assert!(
-            validate_outbound_authority_bytes(ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT + 1).is_err()
-        );
-    }
-
-    #[test]
-    fn maximum_artifact_carrier_allowance_fits_artifact_direction_limit() {
-        let historical = commitment(2);
-        let current = commitment(3);
-        let subject = ArtifactSubject::packet(PacketId::from_bytes([6; 32]));
-        let carrier = ArtifactAuthorityCarrier {
-            version: WireVersion::new(),
-            subject,
-            historical_evidence_ref: 0,
-            current: Some(CurrentCarriageSlot {
-                version: WireVersion::new(),
-                proof: CurrentCarriageProof {
-                    version: WireVersion::new(),
-                    unsigned: CurrentCarriageProofUnsigned {
-                        version: WireVersion::new(),
-                        subject,
-                        signer_device_id: DeviceId::from_bytes([7; 32]),
-                        signer_device_generation: 1,
-                        current_authority: current.clone(),
-                    },
-                    device_signature: Ed25519Signature::from_bytes([8; 64]),
-                },
-                evidence_ref: 1,
-            }),
-            evidence: BoundedVec::new(vec![
-                ArtifactAuthorityEvidence {
-                    version: WireVersion::new(),
-                    commitment: historical,
-                    inline_manifest_proof: None,
-                },
-                ArtifactAuthorityEvidence {
-                    version: WireVersion::new(),
-                    commitment: current,
-                    inline_manifest_proof: None,
-                },
-            ])
-            .unwrap(),
-        };
-        let allowance = proofless_artifact_authority_page_wire_allowance(&carrier).unwrap();
-
-        assert!(allowance > crate::AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT);
-        assert!(allowance <= ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT);
-    }
-}
-
 async fn write_wire_value_until<T: WireBody>(
     stream: &mut crate::HubBiStream,
     value: &T,
@@ -627,4 +543,88 @@ async fn read_request_artifact_authority_pages(
         inbound.accept_page(&page)?;
     }
     Ok(inbound)
+}
+
+#[cfg(test)]
+mod outbound_authority_byte_tests {
+    use hub_core::{
+        bounded::BoundedVec,
+        governance::GovernanceRefs,
+        ids::{AccountId, DeviceId, GovernanceOpId, ManifestId, PacketId},
+        manifest_authority::ManifestAuthorityCommitment,
+        sender_authority::{
+            ArtifactAuthorityCarrier, ArtifactAuthorityEvidence, ArtifactSubject,
+            CurrentCarriageProof, CurrentCarriageProofUnsigned, CurrentCarriageSlot,
+            proofless_artifact_authority_page_wire_allowance,
+        },
+        wire::{Ed25519Signature, WireVersion},
+    };
+
+    use super::{ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT, validate_outbound_authority_bytes};
+
+    fn commitment(manifest: u8) -> ManifestAuthorityCommitment {
+        ManifestAuthorityCommitment {
+            version: WireVersion::new(),
+            account_id: AccountId::from_bytes([1; 32]),
+            target_manifest_id: ManifestId::from_bytes([manifest; 32]),
+            target_manifest_generation: 1,
+            target_governance_heads: GovernanceRefs::new(vec![GovernanceOpId::from_bytes([4; 32])])
+                .unwrap(),
+            evidence_set_hash: hub_core::ids::ManifestAuthorityEvidenceSetHash::from_bytes([5; 32]),
+            operation_count: 100_000,
+            aggregate_closure_byte_count: 64 * 1024 * 1024,
+        }
+    }
+
+    #[test]
+    fn outbound_authority_bytes_have_no_body_slack() {
+        assert!(validate_outbound_authority_bytes(ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT).is_ok());
+        assert!(
+            validate_outbound_authority_bytes(ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT + 1).is_err()
+        );
+    }
+
+    #[test]
+    fn maximum_artifact_carrier_allowance_fits_artifact_direction_limit() {
+        let historical = commitment(2);
+        let current = commitment(3);
+        let subject = ArtifactSubject::packet(PacketId::from_bytes([6; 32]));
+        let carrier = ArtifactAuthorityCarrier {
+            version: WireVersion::new(),
+            subject,
+            historical_evidence_ref: 0,
+            current: Some(CurrentCarriageSlot {
+                version: WireVersion::new(),
+                proof: CurrentCarriageProof {
+                    version: WireVersion::new(),
+                    unsigned: CurrentCarriageProofUnsigned {
+                        version: WireVersion::new(),
+                        subject,
+                        signer_device_id: DeviceId::from_bytes([7; 32]),
+                        signer_device_generation: 1,
+                        current_authority: current.clone(),
+                    },
+                    device_signature: Ed25519Signature::from_bytes([8; 64]),
+                },
+                evidence_ref: 1,
+            }),
+            evidence: BoundedVec::new(vec![
+                ArtifactAuthorityEvidence {
+                    version: WireVersion::new(),
+                    commitment: historical,
+                    inline_manifest_proof: None,
+                },
+                ArtifactAuthorityEvidence {
+                    version: WireVersion::new(),
+                    commitment: current,
+                    inline_manifest_proof: None,
+                },
+            ])
+            .unwrap(),
+        };
+        let allowance = proofless_artifact_authority_page_wire_allowance(&carrier).unwrap();
+
+        assert!(allowance > crate::AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT);
+        assert!(allowance <= ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT);
+    }
 }

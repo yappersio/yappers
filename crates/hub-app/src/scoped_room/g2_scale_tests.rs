@@ -999,6 +999,8 @@ fn accept_invite(
 
 /// One member of a join group: an online account, by index, or a member
 /// created only to join, whose store is gone once it has joined.
+// Keep the offline test account inline rather than adding allocations to the scale fixture.
+#[allow(clippy::large_enum_variant)]
 enum Joiner {
     Online(usize),
     Offline(TestAccount),

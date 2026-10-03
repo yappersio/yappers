@@ -13,6 +13,8 @@ const INDEX_KEY_BYTES: usize = 8 + 32;
 const INDEX_VALUE_VERSION: u16 = 1;
 const INDEX_VALUE_BYTES: usize = 2 + 8 + 32;
 
+type IndexEntry = ([u8; INDEX_KEY_BYTES], [u8; INDEX_VALUE_BYTES]);
+
 pub(crate) fn compaction_index_key(
     received_at_ms: u64,
     packet_id: PacketId,
@@ -121,7 +123,7 @@ pub(crate) fn initialize_or_repair_compaction_index_in_write(
 
 fn derive_compaction_index_in_write(
     write: &redb::WriteTransaction,
-) -> Result<Vec<([u8; INDEX_KEY_BYTES], [u8; INDEX_VALUE_BYTES])>, InboxStoreError> {
+) -> Result<Vec<IndexEntry>, InboxStoreError> {
     let inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
     let mut entries = Vec::new();
     for entry in inbox.iter().map_err(StoreError::from)? {

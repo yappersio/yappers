@@ -2442,13 +2442,9 @@ fn replay_table_rows(
         .collect()
 }
 
-fn replay_quota_snapshot(
-    store: &Store,
-) -> (
-    Vec<(Vec<u8>, Vec<u8>)>,
-    Vec<(Vec<u8>, Vec<u8>)>,
-    Vec<(Vec<u8>, Vec<u8>)>,
-) {
+type ReplayRows = Vec<(Vec<u8>, Vec<u8>)>;
+
+fn replay_quota_snapshot(store: &Store) -> (ReplayRows, ReplayRows, ReplayRows) {
     let read = store.database().begin_read().unwrap();
     (
         replay_table_rows(&read, schema::REPLAY),

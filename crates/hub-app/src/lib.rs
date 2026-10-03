@@ -942,6 +942,8 @@ impl HubApp {
         )
     }
 
+    // Keep authenticated context, document identity and independent retention/transfer budgets clear.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_managed_document_sync_session(
         &self,
         context: sync::AuthorizedPeerContext,

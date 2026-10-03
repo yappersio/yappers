@@ -183,7 +183,7 @@ pub enum DirectMessageAttachmentFetchError {
     /// Resolving the file from its archived DM failed, or its sender is no
     /// accepted contact ([`DirectMessageAttachmentError::ContactUnavailable`]).
     #[error(transparent)]
-    Attachment(#[from] DirectMessageAttachmentError),
+    Attachment(Box<DirectMessageAttachmentError>),
     /// This device already holds the file: nothing to fetch.
     #[error("this device already holds the file")]
     AlreadyAvailable,
@@ -959,6 +959,12 @@ impl Write for CappedBuffer {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+impl From<DirectMessageAttachmentError> for DirectMessageAttachmentFetchError {
+    fn from(error: DirectMessageAttachmentError) -> Self {
+        Self::Attachment(Box::new(error))
     }
 }
 

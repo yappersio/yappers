@@ -386,8 +386,8 @@ fn historical_closure_selects_inline_and_paged_slots_zero_and_one() {
 
     let left_operation = operation(55);
     let right_operation = operation(56);
-    let (left, left_manifest) = authority_source(ACCOUNT, &[left_operation.clone()]);
-    let (right, right_manifest) = authority_source(ACCOUNT, &[right_operation.clone()]);
+    let (left, left_manifest) = authority_source(ACCOUNT, std::slice::from_ref(&left_operation));
+    let (right, right_manifest) = authority_source(ACCOUNT, std::slice::from_ref(&right_operation));
     let mut observed = std::collections::BTreeSet::new();
     for (historical, historical_manifest, current, expected) in [
         (left.clone(), left_manifest, right.clone(), left_operation),
@@ -575,8 +575,8 @@ fn finalized_evidence_returns_all_carrier_ordered_closures() {
     let historical_operation = operation(52);
     let current_operation = operation(53);
     let (historical, historical_manifest) =
-        authority_source(ACCOUNT, &[historical_operation.clone()]);
-    let (current, _) = authority_source(ACCOUNT, &[current_operation.clone()]);
+        authority_source(ACCOUNT, std::slice::from_ref(&historical_operation));
+    let (current, _) = authority_source(ACCOUNT, std::slice::from_ref(&current_operation));
     let packet = packet(ACCOUNT, historical_manifest.manifest_id);
     let current_proof = CurrentCarriageProof {
         version: WireVersion::new(),
@@ -804,10 +804,10 @@ fn carrier(
     current: Option<(ManifestAuthorityCommitment, u8)>,
 ) -> ArtifactAuthorityCarrier {
     let mut evidence = vec![historical.clone()];
-    if let Some((commitment, _)) = &current {
-        if commitment != &historical {
-            evidence.push(commitment.clone());
-        }
+    if let Some((commitment, _)) = &current
+        && commitment != &historical
+    {
+        evidence.push(commitment.clone());
     }
     evidence.sort_by_key(|value| encode_canonical_body(value).unwrap());
     let computed_historical_ref = evidence

@@ -31,7 +31,7 @@ pub enum StoreError {
     #[error("cannot configure Hub database durability: {0}")]
     Durability(#[from] redb::SetDurabilityError),
     #[error("Hub database table operation failed: {0}")]
-    Table(#[from] redb::TableError),
+    Table(#[source] Box<redb::TableError>),
     #[error("Hub database storage operation failed: {0}")]
     Storage(#[from] redb::StorageError),
     #[error("Hub database commit failed: {0}")]
@@ -85,4 +85,10 @@ pub enum StoreError {
         #[source]
         source: io::Error,
     },
+}
+
+impl From<redb::TableError> for StoreError {
+    fn from(error: redb::TableError) -> Self {
+        Self::Table(Box::new(error))
+    }
 }

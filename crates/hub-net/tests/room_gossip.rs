@@ -988,15 +988,17 @@ impl Simulation {
                     .get(&operation)
                     .is_some_and(|&index| index >= self.scenario.warmup_operations);
                 let node = &mut self.nodes[to];
-                if node.held.contains_key(&operation) {
-                    self.report.duplicate_pushes += u64::from(measured);
-                    node.core.duplicate_push(TOPIC, sender, operation, now)
-                } else {
+                if let std::collections::btree_map::Entry::Vacant(entry) =
+                    node.held.entry(operation)
+                {
                     self.report.deliveries += u64::from(measured);
-                    node.held.insert(operation, self.now);
+                    entry.insert(self.now);
                     node.fed.insert(operation);
                     node.core
                         .admitted_push(TOPIC, sender, operation, round, now)
+                } else {
+                    self.report.duplicate_pushes += u64::from(measured);
+                    node.core.duplicate_push(TOPIC, sender, operation, now)
                 }
             }
             Frame::IHave(announcements) => {

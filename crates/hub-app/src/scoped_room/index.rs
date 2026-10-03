@@ -126,6 +126,13 @@ use super::{
 };
 use crate::HubApp;
 
+type KeyValueRows = Vec<(Vec<u8>, Vec<u8>)>;
+type DeviceLossTip = (RoomOperationId, DeviceId, u32, u64, RoomOperationId);
+pub(super) type TimelinePosition = (u64, RoomOperationId);
+type TimelineWindow = (Vec<TimelinePosition>, Option<TimelinePosition>);
+#[cfg(test)]
+pub(super) type IndexRowSnapshot = BTreeMap<(RoomScopedIndexTable, Vec<u8>), Vec<u8>>;
+
 /// How many operations a lane chain stores above its store floor (design
 /// section 3.2, decision 94), beyond any a statement's cutoff keeps.
 const STORE_BOUND: u64 = 256;
@@ -1182,6 +1189,8 @@ impl ParsedContent {
 /// What stage 3 of admission (design section 4.1) decides for one writer-lane
 /// operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
+// Admission returns its bounded row inline without allocating for each stored operation.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum ContentJudgment {
     /// Stored with this row.
     Store(ContentRow),
@@ -1273,7 +1282,7 @@ impl<'a> Rows<'a> {
         start: &[u8],
         end: &[u8],
         limit: usize,
-    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, ScopedRoomError> {
+    ) -> Result<KeyValueRows, ScopedRoomError> {
         let mut rows: BTreeMap<Vec<u8>, Vec<u8>> = match self.base_store(table) {
             Some(store) => store
                 .room_scoped_index_range(table, start, end, limit)?
@@ -3926,7 +3935,7 @@ pub(super) fn loss_lane_tips(
     subject_account_id: AccountId,
     incarnations: &BTreeSet<RoomOperationId>,
     device: Option<(DeviceId, u32)>,
-) -> Result<Vec<(RoomOperationId, DeviceId, u32, u64, RoomOperationId)>, ScopedRoomError> {
+) -> Result<Vec<DeviceLossTip>, ScopedRoomError> {
     let topic = channel_topic(room_id, channel_id)?;
     let marker = snapshot_marker_key(room_id, loss_id, topic, subject_account_id);
     let matches = |device_id: DeviceId, generation: u32| {
@@ -4510,8 +4519,7 @@ impl ScopedRoomUseCases {
         history: ScopedChannelHistory,
         before_position: Option<(u64, RoomOperationId)>,
         limit: usize,
-    ) -> Result<(Vec<(u64, RoomOperationId)>, Option<(u64, RoomOperationId)>), ScopedRoomError>
-    {
+    ) -> Result<TimelineWindow, ScopedRoomError> {
         let topic = channel_topic(room_id, channel_id)?;
         let floor = match history {
             ScopedChannelHistory::AllRetained => {
@@ -5044,9 +5052,7 @@ pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 14] = [
 
 /// Every row `store` holds of [`REBUILT_TABLES`].
 #[cfg(test)]
-pub(super) fn index_rows(
-    store: &Store,
-) -> Result<BTreeMap<(RoomScopedIndexTable, Vec<u8>), Vec<u8>>, ScopedRoomError> {
+pub(super) fn index_rows(store: &Store) -> Result<IndexRowSnapshot, ScopedRoomError> {
     let mut rows = BTreeMap::new();
     for table in REBUILT_TABLES {
         for (key, value) in
@@ -5064,10 +5070,7 @@ pub(super) fn index_rows(
 /// that stores each after what it rests on, then every fallout that
 /// storing them queued applied.
 #[cfg(test)]
-pub(super) fn rebuild(
-    app: &HubApp,
-    room_id: RoomId,
-) -> Result<BTreeMap<(RoomScopedIndexTable, Vec<u8>), Vec<u8>>, ScopedRoomError> {
+pub(super) fn rebuild(app: &HubApp, room_id: RoomId) -> Result<IndexRowSnapshot, ScopedRoomError> {
     let store = app.store();
     let mut batch = IndexBatch {
         rows: Rows::rebuilding(store),

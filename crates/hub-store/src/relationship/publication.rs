@@ -1002,6 +1002,10 @@ impl RelationshipRepository<'_> {
 
     /// Durably admits a verified relationship packet, its return HubCard, and
     /// its prepared artifact authority in one transaction.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "explicit atomic packet, HubCard and authority guards"
+    )]
     pub fn receive_staged_relationship_with_prepared_authority_and_hub_card<F>(
         &self,
         verified_packet: &VerifiedPacket,
@@ -2294,165 +2298,6 @@ fn persisted_metrics(
     Ok(persisted)
 }
 
-#[cfg(test)]
-mod prepared_authority_source_tests {
-    fn body<'a>(source: &'a str, marker: &str) -> &'a str {
-        let source = source.split_once(marker).expect("function marker").1;
-        let opening = source.find('{').expect("function body");
-        let mut depth = 0_u32;
-        for (offset, character) in source[opening..].char_indices() {
-            match character {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return &source[opening..=opening + offset];
-                    }
-                }
-                _ => {}
-            }
-        }
-        panic!("function body is not balanced");
-    }
-
-    #[test]
-    fn prepared_authority_path_uses_sealed_staging_and_point_guards_only() {
-        let source = include_str!("publication.rs");
-        let admission = body(source, "fn validate_prepared_relationship_admission(");
-        let staging = body(
-            source,
-            "fn validate_staged_governance_against_prepared_authority(",
-        );
-        let plain_writer = body(
-            source,
-            "pub fn receive_staged_relationship_with_prepared_authority<F>(",
-        );
-        let card_writer = body(
-            source,
-            "pub fn receive_staged_relationship_with_prepared_authority_and_hub_card<F>(",
-        );
-        assert!(admission.contains("evaluation.historical()"));
-        assert!(staging.contains("historical_governance.operations()"));
-        assert!(staging.contains("RELATIONSHIP_STAGING_GOVERNANCE"));
-        assert!(staging.contains("verified_lane.governance_heads()"));
-        for forbidden in [
-            "verify_governance_operation_crypto",
-            "validate_complete_governance",
-        ] {
-            assert!(
-                !staging.contains(forbidden),
-                "staging must not call {forbidden}",
-            );
-            assert!(
-                !plain_writer.contains(forbidden),
-                "plain prepared writer must not call {forbidden}",
-            );
-            assert!(
-                !card_writer.contains(forbidden),
-                "HubCard prepared writer must not call {forbidden}",
-            );
-        }
-        for forbidden in [
-            "decode_return_hub_card(",
-            "validate_prepared_bootstrap_contact_card_binding(",
-            "check_prepared_bootstrap_contact_card_in_write(",
-        ] {
-            assert!(
-                !plain_writer.contains(forbidden),
-                "plain prepared writer must not contain {forbidden}",
-            );
-        }
-        assert!(plain_writer.contains("apply_prepared_sender_authority_in_write("));
-        let write_at = card_writer.find(".begin_write()").expect("composite write");
-        for required in [
-            "decode_return_hub_card(",
-            "validate_prepared_bootstrap_contact_card_binding(",
-        ] {
-            let required_at = card_writer.find(required).expect("composite HubCard check");
-            assert!(
-                required_at < write_at,
-                "composite HubCard writer must perform {required} before write",
-            );
-        }
-        let inbox_at = card_writer
-            .find("receive_with_kind_effect_in_write(")
-            .expect("composite inbox mutation");
-        assert!(
-            card_writer.contains("check_prepared_bootstrap_contact_card_in_write(")
-                && card_writer.contains("HubCardPutOutcome::AlreadyPresent"),
-            "composite HubCard writer must prepare new effects and leave duplicates present",
-        );
-        let inbox_source = include_str!("../inbox/repository.rs");
-        let receive = body(
-            inbox_source,
-            "fn receive_with_kind_effect_in_write_with_disposition<",
-        );
-        let exact_duplicate_start = receive
-            .find("if let Some(record) = existing {")
-            .expect("exact packet duplicate branch");
-        let sequence_start = receive
-            .find("if let Some(existing_binding) = existing_sequence {")
-            .expect("sequence duplicate branch");
-        let delivery_start = receive
-            .find("let delivery_key = delivery_key(envelope.delivery_id);")
-            .expect("delivery classification");
-        let exact_duplicate = &receive[exact_duplicate_start..sequence_start];
-        let sequence_duplicate = &receive[sequence_start..delivery_start];
-        let exact_prepare_at = exact_duplicate
-            .find("prepare_effect(write, InboxReceiveKind::DuplicateDelivery)")
-            .expect("exact duplicate preparation");
-        let exact_repair_at = exact_duplicate
-            .find("repair_receipt_index")
-            .expect("exact duplicate receipt repair");
-        let sequence_prepare_at = sequence_duplicate
-            .find("prepare_effect(write, InboxReceiveKind::DuplicateDelivery)")
-            .expect("sequence duplicate preparation");
-        let sequence_lookup_at = sequence_duplicate
-            .find("lookup_indexed_receipt")
-            .expect("sequence duplicate receipt lookup");
-        let sequence_receipt_at = sequence_duplicate
-            .find("next_receipt_sequence(&write, receiver)")
-            .expect("sequence duplicate receipt allocation");
-        let prepared_start = receive
-            .find("let prepared_effect = prepare_effect(write, kind)")
-            .expect("new or delivery-duplicate preparation");
-        let prepared_path = &receive[prepared_start..];
-        let prepare_at = prepared_path
-            .find("prepare_effect(write, kind)")
-            .expect("new or delivery-duplicate effect preparation");
-        let receipt_at = prepared_path
-            .find("next_receipt_sequence(&write, receiver)")
-            .expect("receipt allocation");
-        let inbox_mutation_at = prepared_path
-            .find("packet_key.as_slice(), complete.as_slice()")
-            .expect("inbox mutation");
-        let apply_at = prepared_path
-            .find("apply_effect(write, kind, prepared_effect)")
-            .expect("two-phase effect application");
-        assert!(
-            exact_prepare_at < exact_repair_at,
-            "exact duplicate must prepare before receipt repair",
-        );
-        assert!(
-            sequence_prepare_at < sequence_lookup_at && sequence_prepare_at < sequence_receipt_at,
-            "sequence duplicate must prepare before receipt lookup or allocation",
-        );
-        assert!(
-            prepare_at < receipt_at
-                && receipt_at < inbox_mutation_at
-                && inbox_mutation_at < apply_at,
-            "new and delivery-duplicate effects must prepare before receipt allocation, then apply after inbox mutation",
-        );
-        assert!(
-            inbox_at
-                < card_writer
-                    .find("check_prepared_bootstrap_contact_card_in_write(")
-                    .expect("HubCard prepare")
-        );
-        assert!(card_writer.contains("apply_prepared_sender_authority_in_write("));
-    }
-}
-
 pub(super) fn audit_publications(
     read: &redb::ReadTransaction,
     reservations: &BTreeMap<(AccountId, DocumentId), RelationshipPeerReservation>,
@@ -2620,4 +2465,163 @@ pub(super) fn audit_publications(
         }
     }
     Ok(documents)
+}
+
+#[cfg(test)]
+mod prepared_authority_source_tests {
+    fn body<'a>(source: &'a str, marker: &str) -> &'a str {
+        let source = source.split_once(marker).expect("function marker").1;
+        let opening = source.find('{').expect("function body");
+        let mut depth = 0_u32;
+        for (offset, character) in source[opening..].char_indices() {
+            match character {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &source[opening..=opening + offset];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("function body is not balanced");
+    }
+
+    #[test]
+    fn prepared_authority_path_uses_sealed_staging_and_point_guards_only() {
+        let source = include_str!("publication.rs");
+        let admission = body(source, "fn validate_prepared_relationship_admission(");
+        let staging = body(
+            source,
+            "fn validate_staged_governance_against_prepared_authority(",
+        );
+        let plain_writer = body(
+            source,
+            "pub fn receive_staged_relationship_with_prepared_authority<F>(",
+        );
+        let card_writer = body(
+            source,
+            "pub fn receive_staged_relationship_with_prepared_authority_and_hub_card<F>(",
+        );
+        assert!(admission.contains("evaluation.historical()"));
+        assert!(staging.contains("historical_governance.operations()"));
+        assert!(staging.contains("RELATIONSHIP_STAGING_GOVERNANCE"));
+        assert!(staging.contains("verified_lane.governance_heads()"));
+        for forbidden in [
+            "verify_governance_operation_crypto",
+            "validate_complete_governance",
+        ] {
+            assert!(
+                !staging.contains(forbidden),
+                "staging must not call {forbidden}",
+            );
+            assert!(
+                !plain_writer.contains(forbidden),
+                "plain prepared writer must not call {forbidden}",
+            );
+            assert!(
+                !card_writer.contains(forbidden),
+                "HubCard prepared writer must not call {forbidden}",
+            );
+        }
+        for forbidden in [
+            "decode_return_hub_card(",
+            "validate_prepared_bootstrap_contact_card_binding(",
+            "check_prepared_bootstrap_contact_card_in_write(",
+        ] {
+            assert!(
+                !plain_writer.contains(forbidden),
+                "plain prepared writer must not contain {forbidden}",
+            );
+        }
+        assert!(plain_writer.contains("apply_prepared_sender_authority_in_write("));
+        let write_at = card_writer.find(".begin_write()").expect("composite write");
+        for required in [
+            "decode_return_hub_card(",
+            "validate_prepared_bootstrap_contact_card_binding(",
+        ] {
+            let required_at = card_writer.find(required).expect("composite HubCard check");
+            assert!(
+                required_at < write_at,
+                "composite HubCard writer must perform {required} before write",
+            );
+        }
+        let inbox_at = card_writer
+            .find("receive_with_kind_effect_in_write(")
+            .expect("composite inbox mutation");
+        assert!(
+            card_writer.contains("check_prepared_bootstrap_contact_card_in_write(")
+                && card_writer.contains("HubCardPutOutcome::AlreadyPresent"),
+            "composite HubCard writer must prepare new effects and leave duplicates present",
+        );
+        let inbox_source = include_str!("../inbox/repository.rs");
+        let receive = body(
+            inbox_source,
+            "fn receive_with_kind_effect_in_write_with_disposition<",
+        );
+        let exact_duplicate_start = receive
+            .find("if let Some(record) = existing {")
+            .expect("exact packet duplicate branch");
+        let sequence_start = receive
+            .find("if let Some(existing_binding) = existing_sequence {")
+            .expect("sequence duplicate branch");
+        let delivery_start = receive
+            .find("let delivery_key = delivery_key(envelope.delivery_id);")
+            .expect("delivery classification");
+        let exact_duplicate = &receive[exact_duplicate_start..sequence_start];
+        let sequence_duplicate = &receive[sequence_start..delivery_start];
+        let exact_prepare_at = exact_duplicate
+            .find("prepare_effect(write, InboxReceiveKind::DuplicateDelivery)")
+            .expect("exact duplicate preparation");
+        let exact_repair_at = exact_duplicate
+            .find("repair_receipt_index")
+            .expect("exact duplicate receipt repair");
+        let sequence_prepare_at = sequence_duplicate
+            .find("prepare_effect(write, InboxReceiveKind::DuplicateDelivery)")
+            .expect("sequence duplicate preparation");
+        let sequence_lookup_at = sequence_duplicate
+            .find("lookup_indexed_receipt")
+            .expect("sequence duplicate receipt lookup");
+        let sequence_receipt_at = sequence_duplicate
+            .find("next_receipt_sequence(write, receiver)")
+            .expect("sequence duplicate receipt allocation");
+        let prepared_start = receive
+            .find("let prepared_effect = prepare_effect(write, kind)")
+            .expect("new or delivery-duplicate preparation");
+        let prepared_path = &receive[prepared_start..];
+        let prepare_at = prepared_path
+            .find("prepare_effect(write, kind)")
+            .expect("new or delivery-duplicate effect preparation");
+        let receipt_at = prepared_path
+            .find("next_receipt_sequence(write, receiver)")
+            .expect("receipt allocation");
+        let inbox_mutation_at = prepared_path
+            .find("packet_key.as_slice(), complete.as_slice()")
+            .expect("inbox mutation");
+        let apply_at = prepared_path
+            .find("apply_effect(write, kind, prepared_effect)")
+            .expect("two-phase effect application");
+        assert!(
+            exact_prepare_at < exact_repair_at,
+            "exact duplicate must prepare before receipt repair",
+        );
+        assert!(
+            sequence_prepare_at < sequence_lookup_at && sequence_prepare_at < sequence_receipt_at,
+            "sequence duplicate must prepare before receipt lookup or allocation",
+        );
+        assert!(
+            prepare_at < receipt_at
+                && receipt_at < inbox_mutation_at
+                && inbox_mutation_at < apply_at,
+            "new and delivery-duplicate effects must prepare before receipt allocation, then apply after inbox mutation",
+        );
+        assert!(
+            inbox_at
+                < card_writer
+                    .find("check_prepared_bootstrap_contact_card_in_write(")
+                    .expect("HubCard prepare")
+        );
+        assert!(card_writer.contains("apply_prepared_sender_authority_in_write("));
+    }
 }

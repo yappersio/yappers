@@ -24,18 +24,7 @@ export async function runVisualSystemAudit({ desktopDir, artifacts }) {
   const cssFiles = files.filter((file) => file.endsWith(".css"));
   const tsxFiles = files.filter((file) => file.endsWith(".tsx"));
   const indexPath = path.join(sourceRoot, "styles", "index.css");
-  const indexLines = (await readFile(indexPath, "utf8"))
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const nonImportIndexLines = indexLines.filter(
-    (line) => !line.startsWith("@import "),
-  );
-  assert.deepEqual(
-    nonImportIndexLines,
-    [],
-    "styles/index.css must remain an import-only composition root",
-  );
+  const indexLines = importOnlyStylesheet(await readFile(indexPath, "utf8"));
   const tokenDefinitions = new Set();
   for (const file of cssFiles) {
     const css = await readFile(file, "utf8");
@@ -112,17 +101,6 @@ export async function runVisualSystemAudit({ desktopDir, artifacts }) {
       });
     }
   }
-  assert.deepEqual(
-    rawStyleViolations,
-    [],
-    "feature-local visual constants remain",
-  );
-  assert.deepEqual(
-    undefinedTokenUses,
-    [],
-    "undefined Hub visual tokens remain",
-  );
-
   const directSemanticIconImports = [];
   const realConsumers = Object.fromEntries(
     requiredRealConsumers.map((name) => [name, []]),
@@ -153,18 +131,6 @@ export async function runVisualSystemAudit({ desktopDir, artifacts }) {
       }
     }
   }
-  assert.deepEqual(
-    directSemanticIconImports,
-    [],
-    "repeated semantic Lucide roles bypass HubIcons",
-  );
-  for (const [primitive, consumers] of Object.entries(realConsumers)) {
-    assert.ok(
-      consumers.length > 0,
-      `${primitive} has no integrated route consumer`,
-    );
-  }
-
   const report = {
     schemaVersion: 1,
     indexImportCount: indexLines.length,
@@ -179,6 +145,27 @@ export async function runVisualSystemAudit({ desktopDir, artifacts }) {
     `${JSON.stringify(report, null, 2)}\n`,
     "utf8",
   );
+  // Save the complete census even when the first invariant fails. Keep
+  // every strict assertion: evidence must not hide the later failures.
+  assert.deepEqual(rawStyleViolations, [], "feature-local visual constants remain");
+  assert.deepEqual(undefinedTokenUses, [], "undefined Hub visual tokens remain");
+  assert.deepEqual(directSemanticIconImports, [], "repeated semantic Lucide roles bypass HubIcons");
+  for (const [primitive, consumers] of Object.entries(realConsumers)) {
+    assert.ok(consumers.length > 0, `${primitive} has no integrated route consumer`);
+  }
+}
+
+export function importOnlyStylesheet(source) {
+  const lines = source.replace(/\/\*[\s\S]*?\*\//g, "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  assert.deepEqual(
+    lines.filter((line) => !/^@import\s+[^;]+;$/.test(line)),
+    [],
+    "styles/index.css must remain an import-only composition root",
+  );
+  return lines;
 }
 
 async function walk(root) {

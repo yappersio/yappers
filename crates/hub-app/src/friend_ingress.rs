@@ -734,7 +734,7 @@ pub enum FriendIngressError {
     #[error(transparent)]
     Inbox(#[from] hub_store::InboxStoreError),
     #[error(transparent)]
-    RelationshipHubCardReceive(#[from] hub_store::RelationshipHubCardReceiveError),
+    RelationshipHubCardReceive(Box<hub_store::RelationshipHubCardReceiveError>),
     #[error(transparent)]
     PeerGovernance(#[from] hub_store::PeerGovernanceStoreError),
     #[error(transparent)]
@@ -770,6 +770,12 @@ pub enum FriendIngressError {
 impl FriendIngressError {
     fn bootstrap_import(error: crate::HubCardBootstrapImportError) -> Self {
         Self::BootstrapHubCard(Box::new(error))
+    }
+}
+
+impl From<hub_store::RelationshipHubCardReceiveError> for FriendIngressError {
+    fn from(error: hub_store::RelationshipHubCardReceiveError) -> Self {
+        Self::RelationshipHubCardReceive(Box::new(error))
     }
 }
 

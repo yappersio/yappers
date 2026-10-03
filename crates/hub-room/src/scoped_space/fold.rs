@@ -3586,7 +3586,7 @@ fn issuer_invites_at(
             || incarnation.is_none_or(|incarnation| denial.ended.contains(&incarnation))
     };
     if denials.iter().any(|(_, denial)| {
-        takes(*denial) && denial.place.has_seen_operation(invite) && view.revoked_by(&denial.place)
+        takes(denial) && denial.place.has_seen_operation(invite) && view.revoked_by(&denial.place)
     }) {
         return false;
     }

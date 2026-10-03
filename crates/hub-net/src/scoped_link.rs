@@ -981,10 +981,10 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for MemoryVisibilityStream<W> {
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
         let result = Pin::new(&mut self.inner).poll_write(cx, buf);
-        if let Poll::Ready(Ok(written)) = &result {
-            if *written > 0 {
-                self.reveal_now();
-            }
+        if let Poll::Ready(Ok(written)) = &result
+            && *written > 0
+        {
+            self.reveal_now();
         }
         result
     }

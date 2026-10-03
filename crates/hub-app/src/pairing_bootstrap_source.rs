@@ -401,6 +401,8 @@ impl PairingBootstrapSource {
     }
 }
 
+// Keep the transcript, authorization and exact source route explicit in the bootstrap binding.
+#[allow(clippy::too_many_arguments)]
 fn build_bundle(
     session_id: hub_core::ids::PairingSessionId,
     transcript_digest: hub_core::wire::PairingTranscriptDigest,

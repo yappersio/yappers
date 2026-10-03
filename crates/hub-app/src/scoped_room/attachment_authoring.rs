@@ -206,6 +206,8 @@ impl ScopedRoomUseCases {
     /// attachment-only message); both empty at once fails the same way
     /// `send_text("")` already does, through [`ChannelMessagePayload`]'s
     /// own "never both empty" shape check.
+    // Authorship, storage, channel and staging/time inputs remain explicit at this send boundary.
+    #[allow(clippy::too_many_arguments)]
     pub async fn send_with_attachments(
         &self,
         device: &DeviceKeyBundle,

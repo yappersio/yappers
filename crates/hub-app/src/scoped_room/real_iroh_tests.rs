@@ -462,7 +462,7 @@ fn collect_all_message_texts(
 fn flow_control_message_text(index: usize) -> String {
     let mut text = format!("{FLOW_CONTROL_MESSAGE_PREFIX}{index:04}-");
     let filler_len = LARGE_MESSAGE_TEXT_BYTES.saturating_sub(text.len());
-    text.extend(std::iter::repeat('x').take(filler_len));
+    text.extend(std::iter::repeat_n('x', filler_len));
     text
 }
 

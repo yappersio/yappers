@@ -419,7 +419,7 @@ impl MemoryVoiceLink {
         };
         let opened = outgoing.opened.fetch_add(1, Ordering::Relaxed) + 1;
         let reset = Arc::new(AtomicBool::new(false));
-        if loss > 0 && opened % loss == 0 {
+        if loss > 0 && opened.is_multiple_of(loss) {
             outgoing.lost.fetch_add(1, Ordering::Relaxed);
             reset.store(true, Ordering::Release);
         }

@@ -127,7 +127,7 @@ fn reaction_payload_rejects_a_zero_target_and_noncanonical_bytes() {
     trailing.push(0);
     assert!(rejects(&trailing));
     assert!(rejects(&valid[..valid.len() - 1]));
-    assert!(rejects(&vec![1; CHANNEL_REACTION_PAYLOAD_BYTES + 1]));
+    assert!(rejects(&[1; CHANNEL_REACTION_PAYLOAD_BYTES + 1]));
 }
 
 fn vector(name: &str) -> Vec<u8> {

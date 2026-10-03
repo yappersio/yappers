@@ -180,6 +180,7 @@ use crate::StateInvalidationScope;
 /// scope's own chains (`None`) first, then each writer lane by its
 /// membership incarnation -- so iterating it yields a canonical list.
 type ChainHeads = BTreeMap<(Option<RoomOperationId>, DeviceId, u32), (u64, RoomOperationId)>;
+type ChannelStateAndLanes = (Arc<GovernanceState>, BTreeSet<(AccountId, RoomOperationId)>);
 
 impl ScopedRoomUseCases {
     /// Kicks `subject_account_id` (`GRANT_REVOKED` of its current membership
@@ -743,7 +744,7 @@ impl ScopedRoomUseCases {
             (revocations.is_none() && unrecorded.iter().any(own_account_records)).then(|| {
                 unrecorded
                     .iter()
-                    .filter(|loss| !own_account_records(*loss))
+                    .filter(|loss| !own_account_records(loss))
                     .map(|(revocation_id, _)| *revocation_id)
                     .collect()
             });
@@ -861,8 +862,7 @@ impl ScopedRoomUseCases {
         &self,
         room_id: RoomId,
         channel_id: RoomChannelId,
-    ) -> Result<(Arc<GovernanceState>, BTreeSet<(AccountId, RoomOperationId)>), ScopedRoomError>
-    {
+    ) -> Result<ChannelStateAndLanes, ScopedRoomError> {
         let state = governance::state(&self.app, room_id)?;
         let lanes = index::channel_lanes(self.app.store(), room_id, channel_id)?;
         Ok((state, lanes))

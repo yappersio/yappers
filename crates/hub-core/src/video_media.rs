@@ -377,6 +377,8 @@ pub struct StreamProgress {
 /// kind encodes as a (tag, body) pair, a kind without a body carrying a
 /// zero-byte unit.
 #[derive(Clone, Debug, PartialEq, Eq)]
+// Control frames keep key grants inline rather than allocating on the reliable stream.
+#[allow(clippy::large_enum_variant)]
 pub enum StreamControl {
     /// Tag 1, viewer to sharer: send me the stream, or pause its video.
     Watch(StreamWatch),

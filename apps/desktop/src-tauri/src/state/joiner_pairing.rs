@@ -236,13 +236,19 @@ pub(crate) struct JoinerPairingCompletion {
     pub account_ready: bool,
 }
 
+type ActivePairingRegistration = (
+    oneshot::Receiver<()>,
+    oneshot::Sender<JoinHandle<()>>,
+    AppSnapshot,
+);
+
 /// Outcome of the final, short `operations` acquisition that resolves a
 /// `Starting` reservation once its (unlocked) `start()` call returns `Ok`.
 enum PairingStartOutcome {
     Committed {
         cancel: oneshot::Receiver<()>,
         task_registration: oneshot::Sender<JoinHandle<()>>,
-        snapshot: AppSnapshot,
+        snapshot: Box<AppSnapshot>,
     },
     /// The reservation was cancelled, shutdown began, the account left the
     /// required state, or the reservation itself could no longer be found
@@ -485,7 +491,7 @@ impl DesktopState {
                 cancel,
                 task_registration,
                 snapshot,
-            } => Ok((attempt_id, attempt, cancel, task_registration, snapshot)),
+            } => Ok((attempt_id, attempt, cancel, task_registration, *snapshot)),
             PairingStartOutcome::Stale {
                 error,
                 done,
@@ -582,7 +588,7 @@ impl DesktopState {
             Ok((cancel, task_registration, snapshot)) => PairingStartOutcome::Committed {
                 cancel,
                 task_registration,
-                snapshot,
+                snapshot: Box::new(snapshot),
             },
             Err(error) => PairingStartOutcome::CommitFailed(error),
         }
@@ -710,14 +716,7 @@ impl DesktopState {
         pairing_code: Option<Zeroizing<String>>,
         expires_at_ms: u64,
         account: StartupAccount,
-    ) -> Result<
-        (
-            oneshot::Receiver<()>,
-            oneshot::Sender<JoinHandle<()>>,
-            AppSnapshot,
-        ),
-        DesktopStateError,
-    > {
+    ) -> Result<ActivePairingRegistration, DesktopStateError> {
         let (cancel_tx, cancel_rx) = oneshot::channel();
         let (task_tx, task_rx) = oneshot::channel();
         {

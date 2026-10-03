@@ -136,7 +136,7 @@ fn attempt_decoder_rejects_unknown_version_noncanonical_and_oversized_bytes() {
         ));
     }
     assert!(matches!(
-        decode_canonical_body::<FriendRequestAttemptBody>(&vec![0; 140]),
+        decode_canonical_body::<FriendRequestAttemptBody>(&[0; 140]),
         Err(CanonicalWireError::BodyTooLarge { .. })
     ));
     assert!(

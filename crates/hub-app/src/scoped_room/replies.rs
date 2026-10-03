@@ -153,7 +153,9 @@ impl ScopedRoomUseCases {
                 continue;
             };
             let target_operation_id = reply.target_operation_id;
-            if !targets.contains_key(&target_operation_id) {
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                targets.entry(target_operation_id)
+            {
                 let target = self.reply_target(
                     device,
                     room_id,
@@ -163,7 +165,7 @@ impl ScopedRoomUseCases {
                     &reader,
                     target_operation_id,
                 )?;
-                targets.insert(target_operation_id, target);
+                entry.insert(target);
             }
             let mentions = |author_account_id: AccountId| {
                 author_account_id == local_account_id && reply_author != local_account_id

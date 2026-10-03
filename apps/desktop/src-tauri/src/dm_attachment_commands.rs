@@ -46,10 +46,10 @@ pub async fn pick_dm_attachments(
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        return state
+        state
             .register_dm_attachment_selection(peer_account_id, paths)
             .map(Some)
-            .map_err(Into::into);
+            .map_err(Into::into)
     }
 
     #[cfg(any(target_os = "android", target_os = "ios"))]

@@ -55,6 +55,8 @@ use crate::{
 /// generation(4).
 pub const LANE_CHAIN_KEY_BYTES: usize = 68;
 
+type IndexRows = Vec<(Vec<u8>, Vec<u8>)>;
+
 /// `lane scope(32) ++ device(32) ++ generation(4, big-endian)`: the lane
 /// chain component shared by every table keyed in part by a writer-lane
 /// chain.
@@ -892,7 +894,7 @@ impl Store {
         start: &[u8],
         end: &[u8],
         limit: usize,
-    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, RoomScopedAdmissionError> {
+    ) -> Result<IndexRows, RoomScopedAdmissionError> {
         if limit == 0 || start > end {
             return Ok(Vec::new());
         }
@@ -922,7 +924,7 @@ impl Store {
         start: &[u8],
         end: &[u8],
         limit: usize,
-    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, RoomScopedAdmissionError> {
+    ) -> Result<IndexRows, RoomScopedAdmissionError> {
         if limit == 0 || start > end {
             return Ok(Vec::new());
         }

@@ -224,6 +224,8 @@ struct SessionCore {
 }
 
 /// One link of a voice session: a DIRECT call or a Space voice link.
+// Links stay inline in the session map, with const access to their bindings.
+#[allow(clippy::large_enum_variant)]
 enum SessionLink {
     Direct(DirectLink),
     Space(SpaceLink),

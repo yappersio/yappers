@@ -1795,7 +1795,7 @@ async fn automatic_fetch_refuses_an_underreported_large_origin_before_local_avai
         .unwrap();
     let original = message_reference(&owner, room, channel, sent.operation_id);
     assert!(original.plaintext_bytes > AUTO_ATTACHMENT_FETCH_BYTES);
-    assert_eq!(
+    assert!(
         preflight_scoped_attachment_fetch(
             &owner.app,
             owner.device(),
@@ -1805,8 +1805,7 @@ async fn automatic_fetch_refuses_an_underreported_large_origin_before_local_avai
             original.origin_operation_id,
             &AttachmentFetchIntent::manual(AttachmentFetchMetadata::from(&original)),
         )
-        .unwrap(),
-        true
+        .unwrap()
     );
     assert!(matches!(
         preflight_scoped_attachment_fetch(

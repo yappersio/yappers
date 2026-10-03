@@ -1097,10 +1097,10 @@ pub async fn pick_space_attachments(
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        return state
+        state
             .register_space_attachment_selection(space_id, channel_id, paths)
             .map(Some)
-            .map_err(Into::into);
+            .map_err(Into::into)
     }
 
     #[cfg(any(target_os = "android", target_os = "ios"))]

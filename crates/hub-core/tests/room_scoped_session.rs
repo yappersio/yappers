@@ -835,7 +835,6 @@ fn typing_kind() -> RoomScopedFrameKind {
 
 // ---- Plan slice M07e1 delivery evidence fixtures. ----
 
-/// `count` distinct, nonzero, ascending operation ids.
 // ---- Plan slice S47b member profile fixtures. ----
 
 fn member_profile_vector(name: &str) -> Vec<u8> {
@@ -921,6 +920,7 @@ fn member_profiles_request_kind() -> RoomScopedFrameKind {
     }
 }
 
+/// `count` distinct, nonzero, ascending operation ids.
 fn ascending_operation_ids(count: usize) -> Vec<RoomOperationId> {
     (1..=count)
         .map(|index| {

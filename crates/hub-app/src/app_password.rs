@@ -97,6 +97,8 @@ pub(crate) struct AppPasswordState {
 }
 
 /// A correct entry: the app password's open vault, or the duress password.
+// Keep unlocked device material inline rather than introducing another heap-owned secret carrier.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum PasswordCheck {
     App(UnlockedLocalDevice),
     Duress { retry_at_ms: u64 },

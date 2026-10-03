@@ -267,7 +267,7 @@ pub fn encrypt_channel_attachment_with_epoch(
     let too_large = ContentCryptoError::Format(ContentFormatError::PlaintextTooLarge);
     let total_plaintext_bytes = (identity_bytes.len() as u64)
         .checked_add(file_bytes)
-        .ok_or_else(|| ChannelObjectCryptoError::Content(too_large))?;
+        .ok_or(ChannelObjectCryptoError::Content(too_large))?;
 
     let mut chained = Cursor::new(identity_bytes).chain(reader);
     let encrypted = encrypt_content_container_with_key(

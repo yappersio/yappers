@@ -323,10 +323,10 @@ fn discard_identity(
         .transpose()?;
     if let Some(identity) = &identity {
         for file in ["paired-identity.pending", "paired-identity.pending.tmp"] {
-            if let Some(journal) = read_optional(&store.data_dir().join(file))? {
-                if journal != paired::encode(identity)? {
-                    return Err(StoreError::IdentityInitConflict);
-                }
+            if let Some(journal) = read_optional(&store.data_dir().join(file))?
+                && journal != paired::encode(identity)?
+            {
+                return Err(StoreError::IdentityInitConflict);
             }
         }
         store
@@ -382,10 +382,9 @@ pub(super) fn recover_startup(store: &Store) -> StoreResult<()> {
             && active.device_generation() == paired.device_generation()
         {
             if let Some(journal) = read_optional(&store.data_dir().join("paired-identity.pending"))?
+                && journal != paired::encode(&paired)?
             {
-                if journal != paired::encode(&paired)? {
-                    return Err(StoreError::IdentityInitConflict);
-                }
+                return Err(StoreError::IdentityInitConflict);
             }
             remove_optional(store, "paired-identity.pending")?;
             return clear_attempt_files(store, current.session_id);
@@ -427,17 +426,16 @@ fn decode_attempt(bytes: &[u8]) -> StoreResult<Attempt> {
             "noncanonical pairing attempt",
         ));
     }
-    if let Some(bound) = &value.identity {
-        if paired::decode(bound.as_slice())?
+    if let Some(bound) = &value.identity
+        && paired::decode(bound.as_slice())?
             .transcript()
             .offer
             .session_id
             != value.session_id
-        {
-            return Err(StoreError::IdentityInitCorrupt(
-                "pairing attempt binding mismatch",
-            ));
-        }
+    {
+        return Err(StoreError::IdentityInitCorrupt(
+            "pairing attempt binding mismatch",
+        ));
     }
     Ok(value)
 }

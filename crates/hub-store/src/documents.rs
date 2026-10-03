@@ -443,6 +443,10 @@ impl<'store> DocumentRepository<'store> {
         )
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "explicit atomic document and admission guards"
+    )]
     pub fn compare_and_replace_with_peer_state_admitted(
         &self,
         descriptor: &DocumentDescriptor,

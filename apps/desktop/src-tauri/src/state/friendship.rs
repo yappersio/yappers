@@ -506,6 +506,16 @@ fn account_friend_invite_error(error: &AccountFriendControlError) -> DesktopStat
     }
 }
 
+impl From<FriendDeliveryPath> for FriendDeliveryPathSnapshot {
+    fn from(path: FriendDeliveryPath) -> Self {
+        match path {
+            FriendDeliveryPath::DirectReceipt => Self::DirectReceipt,
+            FriendDeliveryPath::MailboxSubmitted => Self::MailboxSubmitted,
+            FriendDeliveryPath::Deferred => Self::Deferred,
+        }
+    }
+}
+
 #[cfg(test)]
 mod publication_error_tests {
     use super::*;
@@ -557,15 +567,5 @@ mod publication_error_tests {
             friend_network_failure(Some(&error)),
             Some(hub_app::AccountNetworkFailureClass::SupervisorStopped)
         );
-    }
-}
-
-impl From<FriendDeliveryPath> for FriendDeliveryPathSnapshot {
-    fn from(path: FriendDeliveryPath) -> Self {
-        match path {
-            FriendDeliveryPath::DirectReceipt => Self::DirectReceipt,
-            FriendDeliveryPath::MailboxSubmitted => Self::MailboxSubmitted,
-            FriendDeliveryPath::Deferred => Self::Deferred,
-        }
     }
 }

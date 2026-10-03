@@ -332,7 +332,7 @@ fn publication_refresh_horizon_covers_hint_and_one_carrier_sweep() {
 
 #[test]
 fn publication_never_extends_signed_route_lifetime() {
-    assert!(ROUTE_PUBLICATION_REFRESH_HORIZON_MS <= 600_000);
+    const { assert!(ROUTE_PUBLICATION_REFRESH_HORIZON_MS <= 600_000) };
     assert!(RoutePublicationRuntimeConfig::default().validate().is_ok());
     assert!(
         RoutePublicationRuntimeConfig {

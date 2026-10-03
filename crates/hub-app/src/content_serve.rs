@@ -700,18 +700,18 @@ async fn admit_content_get(
             .release_lease(current.content_id, token, final_now_ms);
         return Err(AbortReason::Permission);
     }
-    if class == ServeClass::Policy {
-        if let Err(reason) = require_policy_admission(
+    if class == ServeClass::Policy
+        && let Err(reason) = require_policy_admission(
             app,
             *signals.borrow(),
             active_policy_serves.load(Ordering::Acquire),
-        ) {
-            let _ =
-                app.store()
-                    .content_pins()
-                    .release_lease(current.content_id, token, final_now_ms);
-            return Err(reason);
-        }
+        )
+    {
+        let _ = app
+            .store()
+            .content_pins()
+            .release_lease(current.content_id, token, final_now_ms);
+        return Err(reason);
     }
     if class == ServeClass::Policy {
         active_policy_serves.fetch_add(1, Ordering::AcqRel);

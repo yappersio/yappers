@@ -441,7 +441,7 @@ impl CurrentManifestAuthority {
         })?;
         let carrier = ManifestAuthorityCarrier {
             version: WireVersion::new(),
-            binding: binding,
+            binding,
             inline_manifest_proof: self.inline_manifest_proof.clone(),
         };
         let pages = if carrier.requires_pages() {

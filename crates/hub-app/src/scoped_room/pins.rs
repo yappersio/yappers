@@ -43,6 +43,7 @@ use crate::StateInvalidationScope;
 /// Bounds [`ScopedRoomUseCases::pinned_messages`]: the newest pins a channel
 /// shows (ADR 0055 owner decision 76).
 pub const MAX_SCOPED_PINNED_MESSAGES: usize = 50;
+type ShownPin = (index::TimelinePosition, index::ResolvedMessage);
 
 impl ScopedRoomUseCases {
     /// Pins the message `message_id` names in `channel_id`
@@ -273,7 +274,7 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         state: &GovernanceState,
         history: ScopedChannelHistory,
-    ) -> Result<Vec<((u64, RoomOperationId), index::ResolvedMessage)>, ScopedRoomError> {
+    ) -> Result<Vec<ShownPin>, ScopedRoomError> {
         let channel = authoring::channel_scope(room_id, channel_id);
         let store = self.app.store();
         let mut pins_by_target: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>> =
@@ -284,7 +285,7 @@ impl ScopedRoomUseCases {
                 .or_default()
                 .insert(pin_operation_id);
         }
-        let mut newest: Vec<((u64, RoomOperationId), index::ResolvedMessage)> = Vec::new();
+        let mut newest: Vec<ShownPin> = Vec::new();
         for (target, pin_operation_ids) in pins_by_target {
             let Some(message) = self.resolve_message(room_id, channel_id, target)? else {
                 continue;

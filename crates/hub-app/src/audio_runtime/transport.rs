@@ -439,6 +439,8 @@ pub(super) struct LinkEvent {
     pub(super) kind: LinkEventKind,
 }
 
+// Reader events use a bounded queue; keep grant ownership inline without per-grant allocation.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum LinkEventKind {
     Media(EncryptedMediaDatagram),
     Report(AudioReceiverReport),

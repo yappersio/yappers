@@ -731,11 +731,15 @@ impl FriendRequestIngressTestExt for FriendRequestIngress {
 }
 
 trait FriendPacketIngressTestExt {
+    // Test adapters keep the production authority ingress error contract intact.
+    #[allow(clippy::result_large_err)]
     fn receive_test(
         &self,
         peer: AuthenticatedTransportPeer,
         body: FriendPacketBody,
     ) -> Result<TestFriendReceipt, FriendPacketIngressError>;
+    // The mailbox adapter preserves the same concrete production error and refusal reasons.
+    #[allow(clippy::result_large_err)]
     fn receive_from_mailbox_test(
         &self,
         body: FriendPacketBody,

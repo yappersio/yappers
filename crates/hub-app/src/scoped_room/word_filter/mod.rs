@@ -672,9 +672,9 @@ impl ScopedRoomUseCases {
         };
         let now = self.app.scoped_room_runtime.word_filters().now_ms()?;
         let filtered = self.filter_revision(&state, channel_id, current, text);
-        if !filtered
+        if filtered
             .review
-            .is_some_and(|review| now < review.expires_at_ms)
+            .is_none_or(|review| now >= review.expires_at_ms)
         {
             return Err(not_held());
         }

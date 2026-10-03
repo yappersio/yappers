@@ -228,6 +228,10 @@ fn governance_body(control: &RoomScopedControlAction) -> Vec<u8> {
     .unwrap()
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "explicit signed-operation fixture fields"
+)]
 fn build_operation(
     scope: RoomScopeIdBody,
     key: &DeviceKeyBundle,
@@ -618,6 +622,10 @@ fn acceptance_operation_at(
 
 /// OWNER's read-write access grant in `channel` to `subject`'s membership
 /// incarnation `subject_membership_operation_id` (ADR 0055 plan slice S34c).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "explicit signed-operation fixture fields"
+)]
 fn grant_operation(
     owner_key: &DeviceKeyBundle,
     room: RoomId,
@@ -670,6 +678,10 @@ fn channel_key_epoch_body(
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "explicit signed-operation fixture fields"
+)]
 fn channel_key_epoch_operation(
     author_key: &DeviceKeyBundle,
     author_account: AccountId,
@@ -785,6 +797,10 @@ fn category_updated_operation(
     )
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "explicit signed-operation fixture fields"
+)]
 fn category_archived_operation(
     author_key: &DeviceKeyBundle,
     author_account: AccountId,
@@ -1026,6 +1042,10 @@ fn keys_sealed_operation(
     )
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "explicit signed-operation fixture fields"
+)]
 fn opened_operation(
     key: &DeviceKeyBundle,
     account: AccountId,
@@ -1994,7 +2014,7 @@ fn reduce_is_permutation_invariant() {
 fn genesis_sets_owner_and_default_permissions() {
     let owner_key = device(1);
     let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
-    let state = reduce_scoped_space(room, &[genesis_op.clone()]).unwrap();
+    let state = reduce_scoped_space(room, std::slice::from_ref(&genesis_op)).unwrap();
 
     assert_eq!(state.owner_account_id(), Some(OWNER));
     assert_eq!(
@@ -2519,7 +2539,7 @@ fn writer_lane_waits_for_access_to_its_channel() {
 fn unsupported_generation_is_rejected() {
     let owner_key = device(1);
     let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
-    let state = reduce_scoped_space(room, &[genesis_op.clone()]).unwrap();
+    let state = reduce_scoped_space(room, std::slice::from_ref(&genesis_op)).unwrap();
 
     let bogus = build_operation(
         space_scope(room),

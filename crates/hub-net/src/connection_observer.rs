@@ -79,15 +79,10 @@ impl ConnectionObserverHook {
 }
 
 impl EndpointHooks for ConnectionObserverHook {
-    fn after_handshake<'a>(
-        &'a self,
-        connection: &'a Connection,
-    ) -> impl Future<Output = AfterHandshakeOutcome> + Send + 'a {
-        async move {
-            self.0.observe(connection);
-            // Observation capacity never changes transport admission.
-            AfterHandshakeOutcome::Accept
-        }
+    async fn after_handshake<'a>(&'a self, connection: &'a Connection) -> AfterHandshakeOutcome {
+        self.0.observe(connection);
+        // Observation capacity never changes transport admission.
+        AfterHandshakeOutcome::Accept
     }
 }
 

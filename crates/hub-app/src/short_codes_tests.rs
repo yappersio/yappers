@@ -210,9 +210,10 @@ async fn a_failed_initial_republish_retries_soon_despite_device_notifications() 
             .unwrap(),
         ResolvedShortCode::SpaceJoin { link_text: link }
     );
-    let attempts = registry.attempts.lock().unwrap();
-    assert_eq!(attempts[1] - attempts[0], super::SHORT_CODE_RETRY_INITIAL);
-    drop(attempts);
+    {
+        let attempts = registry.attempts.lock().unwrap();
+        assert_eq!(attempts[1] - attempts[0], super::SHORT_CODE_RETRY_INITIAL);
+    }
     cancel.cancel();
     task.await.unwrap();
 }

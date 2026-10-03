@@ -528,9 +528,11 @@ pub(crate) struct DeliveryManifestRefreshContext {
     failover_cursor: Arc<Mutex<PeerFailoverCursor>>,
 }
 
+type PeerFailoverIdentity = (ManifestId, Vec<([u8; 32], Option<u64>)>);
+
 #[derive(Default)]
 struct PeerFailoverCursor {
-    identity: Option<(ManifestId, Vec<([u8; 32], Option<u64>)>)>,
+    identity: Option<PeerFailoverIdentity>,
     next: usize,
 }
 

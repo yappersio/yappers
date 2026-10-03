@@ -116,6 +116,9 @@ use super::{
 };
 use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidation, StateInvalidationScope};
 
+#[cfg(test)]
+type DerivedRowSnapshot = BTreeMap<(Table, Vec<u8>), Vec<u8>>;
+
 /// The most queued items one worker transaction derives: each writes a
 /// handful of rows, a reaction's chip at most one scan of its emoji's
 /// winners on the message.
@@ -359,7 +362,7 @@ fn encode_origins(origins: &BTreeSet<RoomOperationId>) -> Vec<u8> {
 }
 
 fn decode_origins(bytes: &[u8]) -> Result<BTreeSet<RoomOperationId>, ScopedRoomError> {
-    if bytes.len() % 32 != 0 {
+    if !bytes.len().is_multiple_of(32) {
         return Err(corrupt());
     }
     bytes
@@ -1508,9 +1511,7 @@ pub(super) const DERIVED_TABLES: [Table; 5] = [
 
 /// Every row `store` holds of [`DERIVED_TABLES`].
 #[cfg(test)]
-pub(super) fn derived_rows(
-    store: &Store,
-) -> Result<BTreeMap<(Table, Vec<u8>), Vec<u8>>, ScopedRoomError> {
+pub(super) fn derived_rows(store: &Store) -> Result<DerivedRowSnapshot, ScopedRoomError> {
     let mut rows = BTreeMap::new();
     for table in DERIVED_TABLES {
         for (key, value) in

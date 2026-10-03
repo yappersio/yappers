@@ -271,7 +271,7 @@ pub enum ProfilePublicationError {
     #[error(transparent)]
     Publication(#[from] hub_store::ProfileCardPublicationError),
     #[error(transparent)]
-    ProfileCard(#[from] crate::ProfileSearchError),
+    ProfileCard(Box<crate::ProfileSearchError>),
     #[error(transparent)]
     ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
@@ -282,6 +282,12 @@ pub enum ProfilePublicationError {
     LocalDeviceMismatch,
     #[error("the profile card content type is invalid")]
     InvalidProtocolConstant,
+}
+
+impl From<crate::ProfileSearchError> for ProfilePublicationError {
+    fn from(error: crate::ProfileSearchError) -> Self {
+        Self::ProfileCard(Box::new(error))
+    }
 }
 
 #[cfg(test)]

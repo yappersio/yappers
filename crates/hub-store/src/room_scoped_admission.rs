@@ -1435,9 +1435,11 @@ fn commit_batch_in_transaction(
         // it or found it fully idempotent -- so the cache entry is ensured
         // unconditionally, and only mutated below when `is_new`.
         let generation_id = room_scoped_durable::genesis_generation_id(scope_id)?;
-        if !heads_cache.contains_key(&(scope_id, generation_id)) {
+        if let std::collections::btree_map::Entry::Vacant(entry) =
+            heads_cache.entry((scope_id, generation_id))
+        {
             let loaded = read_heads_in_write(write, scope_id, generation_id)?;
-            heads_cache.insert((scope_id, generation_id), loaded.into_iter().collect());
+            entry.insert(loaded.into_iter().collect());
         }
 
         if is_new {
@@ -2382,13 +2384,12 @@ mod tests {
         RoomOperationId::from_bytes(bytes)
     }
 
+    type ScopeGeneration = (RoomScopeId, RoomScopeGenerationId);
+    type HeadsCache = BTreeMap<ScopeGeneration, BTreeSet<RoomOperationId>>;
+
     /// Two synthetic touched scopes, the first holding one head more than
     /// the head-set bound and the second one head, each with its generation.
-    fn synthetic_heads_cache() -> (
-        (RoomScopeId, RoomScopeGenerationId),
-        (RoomScopeId, RoomScopeGenerationId),
-        BTreeMap<(RoomScopeId, RoomScopeGenerationId), BTreeSet<RoomOperationId>>,
-    ) {
+    fn synthetic_heads_cache() -> (ScopeGeneration, ScopeGeneration, HeadsCache) {
         let crowded = (
             RoomScopeId::from_bytes([1; 32]),
             RoomScopeGenerationId::from_bytes([2; 32]),

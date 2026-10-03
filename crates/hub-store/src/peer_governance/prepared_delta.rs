@@ -249,10 +249,10 @@ impl PeerGovernanceRepository<'_> {
         {
             return Err(PeerGovernanceDeltaPrepareError::InvalidScope);
         }
-        let current = pair_snapshot_in_read(&read, local_account, peer_account)
+        let current = pair_snapshot_in_read(read, local_account, peer_account)
             .map_err(map_prepare_repository_error)?;
         let refresh_exists = crate::peer_governance_refresh::refresh_exists_in_read(
-            &read,
+            read,
             local_account,
             peer_account,
         )
@@ -273,7 +273,7 @@ impl PeerGovernanceRepository<'_> {
             },
         )?;
         self.prepare_delta_from_capabilities_in_read(
-            &read,
+            read,
             local_account,
             peer_account,
             current,
@@ -324,6 +324,10 @@ impl PeerGovernanceRepository<'_> {
         )
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "explicit peer scope and expected/proposed authority"
+    )]
     fn prepare_delta_from_capabilities_in_read(
         &self,
         read: &redb::ReadTransaction,

@@ -518,10 +518,10 @@ fn rejected_candidates_and_stale_authority_have_zero_route_effect() {
 
 #[test]
 fn quota_limits_are_ordered_and_startup_audit_accepts_durable_rows() {
-    assert!(MAX_DEVICE_ROUTES_PER_ACCOUNT > 0);
-    assert!(MAX_DEVICE_ROUTES_PER_ACCOUNT <= MAX_DEVICE_ROUTES_TOTAL);
-    assert!(MAX_DEVICE_ROUTE_BYTES_PER_ACCOUNT > 0);
-    assert!(MAX_DEVICE_ROUTE_BYTES_PER_ACCOUNT <= MAX_DEVICE_ROUTE_BYTES_TOTAL);
+    const _: () = assert!(MAX_DEVICE_ROUTES_PER_ACCOUNT > 0);
+    const _: () = assert!(MAX_DEVICE_ROUTES_PER_ACCOUNT <= MAX_DEVICE_ROUTES_TOTAL);
+    const _: () = assert!(MAX_DEVICE_ROUTE_BYTES_PER_ACCOUNT > 0);
+    const _: () = assert!(MAX_DEVICE_ROUTE_BYTES_PER_ACCOUNT <= MAX_DEVICE_ROUTE_BYTES_TOTAL);
 
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new(60);

@@ -3,6 +3,10 @@
 #[cfg(test)]
 extern crate self as hub_mailbox;
 
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod test_support;
+
 mod config;
 mod health;
 mod observability;

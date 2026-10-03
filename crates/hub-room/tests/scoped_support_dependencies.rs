@@ -166,6 +166,10 @@ impl Fixture {
         .unwrap()
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "explicit signed-operation fixture fields"
+    )]
     fn operation(
         &self,
         key: &DeviceKeyBundle,

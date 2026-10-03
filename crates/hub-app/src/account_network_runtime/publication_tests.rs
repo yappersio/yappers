@@ -254,7 +254,7 @@ struct CleanedPairedContactSetup {
 
 #[cfg(windows)]
 fn drop_and_scan_paired_contact_setup(
-    setup: Box<PairedContactSetup>,
+    setup: PairedContactSetup,
 ) -> Result<CleanedPairedContactSetup, &'static str> {
     let PairedContactSetup {
         a1,
@@ -264,7 +264,7 @@ fn drop_and_scan_paired_contact_setup(
         b_account,
         pairing_markers,
         ..
-    } = *setup;
+    } = setup;
     let TestAccount {
         app: a1_app,
         _directory: a1_directory,
@@ -292,7 +292,7 @@ fn drop_and_scan_paired_contact_setup(
 
 #[cfg(windows)]
 fn finish_failed_setup(
-    setup: Box<PairedContactSetup>,
+    setup: PairedContactSetup,
     failure: &'static str,
     cleanup_failed: bool,
 ) -> &'static str {
@@ -380,7 +380,7 @@ async fn cleanup_failed_runtime(
     let Some(setup) = shutdown.setup.take() else {
         return "cleanup_setup_missing";
     };
-    if drop_and_scan_paired_contact_setup(setup).is_err() {
+    if drop_and_scan_paired_contact_setup(*setup).is_err() {
         return "cleanup_scan";
     }
     if shutdown.cleanup_failed {
@@ -568,13 +568,13 @@ async fn paired_contact_pair_prepare_phase() -> Result<Box<PairedContactPairPrep
     });
     let pending = match Box::pin(paired_contact_pair_pending_phase(Arc::clone(&setup.a2))).await {
         Ok(pending) => pending,
-        Err(code) => return Err(finish_failed_setup(setup, code, false)),
+        Err(code) => return Err(finish_failed_setup(*setup, code, false)),
     };
     let qr = match decode_pairing_qr(pending.pairing_code()) {
         Ok(qr) => qr,
         _ => {
             drop(pending);
-            return Err(finish_failed_setup(setup, "pairing_decode", false));
+            return Err(finish_failed_setup(*setup, "pairing_decode", false));
         }
     };
     setup
@@ -616,7 +616,7 @@ async fn paired_contact_pair_approve_phase(
                 .await
                 .is_err();
             return Err(finish_failed_setup(
-                setup,
+                *setup,
                 "pairing_approve",
                 cleanup_failed,
             ));
@@ -678,11 +678,11 @@ async fn paired_contact_pair_shutdown_phase(
     let shutdown =
         tokio::time::timeout(Duration::from_secs(10), (*pairing_server).shutdown()).await;
     if !matches!(shutdown, Ok(Ok(()))) {
-        return Err(finish_failed_setup(setup, "pairing_shutdown", true));
+        return Err(finish_failed_setup(*setup, "pairing_shutdown", true));
     }
     match join_result {
         Ok(()) => Ok(setup),
-        Err(code) => Err(finish_failed_setup(setup, code, cleanup_failed)),
+        Err(code) => Err(finish_failed_setup(*setup, code, cleanup_failed)),
     }
 }
 
@@ -701,8 +701,8 @@ async fn paired_contact_runtime_phase(
     let (mailbox_endpoint, mailbox_route) =
         match tokio::time::timeout(Duration::from_secs(30), paired_mailbox(190)).await {
             Ok(Ok(mailbox)) => mailbox,
-            Ok(Err(code)) => return Err(finish_failed_setup(setup, code, false)),
-            Err(_) => return Err(finish_failed_setup(setup, "mailbox_timeout", false)),
+            Ok(Err(code)) => return Err(finish_failed_setup(*setup, code, false)),
+            Err(_) => return Err(finish_failed_setup(*setup, "mailbox_timeout", false)),
         };
     let a1_server = match tokio::time::timeout(
         Duration::from_secs(30),
@@ -719,7 +719,7 @@ async fn paired_contact_runtime_phase(
             let cleanup_failed =
                 cleanup_partial_runtime(None, None, None, Some(mailbox_endpoint)).await;
             return Err(finish_failed_setup(
-                setup,
+                *setup,
                 "a1_server_start",
                 cleanup_failed,
             ));
@@ -739,7 +739,11 @@ async fn paired_contact_runtime_phase(
         _ => {
             let cleanup_failed =
                 cleanup_partial_runtime(None, Some(a1_server), None, Some(mailbox_endpoint)).await;
-            return Err(finish_failed_setup(setup, "b_server_start", cleanup_failed));
+            return Err(finish_failed_setup(
+                *setup,
+                "b_server_start",
+                cleanup_failed,
+            ));
         }
     };
     let unlocked = match tokio::time::timeout(
@@ -757,7 +761,7 @@ async fn paired_contact_runtime_phase(
                 Some(mailbox_endpoint),
             )
             .await;
-            return Err(finish_failed_setup(setup, "a2_unlock", cleanup_failed));
+            return Err(finish_failed_setup(*setup, "a2_unlock", cleanup_failed));
         }
     };
     let a2_node = match tokio::time::timeout(
@@ -775,7 +779,7 @@ async fn paired_contact_runtime_phase(
                 Some(mailbox_endpoint),
             )
             .await;
-            return Err(finish_failed_setup(setup, "a2_bind", cleanup_failed));
+            return Err(finish_failed_setup(*setup, "a2_bind", cleanup_failed));
         }
     };
     let (a2_identity, a2_device, a2_endpoint) = a2_node.into_runtime_parts();
@@ -791,7 +795,11 @@ async fn paired_contact_runtime_phase(
                     Some(mailbox_endpoint),
                 )
                 .await;
-                return Err(finish_failed_setup(setup, "runtime_config", cleanup_failed));
+                return Err(finish_failed_setup(
+                    *setup,
+                    "runtime_config",
+                    cleanup_failed,
+                ));
             }
         };
     let runtime = match AccountSyncRuntime::spawn(
@@ -816,7 +824,7 @@ async fn paired_contact_runtime_phase(
                 Some(mailbox_endpoint),
             )
             .await;
-            return Err(finish_failed_setup(setup, "runtime_spawn", cleanup_failed));
+            return Err(finish_failed_setup(*setup, "runtime_spawn", cleanup_failed));
         }
     };
     let mut snapshots = runtime.subscribe();
@@ -836,7 +844,7 @@ async fn paired_contact_runtime_phase(
             )
             .await;
             return Err(finish_failed_setup(
-                setup,
+                *setup,
                 code,
                 shutdown_failed || partial_failed,
             ));
@@ -858,7 +866,7 @@ async fn paired_contact_runtime_phase(
         )
         .await;
         return Err(finish_failed_setup(
-            setup,
+            *setup,
             "startup_invariant",
             runtime_failed || partial_failed,
         ));
@@ -1236,7 +1244,7 @@ fn finish_paired_contact_cleanup_reopen(
 ) -> Result<(), &'static str> {
     let mut shutdown = state.shutdown.take().ok_or("cleanup_state_missing")?;
     let setup = shutdown.setup.take().ok_or("cleanup_setup_missing")?;
-    let cleaned = drop_and_scan_paired_contact_setup(setup);
+    let cleaned = drop_and_scan_paired_contact_setup(*setup);
     if shutdown.cleanup_failed {
         return Err("cleanup_failed");
     }
@@ -1526,7 +1534,7 @@ async fn friend_failure_returns_receipt_and_wake_recovers_marker() {
     let relationship_invalidation = std::iter::from_fn(|| invalidations.try_recv().ok())
         .find(|event| {
             event.scopes.as_ref()
-                == &[
+                == [
                     StateInvalidationScope::AccountProjection,
                     StateInvalidationScope::NetworkRoutes,
                 ]

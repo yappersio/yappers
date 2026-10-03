@@ -382,6 +382,8 @@ impl Drop for CleanupAttemptGuard {
     }
 }
 
+// Keep each lifecycle outcome explicit; grouping fields would obscure their trace positions.
+#[allow(clippy::too_many_arguments)]
 fn lifecycle_event(
     attempt: LifecycleAttempt,
     primary_outcome: &'static str,

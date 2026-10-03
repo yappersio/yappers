@@ -352,7 +352,7 @@ mod tests {
         // Every byte is MAX_DIGIT and the key is already at the wire bound:
         // there is no same-length increment, and extending would exceed
         // ROOM_SCOPED_ORDER_KEY_BYTES.
-        let maxed_out = key(&vec![MAX_DIGIT; ROOM_SCOPED_ORDER_KEY_BYTES]);
+        let maxed_out = key(&[MAX_DIGIT; ROOM_SCOPED_ORDER_KEY_BYTES]);
         assert_eq!(maxed_out.after(), Err(OrderKeyError::BoundReached));
     }
 

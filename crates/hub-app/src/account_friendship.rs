@@ -388,7 +388,13 @@ pub enum AccountFriendControlError {
     #[error(transparent)]
     Resolution(#[from] FriendCodeResolutionError),
     #[error(transparent)]
-    Outbound(#[from] FriendControlOutboundError),
+    Outbound(Box<FriendControlOutboundError>),
+}
+
+impl From<FriendControlOutboundError> for AccountFriendControlError {
+    fn from(error: FriendControlOutboundError) -> Self {
+        Self::Outbound(Box::new(error))
+    }
 }
 
 impl AccountFriendControlError {

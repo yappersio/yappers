@@ -1028,6 +1028,8 @@ pub(crate) fn validate_item_authority(
     Ok(())
 }
 
+// Keep the exchange limits, admission permit and authority bindings explicit at this read boundary.
+#[allow(clippy::too_many_arguments)]
 async fn read_resolver_governance_pages(
     stream: &mut crate::HubBiStream,
     deadline: AuthorityExchangeDeadline,

@@ -214,9 +214,9 @@ mod tests {
             );
             let wrong_class = if payload_class == PayloadClass::INLINE {
                 PayloadClass::CONTENT_REF
-            } else if payload_class == PayloadClass::CONTENT_REF {
-                PayloadClass::INLINE
-            } else if payload_class == PayloadClass::SESSION_CONTROL {
+            } else if payload_class == PayloadClass::CONTENT_REF
+                || payload_class == PayloadClass::SESSION_CONTROL
+            {
                 PayloadClass::INLINE
             } else {
                 continue;

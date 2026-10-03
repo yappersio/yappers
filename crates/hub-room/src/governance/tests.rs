@@ -388,8 +388,8 @@ fn derive(history: &[SignedRoomScopedOperation], state: &ScopedSpaceState) -> De
         pasts.insert(operation.unsigned.operation_id, past);
     }
     let mut differences: BTreeMap<RoomOperationId, Difference> = BTreeMap::new();
-    let mut clocks: BTreeMap<RoomOperationId, Vec<(SubjectKey, BTreeMap<ChainRef, u64>)>> =
-        BTreeMap::new();
+    type SubjectClocks = Vec<(SubjectKey, BTreeMap<ChainRef, u64>)>;
+    let mut clocks: BTreeMap<RoomOperationId, SubjectClocks> = BTreeMap::new();
     // Each transfer to the ownership record it names first (plan slice S38).
     let mut froms: BTreeMap<RoomOperationId, RoomOperationId> = BTreeMap::new();
     let mut inputs = Vec::new();
@@ -643,15 +643,15 @@ fn authority_of(
         .into_iter()
         .filter(|acceptance| state.is_admitted(*acceptance))
         .collect();
-    let earlier = acceptances
+    let mut earlier = acceptances
         .iter()
         .copied()
         .filter(|acceptance| before(*acceptance));
     let latest = earlier
         .clone()
         .filter(|acceptance| state.is_effective(*acceptance))
-        .last()
-        .or_else(|| earlier.last());
+        .next_back()
+        .or_else(|| earlier.next_back());
     let incarnation = match latest.filter(|acceptance| visible(*acceptance)) {
         Some(acceptance) => acceptance,
         None if author == founder => genesis,

@@ -438,7 +438,7 @@ async fn same_account_manifest_refresh_replay_is_silent_and_idempotent() {
         octets: [127, 0, 0, 1],
         port: 41_119,
     };
-    let refreshed_route = fixture.responder_route(2, vec![refreshed_address.clone()]);
+    let refreshed_route = fixture.responder_route(2, vec![refreshed_address]);
     let (target, request, mut pages) = fixture.signed_refresh_at(
         governance.clone(),
         second_endpoint,

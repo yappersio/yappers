@@ -466,13 +466,11 @@ impl<'store> PairingBootstrapRepository<'store> {
             .pairing_catch_up()
             .get(paired.account_id())
             .map_err(|_| StoreError::IdentityInitCorrupt("invalid pending catch-up"))?
-        {
-            if evidence.request.unsigned.requester_device_id != paired.device_id()
+            && (evidence.request.unsigned.requester_device_id != paired.device_id()
                 || evidence.request.unsigned.requester_device_generation
-                    != paired.device_generation()
-            {
-                return Err(StoreError::IdentityInitConflict);
-            }
+                    != paired.device_generation())
+        {
+            return Err(StoreError::IdentityInitConflict);
         }
         Ok(())
     }

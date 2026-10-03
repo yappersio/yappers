@@ -482,7 +482,7 @@ pub enum AccountProtocolServerError {
     #[error(transparent)]
     Crypto(#[from] hub_crypto::CryptoError),
     #[error(transparent)]
-    AccountRecovery(#[from] crate::account_recovery::AccountRecoveryError),
+    AccountRecovery(Box<crate::account_recovery::AccountRecoveryError>),
     #[error(transparent)]
     DeviceBind(#[from] LocalDeviceBindError),
     #[error(transparent)]
@@ -546,6 +546,38 @@ fn run_protocol_bind_hook(
     } else {
         Err(AccountProtocolServerError::TestBindFailure)
     }
+}
+
+impl From<FriendIngressError> for AccountProtocolServerError {
+    fn from(error: FriendIngressError) -> Self {
+        Self::FriendRequest(Box::new(error))
+    }
+}
+
+impl From<crate::account_recovery::AccountRecoveryError> for AccountProtocolServerError {
+    fn from(error: crate::account_recovery::AccountRecoveryError) -> Self {
+        Self::AccountRecovery(Box::new(error))
+    }
+}
+
+impl From<FriendPacketIngressError> for AccountProtocolServerError {
+    fn from(error: FriendPacketIngressError) -> Self {
+        Self::FriendPacket(Box::new(error))
+    }
+}
+
+impl From<DeviceCatalogError> for AccountProtocolServerError {
+    fn from(error: DeviceCatalogError) -> Self {
+        Self::Catalog(Box::new(error))
+    }
+}
+
+#[cfg(not(test))]
+fn run_protocol_bind_hook(
+    _app: &HubApp,
+    _account_id: AccountId,
+) -> Result<(), AccountProtocolServerError> {
+    Ok(())
 }
 
 #[cfg(test)]
@@ -689,31 +721,5 @@ mod tests {
 
         server.shutdown().await.unwrap();
         client_node.endpoint().close().await;
-    }
-}
-
-#[cfg(not(test))]
-fn run_protocol_bind_hook(
-    _app: &HubApp,
-    _account_id: AccountId,
-) -> Result<(), AccountProtocolServerError> {
-    Ok(())
-}
-
-impl From<FriendIngressError> for AccountProtocolServerError {
-    fn from(error: FriendIngressError) -> Self {
-        Self::FriendRequest(Box::new(error))
-    }
-}
-
-impl From<FriendPacketIngressError> for AccountProtocolServerError {
-    fn from(error: FriendPacketIngressError) -> Self {
-        Self::FriendPacket(Box::new(error))
-    }
-}
-
-impl From<DeviceCatalogError> for AccountProtocolServerError {
-    fn from(error: DeviceCatalogError) -> Self {
-        Self::Catalog(Box::new(error))
     }
 }

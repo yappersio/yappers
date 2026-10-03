@@ -450,10 +450,10 @@ impl DmCallRuntime {
     fn detach(&self, attachment: u64) {
         let detached = {
             let mut state = self.state();
-            if !state
+            if state
                 .transport
                 .as_ref()
-                .is_some_and(|(attached, _)| *attached == attachment)
+                .is_none_or(|(attached, _)| *attached != attachment)
             {
                 return;
             }
@@ -633,10 +633,10 @@ impl DmCallUseCases {
         {
             let mut state = self.runtime().state();
             self.require_free_slot(&state)?;
-            if !state
+            if state
                 .transport
                 .as_ref()
-                .is_some_and(|(current, _)| *current == attachment)
+                .is_none_or(|(current, _)| *current != attachment)
             {
                 return Err(DmCallError::NetworkUnavailable);
             }
@@ -843,10 +843,10 @@ fn incoming_ring(
     };
     let receiver = {
         let mut state = runtime.state();
-        if !state
+        if state
             .transport
             .as_ref()
-            .is_some_and(|(current, _)| *current == owner.attachment)
+            .is_none_or(|(current, _)| *current != owner.attachment)
         {
             drop(state);
             drop(session);

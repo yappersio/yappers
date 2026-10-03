@@ -104,7 +104,7 @@ fn mime_type(media_type: &str) -> Option<&'static str> {
 
 fn type_from_prefix(bytes: &[u8]) -> &'static str {
     if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
-        if bytes.len() % 2 != 0 {
+        if !bytes.len().is_multiple_of(2) {
             return "unknown";
         }
         let little = bytes.starts_with(b"\xff\xfe");
@@ -240,13 +240,12 @@ fn image_header_is_bounded(bytes: &[u8]) -> (bool, bool) {
         let mut limits = Limits::default();
         limits.max_alloc = Some(MAX_IMAGE_DECODE_BYTES);
         reader.limits(limits);
-        if let Ok((width, height)) = reader.into_dimensions() {
-            if u64::from(width) * u64::from(height) > ATTACHMENT_IMAGE_PREVIEW_MAX_PIXELS
+        if let Ok((width, height)) = reader.into_dimensions()
+            && (u64::from(width) * u64::from(height) > ATTACHMENT_IMAGE_PREVIEW_MAX_PIXELS
                 || width > 32768
-                || height > 32768
-            {
-                return (false, true);
-            }
+                || height > 32768)
+        {
+            return (false, true);
         }
     }
     let mut limits = Limits::default();

@@ -120,10 +120,10 @@ pub(super) fn lookup_indexed_receipt_evidence(
         .map_err(StoreError::from)?
         .map(|value| decode_indexed_receipt(value.value()))
         .transpose()?;
-    if let Some(indexed) = indexed.as_ref() {
-        if derive_envelope_commitment(envelope)? != indexed.envelope_commitment {
-            return Err(InboxStoreError::PacketConflict);
-        }
+    if let Some(indexed) = indexed.as_ref()
+        && derive_envelope_commitment(envelope)? != indexed.envelope_commitment
+    {
+        return Err(InboxStoreError::PacketConflict);
     }
     Ok(indexed)
 }

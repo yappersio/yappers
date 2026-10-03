@@ -110,7 +110,7 @@ fn play(drift: f64, frames: u64, talk: &[std::ops::Range<u64>]) -> Playback {
     for tick in 0..frames * WORKER_TICKS_PER_FRAME {
         let index = tick / WORKER_TICKS_PER_FRAME;
         // Every third frame reaches the worker one tick late.
-        let due = index * WORKER_TICKS_PER_FRAME + u64::from(index % 3 == 0);
+        let due = index * WORKER_TICKS_PER_FRAME + u64::from(index.is_multiple_of(3));
         if tick == due
             && let Some(spurt) = talk.iter().find(|spurt| spurt.contains(&index))
         {
@@ -162,7 +162,7 @@ fn playback_steers_the_device_queue_to_its_target_at_44_1_khz_despite_clock_drif
     const FRAMES: u64 = 600;
     let target = 1_323.0;
     for drift in [1.002, 0.998] {
-        let playback = play(drift, FRAMES, &[0..FRAMES]);
+        let playback = play(drift, FRAMES, std::slice::from_ref(&(0..FRAMES)));
         assert!(
             playback.dry_ticks.is_empty(),
             "drift {drift}: the device ran dry at ticks {:?}",

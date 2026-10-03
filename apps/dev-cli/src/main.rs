@@ -61,7 +61,7 @@ enum Command {
     /// the kit's local relay.
     G4 {
         #[command(subcommand)]
-        command: G4Command,
+        command: Box<G4Command>,
     },
 }
 
@@ -155,7 +155,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             if output.is_json() {
                 return Err("g4 does not support --json".into());
             }
-            Box::pin(commands::g4::run(command)).await?;
+            Box::pin(commands::g4::run(*command)).await?;
         }
     }
 

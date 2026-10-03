@@ -704,23 +704,23 @@ fn prepare_artifact_authority(
     });
     let mut retained: Vec<ArtifactAuthorityEvidenceSource> = Vec::new();
     for source in sources {
-        if let Some(existing) = retained.last_mut() {
-            if existing.commitment() == source.commitment() {
-                if existing.closure.iter().ne(source.closure.iter()) {
-                    return Err(ArtifactAuthorityShapeError::CommitmentMismatch);
-                }
-                match (
-                    &existing.inline_manifest_proof,
-                    &source.inline_manifest_proof,
-                ) {
-                    (Some(left), Some(right)) if left != right => {
-                        return Err(ArtifactAuthorityShapeError::InvalidInlineProof);
-                    }
-                    (None, Some(proof)) => existing.inline_manifest_proof = Some(proof.clone()),
-                    _ => {}
-                }
-                continue;
+        if let Some(existing) = retained.last_mut()
+            && existing.commitment() == source.commitment()
+        {
+            if existing.closure.iter().ne(source.closure.iter()) {
+                return Err(ArtifactAuthorityShapeError::CommitmentMismatch);
             }
+            match (
+                &existing.inline_manifest_proof,
+                &source.inline_manifest_proof,
+            ) {
+                (Some(left), Some(right)) if left != right => {
+                    return Err(ArtifactAuthorityShapeError::InvalidInlineProof);
+                }
+                (None, Some(proof)) => existing.inline_manifest_proof = Some(proof.clone()),
+                _ => {}
+            }
+            continue;
         }
         retained.push(source);
     }

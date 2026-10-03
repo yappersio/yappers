@@ -2115,7 +2115,7 @@ impl RepairSession {
                 chain,
                 topic,
                 position,
-                advertised(*gap),
+                advertised(gap),
                 arriving(&gap.operation_id),
             ));
         }

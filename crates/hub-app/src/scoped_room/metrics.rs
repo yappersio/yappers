@@ -281,20 +281,15 @@ impl PhaseSnapshot {
     }
 }
 
-/// One zeroed [`Counter`] used to seed [`COUNTERS`]: a `const` (not a
-/// `Copy` value) so the repeat expression below is legal despite
-/// [`AtomicU64`] not implementing `Copy` -- the compiler evaluates this
-/// `const` fresh at each of the [`PHASE_COUNT`] positions rather than copying
-/// a single runtime value.
-const ZEROED_COUNTER: Counter = Counter {
-    calls: AtomicU64::new(0),
-    total_nanos: AtomicU64::new(0),
-    max_nanos: AtomicU64::new(0),
-};
-
 /// The process-wide registry itself, indexed by [`Phase::index`]. See this
 /// module's own top doc for why every B1 test must run alone against it.
-static COUNTERS: [Counter; PHASE_COUNT] = [ZEROED_COUNTER; PHASE_COUNT];
+static COUNTERS: [Counter; PHASE_COUNT] = [const {
+    Counter {
+        calls: AtomicU64::new(0),
+        total_nanos: AtomicU64::new(0),
+        max_nanos: AtomicU64::new(0),
+    }
+}; PHASE_COUNT];
 
 /// An RAII guard that records its own lifetime against `phase` when dropped
 /// -- including on an early `?`-return or a panic unwind out of its own

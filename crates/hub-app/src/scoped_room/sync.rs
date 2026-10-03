@@ -175,14 +175,14 @@
 //!    droppable live class, never the gossip control class (see
 //!    `space_presence`'s module doc).
 //! 10. **Member names (plan slice S47b, ADR 0039):** every session also
-//!    greets its peer, once the peer reads the Space topic, with this
-//!    device's signed member profile card and, when it misses cards, a
-//!    `MemberProfilesRequest` ([`member_profiles::SessionMemberProfiles`]). A
-//!    `MemberProfiles` card is verified and stored before it is forwarded;
-//!    a request is answered once per session. Both travel on the droppable
-//!    live class (see `member_profiles`'s module doc).
+//!     greets its peer, once the peer reads the Space topic, with this
+//!     device's signed member profile card and, when it misses cards, a
+//!     `MemberProfilesRequest` ([`member_profiles::SessionMemberProfiles`]). A
+//!     `MemberProfiles` card is verified and stored before it is forwarded;
+//!     a request is answered once per session. Both travel on the droppable
+//!     live class (see `member_profiles`'s module doc).
 //! 11. **Topic pulls (ADR 0055 plan slice S46g, the S46 design's section
-//!    6.1):** see "Topic pulls" below.
+//!     6.1):** see "Topic pulls" below.
 //!
 //! ## Topic pulls
 //!
@@ -1445,6 +1445,8 @@ fn spawn_frame_reader(
 /// the [`SCOPED_SYNC_LOOP_STEP_TIMEOUT`]-bounded `select!` and matched on
 /// *outside* it, so every `return`/error path below runs unconditionally
 /// rather than racing the timeout a second time.
+// The hot select loop moves its bounded received frame inline without a heap allocation per step.
+#[allow(clippy::large_enum_variant)]
 enum LoopStep {
     Cancelled,
     LinkClosed(ScopedLinkClosed),
@@ -1476,6 +1478,8 @@ enum LoopStep {
 /// (ADR 0055 plan slices M11c and M11d) before the body runs -- before the
 /// loop reads a frame, so the topics its peer may read are known first --
 /// and leaves it once its queue is gone.
+// Keep this session's authenticated identity, transport ownership and command channel explicit.
+#[allow(clippy::too_many_arguments)]
 async fn run_scoped_sync_loop(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -1548,10 +1552,10 @@ async fn run_scoped_sync_loop(
         Err(error) => (None, Err(error)),
     };
 
-    if let Err(ref error) = result {
-        if let Some(code) = close_code_for(error) {
-            queue.enqueue_close(code);
-        }
+    if let Err(ref error) = result
+        && let Some(code) = close_code_for(error)
+    {
+        queue.enqueue_close(code);
     }
     // `run_scoped_sync_loop_body` and everything it called only ever
     // borrowed `queue`, never cloned it (there is nothing to clone: this
@@ -1568,6 +1572,8 @@ async fn run_scoped_sync_loop(
     result
 }
 
+// Session services and their borrowed queues remain explicit at the loop boundary.
+#[allow(clippy::too_many_arguments)]
 async fn run_scoped_sync_loop_body(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -1852,6 +1858,8 @@ async fn run_scoped_sync_loop_body(
     }
 }
 
+// Each frame handler receives the authenticated peer and independent per-session budgets/services.
+#[allow(clippy::too_many_arguments)]
 async fn handle_inbound_frame(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -2950,6 +2958,8 @@ fn send_all_digests(
 /// room once it caught up on every topic a loss waits for
 /// ([`super::ScopedRoomUseCases::complete_caught_up_device_losses`]), a
 /// failure logged, never ending the session.
+// Keep peer knowledge, delivery and gossip budgets explicit for this authenticated digest.
+#[allow(clippy::too_many_arguments)]
 async fn handle_heads_digest(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -4013,7 +4023,7 @@ fn serve_topic_pull(
     )
 }
 
-//// ADR 0055 plan slice S46g: where a served pull goes on after on each chain
+/// ADR 0055 plan slice S46g: where a served pull goes on after on each chain
 /// its requester names: its tip, unless this side holds another operation at
 /// that position of the lane chain -- a fork -- where it goes on
 /// [`SCOPED_SYNC_PULL_FORK_BACKTRACK`] positions below it, where their
@@ -6471,6 +6481,8 @@ pub(super) struct InboundOpsPushOutcome {
 /// round trip per round. PB-A: test-only, admitting on the calling thread; a
 /// session admits off the async workers ([`process_inbound_push_off_workers`]).
 #[cfg(test)]
+// The test adapter preserves the production peer, chase budget and two independent read predicates.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn process_inbound_ops_push(
     app: &Arc<HubApp>,
     room_id: RoomId,

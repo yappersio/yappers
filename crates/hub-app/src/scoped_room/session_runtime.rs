@@ -966,6 +966,8 @@ pub enum ScopedJoinLinkRedemptionError {
 /// and must stay the *only* mutator of it -- exactly why the module doc's
 /// "Invite redemption" insists this command runs inside the loop, not
 /// beside it.
+// Commands move admitted protocol values through the existing queue without per-value boxing.
+#[allow(clippy::large_enum_variant)]
 enum RuntimeCommand {
     RedeemInvite {
         ticket: ScopedInviteTicket,
@@ -1635,10 +1637,10 @@ const fn slot_key(slot: &SessionSlot) -> SessionKey {
 }
 
 /// A live session toward `key`, with any of its devices.
-fn live_session<'a>(
-    sessions: &'a BTreeMap<SessionSlot, SessionEntry>,
+fn live_session(
+    sessions: &BTreeMap<SessionSlot, SessionEntry>,
     key: SessionKey,
-) -> Option<&'a SessionEntry> {
+) -> Option<&SessionEntry> {
     sessions
         .iter()
         .find(|(slot, entry)| slot_key(slot) == key && !entry.handle.is_finished())
@@ -3467,9 +3469,9 @@ fn reconcile_targets(
     let idle = |key: &SessionKey| {
         !sessions.contains(key)
             && !in_flight.contains(key)
-            && !retries
+            && retries
                 .get(key)
-                .is_some_and(|retry| retry.next_attempt_at > now)
+                .is_none_or(|retry| retry.next_attempt_at <= now)
     };
     let mut ring: Option<Vec<DeviceId>> = None;
     let mut known = BTreeSet::new();
@@ -3862,9 +3864,9 @@ async fn rotate_sessions(
                     && !blocked.contains(peer_account_id)
                     && live_session(&*sessions, key).is_none()
                     && !in_flight.contains(&key)
-                    && !retries
+                    && retries
                         .get(&key)
-                        .is_some_and(|retry| retry.next_attempt_at > now)
+                        .is_none_or(|retry| retry.next_attempt_at <= now)
             })
             .collect();
         shuffle_randomly(&mut newcomers);
@@ -4549,9 +4551,7 @@ async fn run_inbound_accept_inner(
     directory: SharedDirectory,
     first_stream_deadline: Duration,
 ) -> Option<InboundEstablished> {
-    let Some(now_ms) = current_time_ms() else {
-        return None;
-    };
+    let now_ms = current_time_ms()?;
     let session = match super::session::scoped_session_accept_with_first_stream_deadline(
         &app,
         Arc::clone(&link),

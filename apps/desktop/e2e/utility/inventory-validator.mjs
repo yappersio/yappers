@@ -14,7 +14,7 @@ const allowed = {
   phase002Invariant: new Set(["preserve-modal-session-focus", "preserve-utility-slot-focus", "preserve-canvas-geometry", "preserve-message-anchoring", "no-modal-contract"]),
 };
 const discovery = {
-  modal: { extensions: [".tsx"], pattern: /aria-modal\s*=\s*"true"/g, marker: 'aria-modal="true"' },
+  modal: { extensions: [".tsx"], pattern: /aria-modal\s*=\s*(?:"true"|\{[^}]+\})/g },
   "floating-portal": {
     extensions: [".tsx"],
     pattern: /<\s*FloatingPortal(?:\s[^>]*)?>/g,
@@ -30,7 +30,9 @@ const requiredExceptions = [
   ["modal.command", "src/app/command/CommandSurface.tsx", "export function CommandSurface"],
   ["exception.recovery-gate", "src/features/recovery/AccountRecoveryGate.tsx", "export function AccountRecoveryGate"],
   ["portal.canvas-drag-ghost", "src/features/messages/canvas/CanvasViewport.tsx", 'data-part="drag-ghost"'],
-  ["exception.onboarding-handoff", "src/features/onboarding/visual/OnboardingHandoff.tsx", "className=\"onboarding-handoff\""],
+  // P10 replaced OnboardingHandoff with the portal director's HandoffHost;
+  // it still owns the cover and must never be treated as a generic dialog.
+  ["exception.onboarding-handoff", "src/features/onboarding/visual/HandoffHost.tsx", '<OnboardingStage role="handoff">'],
   ["portal.hub-menu", "src/shared/ui/primitive/HubMenu.tsx", "export function HubMenu"],
 ];
 
@@ -47,8 +49,15 @@ export async function validateInventory(candidate = undefined, sourceOverrides =
     else ids.add(entry.id);
     for (const field of Object.keys(allowed)) if (!allowed[field].has(entry[field])) errors.push(`${at}: invalid ${field}`);
     if (entry.descriptorKind !== null && typeof entry.descriptorKind !== "string") errors.push(`${at}: invalid descriptorKind`);
-    if (typeof entry.targetPrimitive !== "string" || !Array.isArray(entry.styleOwners) || !Array.isArray(entry.nonGoals) || !Array.isArray(entry.coverage)) errors.push(`${at}: invalid required field`);
+    if (typeof entry.targetPrimitive !== "string" || !Array.isArray(entry.styleOwners) || !Array.isArray(entry.nonGoals) || !Array.isArray(entry.coverage) || !Array.isArray(entry.sourceMarkers) || entry.sourceMarkers.length === 0) errors.push(`${at}: invalid required field`);
     await requireMarker(entry.sourceComponent, ".", `${at}.sourceComponent`, errors, sourceOverrides);
+    for (const marker of entry.sourceMarkers ?? []) {
+      if (typeof marker !== "string" || marker.trim() === "") {
+        errors.push(`${at}.sourceMarkers: invalid source marker`);
+        continue;
+      }
+      await requireMarker(entry.sourceComponent, marker, `${at}.sourceMarkers`, errors, sourceOverrides);
+    }
     for (const owner of entry.styleOwners ?? []) await requireMarker(owner, ".", `${at}.styleOwners`, errors, sourceOverrides);
     for (const coverage of entry.coverage ?? []) {
       if (!Array.isArray(coverage) || coverage.length !== 4 || discovery[coverage[0]] === undefined || !Number.isInteger(coverage[3]) || coverage[3] < 1) {
@@ -68,15 +77,11 @@ export async function validateInventory(candidate = undefined, sourceOverrides =
     else await requireMarker(source, marker, `required exception ${id}`, errors, sourceOverrides);
   }
   const contentSettings = (inventory.entries ?? []).find((entry) => entry.id === "scroll.content-settings");
-  if (contentSettings?.targetPrimitive !== "DeadStyleCleanupCandidate" || contentSettings.scrollOwner !== null) errors.push("content settings dead overflow classification drift");
-  await requireCssDeclaration(
-    "src/styles/features/content-settings.css",
-    ".content-contribution-section .content-settings-form",
-    /overflow\s*:\s*visible\s*;/,
-    "content settings override rule drift",
-    errors,
-    sourceOverrides,
-  );
+  if (contentSettings?.targetPrimitive !== "SettingsPage" || contentSettings.scrollOwner !== null) errors.push("content settings shared page classification drift");
+  await requireMarker(contentSettings?.sourceComponent, "<SettingsPage", "content settings shared page", errors, sourceOverrides);
+  // P1 removed the dead local overflow owner. Reintroducing any rule here
+  // would create a second owner beside the shared settings page.
+  if (stripComments(await readSource("src/styles/features/content-settings.css", sourceOverrides)).trim() !== "") errors.push("content settings retired style drift");
   const actual = await discoverProductionMarkers(sourceOverrides);
   for (const [key, count] of actual) if (declared.get(key) !== count) errors.push(`coverage drift: ${formatKey(key)} expected ${count}, inventoried ${declared.get(key) ?? 0}`);
   for (const [key, count] of declared) if (actual.get(key) !== count) errors.push(`stale coverage: ${formatKey(key)} inventoried ${count}, found ${actual.get(key) ?? 0}`);
@@ -113,18 +118,6 @@ async function discoverProductionMarkers(sourceOverrides) {
     }
   }
   return found;
-}
-
-async function requireCssDeclaration(relativePath, selector, declaration, label, errors, sourceOverrides) {
-  try {
-    const source = stripComments(await readSource(relativePath, sourceOverrides));
-    const rule = [...source.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(
-      (match) => normalizeSyntax(match[1]) === normalizeSyntax(selector),
-    );
-    if (rule === undefined || !declaration.test(rule[2])) errors.push(label);
-  } catch {
-    errors.push(`${label}: path missing ${relativePath}`);
-  }
 }
 
 async function validateDescriptorKinds(entries, errors, sourceOverrides) {

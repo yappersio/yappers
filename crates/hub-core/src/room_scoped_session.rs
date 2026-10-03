@@ -639,7 +639,7 @@ impl RoomScopedAttachmentPermitRefusal {
 
     pub const fn from_code(code: u16) -> Result<Self, RoomScopedSessionShapeError> {
         match code {
-            1 | 2 | 3 | 4 => Ok(Self(code)),
+            1..=4 => Ok(Self(code)),
             _ => Err(RoomScopedSessionShapeError::UnknownAttachmentPermitRefusal),
         }
     }
@@ -789,7 +789,7 @@ impl RoomScopedJoinLinkRefusal {
 
     pub const fn from_code(code: u16) -> Result<Self, RoomScopedSessionShapeError> {
         match code {
-            1 | 2 | 3 | 4 => Ok(Self(code)),
+            1..=4 => Ok(Self(code)),
             _ => Err(RoomScopedSessionShapeError::UnknownJoinLinkRefusal),
         }
     }
@@ -814,6 +814,8 @@ impl<'de> Deserialize<'de> for RoomScopedJoinLinkRefusal {
 /// reason. Manually tagged, the same shape [`RoomScopedAttachmentPermitResult`]
 /// already uses for its own "value, unit, or typed refusal" carrier.
 #[derive(Clone, Debug, PartialEq, Eq)]
+// Keep the signed protocol value inline rather than allocating for each issued invite.
+#[allow(clippy::large_enum_variant)]
 pub enum RoomScopedJoinLinkResult {
     /// A targeted `TARGET_INVITE_CREATED` operation naming the requester,
     /// signed by the issuing device's own account. The receiver must verify
@@ -1234,6 +1236,8 @@ impl RoomScopedTopicPull {
 /// are never relied on -- the manual tagged-tuple encoding below matches the
 /// one `room_scoped_support_fetch`'s request/response kinds already use.
 #[derive(Clone, Debug, PartialEq, Eq)]
+// Session carriers stay inline; boxing would allocate for bounded protocol responses.
+#[allow(clippy::large_enum_variant)]
 pub enum RoomScopedFrameKind {
     Heads {
         scope: RoomScopeIdBody,

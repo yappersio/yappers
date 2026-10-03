@@ -267,6 +267,6 @@ mod tests {
         );
         assert_eq!(OPAQUE_INBOX_PACKETS, 10_000 - RESERVED_TYPED_ROWS);
         assert_eq!(OPAQUE_INBOX_BYTES, MAX_INBOX_BYTES - RESERVED_TYPED_BYTES);
-        assert!(RESERVED_TYPED_BYTES < MAX_INBOX_BYTES);
+        const _: () = assert!(RESERVED_TYPED_BYTES < MAX_INBOX_BYTES);
     }
 }

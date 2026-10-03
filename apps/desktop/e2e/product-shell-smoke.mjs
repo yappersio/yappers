@@ -30,7 +30,15 @@ import { captureHomePeopleVisualEvidence } from "./home-people-visual-evidence.m
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
-const artifacts = path.join(repoRoot, "target", "desktop-ui-shell-smoke");
+const artifacts = process.env.HUB_UI_SHELL_ARTIFACTS
+  ? path.resolve(repoRoot, process.env.HUB_UI_SHELL_ARTIFACTS)
+  : path.join(repoRoot, "target", "desktop-ui-shell-smoke");
+// This directory is recursively cleared below; keep both paths inside target.
+const artifactsRelative = path.relative(path.join(repoRoot, "target"), artifacts);
+assert.ok(
+  artifactsRelative !== "" && !artifactsRelative.startsWith("..") && !path.isAbsolute(artifactsRelative),
+  "UI shell artifacts must be a subdirectory of target",
+);
 const port = 1432;
 const url = `http://127.0.0.1:${port}`;
 const vite = path.join(desktopDir, "node_modules", "vite", "bin", "vite.js");
@@ -46,6 +54,21 @@ try {
   await mkdir(artifacts, { recursive: true });
   await runVisualSystemAudit({ desktopDir, artifacts });
   browser = await launchBrowser();
+  // Guard every context, including those opened by the evidence helpers,
+  // before its first page or navigation. The fixture never needs the Internet.
+  const newContext = browser.newContext.bind(browser);
+  browser.newContext = async (options) => {
+    const context = await newContext({ ...options, serviceWorkers: "block" });
+    const loopback = (target) => ["127.0.0.1", "localhost", "[::1]"].includes(new URL(target).hostname);
+    await context.route("**/*", (route) =>
+      loopback(route.request().url()) ? route.continue() : route.abort("blockedbyclient"),
+    );
+    await context.routeWebSocket("**/*", (socket) => {
+      if (loopback(socket.url())) socket.connectToServer();
+      else socket.close();
+    });
+    return context;
+  };
   const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 800 } });
   await context.addInitScript(installTauriMock, mockState());
   const page = await context.newPage();

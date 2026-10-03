@@ -92,6 +92,8 @@ pub(crate) async fn resolve_friend_code_on_endpoint(
     Ok(ResolvedFriendCode { imported })
 }
 
+// Keep both accounts, exact device route and current authority seal explicit at resolver admission.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn refresh_accepted_contact_from_resolver(
     app: &HubApp,
     endpoint: &IrohEndpoint,

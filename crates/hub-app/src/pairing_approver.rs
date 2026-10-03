@@ -154,9 +154,11 @@ impl PairingApproverServer {
                     tokio::time::sleep(BOOTSTRAP_RETRY_DELAY).await;
                 }
                 Err(error) if retryable_bootstrap_error(&error) => {
-                    break Err(PairingApproverError::BootstrapRetriesExhausted(error));
+                    break Err(PairingApproverError::BootstrapRetriesExhausted(Box::new(
+                        error,
+                    )));
                 }
-                Err(error) => break Err(PairingApproverError::Approval(error)),
+                Err(error) => break Err(error.into()),
             }
         };
         let report = match report_result {
@@ -228,7 +230,7 @@ pub enum PairingApproverError {
     #[error("pairing service failed to shut down")]
     RouterShutdown,
     #[error("pairing bootstrap retries exhausted: {0}")]
-    BootstrapRetriesExhausted(PairingApprovalError),
+    BootstrapRetriesExhausted(Box<PairingApprovalError>),
     #[error("pairing authorization worker failed")]
     BlockingTask,
     #[error(transparent)]
@@ -246,7 +248,7 @@ pub enum PairingApproverError {
     #[error(transparent)]
     PairingClient(#[from] PairingClientError),
     #[error(transparent)]
-    Approval(#[from] PairingApprovalError),
+    Approval(Box<PairingApprovalError>),
     #[error(transparent)]
     DeviceCatalog(Box<DeviceCatalogError>),
     #[error(transparent)]
@@ -255,4 +257,10 @@ pub enum PairingApproverError {
     RouterBuild(#[from] HubRouterBuildError),
     #[error(transparent)]
     Crypto(#[from] CryptoError),
+}
+
+impl From<PairingApprovalError> for PairingApproverError {
+    fn from(error: PairingApprovalError) -> Self {
+        Self::Approval(Box::new(error))
+    }
 }

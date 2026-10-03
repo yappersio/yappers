@@ -176,16 +176,18 @@ impl ScopedRoomUseCases {
     ) -> Result<Option<u64>, ScopedProjectionError> {
         let (window, _) = self.timeline_scan(room_id, channel.channel_id, history, None, 100)?;
         for (_, operation_id) in window.into_iter().rev() {
-            if !views.contains_key(&operation_id) {
-                views.insert(
+            if let std::collections::hash_map::Entry::Vacant(entry) = views.entry(operation_id) {
+                entry.insert(self.scoped_message_view(
+                    device,
+                    room_id,
+                    channel.channel_id,
                     operation_id,
-                    self.scoped_message_view(device, room_id, channel.channel_id, operation_id)?,
-                );
+                )?);
             }
-            if let Some(view) = &views[&operation_id] {
-                if !matches!(view.content, ScopedMessageContent::Deleted) {
-                    return Ok(Some(view.created_at_ms));
-                }
+            if let Some(view) = &views[&operation_id]
+                && !matches!(view.content, ScopedMessageContent::Deleted)
+            {
+                return Ok(Some(view.created_at_ms));
             }
         }
         Ok(None)

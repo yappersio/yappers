@@ -1317,13 +1317,15 @@ impl ScopedRoomUseCases {
             #[cfg(test)]
             drop(_checks_timer);
 
-            if !resolved_authorities.contains_key(&author_account_id) {
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                resolved_authorities.entry(author_account_id)
+            {
                 #[cfg(test)]
                 let _authority_timer =
                     super::metrics::Timer::start(super::metrics::Phase::ResolveAuthority);
                 match self.resolve_authority(room_id, author_account_id) {
                     Ok(authority) => {
-                        resolved_authorities.insert(author_account_id, authority);
+                        entry.insert(authority);
                     }
                     Err(ScopedRoomError::AuthorityUnavailable { .. }) => {
                         report.pending.push(ScopedAdmissionPending {
@@ -1342,7 +1344,7 @@ impl ScopedRoomUseCases {
                 .get(&author_account_id)
                 .expect("just resolved or already cached above");
 
-            if !tokens.contains_key(&operation_id) {
+            if let std::collections::btree_map::Entry::Vacant(entry) = tokens.entry(operation_id) {
                 let record = RoomScopedSupportOperation {
                     version: WireVersion::new(),
                     scope,
@@ -1359,7 +1361,7 @@ impl ScopedRoomUseCases {
                         });
                 match verified {
                     Ok(token) => {
-                        tokens.insert(operation_id, token);
+                        entry.insert(token);
                     }
                     // ADR 0055 plan slice S37b: the named manifest may belong
                     // to a newer authority of the author's account. Plan

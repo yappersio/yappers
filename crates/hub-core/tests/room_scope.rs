@@ -223,7 +223,7 @@ fn scope_decoder_rejects_unknown_noncanonical_and_oversized_bodies() {
         Err(CanonicalWireError::NonCanonical)
     ));
     assert!(matches!(
-        decode_canonical_body::<RoomScopeIdBody>(&vec![0; ROOM_SCOPE_BODY_BYTES + 1]),
+        decode_canonical_body::<RoomScopeIdBody>(&[0; ROOM_SCOPE_BODY_BYTES + 1]),
         Err(CanonicalWireError::BodyTooLarge { .. })
     ));
     let generation_oversize = vec![0; ROOM_SCOPE_GENERATION_BODY_BYTES + 1];

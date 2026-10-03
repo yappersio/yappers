@@ -131,11 +131,17 @@ pub enum AccountShortCodeError {
     #[error(transparent)]
     Network(#[from] AccountNetworkSupervisorError),
     #[error(transparent)]
-    Friend(#[from] AccountFriendControlError),
+    Friend(Box<AccountFriendControlError>),
     #[error(transparent)]
     Scoped(#[from] ScopedRoomError),
     #[error("the Space member shares no friend code")]
     MemberHasNoFriendCode,
     #[error("the Space member's friend code stands for another account")]
     MemberCodeMismatch,
+}
+
+impl From<AccountFriendControlError> for AccountShortCodeError {
+    fn from(error: AccountFriendControlError) -> Self {
+        Self::Friend(Box::new(error))
+    }
 }

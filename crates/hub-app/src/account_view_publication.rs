@@ -58,11 +58,23 @@ pub(crate) struct PreparedAccountViewPublication {
 #[derive(Debug, thiserror::Error)]
 pub enum PrepareAcceptedArtifactIngressError {
     #[error(transparent)]
-    Store(#[from] hub_store::PreparedAcceptedArtifactIngressError),
+    Store(Box<hub_store::PreparedAcceptedArtifactIngressError>),
     #[error(transparent)]
     Evidence(#[from] AccountViewEvidenceStoreError),
     #[error(transparent)]
-    Publication(#[from] AccountViewPublicationError),
+    Publication(Box<AccountViewPublicationError>),
+}
+
+impl From<hub_store::PreparedAcceptedArtifactIngressError> for PrepareAcceptedArtifactIngressError {
+    fn from(error: hub_store::PreparedAcceptedArtifactIngressError) -> Self {
+        Self::Store(Box::new(error))
+    }
+}
+
+impl From<AccountViewPublicationError> for PrepareAcceptedArtifactIngressError {
+    fn from(error: AccountViewPublicationError) -> Self {
+        Self::Publication(Box::new(error))
+    }
 }
 
 impl HubApp {

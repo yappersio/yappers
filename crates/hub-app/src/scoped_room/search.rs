@@ -80,6 +80,7 @@ use super::{
 /// convention [`super::projection::MAX_SCOPED_MESSAGE_PAGE_MESSAGES`]'s own
 /// clamp at [`super::projection::ScopedRoomUseCases::messages`] uses.
 pub const MAX_SCOPED_MESSAGE_SEARCH_PAGE_RESULTS: usize = 50;
+type SearchCandidatePage = (Vec<ScopedMessageView>, Option<(u64, RoomOperationId)>);
 
 /// Candidates a single [`ScopedRoomUseCases::search_messages`] call may
 /// open and inspect, matching [`crate::rooms::search`]'s own
@@ -408,7 +409,7 @@ pub(super) fn scan_search_candidates(
     limit: usize,
     normalized_query: &str,
     mut open: impl FnMut(RoomOperationId) -> Result<Option<ScopedMessageView>, ScopedProjectionError>,
-) -> Result<(Vec<ScopedMessageView>, Option<(u64, RoomOperationId)>), ScopedProjectionError> {
+) -> Result<SearchCandidatePage, ScopedProjectionError> {
     let mut inspected = 0_usize;
     let mut normalized_bytes = 0_usize;
     let mut results = Vec::new();

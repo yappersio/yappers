@@ -184,10 +184,10 @@ impl RoomScopedOperationIdBody {
                 }
             }
             RoomScopeKind::CHANNEL_AUTHORITY | RoomScopeKind::WRITER_LANE => {
-                if let Some(channel) = &self.authority.channel_proof {
-                    if channel.scope.channel_id != self.scope.channel_id {
-                        return Err(RoomScopedOperationShapeError::InvalidScope);
-                    }
+                if let Some(channel) = &self.authority.channel_proof
+                    && channel.scope.channel_id != self.scope.channel_id
+                {
+                    return Err(RoomScopedOperationShapeError::InvalidScope);
                 }
                 // A writer lane belongs to its author's membership
                 // incarnation (ADR 0055 owner decision 31): a Space-scope

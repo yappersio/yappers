@@ -51,6 +51,8 @@ impl<'app> PairingCatchUpUseCases<'app> {
         }
     }
 
+    // Pairing keeps session, authenticated destination, local proof and fetched catalog explicit.
+    #[allow(clippy::too_many_arguments)]
     pub async fn complete<E: EntropySource>(
         &self,
         session_id: hub_core::ids::PairingSessionId,
@@ -91,6 +93,8 @@ impl<'app> PairingCatchUpUseCases<'app> {
         result
     }
 
+    // The authority-based entry preserves the same independent session and catalog bindings.
+    #[allow(clippy::too_many_arguments)]
     pub async fn complete_with_authority<E: EntropySource>(
         &self,
         session_id: hub_core::ids::PairingSessionId,
@@ -125,6 +129,8 @@ impl<'app> PairingCatchUpUseCases<'app> {
         result
     }
 
+    // Keep the validated pairing context visible at the single-attempt boundary.
+    #[allow(clippy::too_many_arguments)]
     async fn complete_once<E: EntropySource>(
         &self,
         session_id: hub_core::ids::PairingSessionId,

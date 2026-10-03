@@ -2030,12 +2030,11 @@ fn apply_receipt_in_write(
             {
                 return Err(OutboxStoreError::ReceiptMismatch);
             }
-            if let ReceiptSettlementAuthority::Current(authority_guard) = &authority {
-                if authority_guard.local_account() != unsigned.sender_account
-                    || authority_guard.peer_account() != unsigned.receiver_account
-                {
-                    return Err(OutboxStoreError::PeerGovernanceGuardMismatch);
-                }
+            if let ReceiptSettlementAuthority::Current(authority_guard) = &authority
+                && (authority_guard.local_account() != unsigned.sender_account
+                    || authority_guard.peer_account() != unsigned.receiver_account)
+            {
+                return Err(OutboxStoreError::PeerGovernanceGuardMismatch);
             }
             return Ok(OutboxReceiptApplyOutcome::AlreadyDelivered {
                 status: OutboxStatus {
@@ -2056,12 +2055,11 @@ fn apply_receipt_in_write(
     {
         return Err(OutboxStoreError::ReceiptMismatch);
     }
-    if let ReceiptSettlementAuthority::Current(authority_guard) = &authority {
-        if authority_guard.local_account() != unsigned.sender_account
-            || authority_guard.peer_account() != unsigned.receiver_account
-        {
-            return Err(OutboxStoreError::PeerGovernanceGuardMismatch);
-        }
+    if let ReceiptSettlementAuthority::Current(authority_guard) = &authority
+        && (authority_guard.local_account() != unsigned.sender_account
+            || authority_guard.peer_account() != unsigned.receiver_account)
+    {
+        return Err(OutboxStoreError::PeerGovernanceGuardMismatch);
     }
     let key = revision_key(unsigned.delivery_id, unsigned.delivery_revision);
     let revision = revisions

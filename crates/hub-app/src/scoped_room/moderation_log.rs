@@ -431,14 +431,13 @@ impl ScopedRoomUseCases {
             Action::WordFilterSet(_) | Action::WordFilterEntriesSet(_) => "word_filter_changed",
             _ => return Ok(None),
         };
-        if let Some(channel) = entry.channel_id {
-            if !state.channel_access(local, channel).is_some()
+        if let Some(channel) = entry.channel_id
+            && (state.channel_access(local, channel).is_none()
                 || !state
                     .channel_history(local, channel)
-                    .is_some_and(|history| history.shows(entry.created_at_ms))
-            {
-                return Ok(None);
-            }
+                    .is_some_and(|history| history.shows(entry.created_at_ms)))
+        {
+            return Ok(None);
         }
         if !state.is_admitted(entry.operation_id) {
             entry.status = "held";

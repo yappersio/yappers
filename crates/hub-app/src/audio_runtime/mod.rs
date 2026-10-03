@@ -117,6 +117,8 @@ pub struct HubAudioAuthority {
 
 /// What a DIRECT session's authority was admitted against, and is
 /// rechecked against while it runs.
+// Keep the admission basis Copy for by-value revalidation and const record access.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy)]
 enum AuthorityBasis {
     /// The durable accepted audio controls of this record.

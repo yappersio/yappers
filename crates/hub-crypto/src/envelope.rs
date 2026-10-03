@@ -164,6 +164,8 @@ fn validate_encrypt_inputs(
     Ok(())
 }
 
+// Keep validated identities, recipients, nonce and entropy explicit at this encryption boundary.
+#[allow(clippy::too_many_arguments)]
 fn encrypt_packet_prevalidated(
     sender: &DeviceKeyBundle,
     sender_manifest: &DeviceManifest,

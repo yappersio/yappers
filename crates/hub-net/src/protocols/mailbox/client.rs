@@ -91,7 +91,7 @@ impl MailboxClient {
                 destination,
                 MailboxProtocolRequest::Resolve {
                     request_id,
-                    request: request.clone(),
+                    request: *request,
                 },
             )
             .await?;

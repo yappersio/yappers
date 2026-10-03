@@ -802,18 +802,18 @@ fn failed_activation_preserves_stale_unowned_publication_error() {
 
 #[test]
 fn redb_retry_classification_is_recursive_and_fail_closed() {
-    let type_mismatch = StoreError::Table(redb::TableError::TableTypeMismatch {
+    let type_mismatch = StoreError::Table(Box::new(redb::TableError::TableTypeMismatch {
         table: "relationships".to_owned(),
         key: redb::TypeName::new("key"),
         value: redb::TypeName::new("value"),
-    });
+    }));
     let corrupted = StoreError::Storage(redb::StorageError::Corrupted("bad page".to_owned()));
     let value_too_large = StoreError::Storage(redb::StorageError::ValueTooLarge(usize::MAX));
     let transient_io = StoreError::Storage(redb::StorageError::Io(std::io::Error::from(
         std::io::ErrorKind::WouldBlock,
     )));
-    let nested_transient_io = StoreError::Table(redb::TableError::Storage(redb::StorageError::Io(
-        std::io::Error::from(std::io::ErrorKind::TimedOut),
+    let nested_transient_io = StoreError::Table(Box::new(redb::TableError::Storage(
+        redb::StorageError::Io(std::io::Error::from(std::io::ErrorKind::TimedOut)),
     )));
 
     assert!(!transient_store_error(&type_mismatch));

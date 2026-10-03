@@ -612,13 +612,13 @@ mod tests {
         std::fs::write(&report, b"report").unwrap();
         std::fs::write(&photo, b"photo!").unwrap();
 
-        state.grant_dropped_paths(&[report.clone()]);
+        state.grant_dropped_paths(std::slice::from_ref(&report));
         let first = state
             .add_dropped_space_attachments(space_id(), channel_id(), None, vec![report.clone()])
             .unwrap();
         let (first, base) = view(first);
         assert_eq!(names(&first), ["report.pdf"]);
-        state.grant_dropped_paths(&[photo.clone()]);
+        state.grant_dropped_paths(std::slice::from_ref(&photo));
         let second = state
             .add_dropped_space_attachments(space_id(), channel_id(), Some(base), vec![photo])
             .unwrap();
@@ -697,14 +697,14 @@ mod tests {
 
         // A drop grants its own paths only, and one ungranted path refuses the whole addition
         // without using up the grants of the others.
-        state.grant_dropped_paths(&[dropped.clone()]);
+        state.grant_dropped_paths(std::slice::from_ref(&dropped));
         assert!(refused(add(vec![dropped.clone(), secret.clone()])));
         let response = add(vec![dropped.clone()]).unwrap();
         assert_eq!(names(&view(response).0), ["dropped.txt"]);
 
         // A grant is used once: naming the path again needs another drop.
         assert!(refused(add(vec![dropped.clone()])));
-        state.grant_dropped_paths(&[dropped.clone()]);
+        state.grant_dropped_paths(std::slice::from_ref(&dropped));
         assert!(add(vec![dropped]).is_ok());
         assert!(refused(add(vec![secret])));
     }

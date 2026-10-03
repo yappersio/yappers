@@ -555,6 +555,8 @@ impl DeviceSyncReport {
     }
 }
 
+// Preserve the selected document, authenticated peer and separate admission/budget inputs.
+#[allow(clippy::too_many_arguments)]
 async fn run_initiator(
     app: &HubApp,
     connection: &HubConnection,
@@ -1378,6 +1380,8 @@ impl SyncInvalidationBaseline {
     }
 }
 
+// Active sessions own their existing sync state inline without another allocation per session.
+#[allow(clippy::large_enum_variant)]
 enum ActiveSyncSession<'app> {
     Account(DocumentSyncSession<'app>),
     Relationship(RelationshipSyncSession<'app>),

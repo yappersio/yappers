@@ -197,12 +197,13 @@ impl DesktopVoice {
             .running
             .as_ref()
             .is_some_and(|streams| streams.is_stopped());
-        if test.running.is_some() && (!test.wanted || in_call || stopped) {
-            if let Some(streams) = test.running.take() {
-                let fault = shutdown_mic_test(streams).await.err();
-                if stopped && test.wanted && !in_call {
-                    test.failure = Some(fault.unwrap_or(VoiceAudioError::Failed));
-                }
+        if test.running.is_some()
+            && (!test.wanted || in_call || stopped)
+            && let Some(streams) = test.running.take()
+        {
+            let fault = shutdown_mic_test(streams).await.err();
+            if stopped && test.wanted && !in_call {
+                test.failure = Some(fault.unwrap_or(VoiceAudioError::Failed));
             }
         }
         if test.wanted && !in_call && test.running.is_none() && test.failure.is_none() {

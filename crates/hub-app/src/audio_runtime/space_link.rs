@@ -82,6 +82,8 @@ pub(crate) struct SpaceLinkEnded {
 }
 
 /// What the link's writer task sends on the control stream.
+// The four-slot control queue carries grants inline without an allocation per send.
+#[allow(clippy::large_enum_variant)]
 enum SpaceControl {
     Grant(SignedMediaKeyGrant),
     Report(VoiceLinkReceiverReport),

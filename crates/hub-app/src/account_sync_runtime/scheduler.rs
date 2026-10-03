@@ -759,8 +759,10 @@ fn classify_device_sync_failure(
 }
 
 fn runtime_task_failure_report(active_routes: usize) -> AccountSyncRuntimeReport {
-    let mut report = AccountSyncRuntimeReport::default();
-    report.routes_considered = u32::try_from(active_routes).unwrap_or(u32::MAX);
+    let mut report = AccountSyncRuntimeReport {
+        routes_considered: u32::try_from(active_routes).unwrap_or(u32::MAX),
+        ..AccountSyncRuntimeReport::default()
+    };
     report.record_failures(
         AccountSyncFailureClass::RuntimeTask,
         report.routes_considered,

@@ -89,7 +89,7 @@ pub fn decode_canonical_body<T: CanonicalBody>(bytes: &[u8]) -> Result<T, Canoni
     ) {
         let mut padded = bytes.to_vec();
         for _ in 0..T::APPENDED_FIELDS {
-            padded.push(0);
+            padded.extend([0]);
             match decode_exact_canonical_body::<T>(&padded) {
                 Err(CanonicalWireError::Decode(postcard::Error::DeserializeUnexpectedEnd)) => {}
                 result => return result,

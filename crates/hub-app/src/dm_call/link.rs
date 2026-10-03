@@ -27,6 +27,8 @@ pub(super) type LinkEvents = mpsc::UnboundedSender<(LinkId, LinkEvent)>;
 
 /// A ring's connection: an admitted live-audio session, or (tests) an
 /// in-memory pair.
+// Production owns one live session inline; the smaller alternative exists only in test transports.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum RingSession {
     Live(LiveAudioSession<HubAudioAuthority>),
     #[cfg(test)]

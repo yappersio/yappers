@@ -586,11 +586,9 @@ fn target_invite_rejects_zero_and_noncanonical_payload() {
     assert!(decode_canonical_body::<RoomTargetInviteAction>(&trailing).is_err());
     assert!(decode_canonical_body::<RoomTargetInviteAction>(&bytes[..bytes.len() - 1]).is_err());
     assert!(
-        decode_canonical_body::<RoomTargetInviteAction>(&vec![
-            0;
-            hub_core::limits::ROOM_TARGET_INVITE_BODY_BYTES
-                + 1
-        ])
+        decode_canonical_body::<RoomTargetInviteAction>(
+            &[0; hub_core::limits::ROOM_TARGET_INVITE_BODY_BYTES + 1]
+        )
         .is_err()
     );
 }

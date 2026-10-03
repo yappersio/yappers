@@ -134,8 +134,8 @@ pub struct PreparedAcceptedArtifactIngress {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PreparedAcceptedArtifactContact {
-    Current(PreparedCurrentAcceptedContact),
-    Projected(PreparedProjectedAcceptedContact),
+    Current(Box<PreparedCurrentAcceptedContact>),
+    Projected(Box<PreparedProjectedAcceptedContact>),
 }
 
 #[derive(Debug)]
@@ -824,7 +824,7 @@ impl<'store> AccountViewRepository<'store> {
             .map_err(map_prepared_current_accepted_contact_error)?;
         prepare_accepted_artifact_ingress(
             authority,
-            PreparedAcceptedArtifactContact::Current(current),
+            PreparedAcceptedArtifactContact::Current(Box::new(current)),
         )
     }
 
@@ -856,7 +856,7 @@ impl<'store> AccountViewRepository<'store> {
         }
         prepare_accepted_artifact_ingress(
             authority,
-            PreparedAcceptedArtifactContact::Projected(projected),
+            PreparedAcceptedArtifactContact::Projected(Box::new(projected)),
         )
     }
 

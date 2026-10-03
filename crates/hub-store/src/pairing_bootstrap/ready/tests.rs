@@ -545,7 +545,7 @@ fn outbox_rechecks_writer_disable_after_packet_preparation_without_durable_alloc
         |allocation, entropy| {
             let envelope = hub_crypto::encrypt_packet_with_nonce(
                 &fixture.writer,
-                &sender_manifest,
+                sender_manifest,
                 &recipient,
                 hub_crypto::PacketMetadata {
                     delivery_id: allocation.delivery_id,

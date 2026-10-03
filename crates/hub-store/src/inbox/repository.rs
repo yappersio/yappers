@@ -1591,7 +1591,7 @@ impl<'store> InboxRepository<'store> {
             }
             validate_receipt(envelope, receiver, None, &record.receipt)?;
             let _prepared_effect = prepare_effect(write, InboxReceiveKind::DuplicateDelivery)?;
-            repair_receipt_index(&write, envelope, &record.receipt, InboxCapacityClass::Typed)?;
+            repair_receipt_index(write, envelope, &record.receipt, InboxCapacityClass::Typed)?;
             return Ok(InboxReceiveOutcome {
                 receipt: record.receipt,
                 kind: InboxReceiveKind::DuplicateDelivery,
@@ -1616,22 +1616,22 @@ impl<'store> InboxRepository<'store> {
                 return Err(InboxStoreError::ReplayConflict);
             }
             let _prepared_effect = prepare_effect(write, InboxReceiveKind::DuplicateDelivery)?;
-            if let Some(receipt) = lookup_indexed_receipt(&write, envelope)? {
+            if let Some(receipt) = lookup_indexed_receipt(write, envelope)? {
                 validate_receipt(envelope, receiver, None, &receipt)?;
                 return Ok(InboxReceiveOutcome {
                     receipt,
                     kind: InboxReceiveKind::DuplicateDelivery,
                 });
             }
-            let receipt_seq = next_receipt_sequence(&write, receiver)?;
+            let receipt_seq = next_receipt_sequence(write, receiver)?;
             let verified_receipt = build_receipt(InboxReceiveContext {
                 envelope,
                 receipt_seq,
             })?;
             let receipt = verified_receipt.into_receipt();
             validate_receipt(envelope, receiver, Some(receipt_seq), &receipt)?;
-            persist_missing_receipt(&write, envelope, &receipt, InboxCapacityClass::Typed)?;
-            persist_receipt_sequence(&write, receiver, receipt_seq)?;
+            persist_missing_receipt(write, envelope, &receipt, InboxCapacityClass::Typed)?;
+            persist_receipt_sequence(write, receiver, receipt_seq)?;
             return Ok(InboxReceiveOutcome {
                 receipt,
                 kind: InboxReceiveKind::DuplicateDelivery,
@@ -1661,8 +1661,8 @@ impl<'store> InboxRepository<'store> {
             InboxReceiveKind::NewDelivery
         };
         let prepared_effect = prepare_effect(write, kind)?;
-        let replay = prepare_replay_update(&write, envelope, packet_binding)?;
-        let receipt_seq = next_receipt_sequence(&write, receiver)?;
+        let replay = prepare_replay_update(write, envelope, packet_binding)?;
+        let receipt_seq = next_receipt_sequence(write, receiver)?;
         let verified_receipt = build_receipt(InboxReceiveContext {
             envelope,
             receipt_seq,
@@ -1712,10 +1712,10 @@ impl<'store> InboxRepository<'store> {
             })
             .map_err(|_| InboxStoreError::ByteQuotaExceeded)?;
         let usage =
-            reserve_inbox_usage_for_new_rows(&write, 1, added_bytes, disposition.capacity_class())?;
+            reserve_inbox_usage_for_new_rows(write, 1, added_bytes, disposition.capacity_class())?;
         let encoded_replay = encode_replay(&replay)?;
         let replay_usage = enforce_replay_quota(
-            &write,
+            write,
             replay_key(sender).as_slice(),
             u64::try_from(encoded_replay.len())
                 .map_err(|_| InboxStoreError::ReplayByteQuotaExceeded)?,
@@ -1769,12 +1769,12 @@ impl<'store> InboxRepository<'store> {
                 .insert(key.as_slice(), encoded_replay.as_slice())
                 .map_err(StoreError::from)?;
         }
-        store_replay_usage_in_write(&write, replay_usage)?;
-        persist_preaccounted_new_receipt_bytes(&write, envelope.packet_id, &encoded_receipt)?;
-        persist_receipt_sequence(&write, receiver, receipt_seq)?;
-        store_usage_in_write(&write, usage)?;
+        store_replay_usage_in_write(write, replay_usage)?;
+        persist_preaccounted_new_receipt_bytes(write, envelope.packet_id, &encoded_receipt)?;
+        persist_receipt_sequence(write, receiver, receipt_seq)?;
+        store_usage_in_write(write, usage)?;
         crate::activity_publication::insert_incoming_in_write(
-            &write,
+            write,
             crate::ActivityPublicationSelector {
                 account_id: receiver.account_id,
                 device_id: receiver.device_id,
@@ -2240,7 +2240,7 @@ impl<'store> InboxRepository<'store> {
                     let encoded =
                         encode_inbox_record(&envelope, &receipt, ProcessingState::Processed)?;
                     let usage = apply_usage_delta(
-                        load_usage_in_write(&write)?,
+                        load_usage_in_write(write)?,
                         0,
                         0,
                         u64::try_from(encoded.len())
@@ -2250,7 +2250,7 @@ impl<'store> InboxRepository<'store> {
                     )?;
                     enforce_usage_limits(usage, InboxCapacityClass::Typed)?;
                     insert_compaction_row_in_write(
-                        &write,
+                        write,
                         record.receipt.unsigned.received_at_ms,
                         packet_id,
                     )?;
@@ -2268,7 +2268,7 @@ impl<'store> InboxRepository<'store> {
                             .insert(key.as_slice(), encoded.as_slice())
                             .map_err(StoreError::from)?;
                     }
-                    store_usage_in_write(&write, usage)?;
+                    store_usage_in_write(write, usage)?;
                     true
                 }
             } else {
@@ -2431,7 +2431,7 @@ pub enum InboxStoreError {
     #[error(transparent)]
     HubCard(Box<crate::HubCardStoreError>),
     #[error(transparent)]
-    PreparedAcceptedArtifact(#[from] crate::PreparedAcceptedArtifactIngressError),
+    PreparedAcceptedArtifact(Box<crate::PreparedAcceptedArtifactIngressError>),
     #[error("packet id is already bound to different envelope bytes")]
     PacketConflict,
     #[error("delivery id is already bound to a different sender or recipient")]
@@ -2523,5 +2523,11 @@ pub enum InboxStoreError {
 impl From<crate::HubCardStoreError> for InboxStoreError {
     fn from(error: crate::HubCardStoreError) -> Self {
         Self::HubCard(Box::new(error))
+    }
+}
+
+impl From<crate::PreparedAcceptedArtifactIngressError> for InboxStoreError {
+    fn from(error: crate::PreparedAcceptedArtifactIngressError) -> Self {
+        Self::PreparedAcceptedArtifact(Box::new(error))
     }
 }

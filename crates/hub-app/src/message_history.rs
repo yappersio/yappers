@@ -493,7 +493,7 @@ impl<'app> MessageHistoryUseCases<'app> {
         target: DeliveryId,
         known: &mut BTreeMap<DeliveryId, (LocalMessageDirection, String)>,
     ) -> Result<ConversationReply, MessageHistoryError> {
-        if !known.contains_key(&target) {
+        if let std::collections::btree_map::Entry::Vacant(entry) = known.entry(target) {
             let archived = self
                 .app
                 .store()
@@ -507,10 +507,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                 });
             };
             let body = open_archived(device, &archived)?;
-            known.insert(
-                target,
-                (archived.direction(), body.excerpt_source().to_owned()),
-            );
+            entry.insert((archived.direction(), body.excerpt_source().to_owned()));
         }
         let (direction, text) = &known[&target];
         let author_account_id = match direction {

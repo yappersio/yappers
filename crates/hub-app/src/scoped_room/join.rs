@@ -831,6 +831,8 @@ async fn run_issuer_join(
 /// plan slice S25b2) by [`run_issuer_join`]'s own direct `JoinRequest` and reconnecting-invitee
 /// paths and by [`run_link_issuer_join`]'s `ApproveNow` path, both of which
 /// reach this exact point once an invite has been issued or already exists.
+// Keep the authenticated peer, room, request and issuing device explicit at ticket admission.
+#[allow(clippy::too_many_arguments)]
 async fn finish_ticket_join(
     app: &Arc<HubApp>,
     send: &mut ScopedSendStream,
@@ -1373,6 +1375,8 @@ pub(super) async fn establish_and_redeem_join_link(
     ))
 }
 
+// Keep the signed invite inline while handing the protocol response to its admission path.
+#[allow(clippy::large_enum_variant)]
 enum LinkRequesterOutcome {
     InviteIssued(SignedRoomScopedOperation),
     /// Plan slice S37f: the link device answered `JoinAlreadyMember`.

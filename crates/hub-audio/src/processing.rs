@@ -174,7 +174,7 @@ impl VoiceProcessor {
             return Err(VoiceProcessingError::UnsupportedChannels);
         }
         if !(MIN_SAMPLE_RATE_HZ..=MAX_SAMPLE_RATE_HZ).contains(&sample_rate_hz)
-            || sample_rate_hz % 100 != 0
+            || !sample_rate_hz.is_multiple_of(100)
         {
             return Err(VoiceProcessingError::InvalidSampleRate(sample_rate_hz));
         }

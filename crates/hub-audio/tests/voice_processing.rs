@@ -392,7 +392,7 @@ fn ai_noise_suppression_attenuates_the_noise_around_a_voice_like_signal() {
 
 #[test]
 fn the_ai_noise_suppression_keeps_its_state_across_blocks_and_forgets_it_on_reset() {
-    let signal = white_noise(0x0DDB_A11, 2 * SAMPLE_RATE_HZ as usize, 0.05);
+    let signal = white_noise(0x00DD_BA11, 2 * SAMPLE_RATE_HZ as usize, 0.05);
     let split = 100 * PROCESSING_BLOCK_SAMPLES;
     let mut continuous =
         VoiceProcessor::new(ai_only(), SAMPLE_RATE_HZ, AudioChannels::Mono).unwrap();

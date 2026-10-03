@@ -588,7 +588,10 @@ async fn attachments_dm_reads_its_files_and_lists_shared_content() {
         plaintext_bytes: 100,
         available: false,
     };
-    assert_eq!(messages[1].attachments, [picture.clone()]);
+    assert_eq!(
+        messages[1].attachments.as_slice(),
+        std::slice::from_ref(&picture)
+    );
     let sent = &messages[2];
     assert_eq!(sent.text, "notes at https://a.example/notes.");
     let note_attachment = ConversationAttachment {
@@ -598,7 +601,10 @@ async fn attachments_dm_reads_its_files_and_lists_shared_content() {
         plaintext_bytes: 20,
         available: true,
     };
-    assert_eq!(sent.attachments, [note_attachment.clone()]);
+    assert_eq!(
+        sent.attachments.as_slice(),
+        std::slice::from_ref(&note_attachment)
+    );
 
     let preview = |delivery_id, content_id, max_bytes| {
         preview_direct_message_attachment(

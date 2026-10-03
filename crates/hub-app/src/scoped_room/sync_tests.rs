@@ -1528,7 +1528,7 @@ const S26_BURST_MESSAGES: usize = ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH;
 fn s26_burst_message_text(prefix: &str, index: usize) -> String {
     let mut text = format!("{prefix}{index:04}-");
     let filler_len = CHANNEL_MESSAGE_TEXT_BYTES.saturating_sub(text.len());
-    text.extend(std::iter::repeat('x').take(filler_len));
+    text.extend(std::iter::repeat_n('x', filler_len));
     text
 }
 
@@ -2129,6 +2129,8 @@ async fn live_edit_and_delete_reach_connected_peer() {
 /// Authors one message with a single attachment through
 /// [`super::ScopedRoomUseCases::send_with_attachments`], in a fresh source
 /// file under its own temp directory.
+// Keep source bytes, staging storage and the independently controlled author timestamp explicit.
+#[allow(clippy::too_many_arguments)]
 async fn send_attachment_message(
     account: &TestAccount,
     blobs: &FilesystemBlobStore,

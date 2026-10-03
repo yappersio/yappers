@@ -31,7 +31,7 @@ fn activity_reasons_distinguish_expected_wait_cancelled_stopped_and_missing_loca
         (OutboxState::Expired, 4, NetworkActivityReason::Expired),
         (OutboxState::Delivered, 4, NetworkActivityReason::None),
     ] {
-        let projected = project_views(owner, &[outgoing.clone()], |_| {
+        let projected = project_views(owner, std::slice::from_ref(&outgoing), |_| {
             Ok(Some(LocalActivityFact::Outbox {
                 status: status(state, attempts),
                 received_receipt: None,
