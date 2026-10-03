@@ -5,7 +5,7 @@ use std::{
     ffi::c_int,
     ptr::{self, NonNull},
     slice,
-    sync::{Arc, Weak},
+    sync::{Arc, Weak, atomic::Ordering},
 };
 
 use block2::RcBlock;
@@ -25,9 +25,10 @@ use objc2_video_toolbox::{
     kVTCompressionPropertyKey_MaxKeyFrameInterval,
     kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, kVTCompressionPropertyKey_ProfileLevel,
     kVTCompressionPropertyKey_RealTime, kVTEncodeFrameOptionKey_ForceKeyFrame,
-    kVTProfileLevel_H264_High_3_0, kVTProfileLevel_H264_High_3_1, kVTProfileLevel_H264_High_3_2,
-    kVTProfileLevel_H264_High_4_0, kVTProfileLevel_H264_High_4_1, kVTProfileLevel_H264_High_4_2,
-    kVTProfileLevel_H264_High_5_0, kVTProfileLevel_H264_High_5_1, kVTProfileLevel_H264_High_5_2,
+    kVTInvalidSessionErr, kVTProfileLevel_H264_High_3_0, kVTProfileLevel_H264_High_3_1,
+    kVTProfileLevel_H264_High_3_2, kVTProfileLevel_H264_High_4_0, kVTProfileLevel_H264_High_4_1,
+    kVTProfileLevel_H264_High_4_2, kVTProfileLevel_H264_High_5_0, kVTProfileLevel_H264_High_5_1,
+    kVTProfileLevel_H264_High_5_2,
     kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder,
 };
 
@@ -206,8 +207,44 @@ impl Encoder {
         }
     }
 
+    /// Hands `picture`, captured at `at_us`, to the session, as a keyframe if
+    /// asked; VideoToolbox's status.
+    fn submit(&self, picture: &CVImageBuffer, at_us: u64, keyframe: bool) -> i32 {
+        let Some((session, output)) = self.session.as_ref() else {
+            return kVTInvalidSessionErr;
+        };
+        // SAFETY: VideoToolbox's constant key, alive for the process.
+        let force = unsafe { kVTEncodeFrameOptionKey_ForceKeyFrame };
+        let properties =
+            keyframe.then(|| CFDictionary::from_slices(&[force], &[CFBoolean::new(true)]));
+        // SAFETY: a valid session and picture, a valid time, optional frame
+        // properties, no info flags wanted, and an output block VideoToolbox
+        // copies and keeps while it needs it.
+        unsafe {
+            session.encode_frame_with_output_handler(
+                picture,
+                time_of(at_us),
+                kCMTimeInvalid,
+                properties.as_deref().map(AsRef::as_ref),
+                ptr::null_mut(),
+                RcBlock::as_ptr(output),
+            )
+        }
+    }
+
+    /// Invalidates the session as the system would, for a test.
+    #[cfg(test)]
+    pub(super) fn invalidate_session(&self) {
+        if let Some((session, _)) = self.session.as_ref() {
+            // SAFETY: a valid session; it is invalidated again harmlessly
+            // when closed.
+            unsafe { session.invalidate() };
+        }
+    }
+
     /// Encodes `picture`, captured at `at_us`, as a keyframe if asked. Whether
     /// the encoder took it; a picture not later than the last one is skipped.
+    /// A session the system invalidated is opened again.
     pub(super) fn encode(
         &mut self,
         shared: &Arc<CaptureShared>,
@@ -225,26 +262,22 @@ impl Encoder {
         if (self.session.is_none() || size != self.size) && !self.open(shared, size) {
             return Err(CaptureEnd::Failed);
         }
-        let Some((session, output)) = self.session.as_ref() else {
-            return Err(CaptureEnd::Failed);
-        };
-        // SAFETY: VideoToolbox's constant key, alive for the process.
-        let force = unsafe { kVTEncodeFrameOptionKey_ForceKeyFrame };
-        let properties =
-            keyframe.then(|| CFDictionary::from_slices(&[force], &[CFBoolean::new(true)]));
-        // SAFETY: a valid session and picture, a valid time, optional frame
-        // properties, no info flags wanted, and an output block VideoToolbox
-        // copies and keeps while it needs it.
-        let status = unsafe {
-            session.encode_frame_with_output_handler(
-                picture,
-                time_of(at_us),
-                kCMTimeInvalid,
-                properties.as_deref().map(AsRef::as_ref),
-                ptr::null_mut(),
-                RcBlock::as_ptr(output),
-            )
-        };
+        let mut status = self.submit(picture, at_us, keyframe);
+        if status == kVTInvalidSessionErr {
+            // The session went away -- the Mac slept, the GPU changed: a new
+            // one takes the picture, as a keyframe.
+            tracing::debug!("screen share: the encoder session was invalidated; opening a new one");
+            self.close();
+            if !self.open(shared, size) {
+                return Err(CaptureEnd::Failed);
+            }
+            status = self.submit(picture, at_us, true);
+            if status == 0 {
+                shared.forced_pending.store(true, Ordering::Release);
+            }
+        } else if status == 0 && keyframe {
+            shared.forced_pending.store(true, Ordering::Release);
+        }
         if status != 0 {
             self.failures += 1;
             tracing::debug!(status, "screen share: a picture did not encode");

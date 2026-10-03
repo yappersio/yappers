@@ -7,10 +7,11 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 use block2::RcBlock;
-use dispatch2::{DispatchQueue, DispatchQueueAttr, DispatchRetained};
+use dispatch2::{DispatchQueue, DispatchQueueAttr, DispatchRetained, DispatchTime};
 use objc2::{
     AnyThread, DefinedClass, define_class, msg_send,
     rc::Retained,
@@ -33,6 +34,10 @@ use super::super::{
 use super::encoder::{Encoder, annex_b_frame};
 use super::{ThreadSafe, failure_of, first_attachment, lock, micros};
 
+/// How long a still screen waits before its owed keyframe is encoded from
+/// the last picture.
+const KEYFRAME_RETRY: Duration = Duration::from_millis(250);
+
 /// What a capture's callbacks share.
 pub(super) struct CaptureShared {
     sink: Arc<dyn CaptureSink>,
@@ -40,6 +45,12 @@ pub(super) struct CaptureShared {
     stopped: AtomicBool,
     /// The next picture is encoded as a keyframe.
     keyframe_next: AtomicBool,
+    /// A forced keyframe went into the encoder and has not come out yet.
+    pub(super) forced_pending: AtomicBool,
+    /// A keyframe of the last picture is due on the queue.
+    retry_pending: AtomicBool,
+    /// The capture's serial queue, where the encoder runs.
+    queue: DispatchRetained<DispatchQueue>,
     encoder: Mutex<Encoder>,
     /// The capture shares a window: its stream stopping means it closed.
     window: bool,
@@ -110,6 +121,7 @@ impl CaptureShared {
         if self.stopped() {
             return;
         }
+        self.keyframe_next.store(false, Ordering::Release);
         let mut encoder = lock(&self.encoder);
         let Some(picture) = encoder.last_picture.clone() else {
             self.keyframe_next.store(true, Ordering::Release);
@@ -123,34 +135,68 @@ impl CaptureShared {
         self.after_encode(encoded, true);
     }
 
-    fn after_encode(&self, encoded: Result<bool, CaptureEnd>, keyframe: bool) {
+    fn after_encode(self: &Arc<Self>, encoded: Result<bool, CaptureEnd>, keyframe: bool) {
         match encoded {
             Ok(true) => {}
             // A keyframe that did not go into the encoder is the next one.
             Ok(false) => {
                 if keyframe {
-                    self.keyframe_next.store(true, Ordering::Release);
+                    self.keyframe_later();
                 }
             }
             Err(end) => self.end(end),
         }
     }
 
-    /// A frame the encoder made.
-    pub(super) fn encoded(&self, status: i32, sample: *mut CMSampleBuffer) {
-        if self.stopped() || status != 0 {
+    /// A keyframe is owed: the next picture is one, and if none comes within
+    /// [`KEYFRAME_RETRY`] -- a still screen -- the last picture is encoded
+    /// again as one. One such retry is due at a time.
+    fn keyframe_later(self: &Arc<Self>) {
+        self.keyframe_next.store(true, Ordering::Release);
+        if self.stopped() || self.retry_pending.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let shared = Arc::clone(self);
+        let when = DispatchTime::try_from(KEYFRAME_RETRY).unwrap_or(DispatchTime::NOW);
+        let scheduled = self.queue.after(when, move || {
+            shared.retry_pending.store(false, Ordering::Release);
+            if shared.keyframe_next.load(Ordering::Acquire) {
+                shared.encode_last_picture();
+            }
+        });
+        if scheduled.is_err() {
+            self.retry_pending.store(false, Ordering::Release);
+        }
+    }
+
+    /// A frame the encoder made, or dropped. A forced keyframe it dropped,
+    /// or one the share turned back, is owed again ([`Self::keyframe_later`]).
+    pub(super) fn encoded(self: &Arc<Self>, status: i32, sample: *mut CMSampleBuffer) {
+        if self.stopped() {
             return;
         }
         // SAFETY: VideoToolbox hands a valid sample buffer, or none for a
         // dropped frame, for the duration of this call.
-        let Some(sample) = (unsafe { sample.as_ref() }) else {
+        let frame = (status == 0)
+            .then(|| unsafe { sample.as_ref() })
+            .flatten()
+            .and_then(annex_b_frame);
+        let Some(frame) = frame else {
+            if self.forced_pending.swap(false, Ordering::AcqRel) {
+                self.keyframe_later();
+            }
             return;
         };
-        let Some(frame) = annex_b_frame(sample) else {
-            return;
-        };
+        let keyframe = frame.keyframe;
+        if keyframe {
+            self.forced_pending.store(false, Ordering::Release);
+        }
         if self.sink.video(frame) == FrameVerdict::KeyframeNext {
-            self.keyframe_next.store(true, Ordering::Release);
+            if keyframe {
+                self.keyframe_later();
+            } else {
+                self.keyframe_next.store(true, Ordering::Release);
+            }
         }
     }
 }
@@ -229,10 +275,17 @@ impl MacCapture {
         sink: Arc<dyn CaptureSink>,
         window: bool,
     ) -> Result<(Self, Started), CaptureFailure> {
+        let queue = DispatchQueue::new(
+            "computer.iroh.hub.screen-capture",
+            DispatchQueueAttr::SERIAL,
+        );
         let shared = Arc::new(CaptureShared {
             sink,
             stopped: AtomicBool::new(false),
             keyframe_next: AtomicBool::new(false),
+            forced_pending: AtomicBool::new(false),
+            retry_pending: AtomicBool::new(false),
+            queue: queue.clone(),
             encoder: Mutex::new(Encoder::new(config)),
             window,
         });
@@ -250,10 +303,6 @@ impl MacCapture {
             configuration
         };
         let output = StreamOutput::new(Arc::clone(&shared));
-        let queue = DispatchQueue::new(
-            "computer.iroh.hub.screen-capture",
-            DispatchQueueAttr::SERIAL,
-        );
         // SAFETY: a valid filter and configuration; the output object is the
         // delegate, which the capture keeps alive while the stream runs.
         let stream = unsafe {
@@ -354,13 +403,13 @@ mod tests {
     struct Recorder {
         frames: Mutex<mpsc::Sender<NativeFrame>>,
         ends: Mutex<Vec<CaptureEnd>>,
-        verdict: FrameVerdict,
+        verdict: Mutex<FrameVerdict>,
     }
 
     impl CaptureSink for Recorder {
         fn video(&self, frame: NativeFrame) -> FrameVerdict {
             let _ = lock(&self.frames).send(frame);
-            self.verdict
+            *lock(&self.verdict)
         }
 
         fn ended(&self, end: CaptureEnd) {
@@ -373,7 +422,7 @@ mod tests {
         let recorder = Arc::new(Recorder {
             frames: Mutex::new(frames),
             ends: Mutex::new(Vec::new()),
-            verdict,
+            verdict: Mutex::new(verdict),
         });
         (recorder, received)
     }
@@ -393,6 +442,9 @@ mod tests {
             sink,
             stopped: AtomicBool::new(false),
             keyframe_next: AtomicBool::new(false),
+            forced_pending: AtomicBool::new(false),
+            retry_pending: AtomicBool::new(false),
+            queue: DispatchQueue::new("computer.iroh.hub.test-capture", DispatchQueueAttr::SERIAL),
             encoder: Mutex::new(Encoder::new(config)),
             window,
         })
@@ -485,6 +537,44 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         lock(&shared.encoder).close();
+    }
+
+    /// R09: a session the system invalidated -- sleep, a GPU switch -- is
+    /// opened again, and the picture goes out as a keyframe.
+    #[test]
+    fn an_invalidated_encoder_session_is_opened_again() {
+        let (sink, received) = recorder(FrameVerdict::Taken);
+        let shared = shared(sink, false);
+        let mut encoder = lock(&shared.encoder);
+        assert_eq!(encoder.encode(&shared, &picture(), 1_000, true), Ok(true));
+        drop(encoder);
+        assert!(next(&received).keyframe);
+        let mut encoder = lock(&shared.encoder);
+        encoder.invalidate_session();
+        assert_eq!(encoder.encode(&shared, &picture(), 2_000, false), Ok(true));
+        drop(encoder);
+        assert!(
+            next(&received).keyframe,
+            "a new session starts with a keyframe"
+        );
+    }
+
+    /// R09: a keyframe the share turned back on a still screen is encoded
+    /// again from the last picture, until one is taken.
+    #[test]
+    fn a_refused_keyframe_on_a_still_screen_is_sent_again() {
+        let (sink, received) = recorder(FrameVerdict::KeyframeNext);
+        let shared = shared(Arc::clone(&sink) as Arc<dyn CaptureSink>, false);
+        lock(&shared.encoder).last_picture = Some(picture());
+        shared.encode_last_picture();
+        assert!(next(&received).keyframe);
+        assert!(next(&received).keyframe, "sent again, with no new picture");
+        *lock(&sink.verdict) = FrameVerdict::Taken;
+        // The retry in flight may still come; once one is taken, none does.
+        while let Ok(frame) = received.recv_timeout(Duration::from_millis(600)) {
+            assert!(frame.keyframe);
+        }
+        assert!(!shared.keyframe_next.load(Ordering::Acquire));
     }
 
     #[test]
