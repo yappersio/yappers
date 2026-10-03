@@ -55,8 +55,10 @@ import { targetDefersToDesktopContextMenu } from "./desktopContextMenuModel";
 import {
   ariaKeyShortcuts,
   menuHasIcons,
+  menuExclusivity,
   menuKey,
   menuNavItems,
+  rootMenuOwnsPress,
   type HubMenuCheckboxItem,
   type HubMenuEntry,
   type HubMenuItem,
@@ -690,7 +692,7 @@ function useMenuRoot({ kind, open, setOpen, restoreFocusOnAction, trigger, focus
   const handle = useLayer(open, {
     kind,
     element: () => floating.refs.floating.current,
-    inside: (target) => trigger.current?.contains(target) ?? false,
+    inside: (target) => rootMenuOwnsPress(kind, trigger.current, target),
     onDismiss: (reason) => {
       returnOnClose.current = reason === "escape";
       setOpen(false);
@@ -702,6 +704,14 @@ function useMenuRoot({ kind, open, setOpen, restoreFocusOnAction, trigger, focus
 
   useEffect(() => {
     if (!open) generation.current += 1;
+  }, [open]);
+
+  // Opening this menu closes any other root menu that is open.
+  const setOpenRef = useRef(setOpen);
+  setOpenRef.current = setOpen;
+  useLayoutEffect(() => {
+    if (!open) return undefined;
+    return menuExclusivity.claim(() => setOpenRef.current(false));
   }, [open]);
 
   const tree: MenuTree = {

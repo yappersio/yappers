@@ -222,3 +222,38 @@ export function menuKey(
     typeahead: step.typeahead,
   };
 }
+
+/**
+ * One root menu open at a time (owner 2026-10-03): a row's context menu and its More menu are two
+ * instances of the same actions, so opening one closes the other, as opening any menu closes the
+ * one before it. `claim` returns the release a menu calls when it closes.
+ */
+export function createMenuExclusivity(): { claim(close: () => void): () => void } {
+  let active: (() => void) | null = null;
+  return {
+    claim(close) {
+      const previous = active;
+      active = close;
+      if (previous !== null && previous !== close) previous();
+      return () => {
+        if (active === close) active = null;
+      };
+    },
+  };
+}
+
+/** The app's one exclusivity, shared by every root menu. */
+export const menuExclusivity = createMenuExclusivity();
+
+/**
+ * Whether a press on `target` belongs to an open root menu rather than dismissing it: a menu
+ * button's own trigger toggles it, while a context menu's opener (the row it was opened on) is
+ * outside like everything else, so a click on the row closes it.
+ */
+export function rootMenuOwnsPress(
+  kind: "menu" | "context-menu",
+  trigger: HTMLElement | null,
+  target: Node,
+): boolean {
+  return kind === "menu" && trigger !== null && trigger.contains(target);
+}

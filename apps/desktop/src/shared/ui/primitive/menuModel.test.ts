@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { EMPTY_TYPEAHEAD } from "../overlay/selectModel";
 import {
   ariaKeyShortcuts,
+  createMenuExclusivity,
+  rootMenuOwnsPress,
   edgeMenuIndex,
   menuHasIcons,
   menuKey,
@@ -154,5 +156,28 @@ describe("menu keyboard", () => {
     expect(result.action).toEqual({ type: "focus", index: 5 });
     expect(result.typeahead.buffer).toBe("i");
     expect(menuKey(rows, { ...key("p"), ctrlKey: true }, 0, context()).action).toEqual({ type: "none" });
+  });
+});
+
+describe("one root menu at a time (owner 2026-10-03)", () => {
+  it("closes the menu that was open when another opens, and only once", () => {
+    const menus = createMenuExclusivity();
+    const closed: string[] = [];
+    const releaseRow = menus.claim(() => closed.push("row"));
+    menus.claim(() => closed.push("more"));
+    expect(closed).toEqual(["row"]);
+    // The closed menu letting go later releases nothing of the newer one.
+    releaseRow();
+    menus.claim(() => closed.push("other"));
+    expect(closed).toEqual(["row", "more"]);
+  });
+
+  it("counts a press on the opener as inside a menu button, never inside a context menu", () => {
+    const row = { contains: (node: unknown) => node === row || node === child } as unknown as Node;
+    const child = {} as Node;
+    expect(rootMenuOwnsPress("menu", row as HTMLElement, child)).toBe(true);
+    expect(rootMenuOwnsPress("context-menu", row as HTMLElement, child)).toBe(false);
+    expect(rootMenuOwnsPress("context-menu", row as HTMLElement, row)).toBe(false);
+    expect(rootMenuOwnsPress("menu", null, child)).toBe(false);
   });
 });
