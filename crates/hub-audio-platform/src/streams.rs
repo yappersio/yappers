@@ -355,7 +355,12 @@ fn build_output_stream(
     built.map_err(|error| AudioPlatformError::BuildOutput(map_fault(error.kind())))
 }
 
+/// Latches the first fault a stream reports, which stops the streams. An
+/// over- or underrun is no fault: the stream runs on past it.
 fn set_fault(fault: &AtomicU8, kind: ErrorKind) {
+    if kind == ErrorKind::Xrun {
+        return;
+    }
     let code = encode_fault(map_fault(kind));
     let _ = fault.compare_exchange(NO_FAULT, code, Ordering::AcqRel, Ordering::Acquire);
 }

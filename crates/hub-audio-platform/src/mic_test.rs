@@ -19,7 +19,9 @@ use hub_audio::{
     VoiceProcessingError, VoiceTuning,
 };
 
-use crate::{DesktopAudioBridge, DesktopAudioCaptureFrame, DesktopAudioPlayoutFrame};
+use crate::{
+    DesktopAudioBridge, DesktopAudioCaptureFrame, DesktopAudioPlayoutFrame, DesktopAudioWorkerError,
+};
 
 /// Most loopback frames waiting for the speaker, 100 ms: a stalled speaker
 /// drops the oldest instead of delaying what the user hears of themselves.
@@ -126,6 +128,10 @@ impl MicTestBridge {
         }
         true
     }
+
+    fn stop(&self) {
+        self.controls.stopped.store(true, Ordering::Release);
+    }
 }
 
 impl DesktopAudioBridge for MicTestBridge {
@@ -137,8 +143,9 @@ impl DesktopAudioBridge for MicTestBridge {
         self.controls.is_stopped()
     }
 
-    fn stop(&mut self) {
-        self.controls.stopped.store(true, Ordering::Release);
+    /// The test's devices failed: the test stops, and its owner reports it.
+    fn fail(&mut self, _error: &DesktopAudioWorkerError) {
+        self.stop();
     }
 
     fn submit_capture(&mut self, frame: DesktopAudioCaptureFrame) -> bool {
@@ -255,9 +262,9 @@ mod tests {
     }
 
     #[test]
-    fn the_worker_can_stop_the_bridge() {
+    fn a_failed_worker_stops_the_bridge() {
         let (controls, mut bridge) = bridge(plain_tuning(0), false);
-        bridge.stop();
+        bridge.fail(&DesktopAudioWorkerError::Panicked);
         assert!(controls.is_stopped());
     }
 }

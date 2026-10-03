@@ -1,8 +1,9 @@
 // Mounts the DM call owner (`dmCallOwner.ts`) for the calling component's lifetime, restarted per
 // account, on the real app: the bridge's listeners, the notification preferences, the applied
 // look's sound palette, the system notifier and the toast deck. It also watches for a voice call
-// that ends without the person (`voiceLossNotice.ts`, the other half of the one-call table), and
-// hands the current language to the code that speaks without being a component
+// that ends without the person (`voiceLossNotice.ts`, the other half of the one-call table) and
+// for a call's audio devices lost, replaced or back (`audioDeviceNotice.ts`), and hands the
+// current language to the code that speaks without being a component
 // (`callMessages.ts`).
 
 import { useEffect, useRef } from "react";
@@ -22,6 +23,7 @@ import { useI18n } from "../../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../../i18n/types";
 import { appliedAppearanceStore } from "../../../shared/theme/applyAppearance";
 import { toast } from "../../../shared/ui/overlay/toast";
+import { watchAudioDevices } from "../../calls/audioDeviceNotice";
 import { setCallMessages } from "../../calls/callMessages";
 import { watchVoiceLoss } from "../../calls/voiceLossNotice";
 import {
@@ -115,6 +117,21 @@ export function useDmCallOwner(accountId: string): void {
         },
         messages: () => latest.current,
         notify: (notice) => void toast.show(notice),
+      }),
+    [accountId],
+  );
+
+  useEffect(
+    () =>
+      watchAudioDevices({
+        voice: scopedVoiceStore,
+        dmCall: dmCallStore,
+        messages: () => latest.current,
+        notify: (notice) => void toast.show(notice),
+        after: (ms, run) => {
+          const timer = window.setTimeout(run, ms);
+          return () => window.clearTimeout(timer);
+        },
       }),
     [accountId],
   );

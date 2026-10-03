@@ -6,7 +6,12 @@
 //
 // Joining a voice channel joins its presence and attaches media there, with
 // the selected devices opened on it; devices that do not open leave the
-// device joined without media, the reason in `mediaError`. Mute and deafen
+// device joined without media, the reason in `mediaError`. Once media runs,
+// the backend keeps its devices open: a lost device or a changed system
+// default never ends the call or a screen share, and `deviceState` says how
+// the devices stand -- `ready`, `fallback` (the system default stands in for
+// a selected device that is missing) or `lost` (none open; the call goes on
+// silent while the backend tries again). Mute and deafen
 // go through presence, so the engine follows; push-to-talk is local and
 // never a mute. Refusals are the closed `ScopedErrorCode`s:
 // `scoped_invalid_input` for a malformed id, `scoped_rejected` for a channel
@@ -89,6 +94,11 @@ export const SCOPED_VOICE_MEDIA_ERRORS = [
 
 export type ScopedVoiceMediaError = (typeof SCOPED_VOICE_MEDIA_ERRORS)[number];
 
+/** How the devices a running call's media uses stand, a voice channel's or a DM call's. */
+export const AUDIO_DEVICE_STATES = ["ready", "fallback", "lost"] as const;
+
+export type AudioDeviceState = (typeof AUDIO_DEVICE_STATES)[number];
+
 export interface ScopedVoiceChannel {
   spaceId: string;
   channelId: string;
@@ -103,6 +113,8 @@ export interface ScopedVoiceState {
   /** Whether media runs there: devices open, linked to the other participants. */
   mediaActive: boolean;
   mediaError: ScopedVoiceMediaError | null;
+  /** How the media's devices stand; `null` without media. */
+  deviceState: AudioDeviceState | null;
   pushToTalk: boolean;
   /** Whether the push-to-talk gate is held open. */
   transmitHeld: boolean;
@@ -269,6 +281,13 @@ function parseScopedVoiceChannel(value: unknown): ScopedVoiceChannel {
   };
 }
 
+/** A `deviceState` field of the voice or DM call state: one of the closed states, or `null`. */
+export function parseAudioDeviceState(value: unknown, label: string): AudioDeviceState | null {
+  if (value === null) return null;
+  assertClosedValue(value, AUDIO_DEVICE_STATES, label);
+  return value;
+}
+
 function parseScopedVoiceState(value: unknown): ScopedVoiceState {
   const state = record(value, "Scoped voice state");
   exactKeys(
@@ -277,6 +296,7 @@ function parseScopedVoiceState(value: unknown): ScopedVoiceState {
       "channel",
       "mediaActive",
       "mediaError",
+      "deviceState",
       "pushToTalk",
       "transmitHeld",
       "inputDeviceId",
@@ -293,6 +313,7 @@ function parseScopedVoiceState(value: unknown): ScopedVoiceState {
     assertClosedValue(state.mediaError, SCOPED_VOICE_MEDIA_ERRORS, "Scoped voice state mediaError");
     mediaError = state.mediaError;
   }
+  const deviceState = parseAudioDeviceState(state.deviceState, "Scoped voice state deviceState");
   assertBoolean(state.pushToTalk, "Scoped voice state pushToTalk");
   assertBoolean(state.transmitHeld, "Scoped voice state transmitHeld");
   assertOptionalDeviceId(state.inputDeviceId, "inputDeviceId");
@@ -307,6 +328,7 @@ function parseScopedVoiceState(value: unknown): ScopedVoiceState {
     channel,
     mediaActive: state.mediaActive,
     mediaError,
+    deviceState,
     pushToTalk: state.pushToTalk,
     transmitHeld: state.transmitHeld,
     inputDeviceId: state.inputDeviceId,

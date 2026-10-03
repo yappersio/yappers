@@ -18,7 +18,10 @@ const PLAYBACK_PULL_FRAMES: usize = 4;
 pub trait DesktopAudioBridge: Send + 'static {
     fn is_muted(&self) -> bool;
     fn is_stopped(&self) -> bool;
-    fn stop(&mut self);
+    /// The worker ended on `error` (a device fault, among others), on its
+    /// own thread; what that means for the bridge's side is the bridge's
+    /// call: a voice media runs on and the devices are reopened.
+    fn fail(&mut self, error: &DesktopAudioWorkerError);
     fn submit_capture(&mut self, frame: DesktopAudioCaptureFrame) -> bool;
     fn try_next_playout(&mut self) -> Option<DesktopAudioPlayoutFrame>;
 }
@@ -86,8 +89,8 @@ impl DesktopAudioWorker {
             .spawn(move || {
                 let mut bridge = bridge;
                 let result = run_worker(streams, &mut bridge, worker_stop);
-                if result.is_err() {
-                    bridge.stop();
+                if let Err(error) = &result {
+                    bridge.fail(error);
                 }
                 result
             })

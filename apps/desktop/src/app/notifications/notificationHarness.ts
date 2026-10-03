@@ -278,6 +278,7 @@ export function createHarness(options: HarnessOptions = {}) {
         channel: channel === null ? null : { ...channel, muted: false, deafened: false },
         mediaActive: false,
         mediaError: null,
+        deviceState: null,
         pushToTalk: false,
         transmitHeld: false,
         inputDeviceId: null,

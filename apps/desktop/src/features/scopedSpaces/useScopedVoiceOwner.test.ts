@@ -46,6 +46,7 @@ const joined: ScopedVoiceState = {
   channel: { spaceId: SPACE_ID, channelId: CHANNEL_ID, muted: false, deafened: false },
   mediaActive: true,
   mediaError: null,
+  deviceState: "ready",
   pushToTalk: false,
   transmitHeld: false,
   inputDeviceId: null,

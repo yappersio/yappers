@@ -82,6 +82,11 @@ export const callsMessages: MessageCatalog["calls"] = {
     `${channel} kanalındaki ses görüşmesi bitti: kanal artık kullanılamıyor.`,
   noticeVoiceLost: (channel: string) => `${channel} kanalındaki ses görüşmesi bitti.`,
   noticeVoiceLostUnknown: "Ses görüşmesi bitti.",
+  noticeAudioDeviceLost:
+    "Mikrofonun veya hoparlörün çalışmayı bıraktı. Görüşme sürüyor; cihaz geri gelince yeniden bağlanır.",
+  noticeAudioDeviceFallback:
+    "Ses cihazın kayboldu. Geri gelene kadar sistemin varsayılan cihazı kullanılıyor.",
+  noticeAudioDeviceBack: "Ses cihazın geri geldi.",
 
   askLeaveAndCall: (channel: string, name: string) =>
     `${channel} kanalından ayrılıp ${name} kişisini aramak ister misin?`,

@@ -10,16 +10,18 @@ use hub_audio_platform::{
 
 use crate::voice_audio::{
     MicTestStreams, VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError,
-    VoiceAudioStreams, VoiceDeviceSelection, VoiceTransmitGate,
+    VoiceAudioStreams, VoiceDeviceSelection, VoiceStreamFault, VoiceTransmitGate,
 };
 
 /// Moves audio between the worker and a media handle, a voice channel's or a
 /// DM call's. Capture counts as muted while the handle is muted or `gate`
 /// holds it back (push-to-talk, plan slice V8), so the worker drains it
-/// unsent either way.
+/// unsent either way. A worker that fails reports why on `fault` and leaves
+/// the media running: a lost device never ends the call or its share.
 struct HubDesktopAudioBridge {
     media: Arc<LiveAudioMediaHandle>,
     gate: Arc<VoiceTransmitGate>,
+    fault: Option<VoiceStreamFault>,
 }
 
 impl DesktopAudioBridge for HubDesktopAudioBridge {
@@ -31,8 +33,10 @@ impl DesktopAudioBridge for HubDesktopAudioBridge {
         self.media.is_stopped()
     }
 
-    fn stop(&mut self) {
-        self.media.stop();
+    fn fail(&mut self, error: &DesktopAudioWorkerError) {
+        if let Some(fault) = self.fault.take() {
+            let _ = fault.send(worker_voice_error(error));
+        }
     }
 
     fn submit_capture(&mut self, frame: DesktopAudioCaptureFrame) -> bool {
@@ -92,14 +96,20 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
         selection: &VoiceDeviceSelection,
         media: Arc<LiveAudioMediaHandle>,
         gate: Arc<VoiceTransmitGate>,
+        fault: VoiceStreamFault,
     ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
         let streams = DesktopAudioStreams::open(&AudioDeviceSelection {
             input_device_id: selection.input_device_id.clone(),
             output_device_id: selection.output_device_id.clone(),
         })
         .map_err(platform_voice_error)?;
-        let worker = DesktopAudioWorker::spawn(streams, HubDesktopAudioBridge { media, gate })
-            .map_err(worker_voice_error)?;
+        let bridge = HubDesktopAudioBridge {
+            media,
+            gate,
+            fault: Some(fault),
+        };
+        let worker = DesktopAudioWorker::spawn(streams, bridge)
+            .map_err(|error| worker_voice_error(&error))?;
         Ok(Box::new(PlatformVoiceStreams { worker }))
     }
 
@@ -117,7 +127,8 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
             output_device_id: selection.output_device_id.clone(),
         })
         .map_err(platform_voice_error)?;
-        let worker = DesktopAudioWorker::spawn(streams, bridge).map_err(worker_voice_error)?;
+        let worker = DesktopAudioWorker::spawn(streams, bridge)
+            .map_err(|error| worker_voice_error(&error))?;
         Ok(Box::new(PlatformMicTest { controls, worker }))
     }
 }
@@ -130,7 +141,9 @@ struct PlatformVoiceStreams {
 
 impl VoiceAudioStreams for PlatformVoiceStreams {
     fn shutdown(self: Box<Self>) -> Result<(), VoiceAudioError> {
-        self.worker.shutdown().map_err(worker_voice_error)
+        self.worker
+            .shutdown()
+            .map_err(|error| worker_voice_error(&error))
     }
 }
 
@@ -159,7 +172,9 @@ impl MicTestStreams for PlatformMicTest {
     }
 
     fn shutdown(self: Box<Self>) -> Result<(), VoiceAudioError> {
-        self.worker.shutdown().map_err(worker_voice_error)
+        self.worker
+            .shutdown()
+            .map_err(|error| worker_voice_error(&error))
     }
 }
 
@@ -180,10 +195,10 @@ fn platform_voice_error(error: AudioPlatformError) -> VoiceAudioError {
     }
 }
 
-fn worker_voice_error(error: DesktopAudioWorkerError) -> VoiceAudioError {
+fn worker_voice_error(error: &DesktopAudioWorkerError) -> VoiceAudioError {
     match error {
-        DesktopAudioWorkerError::StreamFault(fault) => fault_voice_error(fault),
-        DesktopAudioWorkerError::Platform(error) => platform_voice_error(error),
+        DesktopAudioWorkerError::StreamFault(fault) => fault_voice_error(*fault),
+        DesktopAudioWorkerError::Platform(error) => platform_voice_error(*error),
         DesktopAudioWorkerError::Spawn
         | DesktopAudioWorkerError::Panicked
         | DesktopAudioWorkerError::SampleRate
@@ -218,7 +233,7 @@ mod tests {
             AudioStreamFault::StreamInvalidated,
         ] {
             assert_eq!(
-                worker_voice_error(DesktopAudioWorkerError::StreamFault(fault)),
+                worker_voice_error(&DesktopAudioWorkerError::StreamFault(fault)),
                 VoiceAudioError::DeviceUnavailable
             );
         }
@@ -233,14 +248,35 @@ mod tests {
             VoiceAudioError::PermissionDenied
         );
         assert_eq!(
-            worker_voice_error(DesktopAudioWorkerError::StreamFault(
+            worker_voice_error(&DesktopAudioWorkerError::StreamFault(
                 AudioStreamFault::DeviceBusy
             )),
             VoiceAudioError::DeviceBusy
         );
         assert_eq!(
-            worker_voice_error(DesktopAudioWorkerError::Panicked),
+            worker_voice_error(&DesktopAudioWorkerError::Panicked),
             VoiceAudioError::Failed
         );
+    }
+
+    /// Owner bug 2026-10-03: a lost sound card ended the call and its share,
+    /// since a failed worker stopped the media. It reports the fault once,
+    /// and the media runs on.
+    #[test]
+    fn a_failed_worker_reports_its_fault_once_and_leaves_the_media_running() {
+        let (handle, _io) = hub_app::live_audio_media_channel();
+        let media = Arc::new(handle);
+        let (fault, mut reported) = tokio::sync::oneshot::channel();
+        let mut bridge = HubDesktopAudioBridge {
+            media: Arc::clone(&media),
+            gate: Arc::new(VoiceTransmitGate::default()),
+            fault: Some(fault),
+        };
+        bridge.fail(&DesktopAudioWorkerError::StreamFault(
+            AudioStreamFault::DeviceUnavailable,
+        ));
+        bridge.fail(&DesktopAudioWorkerError::Panicked);
+        assert!(!media.is_stopped());
+        assert_eq!(reported.try_recv(), Ok(VoiceAudioError::DeviceUnavailable));
     }
 }

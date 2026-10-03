@@ -12,9 +12,12 @@
 //! process loopback (before 10 2004), and every other platform, captures
 //! nothing ([`SystemAudioCapture::probe`] says so), so sound is not offered.
 //!
-//! The capture stops when its handle is stopped or dropped, when its sink
-//! refuses a frame, and on any error; the thread releases every COM object
-//! it holds and leaves its apartment on each of those paths.
+//! The capture stops when its handle is stopped or dropped, or when its
+//! sink refuses a frame. A capture that fails once it ran -- the audio
+//! device it follows disabled, unplugged or changed -- is set up again after
+//! a growing pause, so a share's sound comes back by itself. The thread
+//! releases every COM object it holds and leaves its apartment on each of
+//! those paths.
 
 #[cfg(any(target_os = "windows", test))]
 mod assembler;

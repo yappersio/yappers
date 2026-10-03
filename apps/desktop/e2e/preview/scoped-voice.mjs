@@ -123,6 +123,7 @@ export function voiceBackend(context) {
       channel: voice.channel === null ? null : { ...voice.channel },
       mediaActive: voice.channel !== null,
       mediaError: null,
+      deviceState: voice.channel !== null ? "ready" : null,
       pushToTalk: voice.pushToTalk,
       transmitHeld: voice.transmitHeld,
       inputDeviceId: voice.inputDeviceId,

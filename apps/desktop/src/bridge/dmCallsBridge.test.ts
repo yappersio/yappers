@@ -36,6 +36,7 @@ const idleState = {
   call: null,
   mediaActive: false,
   mediaError: null,
+  deviceState: null,
   muted: false,
   deafened: false,
 };
@@ -53,6 +54,7 @@ const ringingState = {
   },
   mediaActive: true,
   mediaError: null,
+  deviceState: "ready",
   muted: false,
   deafened: false,
 };
@@ -104,6 +106,8 @@ describe("dmCallStart", () => {
       { ...ringingState, call: { ...ringingState.call, connectedAtMs: 5 } },
     ],
     ["unknown media error", { ...ringingState, mediaError: "on_fire" }],
+    ["unknown device state", { ...ringingState, deviceState: "on_fire" }],
+    ["undefined device state", { ...ringingState, deviceState: undefined }],
     ["non-boolean muted", { ...ringingState, muted: "no" }],
     ["negative start", { ...ringingState, call: { ...ringingState.call, startedAtMs: -1 } }],
   ])("rejects: %s", async (_label, response) => {

@@ -7,11 +7,15 @@
 //!
 //! Starting or accepting a call opens the devices the voice settings select
 //! (`scoped_voice.rs`) on a fresh media handle, whose other end the call
-//! carries once it connects. Devices that do not open leave the call without
-//! audio, the reason in the state's `mediaError`; selecting devices again
-//! reopens them on the same media. When the call ends, hub-app stops its
-//! media and the devices shut down. Push-to-talk is the voice channels' own
-//! gate, so it works in a call the same way.
+//! carries once it connects. The devices are kept open on it as a voice
+//! channel's are (`scoped_voice/device_keeper.rs`): a lost device or a
+//! changed system default never ends the call, the system default stands in
+//! for a selected device that is missing, and devices that do not open leave
+//! the call without audio, the reason in the state's `mediaError`, while
+//! they are tried again; `deviceState` says how they stand. Selecting
+//! devices again reopens them on the same media. When the call ends, hub-app
+//! stops its media and the devices shut down. Push-to-talk is the voice
+//! channels' own gate, so it works in a call the same way.
 //!
 //! ## The one-call rule
 //!
@@ -48,9 +52,9 @@ use hub_core::ids::AudioSessionId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex as AsyncMutex, broadcast, watch};
 
-use crate::voice_audio::{VoiceAudioError, VoiceAudioStreams, VoiceDeviceSelection};
+use crate::voice_audio::VoiceDeviceSelection;
 
-use super::scoped_voice::shutdown_streams;
+use super::scoped_voice::{DeviceState, KeptDevices};
 use super::settings_file::{read_settings_file, write_settings_file};
 use super::{
     DesktopState, DesktopStateError, NetworkOperationContext, encode_id, parse_account_id,
@@ -125,15 +129,14 @@ pub(super) struct DesktopDmCalls {
     device_selection_gate: Mutex<Option<super::NetworkOperationTestGate>>,
 }
 
-/// A call's media and the devices open on it.
+/// A call's media and the devices kept open on it.
 struct CallMedia {
     id: u64,
     call_id: DmCallId,
     owner: DmCallOwner,
     handle: Arc<LiveAudioMediaHandle>,
-    /// `None` while the devices did not open, or reopen.
-    streams: Option<Box<dyn VoiceAudioStreams>>,
-    error: Option<VoiceAudioError>,
+    /// `None` only before its devices were opened.
+    devices: Option<KeptDevices>,
 }
 
 impl DesktopDmCalls {
@@ -163,16 +166,15 @@ impl DesktopDmCalls {
             .send_modify(|changes| *changes = changes.wrapping_add(1));
     }
 
-    /// The media attached as `id` stopped -- its call ended, or a device
-    /// fault stopped it: its devices shut down. Nothing when it was replaced
-    /// first.
+    /// The media attached as `id` stopped -- its call ended: its devices
+    /// shut down. Nothing when it was replaced first.
     async fn media_stopped(&self, id: u64) {
         let mut media = self.media.lock().await;
         let Some(stopped) = media.take_if(|media| media.id == id) else {
             return;
         };
-        if let Some(streams) = stopped.streams {
-            let _ = shutdown_streams(streams).await;
+        if let Some(devices) = stopped.devices {
+            devices.shutdown().await;
         }
         drop(media);
         self.changed();
@@ -262,8 +264,9 @@ impl CallLog {
 // -- DTOs --
 
 /// The DM call state: this device's current call, if any, and its media.
-/// `mediaActive` is whether the devices are open on the call's media, and
-/// `mediaError` why they are not.
+/// `mediaActive` is whether the devices are open on the call's media,
+/// `mediaError` why they are not, and `deviceState` how they stand
+/// (`ready`, `fallback` or `lost`; `None` without media).
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DmCallStateResponse {
@@ -271,6 +274,7 @@ pub struct DmCallStateResponse {
     call: Option<DmCallDto>,
     media_active: bool,
     media_error: Option<&'static str>,
+    device_state: Option<&'static str>,
     muted: bool,
     deafened: bool,
 }
@@ -679,18 +683,17 @@ impl DesktopState {
         let Some(call_media) = media.as_mut() else {
             return;
         };
-        if let Some(streams) = call_media.streams.take() {
-            let _ = shutdown_streams(streams).await;
-        }
         if call_media.handle.is_stopped() {
             return;
         }
-        match self.voice.open_streams(devices, &call_media.handle).await {
-            Ok(streams) => {
-                call_media.streams = Some(streams);
-                call_media.error = None;
+        match call_media.devices.as_ref() {
+            Some(kept) => {
+                kept.select(devices.clone()).await;
             }
-            Err(error) => call_media.error = Some(error),
+            None => {
+                let handle = Arc::clone(&call_media.handle);
+                call_media.devices = Some(self.dm_call_keep_devices(devices, handle).await);
+            }
         }
         drop(media);
         self.dm_calls.changed();
@@ -791,8 +794,8 @@ impl DesktopState {
             media.take_if(|media| media.call_id == view.call_id && media.owner == view.owner)
         {
             owned.handle.stop();
-            if let Some(streams) = owned.streams {
-                let _ = shutdown_streams(streams).await;
+            if let Some(devices) = owned.devices {
+                devices.shutdown().await;
             }
             self.dm_calls.changed();
         }
@@ -810,25 +813,23 @@ impl DesktopState {
     ) {
         if let Some(previous) = media.take() {
             previous.handle.stop();
-            if let Some(streams) = previous.streams {
-                let _ = shutdown_streams(streams).await;
+            if let Some(devices) = previous.devices {
+                devices.shutdown().await;
             }
         }
         if handle.is_stopped() {
             return;
         }
-        let (streams, error) = match self.voice.open_streams(devices, &handle).await {
-            Ok(streams) => (Some(streams), None),
-            Err(error) => (None, Some(error)),
-        };
+        let devices = self
+            .dm_call_keep_devices(devices, Arc::clone(&handle))
+            .await;
         let id = self.dm_calls.attachments.fetch_add(1, Ordering::AcqRel) + 1;
         *media = Some(CallMedia {
             id,
             call_id: view.call_id,
             owner: view.owner,
             handle: Arc::clone(&handle),
-            streams,
-            error,
+            devices: Some(devices),
         });
         let calls = Arc::clone(&self.dm_calls);
         tokio::spawn(async move {
@@ -838,22 +839,71 @@ impl DesktopState {
         self.dm_calls.changed();
     }
 
+    /// Keeps `devices` open on `handle`, a call's media, every change of how
+    /// they stand moving the call's media changes.
+    async fn dm_call_keep_devices(
+        &self,
+        devices: &VoiceDeviceSelection,
+        handle: Arc<LiveAudioMediaHandle>,
+    ) -> KeptDevices {
+        let calls = Arc::downgrade(&self.dm_calls);
+        KeptDevices::open(&self.voice, devices.clone(), handle, move || {
+            if let Some(calls) = calls.upgrade() {
+                calls.changed();
+            }
+        })
+        .await
+    }
+
     fn dm_call_state_response(&self, media: Option<&CallMedia>) -> DmCallStateResponse {
         let view = self.app.dm_calls().current();
         let media = media.filter(|media| view.is_some_and(|view| view.call_id == media.call_id));
+        let devices = media
+            .and_then(|media| media.devices.as_ref())
+            .map(KeptDevices::state);
         DmCallStateResponse {
             owner: view
                 .map(|view| view.owner)
                 .or_else(|| self.app.dm_calls().owner())
                 .map(owner_dto),
             call: view.map(dm_call_dto),
-            media_active: media.is_some_and(|media| media.streams.is_some()),
-            media_error: media
-                .and_then(|media| media.error)
-                .map(VoiceAudioError::code),
+            media_active: devices.is_some_and(|state| !matches!(state, DeviceState::Lost(_))),
+            media_error: match devices {
+                Some(DeviceState::Lost(error)) => Some(error.code()),
+                _ => None,
+            },
+            device_state: devices.map(DeviceState::code),
             muted: media.is_some_and(|media| media.handle.is_muted()),
             deafened: media.is_some_and(|media| media.handle.is_deafened()),
         }
+    }
+}
+
+#[cfg(test)]
+impl DesktopState {
+    /// Opens the selected devices on `handle` as a ringing call's media, as
+    /// starting a call does, for the voice tests' fake devices.
+    pub(super) async fn dm_call_open_test_media(&self, handle: Arc<LiveAudioMediaHandle>) {
+        let identity = self.app.store().local_identity().unwrap().unwrap();
+        let view = DmCallView {
+            owner: DmCallOwner {
+                account_id: identity.account_id(),
+                device_id: identity.device_id(),
+                device_generation: identity.device_generation(),
+                attachment: 1,
+            },
+            call_id: AudioSessionId::from_bytes([0x61; 16]),
+            peer_account_id: hub_core::ids::AccountId::from_bytes([0x62; 32]),
+            direction: DmCallDirection::Outgoing,
+            phase: DmCallPhase::Ringing,
+            started_at_ms: 1,
+            connected_at_ms: None,
+            peer_ringing: false,
+        };
+        let devices = self.voice.selected_devices().await;
+        let mut media = self.dm_calls.media.lock().await;
+        self.dm_call_open_media(&mut media, view, handle, &devices)
+            .await;
     }
 }
 
@@ -1195,6 +1245,7 @@ mod tests {
                 "call": null,
                 "mediaActive": false,
                 "mediaError": null,
+                "deviceState": null,
                 "muted": false,
                 "deafened": false,
             })
@@ -1280,8 +1331,7 @@ mod tests {
             call_id: view.call_id,
             owner,
             handle: Arc::clone(&handle),
-            streams: None,
-            error: None,
+            devices: None,
         });
         let operation = state.operations.lock().await;
         {
@@ -1309,8 +1359,7 @@ mod tests {
                 ..owner
             },
             handle: Arc::clone(&replacement),
-            streams: None,
-            error: None,
+            devices: None,
         });
         assert!(
             state

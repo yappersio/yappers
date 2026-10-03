@@ -12,8 +12,9 @@
 //!
 //! A capture belongs to one share and stops when dropped: with its share's
 //! end, a turn of the sound off, the app lock, or when the call it pushes to
-//! is gone. A capture that fails ends quietly, and the share goes on without
-//! sound.
+//! is gone. A capture that fails is set up again by `hub-audio-platform`
+//! after a pause, and the share goes on without sound meanwhile; an audio
+//! device error never ends the share.
 
 use std::sync::{
     Arc,

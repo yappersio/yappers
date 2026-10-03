@@ -69,6 +69,7 @@ function voiceState(overrides: Partial<ScopedVoiceState> = {}): ScopedVoiceState
     channel: null,
     mediaActive: false,
     mediaError: null,
+    deviceState: null,
     pushToTalk: false,
     transmitHeld: false,
     inputDeviceId: null,

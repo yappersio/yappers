@@ -25,7 +25,7 @@ function call(overrides: Partial<DmCall> = {}): DmCall {
 }
 
 function dm(overrides: Partial<DmCallState> = {}): DmCallState {
-  return { owner: null, call: null, mediaActive: false, mediaError: null, muted: false, deafened: false, ...overrides };
+  return { owner: null, call: null, mediaActive: false, mediaError: null, deviceState: null, muted: false, deafened: false, ...overrides };
 }
 
 function voice(muted = false): ScopedVoiceState {
@@ -33,6 +33,7 @@ function voice(muted = false): ScopedVoiceState {
     channel: { spaceId: "space-1", channelId: "channel-1", muted, deafened: false },
     mediaActive: true,
     mediaError: null,
+    deviceState: "ready",
     pushToTalk: false,
     transmitHeld: false,
     inputDeviceId: null,

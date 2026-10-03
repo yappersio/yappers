@@ -19,6 +19,7 @@ export const IDLE_DM_CALL_STATE: DmCallState = {
   call: null,
   mediaActive: false,
   mediaError: null,
+  deviceState: null,
   muted: false,
   deafened: false,
 };

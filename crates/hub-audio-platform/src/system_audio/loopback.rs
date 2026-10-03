@@ -14,7 +14,7 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HANDLE, S_OK, WAIT_OBJECT_0},
+        Foundation::{CloseHandle, HANDLE, S_OK, WAIT_OBJECT_0, WAIT_TIMEOUT},
         Media::Audio::{
             AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR,
             AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
@@ -47,6 +47,12 @@ use super::{SystemAudioError, SystemAudioSink, assembler::FrameAssembler};
 
 /// How long activating the capture may take before it counts as failed.
 const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(5);
+/// The pause before setting a failed capture up again, doubled after each
+/// try that fails until [`MAX_RESTART`]; a capture that ran
+/// [`STABLE_CAPTURE`] before it failed starts over from the first pause.
+const FIRST_RESTART: Duration = Duration::from_millis(250);
+const MAX_RESTART: Duration = Duration::from_secs(5);
+const STABLE_CAPTURE: Duration = Duration::from_secs(5);
 /// How long the system's capture buffer is, in 100 ns units: 20 ms, as in
 /// Microsoft's ApplicationLoopback sample.
 const BUFFER_DURATION_HNS: i64 = 200_000;
@@ -328,10 +334,12 @@ impl Drop for Capture {
 }
 
 /// The capture thread: sets the capture up, says whether it runs, then
-/// reads it until `stop` is set, the sink refuses a frame or the capture
-/// fails, which ends it quietly: the share goes on without sound. Every COM
-/// object is released, and the apartment left, on the way out, whichever
-/// way.
+/// reads it until `stop` is set or the sink refuses a frame. A capture that
+/// fails -- the audio device it follows disabled, unplugged or changed --
+/// is set up again after a pause ([`restart`]): the share goes on without
+/// sound meanwhile and never ends for it. Every COM object of a capture is
+/// released before the next is set up, and the apartment left on the way
+/// out, whichever way.
 fn run(
     stop: &Event,
     mut sink: Box<dyn SystemAudioSink>,
@@ -344,21 +352,54 @@ fn run(
             return;
         }
     };
-    let (client, capture, packets) = match start_capture() {
+    let first = match start_capture() {
         Ok(running) => running,
         Err(error) => {
             let _ = ready.try_send(Err(error));
             return;
         }
     };
+    let mut running = Some(first);
     // Nobody waits any more when the start was given up: stop at once.
-    if ready.try_send(Ok(())).is_ok() {
-        let _ = read(stop, &packets, &capture, sink.as_mut());
+    let mut wanted = ready.try_send(Ok(())).is_ok();
+    let mut pause = FIRST_RESTART;
+    while let Some((client, capture, packets)) = running.take() {
+        let started = Instant::now();
+        let failed = wanted && read(stop, &packets, &capture, sink.as_mut()).is_err();
+        // SAFETY: the client was started by `start_capture`.
+        let _ = unsafe { client.Stop() };
+        drop((capture, client, packets));
+        if !failed {
+            break;
+        }
+        if started.elapsed() >= STABLE_CAPTURE {
+            pause = FIRST_RESTART;
+        }
+        running = restart(stop, &mut pause);
+        wanted = true;
     }
-    // SAFETY: the client was started by `start_capture`.
-    let _ = unsafe { client.Stop() };
-    drop((capture, client, packets));
     drop(apartment);
+}
+
+/// Sets a failed capture up again, waiting `pause` before each try and
+/// doubling it after each until [`MAX_RESTART`]; `None` once `stop` is set
+/// or the wait itself fails.
+fn restart(
+    stop: &Event,
+    pause: &mut Duration,
+) -> Option<(IAudioClient, IAudioCaptureClient, Event)> {
+    loop {
+        let millis = u32::try_from(pause.as_millis()).unwrap_or(u32::MAX);
+        // SAFETY: the stop event is open for as long as the thread runs.
+        let woken = unsafe { WaitForMultipleObjects(&[stop.0], false, millis) };
+        if woken != WAIT_TIMEOUT {
+            return None;
+        }
+        *pause = (*pause * 2).min(MAX_RESTART);
+        if let Ok(running) = start_capture() {
+            return Some(running);
+        }
+    }
 }
 
 /// Activates the capture, points it at an event and starts it. The event is

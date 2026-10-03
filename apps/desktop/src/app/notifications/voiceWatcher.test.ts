@@ -60,6 +60,7 @@ describe("this device's own voice cues", () => {
       channel: { ...room, muted: true, deafened: false },
       mediaActive: true,
       mediaError: null,
+      deviceState: "ready",
       pushToTalk: false,
       transmitHeld: false,
       inputDeviceId: null,

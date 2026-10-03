@@ -6,8 +6,10 @@
 //!
 //! Opened streams feed a voice session's media handle: capture goes into it
 //! while [`VoiceTransmitGate`] lets it through, and its playback mix comes
-//! out of it. A device fault stops the media handle, as `hub-audio-platform`'s
-//! worker does, and [`VoiceAudioStreams::shutdown`] reports the fault.
+//! out of it. A device fault stops the streams but never the media handle:
+//! the streams report it once on their [`VoiceStreamFault`], and
+//! [`VoiceAudioStreams::shutdown`] reports it again, so their owner can
+//! reopen devices on the same media while the call and its share go on.
 //!
 //! The microphone test (test round 1, T27) opens the same devices on no media
 //! at all: [`VoiceAudioBackend::open_mic_test`] runs what the microphone
@@ -20,6 +22,7 @@ use std::sync::{
 
 use hub_app::{LiveAudioMediaHandle, MeterReading, VoiceTuning};
 use serde::{Deserialize, Serialize};
+use tokio::sync::oneshot;
 
 /// One audio device the system offers, by the id a selection names it by.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,18 +134,24 @@ impl VoiceTransmitGate {
     }
 }
 
+/// Where opened streams report the fault that stopped them, once; dropped
+/// unsent when they stop for any other reason.
+pub(crate) type VoiceStreamFault = oneshot::Sender<VoiceAudioError>;
+
 /// Lists and opens audio devices (see the module doc). Both may block on the
 /// system's audio stack, so callers run them on a blocking thread.
 pub(crate) trait VoiceAudioBackend: Send + Sync {
     fn devices(&self) -> Result<VoiceAudioDevices, VoiceAudioError>;
 
     /// Opens `selection`'s devices and starts moving audio between them and
-    /// `media`, capture passing only while `gate` transmits.
+    /// `media`, capture passing only while `gate` transmits. A fault that
+    /// stops them later goes to `fault`; `media` runs on.
     fn open(
         &self,
         selection: &VoiceDeviceSelection,
         media: Arc<LiveAudioMediaHandle>,
         gate: Arc<VoiceTransmitGate>,
+        fault: VoiceStreamFault,
     ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError>;
 
     /// Opens `selection`'s devices for the microphone test: what the
@@ -157,7 +166,8 @@ pub(crate) trait VoiceAudioBackend: Send + Sync {
     ) -> Result<Box<dyn MicTestStreams>, VoiceAudioError>;
 }
 
-/// Devices a backend opened, moving audio until shut down or until a fault.
+/// Devices a backend opened, moving audio until shut down, until a fault,
+/// or until their media stops.
 pub(crate) trait VoiceAudioStreams: Send {
     /// Stops the streams, leaving the media handle as it is, and reports the
     /// fault that stopped them first, if one did. Blocks until they stopped.
@@ -211,6 +221,7 @@ impl VoiceAudioBackend for UnsupportedVoiceAudio {
         _selection: &VoiceDeviceSelection,
         _media: Arc<LiveAudioMediaHandle>,
         _gate: Arc<VoiceTransmitGate>,
+        _fault: VoiceStreamFault,
     ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
         Err(VoiceAudioError::Unsupported)
     }

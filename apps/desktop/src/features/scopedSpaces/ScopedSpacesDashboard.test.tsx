@@ -41,7 +41,7 @@ function space(id = SPACE, overrides: Partial<ScopedDashboardSpace> = {}): Scope
 }
 function voice(channelSpace = SPACE, channelId = VOICE): ScopedVoiceState {
   return { channel: { spaceId: channelSpace, channelId, muted: false, deafened: false }, mediaActive: false,
-    mediaError: null, pushToTalk: false, transmitHeld: false, inputDeviceId: null, outputDeviceId: null,
+    mediaError: null, deviceState: null, pushToTalk: false, transmitHeld: false, inputDeviceId: null, outputDeviceId: null,
     aiNoiseSuppression: true, inputSensitivity: 50 };
 }
 function render(overrides: Partial<ScopedSpacesDashboardProps> = {}, locale: "en" | "tr" = "en"): string {

@@ -12,12 +12,18 @@
 //! participation and keeps the media running. Devices that do not open, or
 //! a voice session a DIRECT call holds, leave the device in the channel
 //! without media, with the reason in the state's `mediaError`; selecting
-//! devices again tries once more. Selecting other devices while media runs
-//! reopens only the streams on the same media, so the channel and every
-//! voice link stay up. When the media stops by itself -- a device lost, the
-//! voice session ending, or the participation ending -- its devices are shut
-//! down and presence is left as it is; a device fault or a session that
-//! ended while the device stayed in its channel is reported as `mediaError`.
+//! devices again tries once more. Once media runs, its devices are kept open
+//! on it (`device_keeper.rs`): a device lost or a changed system default
+//! reopens them on the same media, the system default stands in for a
+//! selected device that is missing, and devices that do not open are tried
+//! again while the media runs on without them -- the state's `deviceState`
+//! says which. Selecting other devices while media runs reopens only the
+//! streams on the same media, so the channel, every voice link and a screen
+//! share stay up, even when the new devices do not open. When the media
+//! stops by itself -- the voice session ending, or the participation ending
+//! -- its devices are shut down and presence is left as it is; a session
+//! that ended while the device stayed in its channel is reported as
+//! `mediaError`.
 //!
 //! ## DM calls
 //!
@@ -77,8 +83,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use crate::voice_audio::{
-    VoiceAudioBackend, VoiceAudioDevice, VoiceAudioError, VoiceAudioStreams, VoiceDeviceSelection,
-    VoiceTransmitGate, platform_voice_audio,
+    VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError, VoiceAudioStreams,
+    VoiceDeviceSelection, VoiceStreamFault, VoiceTransmitGate, platform_voice_audio,
 };
 
 use super::dm_calls::map_dm_call_error;
@@ -88,9 +94,11 @@ use super::scoped_spaces::{
 };
 use super::{DesktopState, DesktopStateError, StartupAccount, encode_id, parse_account_id};
 
+mod device_keeper;
 mod media_hub;
 mod mic_test;
 
+pub(super) use device_keeper::{DeviceState, KeptDevices};
 use media_hub::{MediaHub, VolumeError};
 use mic_test::MicTest;
 pub use mic_test::{ScopedVoiceLevel, ScopedVoiceMicTestResponse};
@@ -162,13 +170,12 @@ struct VoiceMedia {
     attachments: u64,
 }
 
-/// The media attached to this device's participation, and the devices open
-/// on it.
+/// The media attached to this device's participation, and the devices kept
+/// open on it.
 struct AttachedMedia {
     id: u64,
     handle: Arc<LiveAudioMediaHandle>,
-    /// `None` only while the devices reopen.
-    streams: Option<Box<dyn VoiceAudioStreams>>,
+    devices: KeptDevices,
 }
 
 /// Why this device is in a voice channel without media.
@@ -248,14 +255,15 @@ impl DesktopVoice {
             .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))
     }
 
-    /// Opens `devices` on `handle`, on a blocking thread. The media comes
-    /// under the media hub first -- tuned, and every person at their volume,
-    /// whenever it runs or its links come up -- and the microphone test lets
-    /// go of the devices.
-    pub(super) async fn open_streams(
+    /// Opens `devices` on `handle`, on a blocking thread, a fault that stops
+    /// them going to `fault`. The media comes under the media hub first --
+    /// tuned, and every person at their volume, whenever it runs or its
+    /// links come up -- and the microphone test lets go of the devices.
+    async fn open_streams(
         &self,
         devices: &VoiceDeviceSelection,
         handle: &Arc<LiveAudioMediaHandle>,
+        fault: VoiceStreamFault,
     ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
         self.media_hub.bind(handle.settings());
         self.mic_test_yield().await;
@@ -263,9 +271,19 @@ impl DesktopVoice {
         let devices = devices.clone();
         let media = Arc::clone(handle);
         let gate = Arc::clone(&self.gate);
-        tokio::task::spawn_blocking(move || backend.open(&devices, media, gate))
+        tokio::task::spawn_blocking(move || backend.open(&devices, media, gate, fault))
             .await
             .unwrap_or(Err(VoiceAudioError::Failed))
+    }
+
+    /// The devices the system lists now, on a blocking thread; `None` when
+    /// they could not be listed.
+    async fn listed_devices(&self) -> Option<VoiceAudioDevices> {
+        let backend = self.backend();
+        tokio::task::spawn_blocking(move || backend.devices())
+            .await
+            .ok()
+            .and_then(Result::ok)
     }
 
     /// The devices the voice settings select, for a DM call's media.
@@ -300,22 +318,32 @@ impl DesktopVoice {
                 }
             }
         };
-        let streams = match self.open_streams(&media.devices, &handle).await {
-            Ok(streams) => streams,
-            Err(error) => {
-                // Stopping the media detaches it; the participation stays.
-                handle.stop();
-                media.error = Some(VoiceMediaFailure::Audio(error));
-                return;
-            }
-        };
+        let voice = Arc::downgrade(self);
+        let devices = KeptDevices::open(
+            self,
+            media.devices.clone(),
+            Arc::clone(&handle),
+            move || {
+                if let Some(voice) = voice.upgrade() {
+                    voice.changed();
+                }
+            },
+        )
+        .await;
+        if let DeviceState::Lost(error) = devices.state() {
+            devices.shutdown().await;
+            // Stopping the media detaches it; the participation stays.
+            handle.stop();
+            media.error = Some(VoiceMediaFailure::Audio(error));
+            return;
+        }
         media.error = None;
         media.attachments = media.attachments.wrapping_add(1);
         let id = media.attachments;
         media.attached = Some(AttachedMedia {
             id,
             handle: Arc::clone(&handle),
-            streams: Some(streams),
+            devices,
         });
         let voice = Arc::downgrade(self);
         tokio::spawn(async move {
@@ -327,41 +355,22 @@ impl DesktopVoice {
     }
 
     /// Opens `media`'s devices anew: on the attached media when there is
-    /// one, which keeps the channel and every voice link, else by attaching.
+    /// one, which keeps the channel, every voice link and a share even when
+    /// they do not open, else by attaching.
     async fn reopen(self: &Arc<Self>, media: &mut VoiceMedia) {
-        let Some(handle) = media
+        if let Some(attached) = media
             .attached
-            .as_ref()
-            .map(|attached| Arc::clone(&attached.handle))
-        else {
-            self.attach(media).await;
-            return;
-        };
-        let streams = media
-            .attached
-            .as_mut()
-            .and_then(|attached| attached.streams.take());
-        if let Some(streams) = streams {
-            let _ = shutdown_streams(streams).await;
-        }
-        if handle.is_stopped() {
+            .take_if(|attached| attached.handle.is_stopped())
+        {
             // The media ended meanwhile: attach anew.
-            media.attached = None;
-            self.attach(media).await;
-            return;
+            attached.devices.shutdown().await;
         }
-        match self.open_streams(&media.devices, &handle).await {
-            Ok(streams) => {
-                if let Some(attached) = media.attached.as_mut() {
-                    attached.streams = Some(streams);
-                }
+        match media.attached.as_ref() {
+            Some(attached) => {
+                attached.devices.select(media.devices.clone()).await;
                 media.error = None;
             }
-            Err(error) => {
-                media.attached = None;
-                handle.stop();
-                media.error = Some(VoiceMediaFailure::Audio(error));
-            }
+            None => self.attach(media).await,
         }
     }
 
@@ -369,9 +378,7 @@ impl DesktopVoice {
     async fn detach(media: &mut VoiceMedia) {
         if let Some(attached) = media.attached.take() {
             attached.handle.stop();
-            if let Some(streams) = attached.streams {
-                let _ = shutdown_streams(streams).await;
-            }
+            attached.devices.shutdown().await;
         }
         media.error = None;
     }
@@ -383,25 +390,16 @@ impl DesktopVoice {
         let Some(attached) = media.attached.take_if(|attached| attached.id == id) else {
             return;
         };
-        let fault = match attached.streams {
-            Some(streams) => shutdown_streams(streams).await.err(),
-            None => None,
-        };
+        attached.devices.shutdown().await;
         let in_channel = self.app.scoped_rooms().local_voice_channel().is_some();
-        media.error = match fault {
-            Some(error) => Some(VoiceMediaFailure::Audio(error)),
-            None if in_channel => Some(VoiceMediaFailure::Ended),
-            None => None,
-        };
+        media.error = in_channel.then_some(VoiceMediaFailure::Ended);
         drop(media);
         self.changed();
     }
 }
 
 /// Shuts `streams` down on a blocking thread.
-pub(super) async fn shutdown_streams(
-    streams: Box<dyn VoiceAudioStreams>,
-) -> Result<(), VoiceAudioError> {
+async fn shutdown_streams(streams: Box<dyn VoiceAudioStreams>) -> Result<(), VoiceAudioError> {
     tokio::task::spawn_blocking(move || streams.shutdown())
         .await
         .unwrap_or(Err(VoiceAudioError::Failed))
@@ -468,16 +466,18 @@ struct ScopedVoiceDeviceDto {
 }
 
 /// The local voice state: the channel this device is in with its own flags,
-/// whether media runs there and why not, push-to-talk and its gate, the
-/// selected devices (`None` for the system default), whether the AI noise
-/// suppression is on and the voice gate's sensitivity (`0..=100` percent of
-/// the level meter's scale).
+/// whether media runs there and why not, how its devices stand (`ready`,
+/// `fallback` or `lost`, `None` without media), push-to-talk and its gate,
+/// the selected devices (`None` for the system default), whether the AI
+/// noise suppression is on and the voice gate's sensitivity (`0..=100`
+/// percent of the level meter's scale).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedVoiceStateResponse {
     channel: Option<ScopedVoiceChannelDto>,
     media_active: bool,
     media_error: Option<&'static str>,
+    device_state: Option<&'static str>,
     push_to_talk: bool,
     transmit_held: bool,
     input_device_id: Option<String>,
@@ -1083,6 +1083,10 @@ impl DesktopState {
             channel,
             media_active: media.attached.is_some(),
             media_error: media.error.map(VoiceMediaFailure::code),
+            device_state: media
+                .attached
+                .as_ref()
+                .map(|attached| attached.devices.state().code()),
             push_to_talk: self.voice.gate.push_to_talk(),
             transmit_held: self.voice.gate.held(),
             input_device_id: media.devices.input_device_id.clone(),
@@ -1095,14 +1099,21 @@ impl DesktopState {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::{
+        collections::BTreeSet,
+        sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
 
-    use hub_app::MeterReading;
+    use hub_app::{
+        MeterReading, ScreenShareError, ShareFrameRate, ShareQuality, ShareResolution,
+        ShareSession, ShareSettings, StreamSettings,
+    };
     use hub_core::room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode};
+    use hub_core::wire::AudioCodecProfile;
 
     use super::super::{ScopedChannelAccessChoice, now_ms};
     use super::*;
-    use crate::voice_audio::{MicTestStreams, VoiceAudioDevices};
+    use crate::voice_audio::MicTestStreams;
 
     /// Plan slice S47b: a participant row carries the member's display name,
     /// and `null` for one this device holds no name of.
@@ -1182,24 +1193,33 @@ mod tests {
         );
     }
 
-    /// A voice audio backend with no device: it records what it opened, can
-    /// refuse to open, and loses its device on demand as a real one does --
-    /// its streams stop the media and report the fault on shutdown.
+    /// A voice audio backend with no device: it records what it opened and
+    /// how often it was asked to, can refuse to open, lists `mic`, `mic-2`
+    /// and `speakers` less the ones unplugged (which it refuses to open),
+    /// and loses its device on demand as a real one does -- its streams
+    /// report the fault, and again on shutdown, and leave the media running.
     #[derive(Default)]
     struct FakeVoiceAudio {
         state: Mutex<FakeAudioState>,
         open_streams: Arc<AtomicUsize>,
+        attempts: AtomicUsize,
     }
 
     #[derive(Default)]
     struct FakeAudioState {
         refuse: Option<VoiceAudioError>,
+        unplugged: BTreeSet<String>,
         opened: Vec<VoiceDeviceSelection>,
-        current: Option<(
-            Arc<Mutex<Option<VoiceAudioError>>>,
-            Arc<LiveAudioMediaHandle>,
-        )>,
+        current: Option<FakeOpened>,
         mics: Vec<Arc<FakeMic>>,
+    }
+
+    /// The devices the fake backend opened last: what their shutdown
+    /// reports, the media they feed, and where their fault goes.
+    struct FakeOpened {
+        fault: Arc<Mutex<Option<VoiceAudioError>>>,
+        media: Arc<LiveAudioMediaHandle>,
+        report: Option<VoiceStreamFault>,
     }
 
     struct FakeStreams {
@@ -1250,17 +1270,23 @@ mod tests {
 
     impl VoiceAudioBackend for FakeVoiceAudio {
         fn devices(&self) -> Result<VoiceAudioDevices, VoiceAudioError> {
+            let state = self.state.lock().unwrap();
+            let listed = |id: &str, name: &str, is_default: bool| {
+                (!state.unplugged.contains(id)).then(|| VoiceAudioDevice {
+                    id: id.to_owned(),
+                    name: name.to_owned(),
+                    is_default,
+                })
+            };
             Ok(VoiceAudioDevices {
-                inputs: vec![VoiceAudioDevice {
-                    id: "mic".to_owned(),
-                    name: "Microphone".to_owned(),
-                    is_default: true,
-                }],
-                outputs: vec![VoiceAudioDevice {
-                    id: "speakers".to_owned(),
-                    name: "Speakers".to_owned(),
-                    is_default: true,
-                }],
+                inputs: [
+                    listed("mic", "Microphone", true),
+                    listed("mic-2", "Headset microphone", false),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+                outputs: listed("speakers", "Speakers", true).into_iter().collect(),
             })
         }
 
@@ -1269,14 +1295,28 @@ mod tests {
             selection: &VoiceDeviceSelection,
             media: Arc<LiveAudioMediaHandle>,
             _gate: Arc<VoiceTransmitGate>,
+            report: VoiceStreamFault,
         ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
+            self.attempts.fetch_add(1, Ordering::AcqRel);
             let mut state = self.state.lock().unwrap();
             if let Some(error) = state.refuse {
                 return Err(error);
             }
+            let named = [&selection.input_device_id, &selection.output_device_id];
+            if named
+                .into_iter()
+                .flatten()
+                .any(|id| state.unplugged.contains(id))
+            {
+                return Err(VoiceAudioError::DeviceUnavailable);
+            }
             state.opened.push(selection.clone());
             let fault = Arc::new(Mutex::new(None));
-            state.current = Some((Arc::clone(&fault), media));
+            state.current = Some(FakeOpened {
+                fault: Arc::clone(&fault),
+                media,
+                report: Some(report),
+            });
             self.open_streams.fetch_add(1, Ordering::AcqRel);
             Ok(Box::new(FakeStreams {
                 fault,
@@ -1321,6 +1361,21 @@ mod tests {
             self.state.lock().unwrap().opened.clone()
         }
 
+        /// How often voice devices were asked to open, refused or not.
+        fn attempts(&self) -> usize {
+            self.attempts.load(Ordering::Acquire)
+        }
+
+        /// The device `id` disappears from the list and no longer opens.
+        fn unplug(&self, id: &str) {
+            self.state.lock().unwrap().unplugged.insert(id.to_owned());
+        }
+
+        /// The device `id` is back.
+        fn plug(&self, id: &str) {
+            self.state.lock().unwrap().unplugged.remove(id);
+        }
+
         fn live_streams(&self) -> usize {
             self.open_streams.load(Ordering::Acquire)
         }
@@ -1328,7 +1383,7 @@ mod tests {
         /// The media the devices opened last feed.
         fn media(&self) -> Arc<LiveAudioMediaHandle> {
             let state = self.state.lock().unwrap();
-            Arc::clone(&state.current.as_ref().expect("devices were opened").1)
+            Arc::clone(&state.current.as_ref().expect("devices were opened").media)
         }
 
         /// Every microphone test opened, oldest first.
@@ -1349,13 +1404,18 @@ mod tests {
                 .count()
         }
 
-        /// The open device disappears: the worker stops the media and its
-        /// shutdown reports the fault.
+        /// The open device disappears, or the system default it follows
+        /// changes: the worker reports the fault, which its shutdown reports
+        /// again, and leaves the media running.
         fn lose_device(&self) {
-            let state = self.state.lock().unwrap();
-            let (fault, media) = state.current.as_ref().expect("devices were opened");
-            *fault.lock().unwrap() = Some(VoiceAudioError::DeviceUnavailable);
-            media.stop();
+            let mut state = self.state.lock().unwrap();
+            let opened = state.current.as_mut().expect("devices were opened");
+            *opened.fault.lock().unwrap() = Some(VoiceAudioError::DeviceUnavailable);
+            let report = opened
+                .report
+                .take()
+                .expect("the devices had not failed yet");
+            let _ = report.send(VoiceAudioError::DeviceUnavailable);
         }
     }
 
@@ -1545,20 +1605,223 @@ mod tests {
         assert_eq!(devices["inputs"][0]["isDefault"], true);
     }
 
+    /// Goes live in the call this device is in, once its link manager says
+    /// it may speak there.
+    async fn go_live(state: &DesktopState) -> ShareSession {
+        let settings = ShareSettings {
+            quality: ShareQuality {
+                resolution: ShareResolution::P720,
+                frame_rate: ShareFrameRate::Fps30,
+            },
+            stream: StreamSettings {
+                codec: AudioCodecProfile::H264_ANNEXB,
+                width: 1_280,
+                height: 720,
+                fps: 30,
+                audio: false,
+            },
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match state.app.screen_share().start(settings).await {
+                    Ok(share) => return share,
+                    Err(ScreenShareError::NotInCall | ScreenShareError::NoSpeakStanding) => {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Err(error) => panic!("the share did not start: {error:?}"),
+                }
+            }
+        })
+        .await
+        .expect("the device never went live")
+    }
+
+    fn share_is_live(state: &DesktopState) -> bool {
+        state.app.screen_share().state().live.is_some()
+    }
+
+    /// Owner bug 2026-10-03: a sound card turned off and on mid-call cut the
+    /// call and its screen share. A lost device leaves the media, the
+    /// participation and the share running on silence, retries, and reopens
+    /// on the same media once the device is back.
     #[tokio::test]
-    async fn a_lost_device_detaches_the_media_and_keeps_the_participation() {
+    async fn a_lost_device_keeps_the_media_and_the_share_and_reopens_when_it_returns() {
         let (_directory, state, audio) = voice_state().await;
         let (space_id, lounge, _, _) = voice_space(&state).await;
         state
             .scoped_voice_join(space_id, lounge.clone())
             .await
             .unwrap();
+        let media = audio.media();
+        let _share = go_live(&state).await;
+
+        audio.refuse(Some(VoiceAudioError::DeviceUnavailable));
+        audio.lose_device();
+        let voice = voice_state_until(&state, |voice| voice["deviceState"] == "lost").await;
+        assert_eq!(voice["mediaActive"], true);
+        assert!(voice["mediaError"].is_null(), "the media itself runs");
+        assert_eq!(voice["channel"]["channelId"], lounge, "presence stays");
+        assert!(!media.is_stopped(), "the media runs on without the device");
+        assert_eq!(audio.live_streams(), 0, "the lost streams were shut down");
+        assert!(share_is_live(&state), "the share goes on");
+
+        audio.refuse(None);
+        let voice = voice_state_until(&state, |voice| voice["deviceState"] == "ready").await;
+        assert_eq!(voice["mediaActive"], true);
+        assert_eq!(audio.live_streams(), 1);
+        assert!(
+            Arc::ptr_eq(&media, &audio.media()),
+            "reopened on the same media"
+        );
+        assert!(!media.is_stopped());
+        assert!(share_is_live(&state), "the share never ended");
+    }
+
+    /// A stream on the system default reports the default's change as a
+    /// fault: the devices reopen on the new default, on the same media, with
+    /// one open.
+    #[tokio::test]
+    async fn a_changed_default_device_reopens_the_streams_on_the_same_media() {
+        let (_directory, state, audio) = voice_state().await;
+        let (space_id, lounge, _, _) = voice_space(&state).await;
+        state.scoped_voice_join(space_id, lounge).await.unwrap();
+        let media = audio.media();
+        let _share = go_live(&state).await;
 
         audio.lose_device();
-        let voice = voice_state_until(&state, |voice| voice["mediaActive"] == false).await;
-        assert_eq!(voice["mediaError"], "device_unavailable");
-        assert_eq!(voice["channel"]["channelId"], lounge, "presence stays");
-        assert_eq!(audio.live_streams(), 0);
+        eventually("the devices reopened", || {
+            audio.opened().len() == 2 && audio.live_streams() == 1
+        })
+        .await;
+        assert!(!media.is_stopped());
+        assert!(Arc::ptr_eq(&media, &audio.media()));
+        assert!(share_is_live(&state));
+        let voice = json(state.scoped_voice_state().await.unwrap());
+        assert_eq!(voice["mediaActive"], true);
+        assert_eq!(voice["deviceState"], "ready");
+        assert_eq!(audio.attempts(), 2, "one open for the change");
+    }
+
+    /// A selected device that is gone gives way to the system default while
+    /// it is missing, and is taken back once it is listed again; the
+    /// selection itself never changes.
+    #[tokio::test]
+    async fn a_missing_selected_device_falls_back_to_the_default_until_it_returns() {
+        let (_directory, state, audio) = voice_state().await;
+        let (space_id, lounge, _, _) = voice_space(&state).await;
+        state
+            .scoped_voice_select_devices(Some("mic-2".to_owned()), None)
+            .await
+            .unwrap();
+        state.scoped_voice_join(space_id, lounge).await.unwrap();
+        let media = audio.media();
+        assert_eq!(audio.opened()[0].input_device_id.as_deref(), Some("mic-2"));
+
+        audio.unplug("mic-2");
+        audio.lose_device();
+        let voice = voice_state_until(&state, |voice| voice["deviceState"] == "fallback").await;
+        assert_eq!(voice["inputDeviceId"], "mic-2", "the selection stays");
+        assert_eq!(
+            audio.opened().last(),
+            Some(&VoiceDeviceSelection::default()),
+            "the system default stands in"
+        );
+        assert_eq!(audio.live_streams(), 1);
+        assert!(!media.is_stopped());
+
+        audio.plug("mic-2");
+        voice_state_until(&state, |voice| voice["deviceState"] == "ready").await;
+        assert_eq!(
+            audio.opened().last().unwrap().input_device_id.as_deref(),
+            Some("mic-2")
+        );
+        assert_eq!(audio.live_streams(), 1);
+        assert!(Arc::ptr_eq(&media, &audio.media()));
+        assert!(!media.is_stopped());
+    }
+
+    /// Owner bug 2026-10-03: switching the input mid-call broke the stream.
+    /// A switch to devices that do not open keeps the media and the share,
+    /// and the chosen devices open once they can.
+    #[tokio::test]
+    async fn a_device_that_does_not_open_on_a_switch_keeps_the_media_and_the_share() {
+        let (_directory, state, audio) = voice_state().await;
+        let (space_id, lounge, _, _) = voice_space(&state).await;
+        state.scoped_voice_join(space_id, lounge).await.unwrap();
+        let media = audio.media();
+        let _share = go_live(&state).await;
+
+        audio.refuse(Some(VoiceAudioError::DeviceBusy));
+        let switched = json(
+            state
+                .scoped_voice_select_devices(Some("mic-2".to_owned()), None)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(switched["inputDeviceId"], "mic-2");
+        assert_eq!(switched["mediaActive"], true);
+        assert!(switched["mediaError"].is_null());
+        assert_eq!(switched["deviceState"], "lost");
+        assert!(!media.is_stopped());
+        assert!(share_is_live(&state));
+
+        audio.refuse(None);
+        voice_state_until(&state, |voice| voice["deviceState"] == "ready").await;
+        assert_eq!(
+            audio.opened().last().unwrap().input_device_id.as_deref(),
+            Some("mic-2")
+        );
+        assert_eq!(audio.live_streams(), 1);
+        assert!(Arc::ptr_eq(&media, &audio.media()));
+        assert!(share_is_live(&state));
+    }
+
+    /// While no device opens, the retries pause longer and longer: nothing
+    /// spins.
+    #[tokio::test]
+    async fn a_missing_device_is_retried_with_a_growing_pause() {
+        let (_directory, state, audio) = voice_state().await;
+        let (space_id, lounge, _, _) = voice_space(&state).await;
+        state.scoped_voice_join(space_id, lounge).await.unwrap();
+
+        audio.refuse(Some(VoiceAudioError::DeviceUnavailable));
+        audio.lose_device();
+        voice_state_until(&state, |voice| voice["deviceState"] == "lost").await;
+        let first = audio.attempts();
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        let retries = audio.attempts() - first;
+        assert!(
+            (1..=4).contains(&retries),
+            "{retries} attempts to open in 1.5 s"
+        );
+        assert!(!audio.media().is_stopped());
+    }
+
+    /// A DM call's devices are kept the same way: a lost device leaves the
+    /// call's media running and reopens on it.
+    #[tokio::test]
+    async fn a_dm_calls_lost_device_keeps_the_call_media_and_reopens_it() {
+        let (_directory, state, audio) = voice_state().await;
+        let (handle, _io) = live_audio_media_channel();
+        let handle = Arc::new(handle);
+        state.dm_call_open_test_media(Arc::clone(&handle)).await;
+        assert_eq!(audio.live_streams(), 1);
+
+        audio.refuse(Some(VoiceAudioError::DeviceUnavailable));
+        audio.lose_device();
+        eventually("the lost streams were shut down", || {
+            audio.live_streams() == 0
+        })
+        .await;
+        assert!(!handle.is_stopped(), "the call's media runs on");
+
+        audio.refuse(None);
+        eventually("the devices reopened", || {
+            audio.live_streams() == 1 && audio.opened().len() == 2
+        })
+        .await;
+        assert!(!handle.is_stopped());
+        assert!(Arc::ptr_eq(&handle, &audio.media()));
     }
 
     #[tokio::test]

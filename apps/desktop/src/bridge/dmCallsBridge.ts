@@ -8,7 +8,9 @@
 // voice channel, or joining a voice channel in a call (`scoped_voice_join`), is refused
 // `already_in_call`, and the UI offers to leave the other call first. Starting and accepting open
 // the devices the voice settings select; devices that do not open leave the call without audio,
-// the reason in `mediaError`. Push-to-talk and device selection are the voice channels' own
+// the reason in `mediaError`, while the backend tries them again. A lost device or a changed
+// system default never ends the call; `deviceState` says how its devices stand, as in a voice
+// channel. Push-to-talk and device selection are the voice channels' own
 // (`scopedVoiceBridge.ts`).
 //
 // Events carry state: `dm-call-incoming` when a ring starts here, `dm-call-changed` with the
@@ -18,6 +20,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { type AudioDeviceState, parseAudioDeviceState } from "./scopedVoiceBridge";
 import { assertNativeCounter, matchesSessionIdentity } from "./sessionBinding";
 
 import {
@@ -115,6 +118,8 @@ export interface DmCallState {
   /** Whether the devices are open on the call's media. */
   mediaActive: boolean;
   mediaError: DmCallMediaError | null;
+  /** How the call media's devices stand; `null` without media. */
+  deviceState: AudioDeviceState | null;
   muted: boolean;
   deafened: boolean;
 }
@@ -225,7 +230,11 @@ function parseDmCall(value: unknown): DmCall {
 
 function parseDmCallState(value: unknown): DmCallState {
   const state = record(value, "DM call state");
-  exactKeys(state, ["owner", "call", "mediaActive", "mediaError", "muted", "deafened"], "DM call state");
+  exactKeys(
+    state,
+    ["owner", "call", "mediaActive", "mediaError", "deviceState", "muted", "deafened"],
+    "DM call state",
+  );
   const call = state.call === null ? null : parseDmCall(state.call);
   const owner = state.owner === null ? null : parseDmCallOwner(state.owner);
   if (call !== null && owner === null) throw new Error("DM call owner is missing");
@@ -235,6 +244,7 @@ function parseDmCallState(value: unknown): DmCallState {
     assertClosedValue(state.mediaError, DM_CALL_MEDIA_ERRORS, "DM call state mediaError");
     mediaError = state.mediaError;
   }
+  const deviceState = parseAudioDeviceState(state.deviceState, "DM call state deviceState");
   assertBoolean(state.muted, "DM call state muted");
   assertBoolean(state.deafened, "DM call state deafened");
   return {
@@ -242,6 +252,7 @@ function parseDmCallState(value: unknown): DmCallState {
     call,
     mediaActive: state.mediaActive,
     mediaError,
+    deviceState,
     muted: state.muted,
     deafened: state.deafened,
   };

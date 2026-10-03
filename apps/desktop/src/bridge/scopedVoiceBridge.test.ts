@@ -47,6 +47,7 @@ const joinedState = {
   channel: { spaceId: SPACE_ID, channelId: CHANNEL_ID, muted: false, deafened: false },
   mediaActive: true,
   mediaError: null,
+  deviceState: "ready",
   pushToTalk: false,
   transmitHeld: false,
   inputDeviceId: null,
@@ -59,6 +60,7 @@ const idleState = {
   channel: null,
   mediaActive: false,
   mediaError: null,
+  deviceState: null,
   pushToTalk: true,
   transmitHeld: false,
   inputDeviceId: null,
@@ -134,13 +136,27 @@ describe("scopedVoiceJoin", () => {
   });
 
   it("returns a join without media and its reason", async () => {
-    const withoutMedia = { ...joinedState, mediaActive: false, mediaError: "device_unavailable" };
+    const withoutMedia = {
+      ...joinedState,
+      mediaActive: false,
+      mediaError: "device_unavailable",
+      deviceState: null,
+    };
     vi.mocked(invoke).mockResolvedValue(withoutMedia);
     await expect(scopedVoiceJoin(SPACE_ID, CHANNEL_ID)).resolves.toEqual(withoutMedia);
   });
 
+  it("returns media whose devices are lost or replaced by the default", async () => {
+    for (const deviceState of ["lost", "fallback"]) {
+      const kept = { ...joinedState, deviceState };
+      vi.mocked(invoke).mockResolvedValue(kept);
+      await expect(scopedVoiceJoin(SPACE_ID, CHANNEL_ID)).resolves.toEqual(kept);
+    }
+  });
+
   it.each([
     ["unknown media error", { ...joinedState, mediaError: "on_fire" }],
+    ["unknown device state", { ...joinedState, deviceState: "gone" }],
     ["extra state key", { ...joinedState, extra: true }],
     ["extra channel key", { ...joinedState, channel: { ...joinedState.channel, extra: 1 } }],
     ["bad channel id", { ...joinedState, channel: { ...joinedState.channel, channelId: "short" } }],

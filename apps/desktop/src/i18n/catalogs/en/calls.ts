@@ -95,6 +95,10 @@ export const callsMessages = {
     `The voice call in ${channel} ended: the channel is no longer available.`,
   noticeVoiceLost: (channel: string) => `The voice call in ${channel} ended.`,
   noticeVoiceLostUnknown: "The voice call ended.",
+  noticeAudioDeviceLost:
+    "Your microphone or speaker stopped working. The call goes on; it reconnects when the device is back.",
+  noticeAudioDeviceFallback: "Your audio device is gone. Using the system default until it's back.",
+  noticeAudioDeviceBack: "Your audio device is back.",
 
   // The questions asked before one call ends another (`callArbiter.ts`).
   askLeaveAndCall: (channel: string, name: string) => `Leave ${channel} and call ${name}?`,

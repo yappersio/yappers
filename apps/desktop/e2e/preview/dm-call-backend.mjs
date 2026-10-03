@@ -53,6 +53,7 @@ export function dmCallBackend(context) {
       call: state.call === null ? null : { ...state.call },
       mediaActive: state.mediaActive,
       mediaError: state.mediaError,
+      deviceState: state.mediaActive ? "ready" : null,
       muted: state.muted,
       deafened: state.deafened,
     };

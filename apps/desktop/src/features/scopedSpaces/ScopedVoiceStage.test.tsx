@@ -79,6 +79,7 @@ function voiceState(overrides: Partial<ScopedVoiceState> = {}): ScopedVoiceState
     channel: { spaceId: SPACE_ID, channelId: LOUNGE_ID, muted: false, deafened: false },
     mediaActive: true,
     mediaError: null,
+    deviceState: "ready",
     pushToTalk: false,
     transmitHeld: false,
     inputDeviceId: null,
