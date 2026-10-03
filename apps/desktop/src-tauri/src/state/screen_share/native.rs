@@ -352,6 +352,15 @@ async fn pick_within(
     }
 }
 
+/// Stops a share's sound capture off the async runtime's threads, and
+/// never under the share's lock: its drop joins the capture's thread, which
+/// takes a moment, while the pictures keep going through that lock.
+fn stop_sound(sound: Option<SoundCapture>) {
+    if let Some(sound) = sound {
+        tokio::task::spawn_blocking(move || drop(sound));
+    }
+}
+
 /// Tells `link` when the share's sound looks blocked.
 fn sound_notice(link: Arc<dyn ShareLink>) -> SoundNotice {
     Arc::new(move || link.sound_blocked())
@@ -876,7 +885,7 @@ impl DesktopState {
         };
         // The app locked while the sound's capture started.
         if let Err(error) = self.require_app_unlocked() {
-            drop(sound);
+            stop_sound(sound);
             share.close();
             return Err(error);
         }
@@ -967,10 +976,11 @@ impl DesktopState {
                     .await?,
             )
         } else {
-            if !request.sound
-                && let Some(slot) = lock(&self.screen_share.share).as_mut()
-            {
-                slot.sound = None;
+            if !request.sound {
+                let sound = lock(&self.screen_share.share)
+                    .as_mut()
+                    .and_then(|slot| slot.sound.take());
+                stop_sound(sound);
             }
             None
         };
