@@ -4,6 +4,8 @@
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Hub uses the microphone for voice channels.</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>Hub shares the screen or window you pick with the people in your call.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Hub connects directly to your devices and friends on the same network, so messages and voice skip the relay.</string>
 </dict>

@@ -86,7 +86,7 @@ place in a label).
 | `screen-share-away` | As `default`, with Aiko sharing her screen in Tokyo Crew's Lounge: the LIVE badge in the channel list's voice rows, one click to watch. Opens `#general`. |
 | `screen-share-voice` | As `voice-connected`, with Aiko sharing her screen in the Lounge: LIVE tiles with Watch, the stream stage, and this device's own share to try (Share screen, the Go Live modal). Opens the Lounge. |
 | `screen-share-privacy` | As `voice-connected`, in privacy mode: the Go Live modal offers 720p and 1080p at 30 fps at most and says fewer viewers are fed directly. Opens the Lounge. |
-| `screen-share-unsupported` | As `voice-connected`, on a device that cannot capture the screen (`webviewCapture` false): no Share screen button anywhere, Aiko's stream still watchable. Opens the Lounge. |
+| `screen-share-unsupported` | As `voice-connected`, on a device that cannot capture the screen (`capture` is `none`): no Share screen button anywhere, Aiko's stream still watchable. Opens the Lounge. |
 | `screen-share-dm` | As `dm-call-in-call`, with Aiko sharing her screen in the call: the DM call view shows "Aiko is sharing their screen" with Watch. |
 | `message-body` | As `default`, with a `#message-lab` channel added to Tokyo Crew and Aiko's conversation replaced (`fixtures/message-body.mjs`): every kind of message text (markup, code blocks, spoilers, quotes, links, an IDN look-alike and a user name in an address, images, a YouTube card, a video card, Space invitation cards in every state, mentions) and replies in every state. Opens `#message-lab`. |
 

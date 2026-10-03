@@ -11,6 +11,7 @@ import {
   getScreenShareState,
   getScreenShareStreamers,
   listenForScreenShareChanges,
+  openScreenRecordingSettings,
   parseSharerEvent,
   parseViewerEvent,
   SCREEN_SHARE_CHANGED_EVENT,
@@ -18,6 +19,7 @@ import {
   setScreenShareHelpRelay,
   setScreenShareStreamVolume,
   shareSettingsArgument,
+  startNativeScreenShare,
   startScreenShare,
   stopOrphanedScreenShares,
   watchScreenShare,
@@ -97,7 +99,7 @@ const settingsResponse = {
   helpRelay: true,
   privacyMode: false,
   uploadEstimateBps: 10_000_000,
-  webviewCapture: true,
+  capture: "webview",
   streamAudio: true,
   streamVolume: { gainPercent: 100, muted: false },
   presets: presetsFixture(),
@@ -183,6 +185,8 @@ describe("settings and state", () => {
       { ...settingsResponse, presets: [{ ...presetsFixture()[0], maxWidth: 0 }] },
     ],
     ["no word on sound", { ...settingsResponse, streamAudio: undefined }],
+    ["an unknown kind of capture", { ...settingsResponse, capture: "magic" }],
+    ["the old capture flag", { ...settingsResponse, capture: undefined, webviewCapture: true }],
     ["a stream volume past 200", {
       ...settingsResponse,
       streamVolume: { gainPercent: 201, muted: false },
@@ -391,6 +395,12 @@ describe("the events of a share", () => {
     for (const reason of ["stopped", "listen_standing", "call_left", "app_locked"]) {
       expect(parseSharerEvent({ type: "ended", reason })).toEqual({ type: "ended", reason });
     }
+    for (const reason of ["stopped", "source_closed", "failed"]) {
+      expect(parseSharerEvent({ type: "capture_ended", reason })).toEqual({
+        type: "capture_ended",
+        reason,
+      });
+    }
   });
 
   it.each([
@@ -411,6 +421,8 @@ describe("the events of a share", () => {
     ["viewers not a list", { type: "viewers", viewers: {} }],
     ["a viewer that is no peer", { type: "viewers", viewers: [{ accountId: "a" }] }],
     ["an unknown end", { type: "ended", reason: "eaten" }],
+    ["an unknown capture end", { type: "capture_ended", reason: "eaten" }],
+    ["a capture end with a key", { type: "capture_ended", reason: "failed", x: 1 }],
   ])("takes %s for nothing", (_label, message) => {
     expect(parseSharerEvent(message)).toBeNull();
   });
@@ -588,6 +600,90 @@ describe("a share's handle", () => {
     }
     vi.mocked(invoke).mockRejectedValue({ code: "backend_unavailable" });
     await expect(handle.stop()).rejects.toEqual({ code: "backend_unavailable" });
+  });
+});
+
+describe("going live natively (macOS)", () => {
+  const request = {
+    surface: "window",
+    quality: { resolution: "p1440", frameRate: 60 },
+    sound: true,
+  } as const;
+
+  it("passes the choice and a channel, and returns the handle", async () => {
+    vi.mocked(invoke).mockResolvedValue({ generation: GENERATION });
+    const handle = await startNativeScreenShare(request, sharerHandlers());
+    expect(handle.generation).toBe(GENERATION);
+    expect(invoke).toHaveBeenCalledWith("screen_share_start_native", {
+      request,
+      events: expect.objectContaining({ id: lastChannel().id }),
+    });
+  });
+
+  it("refuses a choice outside the presets before it invokes", async () => {
+    for (const bad of [
+      { ...request, surface: "tab" },
+      { ...request, quality: { resolution: "p1080", frameRate: 24 } },
+      { ...request, sound: "yes" },
+    ]) {
+      await expect(
+        startNativeScreenShare(bad as unknown as typeof request, sharerHandlers()),
+      ).rejects.toThrow();
+    }
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("tells a capture that stopped on its own, then the end, and nothing after it", async () => {
+    vi.mocked(invoke).mockResolvedValue({ generation: GENERATION });
+    const handlers = { ...sharerHandlers(), onCaptureEnded: vi.fn() };
+    await startNativeScreenShare(request, handlers);
+    await tick();
+    const channel = lastChannel();
+    channel.send({ type: "capture_ended", reason: "source_closed" });
+    channel.send({ type: "ended", reason: "stopped" });
+    channel.send({ type: "capture_ended", reason: "failed" });
+    expect(handlers.onCaptureEnded).toHaveBeenCalledExactlyOnceWith("source_closed");
+    expect(handlers.onEnded).toHaveBeenCalledExactlyOnceWith("stopped");
+  });
+
+  it("passes a refusal on and hears nothing of the share that never was", async () => {
+    vi.mocked(invoke).mockRejectedValue({ code: "screen_share_capture_denied" });
+    const handlers = sharerHandlers();
+    await expect(startNativeScreenShare(request, handlers)).rejects.toEqual({
+      code: "screen_share_capture_denied",
+    });
+    lastChannel().send({ type: "ended", reason: "stopped" });
+    await tick();
+    expect(handlers.onEnded).not.toHaveBeenCalled();
+  });
+
+  it("changes the source, the quality and the sound, and stops", async () => {
+    vi.mocked(invoke).mockResolvedValue({ generation: GENERATION });
+    const handle = await startNativeScreenShare(request, sharerHandlers());
+    vi.mocked(invoke).mockReset();
+    vi.mocked(invoke).mockResolvedValue(null);
+    await handle.changeSource();
+    expect(invoke).toHaveBeenLastCalledWith("screen_share_change_source_native");
+    const quality = { resolution: "p720", frameRate: 15 } as const;
+    await handle.update({ quality, sound: false });
+    expect(invoke).toHaveBeenLastCalledWith("screen_share_update_native", {
+      request: { quality, sound: false },
+    });
+    await expect(
+      handle.update({ quality: { resolution: "p720", frameRate: 20 } as never, sound: false }),
+    ).rejects.toThrow();
+    await handle.stop();
+    expect(invoke).toHaveBeenLastCalledWith("screen_share_stop");
+    vi.mocked(invoke).mockRejectedValue({ code: "screen_share_capture_cancelled" });
+    await expect(handle.changeSource()).rejects.toEqual({
+      code: "screen_share_capture_cancelled",
+    });
+  });
+
+  it("opens the Screen Recording settings", async () => {
+    vi.mocked(invoke).mockResolvedValue(null);
+    await openScreenRecordingSettings();
+    expect(invoke).toHaveBeenCalledWith("screen_share_open_capture_settings");
   });
 });
 

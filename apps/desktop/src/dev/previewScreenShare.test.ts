@@ -184,7 +184,7 @@ describe("the preview's settings", () => {
     const settings = await getScreenShareSettings();
     expect(settings.helpRelay).toBe(true);
     expect(settings.privacyMode).toBe(false);
-    expect(settings.webviewCapture).toBe(true);
+    expect(settings.capture).toBe("webview");
     expect(settings.presets).toHaveLength(12);
     expect(settings.presets.map((preset) => preset.frameRate).slice(0, 3)).toEqual([15, 30, 60]);
   });
@@ -211,7 +211,7 @@ describe("the preview's settings", () => {
 
   it("says a device that cannot capture cannot capture", async () => {
     installScenario("screen-share-unsupported");
-    expect((await getScreenShareSettings()).webviewCapture).toBe(false);
+    expect((await getScreenShareSettings()).capture).toBe("none");
   });
 });
 

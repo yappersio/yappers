@@ -19,10 +19,13 @@
 //! releases every COM object it holds and leaves its apartment on each of
 //! those paths.
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 mod assembler;
 #[cfg(target_os = "windows")]
 mod loopback;
+
+#[cfg(target_os = "macos")]
+pub use assembler::FrameAssembler;
 
 /// One 20 ms frame of what the system plays: 960 samples a channel at
 /// 48 kHz, left and right interleaved, at its capture time in microseconds,

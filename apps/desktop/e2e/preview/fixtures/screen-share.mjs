@@ -17,7 +17,7 @@ const SCREEN_SHARE_WORLDS = {
   // Privacy mode: the modal offers 720p and 1080p at 30 fps at most.
   "screen-share-privacy": { streamers: [], viewers: ["aiko"], privacyMode: true },
   // A device that cannot capture: no Share screen anywhere.
-  "screen-share-unsupported": { streamers: LOUNGE_STREAM, viewers: [], webviewCapture: false },
+  "screen-share-unsupported": { streamers: LOUNGE_STREAM, viewers: [], capture: "none" },
   // A DM call with Aiko, who shares her screen in it.
   "screen-share-dm": { streamers: [], viewers: [], dmPeer: "aiko", dmSharing: true },
 };

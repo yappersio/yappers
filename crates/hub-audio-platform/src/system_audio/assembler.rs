@@ -1,5 +1,6 @@
 //! Cutting what a capture delivers into the 20 ms frames of a share's sound
-//! (see the parent module).
+//! (see the parent module). macOS's capture, ScreenCaptureKit's sound in the
+//! desktop's native screen capture, cuts its sound with it too.
 
 use hub_audio::{STREAM_AUDIO_CHANNELS, STREAM_AUDIO_FRAME_SAMPLES};
 
@@ -19,7 +20,7 @@ const FRAME_US: u64 = 20_000;
 /// the frame under way, filled up with silence, and starts the next frame at
 /// its own time. Less than one frame ever waits.
 #[derive(Debug, Default)]
-pub(crate) struct FrameAssembler {
+pub struct FrameAssembler {
     pending: Vec<i16>,
     /// The capture time of the frame under way.
     start_us: u64,
@@ -29,19 +30,14 @@ pub(crate) struct FrameAssembler {
 
 impl FrameAssembler {
     /// Where the last packet ended, if one came.
-    pub(crate) const fn expected_us(&self) -> Option<u64> {
+    pub const fn expected_us(&self) -> Option<u64> {
         self.next_us
     }
 
     /// Takes `samples`, interleaved stereo, captured from `at_us` on, and
     /// hands every frame they complete to `sink`. `false` once the sink
     /// refused one.
-    pub(crate) fn push(
-        &mut self,
-        samples: &[i16],
-        at_us: u64,
-        sink: &mut dyn SystemAudioSink,
-    ) -> bool {
+    pub fn push(&mut self, samples: &[i16], at_us: u64, sink: &mut dyn SystemAudioSink) -> bool {
         let follows = self
             .next_us
             .is_some_and(|next| next.abs_diff(at_us) <= GAP_TOLERANCE_US);

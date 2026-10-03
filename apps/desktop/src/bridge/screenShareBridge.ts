@@ -1,12 +1,14 @@
 // Screen sharing (T13, SS3; `docs/design/screen-share.md`). Mirrors the seventeen `screen_share_*`
 // Tauri commands registered from `src-tauri/src/screen_share_commands.rs`, whose state methods and
-// DTOs live in `src-tauri/src/state/screen_share.rs` and `screen_share/dto.rs`, and the
-// `screen-share-changed` event that module sends. In short:
-//   - The webview captures and encodes (`getDisplayMedia`, WebCodecs); Rust seals, sends, relays
-//     and opens the frames. A device goes live in the call it is in -- a Space voice channel or a
-//     DM call -- and its peers in that call watch. `getScreenShareState` and the event carry what
-//     is live in the call; `getScreenShareStreamers` tells who is live in any voice channel a
-//     reader can see (the LIVE badge).
+// DTOs live in `src-tauri/src/state/screen_share.rs` and `screen_share/dto.rs`, the four macOS ones
+// of `src-tauri/src/screen_share_native_commands.rs` (SS8), and the `screen-share-changed` event
+// that module sends. In short:
+//   - On Windows and Linux the webview captures and encodes (`getDisplayMedia`, WebCodecs); on
+//     macOS Rust does both natively (`ScreenShareSettings.capture`). Rust seals, sends, relays and
+//     opens the frames. A device goes live in the call it is in -- a Space voice channel or a DM
+//     call -- and its peers in that call watch. `getScreenShareState` and the event carry what is
+//     live in the call; `getScreenShareStreamers` tells who is live in any voice channel a reader
+//     can see (the LIVE badge).
 //   - `startScreenShare` opens a channel for the share's events (`onTargets`,
 //     `onKeyframeWanted`, ...) and returns a `ShareHandle`; `handle.pushFrame` sends one frame
 //     message (`screenShareFrame.ts`) as the raw body of an invoke. Push frames one at a time, in
@@ -21,6 +23,11 @@
 //     malformed event or frame is dropped, never handed on.
 //   - The webview may capture only while a click armed it: `armScreenCapture` right before
 //     `getDisplayMedia`, `disarmScreenCapture` once that call settled.
+//   - A native share (`startNativeScreenShare`) opens the system's picker in Rust and needs no
+//     frames from the page; its handle changes the source and the quality. A capture refused for
+//     the Screen Recording permission is `screen_share_capture_denied`, and
+//     `openScreenRecordingSettings` opens the place to allow it. A native capture that stops on its
+//     own -- a closed window, the system's "Stop sharing" -- says so first (`onCaptureEnded`).
 //   - A share's sound (SS7) is Rust's own: `stream.audio` in the share's settings turns the
 //     capture of what the system plays, less Hub's own sound, on and off, where the platform can
 //     (`ScreenShareSettings.streamAudio`, Windows for now). A viewer hears it in its voice mix at
@@ -67,6 +74,10 @@ export const SCREEN_SHARE_ERROR_CODES = [
   "screen_share_invalid_frame",
   "screen_share_settings_unavailable",
   "screen_share_sound_unavailable",
+  "screen_share_capture_unavailable",
+  "screen_share_capture_cancelled",
+  "screen_share_capture_denied",
+  "screen_share_capture_failed",
 ] as const;
 
 export type ScreenShareErrorCode = (typeof SCREEN_SHARE_ERROR_CODES)[number];
@@ -85,6 +96,14 @@ export type ShareNotice = (typeof SHARE_NOTICES)[number];
 /** Why a share ended. */
 export const SHARE_END_REASONS = ["stopped", "listen_standing", "call_left", "app_locked"] as const;
 export type ShareEndReason = (typeof SHARE_END_REASONS)[number];
+
+/** Why a native capture stopped on its own: the system's "Stop", a closed window, a failure. */
+export const CAPTURE_END_REASONS = ["stopped", "source_closed", "failed"] as const;
+export type CaptureEndReason = (typeof CAPTURE_END_REASONS)[number];
+
+/** How this device captures the screen: in the webview, natively in Rust (macOS), or not at all. */
+export const SCREEN_SHARE_CAPTURE_KINDS = ["webview", "native", "none"] as const;
+export type ScreenShareCaptureKind = (typeof SCREEN_SHARE_CAPTURE_KINDS)[number];
 
 export const VIEWER_NOTICES = ["reconnecting", "catching_up"] as const;
 export type ViewerNotice = (typeof VIEWER_NOTICES)[number];
@@ -181,8 +200,8 @@ export interface ScreenShareSettings {
   privacyMode: boolean;
   /** What this device's upload is taken to carry, in bits a second. */
   uploadEstimateBps: number;
-  /** Whether the webview captures the screen here, its guard installed; `false` hides sharing. */
-  webviewCapture: boolean;
+  /** How this device captures the screen; `none` hides sharing. */
+  capture: ScreenShareCaptureKind;
   /**
    * Whether this platform captures the system's sound without Hub's own; `false` hides "Include
    * sound". `false` until the host has found out, which it starts doing at the first ask.
@@ -367,7 +386,7 @@ function parseSettings(value: unknown): ScreenShareSettings {
       "helpRelay",
       "privacyMode",
       "uploadEstimateBps",
-      "webviewCapture",
+      "capture",
       "streamAudio",
       "streamVolume",
       "presets",
@@ -377,13 +396,13 @@ function parseSettings(value: unknown): ScreenShareSettings {
   assertBoolean(settings.helpRelay, "Screen share settings helpRelay");
   assertBoolean(settings.privacyMode, "Screen share settings privacyMode");
   assertSafeCount(settings.uploadEstimateBps, "Screen share settings uploadEstimateBps");
-  assertBoolean(settings.webviewCapture, "Screen share settings webviewCapture");
+  assertClosedValue(settings.capture, SCREEN_SHARE_CAPTURE_KINDS, "Screen share settings capture");
   assertBoolean(settings.streamAudio, "Screen share settings streamAudio");
   return {
     helpRelay: settings.helpRelay,
     privacyMode: settings.privacyMode,
     uploadEstimateBps: settings.uploadEstimateBps,
-    webviewCapture: settings.webviewCapture,
+    capture: settings.capture,
     streamAudio: settings.streamAudio,
     streamVolume: parseStreamVolume(settings.streamVolume),
     presets: array(settings.presets, "Screen share settings presets").map(parsePreset),
@@ -440,6 +459,7 @@ export type SharerEvent =
   | { type: "keyframe_wanted" }
   | { type: "notice"; notice: ShareNotice }
   | { type: "viewers"; viewers: StreamPeer[] }
+  | { type: "capture_ended"; reason: CaptureEndReason }
   | { type: "ended"; reason: ShareEndReason };
 
 /** The event a share's channel carried, or `null` when it is malformed. */
@@ -473,6 +493,10 @@ export function parseSharerEvent(value: unknown): SharerEvent | null {
             parsePeer(viewer, "Sharer event viewer"),
           ),
         };
+      case "capture_ended":
+        exactKeys(event, ["type", "reason"], "Sharer event");
+        assertClosedValue(event.reason, CAPTURE_END_REASONS, "Sharer event reason");
+        return { type: "capture_ended", reason: event.reason };
       case "ended":
         exactKeys(event, ["type", "reason"], "Sharer event");
         assertClosedValue(event.reason, SHARE_END_REASONS, "Sharer event reason");
@@ -656,6 +680,8 @@ export interface SharerHandlers {
   onNotice(notice: ShareNotice): void;
   /** Everyone who watches now, relayed viewers included. */
   onViewers(viewers: StreamPeer[]): void;
+  /** A native capture stopped on its own; the share's `onEnded` follows. */
+  onCaptureEnded?(reason: CaptureEndReason): void;
   /** The share is over, whichever way; no other handler is called after it. */
   onEnded(reason: ShareEndReason): void;
 }
@@ -692,9 +718,54 @@ function dispatchSharerEvent(event: SharerEvent, handlers: SharerHandlers): void
     case "viewers":
       handlers.onViewers(event.viewers);
       return;
+    case "capture_ended":
+      handlers.onCaptureEnded?.(event.reason);
+      return;
     case "ended":
       handlers.onEnded(event.reason);
   }
+}
+
+/**
+ * A share's event channel: events wait until the command that opened it answered (`opened`), none
+ * reaches the handlers after the end, and a refused start (`refused`) delivers nothing.
+ */
+function sharerChannel(handlers: SharerHandlers) {
+  let over = false;
+  const gate = eventGate<SharerEvent>((event) => {
+    if (over) return;
+    over = event.type === "ended";
+    dispatchSharerEvent(event, handlers);
+  });
+  const events = new Channel<unknown>();
+  events.onmessage = (message) => {
+    const event = parseSharerEvent(message);
+    if (event !== null) gate.push(event);
+  };
+  return {
+    events,
+    isOver: () => over,
+    opened: () => afterCaller(gate.open),
+    refused() {
+      gate.discard();
+      events.onmessage = () => undefined;
+    },
+  };
+}
+
+/** A start's answer: the share's number. */
+function parseStarted(value: unknown): string {
+  const answer = record(value, "Screen share started");
+  exactKeys(answer, ["generation"], "Screen share started");
+  assertGeneration(answer.generation, "Screen share started generation");
+  return answer.generation;
+}
+
+/** Stops the share; a share that is over already is no error. */
+async function stopShare(): Promise<void> {
+  await invoke<unknown>("screen_share_stop").catch(
+    ignoreRefusals(["screen_share_not_live", "screen_share_not_in_call"]),
+  );
 }
 
 /**
@@ -707,36 +778,21 @@ export async function startScreenShare(
   handlers: SharerHandlers,
 ): Promise<ShareHandle> {
   const argument = shareSettingsArgument(settings);
-  let over = false;
-  const gate = eventGate<SharerEvent>((event) => {
-    if (over) return;
-    over = event.type === "ended";
-    dispatchSharerEvent(event, handlers);
-  });
-  const events = new Channel<unknown>();
-  events.onmessage = (message) => {
-    const event = parseSharerEvent(message);
-    if (event !== null) gate.push(event);
-  };
+  const channel = sharerChannel(handlers);
   let generation: string;
   try {
-    const answer = record(
-      await invoke<unknown>("screen_share_start", { settings: argument, events }),
-      "Screen share started",
+    generation = parseStarted(
+      await invoke<unknown>("screen_share_start", { settings: argument, events: channel.events }),
     );
-    exactKeys(answer, ["generation"], "Screen share started");
-    assertGeneration(answer.generation, "Screen share started generation");
-    generation = answer.generation;
   } catch (error) {
-    gate.discard();
-    events.onmessage = () => undefined;
+    channel.refused();
     throw error;
   }
-  afterCaller(gate.open);
+  channel.opened();
   return {
     generation,
     async pushFrame(message) {
-      if (over) return "stale";
+      if (channel.isOver()) return "stale";
       const outcome = await invoke<unknown>("screen_share_push_frame", message);
       assertClosedValue(outcome, PUSH_OUTCOMES, "Screen share push outcome");
       return outcome;
@@ -744,12 +800,87 @@ export async function startScreenShare(
     async update(next) {
       await invoke<unknown>("screen_share_update", { settings: shareSettingsArgument(next) });
     },
-    async stop() {
-      await invoke<unknown>("screen_share_stop").catch(
-        ignoreRefusals(["screen_share_not_live", "screen_share_not_in_call"]),
-      );
-    },
+    stop: stopShare,
   };
+}
+
+// -- Sharing natively (macOS) --
+
+/** What a native share captures: the Go Live modal's choice. */
+export interface NativeShareRequest {
+  surface: "monitor" | "window";
+  quality: ShareQuality;
+  /** Include the sound the system plays, without Hub's own. */
+  sound: boolean;
+}
+
+export interface NativeShareHandle {
+  /** The share's number, as decimal text. */
+  readonly generation: string;
+  /**
+   * Shows the system's picker again; the stream goes on with what is picked. Refused with
+   * `screen_share_capture_cancelled` when the picker is closed, which changes nothing.
+   */
+  changeSource(): Promise<void>;
+  /** A new quality, or the sound turned on or off: the capture starts over with it. */
+  update(change: { quality: ShareQuality; sound: boolean }): Promise<void>;
+  /** Stops the share and its capture; a share that is over already is no error. */
+  stop(): Promise<void>;
+}
+
+const SURFACES = ["monitor", "window"] as const;
+
+/**
+ * Shows the system's picker for a screen or a window and goes live in the call this device is in
+ * with what is picked; Rust captures and encodes it. The first event is the targets. Refused with
+ * `screen_share_capture_cancelled` (the picker was closed), `screen_share_capture_denied` (Screen
+ * Recording is not allowed), `screen_share_capture_failed`, `screen_share_capture_unavailable`,
+ * and as `startScreenShare` is.
+ */
+export async function startNativeScreenShare(
+  request: NativeShareRequest,
+  handlers: SharerHandlers,
+): Promise<NativeShareHandle> {
+  assertClosedValue(request.surface, SURFACES, "surface");
+  assertBoolean(request.sound, "sound");
+  const argument = {
+    surface: request.surface,
+    quality: parseQuality({ ...request.quality }, "Share quality"),
+    sound: request.sound,
+  };
+  const channel = sharerChannel(handlers);
+  let generation: string;
+  try {
+    generation = parseStarted(
+      await invoke<unknown>("screen_share_start_native", {
+        request: argument,
+        events: channel.events,
+      }),
+    );
+  } catch (error) {
+    channel.refused();
+    throw error;
+  }
+  channel.opened();
+  return {
+    generation,
+    async changeSource() {
+      await invoke<unknown>("screen_share_change_source_native");
+    },
+    async update(change) {
+      assertBoolean(change.sound, "sound");
+      const quality = parseQuality({ ...change.quality }, "Share quality");
+      await invoke<unknown>("screen_share_update_native", {
+        request: { quality, sound: change.sound },
+      });
+    },
+    stop: stopShare,
+  };
+}
+
+/** Opens System Settings where Hub may be allowed to record the screen (macOS). */
+export async function openScreenRecordingSettings(): Promise<void> {
+  await invoke<unknown>("screen_share_open_capture_settings");
 }
 
 // -- Watching --

@@ -61,7 +61,7 @@ function capabilities(
       return { ...preset, encoder: encoderOf(preset) };
     }),
   );
-  return { canCapture, presets, decoders: ["h264_annexb", "vp8"] };
+  return { canCapture, native: false, presets, decoders: ["h264_annexb", "vp8"] };
 }
 
 const Q1080: ShareQuality = { resolution: "p1080", frameRate: 30 };

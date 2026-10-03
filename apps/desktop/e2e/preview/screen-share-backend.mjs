@@ -121,9 +121,10 @@ export function screenShareBackend(context, options = {}) {
   const state = {
     helpRelay: true,
     privacyMode: script?.privacyMode === true,
-    webviewCapture: script?.webviewCapture !== false,
-    // The preview plays a Windows desktop: the system's sound can be captured.
-    streamAudio: script?.webviewCapture !== false,
+    // The preview plays a Windows desktop, or a Mac where Rust captures (`capture: "native"`):
+    // either captures the system's sound.
+    capture: script?.capture ?? "webview",
+    streamAudio: (script?.capture ?? "webview") !== "none",
     streamVolume: { gainPercent: 100, muted: false },
     live: null,
     watch: null,
@@ -247,7 +248,7 @@ export function screenShareBackend(context, options = {}) {
       helpRelay: state.helpRelay,
       privacyMode: state.privacyMode,
       uploadEstimateBps: UPLOAD_ESTIMATE_BPS,
-      webviewCapture: state.webviewCapture,
+      capture: state.capture,
       streamAudio: state.streamAudio,
       streamVolume: { ...state.streamVolume },
       presets: screenSharePresets({ privacyMode: state.privacyMode }),

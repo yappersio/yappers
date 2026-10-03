@@ -121,6 +121,15 @@ pub struct ShareQualityInput {
     frame_rate: u8,
 }
 
+impl ShareQualityInput {
+    pub(super) fn into_hub(self) -> Result<ShareQuality, DesktopStateError> {
+        Ok(ShareQuality {
+            resolution: self.resolution.into(),
+            frame_rate: frame_rate_of(self.frame_rate)?,
+        })
+    }
+}
+
 /// What the encoder produces.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -144,10 +153,7 @@ impl ShareSettingsInput {
     /// The settings as the share takes them; the share checks the sizes.
     pub(super) fn into_hub(self) -> Result<ShareSettings, DesktopStateError> {
         Ok(ShareSettings {
-            quality: ShareQuality {
-                resolution: self.quality.resolution.into(),
-                frame_rate: frame_rate_of(self.quality.frame_rate)?,
-            },
+            quality: self.quality.into_hub()?,
             stream: StreamSettings {
                 codec: self.stream.codec.into(),
                 width: self.stream.width,
@@ -220,6 +226,30 @@ pub struct StreamVolumeDto {
     muted: bool,
 }
 
+/// How this device captures the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureDto {
+    /// The webview captures and encodes, its guard installed (Windows,
+    /// Linux).
+    Webview,
+    /// Rust captures and encodes (macOS 14 and later, SS8).
+    #[cfg(target_os = "macos")]
+    Native,
+    /// No capture: "Share screen" is hidden.
+    None,
+}
+
+impl CaptureDto {
+    pub(super) const fn is_native(self) -> bool {
+        #[cfg(target_os = "macos")]
+        if matches!(self, Self::Native) {
+            return true;
+        }
+        false
+    }
+}
+
 /// The screen share settings (`screen_share_settings`).
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -231,9 +261,8 @@ pub struct ScreenShareSettingsResponse {
     privacy_mode: bool,
     /// What this device's upload is taken to carry, in bits a second.
     upload_estimate_bps: u64,
-    /// Whether the webview captures the screen on this platform, its guard
-    /// installed: `false` hides "Share screen".
-    webview_capture: bool,
+    /// How this device captures the screen; `none` hides "Share screen".
+    capture: CaptureDto,
     /// Whether this platform captures the system's sound without this app's
     /// own: `false` hides "Include sound".
     stream_audio: bool,
@@ -246,7 +275,7 @@ pub struct ScreenShareSettingsResponse {
 impl ScreenShareSettingsResponse {
     pub(super) fn new(
         relay: RelaySettings,
-        webview_capture: bool,
+        capture: CaptureDto,
         stream_audio: bool,
         stream_volume: PeerVolume,
     ) -> Self {
@@ -274,7 +303,7 @@ impl ScreenShareSettingsResponse {
             help_relay: relay.help_relay,
             privacy_mode: relay.privacy_mode,
             upload_estimate_bps: relay.upload_estimate_bps,
-            webview_capture,
+            capture,
             stream_audio,
             stream_volume: StreamVolumeDto {
                 gain_percent: stream_volume.gain_percent,
@@ -493,8 +522,23 @@ pub enum SharerEventDto {
     Notice { notice: SharerNoticeDto },
     /// Everyone who watches now, relayed viewers included.
     Viewers { viewers: Vec<StreamPeerDto> },
+    /// The native capture stopped on its own; the share stops next (SS8).
+    #[cfg(target_os = "macos")]
+    CaptureEnded { reason: CaptureEndDto },
     /// The share ended; the channel closes after it.
     Ended { reason: ShareEndDto },
+}
+
+/// Why a native capture stopped on its own.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureEndDto {
+    /// The person stopped it from the system's own controls.
+    Stopped,
+    /// The shared window closed.
+    SourceClosed,
+    Failed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -784,13 +828,13 @@ mod tests {
             gain_percent: 150,
             muted: true,
         };
-        let response = ScreenShareSettingsResponse::new(relay, true, false, volume);
+        let response = ScreenShareSettingsResponse::new(relay, CaptureDto::Webview, false, volume);
         assert_eq!(response.presets.len(), 12);
         let value = serde_json::to_value(&response).unwrap();
         assert_eq!(value["helpRelay"], json!(false));
         assert_eq!(value["privacyMode"], json!(true));
         assert_eq!(value["uploadEstimateBps"], json!(10_000_000));
-        assert_eq!(value["webviewCapture"], json!(true));
+        assert_eq!(value["capture"], json!("webview"));
         assert_eq!(value["streamAudio"], json!(false));
         assert_eq!(
             value["streamVolume"],
