@@ -46,6 +46,23 @@
   -webkit-backdrop-filter: var(--hub-material-filter-floating);
 }
 
+/* Android WebView 113 shows transient edge seams when filtered glass moves over canvas worlds.
+   MB0 keeps the surfaces opaque enough to read and leaves the richer mobile material for MB1. */
+:root[data-mobile-runtime] {
+  --hub-material-filter-soft: none;
+  --hub-material-filter-floating: none;
+}
+
+:root[data-mobile-runtime] .hub-glass-surface {
+  background: var(--hub-material-reduced-fill);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+:root[data-mobile-runtime] .hub-glass-surface::before {
+  content: none;
+}
+
 :root[data-hub-material="solid"] .hub-glass-surface {
   background: var(--hub-material-reduced-fill);
   backdrop-filter: none;

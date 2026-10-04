@@ -6,6 +6,7 @@
 // once, while at least one listens, and released with the last.
 
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { isMobileRuntime } from "../shared/platform/mobileRuntime";
 
 /** Where the pointer is, in physical pixels of the window. */
 export interface DropPosition {
@@ -73,6 +74,7 @@ function startListening(): Promise<UnlistenFn[]> {
 
 /** Hears every file drag over the window until the returned function is called. */
 export function subscribeFileDrops(listener: FileDropListener): () => void {
+  if (isMobileRuntime()) return () => undefined;
   listeners.add(listener);
   native ??= startListening();
   return () => {

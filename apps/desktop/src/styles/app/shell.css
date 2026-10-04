@@ -17,6 +17,7 @@
 
 .shell {
   min-height: 100vh;
+  min-height: 100dvh;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   background: var(--hub-bg-window);
@@ -818,6 +819,30 @@
   background: var(--hub-window-close-hover);
 }
 
+/* Mobile system bars own the outer insets; desktop layout tokens remain unchanged. */
+:root[data-mobile-runtime] {
+  --hub-mobile-safe-top: max(env(safe-area-inset-top, 0px), 24px);
+  --hub-mobile-safe-bottom: max(env(safe-area-inset-bottom, 0px), 24px);
+}
+
+:root[data-mobile-runtime] .hub-scope-shell.hub-part-layout {
+  --_chrome-h: calc(var(--hub-layout-chrome-h) + var(--hub-mobile-safe-top));
+  grid-template-rows:
+    var(--_chrome-h) minmax(0, 1fr)
+    calc(var(--hub-layout-gutter) + var(--hub-mobile-safe-bottom));
+}
+
+:root[data-mobile-runtime] .hub-scope-shell.hub-part-root {
+  inset-block-end: auto;
+  block-size: var(--hub-mobile-viewport-height, 100dvh);
+}
+
+:root[data-mobile-runtime]
+  .hub-scope-shell:is(.hub-part-titlebar, .hub-part-window-strip) {
+  box-sizing: border-box;
+  padding-block-start: var(--hub-mobile-safe-top);
+}
+
 /* ---------------------------------------------------------------------- */
 /* Nav column (9.2, 9.6): the surface behind header and content; the footer
  * cards travel with the nav sheets through portals (5.3.9). */
@@ -1066,6 +1091,7 @@
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   min-height: 100vh;
+  min-height: 100dvh;
   background: var(--hub-bg-window);
 }
 

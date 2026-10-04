@@ -5,6 +5,7 @@ import { AppPasswordGroups } from "../lock/AppPasswordGroups";
 import { SettingsLinkPreviewsGroup } from "./SettingsLinkPreviewsGroup";
 import { SettingsPage } from "./SettingsPage";
 import { SettingsPresenceGroup } from "./SettingsPresenceGroup";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 /**
  * This device's presence choices (`SettingsPresenceGroup`), what a message's links can do
@@ -16,6 +17,7 @@ import { SettingsPresenceGroup } from "./SettingsPresenceGroup";
 export function SettingsPrivacySection({ accountId }: { accountId: string }) {
   const { messages } = useI18n();
   const text = messages.settings;
+  const mobile = isMobileRuntime();
 
   return (
     <SettingsPage
@@ -27,7 +29,7 @@ export function SettingsPrivacySection({ accountId }: { accountId: string }) {
       <SettingsPresenceGroup />
       <SettingsLinkPreviewsGroup accountId={accountId} />
       <AppPasswordGroups />
-      <DeadhandGroups />
+      {!mobile ? <DeadhandGroups /> : null}
       <div data-scope="settings-page" data-part="callout-list"
         className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-callout-list"
       >

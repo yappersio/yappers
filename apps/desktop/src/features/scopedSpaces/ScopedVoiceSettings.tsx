@@ -13,6 +13,7 @@ import { HubPopover } from "../../shared/ui/primitive/HubPopover";
 import { HubSegmented } from "../../shared/ui/primitive/HubSegmented";
 import { HubShortcutRecorder } from "../../shared/ui/primitive/HubShortcutRecorder";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 import {
   loadScopedVoiceDevices,
@@ -114,6 +115,7 @@ export function ScopedVoiceSettingsControls({
   const output = devices?.selectedOutputDeviceId ?? null;
   const loading = devicesStatus === "loading" && devices === null;
   const keyLabel = scopedVoiceBindingLabel(shortcut.binding, text);
+  const mobile = isMobileRuntime();
 
   function deviceOptions(list: readonly ScopedVoiceDevice[]): SelectOption[] {
     return [
@@ -179,7 +181,7 @@ export function ScopedVoiceSettingsControls({
       {deviceSelect(text.outputDevice, devices?.outputs ?? [], output, (deviceId) =>
         onSelectDevices(input, deviceId),
       )}
-      <HubField label={text.inputMode}>
+      {!mobile ? <HubField label={text.inputMode}>
         <HubSegmented
           value={pushToTalk ? PUSH_TO_TALK : VOICE_ACTIVITY}
           disabled={busy}
@@ -189,8 +191,8 @@ export function ScopedVoiceSettingsControls({
           ]}
           onValueChange={(value) => onPushToTalkChange(value === PUSH_TO_TALK)}
         />
-      </HubField>
-      <div
+      </HubField> : null}
+      {!mobile ? <div
         data-scope="voice-settings"
         data-part="key-row"
         data-state={pushToTalk ? "enabled" : "disabled"} className="hub-has-scope hub-scope-voice-settings hub-has-part hub-part-key-row"
@@ -221,7 +223,7 @@ export function ScopedVoiceSettingsControls({
           description={globalLine}
           onCheckedChange={(checked) => onShortcutChange({ ...shortcut, global: checked })}
         />
-      </div>
+      </div> : null}
       {errorCode !== null && (
         <p data-scope="voice-settings" data-part="error" role="alert" className="hub-has-scope hub-scope-voice-settings hub-has-part hub-part-error">
           {messages.scopedSpaces.errorMessage(errorCode)}

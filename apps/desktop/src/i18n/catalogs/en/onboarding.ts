@@ -16,6 +16,8 @@ export const onboardingMessages = {
   experienceTitle: "Pick your experience",
   experienceSubtitle: "Six ways to see the same Hub. You can change this any time in Settings.",
   continue: "Continue",
+  mobilePasswordLead: "Android needs a password to protect this device's keys.",
+  mobilePasswordLater: "You can change it later. Removing it needs Android Keystore support.",
   // Entry (10.13.2).
   welcomeTitle: "Welcome to Hub",
   welcomeLead: "Start a new account, or bring the one you already have to this device.",

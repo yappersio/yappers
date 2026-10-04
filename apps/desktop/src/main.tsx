@@ -6,7 +6,13 @@ import "./styles/layers.css";
 // The script path skips the package's looser typings, so lib.dom's IdleDeadline types stay.
 import "requestidlecallback-polyfill/index.js";
 import { mountDesktopApp } from "./app/mountDesktopApp";
+import { installMobileViewportMetrics, isMobileRuntime } from "./shared/platform/mobileRuntime";
 import "./styles/index.css";
+
+if (isMobileRuntime()) {
+  document.documentElement.dataset.mobileRuntime = "";
+  installMobileViewportMetrics();
+}
 
 if (import.meta.env.DEV && import.meta.env.VITE_HUB_PREVIEW === "1") {
   // Dev-only preview harness (`npm run dev:preview`): a mocked backend is

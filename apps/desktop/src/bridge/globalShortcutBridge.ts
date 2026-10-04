@@ -7,6 +7,7 @@
 // cannot register, rejects `registerGlobalShortcut`.
 
 import { register, unregister } from "@tauri-apps/plugin-global-shortcut";
+import { isMobileRuntime } from "../shared/platform/mobileRuntime";
 
 export type GlobalShortcutState = "pressed" | "released";
 
@@ -15,6 +16,7 @@ export async function registerGlobalShortcut(
   accelerator: string,
   onEvent: (state: GlobalShortcutState) => void,
 ): Promise<void> {
+  if (isMobileRuntime()) throw new Error("Global shortcuts are unavailable on mobile");
   // A registration this app left behind -- a reloaded window's, whose handler
   // is gone -- would refuse the new one; the app can only ever release its own.
   await unregister(accelerator).catch(() => {});
@@ -24,5 +26,6 @@ export async function registerGlobalShortcut(
 }
 
 export async function unregisterGlobalShortcut(accelerator: string): Promise<void> {
+  if (isMobileRuntime()) throw new Error("Global shortcuts are unavailable on mobile");
   await unregister(accelerator);
 }
