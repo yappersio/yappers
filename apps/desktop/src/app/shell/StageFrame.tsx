@@ -11,8 +11,10 @@
 import { PanelRightClose, PanelRightOpen } from "lucide-react";
 import { FloatingFocusManager, FloatingPortal, useFloating } from "@floating-ui/react";
 import { useId, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { useStore } from "zustand";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { setSheetAnchor } from "../../shared/ui/overlay/HubSheet";
 import { setToastAnchor } from "../../shared/ui/overlay/toast";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
@@ -82,6 +84,15 @@ export function stageContextToggleVisible(
   return !routeOwnsControls && mode !== "none" && (mode !== "docked" || policy !== "overlay");
 }
 
+/** Horizon's channel header belongs to the stage box, including during travel. */
+export function stageHeaderSpans(routeOwnsControls: boolean, experience: string): boolean {
+  return routeOwnsControls && experience !== "horizon";
+}
+
+export function stageSheetAnchorTop(stageTop: number, routeOwnsControls: boolean, headerHeight: number): number {
+  return stageTop + (routeOwnsControls ? headerHeight : 0);
+}
+
 // ---------------------------------------------------------------------------
 
 export interface StageFrameProps {
@@ -108,9 +119,10 @@ export function StageFrame({
   const composer = composerDeclaration.usePresent();
   const notices = noticeDeclaration.usePresent();
   const contextControls = contextControlsDeclaration.usePresent();
+  const experience = useStore(appliedAppearanceStore, (state) => state.effective.experience);
   const header = useStageHeaderPresent();
   const headerRef = useRef<HTMLDivElement | null>(null);
-  const span = useSpanningStageHeader(contextControls, stageRef, headerRef, headerHost);
+  const span = useSpanningStageHeader(stageHeaderSpans(contextControls, experience), stageRef, headerRef, headerHost);
   const floatingHeader = useFloating({ open: span !== null });
   const spanningHeaderId = useId();
   const stageBodyId = useId();
@@ -129,11 +141,13 @@ export function StageFrame({
         width: rect.width,
         composer: composerRef.current,
       });
-      setSheetAnchor({ top: rect.top + (contextControls ? (span?.height ?? 0) : 0) });
+      const headerHeight = span?.height ?? headerRef.current?.getBoundingClientRect().height ?? 0;
+      setSheetAnchor({ top: stageSheetAnchorTop(rect.top, contextControls, headerHeight) });
     };
     publish();
     const observer = new ResizeObserver(publish);
     observer.observe(stage);
+    if (headerRef.current !== null) observer.observe(headerRef.current);
     window.addEventListener("resize", publish);
     return () => {
       observer.disconnect();

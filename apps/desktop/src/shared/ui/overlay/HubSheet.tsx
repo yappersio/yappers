@@ -124,10 +124,14 @@ export interface HubSheetProps {
   /** A feature's own class on the content, for its legacy rules until its owner rebuilds them. */
   className?: string;
   children: ReactNode;
+  /** Coordinated dock only: retain its exiting presentation without changing logical visibility. */
+  retainDocked?: boolean;
+  onDockedElement?(element: HTMLElement | null): void;
+  onDockedLayout?(element: HTMLElement, open: boolean): void;
 }
 
 export function HubSheet(props: HubSheetProps) {
-  if (props.presentation === "docked") return props.open ? <DockedSheet {...props} /> : null;
+  if (props.presentation === "docked") return props.open || props.retainDocked ? <DockedSheet {...props} /> : null;
   return <OverlaySheet {...props} />;
 }
 
@@ -179,6 +183,7 @@ function focusTitle(content: HTMLElement) {
 }
 
 function DockedSheet({
+  open,
   onClose,
   onEscape,
   title,
@@ -193,6 +198,8 @@ function DockedSheet({
   contentProps,
   className,
   children,
+  onDockedElement,
+  onDockedLayout,
 }: HubSheetProps) {
   const generatedId = useId();
   const titleId = `${generatedId}-title`;
@@ -200,6 +207,13 @@ function DockedSheet({
   const [width, setWidth] = useState<number | null>(() => (id === undefined ? null : (sessionWidths.get(id) ?? null)));
   const [measured, setMeasured] = useState<number | null>(null);
   const drag = useRef<{ x: number; width: number; pointer: number } | null>(null);
+  const attach = useCallback((element: HTMLElement | null) => {
+    contentRef.current = element;
+    onDockedElement?.(element);
+  }, [onDockedElement]);
+  useLayoutEffect(() => {
+    if (contentRef.current !== null) onDockedLayout?.(contentRef.current, open);
+  }, [onDockedLayout, open, width]);
 
   // Until the user resizes it, the column's width comes from the layout: measure it
   // for the separator's value and the first step.
@@ -248,15 +262,17 @@ function DockedSheet({
   const style = width === null ? undefined : ({ "--hub-sheet-width": `${width}px` } as CSSProperties);
   return (
     <aside
-      ref={contentRef}
+      ref={attach}
       id={id}
       role="complementary"
       aria-labelledby={header === undefined ? titleId : labelledBy}
+      aria-hidden={open ? undefined : true}
+      inert={!open}
       {...anatomyProps("aside", {
 "data-scope": "sheet",
 "data-part": "content",
 "data-presentation": "docked",
-"data-state": "open",
+"data-state": open ? "open" : "close",
 "className": className,
 "style": style,
 "onKeyDown": (event) => {

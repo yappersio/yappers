@@ -264,10 +264,25 @@ export function playMorph(element: HTMLElement, from: DOMRect): Animation | null
  * The clock of each transition is its first presented frame, never the
  * click (plan 2.5).
  */
+/** Default overlays include their subtree; a coordinated dock may supply only its owned handles. */
+export interface OverlayExitAnimation { finished: Promise<unknown> }
+interface OverlayAnimationOwner { getAnimations(options?: GetAnimationsOptions): OverlayExitAnimation[] }
+export function overlayExitAnimations(node: OverlayAnimationOwner | null, owned?: () => OverlayExitAnimation[]): OverlayExitAnimation[] {
+  return owned?.() ?? (node === null ? [] : node.getAnimations({subtree:true}));
+}
+
+export async function finishOverlayExit(
+  animations: readonly OverlayExitAnimation[], currentGeneration: () => number, generation: number, finish: () => void,
+): Promise<void> {
+  await Promise.allSettled(animations.map((animation) => animation.finished));
+  if (currentGeneration() === generation) finish();
+}
+
 export function useOverlayPresence(
   open: boolean,
   element: RefObject<Element | null>,
   ready = true,
+  ownedAnimations?: () => OverlayExitAnimation[],
 ): { mounted: boolean; status: OverlayStatus } {
   const [mounted, setMounted] = useState(open);
   const [status, setStatus] = useState<OverlayStatus>(open ? "initial" : "close");
@@ -293,15 +308,13 @@ export function useOverlayPresence(
     generation.current += 1;
     const current = generation.current;
     const node = element.current;
-    const animations = node === null ? [] : node.getAnimations({ subtree: true });
+    const animations = overlayExitAnimations(node, ownedAnimations);
     if (animations.length === 0) {
       setMounted(false);
       return;
     }
-    void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
-      if (generation.current === current) setMounted(false);
-    });
-  }, [element, mounted, open]);
+    void finishOverlayExit(animations, () => generation.current, current, () => setMounted(false));
+  }, [element, mounted, open, ownedAnimations]);
 
   useEffect(
     () => () => {

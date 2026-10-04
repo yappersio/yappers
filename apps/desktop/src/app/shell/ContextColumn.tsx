@@ -7,7 +7,7 @@
 // host element that moves between the two, so it never remounts. A route
 // without a ContextSlot releases the column.
 
-import { useCallback, useId, useLayoutEffect, useRef } from "react";
+import { useCallback, useContext, useId, useLayoutEffect, useRef } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubSheet } from "../../shared/ui/overlay/HubSheet";
@@ -19,6 +19,7 @@ import { createContextInertRestore, type ContextInertRestore } from "./contextHo
 import { mountHost } from "./NavColumn";
 import type { ContextColumnMode } from "./RegionSlots";
 import { useContextSwap } from "./routeTransition";
+import { HorizonDockMotionContext } from "../../shared/experiences/horizon/decor/contextDockMotion";
 
 export type ContextMode = ContextColumnMode;
 
@@ -34,6 +35,9 @@ export interface ContextColumnProps {
 }
 
 export function ContextColumn({ mode, title, host, shown, onShownChange, regionRef }: ContextColumnProps) {
+  const dockMotion = useContext(HorizonDockMotionContext);
+  const retained = mode !== "overlay" && dockMotion?.mounted === true;
+  const dockedPresentation = mode === "docked" || (mode === "none" && retained);
   const { messages } = useI18n();
   const titleId = useId();
   const text = messages.shell.context;
@@ -76,13 +80,17 @@ export function ContextColumn({ mode, title, host, shown, onShownChange, regionR
         data-scope="shell"
         data-part="context"
         data-region="context"
-        data-state={mode === "docked" && shown ? "docked" : "released"}
+        data-state={dockedPresentation && (shown || retained) ? "docked" : "released"}
+        style={retained && !shown ? dockMotion?.exitStyle() : undefined}
         className="hub-has-scope hub-scope-shell hub-has-part hub-part-context"
       >
-        {mode === "docked" && (
+        {dockedPresentation && (
           <HubSheet
             presentation="docked"
             open={shown}
+            retainDocked={retained}
+            onDockedElement={dockMotion?.attach}
+            onDockedLayout={dockMotion?.layout}
             id="hub-shell-context"
             header={null}
             labelledBy={titleId}
@@ -110,7 +118,7 @@ export function ContextColumn({ mode, title, host, shown, onShownChange, regionR
           width="context"
           inside={(target) =>
             target instanceof Element && target.closest(
-              '[data-shell-part="context-toggle"], [data-spanning] [data-scope="channel-header"]',
+              '[data-shell-part="context-toggle"], [data-scope="shell"][data-part="stage-header"] [data-scope="channel-header"]',
             ) !== null
           }
           // The content's own step back comes first; then Escape closes the sheet.

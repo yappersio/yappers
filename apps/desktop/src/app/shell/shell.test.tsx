@@ -409,9 +409,27 @@ describe("stage frame", () => {
     const html = render(<StageNoticeSlot>Could not refresh</StageNoticeSlot>);
     expect(html).toBe("Could not refresh");
   });
+  it("a presentation-only ContextSlot never renders without a real shell host", () => {
+    expect(render(<ContextSlot title="Members" present={false}>Held rows</ContextSlot>)).toBe("");
+    expect(render(<ContextSlot title="Members">Live rows</ContextSlot>)).toBe("Live rows");
+  });
 });
 
 describe("context column docking", () => {
+  it("opts Horizon's standard band into measured docking without changing default or narrow policy", () => {
+    // At1060 the icon dock is52 (not the170 expanded dock at1440+).
+    // lead76 + nav260 + gap12 + trail14 leaves698; Members290+gap12 leaves396.
+    expect(shouldDockContext("standard", 698, false, 290, 12, 320, true)).toBe(true);
+    expect(shouldDockContext("standard", 396, true, 290, 12, 320, true)).toBe(true);
+    expect(shouldDockContext("standard", 698, false, 290, 12, 320)).toBe(false);
+    expect(shouldDockContext("standard", 621, false, 290, 12, 320, true)).toBe(false);
+    expect(shouldDockContext("standard", 319, true, 290, 12, 320, true)).toBe(false);
+    // A resized640px aside physically cannot fit: preserve its genuine overlay.
+    expect(shouldDockContext("standard", 698, false, 640, 12, 320, true)).toBe(false);
+    for (const size of ["compact", "narrow"] as const) {
+      expect(shouldDockContext(size, 2000, false, 290, 12, 320, true)).toBe(false);
+    }
+  });
   it("docks from 1440 px, never below 1280, and in between only while the stage keeps 640 px", () => {
     const min = STAGE_MIN_WITH_CONTEXT;
     expect(shouldDockContext("full", 500, false, 290, 12, min)).toBe(true);

@@ -283,9 +283,10 @@
     --_dock-w: var(--hub-layout-ornament-w);
     --hub-search-copy: jump;
     --hub-context-toggle: overlay;
-    /* The ornament track costs the stage ~90 px: a 600 px floor docks the column from 1280 px, as
-       the other looks dock it, instead of floating it over the conversation (T66). */
-    --hub-context-stage-min: 600px;
+    /* C18 owner rest-state rule: reserve Members at1060px when at least320px of chat fits.
+       The shared docking policy also needs its explicit Horizon standard-width opt-in. */
+    --hub-context-stage-min: 320px;
+    --hub-context-dock-standard: true;
     background: var(--hub-bg-window);
   }
 

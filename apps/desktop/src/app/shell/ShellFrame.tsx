@@ -32,6 +32,7 @@ import { DmCallChip } from "../../features/messages/calls/DmCallChip";
 import { useI18n } from "../../i18n/I18nProvider";
 
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
+import { HorizonDockMotionProvider } from "../../shared/experiences/horizon/decor/contextDockMotion";
 import { isShort, widthClass } from "../../shared/theme/breakpoints";
 import { registerDefaultDecor, useDecor, type DeviceState } from "../../shared/theme/decorSlots";
 import type { WorldHandle } from "../../shared/theme/themePack";
@@ -366,16 +367,19 @@ function useMeasuredMetrics(
     let dockedWidth: number | null = null;
     const update = () => {
       const style = getComputedStyle(element);
+      const standardDock = style.getPropertyValue("--hub-context-dock-standard").trim() === "true";
       const docked = element.dataset.context === "docked";
       const column = context.current;
-      if (docked && column !== null) dockedWidth = column.getBoundingClientRect().width;
+      // Opted-in layout policy uses logical boxes, unaffected by its native FLIP/zoom.
+      if (docked && column !== null) dockedWidth = standardDock ? column.offsetWidth : column.getBoundingClientRect().width;
       const dock = shouldDockContext(
         widthClass(element.clientWidth),
-        stage.current?.getBoundingClientRect().width ?? element.clientWidth,
+        (standardDock ? stage.current?.offsetWidth : stage.current?.getBoundingClientRect().width) ?? element.clientWidth,
         docked,
         dockedWidth ?? cssLength(style, "--hub-layout-aside-w"),
         cssLength(style, "--hub-layout-gap"),
         cssLength(style, "--hub-context-stage-min") || STAGE_MIN_WITH_CONTEXT,
+        standardDock,
       );
       const optIns = readShellOptIns((property) => style.getPropertyValue(property).trim());
       const next = metricsFor(element.clientWidth, element.clientHeight, dock, optIns);
@@ -538,6 +542,7 @@ export interface ShellFrameProps {
 
 export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: ShellFrameProps) {
   const { messages } = useI18n();
+  const horizonDockMotion = useStore(appliedAppearanceStore, (state) => state.effective.experience === "horizon");
   const location = useLocation();
   const route = shellRouteOf(location.pathname);
   const currentSpaceId = spaceIdOfPath(location.pathname);
@@ -770,6 +775,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
         <ShellDrawerContext.Provider value={drawer}>
           <RegionHostsContext.Provider value={hosts}>
             <ScenePlacementContext.Provider value={scenePlacement}>
+            <HorizonDockMotionProvider root={root} enabled={horizonDockMotion}>
             <div ref={root} {...anatomyProps("div", {
         "data-scope": "shell",
         "data-part": "root",
@@ -837,6 +843,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
                 </>
               )}
             </div>
+            </HorizonDockMotionProvider>
             <ShortcutsDialog />
             <CommandSurface />
             <RelayStatusToast />

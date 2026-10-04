@@ -188,6 +188,8 @@ export const STAGE_MIN_WITH_CONTEXT = 640;
  * any track a pack's layout adds; while the column is not docked, the width
  * it would take (`context`: its last docked width, the user's resize
  * included) and the `gap` before it come off too.
+ * A theme's explicit standardDock opt-in also allows the standard band,
+ * under the same measured floor; compact/narrow and the default stay unchanged.
  */
 export function shouldDockContext(
   size: WidthClass,
@@ -196,9 +198,10 @@ export function shouldDockContext(
   context: number,
   gap: number,
   stageMin: number,
+  standardDock = false,
 ): boolean {
   if (size === "full" || size === "ultra") return true;
-  if (size !== "wide") return false;
+  if (size !== "wide" && !(standardDock && size === "standard")) return false;
   return (docked ? stage : stage - context - gap) >= stageMin;
 }
 
@@ -437,9 +440,10 @@ export function StageNoticeSlot({ children }: { children?: ReactNode }) {
  * Content for the context column; `title` names it. The column's width comes
  * from the experience and the responsive rules only, never from this content.
  */
-export function ContextSlot({ title, children }: { title: string; children?: ReactNode }) {
+export function ContextSlot({ title, children, present = true }: { title: string; children?: ReactNode; present?: boolean }) {
   const hosts = useContext(RegionHostsContext);
-  useRegistration("context", title, hosts !== null);
-  if (hosts === null) return <>{children}</>;
+  useRegistration("context", title, hosts !== null && present);
+  // A retained physical presentation must never declare a logical column.
+  if (hosts === null) return present ? <>{children}</> : null;
   return createPortal(children, hosts.context);
 }

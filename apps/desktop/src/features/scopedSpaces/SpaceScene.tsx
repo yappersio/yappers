@@ -17,10 +17,12 @@
 
 import { FolderPlus, ImageIcon, Plus, Settings, UserPlus } from "lucide-react";
 import {
+  Activity,
   memo,
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -44,6 +46,8 @@ import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import type { ScopedChannelSummary, ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useDecor } from "../../shared/theme/decorSlots";
+import { HorizonDockMotionContext } from "../../shared/experiences/horizon/decor/contextDockMotion";
+import { useHubMotion } from "../../shared/ui/motion/useHubMotion";
 import type { VoiceContextMode } from "../../shared/theme/themePack";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
@@ -91,7 +95,7 @@ import {
   scopedModerationKey,
   scopedRolesKey,
 } from "./scopedSpaceQueryRuntime";
-import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
+import { scopedSpaceQueryStore, useScopedSpaceQuery, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { groupScopedChannels, scopedListPhase } from "./scopedSpaceViewModel";
 import { scopedRefreshVisible } from "./scopedRefreshPolicy";
 import { useStageContextControls } from "../../app/shell/StageFrame";
@@ -118,6 +122,28 @@ export type ScenePanel =
   | { kind: "shared"; channelId: string };
 
 export type ResolvedPanel = "none" | "members" | "settings" | "channel" | "search" | "pins" | "shared" | "voice";
+
+export interface SceneContextPresentation { title:string; node:ReactNode }
+export interface MembersPresentationIdentity {
+  accountId:string; spaceId:string; channelId:string; authority:string;
+  channels:ScopedQueryEntry; members:ScopedQueryEntry; roles:ScopedQueryEntry|null; moderation:ScopedQueryEntry|null;
+}
+export interface HeldMembersPresentation { identity:MembersPresentationIdentity; context:SceneContextPresentation }
+
+/** Retain only the exact committed presentation while its finite, inaccessible dock exit owns it. */
+export function contextDuringMembersExit(
+  context:SceneContextPresentation|null, held:HeldMembersPresentation|null, identity:MembersPresentationIdentity|null,
+  resolved:ResolvedPanel, mounted:boolean, reduced:boolean,
+): {context:SceneContextPresentation|null; closing:boolean} {
+  if (context !== null) return {context,closing:false};
+  if (resolved !== "none" || reduced || !mounted || held === null || identity === null) return {context:null,closing:false};
+  const previous = held.identity;
+  const same = previous.accountId===identity.accountId && previous.spaceId===identity.spaceId &&
+    previous.channelId===identity.channelId && previous.authority===identity.authority &&
+    previous.channels===identity.channels && previous.members===identity.members &&
+    previous.roles===identity.roles && previous.moderation===identity.moderation;
+  return same ? {context:held.context,closing:true} : {context:null,closing:false};
+}
 
 /**
  * What the context column shows for a panel state on a channel of a type
@@ -294,6 +320,8 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   // or hide it there; every look shares the wiring, which also clears a
   // column left hidden by an earlier, unrelated visit.
   const contextColumn = useContextColumn();
+  const dockMotion = useContext(HorizonDockMotionContext);
+  const {reduced} = useHubMotion();
   const membersShown = resolved === "members" && contextColumn.shown;
 
   // A search belongs to its channel; channel settings close once their channel leaves the list.
@@ -760,7 +788,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     );
   }
 
-  let context: { title: string; node: ReactNode } | null = null;
+  let context: SceneContextPresentation | null = null;
   switch (resolved) {
     case "members":
       context = {
@@ -885,6 +913,28 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       break;
   }
 
+  // This cache is only a committed React presentation, never a second copy of query data.
+  let membersIdentity:MembersPresentationIdentity|null = null;
+  if (active && hosts !== null && dockMotion !== null && !reduced && space !== null &&
+      space.spaceId===spaceId && space.isMember && !space.archived && textChannel !== null &&
+      channelsEntry?.kind==="channels" && channelsEntry.spaceId===spaceId && channelsEntry.errorCode===null &&
+      membersEntry?.kind==="members" && membersEntry.spaceId===spaceId && membersEntry.errorCode===null &&
+      (membersEntry.status==="ready" || membersEntry.status==="refreshing") &&
+      (rolesEntry===null || rolesEntry.errorCode===null) && (moderationEntry===null || moderationEntry.errorCode===null)) {
+    membersIdentity = {accountId,spaceId,channelId:textChannel.channelId,
+      authority:[space.ownerAccountId??"",isOwner,space.isAdmin,permissions.join(","),textChannel.mode,textChannel.isPrivate].join(":"),
+      channels:channelsEntry,members:membersEntry,roles:rolesEntry,moderation:moderationEntry};
+  }
+  const heldMembers = useRef<HeldMembersPresentation|null>(null);
+  const presentation = contextDuringMembersExit(context,heldMembers.current,membersIdentity,resolved,dockMotion?.mounted===true,reduced);
+  // Activity disconnects this effect synchronously on route hide even if its hidden render is deferred.
+  useLayoutEffect(() => () => {heldMembers.current=null;}, []);
+  useLayoutEffect(() => {
+    if (resolved==="members" && context!==null && membersIdentity!==null && contextColumn.mode==="docked" && contextColumn.shown) {
+      heldMembers.current={identity:membersIdentity,context};
+    } else if (!presentation.closing) heldMembers.current=null;
+  }, [context,membersIdentity,resolved,contextColumn.mode,contextColumn.shown,presentation.closing]);
+
   const dialogs = (
     <>
       {canManageChannels && (
@@ -961,8 +1011,8 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
           </StageHeaderSlot>
           {sceneOwner?.stage !== null && sceneOwner?.stage !== undefined &&
             createPortal(<Adopt region="stage" />, sceneOwner.stage)}
-          {context !== null && (
-            <ContextSlot title={context.title}>
+          {presentation.context !== null && (
+            <ContextSlot title={presentation.context.title} present={context!==null}>
               <Adopt region="context" />
             </ContextSlot>
           )}
@@ -972,7 +1022,11 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       {createPortal(nav, hosts.nav)}
       {createPortal(stageHeader, hosts.stageHeader)}
       {createPortal(stage, hosts.stage)}
-      {context !== null && createPortal(context.node, hosts.context)}
+      <Activity mode={presentation.closing ? "hidden" : "visible"}>
+        <ScenePresentation>
+          {presentation.context !== null && createPortal(presentation.context.node, hosts.context)}
+        </ScenePresentation>
+      </Activity>
       </ScenePresentation>
       {active && voiceSession}
       {active && dialogs}

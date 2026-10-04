@@ -280,6 +280,17 @@ async function product(page, look) {
   const tokyoStageHeader = `[data-scope="space-scene"][data-part="host"][data-region="stageHeader"][data-scene$=":${previewIds.space("tokyo")}"]`;
   const tokyoNavHeader = `[data-scope="space-scene"][data-part="host"][data-region="navHeader"][data-scene$=":${previewIds.space("tokyo")}"]`;
   await page.locator(tokyoStage).locator('[data-scope="message-row"][data-part="row"]:visible').first().waitFor({ state: "visible", timeout: 10000 });
+  if (look === "horizon-dark") {
+    // C18 intentionally docks the default Members panel at1060. Exercise the
+    // original physical-overlay lease regression through a real user resize
+    // that cannot fit, retaining every original host/bounds/state assertion.
+    const resize = page.locator('#hub-shell-context [data-scope="sheet"][data-part="resize-handle"]');
+    await resize.waitFor({state:"visible"});
+    assert.equal(await resize.getAttribute("aria-valuemax"),"640");
+    await resize.press("End");
+    await page.waitForFunction(()=>document.querySelector('[data-scope="shell"][data-part="root"]')?.getAttribute("data-context")==="released" && document.querySelector("#hub-shell-context")===null);
+    await ready("tokyo");
+  }
   const composer = page.locator(tokyoStage).locator('[data-scope="space-composer"][data-part="root"] textarea:visible');
   assert.equal(await composer.count(), 1, "exact active Tokyo composer");
   await composer.fill("P4 retained composer draft");
