@@ -12,6 +12,8 @@
 //! every 20 ms, and a viewer's mix that takes the stream's sound every 20 ms
 //! as a voice session does.
 
+mod upload_capacity;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     pin::Pin,
@@ -235,7 +237,7 @@ impl StreamCarrier for MemoryEnd {
     }
 }
 
-/// A frame's stream on a memory link; `None` loses whatever is written.
+/// A frame's stream on a memory link; `None` fails writes with BrokenPipe.
 struct TestSend(Option<DuplexStream>);
 
 fn broken_pipe() -> std::io::Error {
@@ -605,7 +607,13 @@ async fn until_encoder(encoder: &Encoder, done: impl Fn(&Encoder) -> bool) {
         }
     })
     .await
-    .expect("the encoder saw it in time");
+    .unwrap_or_else(|error| {
+        panic!(
+            "the encoder saw it in time: {error}; current bitrate {:?}; targets {:?}",
+            encoder.bitrate(),
+            lock(&encoder.log).targets
+        )
+    });
 }
 
 /// Where the share in `state` placed `viewer`, if it did.
@@ -885,7 +893,9 @@ async fn a_restarted_share_takes_back_ten_viewers_rewatching_at_once_without_ful
 
 #[tokio::test(start_paused = true)]
 async fn a_viewer_no_node_can_place_waits_its_bounded_time_before_full() {
-    let sharer = Node::new(0, RelaySettings::default());
+    // Queue timing needs the original eight-slot budget, independently of
+    // the conservative cold default used before upload has been measured.
+    let sharer = Node::new(0, relay(10_000_000));
     let viewers: Vec<Node> = (1..=10).map(|index| Node::new(index, no_relay())).collect();
     for viewer in &viewers {
         connect(&sharer, viewer);
@@ -913,7 +923,7 @@ async fn a_viewer_no_node_can_place_waits_its_bounded_time_before_full() {
 
 #[tokio::test(start_paused = true)]
 async fn a_full_admission_queue_refuses_the_overflow_at_once() {
-    let sharer = Node::new(0, RelaySettings::default());
+    let sharer = Node::new(0, relay(10_000_000));
     let viewers: Vec<Node> = (1..=50).map(|index| Node::new(index, no_relay())).collect();
     for viewer in &viewers {
         connect(&sharer, viewer);

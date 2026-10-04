@@ -22,14 +22,14 @@ use hub_net::HubTransportPath;
 use tokio::{sync::mpsc, time::Instant};
 
 use super::{
-    EncodedVideoFrame, RelaySettings, ScreenShareError, ShareEnd, ShareSettings, SharerEvent,
-    SharerNotice,
+    EncodedVideoFrame, ScreenShareError, ShareEnd, ShareSettings, SharerEvent, SharerNotice,
     audio::{ShareAudio, StreamAudioFrame},
     frame::ShareFrame,
     hub::ShareHub,
-    rate::{KeyframeLimiter, RateChange, RateControl, children_for, relayed_children_for},
+    rate::{KeyframeLimiter, RateChange, RateControl, relayed_children_for},
     sender::Pushed,
     tree::{Capacity, Placement, RelayTree},
+    upload_estimate::UploadBudget,
 };
 
 /// A queue never holds less than this, whatever the bitrate.
@@ -105,9 +105,9 @@ impl Sharer {
 
 /// The sharer's own capacity at `bitrate_bps`: what its upload feeds, at
 /// least one child.
-fn root_capacity(relay: &RelaySettings, bitrate_bps: u32) -> Capacity {
+fn root_capacity(bitrate_bps: u32, budget: UploadBudget, reserved: u64) -> Capacity {
     let bitrate = u64::from(bitrate_bps);
-    let children = children_for(relay.upload_estimate_bps, bitrate).max(1);
+    let children = budget.children(bitrate, reserved, false).max(1);
     Capacity {
         children,
         relayed: relayed_children_for(bitrate).min(children),
@@ -143,7 +143,14 @@ impl ShareHub {
             settings,
             events,
             next_sequence: 0,
-            tree: RelayTree::new(root_capacity(&self.relay, bitrate), bitrate),
+            tree: RelayTree::new(
+                root_capacity(
+                    bitrate,
+                    self.upload.budget(),
+                    self.relay_video_reserved_bps(),
+                ),
+                bitrate,
+            ),
             rate,
             keyframes: KeyframeLimiter::default(),
             last_keyframe_bytes: 0,
@@ -338,13 +345,16 @@ impl ShareHub {
     /// The bitrate changed: the tree's places and the encoder's targets
     /// follow.
     fn apply_bitrate(&mut self) {
-        let relay = self.relay;
+        let budget = self.upload.budget();
+        let reserved = self.relay_video_reserved_bps();
         let Some(sharer) = self.sharer.as_mut() else {
             return;
         };
         let bitrate = sharer.rate.bitrate_bps();
         sharer.tree.set_bitrate(bitrate);
-        sharer.tree.set_root(root_capacity(&relay, bitrate));
+        sharer
+            .tree
+            .set_root(root_capacity(bitrate, budget, reserved));
         sharer.emit(SharerEvent::Targets(sharer.rate.targets()));
     }
 
@@ -549,6 +559,7 @@ impl ShareHub {
                 {
                     sender.set_paused(paused);
                 }
+                self.prime_upload_sender(viewer, false);
             }
             Some(parent) => self.send_to(
                 parent,
@@ -695,6 +706,28 @@ impl ShareHub {
             },
             bitrate,
         );
+        let allowed = usize::from(sharer.tree.capacity(Some(from)).children);
+        let excess: Vec<_> = sharer
+            .tree
+            .children_of(Some(from))
+            .into_iter()
+            .skip(allowed)
+            .collect();
+        let generation = sharer.generation;
+        for viewer in &excess {
+            sharer.tree.detach(*viewer);
+        }
+        for viewer in &excess {
+            self.send_to(
+                from,
+                StreamControl::Child(StreamChild {
+                    generation,
+                    child: *viewer,
+                    action: ChildAction::REMOVE,
+                }),
+            );
+        }
+        self.place_again(excess);
         self.admit_queued();
         self.viewers_changed();
     }
@@ -765,11 +798,36 @@ impl ShareHub {
         }
     }
 
+    pub(super) fn reconsider_upload_room(&mut self) {
+        let budget = self.upload.budget();
+        let reserved = self.relay_video_reserved_bps();
+        let Some(sharer) = self.sharer.as_mut() else {
+            return;
+        };
+        let capacity = root_capacity(sharer.rate.bitrate_bps(), budget, reserved);
+        sharer.tree.set_root(capacity);
+        let excess: Vec<_> = sharer
+            .tree
+            .root_children()
+            .into_iter()
+            .skip(usize::from(capacity.children))
+            .collect();
+        // place() admits only detached nodes. Keep each subtree and its existing
+        // exclusions/authority while removing the old root ownership once.
+        for viewer in &excess {
+            sharer.tree.detach(*viewer);
+        }
+        // Existing repair keeps authority/generation/lineage and fallback rules.
+        self.place_again(excess);
+    }
+
     /// The sharer's one-second check (see `rate`'s module doc): paths and
     /// the relay budget, what the sharer's children kept up with, and the
     /// stream's progress to every viewer.
     pub(super) fn sharer_tick(&mut self) {
         let now = Instant::now();
+        let budget = self.upload.budget();
+        let reserved = self.relay_video_reserved_bps();
         let Some(sharer) = self.sharer.as_ref() else {
             return;
         };
@@ -830,16 +888,16 @@ impl ShareHub {
             })
             .count();
         let majority = !children.is_empty() && congested * 2 >= children.len();
-        let relay = self.relay;
         let Some(sharer) = self.sharer.as_mut() else {
             return;
         };
         // No climb while viewers wait: it would only take their places.
         let may_climb = sharer.queue.is_empty()
-            && sharer
-                .rate
-                .bitrate_after_climb()
-                .is_none_or(|next| sharer.tree.fits_at(next, root_capacity(&relay, next)));
+            && sharer.rate.bitrate_after_climb().is_none_or(|next| {
+                sharer
+                    .tree
+                    .fits_at(next, root_capacity(next, budget, reserved))
+            });
         match sharer.rate.tick(majority, may_climb, now) {
             Some(RateChange::Down) => {
                 sharer.emit(SharerEvent::Notice(SharerNotice::SlowUpload));

@@ -26,7 +26,7 @@ use super::{
     WatchTotals,
     frame::ShareFrame,
     hub::ShareHub,
-    rate::{children_for, relayed_children_for},
+    rate::relayed_children_for,
     receiver::{InboundFrame, ReorderBuffer, Reordered},
     sender::Pushed,
     tree::Capacity,
@@ -130,6 +130,17 @@ impl Viewer {
 
     fn generation(&self) -> Option<u64> {
         self.info.map(|info| info.generation)
+    }
+
+    pub(super) fn upload_generation_for_child(&self, peer: StreamPeer) -> Option<u64> {
+        self.children
+            .contains(&peer)
+            .then(|| self.generation())
+            .flatten()
+    }
+
+    pub(super) fn upload_bitrate_bps(&self) -> Option<u64> {
+        self.measured_bps().filter(|bps| *bps > 0)
     }
 
     fn watch(&self) -> StreamControl {
@@ -649,7 +660,10 @@ impl ShareHub {
                     return;
                 }
                 if let Some(viewer) = self.viewer.as_mut() {
-                    viewer.children.insert(peer);
+                    let inserted = viewer.children.insert(peer);
+                    if inserted {
+                        self.prime_upload_sender(peer, true);
+                    }
                 }
             }
             ChildAction::REMOVE => {
@@ -669,6 +683,7 @@ impl ShareHub {
                     sender.set_paused(paused);
                 }
                 if !paused {
+                    self.prime_upload_sender(peer, true);
                     self.send_to(
                         from,
                         StreamControl::KeyframeRequest {
@@ -703,6 +718,8 @@ impl ShareHub {
     pub(super) fn viewer_tick(&mut self) {
         let now = Instant::now();
         let relay = self.relay;
+        let budget = self.upload.budget();
+        let own_reserved = self.own_video_reserved_bps();
         let relay_tree = self.scope.relay_tree;
         let decoder_queue = self.decoder_queue;
         let Some(viewer) = self.viewer.as_mut() else {
@@ -745,8 +762,10 @@ impl ShareHub {
         // What this device can feed: nothing until the stream is measured,
         // with relaying turned off, or in privacy mode.
         let capacity = match viewer.measured_bps() {
-            Some(bitrate) if relay.help_relay && !relay.privacy_mode && relay_tree => {
-                let children = children_for(relay.upload_estimate_bps, bitrate.max(1));
+            Some(bitrate)
+                if bitrate > 0 && relay.help_relay && !relay.privacy_mode && relay_tree =>
+            {
+                let children = budget.children(bitrate.max(1), own_reserved, true);
                 Capacity {
                     children,
                     relayed: relayed_children_for(bitrate.max(1)).min(children),
@@ -773,7 +792,13 @@ impl ShareHub {
             _ => None,
         };
 
+        let report_parent = viewer.parent.flatten().filter(|parent| *parent != sharer);
         self.send_to(sharer, StreamControl::Report(report));
+        if let Some(parent) = report_parent {
+            // Same existing shape, current assigned parent only; old parents
+            // ignore it and are never credited as clean without feedback.
+            self.send_to(parent, StreamControl::Report(report));
+        }
         if capacity_changed {
             self.send_to(
                 sharer,

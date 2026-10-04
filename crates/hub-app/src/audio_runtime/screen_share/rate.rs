@@ -22,9 +22,9 @@ use tokio::time::Instant;
 
 use super::EncoderTargets;
 
-/// What an upload is taken to carry until the application says otherwise:
-/// 10 Mbit/s, a common home upload.
-pub(crate) const DEFAULT_UPLOAD_ESTIMATE_BPS: u64 = 10_000_000;
+/// Conservative advisory startup budget, enough for one 1080p30 child with
+/// video's 80% reserve. This is not a measured upload or physical ceiling.
+pub(crate) const DEFAULT_UPLOAD_ESTIMATE_BPS: u64 = 4_000_000;
 /// The share of a node's upload its video children may take; the rest stays
 /// for voice, control and the node's own streams.
 const UPLOAD_SHARE_PERCENT: u64 = 80;

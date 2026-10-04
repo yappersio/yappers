@@ -17,7 +17,7 @@ use std::{
 
 use hub_core::{
     ids::AccountId,
-    video_media::{StreamControl, StreamInfo, StreamPeer, VideoDecoders},
+    video_media::{StreamControl, StreamInfo, StreamPeer, StreamReport, VideoDecoders},
 };
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -35,6 +35,7 @@ use super::{
     receiver::{InboundFrame, spawn_reader},
     sender::LinkSender,
     sharer::Sharer,
+    upload_estimate::{RelayMemory, UploadBinding, UploadEstimate, UploadSampler},
     viewer::Viewer,
 };
 use crate::audio_runtime::runtime_time_ms;
@@ -104,7 +105,7 @@ pub(super) enum HubInput {
     },
     Blocked(BTreeSet<AccountId>),
     MayShare(bool),
-    Relay(RelaySettings),
+    Relay(RelaySettings, Arc<()>),
     DecoderQueue(u16),
     /// The call is over for this device.
     End {
@@ -128,13 +129,23 @@ impl HubHandle {
     /// the stream it watches on `stream_audio`, while `current` names it.
     pub(super) fn spawn(
         scope: ShareScope,
-        relay: RelaySettings,
+        upload_memory: Arc<Mutex<RelayMemory>>,
         state: watch::Sender<ScreenShareState>,
         current: Arc<AtomicU64>,
         stream_audio: Arc<StreamAudioOutput>,
     ) -> Self {
         let id = NEXT_HUB.fetch_add(1, Ordering::Relaxed);
-        current.store(id, Ordering::Release);
+        let (relay, token) = {
+            let memory = upload_memory.lock().unwrap_or_else(PoisonError::into_inner);
+            // Publisher writes and generation installation share this lock.
+            current.store(id, Ordering::Release);
+            let mut relay = memory.settings;
+            if let Some(previous) = memory.last_admission_bps {
+                // Old-call history is advisory, not confidence on a new path.
+                relay.upload_estimate_bps = relay.upload_estimate_bps.min(previous);
+            }
+            (relay, Arc::clone(&memory.token))
+        };
         state.send_replace(ScreenShareState::default());
         let (inputs, inputs_rx) = mpsc::unbounded_channel();
         let (controls, controls_rx) = mpsc::channel(CONTROL_QUEUE);
@@ -142,7 +153,13 @@ impl HubHandle {
         let (pushes, pushes_rx) = mpsc::channel(PUSH_QUEUE);
         let (audio_pushes, audio_pushes_rx) = mpsc::channel(AUDIO_PUSH_QUEUE);
         let key = scope.key;
-        let publisher = Publisher { state, id, current };
+        let publisher = Publisher {
+            state,
+            id,
+            current,
+            upload_memory,
+            token,
+        };
         let hub = ShareHub::new(scope, relay, inbound, publisher, stream_audio);
         let task = tokio::spawn(hub.run(
             inputs_rx,
@@ -198,9 +215,23 @@ pub(super) struct Publisher {
     state: watch::Sender<ScreenShareState>,
     id: u64,
     current: Arc<AtomicU64>,
+    upload_memory: Arc<Mutex<RelayMemory>>,
+    token: Arc<()>,
 }
 
 impl Publisher {
+    fn learn_upload(&self, bps: u64) -> bool {
+        let mut memory = self
+            .upload_memory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        memory.publish(
+            self.current.load(Ordering::Acquire),
+            self.id,
+            &self.token,
+            bps,
+        )
+    }
     /// Whether its hub is the newest.
     fn is_current(&self) -> bool {
         self.current.load(Ordering::Acquire) == self.id
@@ -264,6 +295,8 @@ impl Drop for HubLink {
 pub(super) struct ShareHub {
     pub(super) scope: ShareScope,
     pub(super) relay: RelaySettings,
+    pub(super) upload: UploadEstimate,
+    upload_sampler: UploadSampler,
     pub(super) links: BTreeMap<u64, HubLink>,
     /// The link of each peer now, by its number.
     pub(super) peers: BTreeMap<StreamPeer, u64>,
@@ -292,6 +325,8 @@ impl ShareHub {
             may_share: scope.may_share,
             scope,
             relay,
+            upload: UploadEstimate::new(relay.upload_estimate_bps, Instant::now()),
+            upload_sampler: UploadSampler::default(),
             links: BTreeMap::new(),
             peers: BTreeMap::new(),
             blocked: BTreeSet::new(),
@@ -372,7 +407,17 @@ impl ShareHub {
                     let _ = self.stop_share(ShareEnd::ListenStanding);
                 }
             }
-            HubInput::Relay(relay) => self.relay = relay,
+            HubInput::Relay(relay, token) => {
+                self.relay = relay;
+                self.publisher.token = token;
+                self.upload = UploadEstimate::new(relay.upload_estimate_bps, Instant::now());
+                self.upload_sampler.reset();
+                let peers: Vec<_> = self.peers.keys().copied().collect();
+                for peer in peers {
+                    self.prime_upload_sender(peer, false);
+                    self.prime_upload_sender(peer, true);
+                }
+            }
             HubInput::DecoderQueue(frames) => self.decoder_queue = frames,
             HubInput::End { share, watch } => self.end(share, watch),
         }
@@ -533,6 +578,7 @@ impl ShareHub {
         if let Some(sender) = running {
             if sender.is_paused() != paused {
                 sender.set_paused(paused);
+                self.prime_upload_sender(peer, relay);
             }
             return true;
         }
@@ -567,11 +613,151 @@ impl ShareHub {
         } else {
             link.share_sender = Some(sender);
         }
+        self.prime_upload_sender(peer, relay);
         true
+    }
+
+    fn upload_link(
+        &self,
+        serial: u64,
+        relay: bool,
+    ) -> Option<(
+        UploadBinding,
+        hub_net::HubTransportPath,
+        super::sender::UploadSnapshot,
+    )> {
+        let link = self.links.get(&serial)?;
+        let peer = link.peer.peer;
+        if self.peers.get(&peer) != Some(&serial) || self.is_blocked(peer) {
+            return None;
+        }
+        let generation = if relay {
+            self.viewer.as_ref()?.upload_generation_for_child(peer)?
+        } else {
+            let sharer = self.sharer.as_ref()?;
+            if !sharer.tree.root_children().contains(&peer) {
+                return None;
+            }
+            sharer.generation
+        };
+        let sender = if relay {
+            link.relay_sender.as_ref()?
+        } else {
+            link.share_sender.as_ref()?
+        };
+        let mut snapshot = sender.upload_snapshot(Instant::now());
+        let stats = link.carrier.stats();
+        if stats.congestion_window_bytes.is_some() || stats.sent_bytes > 0 || stats.lost_packets > 0
+        {
+            snapshot.transport = Some(super::sender::UploadTransportCounters {
+                sent_bytes: stats.sent_bytes,
+                lost_packets: stats.lost_packets,
+            });
+        }
+        let binding = UploadBinding {
+            serial,
+            relay,
+            peer,
+            session: link.carrier.video_session_id(),
+            generation,
+            sender: Arc::clone(&snapshot.sender),
+            activity: Arc::clone(&snapshot.activity),
+        };
+        Some((binding, stats.path, snapshot))
+    }
+
+    pub(super) fn prime_upload_sender(&mut self, peer: StreamPeer, relay: bool) {
+        let Some(serial) = self.peers.get(&peer).copied() else {
+            return;
+        };
+        if let Some((binding, path, snapshot)) = self.upload_link(serial, relay) {
+            self.upload_sampler.prime(binding, path, snapshot);
+        }
+    }
+
+    fn upload_report(&mut self, serial: u64, report: StreamReport) {
+        let mut current = None;
+        for relay in [false, true] {
+            let Some((binding, _, snapshot)) = self.upload_link(serial, relay) else {
+                continue;
+            };
+            if !snapshot.paused && binding.generation == report.generation {
+                // The existing wire has no stream identity beyond generation.
+                // During an ambiguous overlap, neither source earns confidence.
+                if current.is_some() {
+                    return;
+                }
+                current = Some(binding);
+            }
+        }
+        if let Some(binding) = current {
+            self.upload_sampler
+                .feedback(binding, report, Instant::now());
+        }
+    }
+
+    pub(super) fn own_video_reserved_bps(&self) -> u64 {
+        let Some(sharer) = self.sharer.as_ref() else {
+            return 0;
+        };
+        let fed = sharer
+            .tree
+            .root_children()
+            .into_iter()
+            .filter(|peer| {
+                self.link_of(*peer)
+                    .and_then(|link| link.share_sender.as_ref())
+                    .is_some_and(|sender| !sender.is_paused())
+            })
+            .count();
+        u64::from(sharer.rate.bitrate_bps()).saturating_mul(u64::try_from(fed).unwrap_or(u64::MAX))
+    }
+
+    pub(super) fn relay_video_reserved_bps(&self) -> u64 {
+        let Some(viewer) = self.viewer.as_ref() else {
+            return 0;
+        };
+        let fed = self
+            .links
+            .values()
+            .filter(|link| {
+                viewer.upload_generation_for_child(link.peer.peer).is_some()
+                    && link
+                        .relay_sender
+                        .as_ref()
+                        .is_some_and(|sender| !sender.is_paused())
+            })
+            .count();
+        viewer
+            .upload_bitrate_bps()
+            .unwrap_or(0)
+            .saturating_mul(u64::try_from(fed).unwrap_or(u64::MAX))
+    }
+
+    fn upload_tick(&mut self) {
+        if !self.publisher.is_current() {
+            return;
+        }
+        let now = Instant::now();
+        let mut links = Vec::new();
+        for serial in self.links.keys().copied() {
+            for relay in [false, true] {
+                if let Some(link) = self.upload_link(serial, relay) {
+                    links.push(link);
+                }
+            }
+        }
+        let window = self.upload_sampler.sample(links, now);
+        if self.upload.record(window, now) {
+            self.relay.upload_estimate_bps = self.upload.admission_bps();
+            self.publisher.learn_upload(self.upload.admission_bps());
+        }
+        self.reconsider_upload_room();
     }
 
     /// The one-second check, while this device shares or watches.
     fn tick(&mut self) {
+        self.upload_tick();
         self.sharer_tick();
         self.viewer_tick();
     }
@@ -596,7 +782,11 @@ impl ShareHub {
             StreamControl::KeyframeRequest { generation } => {
                 self.sharer_keyframe_request(generation);
             }
-            StreamControl::Report(report) => self.sharer_report(from, report),
+            StreamControl::Report(report) => {
+                self.upload_report(serial, report);
+                // Root's existing quality aggregation remains exactly once.
+                self.sharer_report(from, report);
+            }
             StreamControl::Capacity(capacity) => self.sharer_capacity(from, capacity),
             StreamControl::Reparent(reparent) => self.sharer_reparent(from, reparent),
             StreamControl::Child(child) => {
@@ -716,3 +906,6 @@ pub(super) async fn until(deadline: Option<Instant>) {
         None => std::future::pending().await,
     }
 }
+
+#[cfg(test)]
+mod upload_feedback_tests;

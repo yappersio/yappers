@@ -1,0 +1,560 @@
+//! Transient conservative admission, never a wire/stored measured-capacity field.
+
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+use hub_core::{
+    ids::AudioSessionId,
+    limits::STREAM_MAX_CHILDREN,
+    video_media::{StreamPeer, StreamReport},
+};
+use hub_net::HubTransportPath;
+use tokio::time::Instant;
+
+use super::{RelaySettings, sender::UploadSnapshot};
+
+const CLEAN_RAISE: Duration = Duration::from_secs(10);
+const FEEDBACK_GRACE: Duration = Duration::from_secs(2);
+const BACKLOG_AGE: Duration = Duration::from_millis(250);
+const MIN_ADMISSION_BPS: u64 = 64_000;
+
+pub(super) struct RelayMemory {
+    pub settings: RelaySettings,
+    pub token: Arc<()>,
+    pub last_admission_bps: Option<u64>,
+}
+impl Default for RelayMemory {
+    fn default() -> Self {
+        Self {
+            settings: RelaySettings::default(),
+            token: Arc::new(()),
+            last_admission_bps: None,
+        }
+    }
+}
+impl RelayMemory {
+    pub(super) fn publish(
+        &mut self,
+        current: u64,
+        publisher: u64,
+        token: &Arc<()>,
+        bps: u64,
+    ) -> bool {
+        if current != publisher || !Arc::ptr_eq(&self.token, token) {
+            return false;
+        }
+        self.last_admission_bps = Some(bps);
+        true
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct UploadWindow {
+    pub offered_bytes: u64,
+    pub completed_bytes: u64,
+    pub failures: u64,
+    pub drops: u64,
+    pub stalls: u64,
+    pub transport_losses: u64,
+    pub backlog: bool,
+    pub local_errors: bool,
+    pub active_children: usize,
+    /// None is missing/old-peer feedback, not a clean link.
+    pub receivers_clean: Option<bool>,
+    /// Fresh unexplained no-delivery or stale supported feedback during demand.
+    /// Application skip/late/decoder pressure blocks a raise, not uplink halving.
+    pub receiver_unfed: bool,
+    pub reset: bool,
+    pub invalidate_proof: bool,
+}
+
+pub(super) struct UploadEstimate {
+    seed_bps: u64,
+    admission_bps: u64,
+    observed: Option<(u64, Instant)>,
+    proven_video_bps: u64,
+    clean_since: Option<Instant>,
+    last_sample: Instant,
+    last_raise: Instant,
+    bootstrap: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct UploadBudget {
+    seed_bps: u64,
+    admission_bps: u64,
+    observed_bps: Option<u64>,
+    bootstrap: bool,
+}
+
+impl UploadBudget {
+    pub(super) fn children(
+        self,
+        bitrate_bps: u64,
+        reserved_video_bps: u64,
+        may_bootstrap: bool,
+    ) -> u8 {
+        let bitrate = bitrate_bps.max(1);
+        let video = u64::try_from(u128::from(self.admission_bps) * 80 / 100).unwrap_or(u64::MAX);
+        let raw = u8::try_from(video.saturating_sub(reserved_video_bps) / bitrate)
+            .unwrap_or(STREAM_MAX_CHILDREN)
+            .min(STREAM_MAX_CHILDREN);
+        let advisory_video =
+            u64::try_from(u128::from(self.seed_bps) * 80 / 100).unwrap_or(u64::MAX);
+        let advisory = u8::try_from(advisory_video.saturating_sub(reserved_video_bps) / bitrate)
+            .unwrap_or(STREAM_MAX_CHILDREN)
+            .min(STREAM_MAX_CHILDREN);
+        let proven_video = self
+            .observed_bps
+            .unwrap_or(0)
+            .saturating_sub(reserved_video_bps);
+        let next = u8::try_from((proven_video / bitrate).saturating_add(1))
+            .unwrap_or(STREAM_MAX_CHILDREN)
+            .min(STREAM_MAX_CHILDREN);
+        let limited = if self.admission_bps > self.seed_bps {
+            raw.min(advisory.max(next))
+        } else {
+            raw
+        };
+        if limited == 0 && self.bootstrap && may_bootstrap && reserved_video_bps == 0 {
+            1
+        } else {
+            limited
+        }
+    }
+}
+
+impl UploadEstimate {
+    pub(super) fn new(seed_bps: u64, now: Instant) -> Self {
+        Self {
+            seed_bps,
+            admission_bps: seed_bps,
+            observed: None,
+            proven_video_bps: 0,
+            clean_since: None,
+            last_sample: now,
+            last_raise: now,
+            bootstrap: seed_bps > 0,
+        }
+    }
+
+    pub(super) fn admission_bps(&self) -> u64 {
+        self.admission_bps
+    }
+
+    pub(super) fn budget(&self) -> UploadBudget {
+        UploadBudget {
+            seed_bps: self.seed_bps,
+            admission_bps: self.admission_bps,
+            observed_bps: (self.observed.is_some() || self.proven_video_bps > 0)
+                .then_some(self.proven_video_bps),
+            bootstrap: self.bootstrap,
+        }
+    }
+
+    pub(super) fn record(&mut self, window: UploadWindow, now: Instant) -> bool {
+        let Some(elapsed) = now.checked_duration_since(self.last_sample) else {
+            self.clean_since = None;
+            self.observed = None;
+            self.proven_video_bps = 0;
+            return false;
+        };
+        if elapsed.is_zero() {
+            return false;
+        }
+        self.last_sample = now;
+        let negative = window.failures > 0
+            || window.drops > 0
+            || window.stalls > 0
+            || window.transport_losses > 0
+            || window.backlog
+            || window.receiver_unfed;
+        if negative {
+            self.clean_since = None;
+            self.observed = None;
+            self.proven_video_bps = 0;
+            self.bootstrap = false;
+            let previous = self.admission_bps;
+            if previous > 0 {
+                self.admission_bps = (previous / 2).max(MIN_ADMISSION_BPS.min(previous));
+            }
+            self.last_raise = now;
+            return self.admission_bps != previous;
+        }
+        if window.reset {
+            self.clean_since = None;
+            self.observed = None;
+            if window.invalidate_proof {
+                self.proven_video_bps = 0;
+            }
+            return false;
+        }
+        let clean = window.active_children > 0
+            && window.offered_bytes > 0
+            && window.completed_bytes > 0
+            && window.receivers_clean == Some(true)
+            && !window.local_errors;
+        if !clean {
+            self.clean_since = None;
+            return false;
+        }
+        // Complete encrypted video writes accepted by local transport, supported
+        // by fresh child reports; not QUIC ACK/NIC delivery or unused line ceiling.
+        let bps = u64::try_from(
+            u128::from(window.completed_bytes).saturating_mul(8_000_000_000) / elapsed.as_nanos(),
+        )
+        .unwrap_or(u64::MAX);
+        self.observed = Some((bps, now));
+        // A static/below-utilized screen does not erase previously supported
+        // service on this epoch, nor manufacture more capacity from idle.
+        self.proven_video_bps = self.proven_video_bps.max(bps);
+        let utilized = u128::from(bps) * 100 >= u128::from(self.admission_bps) * 40;
+        if !utilized || self.admission_bps == 0 {
+            self.clean_since = None;
+            return false;
+        }
+        let since = *self.clean_since.get_or_insert(now - elapsed);
+        if now.duration_since(since) < CLEAN_RAISE
+            || now.duration_since(self.last_raise) < CLEAN_RAISE
+        {
+            return false;
+        }
+        let previous = self.admission_bps;
+        self.admission_bps = previous.saturating_add((previous / 10).max(1));
+        self.last_raise = now;
+        self.clean_since = Some(now);
+        self.admission_bps != previous
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct UploadBinding {
+    pub serial: u64,
+    pub relay: bool,
+    pub peer: StreamPeer,
+    pub session: AudioSessionId,
+    pub generation: u64,
+    pub sender: Arc<()>,
+    pub activity: Arc<()>,
+}
+impl UploadBinding {
+    pub(super) fn matches(&self, other: &Self) -> bool {
+        self.serial == other.serial
+            && self.relay == other.relay
+            && self.peer == other.peer
+            && self.session == other.session
+            && self.generation == other.generation
+            && Arc::ptr_eq(&self.sender, &other.sender)
+            && Arc::ptr_eq(&self.activity, &other.activity)
+    }
+}
+
+struct Feedback {
+    binding: UploadBinding,
+    report: StreamReport,
+    at: Instant,
+    consumed: bool,
+}
+struct Baseline {
+    binding: UploadBinding,
+    path: HubTransportPath,
+    snapshot: UploadSnapshot,
+    fresh: bool,
+    unfed_since: Option<Instant>,
+}
+
+#[derive(Default)]
+pub(super) struct UploadSampler {
+    baseline: BTreeMap<(u64, bool), Baseline>,
+    feedback: BTreeMap<(u64, bool), Feedback>,
+    role_generation: BTreeMap<bool, u64>,
+    pending_invalidation: bool,
+}
+
+impl UploadSampler {
+    fn transport_regressed(
+        after: Option<super::sender::UploadTransportCounters>,
+        before: Option<super::sender::UploadTransportCounters>,
+    ) -> bool {
+        match (after, before) {
+            (Some(after), Some(before)) => {
+                after.sent_bytes < before.sent_bytes || after.lost_packets < before.lost_packets
+            }
+            (None, Some(_)) => true,
+            _ => false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn accepted_feedback(&self, binding: &UploadBinding) -> Option<StreamReport> {
+        self.feedback
+            .get(&(binding.serial, binding.relay))
+            .filter(|feedback| feedback.binding.matches(binding))
+            .map(|feedback| feedback.report)
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.baseline.clear();
+        self.feedback.clear();
+        self.role_generation.clear();
+        self.pending_invalidation = false;
+    }
+
+    pub(super) fn prime(
+        &mut self,
+        binding: UploadBinding,
+        path: HubTransportPath,
+        snapshot: UploadSnapshot,
+    ) {
+        let key = (binding.serial, binding.relay);
+        self.feedback.remove(&key);
+        if let Some(previous) = self
+            .role_generation
+            .insert(binding.relay, binding.generation)
+        {
+            self.pending_invalidation |= previous != binding.generation;
+        }
+        if let Some(previous) = self.baseline.get(&key) {
+            self.pending_invalidation |= previous.path != path
+                || previous.binding.session != binding.session
+                || previous.binding.generation != binding.generation
+                || snapshot.counters.regressed(previous.snapshot.counters)
+                || Self::transport_regressed(snapshot.transport, previous.snapshot.transport);
+        }
+        self.baseline.insert(
+            key,
+            Baseline {
+                binding,
+                path,
+                snapshot,
+                fresh: true,
+                unfed_since: None,
+            },
+        );
+    }
+
+    pub(super) fn feedback(
+        &mut self,
+        binding: UploadBinding,
+        report: StreamReport,
+        now: Instant,
+    ) -> bool {
+        if report.generation != binding.generation || report.validate_shape().is_err() {
+            return false;
+        }
+        let key = (binding.serial, binding.relay);
+        if self
+            .baseline
+            .get(&key)
+            .is_none_or(|baseline| !baseline.binding.matches(&binding))
+        {
+            return false;
+        }
+        if let Some(previous) = self.feedback.get(&key)
+            && previous.binding.matches(&binding)
+            && now
+                .checked_duration_since(previous.at)
+                .is_none_or(|elapsed| {
+                    elapsed < Duration::from_millis(u64::from(report.interval_ms))
+                })
+        {
+            // One report per local interval: duplicate/reordered same-window
+            // controls cannot refresh feedback or create extra healthy samples.
+            return false;
+        }
+        self.feedback.insert(
+            key,
+            Feedback {
+                binding,
+                report,
+                at: now,
+                consumed: false,
+            },
+        );
+        true
+    }
+
+    pub(super) fn sample(
+        &mut self,
+        links: Vec<(UploadBinding, HubTransportPath, UploadSnapshot)>,
+        now: Instant,
+    ) -> UploadWindow {
+        let invalidated = std::mem::take(&mut self.pending_invalidation);
+        let mut window = UploadWindow {
+            receivers_clean: Some(true),
+            reset: invalidated,
+            invalidate_proof: invalidated,
+            ..UploadWindow::default()
+        };
+        let mut current = BTreeMap::new();
+        for (binding, path, snapshot) in links {
+            let key = (binding.serial, binding.relay);
+            if snapshot.paused {
+                self.feedback.remove(&key);
+                continue;
+            }
+            window.active_children += 1;
+            let Some(previous) = self.baseline.remove(&key) else {
+                window.reset = true;
+                current.insert(
+                    key,
+                    Baseline {
+                        binding,
+                        path,
+                        snapshot,
+                        fresh: false,
+                        unfed_since: None,
+                    },
+                );
+                continue;
+            };
+            if !previous.binding.matches(&binding)
+                || previous.path != path
+                || snapshot.counters.regressed(previous.snapshot.counters)
+                || Self::transport_regressed(snapshot.transport, previous.snapshot.transport)
+            {
+                window.reset = true;
+                self.feedback.remove(&key);
+                window.invalidate_proof |= previous.path != path
+                    || previous.binding.generation != binding.generation
+                    || previous.binding.session != binding.session
+                    || snapshot.counters.regressed(previous.snapshot.counters)
+                    || Self::transport_regressed(snapshot.transport, previous.snapshot.transport);
+                current.insert(
+                    key,
+                    Baseline {
+                        binding,
+                        path,
+                        snapshot,
+                        fresh: false,
+                        unfed_since: None,
+                    },
+                );
+                continue;
+            }
+            window.reset |= previous.fresh;
+            let delta = |after: u64, before: u64| after.saturating_sub(before);
+            let offered = delta(
+                snapshot.counters.offered_bytes,
+                previous.snapshot.counters.offered_bytes,
+            );
+            let completed = delta(
+                snapshot.counters.completed_bytes,
+                previous.snapshot.counters.completed_bytes,
+            );
+            let failures = delta(
+                snapshot.counters.failures,
+                previous.snapshot.counters.failures,
+            );
+            let drops = delta(
+                snapshot.counters.congested_drops,
+                previous.snapshot.counters.congested_drops,
+            );
+            let stalls = delta(snapshot.counters.stalls, previous.snapshot.counters.stalls);
+            let demand = offered > 0
+                || completed > 0
+                || snapshot.pending_video > 0
+                || failures > 0
+                || stalls > 0;
+            if demand
+                && let (Some(after), Some(before)) =
+                    (snapshot.transport, previous.snapshot.transport)
+            {
+                // Link-wide packet loss lowers admission conservatively during
+                // actual video demand. QUIC bytes are never video ACK/throughput.
+                window.transport_losses = window
+                    .transport_losses
+                    .saturating_add(after.lost_packets.saturating_sub(before.lost_packets));
+            }
+            window.offered_bytes = window.offered_bytes.saturating_add(offered);
+            window.completed_bytes = window.completed_bytes.saturating_add(completed);
+            window.failures = window.failures.saturating_add(failures);
+            window.drops = window.drops.saturating_add(drops);
+            window.stalls = window.stalls.saturating_add(stalls);
+            window.local_errors |=
+                snapshot.counters.local_errors > previous.snapshot.counters.local_errors;
+            // Presence of a newly queued frame is not sustained backlog. Preserve
+            // normal tick/encoder phase while rejecting aged/half-bound/growing queues.
+            window.backlog |= snapshot.queued_bytes > snapshot.bound / 2
+                || snapshot
+                    .oldest_queued_age
+                    .is_some_and(|age| age >= BACKLOG_AGE)
+                || previous.snapshot.queued_bytes > 0
+                    && snapshot.queued_bytes > previous.snapshot.queued_bytes;
+            let mut unfed_since = previous.unfed_since;
+            if !demand {
+                unfed_since = None;
+            }
+            let clean = match self.feedback.get_mut(&key) {
+                Some(feedback)
+                    if feedback.binding.matches(&binding)
+                        && !feedback.consumed
+                        && now
+                            .checked_duration_since(feedback.at)
+                            .is_some_and(|age| age <= FEEDBACK_GRACE) =>
+                {
+                    feedback.consumed = true;
+                    let report = &feedback.report;
+                    let receiver_pressure = report.skipped_frames > 0
+                        || report.late_frames > 0
+                        || report.decoder_queue > 0;
+                    let unexplained = demand
+                        && !receiver_pressure
+                        && (report.received_frames == 0 || report.received_bytes == 0);
+                    if unexplained {
+                        // The first report can straddle child admission or its
+                        // initial keyframe. Only sustained unexplained silence
+                        // is an uplink failure; it blocks growth immediately.
+                        let since = *unfed_since.get_or_insert(now);
+                        window.receiver_unfed |= now
+                            .checked_duration_since(since)
+                            .is_some_and(|age| age >= FEEDBACK_GRACE);
+                    } else {
+                        unfed_since = None;
+                    }
+                    Some(
+                        feedback.report.received_frames > 0
+                            && feedback.report.received_bytes > 0
+                            && feedback.report.skipped_frames == 0
+                            && feedback.report.late_frames == 0
+                            && feedback.report.decoder_queue == 0,
+                    )
+                }
+                Some(feedback)
+                    if demand
+                        && feedback.binding.matches(&binding)
+                        && now
+                            .checked_duration_since(feedback.at)
+                            .is_some_and(|age| age > FEEDBACK_GRACE) =>
+                {
+                    window.receiver_unfed = true;
+                    Some(false)
+                }
+                _ => None,
+            };
+            if demand {
+                match (window.receivers_clean, clean) {
+                    (_, Some(false)) => window.receivers_clean = Some(false),
+                    (Some(false), _) => {}
+                    (_, None) => window.receivers_clean = None,
+                    _ => {}
+                }
+            }
+            current.insert(
+                key,
+                Baseline {
+                    binding,
+                    path,
+                    snapshot,
+                    fresh: false,
+                    unfed_since,
+                },
+            );
+        }
+        self.feedback.retain(|key, _| current.contains_key(key));
+        self.baseline = current;
+        window
+    }
+}
+
+#[cfg(test)]
+mod tests;

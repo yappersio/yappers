@@ -60,6 +60,7 @@ mod receiver;
 mod sender;
 mod sharer;
 mod tree;
+mod upload_estimate;
 mod viewer;
 
 #[cfg(test)]
@@ -499,7 +500,7 @@ impl ShareScope {
 /// is in, if any, and its relay settings. Held by [`HubApp`].
 pub(crate) struct ScreenShareRuntime {
     current: Mutex<Option<HubHandle>>,
-    relay: Mutex<RelaySettings>,
+    relay: Arc<Mutex<upload_estimate::RelayMemory>>,
     state: watch::Sender<ScreenShareState>,
     /// The number of the hub that publishes `state`, 0 for none.
     publishing: Arc<AtomicU64>,
@@ -513,7 +514,7 @@ impl Default for ScreenShareRuntime {
     fn default() -> Self {
         Self {
             current: Mutex::new(None),
-            relay: Mutex::new(RelaySettings::default()),
+            relay: Arc::new(Mutex::new(upload_estimate::RelayMemory::default())),
             state: watch::Sender::new(ScreenShareState::default()),
             publishing: Arc::new(AtomicU64::new(0)),
             next_link: Mutex::new(0),
@@ -530,7 +531,6 @@ impl ScreenShareRuntime {
     /// Serves `scope` from now on, ending whatever the call before it
     /// shared or watched. Must run inside a Tokio runtime.
     pub(crate) fn enter(&self, scope: ShareScope) {
-        let relay = *lock(&self.relay);
         let mut current = lock(&self.current);
         if current.as_ref().is_some_and(|hub| hub.key == scope.key) {
             return;
@@ -540,7 +540,7 @@ impl ScreenShareRuntime {
         }
         *current = Some(HubHandle::spawn(
             scope,
-            relay,
+            Arc::clone(&self.relay),
             self.state.clone(),
             Arc::clone(&self.publishing),
             Arc::clone(&self.stream_audio),
@@ -561,7 +561,10 @@ impl ScreenShareRuntime {
             && let Some(hub) = current.take()
         {
             hub.end(ShareEnd::CallLeft, WatchEnd::CallLeft);
-            self.publishing.store(0, Ordering::Release);
+            {
+                let _memory = lock(&self.relay);
+                self.publishing.store(0, Ordering::Release);
+            }
             self.state.send_replace(ScreenShareState::default());
         }
     }
@@ -722,10 +725,16 @@ impl ScreenShareRuntime {
     }
 
     fn set_relay_settings(&self, settings: RelaySettings) {
-        *lock(&self.relay) = settings;
+        let token = {
+            let mut memory = lock(&self.relay);
+            memory.settings = settings;
+            memory.token = Arc::new(());
+            memory.last_admission_bps = None;
+            Arc::clone(&memory.token)
+        };
         let current = lock(&self.current);
         if let Some(hub) = current.as_ref() {
-            hub.input(HubInput::Relay(settings));
+            hub.input(HubInput::Relay(settings, token));
         }
     }
 
@@ -830,7 +839,7 @@ impl ScreenShareUseCases {
 
     #[must_use]
     pub fn relay_settings(&self) -> RelaySettings {
-        *lock(&self.runtime().relay)
+        lock(&self.runtime().relay).settings
     }
 
     /// Plays the sound of every stream this device watches at `volume`,

@@ -31,6 +31,7 @@ use std::{
     time::Duration,
 };
 
+use hub_core::limits::VIDEO_FRAME_HEADER_BYTES;
 use hub_core::video_media::{EncryptedVideoFrame, StreamControl};
 use hub_net::voice_link::write_video_frame;
 use tokio::{
@@ -77,13 +78,93 @@ pub(super) struct LinkSender {
     task: JoinHandle<()>,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct UploadCounters {
+    pub offered_bytes: u64,
+    pub completed_bytes: u64,
+    pub completed_frames: u64,
+    pub failures: u64,
+    pub congested_drops: u64,
+    pub stalls: u64,
+    pub local_errors: u64,
+    pub intentional_retirements: u64,
+}
+impl UploadCounters {
+    fn since(self, before: Self) -> Self {
+        Self {
+            offered_bytes: self.offered_bytes.saturating_sub(before.offered_bytes),
+            completed_bytes: self.completed_bytes.saturating_sub(before.completed_bytes),
+            completed_frames: self
+                .completed_frames
+                .saturating_sub(before.completed_frames),
+            failures: self.failures.saturating_sub(before.failures),
+            congested_drops: self.congested_drops.saturating_sub(before.congested_drops),
+            stalls: self.stalls.saturating_sub(before.stalls),
+            local_errors: self.local_errors.saturating_sub(before.local_errors),
+            intentional_retirements: self
+                .intentional_retirements
+                .saturating_sub(before.intentional_retirements),
+        }
+    }
+    pub(super) fn regressed(self, before: Self) -> bool {
+        [
+            self.offered_bytes,
+            self.completed_bytes,
+            self.completed_frames,
+            self.failures,
+            self.congested_drops,
+            self.stalls,
+            self.local_errors,
+            self.intentional_retirements,
+        ]
+        .into_iter()
+        .zip([
+            before.offered_bytes,
+            before.completed_bytes,
+            before.completed_frames,
+            before.failures,
+            before.congested_drops,
+            before.stalls,
+            before.local_errors,
+            before.intentional_retirements,
+        ])
+        .any(|(after, before)| after < before)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct UploadTransportCounters {
+    pub sent_bytes: u64,
+    pub lost_packets: u64,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct UploadSnapshot {
+    pub sender: Arc<()>,
+    pub activity: Arc<()>,
+    pub counters: UploadCounters,
+    pub paused: bool,
+    pub queued_bytes: usize,
+    pub bound: usize,
+    pub pending_video: u32,
+    pub oldest_queued_age: Option<Duration>,
+    /// Aggregate link counters, never a video ACK; None means unavailable.
+    pub transport: Option<UploadTransportCounters>,
+}
+
+struct QueuedVideo {
+    frame: Arc<ShareFrame>,
+    at: Instant,
+}
+
 struct SendQueue {
     state: Mutex<QueueState>,
     wake: Notify,
+    identity: Arc<()>,
 }
 
 struct QueueState {
-    frames: VecDeque<Arc<ShareFrame>>,
+    frames: VecDeque<QueuedVideo>,
     /// The share's sound, apart from the video.
     sound: VecDeque<Arc<ShareFrame>>,
     bytes: usize,
@@ -93,6 +174,11 @@ struct QueueState {
     closed: bool,
     /// Frames dropped since the last check.
     dropped: u32,
+    upload: UploadCounters,
+    activity_start: UploadCounters,
+    activity: Arc<()>,
+    pending_video: u32,
+    congestion_skip: bool,
 }
 
 impl SendQueue {
@@ -121,8 +207,14 @@ impl LinkSender {
                 paused: false,
                 closed: false,
                 dropped: 0,
+                upload: UploadCounters::default(),
+                activity_start: UploadCounters::default(),
+                activity: Arc::new(()),
+                pending_video: 0,
+                congestion_skip: false,
             }),
             wake: Notify::new(),
+            identity: Arc::new(()),
         });
         let task = tokio::spawn(run(Arc::clone(&queue), carrier, sealer, epochs, controls));
         Self { queue, task }
@@ -140,26 +232,48 @@ impl LinkSender {
                 state.skipping = true;
                 return Pushed::Dropped;
             }
+            if frame.is_keyframe() || !state.skipping || state.congestion_skip {
+                state.upload.offered_bytes = state
+                    .upload
+                    .offered_bytes
+                    .saturating_add(u64::try_from(frame.len()).unwrap_or(u64::MAX));
+            }
             if frame.is_keyframe() {
                 let superseded = u32::try_from(state.frames.len()).unwrap_or(u32::MAX);
                 state.dropped = state.dropped.saturating_add(superseded);
+                state.upload.intentional_retirements = state
+                    .upload
+                    .intentional_retirements
+                    .saturating_add(u64::from(superseded));
                 state.frames.clear();
                 state.bytes = 0;
                 state.skipping = false;
+                state.congestion_skip = false;
             } else if state.skipping {
                 state.dropped = state.dropped.saturating_add(1);
+                if state.congestion_skip {
+                    state.upload.congested_drops = state.upload.congested_drops.saturating_add(1);
+                }
                 return Pushed::Dropped;
             }
             if !state.frames.is_empty() && state.bytes.saturating_add(frame.len()) > bound {
                 let skipped = u32::try_from(state.frames.len() + 1).unwrap_or(u32::MAX);
                 state.dropped = state.dropped.saturating_add(skipped);
+                state.upload.congested_drops = state
+                    .upload
+                    .congested_drops
+                    .saturating_add(u64::from(skipped));
                 state.frames.clear();
                 state.bytes = 0;
                 state.skipping = true;
+                state.congestion_skip = true;
                 Pushed::StartedSkipping
             } else {
                 state.bytes = state.bytes.saturating_add(frame.len());
-                state.frames.push_back(Arc::clone(frame));
+                state.frames.push_back(QueuedVideo {
+                    frame: Arc::clone(frame),
+                    at: Instant::now(),
+                });
                 Pushed::Queued
             }
         };
@@ -200,14 +314,39 @@ impl LinkSender {
     /// it, from the next keyframe.
     pub(super) fn set_paused(&self, paused: bool) {
         let mut state = self.queue.state();
+        if state.paused != paused {
+            // Tokens remain owned by old snapshots/flights: no pointer ABA.
+            state.activity = Arc::new(());
+            state.activity_start = state.upload;
+            state.pending_video = 0;
+        }
         state.paused = paused;
         state.frames.clear();
         state.bytes = 0;
         state.skipping = true;
+        state.congestion_skip = false;
     }
 
     pub(super) fn is_paused(&self) -> bool {
         self.queue.state().paused
+    }
+
+    pub(super) fn upload_snapshot(&self, now: Instant) -> UploadSnapshot {
+        let state = self.queue.state();
+        UploadSnapshot {
+            sender: Arc::clone(&self.queue.identity),
+            activity: Arc::clone(&state.activity),
+            counters: state.upload.since(state.activity_start),
+            paused: state.paused,
+            queued_bytes: state.bytes,
+            bound: state.bound,
+            pending_video: state.pending_video,
+            oldest_queued_age: state
+                .frames
+                .front()
+                .and_then(|frame| now.checked_duration_since(frame.at)),
+            transport: None,
+        }
     }
 
     /// Whether the link could not keep up since the last check: it dropped
@@ -236,7 +375,11 @@ impl Drop for LinkSender {
 
 /// The next frame to send -- sound first, while `sound` has room in flight,
 /// then video, while `video` has -- or `None` once the link closed.
-async fn next_frame(queue: &SendQueue, sound: bool, video: bool) -> Option<Arc<ShareFrame>> {
+async fn next_frame(
+    queue: &SendQueue,
+    sound: bool,
+    video: bool,
+) -> Option<(Arc<ShareFrame>, Arc<()>)> {
     loop {
         {
             let mut state = queue.state();
@@ -244,11 +387,11 @@ async fn next_frame(queue: &SendQueue, sound: bool, video: bool) -> Option<Arc<S
                 return None;
             }
             if sound && let Some(frame) = state.sound.pop_front() {
-                return Some(frame);
+                return Some((frame, Arc::clone(&state.activity)));
             }
             if video && let Some(frame) = state.frames.pop_front() {
-                state.bytes = state.bytes.saturating_sub(frame.len());
-                return Some(frame);
+                state.bytes = state.bytes.saturating_sub(frame.frame.len());
+                return Some((frame.frame, Arc::clone(&state.activity)));
             }
         }
         queue.wake.notified().await;
@@ -262,6 +405,23 @@ struct Flight {
     /// stream lives half as long.
     sound: bool,
     cancel: CancellationToken,
+    activity: Arc<()>,
+}
+
+#[derive(Clone)]
+struct FlightIdentity {
+    id: u64,
+    sound: bool,
+    activity: Arc<()>,
+}
+enum WriteOutcome {
+    Complete(u64),
+    Failed,
+    Cancelled,
+}
+struct FlightDone {
+    identity: FlightIdentity,
+    outcome: WriteOutcome,
 }
 
 impl Flight {
@@ -312,8 +472,20 @@ async fn run(
                 }
             }
             Some(done) = writes.join_next(), if !writes.is_empty() => {
-                if let Ok(flight) = done {
-                    flights.remove(&flight);
+                if let Ok(FlightDone { identity, outcome }) = done {
+                    let removed = flights.remove(&identity.id).is_some();
+                    let mut state = queue.state();
+                    if !identity.sound && !state.paused && Arc::ptr_eq(&identity.activity, &state.activity) {
+                        if removed { state.pending_video = state.pending_video.saturating_sub(1); }
+                        match outcome {
+                            WriteOutcome::Complete(bytes) => {
+                                state.upload.completed_bytes = state.upload.completed_bytes.saturating_add(bytes);
+                                state.upload.completed_frames = state.upload.completed_frames.saturating_add(1);
+                            }
+                            WriteOutcome::Failed => state.upload.failures = state.upload.failures.saturating_add(1),
+                            WriteOutcome::Cancelled => {},
+                        }
+                    }
                 }
             }
             () = until(oldest) => {
@@ -321,13 +493,18 @@ async fn run(
                 flights.retain(|_, flight| {
                     let expired = now >= flight.deadline();
                     if expired {
+                        let mut state = queue.state();
+                        if !flight.sound && !state.paused && Arc::ptr_eq(&flight.activity, &state.activity) {
+                            state.upload.stalls = state.upload.stalls.saturating_add(1);
+                            state.pending_video = state.pending_video.saturating_sub(1);
+                        }
                         flight.cancel.cancel();
                     }
                     !expired
                 });
             }
             frame = next_frame(&queue, sound_room, video_room), if sound_room || video_room => {
-                let Some(frame) = frame else {
+                let Some((frame, activity)) = frame else {
                     break;
                 };
                 let sound = frame.origin.codec.is_stream_audio();
@@ -335,6 +512,11 @@ async fn run(
                     // Every older video frame is superseded.
                     flights.retain(|_, flight| {
                         if !flight.sound {
+                            let mut state = queue.state();
+                            if Arc::ptr_eq(&flight.activity, &state.activity) {
+                                state.upload.intentional_retirements = state.upload.intentional_retirements.saturating_add(1);
+                                state.pending_video = state.pending_video.saturating_sub(1);
+                            }
                             flight.cancel.cancel();
                         }
                         flight.sound
@@ -343,6 +525,12 @@ async fn run(
                 let sealed = match sealer.seal(&frame, Instant::now()) {
                     Ok(sealed) => sealed,
                     Err(error) => {
+                        if !sound {
+                            let mut state = queue.state();
+                            if Arc::ptr_eq(&activity, &state.activity) {
+                                state.upload.local_errors = state.upload.local_errors.saturating_add(1);
+                            }
+                        }
                         tracing::debug!(?error, "screen share: a frame did not seal");
                         continue;
                     }
@@ -350,15 +538,22 @@ async fn run(
                 let cancel = CancellationToken::new();
                 let id = next_flight;
                 next_flight = next_flight.wrapping_add(1);
+                if !sound {
+                    let mut state = queue.state();
+                    if !state.paused && Arc::ptr_eq(&activity, &state.activity) {
+                        state.pending_video = state.pending_video.saturating_add(1);
+                    }
+                }
                 flights.insert(
                     id,
                     Flight {
                         started: Instant::now(),
                         sound,
                         cancel: cancel.clone(),
+                        activity: Arc::clone(&activity),
                     },
                 );
-                writes.spawn(send_one(Arc::clone(&carrier), sealed, cancel, id));
+                writes.spawn(send_one(Arc::clone(&carrier), sealed, cancel, FlightIdentity { id, sound, activity }));
             }
         }
     }
@@ -369,35 +564,42 @@ async fn run(
 }
 
 /// Sends one sealed frame on a stream of its own; resets the stream when
-/// `cancel` fires first. Returns `id`.
+/// `cancel` fires first. Completion is local write acceptance, never a video ACK.
 async fn send_one(
     carrier: Arc<dyn StreamCarrier>,
     frame: EncryptedVideoFrame,
     cancel: CancellationToken,
-    id: u64,
-) -> u64 {
+    identity: FlightIdentity,
+) -> FlightDone {
+    let bytes = u64::try_from(VIDEO_FRAME_HEADER_BYTES.saturating_add(frame.ciphertext.len()))
+        .unwrap_or(u64::MAX);
     let opened = tokio::select! {
         biased;
-        () = cancel.cancelled() => return id,
+        () = cancel.cancelled() => return FlightDone { identity, outcome: WriteOutcome::Cancelled },
         opened = carrier.open_frame_stream() => opened,
     };
     let Ok(mut stream) = opened else {
-        return id;
+        return FlightDone {
+            identity,
+            outcome: WriteOutcome::Failed,
+        };
     };
-    let cancelled = tokio::select! {
+    let outcome = tokio::select! {
         biased;
-        () = cancel.cancelled() => true,
+        () = cancel.cancelled() => WriteOutcome::Cancelled,
         written = write_video_frame(&mut stream, &frame) => {
             if let Err(error) = written {
                 tracing::debug!(?error, "screen share: a frame's stream failed");
+                WriteOutcome::Failed
+            } else {
+                WriteOutcome::Complete(bytes)
             }
-            false
         }
     };
-    if cancelled {
+    if matches!(outcome, WriteOutcome::Cancelled) {
         stream.reset();
     }
-    id
+    FlightDone { identity, outcome }
 }
 
 /// Resolves at `deadline`, or never without one.
