@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ContactSnapshot } from "../../bridge/backend";
-import { buildPeopleLibrary } from "./peopleModel";
+import { buildPeopleLibrary, countIncomingFriendRequests } from "./peopleModel";
 
 const contacts: ContactSnapshot[] = [
   contact("accepted-a", "accepted", "Ada", "Distributed systems", "Ready"),
@@ -64,3 +64,27 @@ function contact(
           },
   };
 }
+
+describe("incoming friend request attention", () => {
+  const incoming = contact("incoming", "pending", "Incoming", null, null);
+  const outgoing = { ...contact("outgoing", "pending", "Outgoing", null, null), canAccept: false, canIgnore: false };
+
+  it("counts only answerable incoming requests, while keeping both directions in the Pending collection", () => {
+    const mixed = [...contacts.filter((item) => item.state !== "pending"), incoming, outgoing];
+    expect(countIncomingFriendRequests(mixed)).toBe(1);
+    expect(buildPeopleLibrary(mixed, "").pending.map((item) => item.accountId)).toEqual(["incoming", "outgoing"]);
+    // Search does not mutate the underlying request attention count.
+    expect(buildPeopleLibrary(mixed, "Outgoing").pending.map((item) => item.accountId)).toEqual(["outgoing"]);
+    expect(countIncomingFriendRequests(mixed)).toBe(1);
+  });
+
+  it("clears attention when the incoming request is answered or loses permission", () => {
+    expect(countIncomingFriendRequests([])).toBe(0);
+    expect(countIncomingFriendRequests([outgoing])).toBe(0);
+    for (const state of ["accepted", "ignored", "blocked"] as const) {
+      expect(countIncomingFriendRequests([{ ...incoming, state }])).toBe(0);
+    }
+    expect(countIncomingFriendRequests([{ ...incoming, canAccept: false }])).toBe(0);
+    expect(countIncomingFriendRequests([incoming, { ...incoming, accountId: "second-incoming" }])).toBe(2);
+  });
+});

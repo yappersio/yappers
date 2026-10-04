@@ -20,7 +20,8 @@ export const peopleMessages: MessageCatalog["people"] = {
   actions: "Eylemler",
   addUsingFriendInvite: "Bu davetle ekle",
   pending: "Beklemede",
-  accepted: "Kabul edildi",
+  accepted: "Arkadaşlar",
+  incomingRequestCount: (count: number) => `${count} gelen istek`,
   ignored: "Yok sayıldı",
   blocked: "Engellendi",
   accept: "Kabul et",
@@ -56,7 +57,7 @@ export const peopleMessages: MessageCatalog["people"] = {
   relationshipError: (code: string) =>
     platformVaultErrorMessage(code) ?? "Bu işlem tamamlanamadı.",
   noPending: "Bekleyen ilişki yok.",
-  noAccepted: "Henüz kabul edilmiş kişi yok.",
+  noAccepted: "Henüz arkadaşın yok.",
   noIgnored: "Yok sayılmış kişi yok.",
   noBlocked: "Engellenmiş kişi yok.",
   emptyAcceptedTitle: "Henüz arkadaşın yok",

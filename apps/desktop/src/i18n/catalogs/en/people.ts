@@ -19,7 +19,8 @@ export const peopleMessages = {
   actions: "Actions",
   addUsingFriendInvite: "Add with this invite",
   pending: "Pending",
-  accepted: "Accepted",
+  accepted: "Friends",
+  incomingRequestCount: (count: number) => `${count} incoming ${count === 1 ? "request" : "requests"}`,
   ignored: "Ignored",
   blocked: "Blocked",
   accept: "Accept",
@@ -56,7 +57,7 @@ export const peopleMessages = {
   relationshipError: (code: string) =>
     platformVaultErrorMessage(code) ?? "This action could not be completed.",
   noPending: "No pending relationships.",
-  noAccepted: "No accepted people yet.",
+  noAccepted: "No friends yet.",
   noIgnored: "No ignored people.",
   noBlocked: "No blocked people.",
   /** The collections' designed empty states (THEME2): a short title, one true line. */

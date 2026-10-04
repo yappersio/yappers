@@ -25,7 +25,7 @@ import {
 import { personCallLinesNow } from "../calls/callImpact";
 import { deviceDisplayName } from "../devices/deviceModel";
 import { initialFriendRequestSession } from "./friendRequestSession";
-import { buildPeopleLibrary } from "./peopleModel";
+import { buildPeopleLibrary, countIncomingFriendRequests } from "./peopleModel";
 import { PeopleList, type PeopleCollection } from "./PeopleList";
 import { PeopleNav } from "./PeopleNav";
 import { PersonCard } from "./PersonCard";
@@ -211,12 +211,7 @@ export function PeopleLibrary({
         accountId={accountId}
         profile={profile}
         friendInvite={friendInvite}
-        counts={{
-          accepted: library.queryActive ? contacts.filter((c) => c.state === "accepted").length : library.accepted.length,
-          pending: contacts.filter((c) => c.state === "pending").length,
-          ignored: contacts.filter((c) => c.state === "ignored").length,
-          blocked: contacts.filter((c) => c.state === "blocked").length,
-        }}
+        incomingPendingCount={countIncomingFriendRequests(contacts)}
         active={collection}
         onSelectCollection={setCollection}
         onAddFriend={openAddFriend}

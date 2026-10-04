@@ -1,5 +1,10 @@
 import type { ContactSnapshot } from "../../bridge/backend";
 
+/** The backend grants canAccept only for an incoming request still awaiting this person's answer. */
+export function countIncomingFriendRequests(contacts: readonly ContactSnapshot[]): number {
+  return contacts.filter((contact) => contact.state === "pending" && contact.canAccept).length;
+}
+
 export interface PeopleLibraryGroups {
   accepted: ContactSnapshot[];
   pending: ContactSnapshot[];

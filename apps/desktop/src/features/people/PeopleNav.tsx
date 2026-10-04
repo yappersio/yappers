@@ -18,7 +18,7 @@ const COLLECTION_ICON: Record<PeopleCollection, typeof UsersRound> = {
 
 /**
  * People's nav column (design-system 9.6, 10.11): the collections (Friends,
- * Pending, Ignored, Blocked, each with a count), "Add friend", "Your friend
+ * Pending, Ignored, Blocked; only answerable incoming requests have a badge), "Add friend", "Your friend
  * code" (`FriendCodeCard` compact, plan slice FF1) and, as its quiet
  * fallback, one line for the long invite: its QR dialog (with the invite to
  * copy) when there is one, else Retry friend invite.
@@ -29,7 +29,7 @@ export function PeopleNav({
   accountId,
   profile,
   friendInvite,
-  counts,
+  incomingPendingCount,
   active,
   onSelectCollection,
   onAddFriend,
@@ -39,7 +39,7 @@ export function PeopleNav({
   accountId: string;
   profile: ProfileSnapshot | null;
   friendInvite: string | null;
-  counts: Record<PeopleCollection, number>;
+  incomingPendingCount: number;
   active: PeopleCollection;
   onSelectCollection(collection: PeopleCollection): void;
   onAddFriend(): void;
@@ -91,7 +91,7 @@ export function PeopleNav({
           {collections.map(([value, label]) => {
             const Icon = COLLECTION_ICON[value];
             const selected = active === value;
-            const count = counts[value];
+            const count = value === "pending" ? incomingPendingCount : 0;
             return (
               <li key={value} data-scope="people-nav" data-part="item"
                 className="hub-has-scope hub-scope-people-nav hub-has-part hub-part-item"
@@ -102,6 +102,7 @@ export function PeopleNav({
                   data-part="root"
                   data-selected={selected ? "" : undefined}
                   aria-current={selected ? "true" : undefined}
+                  aria-label={count > 0 ? `${label}, ${text.incomingRequestCount(count)}` : undefined}
                   onClick={() => onSelectCollection(value)}
                   className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-root"
                 >
@@ -120,8 +121,8 @@ export function PeopleNav({
                       className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-meta"
                     >
                       <HubBadge
-                        kind={value === "pending" ? "attention" : "count"}
-                        tone={value === "pending" ? "warning" : "neutral"}
+                        kind="attention"
+                        tone="warning"
                         size="sm"
                         value={count}
                       />
