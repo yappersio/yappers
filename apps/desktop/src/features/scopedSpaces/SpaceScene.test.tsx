@@ -9,8 +9,26 @@ import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, hasPart } from "../../test/markup";
 
 import { landingChannel, rememberChannel, resolveScenePanel, SpaceScene, stepChannel } from "./SpaceScene";
+import { SceneActivity, ScenePresentation } from "./SceneActivity";
 
 const SPACE_ID = "a".repeat(64);
+
+describe("scene Activity boundary without the shell", () => {
+  it("keeps the shell-free visible fallback accessible and adds no parking owner", () => {
+    const html = renderToStaticMarkup(<SceneActivity identity="account:A" active>
+      <button type="button">Fallback action</button>
+    </SceneActivity>);
+    expect(byRole(html, "button", "Fallback action")).not.toBeNull();
+    expect(hasPart(html, "space-scene", "parking-owner")).toBe(false);
+  });
+
+  it("the first-host sentinel adds no aria hiding or manual React display override", () => {
+    const html = renderToStaticMarkup(<ScenePresentation><span>Logical region boundary</span></ScenePresentation>);
+    expect(hasPart(html, "space-scene", "activity-sentinel")).toBe(true);
+    expect(html).not.toContain("aria-hidden");
+    expect(html).not.toContain("display:");
+  });
+});
 
 function channel(
   channelId: string,

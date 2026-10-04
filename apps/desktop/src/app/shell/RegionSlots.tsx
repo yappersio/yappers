@@ -19,6 +19,7 @@ import {
   useLayoutEffect,
   useSyncExternalStore,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 
@@ -238,6 +239,15 @@ export interface RegionHosts {
 }
 
 export const RegionHostsContext = createContext<RegionHosts | null>(null);
+
+/** Actual regional boxes for transient scene parking; no route-slot or stored shape change. */
+export interface ScenePlacement {
+  stage: RefObject<HTMLDivElement | null>;
+  navHeader: RefObject<HTMLDivElement | null>;
+  nav: RefObject<HTMLDivElement | null>;
+}
+
+export const ScenePlacementContext = createContext<ScenePlacement | null>(null);
 
 interface SlotRegistration {
   id: string;

@@ -1,4 +1,4 @@
-import { Activity, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { useStore } from "zustand";
 
@@ -15,7 +15,8 @@ import { ScopedSpacesEmpty, type ScopedSpacesEdge } from "./ScopedSpacesEmpty";
 import { ScopedSpacesDashboard } from "./ScopedSpacesDashboard";
 import { joinScopedDashboardSpaces } from "./scopedSpacesDashboardModel";
 import { fetchScopedSpacesDashboard, leaseScopedSpacesDashboard } from "./scopedSpacesDashboardQuery";
-import { SceneParkingContext, SpaceScene, landingChannel, rememberedChannel } from "./SpaceScene";
+import { SpaceScene, landingChannel, rememberedChannel } from "./SpaceScene";
+import { SceneActivity } from "./SceneActivity";
 import { SpacesDialogsHost, useSpacesDialogs } from "./SpacesDialogsHost";
 import { resolveScopedRouteSelection } from "./scopedRouteSelection";
 import { useScopedRouteQuerySync } from "./scopedRouteQuerySync";
@@ -58,7 +59,7 @@ function useTravelTarget(): string | null {
  * its scroll, draft, panel and search kept) and a portal's destination
  * while it covers and holds, so the destination is laid out when the
  * portal reveals it. A hidden scene's effects pause; its region hosts wait
- * in the route's parking holder.
+ * in connected, inert frames under their own shell regions.
  *
  * It is also the one owner the feature's route-query wiring mounts on
  * (`useScopedRouteQuerySync`), and it returns to `/spaces` with a notice
@@ -174,14 +175,10 @@ export function ScopedSpacesRoute({
     .filter((spaceId, index, all) => spaceId !== activeSpaceId && all.indexOf(spaceId) === index)
     .slice(0, HIDDEN_SCENES);
   const scenes = activeSpaceId === null ? hidden : [activeSpaceId, ...hidden];
-  // Inactive scenes park their region hosts here: connected, so nothing is
-  // detached, and their state (scroll, focus) comes back when they show.
-  const [parking, setParking] = useState<HTMLElement | null>(null);
-
   const sceneFor = (spaceId: string) => {
     const active = spaceId === activeSpaceId;
     return (
-      <Activity key={spaceId} mode={active ? "visible" : "hidden"}>
+      <SceneActivity key={`${accountId}:${spaceId}`} identity={`${accountId}:${spaceId}`} active={active}>
         <SpaceScene
           accountId={accountId}
           spaceId={spaceId}
@@ -193,7 +190,7 @@ export function ScopedSpacesRoute({
           localName={localName}
           onSnapshot={onSnapshot}
         />
-      </Activity>
+      </SceneActivity>
     );
   };
 
@@ -246,12 +243,7 @@ export function ScopedSpacesRoute({
           <ScopedSpacesEmpty edge={edge} accountId={accountId} />
         </>
       )}
-      <div ref={setParking} data-scope="spaces-route" data-part="parking" hidden
-        className="hub-has-scope hub-scope-spaces-route hub-has-part hub-part-parking"
-      />
-      <SceneParkingContext.Provider value={parking}>
-        {selection.kind !== "invalid" && scenes.map(sceneFor)}
-      </SceneParkingContext.Provider>
+      {selection.kind !== "invalid" && scenes.map(sceneFor)}
       <SpacesDialogsHost accountId={accountId} dialogs={dialogs} />
     </div>
   );

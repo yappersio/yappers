@@ -55,6 +55,8 @@ describe("ScopedSpacesRoute", () => {
     // Skeletons wait 150 ms (design-system 10.1): the first markup shows the phase only.
     expect(html).not.toContain("Loading channels");
     expect(html).not.toContain("scoped-space-rail");
+    expect(hasPart(html, "spaces-route", "parking")).toBe(false);
+    expect(hasPart(html, "space-scene", "parking-owner")).toBe(false);
   });
 
   it("bare /spaces shows its first-load state until the list answers", () => {

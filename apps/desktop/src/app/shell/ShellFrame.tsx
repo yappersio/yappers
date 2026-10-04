@@ -63,6 +63,7 @@ import {
   isCompactNav,
   readShellOptIns,
   RegionHostsContext,
+  ScenePlacementContext,
   sameOptIns,
   ShellDrawerContext,
   ShellMetricsContext,
@@ -555,6 +556,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
   };
   const stage = useRef<HTMLElement>(null);
   const stageContent = useRef<HTMLDivElement>(null);
+  const scenePlacement = useMemo(() => ({ stage: stageContent, navHeader: nav.header, nav: nav.content }), []);
   const context = useRef<HTMLDivElement | null>(null);
   const frames = useRef(new Map<ShellRegion, HTMLElement>());
   const navFrames = useRef(new Set<HTMLElement>());
@@ -767,6 +769,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
       <ContextColumnContext.Provider value={contextColumn}>
         <ShellDrawerContext.Provider value={drawer}>
           <RegionHostsContext.Provider value={hosts}>
+            <ScenePlacementContext.Provider value={scenePlacement}>
             <div ref={root} {...anatomyProps("div", {
         "data-scope": "shell",
         "data-part": "root",
@@ -837,6 +840,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
             <ShortcutsDialog />
             <CommandSurface />
             <RelayStatusToast />
+            </ScenePlacementContext.Provider>
           </RegionHostsContext.Provider>
         </ShellDrawerContext.Provider>
       </ContextColumnContext.Provider>

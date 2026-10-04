@@ -11,13 +11,12 @@
 // while it travels), and showing one only moves its hosts: nothing
 // remounts, and a hidden scene's effects (fetches, timers, observers)
 // pause. A scene that leaves the screen parks its hosts in the route's
-// connected parking holder, saving their scroll offsets and focus, and gets
+// connected, region-specific parking frames, saving scroll offsets and focus, and gets
 // them back when it shows again. Without the shell (tests, galleries) the
 // scene renders inline through the slots' own fallbacks.
 
 import { FolderPlus, ImageIcon, Plus, Settings, UserPlus } from "lucide-react";
 import {
-  createContext,
   memo,
   useCallback,
   useContext,
@@ -33,16 +32,9 @@ import { useNavigate } from "react-router";
 import {
   ContextSlot,
   NavSlot,
-  RegionHostsContext,
   StageHeaderSlot,
   useContextColumn,
 } from "../../app/shell/RegionSlots";
-import {
-  captureHostState,
-  moveHost,
-  restoreHostState,
-  type HostState,
-} from "../../app/shell/hostMove";
 import { registerShortcut } from "../../app/shell/shortcuts";
 import { useSpaceHeaderFacts } from "../../app/shell/spacePresence";
 import { spaceArrivalKey, useSpaceTravel, useTravelArrival } from "../../app/shell/spaceTravel";
@@ -104,7 +96,9 @@ import { groupScopedChannels, scopedListPhase } from "./scopedSpaceViewModel";
 import { scopedRefreshVisible } from "./scopedRefreshPolicy";
 import { useStageContextControls } from "../../app/shell/StageFrame";
 import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
-import { syncAnatomy, anatomyClass, anatomyProps } from "../../shared/ui/anatomy";
+import { anatomyClass, anatomyProps } from "../../shared/ui/anatomy";
+import { SceneHostsContext, ScenePresentation } from "./SceneActivity";
+import type { SceneRegion } from "./sceneParking";
 
 const NO_PERMISSIONS: readonly ScopedPermission[] = [];
 
@@ -198,61 +192,18 @@ export function stepChannel(
   return null;
 }
 
-/** The route's parking holder for the region hosts of scenes off screen. */
-export const SceneParkingContext = createContext<HTMLElement | null>(null);
-
-type HostRegion = "navHeader" | "nav" | "stageHeader" | "stage" | "context";
-type SceneHosts = Record<HostRegion, HTMLElement>;
-
-/** The scene's own host elements, created once; null without the shell. */
-function useSceneHosts(): SceneHosts | null {
-  const shell = useContext(RegionHostsContext);
-  const [hosts] = useState<SceneHosts | null>(() => {
-    if (shell === null) return null;
-    const make = (region: HostRegion) => {
-      const element = document.createElement("div");
-      element.dataset.scope = "space-scene";
-      element.dataset.part = "host";
-      syncAnatomy(element);
-      element.dataset.region = region;
-      return element;
-    };
-    return {
-      navHeader: make("navHeader"),
-      nav: make("nav"),
-      stageHeader: make("stageHeader"),
-      stage: make("stage"),
-      context: make("context"),
-    };
-  });
-  return hosts;
-}
-
-const parkedState = new WeakMap<HTMLElement, HostState>();
-
 /**
- * Moves a scene host into the slot that renders this element, restoring
- * what it held when it was parked; when the element goes (the scene left the
- * screen), the host is parked, still connected, with its state saved.
+ * Adopts the outer owner's exact regional host before content effects reconnect.
+ * Ref cleanup parks only this placeholder's current host and records state without layout reads.
  */
-function Adopt({ host }: { host: HTMLElement }) {
-  const parking = useContext(SceneParkingContext);
+function Adopt({ region }: { region: SceneRegion }) {
+  const owner = useContext(SceneHostsContext);
   const adopt = useCallback(
     (element: HTMLDivElement | null) => {
-      if (element === null) return undefined;
-      if (host.parentElement !== element) {
-        const saved = parkedState.get(host);
-        parkedState.delete(host);
-        moveHost(element, host);
-        if (saved !== undefined) restoreHostState(saved);
-      }
-      return () => {
-        if (parking === null || !parking.isConnected || !host.isConnected) return;
-        parkedState.set(host, captureHostState(host));
-        moveHost(parking, host);
-      };
+      if (element === null || owner === null) return undefined;
+      return owner.parking.adopt(region, element);
     },
-    [host, parking],
+    [owner, region],
   );
   return <div data-scope="space-scene" data-part="adopt" ref={adopt}  className={anatomyClass("space-scene", "adopt")} />;
 }
@@ -288,7 +239,8 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const text = messages.scopedSpaces;
   const navigate = useNavigate();
   const travel = useSpaceTravel();
-  const hosts = useSceneHosts();
+  const sceneOwner = useContext(SceneHostsContext);
+  const hosts = sceneOwner?.parking.hosts ?? null;
   const SpaceHeader = useDecor("SpaceHeader");
   const place = useSpaceArt(spaceId);
   const facts = useSpaceHeaderFacts(accountId, spaceId);
@@ -998,18 +950,20 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   // content's layout effects run (a revealed timeline restores its offset).
   return (
     <>
+      <ScenePresentation>
       {active && (
         <>
-          <NavSlot label={name} header={<Adopt host={hosts.navHeader} />}>
-            <Adopt host={hosts.nav} />
+          <NavSlot label={name} header={<Adopt region="navHeader" />}>
+            <Adopt region="nav" />
           </NavSlot>
           <StageHeaderSlot>
-            <Adopt host={hosts.stageHeader} />
+            <Adopt region="stageHeader" />
           </StageHeaderSlot>
-          <Adopt host={hosts.stage} />
+          {sceneOwner?.stage !== null && sceneOwner?.stage !== undefined &&
+            createPortal(<Adopt region="stage" />, sceneOwner.stage)}
           {context !== null && (
             <ContextSlot title={context.title}>
-              <Adopt host={hosts.context} />
+              <Adopt region="context" />
             </ContextSlot>
           )}
         </>
@@ -1019,6 +973,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       {createPortal(stageHeader, hosts.stageHeader)}
       {createPortal(stage, hosts.stage)}
       {context !== null && createPortal(context.node, hosts.context)}
+      </ScenePresentation>
       {active && voiceSession}
       {active && dialogs}
     </>

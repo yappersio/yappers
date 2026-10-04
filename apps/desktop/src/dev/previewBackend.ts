@@ -52,6 +52,8 @@ function openRouteOnActivation(route: string): void {
 /** The page a non-token gallery id mounts: each wave-1 package owns its own. */
 async function galleryPage(scenario: string): Promise<ComponentType> {
   switch (scenario) {
+    case "gallery-scene-parking":
+      return (await import("../test/SceneParkingFixture")).SceneParkingFixture;
     case "gallery-overlays":
       return (await import("../test/gallery/OverlaysSection")).OverlaysSection;
     case "gallery-art":

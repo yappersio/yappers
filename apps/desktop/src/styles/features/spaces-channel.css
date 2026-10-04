@@ -22,6 +22,26 @@
   display: contents;
 }
 
+/* The first logical host lets React pause Activity effects without hiding external region portals. */
+.hub-scope-space-scene:is(.hub-part-activity-sentinel, .hub-part-parking-owner) {
+  display: contents;
+}
+
+/* Each frame inherits its own region and keeps only clean, observed regional bounds, out of grid flow. */
+.hub-scope-space-scene.hub-part-parked-frame {
+  position: absolute;
+  inline-size: 0;
+  block-size: 0;
+  min-inline-size: 0;
+  min-block-size: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  content-visibility: hidden;
+  pointer-events: none;
+  overflow: clip;
+}
+
 .hub-scope-spaces-route.hub-part-nav-note {
   margin: 0;
   padding: var(--hub-space-2) var(--hub-space-4);
