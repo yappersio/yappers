@@ -3165,3 +3165,45 @@
   --hub-dashboard-card-shadow: calc(var(--hub-px) * 2) calc(var(--hub-px) * 2) 0 var(--hub-line-strong);
 }
 .hub-exp-relay { --hub-dashboard-card-height:28rem; --hub-dashboard-card-radius: 0; }
+
+/* The stage, not the whole window, owns channel-header density. When a context
+ * panel narrows the message area, keep every action reachable and turn only the
+ * closed search affordance into its existing icon-button form. */
+@container hub-stage (width < 620px) {
+  .hub-scope-channel-header.hub-part-heading {
+    flex: 1 1 0;
+    overflow: hidden;
+  }
+
+  .hub-scope-channel-header.hub-part-kicker {
+    overflow: hidden;
+  }
+
+  .hub-scope-channel-header.hub-part-actions {
+    flex: none;
+    min-width: 0;
+  }
+
+  .hub-scope-space-search-field.hub-part-root[data-state="closed"] {
+    inline-size: var(--hub-control-md);
+    block-size: var(--hub-control-md);
+    margin-inline: 0;
+  }
+
+  .hub-scope-space-search-field.hub-part-root[data-state="closed"]
+    > .hub-scope-space-search-field.hub-part-trigger {
+    justify-content: center;
+    inline-size: 100%;
+    block-size: 100%;
+    padding: 0;
+  }
+
+  .hub-scope-space-search-field.hub-part-root[data-state="closed"]
+    .hub-scope-space-search-field.hub-part-placeholder {
+    display: none;
+  }
+
+  .hub-exp-lens .hub-scope-channel-header.hub-part-place {
+    display: none;
+  }
+}

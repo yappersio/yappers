@@ -815,6 +815,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
                       network={backend.network.state}
                       storageDegraded={backend.contentStorageDegraded}
                       detail={metrics.statusDetail}
+                      hideHealthy
                     />
                     {metrics.drawer && <VoiceChip accountId={accountId} spaces={spaces} />}
                     {metrics.drawer && <DmCallChip />}

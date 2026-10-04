@@ -203,8 +203,8 @@ export function MessageTimeline({
   const { localeTag, messages } = useI18n();
   const text = messages.messages;
   const { effective } = useAppearance();
-  // Sky keeps the tick in its own column; the other concepts write it after the text (as in Spaces).
-  const metaPlacement = effective.experience === "sky" ? "end" : "inline";
+  // Delivery state stays in the row's trailing column, clear of wrapping message text.
+  const metaPlacement = "end" as const;
   const people = packPalette(effective.look).people;
   const personColor = useCallback(
     (accountKey: string) => people[fnv1a32(accountKey) % people.length]?.ink,

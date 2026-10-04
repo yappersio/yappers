@@ -27,7 +27,7 @@ import {
   useState,
   type CSSProperties,
   type HTMLAttributes,
-  type KeyboardEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent,
   type ReactNode,
 } from "react";
@@ -95,7 +95,7 @@ export interface HubSheetProps {
    * Escape handling instead of `onClose`; returns whether the key was
    * handled. Docked, it runs only while focus is inside the column.
    */
-  onEscape?(): boolean;
+  onEscape?(event: globalThis.KeyboardEvent): boolean;
   /** Overlay: further nodes that count as inside for light dismiss (the toggle that opened it). */
   inside?(target: Node): boolean;
   /** The title (the built-in header); leave it out when `header` draws its own. */
@@ -237,7 +237,7 @@ function DockedSheet({
     return width ?? measured ?? RESIZE_MIN;
   }
 
-  function onHandleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+  function onHandleKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
     const step = { ArrowLeft: RESIZE_STEP, ArrowRight: -RESIZE_STEP } as const;
     if (event.key in step) commitWidth(currentWidth() + step[event.key as keyof typeof step]);
     else if (event.key === "Home") commitWidth(RESIZE_MIN);
@@ -278,7 +278,7 @@ function DockedSheet({
 "onKeyDown": (event) => {
         // Escape belongs to the column only while focus is inside it.
         if (event.key !== "Escape" || onEscape === undefined || event.defaultPrevented) return;
-        if (onEscape()) {
+        if (onEscape(event.nativeEvent)) {
           event.preventDefault();
           event.stopPropagation();
         }

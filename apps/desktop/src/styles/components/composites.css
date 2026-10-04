@@ -530,8 +530,10 @@
 
 .hub-scope-message-row.hub-part-meta {
   display: flex;
+  align-self: end;
   justify-content: center;
-  padding-block-start: var(--hub-space-1);
+  justify-self: end;
+  padding-block-start: 0;
 }
 
 /* The inline tick (`metaPlacement="inline"`): no end column; the tick follows the text. */

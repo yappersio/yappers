@@ -122,7 +122,10 @@ export function ContextColumn({ mode, title, host, shown, onShownChange, regionR
             ) !== null
           }
           // The content's own step back comes first; then Escape closes the sheet.
-          onEscape={() => {
+          onEscape={(event) => {
+            if (event.target instanceof Element && event.target.closest(
+              '[data-scope="space-search-field"][data-part="root"][data-state="open"]',
+            ) !== null) return false;
             if (!runContextEscape()) onShownChange(false);
             return true;
           }}
