@@ -1887,17 +1887,17 @@
     color: var(--hub-text-primary);
   }
 
-  /* .ch.active .gear: the open channel's settings, 14 px in ink-500 at the row's end */
+  /* .ch.active .gear: keep the 14 px glyph and Pixel frame in a 24 px hit area. */
   .hub-scope-channel-row.hub-part-tool {
     position: absolute;
-    inset-block-start: 6px;
+    inset-block-start: 4px;
     inset-inline-end: 8px;
     display: block;
   }
 
   .hub-scope-channel-row.hub-part-tool .hub-scope-icon-button.hub-part-root {
-    inline-size: 20px;
-    block-size: 20px;
+    inline-size: 24px;
+    block-size: 24px;
     border-radius: 0;
     color: var(--hub-text-tertiary);
   }
@@ -1908,7 +1908,7 @@
   }
 
   .hub-scope-channel-row[data-active] > .hub-part-link .hub-part-end {
-    padding-inline-end: 22px;
+    padding-inline-end: 26px;
   }
 
   /* .chead: 56 px on the chat surface over a 2 px warm rule; the title in Monda, the tools, the framed search */

@@ -211,6 +211,9 @@
   flex: 0 0 auto;
   inline-size: var(--hub-control-md);
   block-size: var(--hub-control-md);
+  min-inline-size: var(--hub-control-xs);
+  min-block-size: var(--hub-control-xs);
+  padding: 0;
   border-radius: var(--hub-radius-control);
   color: var(--hub-action-ghost-fg);
   cursor: pointer;
@@ -239,6 +242,13 @@
   place-items: center;
   grid-area: 1 / 1;
   transition: opacity var(--hub-motion-control) var(--hub-ease-standard);
+}
+/* A square glyph does not inherit native button padding or shrink with its hit area.
+ * Skins can still size the glyph and draw their own frame. */
+.hub-scope-icon-button.hub-part-icon > svg,
+.hub-scope-icon-button.hub-part-icon-alt > svg {
+  inline-size: var(--hub-icon-md);
+  block-size: var(--hub-icon-md);
 }
 /* The pressed (or done) glyph crossfades in over the icon in the same box. */
 .hub-scope-icon-button.hub-part-icon-alt { opacity: 0; }
