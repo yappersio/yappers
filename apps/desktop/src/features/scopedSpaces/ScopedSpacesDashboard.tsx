@@ -19,6 +19,9 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
+import { useSpaceArt } from "../../state/appearance/spaceArtStore";
+import { usePlaceArt } from "../../shared/ui/art/usePlaceArt";
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 
@@ -132,13 +135,13 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
       <ul data-scope="spaces-dashboard" data-part="grid" aria-label={text.railTitle} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-grid">
         {ordered.map((space) => <DashboardSpaceCard key={space.spaceId} accountId={accountId} space={space}
           contacts={contacts} localName={localName} voice={voice} loading={loading} />)}
-        <li data-scope="spaces-dashboard" data-part="action-card" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-action-card">
-          <HubButton type="button" variant="secondary" icon={<Plus />} onClick={onCreate}>{text.createSpace}</HubButton>
-          <p data-type="caption">{text.dashboardCreateDescription}</p>
-        </li>
-        <li data-scope="spaces-dashboard" data-part="action-card" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-action-card">
-          <HubButton type="button" variant="secondary" icon={<Link2 />} onClick={onJoin}>{text.joinWithLink}</HubButton>
-          <p data-type="caption">{text.dashboardJoinDescription}</p>
+        <li data-scope="spaces-dashboard" data-part="action-cell" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-action-cell">
+          <div data-scope="spaces-dashboard" data-part="action-card" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-action-card">
+            <HubButton type="button" variant="secondary" icon={<Plus />} onClick={onCreate}>{text.createSpace}</HubButton>
+          </div>
+          <div data-scope="spaces-dashboard" data-part="action-card" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-action-card">
+            <HubButton type="button" variant="secondary" icon={<Link2 />} onClick={onJoin}>{text.joinWithLink}</HubButton>
+          </div>
         </li>
       </ul>
       <div data-scope="spaces-dashboard" data-part="voice-feedback" role="status" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-voice-feedback">
@@ -158,6 +161,8 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
   const travel = useSpaceTravel();
   const prepare = usePortalPrepare(space.spaceId);
   const recent = recentScopedDashboardChannels(space.channels);
+  const place=useSpaceArt(space.spaceId);
+  const banner=usePlaceArt({place,kind:"thumb",size:256});
   const channels = space.channels?.filter((channel) => channel.channelType === "voice") ?? [];
   const at = space.lastActivityMs === null ? null : new Date(space.lastActivityMs);
   const validActivity = at !== null && Number.isFinite(at.getTime());
@@ -177,16 +182,21 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
             origin: event.currentTarget.getBoundingClientRect(), keyboard: event.detail === 0 });
         }
 })}>
+        <span data-scope="spaces-dashboard" data-part="banner" aria-hidden="true" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-banner">
+          {banner.status==="url"&&<img src={banner.url} loading="lazy" decoding="async" alt="" draggable={false}/>}
+        </span>
+        <span data-scope="spaces-dashboard" data-part="identity" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-identity">
         <ScopedSpaceAvatar spaceId={space.spaceId} name={space.name} avatar={space.avatar} size="large" />
-        <h2 id={`dashboard-space-${space.spaceId}`} data-type="panel-title" lang={userTextLang(space.name)}>
+        <HubTooltip kind="truncation" label={space.name}><h2 id={`dashboard-space-${space.spaceId}`} data-type="panel-title" lang={userTextLang(space.name)}>
           {space.name}
-        </h2>
+        </h2></HubTooltip>
         <ScopedDashboardCounts unread={space.unreadCount} mentions={space.mentionCount}
           partial={space.mentionsPartial} />
+        </span>
       </Link>
       <div data-scope="spaces-dashboard" data-part="facts" data-type="caption" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-facts">
         <span>{space.memberCount === null ? text.dashboardUnknown :
-          text.dashboardMembers(numbers.format(space.memberCount))}</span>
+          text.dashboardMembers(space.memberCount,numbers.format(space.memberCount))}</span>
         <span>{space.onlineCount === null ? text.dashboardOnlineUnknown :
           text.dashboardOnline(numbers.format(space.onlineCount))}</span>
       </div>
@@ -202,7 +212,7 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
         {space.channels === null ? (loading ? <HubSkeleton shape="line" width="long" /> :
           <p data-type="caption">{text.dashboardUnknown}</p>) : recent.length === 0 ?
           <p data-type="caption">{text.dashboardChannelsEmpty}</p> :
-          <ul>{recent.map((channel) => <li key={channel.channelId}>
+          <ul tabIndex={0} aria-label={text.dashboardRecentTitle}>{recent.map((channel) => <li key={channel.channelId}>
             <ScopedDashboardChannelLink accountId={accountId} spaceId={space.spaceId}
               spaceName={space.name} channel={channel}>
               <span data-scope="spaces-dashboard" data-part="channel-name" lang={userTextLang(channel.name)} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-channel-name">
@@ -216,7 +226,7 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
       {channels.length > 0 && <section data-scope="spaces-dashboard" data-part="voice-channels"
         aria-label={messages.voice.kickerVoice} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-voice-channels">
         <h3 data-type="section-label">{messages.voice.kickerVoice}</h3>
-        <ul>{channels.map((channel) => <DashboardVoiceChannel key={channel.channelId} accountId={accountId}
+        <ul tabIndex={0} aria-label={messages.voice.kickerVoice}>{channels.map((channel) => <DashboardVoiceChannel key={channel.channelId} accountId={accountId}
           spaceId={space.spaceId} channel={channel} contacts={contacts} localName={localName} voice={voice} />)}</ul>
       </section>}
     </article>
@@ -255,12 +265,12 @@ function DashboardVoiceChannel({ accountId, spaceId, channel, contacts, localNam
 
   return <li data-scope="spaces-dashboard" data-part="voice-channel" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-voice-channel">
     <HubButton type="button" variant="quiet" size="sm" icon={<Volume2 />} busy={joining}
-      disabled={voice.busy && !connected} aria-label={connected ? messages.voice.connectedChannel(channel.name) :
+      disabled={voice.busy && !connected} aria-describedby={channel.participants.length>0?`dashboard-room-${spaceId}-${channel.channelId}-people`:undefined} aria-label={connected ? messages.voice.connectedChannel(channel.name) :
         messages.voice.joinChannel(channel.name)} onClick={(event) => voice.onJoin(spaceId, channel.channelId, event)}>
       <span lang={userTextLang(channel.name)}>{channel.name}</span>
-      <span data-numeric="">{new Intl.NumberFormat(localeTag).format(channel.participants.length)}</span>
+      {channel.participants.length>0&&<span id={`dashboard-room-${spaceId}-${channel.channelId}-people`} data-numeric="">{messages.scopedSpaces.dashboardVoicePeople(channel.participants.length,new Intl.NumberFormat(localeTag).format(channel.participants.length))}</span>}
     </HubButton>
-    {channel.participants.length === 0 ? <p data-type="caption">{messages.voice.emptyTitle}</p> :
+    {channel.participants.length === 0 ? <p data-type="caption">{messages.scopedSpaces.dashboardVoiceEmpty}</p> :
       people(channel.participants.slice(0, SHOWN_PARTICIPANTS))}
     {more.length > 0 && <HubDisclosure open={expanded} onOpenChange={setExpanded}
       trigger={messages.scopedSpaces.dashboardPeopleMore(new Intl.NumberFormat(localeTag).format(more.length))}>

@@ -77,7 +77,7 @@ export function ScopedSpacesDashboardNav({ accountId, spaces, voice, loading = t
             const joining = voice.busy && voice.joiningChannelId === channel.channelId;
             return <li key={`${space.spaceId}:${channel.channelId}`}>
               <HubButton type="button" variant="quiet" size="sm" disabled={voice.busy && !connected}
-                busy={joining} icon={<Volume2 />} aria-label={connected ?
+                busy={joining} icon={<Volume2 />} aria-describedby={`dashboard-nav-room-${space.spaceId}-${channel.channelId}-people`} aria-label={connected ?
                   messages.voice.connectedChannel(channel.name) :
                   messages.voice.joinChannel(text.dashboardChannelInSpace(channel.name, space.name))}
                 onClick={(event) => voice.onJoin(space.spaceId, channel.channelId, event)}>
@@ -85,7 +85,7 @@ export function ScopedSpacesDashboardNav({ accountId, spaces, voice, loading = t
                   <span lang={userTextLang(channel.name)}>{channel.name}</span>
                   <span data-type="caption" lang={userTextLang(space.name)}>{space.name}</span>
                 </span>
-                <span data-numeric="">{numbers.format(channel.participants.length)}</span>
+                <span id={`dashboard-nav-room-${space.spaceId}-${channel.channelId}-people`} data-numeric="">{text.dashboardVoicePeople(channel.participants.length,numbers.format(channel.participants.length))}</span>
               </HubButton>
             </li>;
           })}
@@ -135,8 +135,8 @@ export function ScopedDashboardCounts({ unread, mentions, partial = false }: {
     {mentions !== null && (mentions > 0 || partial) && <><HubBadge kind="attention" tone="warning" size="sm"
       value={mentions === 0 ? "@?" : `@${format.format(mentions)}${partial ? "+" : ""}`} />
       <HubVisuallyHidden>{mentions > 0 ? (partial ?
-        messages.scopedSpaces.dashboardMentionsAtLeast(format.format(mentions)) :
-        messages.scopedSpaces.dashboardMentions(format.format(mentions))) : ""}
+        messages.scopedSpaces.dashboardMentionsAtLeast(mentions,format.format(mentions)) :
+        messages.scopedSpaces.dashboardMentions(mentions,format.format(mentions))) : ""}
         {partial && ` ${messages.scopedSpaces.dashboardMentionsPartial}`}</HubVisuallyHidden></>}
   </span>;
 }
@@ -153,8 +153,8 @@ export function ScopedDashboardChannelLink({ accountId, spaceId, spaceName, chan
     channel.unreadCount > 0 ?
       messages.scopedSpaces.unreadCount(scopedUnreadDisplay(channel.unreadCount, localeTag)) : null,
     channel.mentionCount > 0 ? (channel.mentionsPartial ?
-      messages.scopedSpaces.dashboardMentionsAtLeast(numbers.format(channel.mentionCount)) :
-      messages.scopedSpaces.dashboardMentions(numbers.format(channel.mentionCount))) : null,
+      messages.scopedSpaces.dashboardMentionsAtLeast(channel.mentionCount,numbers.format(channel.mentionCount)) :
+      messages.scopedSpaces.dashboardMentions(channel.mentionCount,numbers.format(channel.mentionCount))) : null,
     channel.mentionsPartial ? messages.scopedSpaces.dashboardMentionsPartial : null]
     .filter(Boolean).join(", ");
   return <Link to={buildSpaceChannelRoute(spaceId, channel.channelId)} state={productLocationState(accountId)}

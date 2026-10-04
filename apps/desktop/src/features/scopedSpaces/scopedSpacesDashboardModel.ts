@@ -105,7 +105,7 @@ export function sortScopedDashboardSpaces(
   });
 }
 
-/** At most three text links, newest first; channels without activity fill remaining places. */
+/** At most ten text links, newest first; channels without activity fill remaining places. */
 export function recentScopedDashboardChannels(
   channels: readonly ScopedDashboardChannel[] | null,
 ): ScopedDashboardChannel[] {
@@ -114,7 +114,7 @@ export function recentScopedDashboardChannels(
     .sort((left, right) =>
       descendingKnown(left.lastActivityMs, right.lastActivityMs) || compareId(left.channelId, right.channelId),
     )
-    .slice(0, 3);
+    .slice(0, 10);
 }
 
 /** Cross-Space attention and live voice, independent of the main grid's chosen sort. */

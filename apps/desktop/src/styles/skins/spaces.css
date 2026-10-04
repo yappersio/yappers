@@ -3155,13 +3155,13 @@
 }
 
 /* The overview follows each look's existing panel geometry and edges. */
-.hub-exp-sky { --hub-dashboard-card-radius: var(--hub-radius-panel); }
-.hub-exp-night { --hub-dashboard-card-radius: var(--hub-radius-lg); }
-.hub-exp-lens { --hub-dashboard-card-radius: var(--hub-radius-lg); }
-.hub-exp-horizon { --hub-dashboard-card-radius: var(--hub-radius-xl); }
-.hub-exp-pixel {
+.hub-exp-sky { --hub-dashboard-card-height:30rem; --hub-dashboard-card-radius: var(--hub-radius-panel); }
+.hub-exp-night { --hub-dashboard-card-height:29rem; --hub-dashboard-card-radius: var(--hub-radius-lg); }
+.hub-exp-lens { --hub-dashboard-card-height:30rem; --hub-dashboard-card-radius: var(--hub-radius-lg); }
+.hub-exp-horizon { --hub-dashboard-card-height:30rem; --hub-dashboard-card-radius: var(--hub-radius-xl); }
+.hub-exp-pixel { --hub-dashboard-card-height:29rem;
   --hub-dashboard-card-radius: 0;
   --hub-dashboard-card-line: var(--hub-px);
   --hub-dashboard-card-shadow: calc(var(--hub-px) * 2) calc(var(--hub-px) * 2) 0 var(--hub-line-strong);
 }
-.hub-exp-relay { --hub-dashboard-card-radius: 0; }
+.hub-exp-relay { --hub-dashboard-card-height:28rem; --hub-dashboard-card-radius: 0; }

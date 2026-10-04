@@ -155,7 +155,7 @@ describe("sortScopedDashboardSpaces", () => {
 });
 
 describe("recentScopedDashboardChannels", () => {
-  it("limits links to three text channels and sorts known activity ahead of unknown", () => {
+  it("limits links to ten text channels and sorts known activity ahead of unknown", () => {
     const channels = Object.freeze([
       channel("unused"),
       channel("old", { lastActivityMs: 1 }),
@@ -163,7 +163,7 @@ describe("recentScopedDashboardChannels", () => {
       channel("new", { lastActivityMs: 50, isPrivate: true, mode: "read_only" }),
       channel("middle", { lastActivityMs: 20 }),
     ]);
-    expect(recentScopedDashboardChannels(channels).map((item) => item.channelId)).toEqual(["new", "middle", "old"]);
+    expect(recentScopedDashboardChannels(channels).map((item) => item.channelId)).toEqual(["new", "middle", "old", "unused"]);
     expect(channels.map((item) => item.channelId)).toEqual(["unused", "old", "voice", "new", "middle"]);
   });
 
@@ -247,3 +247,8 @@ describe("deriveScopedDashboardChannelRows", () => {
     expect(rows.voice.map((item) => item.channel.channelId)).toEqual(["busy", "quiet-new", "quiet-old"]);
   });
 });
+
+describe("dashboard recent cap",()=>{it("keeps exactly the ten newest accessible text rows without mutating input or admitting voice",()=>{
+  const input=Object.freeze([...Array.from({length:15},(_,index)=>channel(`text-${index.toString().padStart(2,"0")}`,{lastActivityMs:index})),channel("voice-new",{channelType:"voice",lastActivityMs:999})]);
+  const before=input.map((item)=>item.channelId);expect(recentScopedDashboardChannels(input).map((item)=>item.channelId)).toEqual([14,13,12,11,10,9,8,7,6,5].map((n)=>`text-${n.toString().padStart(2,"0")}`));expect(input.map((item)=>item.channelId)).toEqual(before);
+});});

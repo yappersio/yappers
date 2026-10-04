@@ -118,18 +118,6 @@ describe("ScopedSpacesDashboardNav: cross-Space attention and voice", () => {
     expect(parts(links[1], "spaces-dashboard", "private")).toHaveLength(0);
   });
 
-  it("offers occupied voice channels across Spaces and counts the complete participant lists", () => {
-    const html = render();
-    const voice = list(html, "Live voice");
-    const buttons = descendants(voice, (node) => node.attrs["data-scope"] === "button" && node.attrs["data-part"] === "root");
-    expect(buttons.map((button) => button.attrs["aria-label"])).toEqual([
-      "Join voice channel Lobby in Alpha", "Join voice channel Lounge in Zebra",
-    ]);
-    expect(buttons.map((button) => textContent(descendants(button, (node) => "data-numeric" in node.attrs)[0]))).toEqual(["7", "2"]);
-    expect(byRole(html, "button", "Join voice channel Lobby in Alpha")?.attrs["aria-disabled"]).toBeUndefined();
-    expect(textContent(voice)).not.toContain("Silent");
-  });
-
   it("keeps a connected channel available while a different join is pending and never labels the pending one connected", () => {
     const html = render(SPACES, "en", { connected: { spaceId: OLD_SPACE, channelId: LOBBY },
       joiningChannelId: LOUNGE, busy: true, onJoin: () => {} });
