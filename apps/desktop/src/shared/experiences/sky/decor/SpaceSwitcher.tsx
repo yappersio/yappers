@@ -31,8 +31,9 @@ import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
 import { userTextLang } from "../../../theme/userTextLang";
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
 import { pictureKey } from "../../../ui/art/artCache";
-import { decodeImage, svgUrl } from "../../../ui/art/artRaster";
-import { ARTWORK_SIZE, ARTWORK_SOURCE, type ArtworkId } from "../../../ui/art/artworks";
+import { svgUrl } from "../../../ui/art/artRaster";
+import { ARTWORK_SIZE, withArtwork, type ArtworkId } from "../../../ui/art/artworks";
+import { artworkBitmaps, type BitmapLease } from "../../../ui/art/artworkBitmapCache";
 import { derivePlace, placeKey } from "../../../ui/art/placeModel";
 import { pictureUrls } from "../../../ui/art/useAvatarArt";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
@@ -71,41 +72,26 @@ const ARTWORK_ASPECT = ARTWORK_SIZE.h / ARTWORK_SIZE.w;
 /** A generated scene's aspect (the mockup's `ar: 900 / 1600`). */
 const SCENE_ASPECT = SCENE_H / SCENE_W;
 
-/** The two artworks, decoded once per session for cropping (never painted whole into a small box). */
-const decodedArtworks = new Map<ArtworkId, Promise<HTMLImageElement>>();
-/** Window crops by artwork, framing, box and pixel ratio: a handful per session. */
-const artworkCrops = new Map<string, Promise<ImageBitmap>>();
-
 /**
  * The part of an artwork a window shows, as a bitmap at the window's device
  * size: the mockup's framing (`viewHtml`, `cropCss`) cut straight from the
  * decoded artwork, `pad` CSS px wider and 2 px taller so the view can pan.
  */
-function artworkCrop(id: ArtworkId, framing: PlaceFraming, w: number, h: number, pad: number, dpr: number): Promise<ImageBitmap> {
-  const key = `${id}|${framing}|${w}x${h}+${pad}@${dpr}`;
-  let crop = artworkCrops.get(key);
-  if (crop === undefined) {
-    let image = decodedArtworks.get(id);
-    if (image === undefined) {
-      image = decodeImage(ARTWORK_SOURCE[id]);
-      decodedArtworks.set(id, image);
-      image.catch(() => decodedArtworks.delete(id));
-    }
+export function acquireArtworkCrop(id: ArtworkId, framing: PlaceFraming, w: number, h: number, pad: number, dpr: number): BitmapLease {
+  const key = `sky-window|${id}|${framing}|${w}x${h}+${pad}@${dpr}`;
+  return artworkBitmaps.acquire(key, () => {
     const view = framedView(w, h, ARTWORK_FRAMING[id][framing], pad, ARTWORK_ASPECT);
     const scale = ARTWORK_SIZE.w / view.width;
     const width = w + pad;
     const height = h + (pad === 0 ? 0 : 2);
-    crop = image.then((decoded) =>
+    return withArtwork(id, (decoded) =>
       createImageBitmap(decoded, -view.left * scale, -view.top * scale, width * scale, height * scale, {
         resizeWidth: Math.max(1, Math.round(width * dpr)),
         resizeHeight: Math.max(1, Math.round(height * dpr)),
         resizeQuality: "high",
       }),
     );
-    artworkCrops.set(key, crop);
-    crop.catch(() => artworkCrops.delete(key));
-  }
-  return crop;
+  });
 }
 
 function clampRange(value: number, min: number, max: number): number {
@@ -159,18 +145,17 @@ function ArtworkView({ id, w, h, framing, pan }: { id: ArtworkId; w: number; h: 
     const target = canvas.current;
     if (target === null) return undefined;
     let current = true;
-    void artworkCrop(id, framing, w, h, pad, dpr).then(
-      (bitmap) => {
+    const lease = acquireArtworkCrop(id, framing, w, h, pad, dpr);
+    void lease.borrow((bitmap) => {
         if (!current) return;
         target.width = bitmap.width;
         target.height = bitmap.height;
         target.getContext("2d")?.drawImage(bitmap, 0, 0);
         if (dusk) gradeCanvasDusk(target);
-      },
-      () => undefined,
-    );
+    }).catch(() => undefined);
     return () => {
       current = false;
+      lease.release();
     };
   }, [dpr, dusk, framing, h, id, pad, w]);
   return (

@@ -19,8 +19,8 @@
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
 import type { LookId } from "../../../theme/experiences";
 import type { PlaceModel } from "../../../theme/themePack";
-import { ARTWORK_SOURCE } from "../../../ui/art/artworks";
-import { decodeImage, rasterizeSvg } from "../../../ui/art/artRaster";
+import { withArtwork } from "../../../ui/art/artworks";
+import { rasterizeSvg } from "../../../ui/art/artRaster";
 import { fnv1a32, mulberry32 } from "../../../ui/art/seed";
 import { createBakeSurfaceScope, releaseBakeSurface } from "../../../ui/portal/bakeSurfaceScope";
 import { lineColor } from "../palettes";
@@ -385,18 +385,6 @@ const LIGHT_TINTS: readonly Ellipse[] = [
   { rx: "farthest", cx: 0.22, cy: 0.72, color: "#8fe9ff", fade: 0.22 },
 ];
 
-const artworkImages = new Map<"tokyo" | "istanbul", Promise<HTMLImageElement>>();
-
-function artworkImage(id: "tokyo" | "istanbul"): Promise<HTMLImageElement> {
-  let image = artworkImages.get(id);
-  if (image === undefined) {
-    image = decodeImage(ARTWORK_SOURCE[id]);
-    artworkImages.set(id, image);
-    image.catch(() => artworkImages.delete(id));
-  }
-  return image;
-}
-
 function surface(width: number, height: number): { canvas: HTMLCanvasElement; ctx: Ctx } {
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(width));
@@ -449,40 +437,41 @@ export const MASTER = { w: 2048, h: Math.round(2048 / PLACE_ASPECT) } as const;
  * the landmark glows and the window lights per region (`paintArtworkRegion`).
  */
 export async function paintLiteMaster(id: "tokyo" | "istanbul"): Promise<ImageBitmap> {
-  const image = await artworkImage(id);
-  ensureLampFilter(document);
-  const grade = GRADES[id];
-  const scratch = createBakeSurfaceScope(surface);
-  try {
-  const { canvas, ctx } = scratch.surface(MASTER.w, MASTER.h);
-  const { w, h } = MASTER;
-  ctx.filter = "brightness(.55) saturate(1.1) contrast(1.2)";
-  ctx.drawImage(image, 0, 0, w, h);
-  ctx.filter = "none";
-  ctx.globalCompositeOperation = "multiply";
-  ctx.globalAlpha = 0.95;
-  ctx.fillStyle = vertical(ctx, h, [
-    [0, "#1b2a8f"],
-    [0.3, "#3b3fb0"],
-    [0.6, "#34409a"],
-    [1, "#1a2260"],
-  ]);
-  ctx.fillRect(0, 0, w, h);
-  ctx.globalAlpha = 1;
-  ctx.globalCompositeOperation = "source-over";
-  ctx.fillStyle = vertical(ctx, h, grade.sky);
-  ctx.fillRect(0, 0, w, h);
-  ctx.globalCompositeOperation = "screen";
-  ctx.globalAlpha = 0.92;
-  ctx.filter = `url(#${LAMP_FILTER_ID})`;
-  ctx.drawImage(image, 0, 0, w, h);
-  ctx.filter = "none";
-  ctx.globalAlpha = 1;
-  ctx.globalCompositeOperation = "source-over";
-  return await createImageBitmap(canvas);
-  } finally {
-    scratch.close();
-  }
+  return withArtwork(id, async (image) => {
+    ensureLampFilter(document);
+    const grade = GRADES[id];
+    const scratch = createBakeSurfaceScope(surface);
+    try {
+    const { canvas, ctx } = scratch.surface(MASTER.w, MASTER.h);
+    const { w, h } = MASTER;
+    ctx.filter = "brightness(.55) saturate(1.1) contrast(1.2)";
+    ctx.drawImage(image, 0, 0, w, h);
+    ctx.filter = "none";
+    ctx.globalCompositeOperation = "multiply";
+    ctx.globalAlpha = 0.95;
+    ctx.fillStyle = vertical(ctx, h, [
+      [0, "#1b2a8f"],
+      [0.3, "#3b3fb0"],
+      [0.6, "#34409a"],
+      [1, "#1a2260"],
+    ]);
+    ctx.fillRect(0, 0, w, h);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = vertical(ctx, h, grade.sky);
+    ctx.fillRect(0, 0, w, h);
+    ctx.globalCompositeOperation = "screen";
+    ctx.globalAlpha = 0.92;
+    ctx.filter = `url(#${LAMP_FILTER_ID})`;
+    ctx.drawImage(image, 0, 0, w, h);
+    ctx.filter = "none";
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+    return await createImageBitmap(canvas);
+    } finally {
+      scratch.close();
+    }
+  });
 }
 
 /**
@@ -492,53 +481,54 @@ export async function paintLiteMaster(id: "tokyo" | "istanbul"): Promise<ImageBi
  * is applied per region, at the region's own pixels.
  */
 export async function paintLightsMaster(id: "tokyo" | "istanbul"): Promise<ImageBitmap> {
-  const image = await artworkImage(id);
-  const grade = GRADES[id];
-  const { w, h } = MASTER;
-  const scratch = createBakeSurfaceScope(surface);
-  try {
-  const { canvas, ctx } = scratch.surface(w, h);
-  ctx.filter = "grayscale(1) brightness(.8) contrast(12)";
-  ctx.drawImage(image, 0, 0, w, h);
-  ctx.filter = "none";
-  const tint = scratch.surface(w, h);
-  tint.ctx.fillStyle = vertical(tint.ctx, h, [
-    [0, "#ffb45e"],
-    [1, "#ff8a2a"],
-  ]);
-  tint.ctx.fillRect(0, 0, w, h);
-  for (const ellipse of [...LIGHT_TINTS].reverse()) paintEllipse(tint.ctx, w, h, ellipse);
-  ctx.globalCompositeOperation = "multiply";
-  ctx.drawImage(tint.canvas, 0, 0);
-  ctx.globalCompositeOperation = "destination-in";
-  ctx.fillStyle = vertical(ctx, h, [
-    [0, "rgba(0,0,0,0)"],
-    [grade.lightsFrom, "rgba(0,0,0,0)"],
-    [grade.lightsTo, "#000"],
-    [1, "#000"],
-  ]);
-  ctx.fillRect(0, 0, w, h);
-  // A hole is clear inside `inner` of its radius and ramps back to opaque at the rim.
-  ctx.globalCompositeOperation = "destination-out";
-  for (const hole of grade.holes) {
-    ctx.save();
-    ctx.translate(hole.cx * w, hole.cy * h);
-    ctx.scale(hole.rx * w, hole.ry * h);
-    const gradient = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
-    gradient.addColorStop(0, "#000");
-    gradient.addColorStop(hole.inner, "#000");
-    gradient.addColorStop(1, "rgba(0,0,0,0)");
-    ctx.fillStyle = gradient;
-    ctx.beginPath();
-    ctx.arc(0, 0, 1, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-  ctx.globalCompositeOperation = "source-over";
-  return await createImageBitmap(canvas);
-  } finally {
-    scratch.close();
-  }
+  return withArtwork(id, async (image) => {
+    const grade = GRADES[id];
+    const { w, h } = MASTER;
+    const scratch = createBakeSurfaceScope(surface);
+    try {
+    const { canvas, ctx } = scratch.surface(w, h);
+    ctx.filter = "grayscale(1) brightness(.8) contrast(12)";
+    ctx.drawImage(image, 0, 0, w, h);
+    ctx.filter = "none";
+    const tint = scratch.surface(w, h);
+    tint.ctx.fillStyle = vertical(tint.ctx, h, [
+      [0, "#ffb45e"],
+      [1, "#ff8a2a"],
+    ]);
+    tint.ctx.fillRect(0, 0, w, h);
+    for (const ellipse of [...LIGHT_TINTS].reverse()) paintEllipse(tint.ctx, w, h, ellipse);
+    ctx.globalCompositeOperation = "multiply";
+    ctx.drawImage(tint.canvas, 0, 0);
+    ctx.globalCompositeOperation = "destination-in";
+    ctx.fillStyle = vertical(ctx, h, [
+      [0, "rgba(0,0,0,0)"],
+      [grade.lightsFrom, "rgba(0,0,0,0)"],
+      [grade.lightsTo, "#000"],
+      [1, "#000"],
+    ]);
+    ctx.fillRect(0, 0, w, h);
+    // A hole is clear inside `inner` of its radius and ramps back to opaque at the rim.
+    ctx.globalCompositeOperation = "destination-out";
+    for (const hole of grade.holes) {
+      ctx.save();
+      ctx.translate(hole.cx * w, hole.cy * h);
+      ctx.scale(hole.rx * w, hole.ry * h);
+      const gradient = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+      gradient.addColorStop(0, "#000");
+      gradient.addColorStop(hole.inner, "#000");
+      gradient.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = gradient;
+      ctx.beginPath();
+      ctx.arc(0, 0, 1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.globalCompositeOperation = "source-over";
+    return await createImageBitmap(canvas);
+    } finally {
+      scratch.close();
+    }
+  });
 }
 
 /** The art canvas inside a region, in the region's CSS px. */

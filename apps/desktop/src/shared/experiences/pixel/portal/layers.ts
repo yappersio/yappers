@@ -16,8 +16,7 @@ import type { PortalContext } from "../../../theme/themePack";
 import type { LookId } from "../../../theme/experiences";
 import { userTextLang } from "../../../theme/userTextLang";
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
-import { decodeImage } from "../../../ui/art/artRaster";
-import { ARTWORK_SIZE, ARTWORK_SOURCE, type ArtworkId } from "../../../ui/art/artworks";
+import { ARTWORK_SIZE, withArtwork, type ArtworkId } from "../../../ui/art/artworks";
 import { derivePlace, placeKey } from "../../../ui/art/placeModel";
 import { requestQuietIdle } from "../../../ui/portal/appQuiet";
 import { textureKey, textures } from "../../../ui/portal/textureCache";
@@ -126,9 +125,10 @@ export function bakePicture(place: PlaceRef, area: Area, look: LookId, dpr: numb
   const bake = (async () => {
     let bitmap: ImageBitmap;
     if (place.kind === "artwork") {
-      const image = await decodeImage(ARTWORK_SOURCE[place.id]);
       const crop = artworkCrop(place.id, area);
-      bitmap = await createImageBitmap(image, crop.sx, crop.sy, crop.sw, crop.sh);
+      bitmap = await withArtwork(place.id, (image) =>
+        createImageBitmap(image, crop.sx, crop.sy, crop.sw, crop.sh),
+      );
     } else {
       const grid = sceneGrid(derivePlace(place), look, Math.ceil(area.w / MOSAIC_PX), Math.ceil(area.h / MOSAIC_PX));
       bitmap = await createImageBitmap(new ImageData(gridPixels(grid), grid.w, grid.h));

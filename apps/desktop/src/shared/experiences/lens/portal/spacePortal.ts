@@ -44,7 +44,7 @@ import { ARTWORK_SIZE } from "../../../ui/art/artworks";
 import { choreograph, type Choreography, type LayerAnimation } from "../../../ui/motion/choreograph";
 import { placeFramings } from "../art/renderPlace";
 import { SCENE_H, SCENE_W, type PlaceFramings } from "../art/scenes";
-import { apertureBitmap } from "../decor/aperture";
+import { acquireApertureBitmap } from "../decor/aperture";
 import {
   BLADES,
   LENS_TIMING,
@@ -198,13 +198,20 @@ function uiLang(doc: Document): "en" | "tr" {
 }
 
 /** The caption pill (`.p-caption`): from, the arrow, to, and the members when reported. */
-async function captionLayer(doc: Document, req: PortalRequest, dpr: number): Promise<HTMLDivElement> {
+export async function captionLayer(doc: Document, req: PortalRequest, dpr: number): Promise<HTMLDivElement> {
   const layer = portalLayer(doc, "caption");
   const text = (uiLang(doc) === "tr" ? trLens : enLens).portal;
   const lensOf = async (place: PortalRequest["to"]["place"]) => {
     const framings = placeFramings(place);
-    const bitmap = await apertureBitmap(place, 17, 17, framings.lens.k * 17, framings.lens.f, dpr).catch(() => null);
-    return miniLens(doc, bitmap);
+    const lease = acquireApertureBitmap(place, 17, 17, framings.lens.k * 17, framings.lens.f, dpr);
+    let owned: ImageBitmap | null = null;
+    try {
+      owned = await lease.borrow((bitmap) => createImageBitmap(bitmap)).catch(() => null);
+      return miniLens(doc, owned);
+    } finally {
+      owned?.close();
+      lease.release();
+    }
   };
   const [fromLens, toLens] = await Promise.all([lensOf(req.from.place), lensOf(req.to.place)]);
   const pill = doc.createElement("div");

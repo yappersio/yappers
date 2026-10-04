@@ -21,8 +21,8 @@
 
 import type { PlaceRef } from "../../../state/appearance/spaceArtStore";
 import type { TextureCache } from "../../theme/themePack";
-import { decodeImage, rasterizeSvg } from "../../ui/art/artRaster";
-import { ARTWORK_SIZE, ARTWORK_SOURCE, type ArtworkId } from "../../ui/art/artworks";
+import { rasterizeSvg } from "../../ui/art/artRaster";
+import { ARTWORK_SIZE, withArtwork, type ArtworkId } from "../../ui/art/artworks";
 import { derivePlace, placeKey } from "../../ui/art/placeModel";
 import { bake } from "../../ui/portal/effectsClient";
 import { textureKey } from "../../ui/portal/textureCache";
@@ -121,27 +121,6 @@ export function horizonKey(
 
 // ---------------------------------------------------------------------------
 // Baking.
-
-/** The full artworks, decoded while a bake needs them and let go when none does. */
-const decoded = new Map<ArtworkId, { image: Promise<HTMLImageElement>; users: number }>();
-
-async function withArtwork<T>(
-  id: ArtworkId,
-  use: (image: HTMLImageElement) => Promise<T>,
-): Promise<T> {
-  let entry = decoded.get(id);
-  if (entry === undefined) {
-    entry = { image: decodeImage(ARTWORK_SOURCE[id]), users: 0 };
-    decoded.set(id, entry);
-  }
-  entry.users += 1;
-  try {
-    return await use(await entry.image);
-  } finally {
-    entry.users -= 1;
-    if (entry.users === 0 && decoded.get(id) === entry) decoded.delete(id);
-  }
-}
 
 /** An artwork framed for `target`: the picture's part under the world's box, at device pixels. */
 function renderArtwork(id: ArtworkId, target: WorldTarget, apexY: number): Promise<ImageBitmap> {

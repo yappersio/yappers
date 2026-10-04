@@ -19,7 +19,7 @@ import type { DecorSlotProps } from "../../../theme/decorSlots";
 import { ARTWORK_SIZE } from "../../../ui/art/artworks";
 import { STAGE_BOKEH, drawBokeh } from "../art/bokeh";
 import { SCENE_H, SCENE_W } from "../art/scenes";
-import { apertureBitmap } from "./aperture";
+import { acquireApertureBitmap } from "./aperture";
 
 /** `.stage__place`: `inset: -90px`, `background-size: 150% auto`, at 64 % 16 %, `blur(30px) saturate(1.3) brightness(1.08)`. */
 const BLEED = 90;
@@ -40,13 +40,14 @@ const BOKEH_BLUR = 1.5;
 type Size = { w: number; h: number };
 
 /** Paints the stage backdrop for a `size` CSS px stage into `canvas`. */
-async function paintStage(
+export async function paintStage(
   canvas: HTMLCanvasElement,
   place: PlaceRef,
   size: Size,
   dpr: number,
   tones: (typeof STAGE_TONES)[keyof typeof STAGE_TONES],
   isCurrent: () => boolean,
+  signal?: AbortSignal,
 ): Promise<void> {
   const bw = size.w + 2 * BLEED;
   const bh = size.h + 2 * BLEED;
@@ -56,40 +57,50 @@ async function paintStage(
   // `background-position: 64% 16%` as the focal point the aperture framing takes.
   const f: [number, number] = [(bw / 2 - (bw - W) * PLACE_POSITION[0]) / W, (bh / 2 - (bh - H) * PLACE_POSITION[1]) / H];
   const scale = dpr * RESOLUTION;
-  const picture = await apertureBitmap(place, Math.round(bw * RESOLUTION), Math.round(bh * RESOLUTION), W * RESOLUTION, f, dpr);
-  if (!isCurrent()) return;
-  await new Promise<void>((resolve) => window.requestIdleCallback(() => resolve(), { timeout: 500 }));
-  if (!isCurrent()) return;
-  const width = Math.max(1, Math.round(size.w * scale));
-  const height = Math.max(1, Math.round(size.h * scale));
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext("2d");
-  if (ctx === null) return;
-  ctx.fillStyle = tones.base;
-  ctx.fillRect(0, 0, width, height);
-  ctx.filter = `blur(${(PLACE_FILTER.blur * scale).toFixed(1)}px) saturate(${PLACE_FILTER.saturate}) brightness(${PLACE_FILTER.brightness})`;
-  ctx.drawImage(picture, -BLEED * scale, -BLEED * scale, bw * scale, bh * scale);
-  ctx.filter = "none";
-  // `.stage__veil`.
-  const radial = ctx.createRadialGradient(width / 2, height * 0.46, 0, width / 2, height * 0.46, 1);
-  radial.addColorStop(0, `rgba(${tones.veil},0.30)`);
-  radial.addColorStop(1, `rgba(${tones.veil},0.06)`);
-  ctx.save();
-  ctx.translate(width / 2, height * 0.46);
-  ctx.scale(width * 0.64, height * 0.58);
-  ctx.translate(-width / 2, -height * 0.46);
-  ctx.fillStyle = radial;
-  ctx.fillRect(0, 0, width, height);
-  ctx.restore();
-  // Outside the 64 % x 58 % ellipse the veil holds its last stop.
-  const linear = ctx.createLinearGradient(0, 0, 0, height);
-  linear.addColorStop(0, `rgba(${tones.veil},0.16)`);
-  linear.addColorStop(0.4, `rgba(${tones.veil},0)`);
-  linear.addColorStop(1, `rgba(${tones.veil},0.34)`);
-  ctx.fillStyle = linear;
-  ctx.fillRect(0, 0, width, height);
-  drawBokeh(ctx, STAGE_BOKEH, { x: scale, y: scale }, BOKEH_BLUR, "screen");
+  const lease = acquireApertureBitmap(place, Math.round(bw * RESOLUTION), Math.round(bh * RESOLUTION), W * RESOLUTION, f, dpr);
+  const release = () => lease.release();
+  if (signal?.aborted) release();
+  signal?.addEventListener("abort", release, { once: true });
+  try {
+    await lease.borrow(async (picture) => {
+      if (!isCurrent() || signal?.aborted) return;
+      await new Promise<void>((resolve) => window.requestIdleCallback(() => resolve(), { timeout: 500 }));
+      if (!isCurrent() || signal?.aborted) return;
+      const width = Math.max(1, Math.round(size.w * scale));
+      const height = Math.max(1, Math.round(size.h * scale));
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      if (ctx === null) return;
+      ctx.fillStyle = tones.base;
+      ctx.fillRect(0, 0, width, height);
+      ctx.filter = `blur(${(PLACE_FILTER.blur * scale).toFixed(1)}px) saturate(${PLACE_FILTER.saturate}) brightness(${PLACE_FILTER.brightness})`;
+      ctx.drawImage(picture, -BLEED * scale, -BLEED * scale, bw * scale, bh * scale);
+      ctx.filter = "none";
+      // `.stage__veil`.
+      const radial = ctx.createRadialGradient(width / 2, height * 0.46, 0, width / 2, height * 0.46, 1);
+      radial.addColorStop(0, `rgba(${tones.veil},0.30)`);
+      radial.addColorStop(1, `rgba(${tones.veil},0.06)`);
+      ctx.save();
+      ctx.translate(width / 2, height * 0.46);
+      ctx.scale(width * 0.64, height * 0.58);
+      ctx.translate(-width / 2, -height * 0.46);
+      ctx.fillStyle = radial;
+      ctx.fillRect(0, 0, width, height);
+      ctx.restore();
+      // Outside the 64 % x 58 % ellipse the veil holds its last stop.
+      const linear = ctx.createLinearGradient(0, 0, 0, height);
+      linear.addColorStop(0, `rgba(${tones.veil},0.16)`);
+      linear.addColorStop(0.4, `rgba(${tones.veil},0)`);
+      linear.addColorStop(1, `rgba(${tones.veil},0.34)`);
+      ctx.fillStyle = linear;
+      ctx.fillRect(0, 0, width, height);
+      drawBokeh(ctx, STAGE_BOKEH, { x: scale, y: scale }, BOKEH_BLUR, "screen");
+    });
+  } finally {
+    signal?.removeEventListener("abort", release);
+    lease.release();
+  }
 }
 
 export function VoiceStageDecor({ place }: DecorSlotProps["VoiceStageDecor"]) {
@@ -106,12 +117,16 @@ export function VoiceStageDecor({ place }: DecorSlotProps["VoiceStageDecor"]) {
     let generation = 0;
     let timer = 0;
     let painted: Size | null = null;
+    let pending: AbortController | null = null;
     const schedule = (size: Size) => {
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         if (painted !== null && painted.w === size.w && painted.h === size.h) return;
         const mine = (generation += 1);
-        void paintStage(target, place, size, dpr, tones, () => mine === generation).then(
+        pending?.abort();
+        const controller = new AbortController();
+        pending = controller;
+        void paintStage(target, place, size, dpr, tones, () => mine === generation, controller.signal).then(
           () => {
             if (mine === generation) painted = size;
           },
@@ -128,6 +143,7 @@ export function VoiceStageDecor({ place }: DecorSlotProps["VoiceStageDecor"]) {
       observer.disconnect();
       window.clearTimeout(timer);
       generation += 1;
+      pending?.abort();
     };
     // `placeId` names the place (the ref object is new on every render).
   }, [placeId, dpr, tones]);

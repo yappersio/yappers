@@ -1,15 +1,20 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const deps = vi.hoisted(() => ({
   target: { look: "horizon-dark" as const, width: 100, height: 80, dpr: 2 },
-  raster: vi.fn(), glass: vi.fn(),
+  raster: vi.fn(), glass: vi.fn(), source: vi.fn(),
 }));
 vi.mock("../../ui/portal/worldBakeQueue", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../ui/portal/worldBakeQueue")>();
   return { ...actual, currentWorldTarget: () => actual.normalizeWorldTarget(deps.target) };
 });
-vi.mock("../../ui/art/artRaster", () => ({ rasterizeSvg: deps.raster, decodeImage: vi.fn() }));
+vi.mock("../../ui/art/artRaster", () => ({ rasterizeSvg: deps.raster }));
 vi.mock("../../ui/portal/effectsClient", () => ({ bake: deps.glass, effects: {} }));
+vi.mock("../../ui/art/artworkDecoder", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../ui/art/artworkDecoder")>();
+  return { ...actual, artworkSources: actual.createArtworkDecoder((url: string) => deps.source(url)) };
+});
+afterEach(() => vi.unstubAllGlobals());
 
 import type { TextureCache } from "../../theme/themePack";
 import { createTextureCache } from "../../ui/portal/textureCache";
@@ -221,3 +226,64 @@ describe("Horizon world pixels", () => {
     expect(original.close).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("Horizon shared source ownership", () => {
+  async function artworkBake(stale: boolean) {
+    deps.target.width = 100; deps.target.height = 80; deps.target.dpr = 2;
+    const master = bitmap(2944, 1648);
+    deps.source.mockReset().mockResolvedValue(master);
+    const entered = deferred<void>(); const snapshot = deferred<ImageBitmap>();
+    const crop = vi.fn((image: ImageBitmap, ...args: unknown[]) => {
+      expect(image).toBe(master);
+      expect(args[4]).toMatchObject({ resizeWidth: 150, resizeQuality: "high" });
+      entered.resolve(); return snapshot.promise;
+    });
+    vi.stubGlobal("createImageBitmap", crop);
+    const glass = bitmap(19, 3);
+    deps.glass.mockReset().mockImplementation(async (_recipe, inputs: ImageBitmap[]) => {
+      inputs.forEach((input) => input.close()); return glass;
+    });
+    const cache = createTextureCache({ clone: async (source) => bitmap(source.width, source.height) });
+    const puts = vi.spyOn(cache, "put");
+    const place = { kind: "artwork", id: stale ? "tokyo" : "istanbul" } as const;
+    const target = { ...deps.target };
+    const key = horizonKey("horizon-world", place, target);
+    const result = bakeHorizonWorld(place, cache, target);
+    await entered.promise;
+    expect(master.close).not.toHaveBeenCalled();
+    expect(puts).not.toHaveBeenCalled();
+    if (stale) deps.target.width += 1;
+    const output = bitmap(150, 180);
+    snapshot.resolve(output);
+    const completed = await result;
+    expect(master.close).toHaveBeenCalledTimes(1);
+    expect(deps.source).toHaveBeenCalledTimes(1);
+    expect(puts).not.toHaveBeenCalledWith(expect.anything(), master, expect.anything());
+    if (stale) {
+      expect(completed).toBeNull();
+      expect(output.close).toHaveBeenCalledTimes(1);
+      expect(puts).not.toHaveBeenCalled();
+      expect(deps.glass).not.toHaveBeenCalled();
+    } else {
+      expect(completed?.world).toBe(key);
+      expect(puts).toHaveBeenCalledWith(key, output, { worldGroup: key });
+      expect(output.close).not.toHaveBeenCalled();
+      cache.release(key);
+      expect(output.close).toHaveBeenCalledTimes(1);
+      if (completed !== null) cache.release(completed.glass);
+    }
+  }
+
+  it("holds a shared master through async crop and hands only an owned crop to textures", async () => {
+    await artworkBake(false);
+  });
+  it("releases the shared master and closes a stale crop without changing the target guard", async () => {
+    await artworkBake(true);
+  });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((yes) => { resolve = yes; });
+  return { promise, resolve };
+}

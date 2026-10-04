@@ -17,8 +17,9 @@ import { useStore } from "zustand";
 
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
-import { decodeImage, rasterizeSvg } from "../../../ui/art/artRaster";
-import { ARTWORK_SIZE, ARTWORK_SOURCE, type ArtworkId } from "../../../ui/art/artworks";
+import { rasterizeSvg } from "../../../ui/art/artRaster";
+import { ARTWORK_SIZE, withArtwork } from "../../../ui/art/artworks";
+import { artworkBitmaps, type BitmapLease } from "../../../ui/art/artworkBitmapCache";
 import { placeKey } from "../../../ui/art/placeModel";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { sceneSvg } from "../art/renderPlace";
@@ -27,23 +28,8 @@ import { DRIFT_MS } from "../portal/curves";
 
 const ARTWORK_ASPECT = ARTWORK_SIZE.w / ARTWORK_SIZE.h;
 const SCENE_ASPECT = SCENE_W / SCENE_H;
-/** The most aperture bitmaps kept at once (a lens row, peeks, starts, the stage). */
-const CACHE_LIMIT = 48;
 /** The inactive lens's softening (`.lens__img` filter), per CSS px of blur. */
 export const SOFT_FILTER = { blur: 0.7, saturate: 0.72, brightness: 1.02 } as const;
-
-const decodedArtworks = new Map<ArtworkId, Promise<HTMLImageElement>>();
-const bitmaps = new Map<string, Promise<ImageBitmap>>();
-
-function decodedArtwork(id: ArtworkId): Promise<HTMLImageElement> {
-  let image = decodedArtworks.get(id);
-  if (image === undefined) {
-    image = decodeImage(ARTWORK_SOURCE[id]);
-    decodedArtworks.set(id, image);
-    image.catch(() => decodedArtworks.delete(id));
-  }
-  return image;
-}
 
 /** The part of a place a `w` x `h` box shows, as fractions of the picture. */
 export function apertureRegion(
@@ -59,27 +45,22 @@ export function apertureRegion(
 }
 
 /** The aperture's bitmap at `w` x `h` CSS px and pixel ratio `dpr` (shared, bounded). */
-export function apertureBitmap(
+export function acquireApertureBitmap(
   place: PlaceRef,
   w: number,
   h: number,
   width: number,
   f: readonly [number, number],
   dpr: number,
-): Promise<ImageBitmap> {
+): BitmapLease {
   const key = `${placeKey(place)}|${w}x${h}|${width.toFixed(1)}|${f[0]},${f[1]}@${dpr}`;
-  const cached = bitmaps.get(key);
-  if (cached !== undefined) {
-    bitmaps.delete(key);
-    bitmaps.set(key, cached);
-    return cached;
-  }
+  return artworkBitmaps.acquire(`lens-aperture|${key}`, () => {
   const region = apertureRegion(place, w, h, width, f);
   const pw = Math.max(1, Math.round(w * dpr));
   const ph = Math.max(1, Math.round(h * dpr));
   const made =
     place.kind === "artwork"
-      ? decodedArtwork(place.id).then((image) =>
+      ? withArtwork(place.id, (image) =>
           createImageBitmap(
             image,
             region.u * ARTWORK_SIZE.w,
@@ -99,16 +80,8 @@ export function apertureBitmap(
           pw,
           ph,
         );
-  bitmaps.set(key, made);
-  made.catch(() => bitmaps.delete(key));
-  while (bitmaps.size > CACHE_LIMIT) {
-    const oldest = bitmaps.keys().next().value;
-    if (oldest === undefined) break;
-    const dropped = bitmaps.get(oldest);
-    bitmaps.delete(oldest);
-    void dropped?.then((bitmap) => bitmap.close(), () => undefined);
-  }
   return made;
+  });
 }
 
 /** Draws `bitmap` into `canvas` at its size, through `filter` when given. */
@@ -150,16 +123,15 @@ export function Aperture({ place, w, h, width, f, soft = false, part = "picture"
   const key = `${placeKey(place)}|${w}|${h}|${width}|${f[0]}|${f[1]}|${dpr}|${soft ? 1 : 0}`;
   useEffect(() => {
     let current = true;
-    void apertureBitmap(place, w, h, width, f, dpr).then(
-      (bitmap) => {
+    const lease = acquireApertureBitmap(place, w, h, width, f, dpr);
+    void lease.borrow((bitmap) => {
         if (!current) return;
         if (sharp.current !== null) paintAperture(sharp.current, bitmap);
         if (softened.current !== null) paintAperture(softened.current, bitmap, softFilter(dpr));
-      },
-      () => undefined,
-    );
+    }).catch(() => undefined);
     return () => {
       current = false;
+      lease.release();
     };
     // `key` names every input (the framing tuple is a new array on every render).
   }, [key]);

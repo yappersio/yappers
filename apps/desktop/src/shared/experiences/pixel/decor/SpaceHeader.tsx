@@ -11,7 +11,7 @@ import { anatomyProps } from "../../../ui/anatomy";
 // shield: a Space's channels are end-to-end encrypted.
 
 import { ChevronDown, RefreshCw, ShieldCheck } from "lucide-react";
-import { useMemo, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useStore } from "zustand";
 
 import { SpaceHeaderIcon } from "../../../../features/scopedSpaces/SpaceHeaderIcon";
@@ -20,7 +20,8 @@ import { useI18n } from "../../../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
 import { userTextLang } from "../../../theme/userTextLang";
-import { ARTWORK_SOURCE, type ArtworkId } from "../../../ui/art/artworks";
+import { ARTWORK_SIZE, ARTWORK_SOURCE, type ArtworkId } from "../../../ui/art/artworks";
+import { observeHeaderImage, type HeaderImageSource } from "../../../ui/art/artworkHeaderCrop";
 import { derivePlace } from "../../../ui/art/placeModel";
 import { HubMenu } from "../../../ui/primitive/HubMenu";
 import { HubVisuallyHidden } from "../../../ui/primitive/HubVisuallyHidden";
@@ -28,10 +29,33 @@ import { sceneGrid } from "../art/renderPlace";
 import { PixelCanvas, snappedCell } from "./PixelSprite";
 
 /** The mockup's framing of the two artworks in the header (`artPos`, `artSize`). */
-const ARTWORK_FRAMING: Readonly<Record<ArtworkId, { position: string; size: string }>> = {
-  tokyo: { position: "66% 22%", size: "auto 262px" },
-  istanbul: { position: "52% 40%", size: "auto 250px" },
+const ARTWORK_FRAMING: Readonly<Record<ArtworkId, HeaderImageSource["framing"]>> = {
+  tokyo: { positionX: 0.66, positionY: 0.22, displayHeight: 262 },
+  istanbul: { positionX: 0.52, positionY: 0.40, displayHeight: 250 },
 };
+
+/** Only this adapter knows the two legacy places; header ownership uses source URLs. */
+function ArtworkHeader({ id, spaceId, dpr }: { id: ArtworkId; spaceId: string; dpr: number }) {
+  const art = useRef<HTMLSpanElement>(null);
+  const controller = useRef<ReturnType<typeof observeHeaderImage> | null>(null);
+  const source = (): HeaderImageSource => ({ source: ARTWORK_SOURCE[id], sourceWidth: ARTWORK_SIZE.w,
+    sourceHeight: ARTWORK_SIZE.h, dpr, framing: ARTWORK_FRAMING[id] });
+  useEffect(() => {
+    const element = art.current;
+    if (element === null) return undefined;
+    const mine = observeHeaderImage(element, source(), (url) => {
+      element.style.backgroundImage = `url(${JSON.stringify(url)})`;
+    });
+    controller.current = mine;
+    return () => { mine.dispose(); if (controller.current === mine) controller.current = null; };
+  }, []);
+  useEffect(() => { controller.current?.update(source()); }, [id, dpr]);
+  return <span ref={art} data-scope="space-header" data-part="art" data-artwork={id} aria-hidden="true"
+    style={{ backgroundPosition: "0 0", backgroundSize: "100% 100%" }}
+    className="hub-has-scope hub-scope-space-header hub-has-part hub-part-art">
+    <SpaceHeaderPhoto spaceId={spaceId} />
+  </span>;
+}
 
 /** A generated place's scene in the header: the mockup's 60 x 34 cells at 5 px. */
 const SCENE_COLS = 60;
@@ -46,15 +70,7 @@ function PlaceArt({ place, spaceId }: { place: SpaceHeaderProps["place"]; spaceI
     [place, look],
   );
   if (place.kind === "artwork") {
-    const framing = ARTWORK_FRAMING[place.id];
-    const style = {
-      backgroundImage: `url("${ARTWORK_SOURCE[place.id]}")`,
-      backgroundPosition: framing.position,
-      backgroundSize: framing.size,
-    } as CSSProperties;
-    return <span data-scope="space-header" data-part="art" data-artwork={place.id} aria-hidden="true" style={style} className="hub-has-scope hub-scope-space-header hub-has-part hub-part-art">
-      <SpaceHeaderPhoto spaceId={spaceId} />
-    </span>;
+    return <ArtworkHeader id={place.id} spaceId={spaceId} dpr={dpr} />;
   }
   return (
     <span data-scope="space-header" data-part="art" aria-hidden="true" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-art">
