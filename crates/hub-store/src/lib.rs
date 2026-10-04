@@ -185,7 +185,7 @@ pub use content_resource_policy::{
 pub use content_staging::{
     ContentSourceFile, ContentStagingError, ContentStagingFile, PublishedContent,
 };
-pub use data_dir::{DataDir, HUB_DATA_DIR_ENV};
+pub use data_dir::{DataDir, DataDirNotice, DataDirResolution, HUB_DATA_DIR_ENV};
 pub use db::Store;
 pub use device_route::{
     DeviceRouteCommitToken, DeviceRouteInstallOutcome, DeviceRouteRepository, DeviceRouteSelector,

@@ -16,6 +16,8 @@ import { useCanonicalStore } from "../state/canonical/canonicalStore";
 import { ShellGate } from "./shell/ShellGate";
 import { OpenIntentGateOwner } from "./open-intents/OpenIntentOwners";
 import { NativeOpenIntentOwner } from "./open-intents/nativeOpenIntents";
+import { StartupStoreNoticeOwner } from "./startup/StartupStoreNoticeOwner";
+import { ToastHost } from "../shared/ui/overlay/ToastHost";
 
 /**
  * The window is created hidden (owner decision D1b, design-system 2.4 step
@@ -97,7 +99,9 @@ export function App() {
       <NativeOpenIntentOwner />
       <DeadhandOwner />
       <AppLockOwner>
+        <StartupStoreNoticeOwner />
         <ShellGate state={state} onSnapshot={acceptSnapshot} />
+        <ToastHost />
       </AppLockOwner>
     </>
   );

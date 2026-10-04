@@ -168,6 +168,91 @@ fn linux_default_conflict_preserves_both_accounts_and_selects_new_store() {
 }
 
 #[test]
+fn linux_default_conflict_notice_preserves_selected_path_and_both_identities() {
+    let cwd = tempfile::tempdir().unwrap();
+    let xdg = tempfile::tempdir().unwrap();
+    let legacy = cwd.path().join(".hub-data");
+    let preferred = xdg.path().join("iroh-hub");
+    let old = install_identity(&legacy, 101, WORDS);
+    let new = install_identity(&preferred, 102, OTHER_WORDS);
+    let (chosen, notice) = linux_default_data_dir_with_legacy_notice(
+        Some(xdg.path()),
+        None,
+        Some(cwd.path()),
+        |_, _| panic!("a conflict must not rename either store"),
+    )
+    .unwrap();
+    assert_eq!(chosen, preferred);
+    assert_eq!(
+        notice,
+        Some(DataDirNotice::LegacyStoreAlsoPresent {
+            legacy_dir: legacy.clone()
+        })
+    );
+    assert_identity(&legacy, old);
+    assert_identity(&preferred, new);
+}
+
+#[test]
+fn linux_default_empty_legacy_has_no_notice_and_does_not_move_anything() {
+    let cwd = tempfile::tempdir().unwrap();
+    let xdg = tempfile::tempdir().unwrap();
+    fs::create_dir(cwd.path().join(".hub-data")).unwrap();
+    let (chosen, notice) = linux_default_data_dir_with_legacy_notice(
+        Some(xdg.path()),
+        None,
+        Some(cwd.path()),
+        |_, _| panic!("an empty directory is not an old store"),
+    )
+    .unwrap();
+    assert_eq!(chosen, xdg.path().join("iroh-hub"));
+    assert_eq!(notice, None);
+    assert!(!chosen.exists());
+}
+
+#[test]
+fn explicit_resolver_with_notice_is_silent_and_keeps_the_existing_identity() {
+    let root = tempfile::tempdir().unwrap();
+    let expected = install_identity(root.path(), 103, WORDS);
+    let resolved = DataDir::resolve_with_notice(Some(root.path())).unwrap();
+    assert_eq!(
+        resolved.data_dir.path(),
+        fs::canonicalize(root.path()).unwrap()
+    );
+    assert_eq!(resolved.notice, None);
+    assert_identity(root.path(), expected);
+}
+
+#[test]
+fn linux_default_notice_retains_the_race_winner_without_overwriting_legacy() {
+    let cwd = tempfile::tempdir().unwrap();
+    let xdg = tempfile::tempdir().unwrap();
+    let legacy = cwd.path().join(".hub-data");
+    let old = install_identity(&legacy, 104, WORDS);
+    let preferred = xdg.path().join("iroh-hub");
+    let mut fresh = None;
+    let (chosen, notice) = linux_default_data_dir_with_legacy_notice(
+        Some(xdg.path()),
+        None,
+        Some(cwd.path()),
+        |_, to| {
+            fresh = Some(install_identity(to, 105, OTHER_WORDS));
+            Err(io::Error::from(io::ErrorKind::AlreadyExists))
+        },
+    )
+    .unwrap();
+    assert_eq!(chosen, preferred);
+    assert_eq!(
+        notice,
+        Some(DataDirNotice::LegacyStoreAlsoPresent {
+            legacy_dir: legacy.clone()
+        })
+    );
+    assert_identity(&legacy, old);
+    assert_identity(&preferred, fresh.unwrap());
+}
+
+#[test]
 fn linux_default_rename_failure_opens_the_installed_identity_in_place() {
     let cwd = tempfile::tempdir().unwrap();
     let xdg = tempfile::tempdir().unwrap();

@@ -4,7 +4,6 @@ import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { scopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import { useUtilityStore, type FocusOrigin } from "../../state/utility/utilityStore";
 import { ConfirmHost } from "../ui/overlay/ConfirmHost";
-import { ToastHost } from "../ui/overlay/ToastHost";
 import { FeedbackHost } from "./FeedbackHost";
 import { FloatingHost } from "./FloatingHost";
 import { InspectorHost } from "./InspectorHost";
@@ -21,8 +20,9 @@ function subscribeInvalidation(listener: () => void): () => void {
 }
 
 /**
- * The Utility Layer: inspector, floating help, modal, confirmation and toast
- * hosts. Escape reaches its surfaces through the layer stack (design-system
+ * The Utility Layer: inspector, floating help, modal and confirmation hosts.
+ * App owns the shared toast host across startup and product states.
+ * Escape reaches its surfaces through the layer stack (design-system
  * 7.2) and the stack owns inertness while a modal is open (7.1); this only
  * returns focus to the recorded origin when a utility closes.
  */
@@ -52,7 +52,6 @@ export function UtilityLayer() {
       <ModalHost />
       <ConfirmHost subscribeInvalidation={subscribeInvalidation} />
       <FeedbackHost />
-      <ToastHost />
     </>
   );
 }

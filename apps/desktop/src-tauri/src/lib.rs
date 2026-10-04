@@ -37,6 +37,7 @@ mod screen_share_commands;
 mod short_code_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod single_instance;
+mod startup_notice_commands;
 mod state;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod system_notification;
@@ -62,7 +63,17 @@ pub fn run() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let startup_guard = single_instance::prepare_context(&mut context)
         .expect("desktop instance scope must initialize before startup");
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let startup_data_dir = Some(startup_guard.data_dir().to_path_buf());
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let startup_data_dir: Option<std::path::PathBuf> = None;
     let builder = tauri::Builder::default();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder.manage(startup_notice_commands::StartupStoreNoticeState::new(
+        startup_guard.store_notice(),
+    ));
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let builder = builder.manage(startup_notice_commands::StartupStoreNoticeState::new(None));
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
         window_lifecycle::show_main_window(app);
@@ -97,10 +108,13 @@ pub fn run() {
             .get(),
     ));
     let app = builder
-        .setup(|app| {
+        .setup(move |app| {
             // Plan slice M07i: a bundled operator mailbox route lives here.
             let resource_dir = app.path().resource_dir().ok();
-            let opened = state::DesktopState::open_embedded(None, resource_dir.as_deref());
+            let opened = state::DesktopState::open_embedded(
+                startup_data_dir.as_deref(),
+                resource_dir.as_deref(),
+            );
             let state = match tauri::async_runtime::block_on(opened) {
                 Ok(state) => state,
                 Err(error) => {
@@ -129,6 +143,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            startup_notice_commands::get_startup_store_notice,
+            startup_notice_commands::acknowledge_startup_store_notice,
             commands::get_desktop_build_provenance,
             commands::get_app_snapshot,
             commands::get_account_sync_diagnostic,

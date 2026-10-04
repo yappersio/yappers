@@ -12,18 +12,37 @@ const LOCK_FILE: &str = ".hub.lock";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataDir(PathBuf);
 
+/// Startup-only metadata; never persisted or part of a signed/store record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DataDirNotice {
+    LegacyStoreAlsoPresent { legacy_dir: PathBuf },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataDirResolution {
+    pub data_dir: DataDir,
+    pub notice: Option<DataDirNotice>,
+}
+
 impl DataDir {
     pub fn resolve(override_path: Option<&Path>) -> StoreResult<Self> {
-        let path = match override_path {
-            Some(path) => path.to_path_buf(),
+        Self::resolve_with_notice(override_path).map(|resolved| resolved.data_dir)
+    }
+
+    pub fn resolve_with_notice(override_path: Option<&Path>) -> StoreResult<DataDirResolution> {
+        let (path, notice) = match override_path {
+            Some(path) => (path.to_path_buf(), None),
             None => match env::var_os(HUB_DATA_DIR_ENV) {
-                Some(path) => PathBuf::from(path),
-                None => platform_default()?,
+                Some(path) => (PathBuf::from(path), None),
+                None => platform_default_resolution()?,
             },
         };
         fs::create_dir_all(&path).map_err(StoreError::DataDir)?;
         let canonical = fs::canonicalize(path).map_err(StoreError::DataDir)?;
-        Ok(Self(canonical))
+        Ok(DataDirResolution {
+            data_dir: Self(canonical),
+            notice,
+        })
     }
 
     #[must_use]
@@ -60,18 +79,21 @@ pub(crate) struct InstanceLock {
     _file: File,
 }
 
-fn platform_default() -> StoreResult<PathBuf> {
+fn platform_default_resolution() -> StoreResult<(PathBuf, Option<DataDirNotice>)> {
     #[cfg(windows)]
     if let Some(base) = env::var_os("LOCALAPPDATA") {
-        return Ok(PathBuf::from(base).join("IrohHub"));
+        return Ok((PathBuf::from(base).join("IrohHub"), None));
     }
 
     #[cfg(target_os = "macos")]
     if let Some(home) = env::var_os("HOME") {
-        return Ok(PathBuf::from(home)
-            .join("Library")
-            .join("Application Support")
-            .join("IrohHub"));
+        return Ok((
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("IrohHub"),
+            None,
+        ));
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -79,7 +101,7 @@ fn platform_default() -> StoreResult<PathBuf> {
         let xdg = env::var_os("XDG_DATA_HOME").map(PathBuf::from);
         let home = env::var_os("HOME").map(PathBuf::from);
         let cwd = env::current_dir().ok();
-        linux_default_data_dir_with_legacy(
+        linux_default_data_dir_with_legacy_notice(
             xdg.as_deref(),
             home.as_deref(),
             cwd.as_deref(),
@@ -88,9 +110,12 @@ fn platform_default() -> StoreResult<PathBuf> {
     }
 
     #[cfg(any(windows, target_os = "macos"))]
-    Ok(env::current_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join(".hub-data"))
+    Ok((
+        env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(".hub-data"),
+        None,
+    ))
 }
 
 #[cfg(any(test, not(any(windows, target_os = "macos"))))]
@@ -108,20 +133,34 @@ fn linux_default_data_dir(xdg: Option<&Path>, home: Option<&Path>) -> std::io::R
 #[cfg(test)]
 mod linux_tests;
 
-#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+#[cfg(test)]
 fn linux_default_data_dir_with_legacy(
     xdg: Option<&Path>,
     home: Option<&Path>,
     cwd: Option<&Path>,
     rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
 ) -> StoreResult<PathBuf> {
+    linux_default_data_dir_with_legacy_notice(xdg, home, cwd, rename).map(|(path, _)| path)
+}
+
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+fn linux_default_data_dir_with_legacy_notice(
+    xdg: Option<&Path>,
+    home: Option<&Path>,
+    cwd: Option<&Path>,
+    rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> StoreResult<(PathBuf, Option<DataDirNotice>)> {
     let preferred = linux_default_data_dir(xdg, home);
     let Some(cwd) = cwd else {
-        return preferred.map_err(StoreError::DataDir);
+        return preferred
+            .map(|path| (path, None))
+            .map_err(StoreError::DataDir);
     };
     let legacy = cwd.join(".hub-data");
     if !contains_store_state(&legacy).map_err(StoreError::DataDir)? {
-        return preferred.map_err(StoreError::DataDir);
+        return preferred
+            .map(|path| (path, None))
+            .map_err(StoreError::DataDir);
     }
     let preferred = match preferred {
         Ok(path) => path,
@@ -130,7 +169,7 @@ fn linux_default_data_dir_with_legacy(
                 "Warning: Hub data home unavailable ({error}); opening existing store at {}",
                 legacy.display()
             );
-            return Ok(legacy);
+            return Ok((legacy, None));
         }
     };
     match contains_store_state(&preferred) {
@@ -140,7 +179,10 @@ fn linux_default_data_dir_with_legacy(
                 preferred.display(),
                 legacy.display()
             );
-            return Ok(preferred);
+            return Ok((
+                preferred,
+                Some(DataDirNotice::LegacyStoreAlsoPresent { legacy_dir: legacy }),
+            ));
         }
         Ok(false) => {}
         Err(error) => {
@@ -148,7 +190,7 @@ fn linux_default_data_dir_with_legacy(
                 "Warning: cannot inspect new Hub data directory ({error}); opening existing store at {}",
                 legacy.display()
             );
-            return Ok(legacy);
+            return Ok((legacy, None));
         }
     }
     if fs::symlink_metadata(&legacy)
@@ -160,7 +202,7 @@ fn linux_default_data_dir_with_legacy(
             "Warning: legacy Hub data is linked; opening it in place at {}",
             legacy.display()
         );
-        return Ok(legacy);
+        return Ok((legacy, None));
     }
     // A running older build must keep its directory at the path it still writes through.
     let canonical = fs::canonicalize(&legacy).map_err(StoreError::DataDir)?;
@@ -173,7 +215,7 @@ fn linux_default_data_dir_with_legacy(
                 "Warning: legacy Hub data is in use; opening it in place at {}",
                 legacy.display()
             );
-            return Ok(legacy);
+            return Ok((legacy, None));
         }
         Err(error) => return Err(error),
     };
@@ -199,7 +241,7 @@ fn linux_default_data_dir_with_legacy(
         rename(&legacy, &preferred)
     })();
     match moved {
-        Ok(()) => Ok(preferred),
+        Ok(()) => Ok((preferred, None)),
         Err(error) => {
             if matches!(contains_store_state(&preferred), Ok(true)) {
                 eprintln!(
@@ -207,14 +249,17 @@ fn linux_default_data_dir_with_legacy(
                     preferred.display(),
                     legacy.display()
                 );
-                return Ok(preferred);
+                return Ok((
+                    preferred,
+                    Some(DataDirNotice::LegacyStoreAlsoPresent { legacy_dir: legacy }),
+                ));
             }
             eprintln!(
                 "Warning: cannot move legacy Hub data to {} ({error}); opening existing store at {}",
                 preferred.display(),
                 legacy.display()
             );
-            Ok(legacy)
+            Ok((legacy, None))
         }
     }
 }

@@ -12,6 +12,19 @@ pub(crate) const STARTUP_LOCK_FILE: &str = ".hub.startup.lock";
 
 pub(crate) struct StartupGuard {
     file: Mutex<Option<File>>,
+    data_dir: std::path::PathBuf,
+    store_notice: Option<crate::startup_notice_commands::StartupStoreNotice>,
+}
+
+impl StartupGuard {
+    pub(crate) fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+    pub(crate) fn store_notice(
+        &self,
+    ) -> Option<crate::startup_notice_commands::StartupStoreNotice> {
+        self.store_notice.clone()
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -25,8 +38,11 @@ pub(crate) enum SingleInstanceError {
 pub(crate) fn prepare_context<R: Runtime>(
     context: &mut Context<R>,
 ) -> Result<StartupGuard, SingleInstanceError> {
-    let data_dir = DataDir::resolve(None)?;
-    let guard = acquire_startup_lock(&data_dir)?;
+    let resolved = DataDir::resolve_with_notice(None)?;
+    let data_dir = resolved.data_dir.clone();
+    let mut guard = acquire_startup_lock(&data_dir)?;
+    guard.store_notice =
+        crate::startup_notice_commands::StartupStoreNotice::from_resolution(&resolved);
     let base_identifier = context.config().identifier.clone();
     context.config_mut().identifier = scoped_identifier(&base_identifier, data_dir.path());
     Ok(guard)
@@ -43,6 +59,8 @@ fn acquire_startup_lock(data_dir: &DataDir) -> Result<StartupGuard, SingleInstan
     file.lock().map_err(SingleInstanceError::StartupLock)?;
     Ok(StartupGuard {
         file: Mutex::new(Some(file)),
+        data_dir: data_dir.path().to_path_buf(),
+        store_notice: None,
     })
 }
 
@@ -110,6 +128,16 @@ mod tests {
     use super::*;
 
     const BASE_IDENTIFIER: &str = "computer.iroh.hub";
+    #[test]
+    fn startup_guard_keeps_the_same_canonical_path_for_the_later_store_open() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = DataDir::resolve(Some(root.path())).unwrap();
+        let guard = acquire_startup_lock(&data_dir).unwrap();
+        assert_eq!(guard.data_dir(), data_dir.path());
+        let later = DataDir::resolve(Some(guard.data_dir())).unwrap();
+        assert_eq!(later, data_dir);
+        assert!(guard.store_notice().is_none());
+    }
     const CHILD_ENV: &str = "HUB_SINGLE_INSTANCE_LOCK_CHILD";
     const ATTEMPT_MARKER_ENV: &str = "HUB_SINGLE_INSTANCE_ATTEMPT_MARKER";
     const ACQUIRED_MARKER_ENV: &str = "HUB_SINGLE_INSTANCE_ACQUIRED_MARKER";

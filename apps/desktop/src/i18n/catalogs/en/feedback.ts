@@ -11,6 +11,9 @@ export function platformVaultErrorMessage(code: string): string | null {
 
 export const feedbackMessages = {
   close: "Dismiss notification",
+  startupStoreConflictTitle: "Hub data was found in two locations.",
+  startupStoreConflictDetail: (chosen: string, legacy: string) =>
+    `Using ${chosen}. ${legacy} was left unchanged.`,
   diagnosticCode: (code: string) => `Diagnostic code: ${code}`,
   profileRefreshPending:
     "Profile saved. The local view has not refreshed yet.",
