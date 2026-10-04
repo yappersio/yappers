@@ -104,6 +104,32 @@ async fn proofless_hub_card_fetches_and_validates_governance_over_production_ing
 
     let responder_directory = tempfile::tempdir().unwrap();
     let responder_app = Arc::new(HubApp::open(Some(responder_directory.path())).unwrap());
+    // Public bootstrap serves the owned account's verified published card.
+    // Install the real first-device identity rather than only its public closure.
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    let password = hub_crypto::VaultPassword::new("public-bootstrap-integration");
+    let mut vault_entropy = PatternEntropy(93);
+    let root_vault =
+        VaultRecord::seal_root_password(&mnemonic, &password, &mut vault_entropy).unwrap();
+    let device_vault = VaultRecord::seal_device_password(
+        fixture.account_id(),
+        &fixture.first,
+        &IrohEndpointSecret::from_bytes([120; 32]),
+        &password,
+        &mut vault_entropy,
+    )
+    .unwrap();
+    responder_app
+        .store()
+        .install_initial_identity(
+            &hub_store::InitialIdentity::new(
+                root_vault,
+                device_vault,
+                fixture.governance[0].clone(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
     responder_app
         .store()
         .governance()
@@ -180,6 +206,34 @@ async fn proofless_hub_card_fetches_and_validates_governance_over_production_ing
             friend_submission_secret: FriendSubmissionSecret::from_bytes([91; 16]),
         })
         .unwrap();
+    let current = responder_app
+        .current_manifest_authority(fixture.account_id())
+        .unwrap();
+    let validated = current
+        .catalog()
+        .validated_manifest(fixture.bundle.manifest.manifest_id)
+        .unwrap();
+    responder_app
+        .store()
+        .manifests()
+        .put_trusted(&validated)
+        .unwrap();
+    responder_app
+        .rebuild_account_view(fixture.account_id())
+        .unwrap();
+    let verified_card = hub_crypto::verify_hub_card(&card, &fixture.bundle.manifest).unwrap();
+    let published_at_ms = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    responder_app
+        .store()
+        .hub_cards()
+        .put_current_local_route(&validated, &verified_card, published_at_ms)
+        .unwrap();
     let request_unsigned = HubCardGovernanceBootstrapRequestUnsigned {
         version: WireVersion::new(),
         candidate_card_hash: derive_hub_card_hash(&card).unwrap(),
@@ -236,4 +290,72 @@ async fn proofless_hub_card_fetches_and_validates_governance_over_production_ing
 
     client.close().await;
     router.shutdown().await.unwrap();
+}
+
+#[test]
+fn concurrent_route_and_public_bootstrap_fixtures_have_distinct_real_accounts_and_valid_pairing_proofs()
+ {
+    let route_first = endpoint_id(&IrohSecretKey::from_bytes(&[114; 32]));
+    let route_second = endpoint_id(&IrohSecretKey::from_bytes(&[115; 32]));
+    let isolated = Fixture::new_at_with_mnemonic(
+        route_first,
+        route_second,
+        IrohEndpointSecret::from_bytes([115; 32]),
+        CURRENT_ROUTE_MNEMONIC,
+    );
+    let repeat = Fixture::new_at_with_mnemonic(
+        route_first,
+        route_second,
+        IrohEndpointSecret::from_bytes([115; 32]),
+        CURRENT_ROUTE_MNEMONIC,
+    );
+    let bootstrap = bulky_governance_fixture(
+        endpoint_id(&IrohSecretKey::from_bytes(&[120; 32])),
+        endpoint_id(&IrohSecretKey::from_bytes(&[121; 32])),
+    );
+    let default_root = AccountMnemonic::import(MNEMONIC)
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+    assert_eq!(bootstrap.account_id(), default_root.account_id());
+    assert_ne!(
+        isolated.account_id(),
+        bootstrap.account_id(),
+        "independent concurrent ingress cases must not share the production AccountId guard key"
+    );
+    assert_eq!(isolated.account_id(), repeat.account_id());
+    assert_eq!(isolated.governance, repeat.governance);
+    assert!(bootstrap.governance.len() > usize::from(BOOTSTRAP_PAGE_RECORDS));
+    assert_eq!(
+        isolated.first.device_id(),
+        bootstrap.first.device_id(),
+        "existing responder key fixture remains unchanged"
+    );
+    assert_eq!(isolated.second.device_id(), bootstrap.second.device_id());
+    assert_eq!(isolated.first_endpoint, route_first);
+    assert_eq!(isolated.second_endpoint, route_second);
+    for fixture in [&isolated, &bootstrap] {
+        let governance =
+            validate_complete_governance(fixture.account_id(), &fixture.governance).unwrap();
+        assert_eq!(
+            governance.authority_snapshot().unwrap().manifest(),
+            &fixture.bundle.manifest
+        );
+        assert_eq!(
+            fixture.bundle.manifest.id_body.account_id,
+            fixture.root.account_id()
+        );
+        fixture.bundle.validate_shape().unwrap();
+        hub_crypto::verify_pairing_authorization_proposal(&fixture.proposal, &fixture.transcript)
+            .unwrap();
+        let request = fixture.same_account_manifest_refresh_request();
+        request.validate_shape().unwrap();
+        assert_eq!(request.unsigned.requester_account, fixture.account_id());
+        assert_eq!(request.unsigned.responder_account, fixture.account_id());
+        hub_crypto::verify_manifest_refresh_request_signature(
+            fixture.second.signing_key().public_key(),
+            &request,
+        )
+        .unwrap();
+    }
 }

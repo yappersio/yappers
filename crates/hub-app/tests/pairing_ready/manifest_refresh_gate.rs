@@ -202,10 +202,11 @@ async fn same_account_refresh_serves_exact_committed_current_route() {
     let second_secret = IrohSecretKey::from_bytes(&[115; 32]);
     let first_endpoint = endpoint_id(&first_secret);
     let second_endpoint = endpoint_id(&second_secret);
-    let fixture = Fixture::new_at(
+    let fixture = Fixture::new_at_with_mnemonic(
         first_endpoint,
         second_endpoint,
         IrohEndpointSecret::from_bytes([115; 32]),
+        CURRENT_ROUTE_MNEMONIC,
     );
     let directory = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());

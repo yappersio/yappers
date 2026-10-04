@@ -53,6 +53,10 @@ use hub_viewbase::validate_complete_governance;
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+// This real deterministic account belongs only to the current-route ingress
+// case. Public bootstrap runs concurrently in this binary under MNEMONIC.
+const CURRENT_ROUTE_MNEMONIC: &str =
+    "legal winner thank year wave sausage worth useful legal winner thank yellow";
 const FIRST_ENDPOINT: IrohEndpointId = IrohEndpointId::from_bytes([31; 32]);
 const THIRD_ENDPOINT: IrohEndpointId = IrohEndpointId::from_bytes([33; 32]);
 
@@ -545,7 +549,16 @@ impl Fixture {
         second_endpoint: IrohEndpointId,
         endpoint_secret: IrohEndpointSecret,
     ) -> Self {
-        let root = AccountMnemonic::import(MNEMONIC)
+        Self::new_at_with_mnemonic(first_endpoint, second_endpoint, endpoint_secret, MNEMONIC)
+    }
+
+    fn new_at_with_mnemonic(
+        first_endpoint: IrohEndpointId,
+        second_endpoint: IrohEndpointId,
+        endpoint_secret: IrohEndpointSecret,
+        mnemonic: &str,
+    ) -> Self {
+        let root = AccountMnemonic::import(mnemonic)
             .unwrap()
             .derive_root_signing_key()
             .unwrap();
