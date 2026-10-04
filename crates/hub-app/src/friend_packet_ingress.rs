@@ -157,6 +157,21 @@ impl FriendPacketIngress {
         result
     }
 
+    /// Independent fixture clocks, without changing the production fn-clock API or packet validation.
+    #[cfg(test)]
+    pub(crate) fn receive_at_with_finalized_authority_for_test(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        body: FriendPacketBody,
+        authority: &FinalizedArtifactAuthorityEvidence,
+        now_ms: u64,
+    ) -> Result<PreparedFriendReceipt, FriendPacketIngressError> {
+        let byte_count = u64::try_from(body.packet.ciphertext.len()).unwrap_or(u64::MAX);
+        let result = self.receive_inner(Some(peer.endpoint_id()), body, authority, now_ms);
+        self.record_diagnostic(now_ms, byte_count, &result);
+        result
+    }
+
     fn receive_inner(
         &self,
         authenticated_sender: Option<hub_core::ids::IrohEndpointId>,

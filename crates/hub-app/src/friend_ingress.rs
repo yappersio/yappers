@@ -155,6 +155,21 @@ impl FriendRequestIngress {
         result
     }
 
+    /// Independent relationship fixture clocks use the identical production validation/diagnostic path.
+    #[cfg(test)]
+    pub(crate) fn receive_at_with_finalized_authority_for_test(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        body: FriendControlBody,
+        authority: &FinalizedArtifactAuthorityEvidence,
+        now_ms: u64,
+    ) -> Result<PreparedFriendReceipt, FriendIngressError> {
+        let byte_count = control_ciphertext_bytes(&body);
+        let result = self.receive_inner(Some(peer.endpoint_id()), body, authority, now_ms);
+        self.record_diagnostic(now_ms, byte_count, result.is_ok());
+        result
+    }
+
     fn receive_inner(
         &self,
         authenticated_sender: Option<hub_core::ids::IrohEndpointId>,
