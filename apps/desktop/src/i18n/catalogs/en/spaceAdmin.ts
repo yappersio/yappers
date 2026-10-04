@@ -117,13 +117,11 @@ export const spaceAdminMessages = {
   directCount: (count: number) => `${count} direct`,
   relayedCount: (count: number) => (count === 1 ? "1 through a relay" : `${count} through a relay`),
   shelfNote: (direct: number, relayed: number) =>
-    direct + relayed === 0
-      ? "Messages live on members' devices, end-to-end encrypted, and sync when you meet."
-      : `${direct} direct, ${relayed} through a relay. Messages live on members' devices, end-to-end encrypted.`,
+    `${direct} direct, ${relayed} through a relay.`,
   relayBrand: "Relay",
   waitingForPeers: "Waiting for peers.",
   waitingForPeersDetail: (space: string) =>
-    `Nobody from ${space} is reachable right now. Everything you write is kept on this device and syncs when someone comes online.`,
+    space.length > 0 ? `Nobody from ${space} is reachable right now.` : "No one is reachable right now.",
   // Moderation.
   banTypePrompt: (name: string) => `Type ${name} to ban them.`,
   // Space settings.

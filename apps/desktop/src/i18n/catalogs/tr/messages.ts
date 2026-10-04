@@ -226,7 +226,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   openProfile: (name: string) => `${name} profili`,
   conversationStart: "Bu cihazdaki konuşmanız burada başlıyor.",
   conversationStartEmpty:
-    "Merhaba de. Mesajlar doğrudan cihazlarına gider ya da çevrimiçi olana kadar bir posta kutusunda bekler.",
+    "Merhaba de.",
 
   // Timeline.
   timelineLabel: (name: string) => `${name} ile mesajlar`,
@@ -278,9 +278,9 @@ export const messagesMessages: MessageCatalog["messages"] = {
       case "packet_network_unavailable":
         return "Mesaj bu cihazda sıraya alınamadı.";
       case "packet_delivery_failed":
-        return "Mesaj gönderilemedi. Taslağın hâlâ burada.";
+        return "Mesajın gönderilemedi; taslağın hâlâ burada.";
       default:
-        return `Mesaj gönderilemedi. Taslağın hâlâ burada. Tanı kodu: ${code}`;
+        return "Mesajın gönderilemedi; taslağın hâlâ burada.";
     }
   },
 
@@ -370,5 +370,5 @@ export const messagesMessages: MessageCatalog["messages"] = {
   blockDetail:
     "Artık sana mesaj gönderemez ve profil değişikliklerini göremez. Engeli daha sonra Kişiler'den kaldırabilirsin.",
   controlFailed: (code: string) =>
-    platformVaultErrorMessage(code) ?? `Bu işlem olmadı. Tanı kodu: ${code}`,
+    platformVaultErrorMessage(code) ?? "Bu işlem tamamlanamadı.",
 };

@@ -115,13 +115,11 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   directCount: (count: number) => `${count} doğrudan`,
   relayedCount: (count: number) => `${count} aktarıcı üzerinden`,
   shelfNote: (direct: number, relayed: number) =>
-    direct + relayed === 0
-      ? "Mesajlar üyelerin cihazlarında, uçtan uca şifreli durur ve buluştuğunuzda eşitlenir."
-      : `${direct} doğrudan, ${relayed} aktarıcı üzerinden. Mesajlar üyelerin cihazlarında, uçtan uca şifreli durur.`,
+    `${direct} doğrudan, ${relayed} aktarıcı üzerinden.`,
   relayBrand: "Relay",
   waitingForPeers: "Eşler bekleniyor.",
   waitingForPeersDetail: (space: string) =>
-    `${space} içinden şu an kimseye ulaşılamıyor. Yazdığın her şey bu cihazda tutulur ve biri çevrimiçi olunca eşitlenir.`,
+    space.length > 0 ? `${space} içinden şu an kimseye ulaşılamıyor.` : "Şu an kimseye ulaşılamıyor.",
   // Moderation.
   banTypePrompt: (name: string) => `Yasaklamak için ${name} yaz.`,
   // Space settings.

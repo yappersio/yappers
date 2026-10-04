@@ -156,9 +156,7 @@ function AttentionCallout({
               {text.viewActivityAction}
             </Link>
           }
-        >
-          {text.networkMeaning}
-        </HubCallout>
+        />
       );
     case "refresh-failed":
       return <RefreshFailedCallout code={item.code} />;

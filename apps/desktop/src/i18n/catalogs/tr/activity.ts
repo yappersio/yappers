@@ -139,7 +139,7 @@ export const activityMessages: MessageCatalog["activity"] = {
       case "backend_unavailable":
         return "İletim kontrolleri geçici olarak kullanılamıyor.";
       default:
-        return `İletim işlemi başarısız oldu. Tanı kodu: ${code}`;
+        return "Bu iletim işlemi tamamlanamadı.";
     }
   },
   networkState: (

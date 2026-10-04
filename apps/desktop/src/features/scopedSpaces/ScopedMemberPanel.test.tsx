@@ -167,10 +167,11 @@ function render(
   moderation: ScopedSpaceModerationEntry | null = null,
   permissions: readonly ScopedPermission[] = isOwner ? SCOPED_PERMISSIONS : MEMBER_PERMISSIONS,
   roles: ScopedSpaceRolesEntry | null = null,
+  locale: "en" | "tr" = "en",
 ) {
   return renderToStaticMarkup(
     <MemoryRouter>
-      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+      <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
         <ScopedMemberPanel
           spaceId={SPACE_ID}
           isOwner={isOwner}
@@ -216,6 +217,32 @@ function rowOf(html: string, name: string): string {
 }
 
 describe("ScopedMemberPanel", () => {
+  it.each(["en","tr"] as const)("Pixel's unlinked %s footer keeps actual link state without a storage caption or empty paragraph", (locale) => {
+    stub.experience="pixel";
+    stub.presence={sharing:true,members:readyEntry.members.map(member=>({accountId:member.accountId,online:false,lastSeenMs:null,link:null}))};
+    const html=render(false,readyEntry,null,MEMBER_PERMISSIONS,null,locale);
+    expect(html).toContain(locale==="en"?">No live links right now<":">Şu an canlı bağlantı yok<");
+    expect(html).not.toContain('data-part="sync-line"');
+    expect(html).not.toContain(locale==="en"?"Messages live on members":"Mesajlar üyelerin cihazlarında");
+  });
+  it.each(["en","tr"] as const)("Pixel's linked %s footer preserves direct/relay numbers without delivery promises", (locale) => {
+    stub.experience="pixel";
+    stub.presence={sharing:true,members:[
+      {accountId:OWNER_ACCOUNT_ID,online:true,lastSeenMs:null,link:{path:"direct",rttMs:12}},
+      {accountId:LOCAL_ACCOUNT_ID,online:true,lastSeenMs:null,link:null},
+      {accountId:OTHER_ACCOUNT_ID,online:true,lastSeenMs:null,link:{path:"relayed",rttMs:30}},
+    ]};
+    const html=render(false,readyEntry,null,MEMBER_PERMISSIONS,null,locale);
+    expect(html).toContain(locale==="en"?">Linked with 2 peers<":">2 eşle bağlı<");
+    expect(html).toContain(locale==="en"?"1 direct, 1 through a relay.":"1 doğrudan, 1 aktarıcı üzerinden.");
+    expect(html).not.toContain(locale==="en"?"Messages live on members":"Mesajlar üyelerin cihazlarında");
+  });
+  it.each(["en","tr"] as const)("unknown Pixel %s presence never becomes an observed no-link state", (locale) => {
+    stub.experience="pixel";stub.presence=null;
+    const html=render(false,readyEntry,null,MEMBER_PERMISSIONS,null,locale);
+    expect(html).not.toContain('data-part="sync-card"');
+    expect(html).not.toContain(locale==="en"?"No live links right now":"Şu an canlı bağlantı yok");
+  });
   it("names every member, marks the owner, and the reader's own row as You on this device", () => {
     const html = render(false);
     expect(html).toContain(OWNER_ACCOUNT_ID.slice(0, 12));
@@ -684,6 +711,13 @@ describe("ScopedMemberPanel's Waiting for peers note", () => {
     expect(html).toContain(NOTE);
     expect(html).toContain("is reachable right now.");
     expect(html).toContain('data-part="note"');
+  });
+  it.each(["en","tr"] as const)("Relay's %s delayed detail concerns current reachability without a future-sync promise", (locale) => {
+    stub.experience="relay";stub.presence=answer(true,false);stub.delayElapsed=true;
+    const html=render(false,readyEntry,null,MEMBER_PERMISSIONS,null,locale);
+    expect(html).toContain(locale==="en"?"Waiting for peers.":"Eşler bekleniyor.");
+    expect(html).toContain(locale==="en"?"No one is reachable right now.":"Şu an kimseye ulaşılamıyor.");
+    expect(html).not.toContain(locale==="en"?"Everything you write":"Yazdığın her şey");
   });
 
   it("stays away before the delay has gone by, and before presence answers", () => {

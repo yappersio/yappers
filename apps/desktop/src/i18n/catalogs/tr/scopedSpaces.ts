@@ -537,15 +537,15 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
       case "attachment_fetch_intent_changed":
         return "Bu dosyanın bilgileri değişti. İndirmeyi yeniden dene.";
       case "attachment_automatic_download_limit":
-        return "Bu dosya otomatik indirmek için çok büyük. İndirmek için İndir'e bas.";
+        return "Bu dosya otomatik indirmek için çok büyük; indirmek için İndir'e bas.";
       case "scoped_attachment_content_unavailable":
-        return "Bu cihazda dosyalar şu anda indirilemiyor. Hub'ı yeniden açıp tekrar dene.";
+        return "Bu cihazda dosyalar şu an indirilemiyor.";
       case "scoped_attachment_no_connected_peer":
-        return "Şu anda bağlı Space üyesi yok. Dosyayı elinde tutan bir üye çevrimiçi olduğunda tekrar dene.";
+        return "Dosya şu an bağlı Space üyelerinden indirilemiyor.";
       case "scoped_attachment_peers_refused":
-        return "Bağlı üyeler bu dosyayı paylaşamadı. İndirilmiş kopyası olan bir üyeden paylaşım ayarlarını kontrol etmesini iste.";
+        return "Space üyeleri bu dosyayı şu an sağlayamıyor.";
       case "scoped_attachment_transfers_failed":
-        return "Bir üye aktarımı kabul etti ancak dosya aktarılamadı. Bağlantıyı kontrol edip tekrar dene.";
+        return "Dosya indirmesi kesildi.";
       case "scoped_storage_unavailable":
         return "Yerel depolama şu anda bu cihazda kullanılamıyor.";
       case "scoped_audio_unavailable":

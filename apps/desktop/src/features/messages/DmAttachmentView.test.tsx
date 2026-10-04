@@ -96,7 +96,7 @@ describe("DmAttachmentView (test round 1, T29h)", () => {
 
   it("a failed download names the reason in plain words and offers another try", () => {
     const html = render(attachment("failed", "dm_attachment_sender_unreachable"));
-    expect(html).toContain("The sender&#x27;s device is offline; try again later.");
+    expect(html).toContain("This file is unavailable from the sender&#x27;s devices right now.");
     expect(byRole(html, "button", "Try again")).not.toBeNull();
     expect(html).toContain('data-state="downloadable"');
   });
@@ -126,7 +126,7 @@ describe("DmAttachmentView (test round 1, T29h)", () => {
 
   it("speaks Turkish", () => {
     const html = render(attachment("failed", "dm_attachment_sender_unreachable"), "tr");
-    expect(html).toContain("G\u{f6}nderenin cihaz\u{131} \u{e7}evrimd\u{131}\u{15f}\u{131}; daha sonra yeniden dene.");
+    expect(html).toContain("Dosya şu an gönderenin cihazlarından indirilemiyor.");
     expect(byRole(html, "button", "Yeniden dene")).not.toBeNull();
   });
 });

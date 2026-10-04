@@ -155,7 +155,6 @@ export function FeedbackHost() {
     return {
       tone: retrying ? "progress" : TOAST_TONE[notice.tone],
       title: noticeMessage(notice, messages.feedback),
-      description: notice.code === null ? undefined : messages.feedback.diagnosticCode(notice.code),
       action:
         notice.retry?.kind === "refresh-snapshot" && !retrying
           ? { label: messages.common.retry, onAction: () => void retry(notice) }

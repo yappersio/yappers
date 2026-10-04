@@ -114,7 +114,7 @@ export function useDeliveryActions(
         toast.show({
           tone: "danger",
           title: action === "retry" ? text.retryFailedTitle : text.cancelFailedTitle,
-          description: text.diagnosticCode(commandErrorCode(error)),
+          description: text.controlFailed(commandErrorCode(error)),
           dedupeKey: `dm-delivery:${message.deliveryId}`,
         });
       } finally {

@@ -30,6 +30,7 @@ import {
 } from "./toast";
 import { deckTransform, visibleToasts, type ToastRecord, type ToastTone } from "./toastQueue";
 import { useLayerRoot } from "./useLayerRoot";
+import { HubTooltip } from "../primitive/HubTooltip";
 
 /** A swipe dismisses past this share of the toast's width or this speed (logic thresholds). */
 const SWIPE_DISTANCE_SHARE = 0.4;
@@ -302,6 +303,7 @@ function ToastItem({
       <div data-scope="toast" data-part="text"
         className="hub-has-scope hub-scope-toast hub-has-part hub-part-text"
       >
+        <HubTooltip kind="truncation" content={options.title}>
         <p id={`${record.id}-title`} data-scope="toast" data-part="title"
           className="hub-has-scope hub-scope-toast hub-has-part hub-part-title"
         >
@@ -314,6 +316,7 @@ function ToastItem({
             </span>
           )}
         </p>
+        </HubTooltip>
         {options.description !== undefined && (
           <p data-scope="toast" data-part="description"
             className="hub-has-scope hub-scope-toast hub-has-part hub-part-description"

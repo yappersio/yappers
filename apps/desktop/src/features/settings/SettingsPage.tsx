@@ -1,5 +1,5 @@
 // The shared chrome every settings section places itself in (design-system
-// 10.12.1): a page title and description, groups rendered as `HubSurface`s
+// 10.12.1): a page title and optional description, groups rendered as `HubSurface`s
 // with a panel-title heading, rows in a label-left / control-right layout
 // (the label column is 40% wide, stacking under 720px of the `hub-stage`
 // container), and a reserved action bar for sections that save explicitly.
@@ -20,7 +20,7 @@ export function SettingsPage({
   titleId: string;
   scope?: string;
   title: string;
-  description: string;
+  description?: string;
   /** The reserved action bar (a Save/Apply button, a result message). */
   actions?: ReactNode;
   children: ReactNode;
@@ -45,11 +45,11 @@ export function SettingsPage({
         <h2 id={titleId} data-type="page-title">
           {title}
         </h2>
-        <p data-scope="settings-page" data-part="description" data-type="body"
+        {description !== undefined && <p data-scope="settings-page" data-part="description" data-type="body"
           className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-description"
         >
           {description}
-        </p>
+        </p>}
       </header>
       <div data-scope="settings-page" data-part="groups"
         className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-groups"

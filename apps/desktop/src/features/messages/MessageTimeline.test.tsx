@@ -231,7 +231,7 @@ describe("MessageTimeline files", () => {
   it("shows only the cards for a message that is files alone", () => {
     const html = render([fixture({ text: "", attachments: [file("report.pdf", "failed", 1)] })]);
     expect(bodies(html)).toEqual([]);
-    expect(html).toContain("The sender&#x27;s device is offline; try again later.");
+    expect(html).toContain("This file is unavailable from the sender&#x27;s devices right now.");
     expect(byRole(html, "button", "Try again")).not.toBeNull();
   });
 

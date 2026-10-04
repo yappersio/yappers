@@ -20,7 +20,6 @@ export function SettingsLanguageSection() {
       titleId="settings-language-title"
       scope={text.scopeDevice}
       title={text.languageSectionTitle}
-      description={text.languageDescription}
     >
       <SettingsGroup description={text.languageAppliesImmediately}>
         <HubRadioGroup

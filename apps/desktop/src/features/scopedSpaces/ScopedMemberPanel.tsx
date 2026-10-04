@@ -640,9 +640,9 @@ function MembersFoot({
               <RefreshCw aria-hidden="true" size={14} />
               <span>{admin.linkedPeers(linked)}</span>
             </p>
-            <p data-scope="space-members" data-part="sync-line" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sync-line">
+            {linked > 0 && <p data-scope="space-members" data-part="sync-line" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sync-line">
               {admin.shelfNote(tally.direct, tally.relayed)}
-            </p>
+            </p>}
           </section>
         </footer>
       );

@@ -32,7 +32,6 @@ export function SettingsAboutSection({ backend }: { backend: AppSnapshot["backen
       titleId="settings-about-title"
       scope={text.scopeDevice}
       title={text.aboutTitle}
-      description={text.aboutDescription}
     >
       <SettingsGroup>
         <dl data-scope="settings-page" data-part="diagnostics"

@@ -96,7 +96,7 @@ describe("the DM composer's attachments (test round 1, T29h)", () => {
       "Selected attachments expired. Choose them again.",
     );
     expect(render({ errorCode: "dm_attachment_storage_unavailable" })).toContain(
-      "couldn&#x27;t read or store the file",
+      "This device could not read or save the file.",
     );
   });
 

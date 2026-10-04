@@ -43,7 +43,7 @@ export const homeMessages: MessageCatalog["home"] = {
   recentActivityTitle: "Son etkinlik",
   recentActivityLoading: "Son etkinlik yükleniyor…",
   recentActivityEmpty: "Son etkinlik yok.",
-  recentActivityFailed: (code: string) => `Son etkinlik yüklenemedi. Tanı kodu: ${code}`,
+  recentActivityFailed: (_code: string) => "Son etkinlik yüklenemedi.",
   activityState: (state: ActivityItemSnapshot["state"]): string => {
     switch (state) {
       case "sent":
@@ -96,6 +96,6 @@ export const homeMessages: MessageCatalog["home"] = {
   pendingRelationshipsDetail: "Kişiler'de kabul et veya yok say.",
   contentStorageDegraded: "İçerik deposu bakım gerektiriyor.",
   contentStorageDegradedDetail: "Ayarlar'dan yer aç veya sınırları değiştir.",
-  refreshFailed: (code: string) => `Asıl durum yenilenemedi. Tanı kodu: ${code}`,
+  refreshFailed: (_code: string) => "Ana sayfa yenilenemedi.",
   refreshFailedDetail: "Bu başarılı olana kadar buradaki bazı bilgiler güncel olmayabilir.",
 };

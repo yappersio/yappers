@@ -62,12 +62,12 @@ export function dmAttachmentNote(
 }
 
 /**
- * One file of a direct message as P1E's fixed-size card (design-system 6.49), the DM twin of a
+ * One file of a direct message as P1E's width-bounded card (design-system 6.49), the DM twin of a
  * channel message's (`ScopedMessageAttachmentView`, whose card and bounded inline-media anatomy it shares, so every look
  * draws both alike). The action is an icon button: `available` saves to a folder the user picks,
  * `not_downloaded` downloads from the sender's device, `downloading` shows a spinner in the same
- * box, and `failed` offers another try with the reason in the card's line ("The sender's device is
- * offline; try again later"). A downloaded file also opens the attachment viewer when the card is
+ * box, and `failed` offers another try with the known reason in the card's line.
+ * A downloaded file also opens the attachment viewer when the card is
  * pressed.
  *
  * The state is the page's, unless this session knows better (`effectiveDmAttachment`): a download

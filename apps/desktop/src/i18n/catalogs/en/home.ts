@@ -44,7 +44,7 @@ export const homeMessages = {
   recentActivityTitle: "Recent activity",
   recentActivityLoading: "Loading recent activity…",
   recentActivityEmpty: "No recent activity.",
-  recentActivityFailed: (code: string) => `Recent activity could not load. Diagnostic code: ${code}`,
+  recentActivityFailed: (_code: string) => "Recent activity could not load.",
   activityState: (state: ActivityItemSnapshot["state"]): string => {
     switch (state) {
       case "sent":
@@ -98,7 +98,7 @@ export const homeMessages = {
   pendingRelationshipsDetail: "Accept or ignore them in People.",
   contentStorageDegraded: "Content storage needs maintenance.",
   contentStorageDegradedDetail: "Free up space or change limits in Settings.",
-  refreshFailed: (code: string) =>
-    `Canonical state refresh failed. Diagnostic code: ${code}`,
+  refreshFailed: (_code: string) =>
+    "Home could not refresh.",
   refreshFailedDetail: "Some information here may be out of date until this succeeds.",
 } as const;

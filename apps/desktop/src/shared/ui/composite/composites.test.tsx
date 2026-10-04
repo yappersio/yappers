@@ -401,8 +401,9 @@ describe("HubAttachmentCard", () => {
       const status = part(html,"attachment-card","message");
       expect(status.attrs.role).toBe("status");expect(status.attrs["data-tone"]).toBe("danger");
       expect(text(status)).toContain(note);expect(text(status)).toContain("File safety warning");
-      const hover = status.children.find(node=>node.attrs.title===note);
-      expect(hover).toBeDefined();expect(hover===undefined?null:text(hover)).toBe(note);
+      const detail = status.children.find(node=>node.attrs["data-part"]==="message-text");
+      expect(detail).toBeDefined();expect(detail===undefined?null:text(detail)).toBe(note);
+      expect(detail?.attrs.title).toBeUndefined();
       expect(byRole(html,"button",label)).not.toBeNull();
       expect(part(html,"attachment-card","root").attrs["data-state"]).toBe("unavailable");
     }
@@ -412,7 +413,7 @@ describe("HubAttachmentCard", () => {
     const disclosed="long-report[U+202E]final.pdf";
     const html=render(<HubAttachmentCard name={name} fullName mediaType="application/pdf" size="4.2 MB" state="available" action={<button>Save</button>}/>);
     const heading=part(html,"attachment-card","name");
-    expect(heading.attrs.title).toBe(disclosed);
+    expect(heading.attrs.title).toBeUndefined();
     expect(text(heading)).toBe(disclosed);
     expect(part(html,"attachment-card","name-end").children.map(text).join("")).toContain(".pdf");
     expect(part(html,"attachment-card","root").attrs["aria-label"]).toBe(disclosed);

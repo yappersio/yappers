@@ -209,7 +209,7 @@ export const messagesMessages = {
   conversationStart:
     "This is the start of your conversation on this device.",
   conversationStartEmpty:
-    "Say hello. Messages go straight to their devices, or wait in a mailbox until they are online.",
+    "Say hello.",
 
   // Timeline.
   timelineLabel: (name: string) => `Messages with ${name}`,
@@ -270,9 +270,9 @@ export const messagesMessages = {
       case "packet_network_unavailable":
         return "Message could not be queued on this device.";
       case "packet_delivery_failed":
-        return "Message send failed. Your draft is still here.";
+        return "Your message could not be sent; your draft is still here.";
       default:
-        return `Message send failed. Your draft is still here. Diagnostic code: ${code}`;
+        return "Your message could not be sent; your draft is still here.";
     }
   },
 
@@ -363,5 +363,5 @@ export const messagesMessages = {
     "They can no longer message you or see your profile changes. You can unblock them later in People.",
   controlFailed: (code: string) =>
     platformVaultErrorMessage(code) ??
-    `That didn't work. Diagnostic code: ${code}`,
+    "This action could not be completed.",
 } as const;

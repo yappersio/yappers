@@ -10,7 +10,7 @@ export interface HubCalloutProps extends HTMLAttributes<HTMLElement> {
   /** A dismiss control beside the title, independent of the detail's height. */
   headerAction?: ReactNode;
   actions?: ReactNode;
-  children: ReactNode;
+  children?: ReactNode;
 }
 
 /**
@@ -44,9 +44,9 @@ export function HubCallout({ tone = "info", icon, title, headerAction, actions, 
           {headerAction}
         </div>
       )}
-      <div data-scope="callout" data-part="body" data-type="body" className="hub-has-scope hub-scope-callout hub-has-part hub-part-body">
+      {children !== undefined && children !== null && <div data-scope="callout" data-part="body" data-type="body" className="hub-has-scope hub-scope-callout hub-has-part hub-part-body">
         {children}
-      </div>
+      </div>}
       {actions !== undefined && (
         <div data-scope="callout" data-part="actions" className="hub-has-scope hub-scope-callout hub-has-part hub-part-actions">
           {actions}

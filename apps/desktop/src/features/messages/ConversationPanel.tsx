@@ -240,11 +240,7 @@ export const ConversationPanel = memo(function ConversationPanel({
               {text.retryHistory}
             </HubButton>
           }
-        >
-          <code data-type="micro" data-selectable="">
-            {code}
-          </code>
-        </HubEmptyState>
+        />
       </div>
     );
   }

@@ -7,7 +7,7 @@ import { scopedSpacesMessages } from "./scopedSpaces";
 export const dmFilesMessages: MessageCatalog["dmFiles"] = {
   // The composer.
   attachFiles: "Dosya ekle",
-  captionTooLarge: "Dosyalı bir açıklama en fazla 8.192 bayt olabilir. Göndermek için kısalt.",
+  captionTooLarge: "Açıklamayı 8.192 bayt sınırına sığacak şekilde kısalt.",
 
   // A file's card.
   download: "İndir",
@@ -24,29 +24,29 @@ export const dmFilesMessages: MessageCatalog["dmFiles"] = {
   errorMessage: (code: string): string => {
     switch (code) {
       case "dm_attachment_sender_unreachable":
-        return "Gönderenin cihazı çevrimdışı; daha sonra yeniden dene.";
+        return "Dosya şu an gönderenin cihazlarından indirilemiyor.";
       case "dm_attachment_sender_device_gone":
-        return "Bu dosyayı tutan cihaz artık göndericinin cihazlarından biri değil. İndirilemez.";
+        return "Dosya kaldırılmış gönderen cihazdan indirilemez.";
       case "dm_attachment_transfer_failed":
-        return "İndirme yarıda kesildi. Yeniden dene; kaldığı yerden sürer.";
+        return "İndirme yarıda kesildi.";
       case "dm_attachment_network_unavailable":
-        return "Bu cihazda ağ kapalı. Aç, sonra yeniden dene.";
+        return "Bu cihazda ağ şu an kullanılamıyor.";
       case "dm_attachment_storage_unavailable":
-        return "Bu cihaz dosyayı okuyamadı ya da saklayamadı. Boş yeri kontrol et, sonra yeniden dene.";
+        return "Bu cihaz dosyayı okuyamadı ya da kaydedemedi.";
       case "dm_attachment_contact_unavailable":
         return "Bu kişiyle artık dosya alışverişi yapamazsın.";
       case "dm_attachment_not_found":
         return "Bu mesaj artık bu cihazda değil.";
       case "dm_attachment_not_downloaded":
-        return "Bu dosya henüz bu cihazda değil. Önce indir.";
+        return "Dosyayı açmadan önce indir.";
       case "dm_attachment_preview_too_large":
-        return "Bu dosya önizlemek için çok büyük. Onun yerine kaydet.";
+        return "Dosya önizlemek için çok büyük; açmak için kaydet.";
       case "dm_attachment_corrupt":
-        return "Dosya, mesajın söylediğiyle uyuşmuyor; kullanılamaz.";
+        return "Dosya bütünlük kontrolünü geçemediği için açılamıyor.";
       case "dm_attachment_text_too_long":
-        return "Açıklama çok uzun. En fazla 8.192 bayt olabilir.";
+        return "Açıklama 8.192 bayt sınırını aşıyor.";
       case "dm_attachment_invalid_input":
-        return "Bu dosyalar kullanılamaz. Yeniden ekle.";
+        return "Bu dosyaları kullanmak için yeniden ekle.";
       case "dm_attachment_internal":
         return "Bu cihazda bir şeyler ters gitti.";
       default:
@@ -59,17 +59,17 @@ export const dmFilesMessages: MessageCatalog["dmFiles"] = {
     switch (code) {
       case "space_attachment_selection_invalid":
       case "space_attachment_selection_expired":
-        return "Bu dosyalar artık gönderilmeye hazır değil. Yeniden ekle.";
+        return "Göndermeden önce bu dosyaları yeniden ekle.";
       case "dm_attachment_contact_unavailable":
         return "Bu kişiye artık dosya gönderemezsin.";
       case "dm_attachment_storage_unavailable":
-        return "Dosyalar okunamadı ya da saklanamadı. Hâlâ yerlerinde olduklarını ve yeterli yer olduğunu kontrol edip yeniden dene.";
+        return "Dosyalar okunamadı ya da saklanamadı; dosyaları ve boş yeri kontrol et.";
       case "dm_attachment_text_too_long":
-        return "Açıklama çok uzun. En fazla 8.192 bayt olabilir.";
+        return "Açıklama 8.192 bayt sınırını aşıyor.";
       case "dm_attachment_invalid_input":
-        return "Bu dosyalar gönderilemez. Yeniden ekle.";
+        return "Göndermeden önce bu dosyaları yeniden ekle.";
       case "dm_attachment_internal":
-        return "Bu cihazda bir şeyler ters gitti. Yeniden dene.";
+        return "Bu cihazda bir şeyler ters gitti; yeniden dene.";
       default:
         return messagesMessages.sendFailed(code);
     }

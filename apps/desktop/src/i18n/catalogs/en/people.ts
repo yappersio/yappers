@@ -54,7 +54,7 @@ export const peopleMessages = {
   removeFriendNotFriend: "This person isn't your friend anymore.",
   dismissOutcome: "Dismiss",
   relationshipError: (code: string) =>
-    platformVaultErrorMessage(code) ?? `Action failed (${code}).`,
+    platformVaultErrorMessage(code) ?? "This action could not be completed.",
   noPending: "No pending relationships.",
   noAccepted: "No accepted people yet.",
   noIgnored: "No ignored people.",

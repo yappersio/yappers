@@ -76,10 +76,11 @@ function render(
   contacts: ContactSnapshot[],
   deviceList: DeviceListSnapshot,
   backendState: AppSnapshot["backend"],
+  locale: "en" | "tr" = "en",
 ): string {
   return renderToStaticMarkup(
     <MemoryRouter initialEntries={["/home"]}>
-      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+      <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
         <HomeRoute
           accountId={ACCOUNT_ID}
           profile={profile}
@@ -159,6 +160,14 @@ describe("HomeRoute hero", () => {
 });
 
 describe("HomeRoute attention", () => {
+  it.each(["en", "tr"] as const)("keeps the %s actual stopped-network title and activity action without a generic delivery disclaimer", (locale) => {
+    const html = render(null, [], devices(), backend({ network: { state: "stopped" } }), locale);
+    const attention = partOf(html, "home-attention", "item");
+    expect(attention).not.toBeNull();
+    expect(textContent(attention as MarkupNode)).toContain(locale === "en" ? "Network runtime is stopped" : "Ağ çalışma zamanı durduruldu");
+    expect(findPart(attention as MarkupNode, "callout", "body")).toBeNull();
+    expect(byRole(html, "link", locale === "en" ? "View activity" : "Etkinliği göster")?.attrs.href).toBe("/activity");
+  });
   it("shows nothing needs you when there is no attention item", () => {
     const html = render(null, [], devices(), backend());
     expect(html).toContain("Nothing needs you");
@@ -225,6 +234,12 @@ describe("HomeRoute nav", () => {
 });
 
 describe("HomeRoute devices", () => {
+  it.each(["en", "tr"] as const)("keeps the %s Pair device action without a repeated pairing hint", (locale) => {
+    const html = render(null, [], devices(), backend(), locale);
+    expect(partOf(html, "home-devices", "pair")).not.toBeNull();
+    expect(partOf(html, "home-devices", "pair-hint")).toBeNull();
+    expect(byRole(html, "link", locale === "en" ? "Pair device" : "Cihaz eşleştir")?.attrs.href).toBe("/devices");
+  });
   it("lists other devices and folds the rest into +N more", () => {
     const items: DeviceListSnapshot["items"] = Array.from({ length: 8 }, (_, index) => ({
       deviceId: `dev-${index}`.padEnd(20, "0"),

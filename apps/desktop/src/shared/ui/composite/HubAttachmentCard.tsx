@@ -13,6 +13,7 @@ import type { ReactNode } from "react";
 import { detectFileKind } from "../../files/fileKind";
 import { visibleAttachmentName } from "../../files/attachmentSafety";
 import { FileTypeIcon } from "../viewer/FileTypeIcon";
+import { HubTooltip } from "../primitive/HubTooltip";
 
 /**
  * What the card shows about the file (design-system 6.49): on this device and
@@ -70,10 +71,11 @@ export function HubAttachmentCard({
       <span data-scope="attachment-card" data-part="text"
         className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-text"
       >
-        <span data-scope="attachment-card" data-part="name" data-type="body" dir={fullName ? "ltr" : "auto"} data-selectable="" data-full={fullName ? "" : undefined} title={fullDisplayName ?? start + end}
+        <HubTooltip kind="truncation" content={fullDisplayName ?? start + end}>
+        <span data-scope="attachment-card" data-part="name" data-type="body" dir={fullName ? "ltr" : "auto"} data-selectable="" data-full={fullName ? "" : undefined}
           className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-name"
         >
-          <span data-scope="attachment-card" data-part="name-start"
+          <span data-scope="attachment-card" data-part="name-start" data-truncate=""
             className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-name-start"
           >
             {start}
@@ -86,6 +88,7 @@ export function HubAttachmentCard({
             </span>
           )}
         </span>
+        </HubTooltip>
         <span data-scope="attachment-card" data-part="size" data-type="meta" data-numeric=""
           className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-size"
         >
@@ -105,7 +108,7 @@ export function HubAttachmentCard({
         role="status"
         className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-message"
       >
-        {messageContent}{message?.text !== undefined && <span data-scope="attachment-card" data-part="message-text" className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-message-text" title={message.text}>{message.text}</span>}
+        {messageContent}{message?.text !== undefined && <HubTooltip kind="truncation" content={message.text}><span data-scope="attachment-card" data-part="message-text" className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-message-text">{message.text}</span></HubTooltip>}
       </span>
       </div>
     </div>

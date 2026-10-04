@@ -1092,6 +1092,12 @@ header.hub-scope-sheet.hub-part-header {
   color: var(--hub-text-primary);
   font: var(--hub-type-author);
   overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  max-block-size: 2lh;
+  overflow: hidden;
 }
 
 .hub-scope-toast.hub-part-count {

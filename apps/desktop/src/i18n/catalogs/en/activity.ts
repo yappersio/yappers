@@ -141,7 +141,7 @@ export const activityMessages = {
       case "backend_unavailable":
         return "Delivery controls are temporarily unavailable.";
       default:
-        return `Delivery action failed. Diagnostic code: ${code}`;
+        return "This delivery action could not be completed.";
     }
   },
   networkState: (

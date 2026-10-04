@@ -45,7 +45,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
     "Durum, kabul edilmiş kişilerle paylaşılan profil metnidir. Canlı çevrimiçi bilgisi değildir.",
   appearanceTitle: "Görünüm",
   appearanceDescription:
-    "Bir görünüm seç ve korumadan önce Hub'ın nasıl hissettirdiğini önizle. Sistem erişilebilirlik ayarları üst sınır olmaya devam eder.",
+    "Sistem erişilebilirlik ayarları önceliklidir.",
   renderingTitle: "Görüntüleme",
   material: "Materyal",
   materialGlass: "Cam",

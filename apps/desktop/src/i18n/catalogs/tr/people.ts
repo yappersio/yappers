@@ -54,7 +54,7 @@ export const peopleMessages: MessageCatalog["people"] = {
   removeFriendNotFriend: "Bu kişi artık arkadaşın değil.",
   dismissOutcome: "Kapat",
   relationshipError: (code: string) =>
-    platformVaultErrorMessage(code) ?? `İşlem başarısız oldu (${code}).`,
+    platformVaultErrorMessage(code) ?? "Bu işlem tamamlanamadı.",
   noPending: "Bekleyen ilişki yok.",
   noAccepted: "Henüz kabul edilmiş kişi yok.",
   noIgnored: "Yok sayılmış kişi yok.",

@@ -560,15 +560,15 @@ export const scopedSpacesMessages = {
       case "attachment_fetch_intent_changed":
         return "This file's details changed. Try the download again.";
       case "attachment_automatic_download_limit":
-        return "This file is too large to download automatically. Choose Download to get it.";
+        return "Choose Download to get this file; it is too large for automatic downloads.";
       case "scoped_attachment_content_unavailable":
-        return "File downloads are unavailable on this device right now. Reopen Hub and try again.";
+        return "File downloads are unavailable on this device right now.";
       case "scoped_attachment_no_connected_peer":
-        return "No Space member is connected right now. Try again when a member with this file is online.";
+        return "This file is unavailable from connected Space members right now.";
       case "scoped_attachment_peers_refused":
-        return "Connected members could not share this file. Ask a member with a downloaded copy to check their sharing settings.";
+        return "Space members could not provide this file right now.";
       case "scoped_attachment_transfers_failed":
-        return "The file transfer failed after a member accepted it. Check the connection and try again.";
+        return "The file download was interrupted.";
       case "scoped_storage_unavailable":
         return "Local storage is unavailable on this device right now.";
       case "scoped_audio_unavailable":

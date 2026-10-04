@@ -86,7 +86,7 @@ export const shellMessages = {
     removeFromGroup: "Remove from group",
     renameGroup: "Rename group",
     leaveSpace: "Leave Space",
-    leaveFailed: (code: string) => `The Space could not be left (${code}).`,
+    leaveFailed: (_code: string) => "The Space could not be left.",
     layoutFailed: "The switcher order could not be saved on this device.",
   },
   peek: {

@@ -12,7 +12,7 @@ export interface HubEmptyStateProps extends HTMLAttributes<HTMLDivElement> {
   kind?: EmptyArtKind;
   size?: HubEmptyStateSize;
   title?: string;
-  description: string;
+  description?: string;
   /** Action buttons, shown after the description. */
   actions?: ReactNode;
   /** Legacy slot, rendered after `actions`. */
@@ -64,9 +64,9 @@ export function HubEmptyState({
           {title}
         </strong>
       )}
-      <p data-scope="empty-state" data-part="description" data-type="body" className="hub-has-scope hub-scope-empty-state hub-has-part hub-part-description">
+      {description !== undefined && <p data-scope="empty-state" data-part="description" data-type="body" className="hub-has-scope hub-scope-empty-state hub-has-part hub-part-description">
         {description}
-      </p>
+      </p>}
       {actions !== undefined && (
         <div data-scope="empty-state" data-part="actions" className="hub-has-scope hub-scope-empty-state hub-has-part hub-part-actions">
           {actions}

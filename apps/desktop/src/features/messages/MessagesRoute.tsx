@@ -610,7 +610,6 @@ function Chooser({
         kind="no-messages-dm"
         size="panel"
         title={text.choosePerson}
-        description={text.choosePersonDetail}
       />
       <ul data-scope="messages-chooser" data-part="cards" aria-label={text.choosePerson} className="hub-has-scope hub-scope-messages-chooser hub-has-part hub-part-cards">
         {accepted.map((contact) => {

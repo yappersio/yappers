@@ -27,7 +27,7 @@ const MAX_HOME_DEVICE_NODES = 6;
  * each opens its inspector in the context column. With other devices the
  * look's static `LinkMap` sits beside the rows (decorative; the rows are the
  * accessible list); with this device alone there is nothing to map, so the
- * panel says how to add one and links to Devices instead. "+N more" and
+ * panel links to Devices instead. "+N more" and
  * "All devices" open Devices.
  */
 export function HomeDevices({
@@ -131,9 +131,6 @@ export function HomeDevices({
           )}
           {alone && (
             <div data-scope="home-devices" data-part="pair" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-pair">
-              <p data-scope="home-devices" data-part="pair-hint" data-type="caption" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-pair-hint">
-                {text.pairDeviceHint}
-              </p>
               <Link
                 to={productRoutePaths.devices}
                 state={productLocationState(accountId)}

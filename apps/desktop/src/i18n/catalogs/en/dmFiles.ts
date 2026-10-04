@@ -10,7 +10,7 @@ import { scopedSpacesMessages } from "./scopedSpaces";
 export const dmFilesMessages = {
   // The composer.
   attachFiles: "Attach files",
-  captionTooLarge: "A caption with files can hold up to 8,192 bytes. Shorten it to send.",
+  captionTooLarge: "Shorten the caption to fit the 8,192-byte limit.",
 
   // A file's card.
   download: "Download",
@@ -27,29 +27,29 @@ export const dmFilesMessages = {
   errorMessage: (code: string): string => {
     switch (code) {
       case "dm_attachment_sender_unreachable":
-        return "The sender's device is offline; try again later.";
+        return "This file is unavailable from the sender's devices right now.";
       case "dm_attachment_sender_device_gone":
-        return "The device that holds this file is no longer one of the sender's. It can't be downloaded.";
+        return "This file cannot be downloaded from the removed sending device.";
       case "dm_attachment_transfer_failed":
-        return "The download was interrupted. Try again; it continues where it stopped.";
+        return "The download was interrupted.";
       case "dm_attachment_network_unavailable":
-        return "The network is off on this device. Turn it on, then try again.";
+        return "The network is unavailable on this device right now.";
       case "dm_attachment_storage_unavailable":
-        return "This device couldn't read or store the file. Check the free space, then try again.";
+        return "This device could not read or save the file.";
       case "dm_attachment_contact_unavailable":
         return "You can no longer exchange files with this person.";
       case "dm_attachment_not_found":
         return "This message is no longer on this device.";
       case "dm_attachment_not_downloaded":
-        return "This file isn't on this device yet. Download it first.";
+        return "Download this file before opening it.";
       case "dm_attachment_preview_too_large":
-        return "This file is too large to preview. Save it instead.";
+        return "Save this file to open it; it is too large to preview.";
       case "dm_attachment_corrupt":
-        return "The file doesn't match what the message says, so it can't be used.";
+        return "This file failed its integrity check and cannot be opened.";
       case "dm_attachment_text_too_long":
-        return "The caption is too long. It can hold up to 8,192 bytes.";
+        return "The caption exceeds the 8,192-byte limit.";
       case "dm_attachment_invalid_input":
-        return "These files can't be used. Attach them again.";
+        return "Attach these files again to use them.";
       case "dm_attachment_internal":
         return "Something went wrong on this device.";
       default:
@@ -62,17 +62,17 @@ export const dmFilesMessages = {
     switch (code) {
       case "space_attachment_selection_invalid":
       case "space_attachment_selection_expired":
-        return "These files are no longer ready to send. Attach them again.";
+        return "Attach these files again before sending.";
       case "dm_attachment_contact_unavailable":
         return "You can no longer send files to this person.";
       case "dm_attachment_storage_unavailable":
-        return "The files couldn't be read or stored. Check that they're still there and that there's room, then try again.";
+        return "The files could not be read or stored; check them and the free space.";
       case "dm_attachment_text_too_long":
-        return "The caption is too long. It can hold up to 8,192 bytes.";
+        return "The caption exceeds the 8,192-byte limit.";
       case "dm_attachment_invalid_input":
-        return "These files can't be sent. Attach them again.";
+        return "Attach these files again before sending.";
       case "dm_attachment_internal":
-        return "Something went wrong on this device. Try again.";
+        return "Try again; something went wrong on this device.";
       default:
         return messagesMessages.sendFailed(code);
     }

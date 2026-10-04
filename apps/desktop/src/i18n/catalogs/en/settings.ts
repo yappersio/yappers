@@ -45,7 +45,7 @@ export const settingsMessages = {
     "Status is profile text shared with accepted contacts. It is not live presence.",
   appearanceTitle: "Appearance",
   appearanceDescription:
-    "Pick a look and preview how Hub feels before you keep it. System accessibility settings remain upper bounds.",
+    "System accessibility settings take priority.",
   renderingTitle: "Rendering",
   material: "Material",
   materialGlass: "Glass",

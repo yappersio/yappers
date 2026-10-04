@@ -2,13 +2,12 @@
 // `.peek`): a window onto the station's place (the banner framing of the
 // full place with its beacons, under a shade), revealed by a circle growing
 // from the top centre (the mockup's `circle(0 -> 150%)`, as a round clip
-// scaled up over its counter-scaled content), a travel hint, then the line
+// scaled up over its counter-scaled content), then the line
 // badge with the Space's two-character code, its name in condensed type and
 // one line of facts the stores really hold (channels, unread, voice here).
 // The card's surface is the hover card's, skinned.
 
 import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { ArrowRight } from "lucide-react";
 import { useStore } from "zustand";
 
 import { useI18n } from "../../../../i18n/I18nProvider";
@@ -87,12 +86,6 @@ export function SpacePeek({ item }: SpacePeekProps) {
             <NightPlace place={item.place} use="banner" live={shown && open} />
           </div>
         </div>
-        <span data-scope="night-peek" data-part="hint"
-          className="hub-has-scope hub-scope-night-peek hub-has-part hub-part-hint"
-        >
-          <ArrowRight size={12} />
-          {messages.experienceNight.peek.travel}
-        </span>
       </div>
       <div data-scope="night-peek" data-part="meta"
         className="hub-has-scope hub-scope-night-peek hub-has-part hub-part-meta"

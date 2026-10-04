@@ -208,7 +208,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
             ]}
           />
         </SettingsRow>
-        <SettingsRow label={text.motion} description={text.motionDescription}>
+        <SettingsRow label={text.motion}>
           <HubSegmented
             label={text.motion}
             value={document.motion}
@@ -222,7 +222,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
             ]}
           />
         </SettingsRow>
-        <SettingsRow label={text.portals} description={text.portalsDescription}>
+        <SettingsRow label={text.portals}>
           <HubSegmented
             label={text.portals}
             value={document.portals}
