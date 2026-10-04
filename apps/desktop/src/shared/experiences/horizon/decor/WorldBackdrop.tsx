@@ -54,6 +54,7 @@ import {
   type FrostBox,
 } from "../world";
 import { Glint, Limb } from "./Limb";
+import { createPaneMeasureSchedule, portalPoseHeld } from "../paneMeasureSchedule";
 
 /** Each glass pane's surfaces, found in the layout. */
 const PANE_SURFACES: Readonly<Record<GlassPane, string>> = {
@@ -371,8 +372,8 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
     const layout = element?.closest('[data-scope="shell"][data-part="layout"]');
     const shell = element?.closest('[data-scope="shell"][data-part="root"]');
     if (element === null || element === undefined || layout === null || layout === undefined) return undefined;
-    let frame = 0;
     const awaited = new WeakSet<Animation>();
+    let disposed = false;
     const measure = () => {
       panes.current = measurePanes(element, layout);
       repaintFrost.current();
@@ -391,16 +392,22 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
         void animation.finished.then(soon, soon);
       }
     };
+    // A portal animates these same surfaces and the panes below them. Reading a posed box
+    // would bake that displacement into the pane before the portal applies it a second time.
+    const schedule = createPaneMeasureSchedule({
+      blocked: () => portalPoseHeld(portalStore.getState().phase),
+      frame: (callback) => requestAnimationFrame(callback),
+      cancelFrame: (id) => cancelAnimationFrame(id),
+      measure,
+    });
     const soon = () => {
-      if (frame === 0) {
-        frame = requestAnimationFrame(() => {
-          frame = 0;
-          observeAll();
-          measure();
-        });
-      }
+      if (disposed) return;
+      observeAll();
+      schedule.request();
     };
-    const resized = new ResizeObserver(measure);
+    // Size deliveries request a measure without re-observing their targets; re-observation
+    // would trigger another initial delivery and turn this into a perpetual frame loop.
+    const resized = new ResizeObserver(schedule.request);
     const observeAll = () => {
       resized.disconnect();
       resized.observe(element);
@@ -421,7 +428,8 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
       if (state.phase !== previous.phase) soon();
     });
     return () => {
-      cancelAnimationFrame(frame);
+      disposed = true;
+      schedule.dispose();
       resized.disconnect();
       changed.disconnect();
       settled();

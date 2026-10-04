@@ -149,6 +149,8 @@ interface Harness {
   root: FakeNode;
   swaps(): number;
   hide(): void;
+  resize(): void;
+  geometry: { stageWidth: number };
   layer(name: string): FakeNode | undefined;
 }
 
@@ -167,6 +169,8 @@ function harness(options: HarnessOptions = {}): Harness {
   const log: LogEntry[] = [];
   const errors: unknown[] = [];
   let hiddenListener: (() => void) | null = null;
+  let viewportListener: (() => void) | null = null;
+  const geometry = { stageWidth:1287 };
   let swaps = 0;
   const settings: PortalSettings = { look: "sky-light", experience: "sky", portals: "full", reducedMotion: false };
   const kit = {
@@ -182,9 +186,7 @@ function harness(options: HarnessOptions = {}): Harness {
   let front = node("world-front");
   let back = node("world-back");
   const rect = {} as DOMRect;
-  const context = (): PortalContext => ({
-    root: root as unknown as HTMLElement,
-    world: {
+  const world: PortalContext["world"] = {
       slotA: () => front as unknown as HTMLElement,
       slotB: () => back as unknown as HTMLElement,
       swap: () => {
@@ -200,16 +202,20 @@ function harness(options: HarnessOptions = {}): Harness {
       pause: () => undefined,
       resume: () => undefined,
       bitmap: () => null,
-    },
+    };
+  const stageRect = (): DOMRect => ({x:466,y:124,width:geometry.stageWidth,height:898,left:466,top:124,right:466+geometry.stageWidth,bottom:1022,toJSON:() => ({})});
+  const context = (): PortalContext => ({
+    root: root as unknown as HTMLElement,
+    world,
     regions: {
       nav: { parts: [], rect },
-      stage: { parts: [], rect },
+      stage: { parts: [], rect: settings.experience === "horizon" ? stageRect() : rect },
       context: { parts: [], rect },
       chrome: element as unknown as HTMLElement,
     },
     worker: {} as PortalContext["worker"],
     textures: {} as PortalContext["textures"],
-    look: "sky-light",
+    look: settings.look,
     reducedMotion: false,
     viewport: { w: 1440, h: 900, dpr: 1 },
   });
@@ -226,6 +232,7 @@ function harness(options: HarnessOptions = {}): Harness {
         hiddenListener = null;
       };
     },
+    onViewportChange(listener) { viewportListener=listener; return () => { viewportListener=null; }; },
     startTransition: (callback) => callback(),
     request: (req) => req,
     settings: () => settings,
@@ -251,6 +258,8 @@ function harness(options: HarnessOptions = {}): Harness {
     shield,
     root,
     swaps: () => swaps,
+    geometry,
+    resize() { viewportListener?.(); },
     hide() {
       clock.hidden = true;
       hiddenListener?.();
@@ -559,5 +568,41 @@ describe("portal engine: the world", () => {
     await peer.clock.advance(1_000);
     expect(at(peer.log, "navigate:dm-1")).toBeDefined();
     expect(peer.swaps()).toBe(0);
+  });
+});
+
+describe("Horizon sampled cohort invalidation", () => {
+  it("rejects a warm preparation after Members changes region geometry at the same viewport", async () => {
+    const h=harness(); h.settings.experience="horizon"; h.settings.look="horizon-dark";
+    h.engine.prepare(request(h.log,h.clock,"tokyo")); await h.clock.advance(20);
+    h.geometry.stageWidth=985;
+    h.engine.prepare(request(h.log,h.clock,"tokyo")); await h.clock.advance(20);
+    expect(h.log.filter(([event]) => event === "full:prepare")).toHaveLength(2);
+    const finished = h.engine.travel(request(h.log,h.clock,"tokyo"));
+    h.engine.arrive("tokyo");
+    await h.clock.advance(800); await finished;
+    expect(h.log.filter(([event]) => event === "full:prepare")).toHaveLength(2);
+    expect(h.log.filter(([event]) => event === "full:cover")).toHaveLength(1);
+    expect(h.log.filter(([event]) => event === "navigate:tokyo")).toHaveLength(1);
+    expect(h.swaps()).toBe(1);
+  });
+  it("retains a warm preparation when Horizon region geometry and world handle still match", async () => {
+    const h=harness(); h.settings.experience="horizon"; h.settings.look="horizon-dark";
+    h.engine.prepare(request(h.log,h.clock,"tokyo")); await h.clock.advance(20);
+    void h.engine.travel(request(h.log,h.clock,"tokyo")); await h.clock.advance(800);
+    expect(h.log.filter(([event]) => event === "full:prepare")).toHaveLength(1);
+  });
+  it("settles Horizon through its existing hurry cleanup on viewport change, and releases the listener", async () => {
+    const h=harness(); h.settings.experience="horizon"; h.settings.look="horizon-dark";
+    void h.engine.travel(request(h.log,h.clock,"tokyo")); await h.clock.advance(50);
+    h.resize(); await h.clock.advance(5);
+    expect(portalStore.getState().phase).toBe("idle"); expect(h.shield.style.visibility).toBe("hidden");
+    expect(h.log.filter(([event]) => event === "navigate:tokyo")).toHaveLength(1); expect(h.swaps()).toBe(1);
+    const count=h.log.length; h.resize(); await h.clock.advance(5); expect(h.swaps()).toBe(1); expect(h.log.length).toBe(count);
+  });
+  it("does not alter another pack's in-flight timing or listen for its viewport change", async () => {
+    const h=harness(); void h.engine.travel(request(h.log,h.clock,"tokyo")); await h.clock.advance(50);
+    h.resize(); await h.clock.advance(5); expect(portalStore.getState().phase).toBe("cover");
+    expect(at(h.log,"navigate:tokyo")).toBeUndefined(); await h.clock.advance(800);
   });
 });

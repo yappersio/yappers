@@ -34,6 +34,7 @@ import { startTransition } from "react";
 import type { AppearancePortals } from "../../../state/appearance/appearanceSchema";
 import { placesEqual } from "../../../state/appearance/spaceArtStore";
 import { appliedAppearanceStore } from "../../theme/applyAppearance";
+import { portalPreparationKey } from "./portalPreparationKey";
 import type { ExperienceId, LookId } from "../../theme/experiences";
 import {
   registerSwitchGate,
@@ -116,6 +117,8 @@ export interface PortalEngineHost {
   idle(): Promise<void>;
   hidden(): boolean;
   onHidden(listener: () => void): () => void;
+  /** Optional live viewport change signal; Horizon settles a sampled cohort before its layout becomes stale. */
+  onViewportChange?(listener: () => void): () => void;
   startTransition(callback: () => void): void;
   /** The request with its rectangles in zoomed CSS px (design-system 8.8). */
   request(req: PortalRequest): PortalRequest;
@@ -177,6 +180,9 @@ interface PreparedEntry {
   arrivalKey: string;
   variant: PortalVariant;
   viewport: string;
+  world: PortalContext["world"] | null;
+  front: HTMLElement | null;
+  back: HTMLElement | null;
   preparation: Preparation;
 }
 
@@ -193,8 +199,8 @@ interface Session {
 const HURRIED: unique symbol = Symbol("hurried");
 type Hurried = typeof HURRIED;
 
-function viewportKey(ctx: PortalContext): string {
-  return `${ctx.viewport.w}x${ctx.viewport.h}@${ctx.viewport.dpr}:${ctx.look}`;
+function viewportKey(ctx: PortalContext, experience: ExperienceId): string {
+  return portalPreparationKey(ctx.viewport, ctx.look, ctx.regions, experience === "horizon");
 }
 
 /** Every animation the portal may have created: layers, region parts and world slots. */
@@ -330,11 +336,12 @@ export function createPortalEngine(host: PortalEngineHost): PortalEngine {
     preparation.result.then(({ prepared: portal }) => guard(() => portal.dispose()), ignore);
   };
 
-  const takePrepared = (arrivalKey: string, variant: PortalVariant, ctx: PortalContext): Preparation | null => {
+  const takePrepared = (arrivalKey: string, variant: PortalVariant, ctx: PortalContext, experience: ExperienceId): Preparation | null => {
     const entry = prepared;
     prepared = null;
     if (entry === null) return null;
-    if (entry.arrivalKey === arrivalKey && entry.variant === variant && entry.viewport === viewportKey(ctx)) {
+    if (entry.arrivalKey === arrivalKey && entry.variant === variant && entry.viewport === viewportKey(ctx, experience) &&
+      (experience !== "horizon" || (entry.world === ctx.world && entry.front === ctx.world.slotA() && entry.back === ctx.world.slotB()))) {
       return entry.preparation;
     }
     abandon(entry.preparation);
@@ -358,7 +365,7 @@ export function createPortalEngine(host: PortalEngineHost): PortalEngine {
   ): Promise<{ director: PortalDirector; prepared: PreparedPortal; variant: PortalVariant; preparation: Preparation }> => {
     const started = host.now();
     const first =
-      takePrepared(job.arrivalKey, variant, ctx) ??
+      takePrepared(job.arrivalKey, variant, ctx, settings.experience) ??
       startPreparation(job.req, directorFor(job.req, variant, settings, job.options), ctx);
     if (variant === "crossfade") return { ...(await first.result), variant, preparation: first };
     const hit = await within(first.result, PREPARE_WAIT_MS);
@@ -589,9 +596,11 @@ export function createPortalEngine(host: PortalEngineHost): PortalEngine {
       wake(job);
     };
     let stopHidden: () => void = ignore;
+    let stopViewport: () => void = ignore;
     try {
       try {
         stopHidden = host.onHidden(hurry);
+        if (settings.experience === "horizon") stopViewport = host.onViewportChange?.(hurry) ?? ignore;
         if (host.hidden()) hurry();
         const ready = await prepareInTime(job, variant, settings, ctx);
         session.preparation = ready.preparation;
@@ -658,6 +667,7 @@ export function createPortalEngine(host: PortalEngineHost): PortalEngine {
         if (session.committed) await abortFade(ctx, changesWorld);
       } finally {
         stopHidden();
+        stopViewport();
       }
       if (!session.frozen) {
         portalStore.setState({ phase: "settle" });
@@ -746,14 +756,19 @@ export function createPortalEngine(host: PortalEngineHost): PortalEngine {
         queued: false,
       });
       if (variant === "crossfade" || variant === "instant") return;
-      if (prepared !== null && prepared.arrivalKey === req.arrivalKey && prepared.variant === variant) return;
+      const same = prepared !== null && prepared.arrivalKey === req.arrivalKey && prepared.variant === variant;
+      if (same && settings.experience !== "horizon") return;
       const ctx = host.context(settings);
       if (ctx === null) return;
+      if (same && prepared !== null && prepared.viewport === viewportKey(ctx, settings.experience) && prepared.world === ctx.world && prepared.front === ctx.world.slotA() && prepared.back === ctx.world.slotB()) return;
       if (prepared !== null) abandon(prepared.preparation);
       const entry: PreparedEntry = {
         arrivalKey: req.arrivalKey,
         variant,
-        viewport: viewportKey(ctx),
+        viewport: viewportKey(ctx, settings.experience),
+        world: settings.experience === "horizon" ? ctx.world : null,
+        front: settings.experience === "horizon" ? ctx.world.slotA() : null,
+        back: settings.experience === "horizon" ? ctx.world.slotB() : null,
         preparation: startPreparation(req, directorFor(req, variant, settings, {}), ctx),
       };
       entry.preparation.result.catch((error: unknown) => {
@@ -881,6 +896,13 @@ const browserHost: PortalEngineHost = {
     };
     document.addEventListener("visibilitychange", onChange);
     return () => document.removeEventListener("visibilitychange", onChange);
+  },
+  onViewportChange(listener) {
+    const key = () => `${window.innerWidth}x${window.innerHeight}@${window.devicePixelRatio}:${rootZoom()}`;
+    let previous = key();
+    const resized = () => { const next = key(); if (next !== previous) { previous = next; listener(); } };
+    window.addEventListener("resize", resized);
+    return () => window.removeEventListener("resize", resized);
   },
   startTransition,
   request(req) {

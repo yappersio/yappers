@@ -37,6 +37,7 @@ import { isShort, widthClass } from "../../shared/theme/breakpoints";
 import { registerDefaultDecor, useDecor, type DeviceState } from "../../shared/theme/decorSlots";
 import type { WorldHandle } from "../../shared/theme/themePack";
 import { portalStore, setPortalRegions } from "../../shared/ui/portal/portalStore";
+import { portalNavTargets } from "./portalNavTargets";
 import { registerPortalWorld } from "../../shared/ui/portal/worldSlots";
 import type { HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
 import { useHomePlace, useSpaceArt, type PlaceRef } from "../../state/appearance/spaceArtStore";
@@ -670,7 +671,11 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
     const chrome =
       frames.current.get("chrome") ?? root.current?.querySelector<HTMLElement>('[data-region="banner"]') ?? null;
     if (stageElement === null || contextElement === null || chrome === null) return;
-    setPortalRegions({ nav: [...parts, ...navFrames.current], stage: stageElement, context: contextElement, chrome });
+    const box = parts.map((part) => part.closest<HTMLElement>('[data-scope="shell"][data-part="nav"]'))
+      .find((part) => part?.isConnected) ?? null;
+    const navTargets = portalNavTargets([...parts, ...navFrames.current], box?.isConnected ? box : null,
+      appliedAppearanceStore.getState().effective.experience === "horizon");
+    setPortalRegions({ nav: navTargets, stage: stageElement, context: contextElement, chrome });
     // The refs are stable; only the registered frames change what is published.
   }, []);
 
