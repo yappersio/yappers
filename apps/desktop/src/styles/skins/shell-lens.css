@@ -398,6 +398,11 @@
     margin-inline-end: 6px;
   }
 
+  /* The compact band gives unused status width to Dock, beside the current state. */
+  [data-layout="lens"] .hub-scope-status-pill.hub-part-sizer {
+    display: none;
+  }
+
   [data-layout="lens"] .hub-scope-status-pill:is(.hub-part-root, .hub-part-sizer) {
     gap: 7px;
     height: 28px;
