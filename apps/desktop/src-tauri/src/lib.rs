@@ -230,6 +230,7 @@ pub fn run() {
             scoped_commands::scoped_unpin_message,
             scoped_commands::scoped_pinned_messages,
             scoped_commands::scoped_space_presence,
+            scoped_commands::contact_presence,
             scoped_commands::scoped_set_typing,
             scoped_commands::scoped_channel_typers,
             scoped_commands::get_presence_settings,

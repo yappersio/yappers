@@ -1,3 +1,4 @@
+import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { Ban, Check, EyeOff, MessageCircle, Undo2 } from "lucide-react";
 import { useNavigate } from "react-router";
 
@@ -36,6 +37,8 @@ export function PersonCard({
   const text = messages.people;
   const navigate = useNavigate();
   const name = contactDisplayName(contact, useKnownMemberNames());
+  const presenceOf = usePersonPresenceLookup(accountId);
+  const shown = presenceOf(contact.accountId, contact.profile?.status ?? null);
   const about = contact.profile?.about ?? null;
   const busy =
     relationship.contactAccountId === contact.accountId &&
@@ -52,7 +55,7 @@ export function PersonCard({
       <div data-scope="person-card" data-part="identity"
         className="hub-has-scope hub-scope-person-card hub-has-part hub-part-identity"
       >
-        <HubAvatar seed={contact.accountId} name={name} size="2xl" standalone={false} />
+        <HubAvatar seed={contact.accountId} name={name} presence={contact.state === "accepted" ? shown.dot : null} size="2xl" standalone={false} />
         <h3
           id="person-card-name"
           data-scope="person-card"
@@ -63,11 +66,11 @@ export function PersonCard({
         >
           {name}
         </h3>
-        {contact.state === "accepted" && contact.profile?.status !== null && contact.profile?.status !== undefined && contact.profile.status.length > 0 && (
+        {contact.state === "accepted" && shown.label.length > 0 && (
           <p data-scope="person-card" data-part="status" data-type="caption" dir="auto"
             className="hub-has-scope hub-scope-person-card hub-has-part hub-part-status"
           >
-            {contact.profile.status}
+            {shown.label}
           </p>
         )}
       </div>

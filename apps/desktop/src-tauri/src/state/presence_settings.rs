@@ -378,6 +378,140 @@ fn scoped_peer_link_dto(link: ScopedPeerLink) -> ScopedPeerLinkDto {
     }
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactPresenceResponse {
+    account_id: String,
+    local_device_id: String,
+    local_device_generation: u32,
+    captured_at_ms: u64,
+    partial: bool,
+    people: Vec<ContactPresenceDto>,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ContactPresenceDto {
+    account_id: String,
+    state: &'static str,
+    hidden: bool,
+    last_seen_ms: Option<u64>,
+}
+
+impl DesktopState {
+    /// Local read of current accepted contacts and existing signed visible Space evidence.
+    pub async fn contact_presence(&self) -> Result<ContactPresenceResponse, DesktopStateError> {
+        let _operation = self.operations.lock().await;
+        let super::StartupAccount::Ready(identity) = self.ready_account()? else {
+            return Err(DesktopStateError::FriendNetworkUnavailable);
+        };
+        let context = super::NetworkOperationContext {
+            session_id: self.session_id,
+            network_generation: self.network_generation_value.load(Ordering::Acquire),
+            identity,
+        };
+        let captured_at_ms = now_ms()?.min(9_007_199_254_740_991);
+        let projection = self
+            .app
+            .project_ready_account(identity.account_id(), captured_at_ms)
+            .map_err(|error| DesktopStateError::AccountProjection(Box::new(error)))?;
+        let wanted: Vec<_> = projection
+            .account
+            .contacts
+            .iter()
+            .filter(|contact| contact.state == hub_app::AccountContactState::Accepted)
+            .map(|contact| contact.account_id)
+            .collect();
+        let (rows, partial) = self
+            .app
+            .scoped_rooms()
+            .contact_visible_presence(&wanted)
+            .map_err(map_scoped_projection_error)?;
+        let activity = self
+            .app
+            .activity()
+            .history_page(identity.account_id(), None, 100)
+            .map_err(|_| DesktopStateError::ActivityProjection)?;
+        let confirmed = confirmed_local_contacts(
+            &activity.items,
+            identity.device_id(),
+            identity.device_generation(),
+            &wanted,
+        );
+        if !self.network_operation_is_current(context) {
+            return Err(DesktopStateError::FriendNetworkUnavailable);
+        }
+        Ok(ContactPresenceResponse {
+            account_id: encode_id(identity.account_id().as_bytes()),
+            local_device_id: encode_id(identity.device_id().as_bytes()),
+            local_device_generation: identity.device_generation(),
+            captured_at_ms,
+            partial,
+            people: rows
+                .into_iter()
+                .map(|row| {
+                    let state = if row.online {
+                        "online"
+                    } else if row.hidden || row.visibility_known {
+                        "offline"
+                    } else {
+                        "unknown"
+                    };
+                    // HIDDEN and unknown DM-only visibility never borrow activity evidence.
+                    let last_seen_ms = if row.hidden || !row.visibility_known || row.online {
+                        None
+                    } else {
+                        row.last_seen_ms
+                            .into_iter()
+                            .chain(confirmed.get(&row.account_id).copied())
+                            .max()
+                    };
+                    ContactPresenceDto {
+                        account_id: encode_id(row.account_id.as_bytes()),
+                        state,
+                        hidden: row.hidden,
+                        last_seen_ms: last_seen_ms.map(|seen| seen.min(9_007_199_254_740_991)),
+                    }
+                })
+                .collect(),
+        })
+    }
+}
+
+fn confirmed_local_contacts(
+    items: &[hub_app::NetworkActivityItem],
+    observer: hub_core::ids::DeviceId,
+    generation: u32,
+    wanted: &[hub_core::ids::AccountId],
+) -> std::collections::BTreeMap<hub_core::ids::AccountId, u64> {
+    let mut confirmed = std::collections::BTreeMap::new();
+    for item in items {
+        if item.author_device_id != observer
+            || item.author_device_generation != generation
+            || !wanted.contains(&item.peer_account)
+        {
+            continue;
+        }
+        let seen = match (item.direction, item.state) {
+            (
+                hub_core::wire::ActivityDirection::RECEIVED,
+                hub_app::NetworkActivityState::Received,
+            ) => Some(item.created_at_ms),
+            (hub_core::wire::ActivityDirection::SENT, hub_app::NetworkActivityState::Received) => {
+                item.local_delivery
+                    .and_then(|delivery| delivery.terminal_at_ms)
+            }
+            _ => None,
+        };
+        if let Some(seen) = seen {
+            confirmed
+                .entry(item.peer_account)
+                .and_modify(|last: &mut u64| *last = (*last).max(seen))
+                .or_insert(seen);
+        }
+    }
+    confirmed
+}
+
 #[cfg(test)]
 mod tests {
     use hub_core::ids::{AccountId, RoomChannelId, RoomId};
@@ -691,5 +825,76 @@ mod tests {
         let malformed = state.scoped_channel_typers("space".to_owned(), channel_id.clone());
         assert!(malformed.is_err());
         assert!(state.scoped_channel_typers(space_id, channel_id).is_err());
+    }
+}
+
+#[cfg(test)]
+mod contact_observation_tests {
+    use super::*;
+    use hub_core::ids::{AccountId, DeliveryId, DeviceId, OperationId, PacketId};
+    fn item() -> hub_app::NetworkActivityItem {
+        hub_app::NetworkActivityItem {
+            operation_id: OperationId::from_bytes([1; 32]),
+            author_device_id: DeviceId::from_bytes([2; 32]),
+            author_device_generation: 1,
+            direction: hub_core::wire::ActivityDirection::SENT,
+            peer_account: AccountId::from_bytes([3; 32]),
+            delivery_id: DeliveryId::from_bytes([4; 16]),
+            packet_id: PacketId::from_bytes([5; 32]),
+            delivery_revision: 0,
+            packet_kind: hub_core::wire::PacketKind::GENERIC,
+            content_type: hub_core::wire::ContentType::new("text/plain".to_owned()).unwrap(),
+            byte_count: 1,
+            created_at_ms: 999_999,
+            state: hub_app::NetworkActivityState::Received,
+            reason: hub_app::NetworkActivityReason::None,
+            local_delivery: Some(hub_app::LocalDeliveryDetails {
+                attempt_count: 1,
+                last_attempt_at_ms: Some(100),
+                next_retry_at_ms: None,
+                terminal_at_ms: Some(200),
+            }),
+        }
+    }
+    #[test]
+    fn confirmed_delivery_uses_local_terminal_time_never_authored_creation_or_failed_attempt() {
+        let sent = item();
+        let mut failed = item();
+        failed.state = hub_app::NetworkActivityState::Failed;
+        failed.local_delivery.as_mut().unwrap().terminal_at_ms = Some(900);
+        let mut unconfirmed = item();
+        unconfirmed.state = hub_app::NetworkActivityState::Sent;
+        unconfirmed.local_delivery.as_mut().unwrap().terminal_at_ms = Some(8000);
+        let result = confirmed_local_contacts(
+            &[sent.clone(), failed, unconfirmed],
+            sent.author_device_id,
+            1,
+            &[sent.peer_account],
+        );
+        assert_eq!(result.get(&sent.peer_account), Some(&200));
+    }
+    #[test]
+    fn own_received_receipt_can_supply_time_but_wrong_actor_generation_and_peer_cannot() {
+        let mut received = item();
+        received.direction = hub_core::wire::ActivityDirection::RECEIVED;
+        received.state = hub_app::NetworkActivityState::Received;
+        received.created_at_ms = 300;
+        let mut sibling = received.clone();
+        sibling.author_device_id = DeviceId::from_bytes([9; 32]);
+        sibling.created_at_ms = 900;
+        let mut retired = received.clone();
+        retired.author_device_generation = 2;
+        retired.created_at_ms = 1000;
+        let mut other = received.clone();
+        other.peer_account = AccountId::from_bytes([8; 32]);
+        other.created_at_ms = 2000;
+        let result = confirmed_local_contacts(
+            &[received.clone(), sibling, retired, other],
+            received.author_device_id,
+            1,
+            &[received.peer_account],
+        );
+        assert_eq!(result.len(), 1);
+        assert_eq!(result.get(&received.peer_account), Some(&300));
     }
 }

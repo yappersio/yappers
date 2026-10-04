@@ -1,3 +1,5 @@
+import { personPresenceLabel } from "../../shared/presence/personPresence";
+import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { anatomyProps } from "../../shared/ui/anatomy";
 import {
   Ban,
@@ -31,7 +33,7 @@ import {
 import { ScopedMemberHeldRoles, ScopedMemberRolesControl } from "./ScopedMemberRolesControl";
 import { ScopedRoleBadge, roleNameStyle, useRoleColor } from "./ScopedRoleName";
 import { memberRelationActions, type MemberRelation, type MemberRelationAction } from "./memberRelation";
-import { lastSeenAgo, MEMBER_ROLE_CHIP_HEIGHT, type MemberView } from "./memberSections";
+import { MEMBER_ROLE_CHIP_HEIGHT, type MemberView } from "./memberSections";
 import type { ScopedModerationTarget } from "./scopedModerationActions";
 import {
   canManageScopedMemberRoles,
@@ -40,21 +42,10 @@ import {
 } from "./scopedRoleModel";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 
-const relativeTimes = new Map<string, Intl.RelativeTimeFormat>();
-
-/** "2 hours ago", "yesterday": one formatter per locale, made once. */
-function relativeTime(locale: string): Intl.RelativeTimeFormat {
-  let format = relativeTimes.get(locale);
-  if (format === undefined) {
-    format = new Intl.RelativeTimeFormat(locale, { numeric: "auto", style: "long" });
-    relativeTimes.set(locale, format);
-  }
-  return format;
-}
-
 /** What every row of one panel shares: the Space, the reader's standing and the calls rows make. */
 export interface MemberRowContext {
   spaceId: string;
+  readerAccountId?: string | null;
   standing: ScopedLocalStanding;
   /** The reader's moderation standing; `null` until known (no row offers anything before). */
   moderation: ScopedSpaceModeration | null;
@@ -122,6 +113,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
   const { messages, localeTag } = useI18n();
   const text = messages.scopedSpaces;
   const admin = messages.spaceAdmin;
+  const presenceOf = usePersonPresenceLookup(context.readerAccountId);
   const register = context.register;
   const ref = useCallback((element: HTMLElement | null) => register(itemKey, element), [itemKey, register]);
   const [menu, setMenu] = useState<{
@@ -141,15 +133,13 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
   let status = "";
   if (view.isLocal) {
     status = context.hidingSelf ? admin.thisDeviceHidden : admin.thisDevice;
-  } else if (view.presence === "online") {
-    status = admin.online;
-  } else if (view.presence === "offline") {
-    if (view.lastSeenMs === null) status = admin.offline;
-    else {
-      const ago = lastSeenAgo(context.nowMs, view.lastSeenMs);
-      status = ago === "now" ? admin.lastSeenNow : admin.lastSeen(relativeTime(localeTag).format(-ago.value, ago.unit));
-    }
+  } else {
+    const friend = context.relationOf(view.accountId) === "accepted" ? presenceOf(view.accountId) : null;
+    const scoped = view.presence === "unknown" ? null : { state: view.presence, hidden: false, lastSeenMs: view.lastSeenMs };
+    const evidence = friend?.presence !== null && friend?.presence !== undefined && friend.presence.state !== "unknown" ? friend.presence : scoped;
+    if (evidence !== null) status = personPresenceLabel(evidence, friend?.chosenStatus ?? null, context.nowMs, localeTag, admin).label;
   }
+
   const path = view.path === "direct" || view.path === "relayed" ? view.path : null;
   const tabIndex = tabbable ? 0 : -1;
 

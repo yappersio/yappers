@@ -1416,3 +1416,5 @@ pub(crate) use dm_attachment_maintenance_runtime::{
     DmAttachmentMaintenanceRuntime, DmAttachmentMaintenanceRuntimeConfig,
     DmAttachmentMaintenanceRuntimeError,
 };
+
+pub use scoped_room::ScopedContactPresence;

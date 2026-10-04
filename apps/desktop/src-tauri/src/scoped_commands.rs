@@ -370,3 +370,10 @@ pub async fn scoped_pinned_messages(
         .await
         .map_err(Into::into)
 }
+
+#[tauri::command]
+pub async fn contact_presence(
+    state: State<'_, DesktopState>,
+) -> Result<crate::state::ContactPresenceResponse, CommandError> {
+    state.contact_presence().await.map_err(Into::into)
+}

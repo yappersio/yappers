@@ -1,3 +1,4 @@
+import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Ban,
@@ -188,6 +189,7 @@ export function ContactSection({
   searchResult?: boolean;
 }) {
   const { messages } = useI18n();
+  const presenceOf = usePersonPresenceLookup(messageOwnerAccountId);
   const memberNames = useKnownMemberNames();
   const windowed = contacts.length > LIST_ANIMATE_MAX;
   const listRef = useRef<HTMLUListElement>(null);
@@ -338,6 +340,7 @@ export function ContactSection({
           };
       }
     });
+    const shown = presenceOf(contact.accountId, contact.profile?.status ?? null);
     const content = (
       <>
         {highlightedContactId === contact.accountId &&
@@ -346,7 +349,7 @@ export function ContactSection({
         "data-part": "highlight",
         "aria-hidden": "true",
       })} /> : <RowHighlight />)}
-        <HubAvatar seed={contact.accountId} name={displayName} size="lg" standalone={false} />
+        <HubAvatar seed={contact.accountId} name={displayName} size="lg" standalone={false} presence={contact.state === "accepted" ? shown.dot : null} />
         <span {...anatomyProps("span", {
         "data-scope": "person-row",
         "data-part": "copy",
@@ -359,6 +362,7 @@ export function ContactSection({
             <strong>{displayName}</strong>
             {duplicateNameAccountIds.has(contact.accountId) && <code>{shortId(contact.accountId)}</code>}
           </span>
+          {contact.state === "accepted" && (!showProfileDetails || contact.profile?.about === null || contact.profile?.about === undefined) && <span {...anatomyProps("span", { "data-scope": "person-row", "data-part": "presence", "data-type": "caption" })}>{shown.label}</span>}
           {showProfileDetails && contact.profile?.about !== null && contact.profile?.about !== undefined && (
             <span {...anatomyProps("span", {
         "data-scope": "person-row",
@@ -366,7 +370,7 @@ export function ContactSection({
         "data-type": "caption",
         "dir": "auto",
       })} >
-              {contact.profile.about}
+              {contact.state === "accepted" ? `${shown.label}${contact.profile.about.length > 0 ? ` · ${contact.profile.about}` : ""}` : contact.profile.about}
             </span>
           )}
         </span>

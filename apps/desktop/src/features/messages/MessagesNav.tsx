@@ -1,3 +1,4 @@
+import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { anatomyProps } from "../../shared/ui/anatomy";
 import {
   ChevronDown,
@@ -106,6 +107,7 @@ export function MessagesNav({
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.messages;
+  const presenceOf = usePersonPresenceLookup(accountId);
   const [query, setQuery] = useState("");
   const peerTravel = usePeerTravel();
   const pinned = useMemo(() => pinnedContactIds(document), [document]);
@@ -185,7 +187,8 @@ export function MessagesNav({
             <ul data-scope="messages-nav" data-part="list" aria-labelledby="messages-nav-direct" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-list">
               {entries.map((entry) => {
                 const current = entry.contact.accountId === activePeer;
-                const status = entry.contact.profile?.status ?? null;
+                const shown = presenceOf(entry.contact.accountId, entry.contact.profile?.status ?? null);
+                const status = shown.label;
                 return (
                   <li key={entry.contact.accountId} data-scope="messages-nav" data-part="item" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-item">
                     <Link
@@ -200,7 +203,7 @@ export function MessagesNav({
                       onClick={(event) => openPerson(event, entry.contact.accountId)} className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-root"
                     >
                       <span data-scope="nav-item" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-icon">
-                        <HubAvatar seed={entry.contact.accountId} name={entry.name} size="lg" standalone={false} />
+                        <HubAvatar seed={entry.contact.accountId} name={entry.name} size="lg" standalone={false} presence={shown.dot} />
                       </span>
                       <span data-scope="nav-item" data-part="label" data-type="nav-item" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-label">
                         <span data-scope="messages-nav" data-part="name" lang={userTextLang(entry.name)} className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-name">

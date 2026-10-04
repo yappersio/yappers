@@ -1342,3 +1342,214 @@ async fn a_blocked_member_reads_as_hiding_its_status() {
     let _ = joiner_session.stop().await;
     let _ = owner_session.stop().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn contact_presence_new_incarnation_survives_an_inactive_shared_room_tombstone() {
+    let owner = TestAccount::create("c13-cross-room-owner").await;
+    let member = TestAccount::create("c13-cross-room-member").await;
+    let inactive = space_with_members(&owner, &[&member], 1000);
+    let active = space_with_members(&owner, &[&member], 3000);
+    let network = MemoryNetwork::new();
+    let mut old_peer = ManualPeer::connect(&network, &member, &owner, inactive, (71, 72)).await;
+    let hidden_at = presence_now_ms().saturating_sub(10);
+    let hidden = signed_state(
+        &member,
+        inactive,
+        2,
+        PresenceFlags::OFFLINE | PresenceFlags::HIDDEN,
+        hidden_at,
+    );
+    old_peer
+        .start(presence_states(inactive, vec![hidden]))
+        .await;
+    assert!(
+        eventually(LIVE_BOUND, || stored_row(
+            &owner,
+            inactive,
+            member.account_id()
+        )
+        .is_some_and(|row| row
+            .state
+            .unsigned
+            .flags
+            .contains(PresenceFlags::HIDDEN)))
+        .await
+    );
+    old_peer.stop().await;
+    settle().await;
+
+    let mut live_peer = ManualPeer::connect(&network, &member, &owner, active, (73, 74)).await;
+    let mut unsigned =
+        signed_state(&member, active, 1, PresenceFlags::NONE, presence_now_ms()).unsigned;
+    unsigned.incarnation = PresenceIncarnation::from_bytes([8; 16]);
+    let visible = member
+        .device
+        .sign_presence_state(unsigned)
+        .expect("sign genuinely new incarnation");
+    live_peer
+        .start(presence_states(active, vec![visible]))
+        .await;
+    assert!(
+        eventually(LIVE_BOUND, || shows_online(
+            &owner,
+            active,
+            member.account_id()
+        ))
+        .await
+    );
+    let read = || {
+        owner
+            .app
+            .scoped_rooms()
+            .contact_visible_presence(&[member.account_id()])
+            .unwrap()
+            .0
+            .remove(0)
+    };
+    assert!(
+        read().online,
+        "old inactive-room HIDDEN cannot hide a later device incarnation"
+    );
+    assert!(!read().hidden);
+    assert!(
+        stored_row(&owner, inactive, member.account_id())
+            .unwrap()
+            .state
+            .unsigned
+            .flags
+            .contains(PresenceFlags::HIDDEN),
+        "read-side aggregate does not rewrite a stored room tombstone"
+    );
+
+    // A real newer privacy state in the active room still suppresses the earlier visible state.
+    let hidden = member
+        .device
+        .sign_presence_state(PresenceStateUnsigned {
+            flags: PresenceFlags::OFFLINE | PresenceFlags::HIDDEN,
+            sequence: 2,
+            created_at_ms: presence_now_ms(),
+            ..visible.unsigned
+        })
+        .unwrap();
+    live_peer.write(presence_states(active, vec![hidden])).await;
+    assert!(eventually(LIVE_BOUND, || read().hidden).await);
+    let hidden = read();
+    assert!(!hidden.online);
+    assert_eq!(hidden.last_seen_ms, None);
+    live_peer.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn contact_presence_rechecks_current_device_generation_and_signature_of_loaded_evidence() {
+    let owner = TestAccount::create("c13-current-authority-owner").await;
+    let member = TestAccount::create("c13-current-authority-member").await;
+    let stale_generation_room = space_with_members(&owner, &[&member], 1000);
+    let forged_room = space_with_members(&owner, &[&member], 3000);
+    let at = presence_now_ms().saturating_sub(5);
+    let valid = signed_state(
+        &member,
+        stale_generation_room,
+        1,
+        PresenceFlags::OFFLINE,
+        at,
+    );
+    // An actual non-current generation bundle owns the signature. The production signer must
+    // never be asked to label the current bundle as another generation.
+    struct NextGenerationEntropy {
+        device_id: [u8; 32],
+        identity_filled: bool,
+    }
+    impl hub_crypto::EntropySource for NextGenerationEntropy {
+        fn fill(&mut self, bytes: &mut [u8]) -> Result<(), hub_crypto::EntropyError> {
+            if self.identity_filled {
+                bytes.fill(0x53);
+            } else {
+                bytes.copy_from_slice(&self.device_id);
+                self.identity_filled = true;
+            }
+            Ok(())
+        }
+    }
+    let non_current = DeviceKeyBundle::generate(
+        member
+            .device
+            .generation()
+            .checked_add(1)
+            .expect("next fixture generation"),
+        &mut NextGenerationEntropy {
+            device_id: *member.device.device_id().as_bytes(),
+            identity_filled: false,
+        },
+    )
+    .expect("generate an owned non-current device generation");
+    assert_eq!(non_current.device_id(), member.device.device_id());
+    let current_authority = member
+        .app
+        .scoped_rooms()
+        .local_account_authority(stale_generation_room)
+        .expect("current member authority");
+    let active = current_authority
+        .current_manifest()
+        .id_body
+        .active_devices
+        .as_slice();
+    assert!(
+        active
+            .iter()
+            .any(|entry| entry.device_id == non_current.device_id()
+                && entry.device_generation == member.device.generation())
+    );
+    assert!(
+        !active
+            .iter()
+            .any(|entry| entry.device_id == non_current.device_id()
+                && entry.device_generation == non_current.generation())
+    );
+    let wrong_generation = non_current
+        .sign_presence_state(PresenceStateUnsigned {
+            device_id: non_current.device_id(),
+            device_generation: non_current.generation(),
+            ..valid.unsigned
+        })
+        .expect("sign with the real non-current bundle identity");
+    hub_crypto::verify_presence_state_signature(
+        non_current.signing_key().public_key(),
+        &wrong_generation,
+    )
+    .expect("non-current evidence has a valid cryptographic signature");
+    let mut forged = signed_state(&member, forged_room, 1, PresenceFlags::OFFLINE, at);
+    hub_crypto::verify_presence_state_signature(member.device.signing_key().public_key(), &forged)
+        .expect("current-generation negative starts from valid signed evidence");
+    forged.device_signature = Ed25519Signature::from_bytes([9; 64]);
+    assert!(
+        hub_crypto::verify_presence_state_signature(
+            member.device.signing_key().public_key(),
+            &forged
+        )
+        .is_err()
+    );
+    owner
+        .app
+        .store()
+        .put_room_scoped_last_seen(&[
+            RoomScopedLastSeen {
+                state: wrong_generation,
+                last_seen_ms: at,
+            },
+            RoomScopedLastSeen {
+                state: forged,
+                last_seen_ms: at,
+            },
+        ])
+        .unwrap();
+    let (mut rows, partial) = owner
+        .app
+        .scoped_rooms()
+        .contact_visible_presence(&[member.account_id()])
+        .unwrap();
+    assert!(!partial);
+    let row = rows.remove(0);
+    assert!(!row.online);
+    assert!(!row.visibility_known);
+    assert_eq!(row.last_seen_ms, None);
+}

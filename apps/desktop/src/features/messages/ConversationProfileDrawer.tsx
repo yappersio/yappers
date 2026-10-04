@@ -1,3 +1,4 @@
+import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { Ban, Eraser, X } from "lucide-react";
 import { useNavigate } from "react-router";
 
@@ -53,6 +54,7 @@ export function ConversationProfileDrawer({
   const navigate = useNavigate();
   const confirm = useConfirm();
   const openModal = useUtilityStore((state) => state.openModal);
+  const presenceOf = usePersonPresenceLookup(accountId);
   const valid =
     contact !== null &&
     contact.state === "accepted" &&
@@ -104,6 +106,7 @@ export function ConversationProfileDrawer({
   const current = contact;
   const profile = projectConversationProfile(current);
   const name = profile.displayName ?? shortId(profile.accountId);
+  const shown = presenceOf(current.accountId, profile.status);
 
   async function block() {
     const answer = await confirm(
@@ -150,7 +153,7 @@ export function ConversationProfileDrawer({
       <div data-scope="messages-profile" data-part="identity"
         className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-identity"
       >
-        <HubAvatar seed={profile.accountId} name={name} size="2xl" standalone={false} />
+        <HubAvatar seed={profile.accountId} name={name} presence={shown.dot} size="2xl" standalone={false} />
         <h3
           id="conversation-profile-title"
           data-scope="messages-profile"
@@ -161,11 +164,11 @@ export function ConversationProfileDrawer({
         >
           {name}
         </h3>
-        {profile.status !== null && profile.status.length > 0 && (
+        {shown.label.length > 0 && (
           <p data-scope="messages-profile" data-part="status" data-type="caption" dir="auto"
             className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-status"
           >
-            {profile.status}
+            {shown.label}
           </p>
         )}
       </div>

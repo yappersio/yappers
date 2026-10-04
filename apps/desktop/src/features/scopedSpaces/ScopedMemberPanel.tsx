@@ -1,3 +1,5 @@
+import { createMemberPersonPresenceProjection } from "./memberPersonPresence";
+import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { ChevronDown, RefreshCw, Search, ShieldCheck, TriangleAlert, UserPlus, X, Zap } from "lucide-react";
 import { useCallback, useId, useMemo, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
@@ -168,10 +170,12 @@ export function ScopedMemberPanel({
   );
 
   const viewsOf = useMemo(() => createMemberViewCache(), []);
+  const personPresenceOf = usePersonPresenceLookup(accountId);
+  const projectPeoplePresence = useMemo(() => createMemberPersonPresenceProjection(), []);
   const views = useMemo(
     () =>
-      viewsOf(members, presence, naming, roles),
-    [members, naming, presence, roles, viewsOf],
+      projectPeoplePresence(viewsOf(members, presence, naming, roles), peer => personPresenceOf(peer).presence),
+    [members, naming, presence, roles, viewsOf, personPresenceOf, projectPeoplePresence],
   );
   const tally = useMemo(() => memberTally(views), [views]);
   const showPeersNote = usePeersPending(views);
@@ -190,7 +194,7 @@ export function ScopedMemberPanel({
   }, [collapsed, dialect.grouping, finding, localeTag, query, roles, views]);
 
   // Presence changes re-render with a fresh clock for "last seen".
-  const nowMs = useMemo(() => Date.now(), [presence]);
+  const nowMs = useMemo(() => Date.now(), [presence, personPresenceOf]);
   const localAdmin = members.some((member) => member.isLocal && member.isAdmin);
   const standing = useMemo<ScopedLocalStanding>(
     () => ({ isOwner, isAdmin: localAdmin, permissions }),
@@ -203,6 +207,7 @@ export function ScopedMemberPanel({
   const context = useMemo<Omit<MemberRowContext, "register">>(
     () => ({
       spaceId,
+      readerAccountId: accountId,
       standing,
       moderation,
       rolesEntry,
@@ -216,6 +221,7 @@ export function ScopedMemberPanel({
       sendingFriendRequests: relation.sending,
     }),
     [
+      accountId,
       moderate,
       moderation,
       nowMs,

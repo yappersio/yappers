@@ -259,6 +259,7 @@ mod space_directory;
 // states held in memory and forwarded over the Space's sessions -- and the
 // link this device holds with them.
 mod space_presence;
+pub use space_presence::ScopedContactPresence;
 #[cfg(test)]
 mod space_presence_tests;
 // ADR 0055 plan slice S34d, owner decisions 29, 32 and 33: the sweep that

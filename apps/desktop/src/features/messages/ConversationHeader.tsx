@@ -1,3 +1,4 @@
+import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { Eraser, Images, MoreHorizontal, Paintbrush } from "lucide-react";
 import { useRef, type Ref } from "react";
 
@@ -47,7 +48,9 @@ export function ConversationHeader({
   const openModal = useUtilityStore((state) => state.openModal);
   const moreTool = useRef<HTMLSpanElement>(null);
   const name = contact.profile?.displayName ?? shortId(contact.accountId);
-  const status = contact.profile?.status ?? null;
+  const presenceOf = usePersonPresenceLookup(accountId);
+  const shown = presenceOf(contact.accountId, contact.profile?.status ?? null);
+  const status = shown.label;
 
   return (
     <div data-scope="messages-header" data-part="root" data-view="classic"
@@ -71,7 +74,7 @@ export function ConversationHeader({
         onClick={(event) => onShowProfile(event.currentTarget)}
         className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-person"
       >
-        <HubAvatar seed={contact.accountId} name={name} size="lg" standalone={false} />
+        <HubAvatar seed={contact.accountId} name={name} presence={shown.dot} size="lg" standalone={false} />
         <span data-scope="messages-header" data-part="person-copy"
           className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-person-copy"
         >

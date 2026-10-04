@@ -56,8 +56,63 @@ const SCRIPT_LENGTH = SCRIPT_ON_FRAMES + SCRIPT_OFF_FRAMES;
 
 export function presenceHandlers(context) {
   const { state } = context;
+  // Controlled visual fixture only: these rows are not signed network observations.
+  // A changed/invalid fixture reader drops the previous reader's controls, including A -> B -> A.
+  const hiddenContacts = new Map();
+  let readerBinding = null;
+  function presenceReader() {
+    const reader = context.world.snapshot.account;
+    if (reader.state !== "ready" || reader.accountId !== context.localAccountId() ||
+        reader.deviceId !== context.localDeviceId() || !Number.isSafeInteger(reader.deviceGeneration) ||
+        reader.deviceGeneration < 1 || reader.deviceGeneration > 0xffffffff) {
+      hiddenContacts.clear(); readerBinding = null;
+      refuse("friend_network_unavailable");
+    }
+    const binding = JSON.stringify([reader.accountId, reader.deviceId, reader.deviceGeneration]);
+    if (binding !== readerBinding) { hiddenContacts.clear(); readerBinding = binding; }
+    return reader;
+  }
 
   return {
+    // Exact contactPresenceBridge DTO, with no chosen-status or physical-link fallback.
+    contact_presence() {
+      const reader = presenceReader();
+      const accepted = reader.contacts.filter((contact) => contact.state === "accepted" && contact.accountId !== reader.accountId);
+      const partial = accepted.length > 1024 || state.spaces.length > 32;
+      const shared = state.spaces.slice(0, 32).filter((space) =>
+        space.members.some((member) => member.accountId === reader.accountId));
+      return {
+        accountId: reader.accountId, localDeviceId: reader.deviceId,
+        localDeviceGeneration: reader.deviceGeneration, capturedAtMs: Date.now(), partial,
+        people: accepted.slice(0, 1024).map((contact) => {
+          const rows = shared.flatMap((space) => {
+            const member = space.members.find((member) => member.accountId === contact.accountId);
+            return member === undefined ? [] : [spacePresenceMember(space, member, reader.accountId, state.voice)];
+          });
+          const hidden = hiddenContacts.get(contact.accountId) === true;
+          const online = !partial && !hidden && rows.some((row) => row.online);
+          const known = !partial && rows.length > 0;
+          const seen = rows.flatMap((row) => row.lastSeenMs === null ? [] : [row.lastSeenMs]);
+          return { accountId: contact.accountId, state: online ? "online" : hidden || known ? "offline" : "unknown",
+            hidden, lastSeenMs: !online && !hidden && known && seen.length > 0 ? Math.max(...seen) : null };
+        }),
+      };
+    },
+    // Explicit QA-only privacy control. Rendering this is not a signature/receipt proof.
+    preview_set_contact_hidden(args) {
+      const reader = presenceReader();
+      if (args.readerAccountId !== reader.accountId || args.readerDeviceId !== reader.deviceId ||
+          args.readerDeviceGeneration !== reader.deviceGeneration || typeof args.hidden !== "boolean") {
+        refuse("scoped_invalid_input");
+      }
+      const accepted = reader.contacts.find((contact) => contact.accountId === args.accountId && contact.state === "accepted");
+      if (accepted === undefined || accepted.accountId === reader.accountId) refuse("scoped_rejected");
+      if (args.hidden) {
+        if (!hiddenContacts.has(args.accountId) && hiddenContacts.size >= 1024) refuse("scoped_rejected");
+        hiddenContacts.set(args.accountId, true);
+      } else hiddenContacts.delete(args.accountId);
+      return null;
+    },
     scoped_space_presence(args) {
       const space = context.memberSpace(args.spaceId);
       const local = context.localAccountId();
@@ -76,6 +131,7 @@ export function presenceHandlers(context) {
       if (space.presence === null) refuse("scoped_rejected");
       space.presence.people[args.accountId] = {
         online: args.online === true,
+        ...(Number.isFinite(args.seenMinutes) && args.seenMinutes >= 0 ? { seenMinutes: args.seenMinutes } : {}),
         link: args.online === true && args.link ? { ...args.link } : null,
       };
       context.invalidate(scope.spacePresence(space.spaceId));

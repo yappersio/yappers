@@ -117,7 +117,9 @@ use mailbox_settings::DesktopMailboxSettings;
 pub use mailbox_settings::{MailboxSetting, MailboxSettingsResponse, MailboxTestResponse};
 mod presence_settings;
 use presence_settings::DesktopPresenceSettings;
-pub use presence_settings::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse};
+pub use presence_settings::{
+    ContactPresenceResponse, PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse,
+};
 mod profile;
 pub use profile::ProfileAvatarInput;
 mod relay_settings;

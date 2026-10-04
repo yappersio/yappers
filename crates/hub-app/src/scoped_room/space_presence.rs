@@ -2258,6 +2258,210 @@ fn presence_frame(kind: RoomScopedFrameKind) -> RoomScopedFrame {
     }
 }
 
+/// Privacy-filtered read-side evidence for a current accepted contact. No stored/wire carrier.
+#[derive(Clone, Debug)]
+pub struct ScopedContactPresence {
+    pub account_id: AccountId,
+    pub online: bool,
+    pub hidden: bool,
+    pub visibility_known: bool,
+    pub last_seen_ms: Option<u64>,
+}
+
+impl ScopedRoomUseCases {
+    /// Fresh signed Space states may arrive via relay/gossip: a held direct link is not required.
+    pub fn contact_visible_presence(
+        &self,
+        wanted: &[AccountId],
+    ) -> Result<(Vec<ScopedContactPresence>, bool), ScopedProjectionError> {
+        let local = self.local_account_id()?;
+        let now_ms = presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?;
+        let too_many_wanted = wanted.len() > 1024;
+        let wanted: BTreeSet<_> = wanted.iter().copied().take(1024).collect();
+        let rooms = self
+            .app
+            .store()
+            .room_scoped_known_rooms()
+            .map_err(ScopedRoomError::from)?;
+        let partial = rooms.len() > 32 || too_many_wanted;
+        let mut evidence = Vec::new();
+        for room_id in rooms.into_iter().take(32) {
+            let state = governance::state(&self.app, room_id)?;
+            if !state.is_member(local) {
+                continue;
+            }
+            let members: BTreeSet<_> = wanted
+                .iter()
+                .copied()
+                .filter(|peer| state.is_member(*peer))
+                .collect();
+            if members.is_empty() {
+                continue;
+            }
+            load_last_seen(&self.app, room_id);
+            // Copy signed observations only. Authority resolution/signature checks do no I/O under this lock.
+            let presence = self.app.scoped_room_runtime.space_presence();
+            let book = presence.state();
+            let Some(room) = book.rooms.get(&room_id) else {
+                continue;
+            };
+            for peer in members {
+                if let Some(last) = room
+                    .last_seen
+                    .get(&peer)
+                    .filter(|last| is_retained(last, now_ms))
+                {
+                    evidence.push(ContactPresenceEvidence {
+                        state: last.state,
+                        last_seen_ms: (!is_tombstone(last)).then_some(last.last_seen_ms),
+                        online: false,
+                    });
+                }
+                for (_, held) in room.held.range(device_range(peer)) {
+                    if now_ms < held.expires_at_ms() {
+                        evidence.push(ContactPresenceEvidence {
+                            state: held.state,
+                            last_seen_ms: None,
+                            online: held.is_online(now_ms),
+                        });
+                    }
+                }
+            }
+        }
+        // A session ending on peer-key retirement leaves held presence until expiry. Revalidate each
+        // signed candidate against the current resolved manifest instead of treating that cache as authority.
+        evidence.retain(|candidate| signed_by_member_device(&self.app, &candidate.state));
+        let blocked = super::blocks::blocked_accounts(&self.app);
+        let (visible_online, hidden_accounts, known, seen) = contact_evidence_sets(&evidence);
+        Ok((
+            wanted
+                .into_iter()
+                .map(|peer| {
+                    contact_visibility_row(
+                        peer,
+                        partial,
+                        &visible_online,
+                        &hidden_accounts,
+                        &known,
+                        &seen,
+                        &blocked,
+                    )
+                })
+                .collect(),
+            partial,
+        ))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ContactPresenceEvidence {
+    state: SignedPresenceState,
+    last_seen_ms: Option<u64>,
+    online: bool,
+}
+
+/// Same-room sequence comparison stays in the existing protocol. Across rooms, sequences are
+/// independent: only a provably later *different incarnation* can retire an old privacy barrier.
+/// Sharing re-enable draws that new device-wide incarnation. Ambiguous ordering stays hidden.
+fn contact_supersedes_hidden(
+    visible: &PresenceStateUnsigned,
+    hidden: &PresenceStateUnsigned,
+) -> bool {
+    if visible.account_id != hidden.account_id
+        || visible.device_id != hidden.device_id
+        || visible.device_generation != hidden.device_generation
+    {
+        return false;
+    }
+    if visible.room_id == hidden.room_id {
+        return visible.supersedes(hidden);
+    }
+    visible.incarnation != hidden.incarnation
+        && (visible.created_at_ms, visible.incarnation) > (hidden.created_at_ms, hidden.incarnation)
+}
+
+type ContactEvidenceSets = (
+    BTreeSet<AccountId>,
+    BTreeSet<AccountId>,
+    BTreeSet<AccountId>,
+    BTreeMap<AccountId, u64>,
+);
+
+fn contact_evidence_sets(evidence: &[ContactPresenceEvidence]) -> ContactEvidenceSets {
+    let mut devices = BTreeMap::<(AccountId, DeviceId, u32), Vec<&ContactPresenceEvidence>>::new();
+    for candidate in evidence {
+        let state = &candidate.state.unsigned;
+        devices
+            .entry((state.account_id, state.device_id, state.device_generation))
+            .or_default()
+            .push(candidate);
+    }
+    let mut online = BTreeSet::new();
+    let mut hidden = BTreeSet::new();
+    let mut known = BTreeSet::new();
+    let mut seen = BTreeMap::<AccountId, u64>::new();
+    for ((peer, _, _), candidates) in devices {
+        let barriers: Vec<_> = candidates
+            .iter()
+            .filter(|candidate| {
+                candidate
+                    .state
+                    .unsigned
+                    .flags
+                    .contains(PresenceFlags::HIDDEN)
+            })
+            .collect();
+        let mut visible = false;
+        for candidate in &candidates {
+            let state = &candidate.state.unsigned;
+            if state.flags.contains(PresenceFlags::HIDDEN)
+                || !barriers
+                    .iter()
+                    .all(|hidden| contact_supersedes_hidden(state, &hidden.state.unsigned))
+            {
+                continue;
+            }
+            visible = true;
+            known.insert(peer);
+            if candidate.online {
+                online.insert(peer);
+            }
+            if let Some(at) = candidate.last_seen_ms {
+                seen.entry(peer)
+                    .and_modify(|last| *last = (*last).max(at))
+                    .or_insert(at);
+            }
+        }
+        if !visible && !barriers.is_empty() {
+            hidden.insert(peer);
+        }
+    }
+    (online, hidden, known, seen)
+}
+
+fn contact_visibility_row(
+    peer: AccountId,
+    partial: bool,
+    online: &BTreeSet<AccountId>,
+    hidden: &BTreeSet<AccountId>,
+    known: &BTreeSet<AccountId>,
+    seen: &BTreeMap<AccountId, u64>,
+    blocked: &BTreeSet<AccountId>,
+) -> ScopedContactPresence {
+    let online = !partial && online.contains(&peer);
+    let hidden = blocked.contains(&peer) || !online && hidden.contains(&peer);
+    let visibility_known = !partial && !hidden && known.contains(&peer);
+    ScopedContactPresence {
+        account_id: peer,
+        online: online && !hidden,
+        hidden,
+        visibility_known,
+        last_seen_ms: (!hidden && visibility_known && !online)
+            .then(|| seen.get(&peer).copied())
+            .flatten(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     //! The book on its own, fed states that passed validation (plan slice
@@ -3003,5 +3207,86 @@ mod tests {
         assert!(presence.note_local_membership(room(), true).is_none());
         assert!(presence.note_local_membership(room(), false).is_some());
         assert!(!presence.holds_state_of(room(), account(1)));
+    }
+}
+
+#[cfg(test)]
+mod contact_visibility_tests {
+    use super::*;
+    #[test]
+    fn signed_visible_online_does_not_require_a_link_but_hidden_and_partial_forbid_last_seen() {
+        let peer = AccountId::from_bytes([4; 32]);
+        let online = BTreeSet::from([peer]);
+        let known = online.clone();
+        let seen = BTreeMap::from([(peer, 1000)]);
+        let none = BTreeSet::new();
+        let visible = contact_visibility_row(peer, false, &online, &none, &known, &seen, &none);
+        assert!(visible.online);
+        assert!(!visible.hidden);
+        assert_eq!(visible.last_seen_ms, None);
+        let hidden = contact_visibility_row(peer, false, &none, &known, &known, &seen, &none);
+        assert!(!hidden.online);
+        assert!(hidden.hidden);
+        assert!(!hidden.visibility_known);
+        assert_eq!(hidden.last_seen_ms, None);
+        let partial = contact_visibility_row(peer, true, &online, &none, &known, &seen, &none);
+        assert!(!partial.online);
+        assert!(!partial.visibility_known);
+        assert_eq!(partial.last_seen_ms, None);
+    }
+    #[test]
+    fn unknown_dm_only_and_blocked_peer_do_not_gain_visibility_from_saved_time() {
+        let peer = AccountId::from_bytes([4; 32]);
+        let none = BTreeSet::new();
+        let seen = BTreeMap::from([(peer, 1000)]);
+        let unknown = contact_visibility_row(peer, false, &none, &none, &none, &seen, &none);
+        assert!(!unknown.online);
+        assert!(!unknown.visibility_known);
+        assert_eq!(unknown.last_seen_ms, None);
+        let blocked = BTreeSet::from([peer]);
+        let denied =
+            contact_visibility_row(peer, false, &blocked, &none, &blocked, &seen, &blocked);
+        assert!(!denied.online);
+        assert!(denied.hidden);
+        assert_eq!(denied.last_seen_ms, None);
+    }
+    #[test]
+    fn cross_room_sequences_do_not_override_hidden_but_a_provably_new_incarnation_does() {
+        let hidden = PresenceStateUnsigned {
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([1; 32]),
+            account_id: AccountId::from_bytes([2; 32]),
+            device_id: DeviceId::from_bytes([3; 32]),
+            device_generation: 1,
+            incarnation: PresenceIncarnation::from_bytes([4; 16]),
+            sequence: 2,
+            flags: PresenceFlags::OFFLINE | PresenceFlags::HIDDEN,
+            created_at_ms: 1000,
+        };
+        let mut visible = hidden;
+        visible.room_id = RoomId::from_bytes([5; 32]);
+        visible.flags = PresenceFlags::NONE;
+        visible.sequence = 900;
+        visible.created_at_ms = 2000;
+        assert!(
+            !contact_supersedes_hidden(&visible, &hidden),
+            "per-room sequence is not global"
+        );
+        visible.incarnation = PresenceIncarnation::from_bytes([6; 16]);
+        assert!(contact_supersedes_hidden(&visible, &hidden));
+        visible.created_at_ms = 999;
+        assert!(
+            !contact_supersedes_hidden(&visible, &hidden),
+            "ambiguous/new-incarnation clock order fails closed"
+        );
+        visible.room_id = hidden.room_id;
+        visible.incarnation = hidden.incarnation;
+        visible.sequence = 3;
+        assert!(
+            contact_supersedes_hidden(&visible, &hidden),
+            "same-room sequence still follows the protocol"
+        );
+        visible.device_generation = 2;
+        assert!(!contact_supersedes_hidden(&visible, &hidden));
     }
 }
