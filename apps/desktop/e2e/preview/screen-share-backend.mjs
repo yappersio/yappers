@@ -131,6 +131,10 @@ export function screenShareBackend(context, options = {}) {
     started: 0,
   };
 
+  // A real preview restart publishes one new generation; info/frames use that same captured value.
+  const remoteGenerations = new Map();
+  const generationOf = (peer) => remoteGenerations.get(`${peer.accountId}:${peer.deviceId}`) ?? FEED_GENERATION;
+
   const localPeer = () => ({
     accountId: context.localAccountId(),
     deviceId: context.localDeviceId(),
@@ -206,10 +210,10 @@ export function screenShareBackend(context, options = {}) {
     if (place.kind === "voice") {
       return streamersIn(place.spaceId, place.channelId)
         .filter((peer) => !samePeer(peer, localPeer()))
-        .map((sharer) => ({ sharer, info: info(FEED_GENERATION) }));
+        .map((sharer) => ({ sharer, info: info(generationOf(sharer)) }));
     }
     const peer = dmPeerDevice(place.peerAccountId);
-    return peer === null ? [] : [{ sharer: peer, info: info(FEED_GENERATION) }];
+    return peer === null ? [] : [{ sharer: peer, info: info(generationOf(peer)) }];
   }
 
   function liveView() {
@@ -331,7 +335,7 @@ export function screenShareBackend(context, options = {}) {
     send(watch.frames, {
       type: "info",
       info: {
-        generation: FEED_GENERATION,
+        generation: watch.generation,
         codec: "vp8",
         width: 1_280,
         height: 720,
@@ -349,7 +353,7 @@ export function screenShareBackend(context, options = {}) {
         frameMessage(
           {
             keyframe: chunk.keyframe,
-            generation: FEED_GENERATION,
+            generation: watch.generation,
             sequence: watch.sequence,
             timestampUs: Math.round(watch.sequence * period * 1_000),
           },
@@ -445,6 +449,7 @@ export function screenShareBackend(context, options = {}) {
       }
       stopWatch();
       const watch = {
+        generation: generationOf(args.sharer),
         sharer: { accountId: args.sharer.accountId, deviceId: args.sharer.deviceId },
         frames: args.frames,
         place,
@@ -502,7 +507,11 @@ export function screenShareBackend(context, options = {}) {
     },
     /** A scripted streamer goes live again. */
     startStream(personKey) {
-      state.stopped.delete(personKey);
+      const wasStopped = state.stopped.delete(personKey);
+      if (wasStopped) {
+        const peer = { accountId: accountId(personKey), deviceId: deviceId(personKey) };
+        remoteGenerations.set(`${peer.accountId}:${peer.deviceId}`, (BigInt(generationOf(peer)) + 1n).toString());
+      }
       changed();
       invalidateStreamer(personKey);
     },

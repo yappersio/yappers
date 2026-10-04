@@ -14,6 +14,8 @@ import type {
 import type { StreamDecoder, StreamDecoderHooks } from "./streamDecoder";
 import {
   ENDED_LINGER_MS,
+  ENDED_STAGE_LINGER_MS,
+  watchStageShown,
   HIDDEN_PAUSE_MS,
   NOTICE_MAX_MS,
   NOTICE_MIN_MS,
@@ -85,7 +87,7 @@ function frame(sequence: number, keyframe = false): ViewerFrame {
   };
 }
 
-function setup(options: { live?: boolean; random?: () => number } = {}) {
+function setup(options: { live?: boolean; random?: () => number; decoders?: WatchControllerDependencies["decoders"] } = {}) {
   let now = 0;
   const timers: { id: number; at: number; callback: () => void }[] = [];
   let timerIds = 0;
@@ -96,13 +98,14 @@ function setup(options: { live?: boolean; random?: () => number } = {}) {
   let live = options.live ?? true;
   let streams: AnnouncedStream[] = [];
   const streamListeners: (() => void)[] = [];
+  const callListeners: (() => void)[] = [];
   let call: string | null = "voice:space:channel";
   /** What the next `watch` does: answer with a handle, or fail with a code, or wait. */
   let script: (call: { sharer: StreamPeer; index: number }) => Promise<void> | void = () =>
     undefined;
   const liveChecks: StreamPeer[] = [];
   const dependencies: WatchControllerDependencies = {
-    decoders: async () => ["h264_annexb", "vp8"],
+    decoders: options.decoders ?? (async () => ["h264_annexb", "vp8"]),
     async watch(sharer, decodersOffered, handlers) {
       await script({ sharer, index: watches.length });
       const handle = {
@@ -129,6 +132,10 @@ function setup(options: { live?: boolean; random?: () => number } = {}) {
     onStreams(listener) {
       streamListeners.push(listener);
       return () => void streamListeners.splice(streamListeners.indexOf(listener), 1);
+    },
+    onCallChange(listener) {
+      callListeners.push(listener);
+      return ()=>{const at=callListeners.indexOf(listener);if(at>=0)callListeners.splice(at,1);};
     },
     callKey: () => call,
     windowVisible: () => visible,
@@ -183,8 +190,10 @@ function setup(options: { live?: boolean; random?: () => number } = {}) {
     },
     setCall(value: string | null) {
       call = value;
+      for(const listener of [...callListeners])listener();
     },
     streamWatchers: () => streamListeners.length,
+    callWatchers: () => callListeners.length,
     setVisible(value: boolean) {
       visible = value;
       for (const listener of [...visibility]) listener();
@@ -268,7 +277,7 @@ describe("starting a watch", () => {
   it("uses the stage's canvas of the session, and no canvas of an old one", async () => {
     const { controller, decoders } = await started();
     const session = controller.getState().session;
-    const stage = { stage: true } as unknown as HTMLCanvasElement;
+    const stage = { stage: true, isConnected:true, remove:vi.fn() } as unknown as HTMLCanvasElement;
     controller.attachCanvas(stage, session - 1);
     expect(decoders[0]?.attached).toHaveLength(1);
     controller.attachCanvas(stage, session);
@@ -295,6 +304,7 @@ describe("starting a watch", () => {
       isSharerLive: async () => false,
       streams: () => [],
       onStreams: () => () => undefined,
+      onCallChange: () => () => undefined,
       callKey: () => null,
       windowVisible: () => true,
       onWindowVisibility: () => () => undefined,
@@ -755,21 +765,84 @@ describe("a stream that starts again", () => {
     return world;
   }
 
+  it("drops owned DOM frames immediately, hides only the ended stage briefly, and keeps the restart wait closed",async()=>{
+    const world=setup();world.setStreams([announced(AIKO,"77")]);await world.controller.watch(AIKO);
+    world.watches[0]?.handlers.onInfo(INFO);world.decoders[0]?.hooks.onSize({width:1280,height:720});
+    const remove=vi.fn(),canvas={isConnected:true,remove} as unknown as HTMLCanvasElement;
+    world.controller.attachCanvas(canvas,world.controller.getState().session);
+    const release=world.controller.holdStage();world.watches[0]?.handlers.onEnded("stream_ended");
+    expect(remove).toHaveBeenCalledTimes(1);expect(world.decoders[0]?.closed).toBe(true);
+    expect(world.controller.getState()).toMatchObject({phase:"idle",playing:false,size:null,info:null});
+    expect(watchStageShown(world.controller.getState())).toBe(true);
+    world.decoders[0]?.hooks.onSize({width:999,height:999});world.watches[0]?.handlers.onFrame(frame(9));
+    expect(world.controller.getState().playing).toBe(false);expect(world.decoders[0]?.decoded).toHaveLength(0);
+    await world.advance(ENDED_STAGE_LINGER_MS);release();
+    expect(watchStageShown(world.controller.getState())).toBe(false);expect(world.controller.stageShown()).toBe(false);
+    expect(world.controller.getState().ended?.reason).toBe("stream_ended");
+    expect(world.streamWatchers()).toBe(1);expect(world.callWatchers()).toBe(1);
+    world.setStreams([announced(AIKO,"77")]);await flush();expect(world.watches).toHaveLength(1);
+    await world.advance(RESTART_WAIT_MS);expect(world.streamWatchers()).toBe(0);expect(world.callWatchers()).toBe(0);
+  });
+  it("new-announced but stale-info/frame callbacks never reopen or paint; matching new generation does",async()=>{
+    const world=await endedWith("stream_ended");await world.advance(ENDED_STAGE_LINGER_MS);
+    world.setStreams([announced(AIKO,"78")]);await flush();
+    expect(world.watches).toHaveLength(2);expect(watchStageShown(world.controller.getState())).toBe(false);
+    world.watches[1]?.handlers.onInfo(INFO);world.watches[1]?.handlers.onFrame(frame(1));world.decoders[1]?.hooks.onSize({width:1,height:1});
+    expect(watchStageShown(world.controller.getState())).toBe(false);expect(world.decoders[1]?.decoded).toHaveLength(0);
+    world.watches[1]?.handlers.onInfo({...INFO,generation:"78"});
+    expect(watchStageShown(world.controller.getState())).toBe(true);
+    world.watches[1]?.handlers.onFrame(frame(2));expect(world.decoders[1]?.decoded).toHaveLength(0);
+    world.watches[1]?.handlers.onFrame({...frame(3),generation:78n});expect(world.decoders[1]?.decoded).toHaveLength(1);
+    await world.controller.stop();expect(world.callWatchers()).toBe(0);
+  });
+  it("voice leave cancels the closed restart wait without requiring an unrelated stream event",async()=>{
+    const world=await endedWith("stream_ended");world.setCall(null);
+    expect(world.streamWatchers()).toBe(0);expect(world.callWatchers()).toBe(0);expect(watchStageShown(world.controller.getState())).toBe(false);
+    world.setCall("voice:other:channel");world.setStreams([announced(AIKO,"78")]);await flush();expect(world.watches).toHaveLength(1);
+  });
+  it("a new-generation attempt never rebinds to another call while decoder capabilities are loading", async () => {
+    let delay = false;
+    let release: (() => void) | undefined;
+    const world = setup({ decoders: async () => {
+      if (delay) await new Promise<void>((resolve) => { release = resolve; });
+      return ["vp8"];
+    } });
+    world.setStreams([announced(AIKO, "77")]);
+    await world.controller.watch(AIKO);
+    world.watches[0]?.handlers.onInfo(INFO);
+    world.watches[0]?.handlers.onEnded("stream_ended");
+    await world.advance(ENDED_STAGE_LINGER_MS);
+    delay = true;
+    world.setStreams([announced(AIKO, "78")]);
+    await flush();
+    expect(release).toBeDefined();
+    world.setCall("voice:other:channel");
+    release?.();
+    await flush();
+    expect(world.watches).toHaveLength(1);
+    expect(world.controller.getState()).toMatchObject({ phase: "idle", info: null, ended: null });
+    expect(world.callWatchers()).toBe(0);
+    expect(watchStageShown(world.controller.getState())).toBe(false);
+  });
+  it("stop during an unseen new-generation attempt cancels its late handlers and releases call subscriptions",async()=>{
+    const world=await endedWith("stream_ended");world.setStreams([announced(AIKO,"78")]);await flush();
+    await world.controller.stop();world.watches[1]?.handlers.onInfo({...INFO,generation:"78"});world.decoders[1]?.hooks.onSize({width:1,height:1});
+    expect(watchStageShown(world.controller.getState())).toBe(false);expect(world.controller.getState().playing).toBe(false);
+    expect(world.streamWatchers()).toBe(0);expect(world.callWatchers()).toBe(0);
+  });
+
   it("watches the same sharer's new stream again on its own, after the random moment", async () => {
     const world = await endedWith("stream_ended", () => 0.5);
     expect(world.controller.getState().ended).toMatchObject({ reason: "stream_ended" });
     await world.advance(30_000);
     world.setStreams([announced(AIKO, "78")]);
-    expect(world.controller.getState()).toMatchObject({
-      phase: "starting",
-      sharer: AIKO,
-      notice: "reconnecting",
-      ended: null,
-    });
+    expect(watchStageShown(world.controller.getState())).toBe(false);
     await world.advance(749);
     expect(world.watches).toHaveLength(1);
     await world.advance(1);
     expect(world.watches).toHaveLength(2);
+    expect(watchStageShown(world.controller.getState())).toBe(false);
+    world.watches[1]?.handlers.onInfo({...INFO,generation:"78"});
     expect(world.controller.getState()).toMatchObject({ phase: "watching", sharer: AIKO });
     expect(world.streamWatchers()).toBe(0);
   });

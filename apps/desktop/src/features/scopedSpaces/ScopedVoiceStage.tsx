@@ -47,6 +47,7 @@ import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { StreamStage } from "../screenShare/StreamStage";
 import { streamers, useLiveKeys } from "../screenShare/streamersStore";
 import { useWatchState } from "../screenShare/useScreenShare";
+import { watchStageShown } from "../screenShare/watchController";
 
 import { ScopedVoiceSettingsPopover } from "./ScopedVoiceSettings";
 import { ScopedVoiceStageBar } from "./ScopedVoiceStageBar";
@@ -685,7 +686,7 @@ export function ScopedVoiceStageView({
           (tile) => tile.accountId === watched.accountId && tile.deviceId === watched.deviceId,
         )
       : undefined;
-  const watching = watchedTile !== undefined && (watch.phase !== "idle" || watch.ended !== null);
+  const watching = watchedTile !== undefined && watchStageShown(watch);
   const shownOnline = view.othersOnline.slice(0, 2);
   const joinDisabled = view.pending !== null && !view.joining;
   useAmbientPause(scrollRef, crowd === "few" || crowd === "grid");
