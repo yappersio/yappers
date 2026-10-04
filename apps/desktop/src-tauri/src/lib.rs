@@ -65,8 +65,6 @@ pub fn run() {
         .expect("desktop instance scope must initialize before startup");
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let startup_data_dir = Some(startup_guard.data_dir().to_path_buf());
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    let startup_data_dir: Option<std::path::PathBuf> = None;
     let builder = tauri::Builder::default();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.manage(startup_notice_commands::StartupStoreNoticeState::new(
@@ -107,14 +105,17 @@ pub fn run() {
             .expect("TAURI_WEBDRIVER_PORT must be a nonzero u16")
             .get(),
     ));
-    let app = builder
+    let builder = builder
         .setup(move |app| {
             // Plan slice M07i: a bundled operator mailbox route lives here.
             let resource_dir = app.path().resource_dir().ok();
-            let opened = state::DesktopState::open_embedded(
-                startup_data_dir.as_deref(),
-                resource_dir.as_deref(),
-            );
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let data_dir = startup_data_dir.as_deref();
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let mobile_data_dir = app.path().app_data_dir()?;
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let data_dir = Some(mobile_data_dir.as_path());
+            let opened = state::DesktopState::open_embedded(data_dir, resource_dir.as_deref());
             let state = match tauri::async_runtime::block_on(opened) {
                 Ok(state) => state,
                 Err(error) => {
@@ -134,6 +135,7 @@ pub fn run() {
             relay_commands::spawn_events(app.handle().clone());
             typing_events::spawn_events(app.handle().clone());
             screen_share_commands::spawn_events(app.handle().clone());
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             screen_share_commands::install_capture_guard(app);
             deadhand_commands::install(app.handle());
             spawn_network_start(app.handle().clone());
@@ -317,11 +319,17 @@ pub fn run() {
             screen_share_commands::screen_share_set_stream_volume,
             screen_share_commands::screen_share_state,
             screen_share_commands::screen_share_streamers,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             screen_share_commands::screen_share_arm_capture,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             screen_share_commands::screen_share_disarm_capture,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             screen_share_commands::screen_share_start,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             screen_share_commands::screen_share_push_frame,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             screen_share_commands::screen_share_update,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             screen_share_commands::screen_share_stop,
             screen_share_commands::screen_share_watch,
             screen_share_commands::screen_share_watch_video,
@@ -363,7 +371,9 @@ pub fn run() {
             link_preview_commands::fetch_link_image,
             link_preview_commands::fetch_link_metadata,
             link_preview_commands::fetch_link_media
-        ])
+        ]);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder
         // The files the operating system drops on the window are the only paths a drop may add to
         // a message's files (`state/composer_attachments.rs`): the page cannot name others.
         .on_window_event(|window, event| {
@@ -374,7 +384,8 @@ pub fn run() {
             if let Some(state) = window.try_state::<state::DesktopState>() {
                 state.grant_dropped_paths(paths);
             }
-        })
+        });
+    let app = builder
         .build(context)
         .expect("desktop runtime build failed");
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

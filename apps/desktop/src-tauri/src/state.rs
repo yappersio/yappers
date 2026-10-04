@@ -1308,7 +1308,8 @@ impl DesktopState {
         let config =
             match MailboxServiceConfig::load_or_create(Some(&embedded.data_dir), embedded.mode) {
                 Ok(config) => config,
-                Err(_) => {
+                Err(error) => {
+                    eprintln!("Hub embedded mailbox configuration failed: {error}");
                     self.mailbox_status
                         .store(MailboxStatus::Degraded as u8, Ordering::Release);
                     self.set_network_condition_for_generation(

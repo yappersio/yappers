@@ -210,6 +210,7 @@ impl DesktopState {
         {
             self.record_deadhand_presence(now);
         }
+        self.app.close_app_password_root();
         self.app_lock.set_locked(true);
         self.app_lock_status()
     }

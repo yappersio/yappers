@@ -285,6 +285,22 @@ impl RootVaultSession {
         self.mnemonic.derive_recovery_material()
     }
 
+    /// An independent copy for a process that keeps a password-sealed root
+    /// vault open after the app password was entered on a mobile target.
+    pub fn duplicate(&self) -> Result<Self, VaultError> {
+        let words = self.mnemonic.expose_words();
+        let mnemonic =
+            AccountMnemonic::import(words.as_str()).map_err(|_| VaultError::InvalidPayload)?;
+        let root = mnemonic
+            .derive_root_signing_key()
+            .map_err(|_| VaultError::InvalidPayload)?;
+        Ok(Self {
+            mnemonic,
+            root,
+            unlocked_at: self.unlocked_at,
+        })
+    }
+
     #[must_use]
     pub fn unlocked_elapsed(&self) -> Duration {
         self.unlocked_at.elapsed()

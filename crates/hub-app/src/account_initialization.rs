@@ -4,9 +4,11 @@ use hub_core::{
     governance::GovernanceRefs,
     ids::{AccountId, IrohEndpointId},
 };
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use hub_crypto::PendingPlatformVaultRecord;
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret, OsEntropy,
-    PendingPlatformVaultRecord, VaultError, VaultPassword, VaultRecord,
+    VaultError, VaultPassword, VaultRecord,
 };
 use hub_store::{AccountViewCheckpointStoreError, InitialIdentity, LocalIdentity, StoreError};
 use hub_viewbase::ExternalContactEvidenceCatalog;
@@ -107,6 +109,37 @@ impl HubApp {
     /// Creates the account with its root vault sealed by the OS keystore,
     /// and its device vault too, or (test round 1, T30) with the app
     /// password `device_password` (see `app_password.rs`).
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub async fn create_account_platform_user(
+        &self,
+        device_password: Option<&VaultPassword>,
+    ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
+        let password = device_password.ok_or(VaultError::ProtectorUnavailable)?;
+        let mut entropy = OsEntropy;
+        if self.store().local_identity()?.is_some() {
+            return Err(StoreError::IdentityInitConflict.into());
+        }
+        let mnemonic = AccountMnemonic::generate(&mut entropy)?;
+        let account_id = mnemonic.derive_root_signing_key()?.account_id();
+        {
+            let _backup_operation = self
+                .account_backup_operations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.store().account_backup().begin(account_id)?;
+        }
+        let outcome = self.initialize_account(
+            mnemonic,
+            InitialVaultProtector::Password(password),
+            true,
+            true,
+            &mut entropy,
+        )?;
+        self.open_mobile_initial_password(&outcome, password);
+        Ok(outcome)
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub async fn create_account_platform_user(
         &self,
         device_password: Option<&VaultPassword>,
@@ -129,6 +162,27 @@ impl HubApp {
     }
 
     /// Imports the account as `create_account_platform_user` creates one.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub async fn import_account_platform_user(
+        &self,
+        words: &str,
+        device_password: Option<&VaultPassword>,
+    ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
+        let password = device_password.ok_or(VaultError::ProtectorUnavailable)?;
+        let mnemonic = AccountMnemonic::import(words)?;
+        let mut entropy = OsEntropy;
+        let outcome = self.initialize_account(
+            mnemonic,
+            InitialVaultProtector::Password(password),
+            false,
+            false,
+            &mut entropy,
+        )?;
+        self.open_mobile_initial_password(&outcome, password);
+        Ok(outcome)
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub async fn import_account_platform_user(
         &self,
         words: &str,
@@ -138,6 +192,20 @@ impl HubApp {
         let mut entropy = OsEntropy;
         self.initialize_account_platform_user(mnemonic, device_password, false, false, &mut entropy)
             .await
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn open_mobile_initial_password(
+        &self,
+        outcome: &AccountInitializationOutcome,
+        password: &VaultPassword,
+    ) {
+        let identity = outcome.account().identity();
+        let key =
+            hub_store::VaultKey::new(identity.account_id(), hub_crypto::VaultRecordKind::Device);
+        if let Ok(record) = self.store().vault().load(key) {
+            let _ = self.open_initial_app_password_vault(identity, record.record(), password);
+        }
     }
 
     pub fn create_account(
@@ -229,6 +297,7 @@ impl HubApp {
         self.install_and_activate_account(identity, &material, backup_words, backup_pending)
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     async fn initialize_account_platform_user(
         &self,
         mnemonic: AccountMnemonic,
@@ -545,11 +614,13 @@ fn prepare_account_material(
 
 /// The device vault of an account created or imported for the platform user:
 /// sealed by the OS keystore, or (test round 1, T30) by the app password.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 enum InitialDeviceVault {
     Platform(PendingPlatformVaultRecord),
     Password(VaultRecord),
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl InitialDeviceVault {
     fn record(&self) -> &VaultRecord {
         match self {
@@ -571,6 +642,7 @@ impl InitialDeviceVault {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn discard_pending_vaults(root: PendingPlatformVaultRecord, device: InitialDeviceVault) {
     let _ = root.discard().await;
     device.discard().await;

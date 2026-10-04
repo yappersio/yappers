@@ -189,6 +189,18 @@ impl HubApp {
         &self,
         account_id: AccountId,
     ) -> Result<hub_crypto::RootVaultSession, AccountBackupError> {
+        if let Some(root) =
+            self.app_password_open_root(account_id)
+                .map_err(|error| match error {
+                    crate::AppPasswordError::Store(error) => AccountBackupError::Store(error),
+                    crate::AppPasswordError::Vault(error) => {
+                        AccountBackupError::Vault(VaultAccessError::Vault(error))
+                    }
+                    _ => AccountBackupError::RootIdentityMismatch,
+                })?
+        {
+            return Ok(root);
+        }
         let root = self
             .store()
             .vault()

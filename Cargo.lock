@@ -3049,6 +3049,7 @@ dependencies = [
  "hub-store",
  "hub-viewbase",
  "iroh",
+ "libc",
  "postcard",
  "redb",
  "serde",

@@ -4,6 +4,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+use std::os::fd::AsRawFd;
+
 use crate::{StoreError, StoreResult};
 
 pub const HUB_DATA_DIR_ENV: &str = "HUB_DATA_DIR";
@@ -63,7 +66,7 @@ impl DataDir {
                 source,
             })?;
 
-        match file.try_lock() {
+        match try_lock_instance(&file) {
             Ok(()) => Ok(InstanceLock { _file: file }),
             Err(std::fs::TryLockError::WouldBlock) => {
                 Err(StoreError::DataDirLocked(self.0.clone()))
@@ -72,6 +75,31 @@ impl DataDir {
                 Err(StoreError::LockAcquire { path, source })
             }
         }
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn try_lock_instance(file: &File) -> Result<(), std::fs::TryLockError> {
+    file.try_lock()
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn try_lock_instance(file: &File) -> Result<(), std::fs::TryLockError> {
+    // Rust's standard-library file locking is not implemented on Android.
+    // `flock` is released when `InstanceLock` drops its file descriptor, like
+    // `File::try_lock` on the desktop targets.
+    let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if result == 0 {
+        return Ok(());
+    }
+    let source = std::io::Error::last_os_error();
+    if matches!(
+        source.raw_os_error(),
+        Some(code) if code == libc::EAGAIN || code == libc::EWOULDBLOCK
+    ) {
+        Err(std::fs::TryLockError::WouldBlock)
+    } else {
+        Err(std::fs::TryLockError::Error(source))
     }
 }
 
