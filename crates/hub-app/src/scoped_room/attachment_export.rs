@@ -70,7 +70,7 @@ use hub_net::{CiphertextBlobReader, FilesystemBlobStore};
 use tokio_util::io::SyncIoBridge;
 
 use super::{ScopedRoomError, ScopedRoomUseCases, authoring, index};
-use crate::content_finalize::supervisor::BlockingContentTask;
+use crate::content_blocking::BlockingContentTask;
 
 /// Result of [`ScopedRoomUseCases::export_scoped_attachment`]: `destination`
 /// is always exactly the path passed in (never renamed or suffixed), and

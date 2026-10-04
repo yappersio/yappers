@@ -18,7 +18,6 @@ const SIGNALS: ContentResourceSignals = ContentResourceSignals {
     network: ContentResourceCondition::Allowed,
     battery: ContentResourceCondition::Allowed,
 };
-const ACCOUNT_ID: AccountId = AccountId::from_bytes([0xc0; 32]);
 
 #[derive(Clone, Copy)]
 struct TestBlob {
@@ -30,6 +29,7 @@ struct TestBlob {
 async fn blob_provider_enforces_reseed_policy_and_releases_serve_leases() {
     let root = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(&root.path().join("app"))).unwrap());
+    let (account_id, provider_device) = initialize_serving_account(&app);
     let provider_store = FilesystemBlobStore::load(root.path().join("provider"))
         .await
         .unwrap();
@@ -73,7 +73,11 @@ async fn blob_provider_enforces_reseed_policy_and_releases_serve_leases() {
     let (_signals_tx, signals_rx) = tokio::sync::watch::channel(SIGNALS);
     let runtime = ContentServePolicyRuntime::spawn(
         Arc::clone(&app),
-        ACCOUNT_ID,
+        account_id,
+        Arc::clone(&provider_device),
+        hub_core::ids::IrohEndpointId::from_bytes(
+            *SecretKey::from_bytes(&[0xc5; 32]).public().as_bytes(),
+        ),
         provider_store.clone(),
         signals_rx,
     );
@@ -173,7 +177,7 @@ async fn blob_provider_enforces_reseed_policy_and_releases_serve_leases() {
 
     let diagnostics = app
         .activity()
-        .recent_local_diagnostics(ACCOUNT_ID, 3)
+        .recent_local_diagnostics(account_id, 3)
         .unwrap();
     assert_eq!(diagnostics.len(), 3);
     assert!(diagnostics.iter().all(|record| {
@@ -273,4 +277,68 @@ fn system_now_ms() -> u64 {
             .as_millis(),
     )
     .unwrap()
+}
+
+/// The existing rate/custody integration test now proves both transport endpoints belong to one real account.
+/// Opaque blob/policy/timing/lease assertions remain unchanged; no additional endpoint or hosted traffic.
+fn initialize_serving_account(app: &HubApp) -> (AccountId, Arc<hub_crypto::DeviceKeyBundle>) {
+    use hub_core::{
+        governance::GovernanceRefs,
+        ids::{IrohEndpointId, MailboxInboxId},
+    };
+    use hub_crypto::{
+        AccountMnemonic, DeviceKeyBundle, IrohEndpointSecret, OsEntropy, VaultPassword, VaultRecord,
+    };
+    let mnemonic=AccountMnemonic::import("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").unwrap();
+    let root = mnemonic.derive_root_signing_key().unwrap();
+    let mut entropy = OsEntropy;
+    let provider = Arc::new(DeviceKeyBundle::generate(1, &mut entropy).unwrap());
+    let requester = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+    let initial = root
+        .authorize_device(
+            &provider,
+            IrohEndpointId::from_bytes(*SecretKey::from_bytes(&[0xc5; 32]).public().as_bytes()),
+            MailboxInboxId::from_bytes([0xc0; 32]),
+            GovernanceRefs::new(Vec::new()).unwrap(),
+            0,
+        )
+        .unwrap();
+    let password = VaultPassword::new("content-serve-own-device-fixture");
+    let root_vault = VaultRecord::seal_root_password(&mnemonic, &password, &mut entropy).unwrap();
+    let device_vault = VaultRecord::seal_device_password(
+        root.account_id(),
+        &provider,
+        &IrohEndpointSecret::from_bytes([0xc5; 32]),
+        &password,
+        &mut entropy,
+    )
+    .unwrap();
+    app.store()
+        .install_initial_identity(
+            &hub_store::InitialIdentity::new(root_vault, device_vault, initial.clone()).unwrap(),
+        )
+        .unwrap();
+    let sibling = root
+        .authorize_device(
+            &requester,
+            IrohEndpointId::from_bytes(*SecretKey::from_bytes(&[0xc6; 32]).public().as_bytes()),
+            MailboxInboxId::from_bytes([0xc0; 32]),
+            GovernanceRefs::new(vec![initial.unsigned.governance_op_id]).unwrap(),
+            1,
+        )
+        .unwrap();
+    app.store()
+        .governance()
+        .append(&sibling, &[initial.unsigned.governance_op_id])
+        .unwrap();
+    app.rebuild_current_account_authority(root.account_id())
+        .unwrap();
+    let authority = app.current_manifest_authority(root.account_id()).unwrap();
+    let validated = authority
+        .catalog()
+        .validated_manifest(authority.manifest().manifest_id)
+        .unwrap();
+    app.store().manifests().put_trusted(&validated).unwrap();
+    app.rebuild_account_view(root.account_id()).unwrap();
+    (root.account_id(), provider)
 }

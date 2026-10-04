@@ -383,11 +383,15 @@ impl<'app> MessageHistoryUseCases<'app> {
         local_account: AccountId,
         peer: AccountId,
     ) -> Result<u64, MessageHistoryError> {
-        self.app
+        let removed = self
+            .app
             .store()
             .message_archive()
-            .clear_conversation(local_account, peer)
-            .map_err(Into::into)
+            .clear_conversation(local_account, peer)?;
+        self.app
+            .dm_pin_cleanup_requested
+            .store(true, std::sync::atomic::Ordering::Release);
+        Ok(removed)
     }
 
     pub fn usage(

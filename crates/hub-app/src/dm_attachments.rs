@@ -80,10 +80,10 @@ use zeroize::Zeroizing;
 
 use crate::{
     AttachmentFetchIntent, AttachmentFetchIntentError, AttachmentFetchMetadata,
-    ContentDownloadError, ContentPreparationError, ConversationAttachment, HubApp,
+    ContentContactError, ContentPreparationError, ConversationAttachment, HubApp,
     MessageHistoryError, StateInvalidationScope,
-    content_download::require_accepted_contact,
-    content_finalize::supervisor::BlockingContentTask,
+    content_blocking::BlockingContentTask,
+    content_contact::require_accepted_contact,
     content_prepare::{StagedEncryptedContent, stage_encrypted_content},
     message_history::{conversation_attachment, open_archived},
     scoped_attachment_fetch::ScopedAttachmentFetchGuards,
@@ -157,7 +157,7 @@ pub enum DirectMessageAttachmentError {
     #[error(transparent)]
     Preparation(#[from] ContentPreparationError),
     #[error(transparent)]
-    LocalAuthority(#[from] ContentDownloadError),
+    LocalAuthority(#[from] ContentContactError),
     #[error(transparent)]
     BlobStore(#[from] BlobStoreError),
     #[error(transparent)]
@@ -399,6 +399,12 @@ pub(crate) async fn fetch_direct_message_attachment(
         content_id,
     )?;
     validate_fetch_attachment(app, local_account, peer_account_id, &resolved, intent)?;
+    require_fetch_local_device(
+        app,
+        device,
+        local_account,
+        hub_core::ids::IrohEndpointId::from_bytes(*endpoint.id().as_bytes()),
+    )?;
     let attachment = resolved.attachment;
     if direct_message_attachment_is_local(app, &attachment) {
         return Err(DirectMessageAttachmentFetchError::AlreadyAvailable);
@@ -419,7 +425,19 @@ pub(crate) async fn fetch_direct_message_attachment(
     if direct_message_attachment_is_local(app, &attachment) {
         return Err(DirectMessageAttachmentFetchError::AlreadyAvailable);
     }
-    let provider = provider_address(app, peer_account_id, &attachment, system_now_ms())?;
+    require_fetch_local_device(
+        app,
+        device,
+        local_account,
+        hub_core::ids::IrohEndpointId::from_bytes(*endpoint.id().as_bytes()),
+    )?;
+    let provider = provider_address(
+        app,
+        local_account,
+        peer_account_id,
+        &attachment,
+        system_now_ms(),
+    )?;
     let prepared = blobs
         .prepare_space_blob_fetch(attachment.ciphertext_blob_hash, attachment.ciphertext_bytes)
         .await?;
@@ -428,7 +446,7 @@ pub(crate) async fn fetch_direct_message_attachment(
         SpaceBlobFetchPreparation::Remote(prepared) => {
             let connection = tokio::time::timeout(
                 PROVIDER_CONNECT_TIMEOUT,
-                endpoint.connect(provider, iroh_blobs::ALPN),
+                endpoint.connect(provider.clone(), iroh_blobs::ALPN),
             )
             .await
             .map_err(|_| DirectMessageAttachmentFetchError::ProviderUnreachable)?
@@ -439,21 +457,66 @@ pub(crate) async fn fetch_direct_message_attachment(
                 .map_err(DirectMessageAttachmentFetchError::Transfer)?
         }
     };
-    // Blocked or unfriended while the transfer ran: keep nothing.
-    require_contact(app, local_account, peer_account_id)?;
+    // Re-resolve after all transport waits; no changed archive, provider, block,
+    // known loss or local device can acquire the downloaded-copy reference.
+    revalidate_fetch_before_keep(
+        app,
+        device,
+        local_account,
+        peer_account_id,
+        delivery_id,
+        content_id,
+        intent,
+        &attachment,
+        &provider,
+        hub_core::ids::IrohEndpointId::from_bytes(*endpoint.id().as_bytes()),
+    )?;
     let now_ms = system_now_ms();
     {
         let _blob_operation = app.acquire_physical_blob_operation().await;
+        revalidate_fetch_before_keep(
+            app,
+            device,
+            local_account,
+            peer_account_id,
+            delivery_id,
+            content_id,
+            intent,
+            &attachment,
+            &provider,
+            hub_core::ids::IrohEndpointId::from_bytes(*endpoint.id().as_bytes()),
+        )?;
         let inserted = blobs
             .install_verified_content_pin(&verified, content_id)
             .await?;
-        if let Err(error) = app.store().content_pins().add_reference(
+        // Installation may await filesystem work. Recheck before the synchronous
+        // reference commit, then retire only a physical pin inserted by this fetch.
+        let commit = revalidate_fetch_before_keep(
+            app,
+            device,
+            local_account,
+            peer_account_id,
+            delivery_id,
             content_id,
-            attachment.ciphertext_blob_hash,
-            attachment.ciphertext_bytes,
-            pin_reference(LocalMessageDirection::Incoming, content_id, now_ms),
-            now_ms,
-        ) {
+            intent,
+            &attachment,
+            &provider,
+            hub_core::ids::IrohEndpointId::from_bytes(*endpoint.id().as_bytes()),
+        )
+        .and_then(|()| {
+            app.store()
+                .content_pins()
+                .add_reference(
+                    content_id,
+                    attachment.ciphertext_blob_hash,
+                    attachment.ciphertext_bytes,
+                    pin_reference(LocalMessageDirection::Incoming, content_id, now_ms),
+                    now_ms,
+                )
+                .map(|_| ())
+                .map_err(DirectMessageAttachmentFetchError::from)
+        });
+        if let Err(error) = commit {
             if inserted {
                 let _ = blobs
                     .remove_content_pin_if_hash(ContentPin {
@@ -462,7 +525,7 @@ pub(crate) async fn fetch_direct_message_attachment(
                     })
                     .await;
             }
-            return Err(error.into());
+            return Err(error);
         }
     }
     let _ = app.publish_state_invalidation(
@@ -842,6 +905,7 @@ fn content_key(attachment: &DirectMessageAttachment) -> ContentKey {
 /// device holds for it when one has not expired.
 fn provider_address(
     app: &HubApp,
+    local_account: AccountId,
     peer_account_id: AccountId,
     attachment: &DirectMessageAttachment,
     now_ms: u64,
@@ -855,8 +919,21 @@ fn provider_address(
         device_id == attachment.provider_device_id
             && device_generation == attachment.provider_device_generation
     };
-    let device = peer
-        .manifest()
+    let (known, guard) = app
+        .store()
+        .peer_governance()
+        .snapshot_with_guard(local_account, peer_account_id)
+        .map_err(|_| DirectMessageAttachmentFetchError::ProviderUnknown)?;
+    if known.is_none_or(|known| known.frontier.refresh_required) {
+        return Err(DirectMessageAttachmentFetchError::ProviderUnknown);
+    }
+    let current = guard
+        .current_manifest()
+        .ok_or(DirectMessageAttachmentFetchError::ProviderUnknown)?;
+    if peer.manifest_id() != current.manifest_id || current.id_body.account_id != peer_account_id {
+        return Err(DirectMessageAttachmentFetchError::ProviderUnknown);
+    }
+    let device = current
         .id_body
         .active_devices
         .as_slice()
@@ -882,6 +959,73 @@ fn provider_address(
     )?)
 }
 
+fn require_fetch_local_device(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    account: AccountId,
+    endpoint: hub_core::ids::IrohEndpointId,
+) -> Result<(), DirectMessageAttachmentFetchError> {
+    let identity = app
+        .store()
+        .local_identity()
+        .map_err(|_| DirectMessageAttachmentFetchError::ContentUnavailable)?
+        .ok_or(DirectMessageAttachmentFetchError::ContentUnavailable)?;
+    if identity.account_id() != account
+        || identity.device_id() != device.device_id()
+        || identity.device_generation() != device.generation()
+        || identity.iroh_endpoint_id() != endpoint
+    {
+        return Err(DirectMessageAttachmentFetchError::ContentUnavailable);
+    }
+    let authority = app
+        .current_manifest_authority(account)
+        .map_err(|_| DirectMessageAttachmentFetchError::ContentUnavailable)?;
+    if !authority
+        .manifest()
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .any(|entry| {
+            entry.device_id == device.device_id()
+                && entry.device_generation == device.generation()
+                && entry.iroh_endpoint_id == endpoint
+                && entry.signing_public_key == device.signing_key().public_key()
+                && entry.encryption_public_key == device.encryption_key().public_key()
+        })
+    {
+        return Err(DirectMessageAttachmentFetchError::ContentUnavailable);
+    }
+    Ok(())
+}
+
+// All arguments are the captured DM/fetch binding, not a caller-created permit.
+#[allow(clippy::too_many_arguments)]
+fn revalidate_fetch_before_keep(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    local: AccountId,
+    peer: AccountId,
+    delivery: DeliveryId,
+    content: ContentId,
+    intent: &AttachmentFetchIntent,
+    captured: &DirectMessageAttachment,
+    provider: &IrohEndpointAddr,
+    endpoint: hub_core::ids::IrohEndpointId,
+) -> Result<(), DirectMessageAttachmentFetchError> {
+    require_fetch_local_device(app, device, local, endpoint)?;
+    let fresh = resolve_attachment(app, device, local, peer, delivery, content)?;
+    validate_fetch_attachment(app, local, peer, &fresh, intent)?;
+    if fresh.direction != LocalMessageDirection::Incoming || fresh.attachment != *captured {
+        return Err(AttachmentFetchIntentError::ReferenceMismatch.into());
+    }
+    let current = provider_address(app, local, peer, &fresh.attachment, system_now_ms())?;
+    if current.id != provider.id {
+        return Err(DirectMessageAttachmentFetchError::ProviderDeviceGone);
+    }
+    Ok(())
+}
+
 fn require_contact(
     app: &HubApp,
     local_account: AccountId,
@@ -889,7 +1033,7 @@ fn require_contact(
 ) -> Result<(), DirectMessageAttachmentError> {
     match require_accepted_contact(app, local_account, peer_account_id) {
         Ok(()) => Ok(()),
-        Err(ContentDownloadError::ContactNotAccepted) => {
+        Err(ContentContactError::ContactNotAccepted) => {
             Err(DirectMessageAttachmentError::ContactUnavailable)
         }
         Err(error) => Err(error.into()),
@@ -916,7 +1060,10 @@ fn pin_reference(
     }
 }
 
-fn pin_owner(direction: LocalMessageDirection, content_id: ContentId) -> ContentPinOwnerId {
+pub(crate) fn pin_owner(
+    direction: LocalMessageDirection,
+    content_id: ContentId,
+) -> ContentPinOwnerId {
     let mut material = [0_u8; 1 + ContentId::BYTE_LEN];
     material[0] = match direction {
         LocalMessageDirection::Incoming => 1,
@@ -1128,3 +1275,7 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "dm_attachments/fetch_authority_tests.rs"]
+mod fetch_authority_tests;

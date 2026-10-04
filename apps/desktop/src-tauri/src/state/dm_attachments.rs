@@ -28,6 +28,7 @@
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
+use super::dm_fetch_cancellation::{DmFetchCancellationRegistry, DmFetchLease, DmFetchScope};
 use hub_app::{
     ConversationAttachment, DirectMessageAttachmentError, DirectMessageAttachmentFetchError,
     DirectMessageOutgoingAttachment, DirectMessageSharedContentPage, DirectMessageSharedItem,
@@ -103,6 +104,7 @@ pub(crate) enum DmAttachmentErrorKind {
     StorageUnavailable,
     /// The file does not match what its DM claims.
     Corrupt,
+    Cancelled,
     Internal,
 }
 
@@ -124,6 +126,7 @@ impl DmAttachmentErrorKind {
             Self::NetworkUnavailable => "dm_attachment_network_unavailable",
             Self::StorageUnavailable => "dm_attachment_storage_unavailable",
             Self::Corrupt => "dm_attachment_corrupt",
+            Self::Cancelled => "attachment_fetch_cancelled",
             Self::Internal => "dm_attachment_internal",
         }
     }
@@ -147,11 +150,42 @@ pub(super) struct DmAttachmentTransfers {
     states: BTreeMap<ContentId, DmAttachmentTransfer>,
     running: BTreeMap<ContentId, u64>,
     next_operation: u64,
+    cancellations: DmFetchCancellationRegistry,
+    cancel_handles: BTreeMap<ContentId, (u64, DmFetchScope, [u8; 16])>,
 }
 
 impl DmAttachmentTransfers {
+    fn begin_cancellable(
+        &mut self,
+        content_id: ContentId,
+        scope: DmFetchScope,
+    ) -> Result<(u64, DmFetchLease), DesktopStateError> {
+        if self.next_operation == u64::MAX {
+            return Err(dm_error(DmAttachmentErrorKind::Internal));
+        }
+        let lease = self
+            .cancellations
+            .register(scope, &mut hub_crypto::OsEntropy)
+            .map_err(|_| dm_error(DmAttachmentErrorKind::Internal))?;
+        let operation = self.begin(content_id);
+        self.cancel_handles
+            .insert(content_id, (operation, scope, lease.id()));
+        Ok((operation, lease))
+    }
+    fn cancel_id(&self, content_id: ContentId) -> Option<String> {
+        self.cancel_handles
+            .get(&content_id)
+            .filter(|(operation, _, _)| self.running.get(&content_id) == Some(operation))
+            .map(|(_, _, id)| encode_id(id))
+    }
+    pub(super) fn cancel_all_fetches(&self) {
+        self.cancellations.cancel_all();
+    }
     fn begin(&mut self, content_id: ContentId) -> u64 {
-        self.next_operation = self.next_operation.wrapping_add(1);
+        self.next_operation = self
+            .next_operation
+            .checked_add(1)
+            .expect("DM fetch generation preflighted");
         let operation = self.next_operation;
         self.running.insert(content_id, operation);
         self.states
@@ -172,7 +206,10 @@ impl DmAttachmentTransfers {
             return;
         }
         self.running.remove(&content_id);
-        let failure = if purpose == hub_app::AttachmentFetchPurpose::Automatic {
+        self.cancel_handles.remove(&content_id);
+        let failure = if purpose == hub_app::AttachmentFetchPurpose::Automatic
+            || matches!(failure, Some(DmAttachmentErrorKind::Cancelled))
+        {
             None
         } else {
             failure
@@ -224,6 +261,7 @@ pub(super) struct DmAttachmentSnapshot {
     plaintext_bytes: u64,
     state: DmAttachmentStateSnapshot,
     failure: Option<&'static str>,
+    fetch_cancel_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -260,6 +298,7 @@ impl DmAttachmentSnapshot {
             plaintext_bytes: attachment.plaintext_bytes,
             state,
             failure,
+            fetch_cancel_id: transfers.cancel_id(attachment.content_id),
         }
     }
 }
@@ -684,6 +723,56 @@ impl DesktopState {
     /// runs, the conversation shows the file `downloading`; a failure leaves
     /// it `failed` with its code (see the module doc). A second fetch of the
     /// same file waits for the first and then finds it held.
+    async fn dm_fetch_context_changed(&self, context: super::NetworkOperationContext) {
+        let mut changes = self.network_generation.subscribe();
+        while self.network_operation_is_current(context) {
+            match changes.recv().await {
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    }
+
+    /// Cancels only the exact current session/device/delivery lease named by a downloading snapshot.
+    /// Does not acquire the network lock held by the fetch, erase ciphertext, or retire a replacement.
+    pub async fn dm_cancel_attachment_fetch(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+        content_id: String,
+        fetch_cancel_id: String,
+    ) -> Result<bool, DesktopStateError> {
+        let peer = parse_account_id(&peer_account_id)?;
+        let delivery = parse_delivery_id(&delivery_id)?;
+        let content = parse_content_id(&content_id)?;
+        if fetch_cancel_id.len() != 32 || !fetch_cancel_id.is_ascii() {
+            return Err(dm_error(DmAttachmentErrorKind::InvalidInput));
+        }
+        let mut id = [0_u8; 16];
+        for (index, slot) in id.iter_mut().enumerate() {
+            *slot = u8::from_str_radix(&fetch_cancel_id[index * 2..index * 2 + 2], 16)
+                .map_err(|_| dm_error(DmAttachmentErrorKind::InvalidInput))?;
+        }
+        let context = self
+            .capture_network_operation_context(dm_error(DmAttachmentErrorKind::NetworkUnavailable))
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.network_operation_is_current(context) {
+            return Err(DesktopStateError::StateUnavailable);
+        }
+        let scope = DmFetchScope {
+            session: context.session_id,
+            activation: context.network_generation,
+            account: context.identity.account_id(),
+            device: context.identity.device_id(),
+            device_generation: context.identity.device_generation(),
+            peer,
+            delivery,
+            content,
+        };
+        self.update_dm_attachment_transfers(|transfers| transfers.cancellations.cancel(scope, id))
+    }
+
     pub async fn dm_fetch_attachment(
         &self,
         peer_account_id: String,
@@ -718,19 +807,18 @@ impl DesktopState {
             if available {
                 return Ok(DmFetchAttachmentResponse { fetched: true });
             }
-            let operation =
-                self.update_dm_attachment_transfers(|transfers| transfers.begin(content_id))?;
+            let scope = DmFetchScope { session: context.session_id, activation: context.network_generation,
+                account: context.identity.account_id(), device: context.identity.device_id(),
+                device_generation: context.identity.device_generation(), peer: peer_account, delivery: delivery_id, content: content_id };
+            let (operation, fetch_lease) = self.update_dm_attachment_transfers(|transfers| transfers.begin_cancellable(content_id, scope))??;
             drop(_operation);
-            let result = self
-                .run_dm_attachment_fetch(
-                    context,
-                    device.signing_device(),
-                    peer_account,
-                    delivery_id,
-                    content_id,
-                    &intent,
-                )
-                .await;
+            let result = tokio::select! {
+                biased;
+                _ = fetch_lease.cancellation().cancelled() => Err(dm_error(DmAttachmentErrorKind::Cancelled)),
+                _ = self.dm_fetch_context_changed(context) => Err(DesktopStateError::StateUnavailable),
+                result = self.run_dm_attachment_fetch(context, device.signing_device(), peer_account,
+                    delivery_id, content_id, &intent) => result,
+            };
             let failure = match &result {
                 Ok(()) => None,
                 Err(DesktopStateError::AttachmentAutomaticDownloadLimit) => {

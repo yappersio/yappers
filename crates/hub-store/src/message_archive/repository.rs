@@ -23,6 +23,65 @@ use super::{
 };
 
 impl MessageArchiveRepository<'_> {
+    /// Bounded ascending account scan for cold RAM reconstruction, never a per-message retention sweep.
+    /// Returns existing validated sealed records unchanged; caller decrypts only with its own device key.
+    pub fn scan_account_page(
+        &self,
+        account_id: AccountId,
+        after_seq: Option<u64>,
+        limit: usize,
+    ) -> Result<(Vec<ArchivedMessage>, Option<u64>), MessageArchiveStoreError> {
+        if account_id.as_bytes().iter().all(|byte| *byte == 0) {
+            return Err(MessageArchiveStoreError::InvalidConversation);
+        }
+        if !(1..=MAX_MESSAGE_ARCHIVE_PAGE).contains(&limit) {
+            return Err(MessageArchiveStoreError::InvalidPage);
+        }
+        if after_seq == Some(0) {
+            return Err(MessageArchiveStoreError::InvalidCursor);
+        }
+        if after_seq == Some(u64::MAX) {
+            return Ok((Vec::new(), None));
+        }
+        let start = record_key(account_id, after_seq.unwrap_or(0) + 1);
+        let end = record_key(account_id, u64::MAX);
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let records = read
+            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
+            .map_err(StoreError::from)?;
+        let mut messages = Vec::with_capacity(limit);
+        let mut has_more = false;
+        for row in records
+            .range(start.as_slice()..=end.as_slice())
+            .map_err(StoreError::from)?
+        {
+            let (key, value) = row.map_err(StoreError::from)?;
+            let (stored_account, sequence) = super::keys::decode_record_key(key.value())?;
+            if stored_account != account_id {
+                return Err(MessageArchiveStoreError::Corrupt(
+                    "account scan escaped its key prefix",
+                ));
+            }
+            let message = decode_record(stored_account, sequence, value.value())?;
+            if messages.len() == limit {
+                has_more = true;
+                break;
+            }
+            messages.push(message);
+        }
+        let next = has_more.then(|| {
+            messages
+                .last()
+                .expect("nonempty bounded page")
+                .archive_seq()
+        });
+        Ok((messages, next))
+    }
+
     pub fn page(
         &self,
         account_id: AccountId,

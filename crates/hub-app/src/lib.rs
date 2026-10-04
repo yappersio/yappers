@@ -24,27 +24,25 @@ mod attachment_safety;
 mod attachment_thumbnail;
 mod audio_control_authoring;
 mod audio_runtime;
-mod content_cancel;
-mod content_download;
-mod content_finalize;
+mod content_blocking;
+mod content_contact;
 mod content_gc;
 mod content_lifecycle;
 mod content_prepare;
-mod content_provider;
-mod content_provider_lifecycle;
-mod content_provider_lifecycle_runtime;
 mod content_reconcile;
 mod content_resource_policy;
 mod content_serve;
-mod content_transfer;
 mod deadhand;
 mod delivery;
 mod delivery_retry;
 mod delivery_retry_runtime;
 mod device_catalog;
 mod device_management;
+mod dm_attachment_audience;
+mod dm_attachment_maintenance_runtime;
 mod dm_attachments;
 mod dm_call;
+mod dm_pin_reconciliation;
 mod friend_code_resolution;
 mod friend_ingress;
 mod friend_packet_authoring;
@@ -80,6 +78,7 @@ mod peer_governance;
 mod profile_authoring;
 mod profile_avatar;
 mod profile_publication;
+mod queued_friend_control;
 mod rebuild;
 mod relationship_authoring;
 mod relationship_delivery;
@@ -121,10 +120,7 @@ pub use attachment_thumbnail::{
 use std::{
     collections::BTreeMap,
     path::Path,
-    sync::{
-        Arc, Mutex, Weak,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex, Weak},
 };
 
 pub use account_backup::{
@@ -206,42 +202,13 @@ pub use audio_runtime::{
     VoiceTuning, incoming_audio_responder, live_audio_media_channel, prepare_audio_session,
     run_live_audio_session, start_voice_session,
 };
-pub use content_cancel::{
-    ContentCancellationError, ContentCancellationReport, cancel_content_transfer,
-};
-pub use content_download::{
-    ContentCiphertextDownload, ContentDownloadError, ContentDownloadPlan, ContentStoragePolicy,
-    DEFAULT_CONTENT_CIPHERTEXT_QUOTA_BYTES, download_content_ciphertext,
-    download_content_ciphertext_with_policy, prepare_content_download,
-};
-pub use content_finalize::{
-    ContentFinalizationError, ContentFinalizationReport, finalize_downloaded_content,
-    recover_content_finalization,
-};
+pub use content_contact::ContentContactError;
 pub use content_gc::{
     ContentGcError, ContentGcRecoveryFailure, ContentGcRecoveryReport, ContentGcReport,
     collect_next_content_gc, recover_content_gc_claims,
 };
 pub use content_lifecycle::{ContentAdmissionError, ContentOperationLease};
-pub use content_prepare::{
-    ContentPreparationError, ContentPreparationRequest, PreparedOutgoingContent,
-    prepare_outgoing_content,
-};
-pub use content_provider::{
-    ContentProviderLifecycleError, PublishedContactProviderClaim, publish_contact_provider_claim,
-};
-pub use content_provider_lifecycle::{
-    ContentProviderLifecycleAction, ContentProviderLifecycleActionReason,
-    ContentProviderLifecycleFailure, ContentProviderLifecycleFailureKind,
-    ContentProviderLifecycleReconcileError, ContentProviderLifecycleReport,
-    reconcile_content_provider_lifecycle,
-};
-pub use content_provider_lifecycle_runtime::{
-    ContentProviderLifecycleRuntime, ContentProviderLifecycleRuntimeConfig,
-    ContentProviderLifecycleRuntimeError, ContentProviderLifecycleRuntimeFailure,
-    ContentProviderLifecycleRuntimeOutcome, ContentProviderLifecycleRuntimeSnapshot,
-    ContentProviderLifecycleRuntimeTrigger,
-};
+pub use content_prepare::ContentPreparationError;
 pub use content_reconcile::{
     ContentPinReconciliationError, ContentPinReconciliationReport, reconcile_content_pins,
 };
@@ -252,7 +219,6 @@ pub use content_resource_policy::{
     evaluate_content_resource_policy, preview_content_custody, replace_content_resource_policy,
 };
 pub use content_serve::ContentServePolicyRuntime;
-pub use content_transfer::{ContentOfferOutboundError, send_content_offer};
 pub use deadhand::{
     DEADHAND_INACTIVITY_DAYS, DeadhandError, DeadhandRecoveryProof, DeadhandSettings,
     DeadhandStart, MAX_PANIC_SHORTCUT_BYTES, deadhand_start,
@@ -569,6 +535,14 @@ pub fn baseline_status() -> BaselineStatus {
     }
 }
 
+type FriendRequestLockKey = (
+    hub_core::ids::AccountId,
+    hub_core::ids::AccountId,
+    hub_core::ids::DeviceId,
+    u32,
+);
+type FriendRequestLocks = Mutex<BTreeMap<FriendRequestLockKey, Weak<Mutex<()>>>>;
+
 pub struct HubApp {
     store: Arc<Store>,
     account_authority: Mutex<BTreeMap<hub_core::ids::AccountId, AccountAuthorityState>>,
@@ -577,19 +551,20 @@ pub struct HubApp {
     document_owners: sync::DocumentOwners,
     room_owners: sync::RoomOwners,
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
+    friend_request_locks: FriendRequestLocks,
     relationship_delivery: RelationshipDeliveryCoordinator,
     relationship_publication_owners:
         relationship_publication_runtime::RelationshipPublicationOwnerRegistry,
     relationship_publication_wakes:
         Arc<relationship_publication_runtime::RelationshipPublicationWakeRegistry>,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
-    content_transfer_coordination:
-        Mutex<BTreeMap<hub_core::ids::ContentId, Weak<ContentTransferCoordination>>>,
     content_lifecycle: Arc<content_lifecycle::ContentLifecycle>,
     account_backup_operations: Mutex<()>,
     physical_blob_operations: tokio::sync::Mutex<()>,
     physical_gc_recovery_cursor: Mutex<Option<hub_store::PhysicalBlobKey>>,
-    content_provider_health: Mutex<hub_net::ProviderHealth>,
+    dm_attachment_audience_owner: Mutex<std::sync::Weak<dm_attachment_audience::DmServeContext>>,
+    dm_pin_cleanup_requested: std::sync::atomic::AtomicBool,
+    dm_pin_cleanup_after: std::sync::atomic::AtomicU64,
     state_invalidations: state_invalidation::StateInvalidationPublisher,
     account_changes: tokio::sync::broadcast::Sender<AccountStateChange>,
     scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime,
@@ -616,81 +591,10 @@ pub struct HubApp {
     app_password: app_password::AppPasswordState,
     /// Test-only: how many rebuilds [`Self::current_account_view`] ran.
     #[cfg(test)]
-    account_view_refresh_count: AtomicU64,
+    account_view_refresh_count: std::sync::atomic::AtomicU64,
 }
 
 const ACCOUNT_STATE_CHANGE_CAPACITY: usize = 64;
-
-struct ContentTransferCoordination {
-    operation: Arc<tokio::sync::Mutex<()>>,
-    cancel_generation: AtomicU64,
-    cancel_waiters: AtomicUsize,
-    cancel_notify: tokio::sync::Notify,
-}
-
-impl ContentTransferCoordination {
-    fn new() -> Self {
-        Self {
-            operation: Arc::new(tokio::sync::Mutex::new(())),
-            cancel_generation: AtomicU64::new(0),
-            cancel_waiters: AtomicUsize::new(0),
-            cancel_notify: tokio::sync::Notify::new(),
-        }
-    }
-
-    fn operation_token(self: &Arc<Self>) -> ContentOperationToken {
-        ContentOperationToken {
-            coordination: Arc::clone(self),
-            generation: self.cancel_generation.load(Ordering::Acquire),
-        }
-    }
-
-    fn begin_cancel(self: &Arc<Self>) -> ContentCancelIntent {
-        self.cancel_waiters.fetch_add(1, Ordering::AcqRel);
-        self.cancel_generation.fetch_add(1, Ordering::AcqRel);
-        self.cancel_notify.notify_waiters();
-        ContentCancelIntent {
-            coordination: Arc::clone(self),
-        }
-    }
-}
-
-pub(crate) struct ContentOperationToken {
-    coordination: Arc<ContentTransferCoordination>,
-    generation: u64,
-}
-
-impl ContentOperationToken {
-    pub(crate) fn is_cancelled(&self) -> bool {
-        self.coordination.cancel_waiters.load(Ordering::Acquire) != 0
-            || self.coordination.cancel_generation.load(Ordering::Acquire) != self.generation
-    }
-
-    pub(crate) async fn cancelled(&self) {
-        loop {
-            let notified = self.coordination.cancel_notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.is_cancelled() {
-                return;
-            }
-            notified.await;
-        }
-    }
-}
-
-struct ContentCancelIntent {
-    coordination: Arc<ContentTransferCoordination>,
-}
-
-impl Drop for ContentCancelIntent {
-    fn drop(&mut self) {
-        self.coordination
-            .cancel_waiters
-            .fetch_sub(1, Ordering::AcqRel);
-        self.coordination.cancel_notify.notify_waiters();
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccountStateChange {
@@ -724,6 +628,7 @@ impl HubApp {
             document_owners: sync::DocumentOwners::default(),
             room_owners: sync::RoomOwners::default(),
             delivery_locks: Mutex::new(BTreeMap::new()),
+            friend_request_locks: Mutex::new(BTreeMap::new()),
             relationship_delivery: RelationshipDeliveryCoordinator::default(),
             relationship_publication_owners:
                 relationship_publication_runtime::RelationshipPublicationOwnerRegistry::default(),
@@ -731,12 +636,13 @@ impl HubApp {
                 relationship_publication_runtime::RelationshipPublicationWakeRegistry::default(),
             ),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
-            content_transfer_coordination: Mutex::new(BTreeMap::new()),
             content_lifecycle: content_lifecycle::ContentLifecycle::new(),
             account_backup_operations: Mutex::new(()),
             physical_blob_operations: tokio::sync::Mutex::new(()),
             physical_gc_recovery_cursor: Mutex::new(None),
-            content_provider_health: Mutex::new(hub_net::ProviderHealth::new()),
+            dm_attachment_audience_owner: Mutex::new(std::sync::Weak::new()),
+            dm_pin_cleanup_requested: std::sync::atomic::AtomicBool::new(true),
+            dm_pin_cleanup_after: std::sync::atomic::AtomicU64::new(0),
             state_invalidations: state_invalidation::StateInvalidationPublisher::new(),
             account_changes,
             scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime::default(),
@@ -749,7 +655,7 @@ impl HubApp {
             short_codes: short_codes::ShortCodeState::default(),
             app_password: app_password::AppPasswordState::default(),
             #[cfg(test)]
-            account_view_refresh_count: AtomicU64::new(0),
+            account_view_refresh_count: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -773,6 +679,16 @@ impl HubApp {
     }
 
     #[must_use]
+    pub fn reconcile_direct_message_attachment_pins(
+        &self,
+        device: &hub_crypto::DeviceKeyBundle,
+        account_id: hub_core::ids::AccountId,
+        now_ms: u64,
+    ) -> usize {
+        crate::dm_pin_reconciliation::maybe_reconcile(self, device, account_id, now_ms, true)
+            .unwrap_or(0)
+    }
+
     pub fn subscribe_state_invalidations(
         &self,
     ) -> tokio::sync::broadcast::Receiver<StateInvalidation> {
@@ -1309,6 +1225,29 @@ impl HubApp {
         DeliveryRetry::new(self)
     }
 
+    // Serializes only synchronous authoring on one owned device lane. The map
+    // keeps weak owners, and never holds its registry mutex during authoring.
+    fn friend_request_lock(
+        &self,
+        account: hub_core::ids::AccountId,
+        peer: hub_core::ids::AccountId,
+        device: hub_core::ids::DeviceId,
+        generation: u32,
+    ) -> Option<Arc<Mutex<()>>> {
+        let mut locks = self.friend_request_locks.lock().ok()?;
+        locks.retain(|_, owner| owner.strong_count() != 0);
+        let key = (account, peer, device, generation);
+        if let Some(owner) = locks.get(&key).and_then(Weak::upgrade) {
+            return Some(owner);
+        }
+        if locks.len() >= hub_core::limits::RELATIONSHIP_CONTACT_VIEWS {
+            return None;
+        }
+        let owner = Arc::new(Mutex::new(()));
+        locks.insert(key, Arc::downgrade(&owner));
+        Some(owner)
+    }
+
     fn delivery_lock(
         &self,
         delivery_id: hub_core::ids::DeliveryId,
@@ -1320,19 +1259,6 @@ impl HubApp {
         let lock = Arc::new(tokio::sync::Mutex::new(()));
         locks.insert(delivery_id, Arc::downgrade(&lock));
         Some(lock)
-    }
-
-    fn content_transfer_coordination(
-        &self,
-        content_id: hub_core::ids::ContentId,
-    ) -> Option<Arc<ContentTransferCoordination>> {
-        let mut entries = self.content_transfer_coordination.lock().ok()?;
-        if let Some(coordination) = entries.get(&content_id).and_then(Weak::upgrade) {
-            return Some(coordination);
-        }
-        let coordination = Arc::new(ContentTransferCoordination::new());
-        entries.insert(content_id, Arc::downgrade(&coordination));
-        Some(coordination)
     }
 
     #[must_use]
@@ -1485,3 +1411,8 @@ pub enum PersistValidatedManifestError {
     #[error(transparent)]
     Store(#[from] ManifestStoreError),
 }
+
+pub(crate) use dm_attachment_maintenance_runtime::{
+    DmAttachmentMaintenanceRuntime, DmAttachmentMaintenanceRuntimeConfig,
+    DmAttachmentMaintenanceRuntimeError,
+};

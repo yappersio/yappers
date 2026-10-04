@@ -72,6 +72,18 @@ impl<'app> FriendRequestAuthoring<'app> {
         if verified_card.card().unsigned.account_id != local_account {
             return Err(AcceptFriendRequestError::LocalHubCardMismatch);
         }
+        let request_lock = self
+            .app
+            .friend_request_lock(
+                local_account,
+                peer_hub_card.unsigned.account_id,
+                device.device_id(),
+                device.generation(),
+            )
+            .ok_or(AcceptFriendRequestError::RequestCoordinationUnavailable)?;
+        let _request_guard = request_lock
+            .lock()
+            .map_err(|_| AcceptFriendRequestError::RequestCoordinationUnavailable)?;
         let peer = self
             .app
             .import_contact_hub_card(local_account, peer_hub_card)?;
@@ -91,6 +103,11 @@ impl<'app> FriendRequestAuthoring<'app> {
             .relationships()
             .load_lane(local_account, selector)?
             .map_or_else(Vec::new, |lane| lane.events);
+        if let Some(existing) =
+            self.reuse_owned_pending_request(device, local_account, peer_account, &lane_events)?
+        {
+            return Ok(existing);
+        }
         let previous = lane_events
             .iter()
             .max_by_key(|event| event.unsigned.id_body.lane_seq);
@@ -506,6 +523,108 @@ impl<'app> FriendRequestAuthoring<'app> {
         Ok((event, delivery))
     }
 
+    fn reuse_owned_pending_request(
+        &self,
+        device: &DeviceKeyBundle,
+        local: AccountId,
+        peer: AccountId,
+        events: &[SignedRelationshipEvent],
+    ) -> Result<Option<AuthoredFriendRequest>, AcceptFriendRequestError> {
+        let checkpoint = self.app.rebuild_account_view(local)?;
+        let Some(contact) = checkpoint
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .find(|contact| contact.peer_account == peer && contact.state == ContactState::PENDING)
+        else {
+            return Ok(None);
+        };
+        let Some(event) = contact.requested.as_ref().and_then(|requested| {
+            events.iter().find(|event| {
+                event.unsigned.event_id == requested.event_id
+                    && event.unsigned.id_body.account_id == local
+                    && event.unsigned.id_body.peer_account == peer
+                    && event.unsigned.id_body.author_device_id == device.device_id()
+                    && event.unsigned.id_body.author_device_generation == device.generation()
+                    && event.unsigned.id_body.event_kind == RelationshipEventKind::CONTACT_REQUESTED
+            })
+        }) else {
+            return Ok(None);
+        };
+        let mut cursor = None;
+        // 10000 Pending max / 100-row pages; never chase concurrent churn indefinitely.
+        for _ in 0..100 {
+            let (page, next) = self
+                .app
+                .store()
+                .outbox()
+                .pending_account_page(local, cursor, 100)?;
+            if page.len() > 100 || next.is_some_and(|next| cursor.is_some_and(|old| next <= old)) {
+                return Err(AcceptFriendRequestError::PendingRequestUnavailable);
+            }
+            if page.is_empty() && next.is_none() {
+                break;
+            }
+            cursor = next;
+            for delivery in page {
+                let envelope = &delivery.envelope;
+                if envelope.kind != PacketKind::FRIEND_REQUEST
+                    || envelope.to_account != peer
+                    || envelope.from_device != device.device_id()
+                    || envelope.from_device_generation != device.generation()
+                {
+                    continue;
+                }
+                if envelope.content_type.as_str() != FRIEND_REQUEST_CONTENT_TYPE
+                    || envelope.schema_version != 1
+                    || envelope.payload_class != PayloadClass::INLINE
+                {
+                    return Err(AcceptFriendRequestError::PendingRequestUnavailable);
+                }
+                let source = self
+                    .app
+                    .store()
+                    .outbox()
+                    .payload_source(envelope.delivery_id)?
+                    .ok_or(AcceptFriendRequestError::PendingRequestUnavailable)?;
+                let source = hub_crypto::SealedOutboxPayload::decode(&source)?;
+                let plaintext =
+                    hub_crypto::open_outbox_payload(device, local, envelope.delivery_id, &source)?;
+                let payload = decode_canonical_body::<FriendRequestPayload>(&plaintext)?;
+                if payload.validate_for_accounts(local, peer).is_err() {
+                    return Err(AcceptFriendRequestError::PendingRequestUnavailable);
+                }
+                if payload.target_event().is_ok_and(|target| target == event)
+                    && contact.request_id == Some(payload.request_id)
+                {
+                    // Prepare a fresh authority carrier without rewriting the owned original
+                    // packet. Recipient-manifest resealing remains the existing retry path.
+                    let authority = self.app.prepare_packet_authority(envelope, device)?;
+                    return Ok(Some(AuthoredFriendRequest {
+                        request: FriendRequestBody {
+                            version: WireVersion::new(),
+                            authority: authority.carrier,
+                            packet: envelope.clone(),
+                        },
+                        authority_plan: authority.page_plan,
+                        request_id: payload.request_id,
+                        event: event.clone(),
+                        delivery,
+                        checkpoint,
+                    }));
+                }
+            }
+            if cursor.is_none() {
+                break;
+            }
+        }
+        // Retired, unreadable or delivered evidence cannot justify a second event
+        // for this same still-pending owned request. Keep the existing lane intact.
+        Err(AcceptFriendRequestError::PendingRequestUnavailable)
+    }
+
     fn pending_request(
         &self,
         local_account: AccountId,
@@ -803,6 +922,10 @@ pub enum AcceptFriendRequestError {
     LocalHubCardMismatch,
     #[error("an account cannot send itself a friend request")]
     SelfRequest,
+    #[error("friend request authoring coordination is unavailable")]
+    RequestCoordinationUnavailable,
+    #[error(transparent)]
+    OutboxPayload(#[from] hub_crypto::OutboxPayloadError),
     #[error("current pending request evidence is unavailable")]
     PendingRequestUnavailable,
     #[error("current account view is unavailable")]

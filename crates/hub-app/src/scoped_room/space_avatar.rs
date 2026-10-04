@@ -39,7 +39,7 @@ use hub_store::{PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind};
 use tokio::io::AsyncReadExt;
 
 use super::{ScopedRoomError, ScopedRoomUseCases, authoring, governance};
-use crate::{StateInvalidationScope, content_finalize::supervisor::BlockingContentTask};
+use crate::{StateInvalidationScope, content_blocking::BlockingContentTask};
 
 /// One Space avatar's decrypted, verified image (ADR 0055 plan slice S24b,
 /// owner decision 22), returned only once every check

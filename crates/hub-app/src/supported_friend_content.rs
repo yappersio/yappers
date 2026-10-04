@@ -5,8 +5,6 @@ use hub_core::{
         AUDIO_ACCEPT_CONTENT_TYPE, AUDIO_OFFER_CONTENT_TYPE, AUDIO_REJECT_CONTENT_TYPE,
         AUDIO_STOP_CONTENT_TYPE,
     },
-    content::{CONTENT_OFFER_CONTENT_TYPE, CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE},
-    content_provider::CONTENT_PROVIDER_CLAIM_CONTENT_TYPE,
     direct_message::{DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE},
     profile_card::PROFILE_CARD_CONTENT_TYPE,
     stream::{
@@ -29,9 +27,6 @@ pub(crate) enum SupportedFriendPacketContent {
     /// A DM that carries files (test round 1, T29h), archived like
     /// [`Self::TextPlain`] with its whole body.
     DirectMessageAttachments,
-    ContentOffer,
-    ContentProviderClaim,
-    ContentVerifiedReceipt,
     ProfileCard,
     StreamOffer,
     StreamAccept,
@@ -65,9 +60,6 @@ impl SupportedFriendPacketContent {
             MESSAGE_ARCHIVE_CONTENT_TYPE => Ok(Self::TextPlain),
             DIRECT_MESSAGE_REPLY_CONTENT_TYPE => Ok(Self::DirectMessageReply),
             DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE => Ok(Self::DirectMessageAttachments),
-            CONTENT_OFFER_CONTENT_TYPE => Ok(Self::ContentOffer),
-            CONTENT_PROVIDER_CLAIM_CONTENT_TYPE => Ok(Self::ContentProviderClaim),
-            CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE => Ok(Self::ContentVerifiedReceipt),
             PROFILE_CARD_CONTENT_TYPE => Ok(Self::ProfileCard),
             STREAM_OFFER_CONTENT_TYPE => Ok(Self::StreamOffer),
             STREAM_ACCEPT_CONTENT_TYPE => Ok(Self::StreamAccept),
@@ -87,11 +79,8 @@ impl SupportedFriendPacketContent {
             Self::TextPlain
             | Self::DirectMessageReply
             | Self::DirectMessageAttachments
-            | Self::ContentProviderClaim
-            | Self::ContentVerifiedReceipt
             | Self::ProfileCard
             | Self::Opaque => PayloadClass::INLINE,
-            Self::ContentOffer => PayloadClass::CONTENT_REF,
             Self::StreamOffer
             | Self::StreamAccept
             | Self::StreamReject
@@ -119,6 +108,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retired_dm_offer_provider_claim_and_finalize_labels_are_rejected_in_every_build() {
+        for label in [
+            hub_core::content::CONTENT_OFFER_CONTENT_TYPE,
+            hub_core::content_provider::CONTENT_PROVIDER_CLAIM_CONTENT_TYPE,
+            hub_core::content::CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE,
+        ] {
+            for class in [
+                PayloadClass::INLINE,
+                PayloadClass::CONTENT_REF,
+                PayloadClass::SESSION_CONTROL,
+            ] {
+                assert_eq!(
+                    SupportedFriendPacketContent::validate(label, 1, class),
+                    Err(UnsupportedFriendPacketContent::ContentType)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn registry_matrix_covers_every_supported_label_and_payload_class() {
         let cases = [
             (
@@ -134,21 +143,6 @@ mod tests {
             (
                 SupportedFriendPacketContent::DirectMessageAttachments,
                 DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
-                PayloadClass::INLINE,
-            ),
-            (
-                SupportedFriendPacketContent::ContentOffer,
-                CONTENT_OFFER_CONTENT_TYPE,
-                PayloadClass::CONTENT_REF,
-            ),
-            (
-                SupportedFriendPacketContent::ContentProviderClaim,
-                CONTENT_PROVIDER_CLAIM_CONTENT_TYPE,
-                PayloadClass::INLINE,
-            ),
-            (
-                SupportedFriendPacketContent::ContentVerifiedReceipt,
-                CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE,
                 PayloadClass::INLINE,
             ),
             (

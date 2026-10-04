@@ -118,6 +118,14 @@ impl StateInvalidationPublisher {
         }
     }
 
+    pub(crate) fn current_sequence(&self) -> Option<u64> {
+        self.state
+            .lock()
+            .ok()
+            .map(|state| state.sequence)
+            .filter(|sequence| *sequence < u64::MAX)
+    }
+
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<StateInvalidation> {
         self.sender.subscribe()
     }

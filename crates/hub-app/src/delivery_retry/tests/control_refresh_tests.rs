@@ -2,6 +2,9 @@
 //! changed manifest is re-encrypted for the new manifest, keeping its original
 //! relationship event and request id, without an accepted contact.
 
+mod missing_source_tests;
+mod sibling_convergence_tests;
+
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -386,3 +389,7 @@ async fn queued_friend_removal_refreshes_without_an_accepted_contact() {
             .is_none()
     );
 }
+
+mod pending_request_tests;
+
+mod owned_removal_tests;

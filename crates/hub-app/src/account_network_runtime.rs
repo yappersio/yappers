@@ -39,10 +39,10 @@ use crate::scoped_room::{
 };
 use crate::{
     AccountProtocolServer, AccountProtocolServerError, AccountSyncRoute, AccountSyncRuntime,
-    AccountSyncRuntimeConfig, AccountSyncRuntimeError, ContentProviderLifecycleRuntime,
-    ContentProviderLifecycleRuntimeConfig, ContentProviderLifecycleRuntimeError,
-    ContentResourceSignals, ContentServePolicyRuntime, DefaultMailboxRoute, DeliveryRetryRoute,
-    DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, DeliveryRetryRuntimeError, HubApp,
+    AccountSyncRuntimeConfig, AccountSyncRuntimeError, ContentResourceSignals,
+    ContentServePolicyRuntime, DefaultMailboxRoute, DeliveryRetryRoute, DeliveryRetryRuntime,
+    DeliveryRetryRuntimeConfig, DeliveryRetryRuntimeError, DmAttachmentMaintenanceRuntime,
+    DmAttachmentMaintenanceRuntimeConfig, DmAttachmentMaintenanceRuntimeError, HubApp,
     InboxProcessingFailure, InboxProcessingRuntimeConfig, InboxProcessingRuntimeError,
     InboxProcessingRuntimeSnapshot, IncomingAudioSessions, LocalMailboxRouteError, MailboxInbox,
     MailboxInboxError, MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
@@ -127,7 +127,7 @@ pub struct AccountNetworkRuntimeConfig {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountNetworkChildRuntime {
-    ContentProviderLifecycle,
+    DmAttachmentMaintenance,
     ProtocolServer,
     MailboxPoll,
     AccountRecoveryDiscovery,
@@ -147,7 +147,7 @@ impl AccountNetworkChildRuntime {
     #[must_use]
     pub const fn as_code(self) -> &'static str {
         match self {
-            Self::ContentProviderLifecycle => "content_provider_lifecycle",
+            Self::DmAttachmentMaintenance => "content_provider_lifecycle",
             Self::ProtocolServer => "protocol_server",
             Self::MailboxPoll => "mailbox_poll",
             Self::AccountRecoveryDiscovery => "account_recovery_discovery",
@@ -312,11 +312,11 @@ impl AccountNetworkRuntime {
                     };
                 let mut starting_content =
                     StartingContent::new(server, serve, content.blobs().clone());
-                let lifecycle = match ContentProviderLifecycleRuntime::spawn(
+                let lifecycle = match DmAttachmentMaintenanceRuntime::spawn(
                     Arc::clone(&app),
                     starting_content.server().signing_device(),
                     signals,
-                    ContentProviderLifecycleRuntimeConfig::default(),
+                    DmAttachmentMaintenanceRuntimeConfig::default(),
                 ) {
                     Ok(runtime) => runtime,
                     Err(error) => {
@@ -332,7 +332,7 @@ impl AccountNetworkRuntime {
                 let lifecycle_startup = starting_content
                     .lifecycle
                     .as_mut()
-                    .expect("staged content provider lifecycle is present")
+                    .expect("staged DM attachment maintenance is present")
                     .wait_startup()
                     .await;
                 if let Err(error) = lifecycle_startup {
@@ -667,6 +667,16 @@ impl AccountNetworkRuntime {
             Ok(runtime) => runtime,
             Err(error) => return Err(backgrounds.fail(error.into()).await),
         };
+        let recovery_events = mailbox_poll.subscribe_completions();
+        let recovery_snapshot = *mailbox_poll.subscribe().borrow();
+        if let Some(retry) = backgrounds.delivery_retry.as_ref()
+            && let Err(error) = retry
+                .attach_mailbox_recovery(identity.account_id(), recovery_events, recovery_snapshot)
+                .await
+        {
+            backgrounds.mailbox_poll = Some(mailbox_poll);
+            return Err(backgrounds.fail(error.into()).await);
+        }
         backgrounds.mailbox_poll = Some(mailbox_poll);
         let recovery_discovery = if mode == EndpointMode::LocalOnly {
             None
@@ -1404,7 +1414,7 @@ fn is_route_rebuild_race(error: &AccountNetworkRuntimeError) -> bool {
 }
 
 struct AccountContentRuntimes {
-    lifecycle: ContentProviderLifecycleRuntime,
+    lifecycle: DmAttachmentMaintenanceRuntime,
     serve: ContentServePolicyRuntime,
     /// ADR 0055 plan slice S23c2b: this account's own content blob store,
     /// held here (a cheap clone of the same handle every content
@@ -1421,7 +1431,7 @@ struct StartingContent {
     server: Option<AccountProtocolServer>,
     serve: Option<ContentServePolicyRuntime>,
     blobs: FilesystemBlobStore,
-    lifecycle: Option<ContentProviderLifecycleRuntime>,
+    lifecycle: Option<DmAttachmentMaintenanceRuntime>,
 }
 
 impl StartingContent {
@@ -1449,7 +1459,7 @@ impl StartingContent {
         let content = AccountContentRuntimes {
             lifecycle: self
                 .lifecycle
-                .expect("staged content provider lifecycle is present"),
+                .expect("staged DM attachment maintenance is present"),
             serve: self.serve.expect("staged content serve policy is present"),
             blobs: self.blobs,
         };
@@ -1461,7 +1471,7 @@ impl StartingContent {
         if let Some(lifecycle) = self.lifecycle {
             observe_child_shutdown(
                 &mut first_failed,
-                AccountNetworkChildRuntime::ContentProviderLifecycle,
+                AccountNetworkChildRuntime::DmAttachmentMaintenance,
                 lifecycle.shutdown().await.is_err(),
             );
         }
@@ -1484,7 +1494,7 @@ impl AccountContentRuntimes {
         let mut first_failed = None;
         observe_child_shutdown(
             &mut first_failed,
-            AccountNetworkChildRuntime::ContentProviderLifecycle,
+            AccountNetworkChildRuntime::DmAttachmentMaintenance,
             self.lifecycle.shutdown().await.is_err(),
         );
         observe_child_shutdown(
@@ -1806,7 +1816,14 @@ fn build_routes(
     let mut direct_only_peers = 0_u16;
     let mut unresolved_delivery_peers = 0_u16;
     let mut contact_refresh = Vec::new();
-    for contact in checkpoint
+    let removal_peers =
+        crate::queued_friend_control::owned_removal_peers(app, &device, identity.account_id())
+            .map_err(|error| {
+                DeliveryRetryRuntimeError::Delivery(crate::DeliveryRetryError::OwnedControlSource(
+                    Box::new(error),
+                ))
+            })?;
+    let ordinary_peers = checkpoint
         .snapshot
         .id_body
         .contacts
@@ -1815,11 +1832,14 @@ fn build_routes(
         .filter(|contact| {
             contact.state == ContactState::PENDING || contact.state == ContactState::ACCEPTED
         })
-    {
-        let snapshot = match app.store().hub_cards().current(contact.peer_account) {
+        .map(|contact| contact.peer_account)
+        .collect::<BTreeSet<_>>();
+    for peer_account in ordinary_peers.union(&removal_peers).copied() {
+        let removal_only = !ordinary_peers.contains(&peer_account);
+        let snapshot = match app.store().hub_cards().current(peer_account) {
             Ok(snapshot) => snapshot,
             Err(error) if is_peer_card_authority_conflict(&error) => {
-                tracing::warn!(peer = ?contact.peer_account, ?error, "account network: contact card authority conflicts");
+                tracing::warn!(peer = ?peer_account, ?error, "account network: contact card authority conflicts");
                 unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
                 continue;
             }
@@ -1852,7 +1872,7 @@ fn build_routes(
                 app,
                 Arc::clone(&device),
                 identity.account_id(),
-                contact.peer_account,
+                peer_account,
                 observed_now_ms,
                 card,
             )?
@@ -1873,18 +1893,14 @@ fn build_routes(
         let route = match prepared_route {
             Ok(route) => route,
             Err(error) if is_unresolved_contact_route(&error) => {
-                tracing::warn!(peer = ?contact.peer_account, ?error, "account network: a contact has no delivery route");
+                tracing::warn!(peer = ?peer_account, ?error, "account network: a contact has no delivery route");
                 unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
                 match device_destination(entry.iroh_endpoint_id, card.unsigned.route.as_ref()) {
                     Ok(destination) => contact_refresh.push((
-                        (
-                            contact.peer_account,
-                            entry.device_id,
-                            entry.device_generation,
-                        ),
+                        (peer_account, entry.device_id, entry.device_generation),
                         ManifestRefreshRetryRoute::new_for_contact(
                             identity.account_id(),
-                            contact.peer_account,
+                            peer_account,
                             entry.device_id,
                             entry.device_generation,
                             destination,
@@ -1898,8 +1914,13 @@ fn build_routes(
             }
             Err(error) => return Err(error.into()),
         };
+        let route = if removal_only {
+            route.for_owned_removals()
+        } else {
+            route
+        };
         delivery.push(route);
-        delivery_peers.insert(contact.peer_account);
+        delivery_peers.insert(peer_account);
     }
 
     let mut manifest_refresh = BTreeMap::new();
@@ -2160,7 +2181,7 @@ pub enum AccountNetworkRuntimeError {
     #[error(transparent)]
     RelationshipPublication(#[from] RelationshipPublicationRuntimeError),
     #[error(transparent)]
-    ContentProviderLifecycle(#[from] ContentProviderLifecycleRuntimeError),
+    DmAttachmentMaintenance(#[from] DmAttachmentMaintenanceRuntimeError),
     #[error(transparent)]
     PairingRuntime(#[from] crate::PairingRuntimeError),
     #[error(transparent)]

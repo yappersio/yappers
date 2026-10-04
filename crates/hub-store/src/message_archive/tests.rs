@@ -1,3 +1,5 @@
+mod account_scan_tests;
+
 use std::fs;
 
 #[path = "cr11_tests.rs"]

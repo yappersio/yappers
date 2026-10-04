@@ -9,7 +9,6 @@ use crate::{
 };
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body},
-    content::ContentOffer,
     friend::{FriendPacketBody, ReceiptBody},
     manifest::{DeviceManifest, ManifestProofBytes},
     profile_card::ProfileCard,
@@ -18,7 +17,7 @@ use hub_core::{
     wire::{ReceiptStatus, WireVersion},
 };
 use hub_crypto::{
-    ContentOfferError, DeviceKeyBundle, OsEntropy, decrypt_verified_packet, open_content_offer,
+    ContentOfferError, DeviceKeyBundle, OsEntropy, decrypt_verified_packet,
     verify_receipt_for_manifest,
 };
 use hub_net::{
@@ -185,6 +184,16 @@ impl FriendPacketIngress {
             body.validate_immutable_shape()?;
         }
         let envelope = &body.packet;
+        // A retained receipt/record is startup data, not permission to revive a
+        // retired application protocol through the cached-receipt shortcut.
+        if matches!(
+            envelope.content_type.as_str(),
+            hub_core::content::CONTENT_OFFER_CONTENT_TYPE
+                | hub_core::content_provider::CONTENT_PROVIDER_CLAIM_CONTENT_TYPE
+                | hub_core::content::CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE
+        ) {
+            return Err(FriendPacketIngressError::UnsupportedFriendPacketContent);
+        }
         if authenticated_sender.is_none() {
             let historical = hub_viewbase::ValidatedHistoricalArtifactGovernance::validate(
                 &body.authority,
@@ -348,42 +357,6 @@ impl FriendPacketIngress {
                             &plaintext,
                             now_ms,
                             &mut OsEntropy,
-                            build_receipt,
-                        )?,
-                    SupportedFriendPacketContent::ContentOffer => {
-                        let offer = decode_canonical_body::<ContentOffer>(&plaintext)?;
-                        open_content_offer(&self.recipient, &self.recipient_manifest, &offer)?;
-                        self.app
-                            .store()
-                            .inbox()
-                            .receive_content_offer_with_prepared_authority(
-                                &verified_packet,
-                                &prepared_accepted,
-                                &plaintext,
-                                now_ms,
-                                build_receipt,
-                            )?
-                    }
-                    SupportedFriendPacketContent::ContentProviderClaim => self
-                        .app
-                        .store()
-                        .inbox()
-                        .receive_content_provider_claim_with_prepared_authority(
-                            &verified_packet,
-                            &prepared_accepted,
-                            &plaintext,
-                            now_ms,
-                            build_receipt,
-                        )?,
-                    SupportedFriendPacketContent::ContentVerifiedReceipt => self
-                        .app
-                        .store()
-                        .inbox()
-                        .receive_content_verified_receipt_with_prepared_authority(
-                            &verified_packet,
-                            &prepared_accepted,
-                            &plaintext,
-                            now_ms,
                             build_receipt,
                         )?,
                     SupportedFriendPacketContent::ProfileCard => self

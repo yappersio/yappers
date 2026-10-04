@@ -63,7 +63,7 @@ pub enum AccountNetworkFailureClass {
     InboxProcessing,
     AccountRecoveryDiscovery,
     RelationshipPublication,
-    ContentProviderLifecycle,
+    DmAttachmentMaintenance,
     PairingRuntime,
     LocalAccountActivation,
 }
@@ -116,7 +116,7 @@ impl AccountNetworkFailureClass {
             Self::InboxProcessing => "inbox_processing",
             Self::AccountRecoveryDiscovery => "account_recovery_discovery",
             Self::RelationshipPublication => "relationship_publication",
-            Self::ContentProviderLifecycle => "content_provider_lifecycle",
+            Self::DmAttachmentMaintenance => "content_provider_lifecycle",
             Self::PairingRuntime => "pairing_runtime",
             Self::LocalAccountActivation => "local_account_activation",
         }
@@ -1014,8 +1014,8 @@ fn classify_runtime_failure(error: &AccountNetworkRuntimeError) -> AccountNetwor
         AccountNetworkRuntimeError::RelationshipPublication(_) => {
             AccountNetworkFailureClass::RelationshipPublication
         }
-        AccountNetworkRuntimeError::ContentProviderLifecycle(_) => {
-            AccountNetworkFailureClass::ContentProviderLifecycle
+        AccountNetworkRuntimeError::DmAttachmentMaintenance(_) => {
+            AccountNetworkFailureClass::DmAttachmentMaintenance
         }
         AccountNetworkRuntimeError::PairingRuntime(_) => AccountNetworkFailureClass::PairingRuntime,
         AccountNetworkRuntimeError::LocalAccountActivation(_) => {

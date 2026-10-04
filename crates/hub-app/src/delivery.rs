@@ -95,35 +95,6 @@ impl<'store> DeliveryUseCases<'store> {
             )
     }
 
-    pub fn refresh_content_offer_at_governance_frontier<E, F>(
-        &self,
-        delivery_id: DeliveryId,
-        expected_frontier: &[hub_core::ids::GovernanceOpId],
-        now_ms: u64,
-        entropy: &mut E,
-        build: F,
-    ) -> Result<OutboxDelivery, OutboxStoreError>
-    where
-        E: EntropySource,
-        F: FnOnce(
-            OutboxAllocation,
-            &mut E,
-        ) -> Result<
-            (PacketEnvelope, Vec<u8>, hub_core::content::ContentOffer),
-            OutboxStoreError,
-        >,
-    {
-        self.store
-            .outbox()
-            .refresh_content_offer_revision_at_governance_frontier(
-                delivery_id,
-                expected_frontier,
-                now_ms,
-                entropy,
-                build,
-            )
-    }
-
     pub fn enqueue_with_payload_source<E, F>(
         &self,
         sender: SenderSelector,
@@ -191,70 +162,6 @@ impl<'store> DeliveryUseCases<'store> {
                 entropy,
                 build,
             )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn enqueue_content_provider_claim<E, F>(
-        &self,
-        sender: SenderSelector,
-        to_account: hub_core::ids::AccountId,
-        expected_frontier: &[hub_core::ids::GovernanceOpId],
-        local_account_id: hub_core::ids::AccountId,
-        expected_provider_revision: Option<u64>,
-        provider_governance: &hub_viewbase::CompleteGovernance,
-        provider_authority_guard: &hub_store::RoomAccountAuthorityGuard,
-        claim: hub_core::content_provider::ContentProviderClaim,
-        now_ms: u64,
-        entropy: &mut E,
-        build: F,
-    ) -> Result<OutboxDelivery, OutboxStoreError>
-    where
-        E: EntropySource,
-        F: FnMut(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
-    {
-        self.store.outbox().enqueue_new_with_content_provider_claim(
-            sender,
-            to_account,
-            expected_frontier,
-            local_account_id,
-            expected_provider_revision,
-            provider_governance,
-            provider_authority_guard,
-            claim,
-            now_ms,
-            entropy,
-            build,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn enqueue_content_finalization<E, F>(
-        &self,
-        sender: SenderSelector,
-        to_account: hub_core::ids::AccountId,
-        expected_frontier: &[hub_core::ids::GovernanceOpId],
-        expected_transfer_revision: u64,
-        lease_token: hub_store::ContentTransferLeaseToken,
-        published: &hub_store::PublishedContent,
-        now_ms: u64,
-        entropy: &mut E,
-        build: F,
-    ) -> Result<OutboxDelivery, OutboxStoreError>
-    where
-        E: EntropySource,
-        F: FnMut(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
-    {
-        self.store.outbox().enqueue_new_with_content_finalization(
-            sender,
-            to_account,
-            expected_frontier,
-            expected_transfer_revision,
-            lease_token,
-            published,
-            now_ms,
-            entropy,
-            build,
-        )
     }
 
     pub fn record_retry(

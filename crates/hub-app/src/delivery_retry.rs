@@ -364,6 +364,7 @@ pub(crate) struct DeliveryRetryBatch {
     limit: usize,
     reset_backoff: bool,
     delivery_id: Option<DeliveryId>,
+    owned_removals_only: bool,
 }
 
 impl DeliveryRetryBatch {
@@ -373,7 +374,13 @@ impl DeliveryRetryBatch {
             limit,
             reset_backoff,
             delivery_id: None,
+            owned_removals_only: false,
         }
+    }
+
+    pub(crate) const fn with_owned_removals_only(mut self, restricted: bool) -> Self {
+        self.owned_removals_only = restricted;
+        self
     }
 
     pub(crate) const fn delivery(now_ms: u64, delivery_id: DeliveryId) -> Self {
@@ -386,6 +393,7 @@ impl DeliveryRetryBatch {
             limit: 1,
             reset_backoff,
             delivery_id: Some(delivery_id),
+            owned_removals_only: false,
         }
     }
 }
@@ -900,6 +908,7 @@ impl<'app> DeliveryRetry<'app> {
             limit,
             reset_backoff,
             delivery_id,
+            owned_removals_only,
         } = batch;
         let DeliveryRetryTarget {
             destination,
@@ -945,6 +954,18 @@ impl<'app> DeliveryRetry<'app> {
                 .store()
                 .outbox()
                 .require_pending_delivery_for_route(local_account, peer_account, delivery_id)?;
+            if owned_removals_only
+                && !crate::queued_friend_control::is_owned_pending_removal(
+                    self.app,
+                    local_device,
+                    local_account,
+                    &delivery,
+                )
+                .map_err(|error| DeliveryRetryError::OwnedControlSource(Box::new(error)))?
+            {
+                Self::classify_unsupported_friend_packet_content(&mut report, exact_lane);
+                continue;
+            }
             match self.validate_final_friend_packet_content(&delivery.envelope) {
                 Ok(()) => {}
                 Err(DeliveryRetryError::UnsupportedFriendPacketContent) => {
@@ -1000,18 +1021,29 @@ impl<'app> DeliveryRetry<'app> {
                         continue;
                     }
                     let mut entropy = OsEntropy;
-                    if self
-                        .refresh_delivery_if_current(
+                    match self
+                        .refresh_delivery_or_defer_missing_source(
                             snapshot,
                             Arc::clone(&refresh.local_device),
                             &mut entropy,
+                            now_ms,
                         )
                         .await?
-                        .is_none()
                     {
-                        report.exact_outcome =
-                            exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
-                        continue;
+                        DeliveryRefreshOutcome::Ready(_) => {}
+                        DeliveryRefreshOutcome::Changed => {
+                            report.exact_outcome =
+                                exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
+                            continue;
+                        }
+                        DeliveryRefreshOutcome::MissingSourceDeferred => {
+                            report.deferred = report.deferred.saturating_add(1);
+                            report.exact_outcome = exact_manifest_refresh_outcome(
+                                exact_lane,
+                                ManifestRefreshExit::Deferred,
+                            );
+                            continue;
+                        }
                     }
                     let guard = lock.lock().await;
                     let Some(current) = self.app.store().outbox().get(delivery_id)? else {
@@ -1196,21 +1228,32 @@ impl<'app> DeliveryRetry<'app> {
                             .retire_mailbox_copy(endpoint, mailbox, &delivery, snapshot, now_ms)
                             .await?
                         {
-                            let Some(refreshed_delivery) = self
-                                .refresh_delivery_if_current(
+                            delivery = match self
+                                .refresh_delivery_or_defer_missing_source(
                                     snapshot,
                                     Arc::clone(&refresh.local_device),
                                     &mut entropy,
+                                    now_ms,
                                 )
                                 .await?
-                            else {
-                                report.exact_outcome = exact_manifest_refresh_outcome(
-                                    exact_lane,
-                                    ManifestRefreshExit::DeliveryChanged,
-                                );
-                                continue;
+                            {
+                                DeliveryRefreshOutcome::Ready(delivery) => *delivery,
+                                DeliveryRefreshOutcome::Changed => {
+                                    report.exact_outcome = exact_manifest_refresh_outcome(
+                                        exact_lane,
+                                        ManifestRefreshExit::DeliveryChanged,
+                                    );
+                                    continue;
+                                }
+                                DeliveryRefreshOutcome::MissingSourceDeferred => {
+                                    report.deferred = report.deferred.saturating_add(1);
+                                    report.exact_outcome = exact_manifest_refresh_outcome(
+                                        exact_lane,
+                                        ManifestRefreshExit::Deferred,
+                                    );
+                                    continue;
+                                }
                             };
-                            delivery = refreshed_delivery;
                             if delivery.state != OutboxState::Pending {
                                 report.exact_outcome = exact_manifest_refresh_outcome(
                                     exact_lane,
@@ -1434,6 +1477,43 @@ impl<'app> DeliveryRetry<'app> {
                 .expire(delivery.envelope.delivery_id, now_ms)?;
         }
         Ok(due)
+    }
+
+    async fn refresh_delivery_or_defer_missing_source(
+        &self,
+        snapshot: DeliverySnapshot,
+        local_device: Arc<DeviceKeyBundle>,
+        entropy: &mut impl EntropySource,
+        now_ms: u64,
+    ) -> Result<DeliveryRefreshOutcome, DeliveryRetryError> {
+        match self
+            .refresh_delivery_if_current(snapshot, local_device, entropy)
+            .await
+        {
+            Ok(Some(delivery)) => Ok(DeliveryRefreshOutcome::Ready(Box::new(delivery))),
+            Ok(None) => Ok(DeliveryRefreshOutcome::Changed),
+            Err(DeliveryRetryError::FriendPacket(error))
+                if matches!(
+                    error.as_ref(),
+                    crate::FriendPacketAuthoringError::PayloadSourceUnavailable
+                ) =>
+            {
+                // The authoring path already checked current sender/route/content/authority.
+                // Missing plaintext is one legacy pending row, never permission to invent/rewrite it.
+                let lock = self
+                    .app
+                    .delivery_lock(snapshot.delivery_id)
+                    .ok_or(DeliveryRetryError::CoordinationUnavailable)?;
+                let guard = lock.lock().await;
+                let Some(current) = self.current_if_exact(snapshot)? else {
+                    return Ok(DeliveryRefreshOutcome::Changed);
+                };
+                self.record_deferred(&current, now_ms)?;
+                drop(guard);
+                Ok(DeliveryRefreshOutcome::MissingSourceDeferred)
+            }
+            Err(error) => Err(error), // Corrupt/invalid source, lost authority and all other refusals stay errors.
+        }
     }
 
     async fn refresh_delivery_if_current(
@@ -2491,6 +2571,12 @@ enum MailboxMaintenance {
     Failed,
 }
 
+enum DeliveryRefreshOutcome {
+    Ready(Box<hub_store::OutboxDelivery>),
+    Changed,
+    MissingSourceDeferred,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DeliveryRetryError {
     #[error("friend packet content is unsupported")]
@@ -2529,6 +2615,8 @@ pub enum DeliveryRetryError {
     InvalidPolicy,
     #[error("friend packet revision authoring failed: {0}")]
     FriendPacket(Box<crate::FriendPacketAuthoringError>),
+    #[error(transparent)]
+    OwnedControlSource(Box<crate::AcceptFriendRequestError>),
     #[error(transparent)]
     RelationshipClosed(#[from] RelationshipDeliveryClosed),
 }

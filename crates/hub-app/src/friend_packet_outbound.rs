@@ -44,27 +44,6 @@ pub async fn send_friend_packet(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn send_friend_content_reference(
-    app: &HubApp,
-    node: &LocalDeviceNode,
-    peer_account: AccountId,
-    content_type: ContentType,
-    payload: &[u8],
-    now_ms: u64,
-) -> Result<FriendPacketDelivery, FriendPacketOutboundError> {
-    send_friend_packet_with_payload_class(
-        app,
-        node,
-        peer_account,
-        content_type,
-        PayloadClass::CONTENT_REF,
-        payload,
-        now_ms,
-    )
-    .await
-}
-
 pub fn enqueue_friend_packet_for_retry(
     app: &HubApp,
     device: &DeviceKeyBundle,

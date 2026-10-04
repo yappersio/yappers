@@ -15,7 +15,9 @@ use crate::{
     },
 };
 
+mod mailbox_recovery;
 mod scheduler;
+use mailbox_recovery::MailboxRecoveryRegistration;
 
 pub const MAX_DELIVERY_RETRY_ROUTES: usize = 512;
 const COMMAND_CAPACITY: usize = 64;
@@ -71,6 +73,7 @@ pub struct DeliveryRetryRoute {
     destination: IrohEndpointAddr,
     mailbox: Option<DeliveryMailboxTarget>,
     manifest_refresh: Option<DeliveryManifestRefreshContext>,
+    owned_removals_only: bool,
 }
 
 impl DeliveryRetryRoute {
@@ -147,7 +150,13 @@ impl DeliveryRetryRoute {
             destination,
             mailbox: None,
             manifest_refresh: None,
+            owned_removals_only: false,
         })
+    }
+
+    pub(crate) const fn for_owned_removals(mut self) -> Self {
+        self.owned_removals_only = true;
+        self
     }
 
     pub fn with_manifest_refresh(
@@ -199,6 +208,7 @@ impl DeliveryRetryRoute {
     fn same_route_as(&self, other: &Self) -> bool {
         self.local_account == other.local_account
             && self.peer_account == other.peer_account
+            && self.owned_removals_only == other.owned_removals_only
             && self.destination == other.destination
             && self.local_device.device_id() == other.local_device.device_id()
             && self.local_device.generation() == other.local_device.generation()
@@ -241,7 +251,8 @@ impl DeliveryRetryRoute {
                 endpoint,
                 self.retry_target(),
                 self.manifest_refresh.as_ref(),
-                DeliveryRetryBatch::route(now_ms, limit, reset_backoff),
+                DeliveryRetryBatch::route(now_ms, limit, reset_backoff)
+                    .with_owned_removals_only(self.owned_removals_only),
             )
             .await
     }
@@ -258,7 +269,8 @@ impl DeliveryRetryRoute {
                 endpoint,
                 self.retry_target(),
                 self.manifest_refresh.as_ref(),
-                DeliveryRetryBatch::delivery(now_ms, delivery_id),
+                DeliveryRetryBatch::delivery(now_ms, delivery_id)
+                    .with_owned_removals_only(self.owned_removals_only),
             )
             .await
     }
@@ -472,6 +484,29 @@ impl DeliveryRetryRuntime {
             .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?
     }
 
+    pub(crate) async fn attach_mailbox_recovery(
+        &self,
+        local_account: AccountId,
+        completions: broadcast::Receiver<crate::MailboxPollRuntimeSnapshot>,
+        initial: Option<crate::MailboxPollRuntimeSnapshot>,
+    ) -> Result<(), DeliveryRetryRuntimeError> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(RuntimeCommand::AttachMailboxRecovery {
+                registration: Box::new(MailboxRecoveryRegistration {
+                    local_account,
+                    completions,
+                    initial,
+                }),
+                reply,
+            })
+            .await
+            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?;
+        response
+            .await
+            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)
+    }
+
     pub async fn upsert_route(
         &self,
         route: DeliveryRetryRoute,
@@ -569,6 +604,10 @@ impl Drop for DeliveryRetryRuntime {
 }
 
 enum RuntimeCommand {
+    AttachMailboxRecovery {
+        registration: Box<MailboxRecoveryRegistration>,
+        reply: oneshot::Sender<()>,
+    },
     Upsert {
         route: Box<DeliveryRetryRoute>,
         reply: oneshot::Sender<Result<bool, DeliveryRetryRuntimeError>>,

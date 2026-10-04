@@ -299,6 +299,8 @@ impl AccountProtocolServer {
             ContentServePolicyRuntime::spawn(
                 Arc::clone(&app),
                 identity.account_id(),
+                Arc::clone(&device),
+                identity.iroh_endpoint_id(),
                 content.blobs().clone(),
                 content.signals(),
             )

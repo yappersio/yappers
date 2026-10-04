@@ -1,4 +1,4 @@
-use std::sync::atomic::Ordering;
+use std::sync::{Arc, atomic::Ordering};
 
 use hub_app::{
     ConversationAroundPage, ConversationHistoryPage, ConversationMessage, ConversationReply,
@@ -271,6 +271,37 @@ impl DesktopState {
             .clear_conversation(identity.account_id(), peer_account_id)
             .map_err(|_| DesktopStateError::MessageHistory)?;
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        drop(_operation);
+        if let Ok((device, binding)) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await
+        {
+            let guard = self.operations.lock().await;
+            let current = self.device_binding_is_current(&binding, &device)
+                && device.identity().account_id() == identity.account_id();
+            drop(guard);
+            if current {
+                let app = Arc::clone(&self.app);
+                let account = identity.account_id();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                        .and_then(|time| u64::try_from(time.as_millis()).ok());
+                    if let Some(now) = now {
+                        let _ = app.reconcile_direct_message_attachment_pins(
+                            device.signing_device(),
+                            account,
+                            now,
+                        );
+                    }
+                    device.lock();
+                })
+                .await;
+            } else {
+                device.lock();
+            }
+        }
         Ok(ClearConversationHistoryResponse { revision, removed })
     }
 }

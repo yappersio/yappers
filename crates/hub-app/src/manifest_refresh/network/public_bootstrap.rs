@@ -24,6 +24,25 @@ use crate::rebuild::load_governance;
 const PUBLIC_PAGE_FIXED_MARGIN_BYTES: usize = 16 * 1024;
 
 impl ManifestRefreshIngress {
+    fn published_public_card(
+        &self,
+        now_ms: u64,
+    ) -> Result<hub_core::hub_card::HubCard, ManifestRefreshNetworkError> {
+        let identity = self
+            .app
+            .store()
+            .local_identity()
+            .map_err(|_| ManifestRefreshNetworkError::Unavailable)?
+            .ok_or(ManifestRefreshNetworkError::Unavailable)?;
+        let routes = self
+            .app
+            .store()
+            .hub_cards()
+            .mailbox_poll_routes(identity.account_id(), now_ms)?
+            .ok_or(ManifestRefreshNetworkError::Unavailable)?;
+        Ok(routes.current().clone())
+    }
+
     pub(super) fn prepare_public(
         &self,
         peer: AuthenticatedTransportPeer,
@@ -65,8 +84,9 @@ impl ManifestRefreshIngress {
             return Err(ManifestRefreshNetworkError::Unauthorized);
         }
 
-        let candidate_card = self.route_card(&manifest, responder, None)?;
-        request.validate_for_card(&candidate_card)?;
+        let published = self.published_public_card(super::system_now_ms()?)?;
+        let candidate_card =
+            select_current_public_card(request, &published, &manifest, &self.local_device)?;
         let operations = ancestor_closure(
             &loaded.operations,
             manifest.id_body.governance_heads.as_slice(),
@@ -124,6 +144,10 @@ impl ManifestRefreshIngress {
         {
             return Err(ManifestRefreshNetworkError::ConcurrentMutation);
         }
+        require_current_publication(
+            &published,
+            &self.published_public_card(super::system_now_ms()?)?,
+        )?;
         Ok(response)
     }
 }
@@ -207,3 +231,60 @@ fn paginate_public_response(
     }
     Ok(builder.finish(request)?)
 }
+
+fn select_current_public_card(
+    request: &HubCardGovernanceBootstrapRequest,
+    published: &hub_core::hub_card::HubCard,
+    manifest: &hub_core::manifest::DeviceManifest,
+    device: &hub_crypto::DeviceKeyBundle,
+) -> Result<hub_core::hub_card::HubCard, ManifestRefreshNetworkError> {
+    // A published route is not authority by itself: the caller has already derived the COMPLETE current root closure.
+    hub_crypto::verify_hub_card(published, manifest)
+        .map_err(|_| ManifestRefreshNetworkError::Unauthorized)?;
+    let card = &published.unsigned;
+    if card.account_id != manifest.id_body.account_id
+        || card.manifest_id != manifest.manifest_id
+        || card.manifest_generation != manifest.id_body.generation
+        || card.signer_device_id != device.device_id()
+        || card.signer_device_generation != device.generation()
+        || card.signer_public_key != device.signing_key().public_key()
+    {
+        return Err(ManifestRefreshNetworkError::Unauthorized);
+    }
+    if request.validate_for_card(published).is_ok() {
+        return Ok(published.clone());
+    }
+    // Existing proofless invite variants are derived ONLY from the exact current validated publication.
+    // No caller-provided route/mailbox fields and no stale ingress route snapshot gain rights here.
+    let proofless = device
+        .sign_hub_card(hub_core::hub_card::HubCardUnsigned {
+            inline_manifest_proof: None,
+            ..card.clone()
+        })
+        .map_err(|_| ManifestRefreshNetworkError::Unauthorized)?;
+    if request.validate_for_card(&proofless).is_ok() {
+        return Ok(proofless);
+    }
+    let endpoint_only = device
+        .sign_hub_card(hub_core::hub_card::HubCardUnsigned {
+            route: None,
+            inline_manifest_proof: None,
+            ..card.clone()
+        })
+        .map_err(|_| ManifestRefreshNetworkError::Unauthorized)?;
+    request.validate_for_card(&endpoint_only)?;
+    Ok(endpoint_only)
+}
+
+fn require_current_publication(
+    prepared: &hub_core::hub_card::HubCard,
+    current: &hub_core::hub_card::HubCard,
+) -> Result<(), ManifestRefreshNetworkError> {
+    if current != prepared {
+        return Err(ManifestRefreshNetworkError::ConcurrentMutation);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

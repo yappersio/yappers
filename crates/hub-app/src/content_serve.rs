@@ -37,6 +37,8 @@ use crate::{
     content_resource_policy::evaluate_content_resource_runtime,
 };
 
+use crate::dm_attachment_audience::{DmServeContext, DmTransferAuthority};
+
 mod pacing;
 use pacing::BandwidthPacer;
 
@@ -61,6 +63,7 @@ enum ServeClass {
 struct ActiveRequest {
     class: ServeClass,
     scoped: Option<Arc<ScopedTransferAuthority>>,
+    dm: Option<Arc<DmTransferAuthority>>,
     lifetime: Arc<CancellationToken>,
     /// A throttle work item's already-written group, charged before dispatch.
     chunk_charge: Option<pacing::Reservation>,
@@ -129,6 +132,8 @@ impl ContentServePolicyRuntime {
     pub fn spawn(
         app: Arc<HubApp>,
         account_id: AccountId,
+        device: Arc<hub_crypto::DeviceKeyBundle>,
+        provider_endpoint: IrohEndpointId,
         blobs: FilesystemBlobStore,
         signals: watch::Receiver<ContentResourceSignals>,
     ) -> Self {
@@ -142,9 +147,12 @@ impl ContentServePolicyRuntime {
         };
         let (events, messages) = EventSender::channel(EVENT_CAPACITY, mask);
         let cancel = CancellationToken::new();
+        let dm_context =
+            DmServeContext::install(Arc::clone(&app), account_id, device, provider_endpoint);
         let join = tokio::spawn(run(
             app,
             account_id,
+            dm_context,
             blobs,
             signals,
             messages,
@@ -171,11 +179,14 @@ impl ContentServePolicyRuntime {
 async fn run(
     app: Arc<HubApp>,
     account_id: AccountId,
+    dm_context: Arc<DmServeContext>,
     blobs: FilesystemBlobStore,
     signals: watch::Receiver<ContentResourceSignals>,
     mut messages: tokio::sync::mpsc::Receiver<ProviderMessage>,
     cancel: CancellationToken,
 ) {
+    let cold = Arc::clone(&dm_context);
+    let _ = tokio::task::spawn_blocking(move || cold.hydrate()).await;
     let active_policy_serves = Arc::new(AtomicU16::new(0));
     let active_requests = ActiveRequests::default();
     let mut connections = BTreeMap::new();
@@ -208,8 +219,9 @@ async fn run(
                             .flatten();
                         let endpoint_id_prefix = endpoint_id
                             .map(|endpoint_id| prefix(endpoint_id.as_bytes()));
-                        let admission = admit_get(
+                        let admission = admit_get_with_dm(
                             &app,
+                            Some(&dm_context),
                             &blobs,
                             &signals,
                             Arc::clone(&active_policy_serves),
@@ -302,6 +314,7 @@ async fn run(
                                                         break (LocalDiagnosticOutcome::Rejected, 0);
                                                     }
                                                 }
+                                                if let Some(dm)=&admission.dm && !dm.revalidate(&holder_app) { break (LocalDiagnosticOutcome::Rejected,0); }
                                                 if let Some(scoped) = &admission.scoped
                                                     && !scoped.revalidate(&holder_app)
                                                 {
@@ -459,6 +472,7 @@ struct ServeAdmission {
     /// The consumed permit of a scoped attachment GET, re-decided while it
     /// transfers; `None` for every other admission.
     scoped: Option<Arc<ScopedTransferAuthority>>,
+    dm: Option<Arc<DmTransferAuthority>>,
     durable: DurableServeLease,
     _blob: CiphertextBlobLease,
     active_policy_serves: Arc<AtomicU16>,
@@ -497,6 +511,7 @@ impl ServeAdmission {
         ActiveRequest {
             class: self.class,
             scoped: self.scoped.clone(),
+            dm: self.dm.clone(),
             lifetime: Arc::new(CancellationToken::new()),
             chunk_charge: None,
         }
@@ -553,8 +568,31 @@ impl ServeAdmission {
 // Every other callee here (`admit_generic_get`/`is_scoped_attachment_owned`/
 // `app.store()`) still only needs `&HubApp` and keeps working unchanged
 // through the same deref coercion at its own call site.
+// Existing scoped unit fixtures require no DM namespace: this wrapper reaches only the unchanged Space branch.
+#[cfg(test)]
 async fn admit_get(
     app: &Arc<HubApp>,
+    blobs: &FilesystemBlobStore,
+    signals: &watch::Receiver<ContentResourceSignals>,
+    active_policy_serves: Arc<AtomicU16>,
+    endpoint_id: Option<IrohEndpointId>,
+    request: &iroh_blobs::protocol::GetRequest,
+) -> Result<ServeAdmission, AbortReason> {
+    admit_get_with_dm(
+        app,
+        None,
+        blobs,
+        signals,
+        active_policy_serves,
+        endpoint_id,
+        request,
+    )
+    .await
+}
+
+async fn admit_get_with_dm(
+    app: &Arc<HubApp>,
+    dm_context: Option<&Arc<DmServeContext>>,
     blobs: &FilesystemBlobStore,
     signals: &watch::Receiver<ContentResourceSignals>,
     active_policy_serves: Arc<AtomicU16>,
@@ -574,7 +612,18 @@ async fn admit_get(
         .ok_or(AbortReason::Permission)?;
     match physical.serve_class {
         Some(PhysicalBlobServeClass::Generic) => {
-            admit_generic_get(app, blobs, signals, active_policy_serves, hash, now_ms).await
+            let dm_context = dm_context.ok_or(AbortReason::Permission)?;
+            admit_generic_get(
+                app,
+                dm_context,
+                blobs,
+                signals,
+                active_policy_serves,
+                endpoint_id,
+                hash,
+                now_ms,
+            )
+            .await
         }
         Some(PhysicalBlobServeClass::Space) => {
             // ADR 0055 plan slice S23c1, owner decision 21: a scoped
@@ -627,11 +676,15 @@ fn scoped_attachment_serve_class(
     Ok(class)
 }
 
+// Endpoint and exact audience are explicit alongside existing pin/lease inputs.
+#[allow(clippy::too_many_arguments)]
 async fn admit_generic_get(
-    app: &HubApp,
+    app: &Arc<HubApp>,
+    dm_context: &Arc<DmServeContext>,
     blobs: &FilesystemBlobStore,
     signals: &watch::Receiver<ContentResourceSignals>,
     active_policy_serves: Arc<AtomicU16>,
+    endpoint_id: Option<IrohEndpointId>,
     hash: CiphertextBlobHash,
     now_ms: u64,
 ) -> Result<ServeAdmission, AbortReason> {
@@ -639,7 +692,11 @@ async fn admit_generic_get(
         .map_err(|_| AbortReason::Permission)?
         .ok_or(AbortReason::Permission)?;
     let class = serve_class(&record, now_ms).ok_or(AbortReason::Permission)?;
-    admit_content_get(
+    let endpoint = endpoint_id.ok_or(AbortReason::Permission)?;
+    let authority = dm_context
+        .authorize(endpoint, &record)
+        .map_err(|_| AbortReason::Permission)?;
+    let mut admission = admit_content_get(
         app,
         blobs,
         signals,
@@ -649,7 +706,15 @@ async fn admit_generic_get(
         record,
         class,
     )
-    .await
+    .await?;
+    // Waits/lease admission may have overlapped block, clear, root loss or replacement runtime.
+    if !authority.revalidate(app) {
+        admission.release(app).await;
+        return Err(AbortReason::Permission);
+    }
+    admission.authorized_peer_account_id = Some(authority.requester());
+    admission.dm = Some(authority);
+    Ok(admission)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -765,6 +830,7 @@ async fn admit_content_get(
         class,
         authorized_peer_account_id: None,
         scoped: None,
+        dm: None,
         durable: DurableServeLease::Content {
             content_id: record.content_id,
             token,
@@ -931,6 +997,7 @@ async fn admit_scoped_attachment_get(
         class,
         authorized_peer_account_id: Some(permit.requester_account_id),
         scoped: Some(Arc::new(ScopedTransferAuthority::new(permit))),
+        dm: None,
         durable: DurableServeLease::ScopedAttachment(token),
         _blob: blob,
         active_policy_serves,
@@ -977,6 +1044,10 @@ async fn throttle(
     };
     let validate_request = || {
         if request.lifetime.is_cancelled()
+            || request
+                .dm
+                .as_ref()
+                .is_some_and(|authority| !authority.revalidate_if_due(app))
             || request
                 .scoped
                 .as_ref()
@@ -1208,6 +1279,7 @@ mod tests {
                     Some(ActiveRequest {
                         class: ServeClass::Policy,
                         scoped: None,
+                        dm: None,
                         lifetime: Arc::new(CancellationToken::new()),
                         chunk_charge: None,
                     }),
@@ -1236,9 +1308,20 @@ mod tests {
         reserve_fixture_permit(&fixture, fixture.account_id, endpoint_id);
         let (messages, receiver) = tokio::sync::mpsc::channel(EVENT_CAPACITY);
         let cancel = CancellationToken::new();
+        let dm_context = DmServeContext::install(
+            Arc::clone(&fixture.app),
+            fixture.account_id,
+            fixture
+                .unlocked
+                .duplicate()
+                .unwrap()
+                .into_shared_signing_device(),
+            endpoint_id,
+        );
         let runtime = tokio::spawn(run(
             Arc::clone(&fixture.app),
             fixture.account_id,
+            dm_context,
             fixture.blobs.clone(),
             allowed_signals(),
             receiver,
@@ -1587,6 +1670,7 @@ mod tests {
         ActiveRequest {
             class: ServeClass::Policy,
             scoped: None,
+            dm: None,
             lifetime: Arc::new(CancellationToken::new()),
             chunk_charge: None,
         }

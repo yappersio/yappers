@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+mod dm_sources;
+
 use hub_core::{
     content::CONTENT_MAX_CIPHERTEXT_BYTES,
     ids::{CiphertextBlobHash, ContentId},

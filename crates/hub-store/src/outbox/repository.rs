@@ -806,6 +806,69 @@ impl<'store> OutboxRepository<'store> {
         Ok(delivery)
     }
 
+    /// Cold RAM reconstruction only: all Pending rows of this account, including backoff/future rows.
+    /// Uses the existing validated get path; never changes stored meta/source encodings or pending status.
+    pub fn pending_account_page(
+        &self,
+        account_id: AccountId,
+        after: Option<DeliveryId>,
+        limit: usize,
+    ) -> Result<(Vec<OutboxDelivery>, Option<DeliveryId>), OutboxStoreError> {
+        if account_id.as_bytes().iter().all(|byte| *byte == 0) {
+            return Err(OutboxStoreError::EnvelopeMismatch);
+        }
+        if !(1..=100).contains(&limit) {
+            return Err(OutboxStoreError::InvalidQueryLimit);
+        }
+        let start = after.map_or([0_u8; DeliveryId::BYTE_LEN], |id| id.into_bytes());
+        let end = [255_u8; DeliveryId::BYTE_LEN];
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let outbox = read.open_table(schema::OUTBOX).map_err(StoreError::from)?;
+        let mut ids = Vec::with_capacity(limit + 1);
+        for row in outbox
+            .range(start.as_slice()..=end.as_slice())
+            .map_err(StoreError::from)?
+        {
+            let (key, value) = row.map_err(StoreError::from)?;
+            let id = DeliveryId::from_bytes(
+                key.value()
+                    .try_into()
+                    .map_err(|_| OutboxStoreError::Corrupt("invalid outbox delivery key"))?,
+            );
+            if after == Some(id) {
+                continue;
+            }
+            let meta = decode_meta(value.value())?;
+            if meta.state == OutboxState::Pending && meta.sender.account_id == account_id {
+                ids.push(id);
+                if ids.len() > limit {
+                    break;
+                }
+            }
+        }
+        let more = ids.len() > limit;
+        if more {
+            ids.pop();
+        }
+        let next = more.then(|| *ids.last().expect("nonempty bounded page"));
+        drop(outbox);
+        drop(read);
+        let mut deliveries = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(delivery) = self.get(id)?
+                && delivery.state == OutboxState::Pending
+                && delivery.envelope.from_account == account_id
+            {
+                deliveries.push(delivery);
+            }
+        }
+        Ok((deliveries, next))
+    }
+
     pub fn payload_source(
         &self,
         delivery_id: DeliveryId,

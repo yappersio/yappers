@@ -8,22 +8,17 @@ use std::{
 };
 
 use hub_app::{
-    ContentDownloadError, ContentPinReconciliationError, ContentPreparationRequest,
-    ContentStoragePolicy, DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig,
-    FriendIngressError, FriendPacketAuthoringError, FriendPacketIngress, FriendPacketIngressError,
+    DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, FriendIngressError,
+    FriendPacketAuthoringError, FriendPacketIngress, FriendPacketIngressError,
     FriendPrivateDecisionWrite, FriendRequestIngress, HubApp, LocalDiagnosticDirection,
     LocalDiagnosticFriendPacketFailure, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
     LocalDiagnosticRuntime, ManifestRefreshIngress, ManifestRefreshRoute, NetworkActivityState,
-    RetryPolicy, StateInvalidationScope, prepare_content_download, prepare_outgoing_content,
-    reconcile_content_pins,
+    RetryPolicy, StateInvalidationScope,
 };
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::encode_canonical_body,
-    content::{
-        CONTENT_OFFER_CONTENT_TYPE, CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE, ContentFileName,
-        ContentOffer, ContentVerifiedReceipt,
-    },
+    content::{CONTENT_OFFER_CONTENT_TYPE, ContentFileName, ContentOffer},
     frame::FrameHeader,
     friend::{
         FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendPacketBody, FriendPayloadError,
@@ -67,25 +62,24 @@ use hub_core::{
 use hub_crypto::{
     AccountMnemonic, ContentOfferParameters, DeviceKeyBundle, EntropyError, EntropySource,
     IrohEndpointSecret, LocalMessageDirection, PacketMetadata, RootSigningKey, VaultPassword,
-    VaultRecord, decrypt_content_container_to_staging, decrypt_packet, encrypt_content_container,
-    encrypt_packet, encrypt_packet_with_nonce, open_content_offer, open_local_message,
-    seal_content_offer, verify_hub_card, verify_receipt_for_manifest,
+    VaultRecord, decrypt_packet, encrypt_content_container, encrypt_packet,
+    encrypt_packet_with_nonce, open_local_message, seal_content_offer, verify_hub_card,
+    verify_receipt_for_manifest,
 };
 use hub_net::{
-    AuthenticatedTransportPeer, EndpointConfig, EndpointMode, FilesystemBlobStore,
-    FriendControlBody, FriendPacketClient, FriendPacketHandler, FriendPacketService,
-    FriendPacketServiceError, FriendReceipt, FriendRequestClient, FriendRequestHandler, HubDialer,
-    HubProtocol, HubRouterBuilder, HubTransportDiagnosticEvents, ManifestRefreshHandler,
-    PreparedFriendReceipt, ProtocolLimits, read_frame, write_wire_body,
+    AuthenticatedTransportPeer, EndpointConfig, EndpointMode, FriendControlBody,
+    FriendPacketClient, FriendPacketHandler, FriendPacketService, FriendPacketServiceError,
+    FriendReceipt, FriendRequestClient, FriendRequestHandler, HubDialer, HubProtocol,
+    HubRouterBuilder, HubTransportDiagnosticEvents, ManifestRefreshHandler, PreparedFriendReceipt,
+    ProtocolLimits, read_frame, write_wire_body,
 };
 use hub_store::{
-    AcceptedContactManifestAdoptionError, ContentPinOwnerId, ContentPinReason, ContentPinReference,
-    ContentTransferDirection, ContentTransferState, InitialIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE,
-    OutboxMailboxCopyState, SenderSelector, SourceSelector,
+    AcceptedContactManifestAdoptionError, ContentTransferDirection, ContentTransferState,
+    InitialIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE, OutboxMailboxCopyState, SenderSelector,
+    SourceSelector,
 };
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use iroh::SecretKey;
-use tokio::io::AsyncReadExt;
 
 const SENDER_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -1382,12 +1376,11 @@ async fn friend_packet_ingress_rejects_known_metadata_mismatch_before_effects() 
 }
 
 #[tokio::test]
-async fn content_offer_ingress_commits_with_receipt_and_survives_restart() {
+async fn retired_content_offer_is_rejected_without_receipt_and_owned_store_rows_survive_restart() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 23);
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 43);
     let live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
     let sender_account = sender.root.account_id();
-    let receiver_manifest = receiver.proof.manifest.clone();
     let receiver_proof = receiver.proof_bytes();
     let receiver_card = receiver.card();
     let request = request_body(&sender, &receiver);
@@ -1426,86 +1419,46 @@ async fn content_offer_ingress_commits_with_receipt_and_survives_restart() {
         later_time,
     )
     .unwrap();
-    let first = ingress.receive_test(live.peer(), body.clone()).unwrap();
-    let duplicate = ingress.receive_test(live.peer(), body).unwrap();
-    assert_eq!(first, duplicate);
+    assert!(matches!(
+        ingress.receive_test(live.peer(), body.clone()),
+        Err(FriendPacketIngressError::UnsupportedFriendPacketContent)
+    ));
+    assert!(matches!(
+        ingress.receive_test(live.peer(), body),
+        Err(FriendPacketIngressError::UnsupportedFriendPacketContent)
+    ));
     assert!(
         app.store()
             .inbox()
             .lookup_receipt(packet_id)
             .unwrap()
-            .is_some()
+            .is_none()
     );
-    let transfer = app
+    assert!(
+        app.store()
+            .content_transfers()
+            .get(content_id)
+            .unwrap()
+            .is_none()
+    );
+    // Minimal old-row fixture writer tests preserving strict store startup;
+    // it neither authors nor accepts a retired packet through the application.
+    app.store()
+        .content_transfers()
+        .install_incoming_offer(offer.clone(), sender_account, 4000)
+        .unwrap();
+    let owned = app
         .store()
         .content_transfers()
         .get(content_id)
         .unwrap()
         .unwrap();
-    assert_eq!(transfer.offer, offer);
-    assert_eq!(transfer.peer_account, sender_account);
-    assert_eq!(transfer.direction, ContentTransferDirection::Incoming);
-    assert_eq!(transfer.state, ContentTransferState::Offered);
-    let plan = prepare_content_download(
-        &app,
-        &receiver_device,
-        &receiver_manifest,
-        content_id,
-        4_000,
-    )
-    .unwrap();
-    assert_eq!(plan.peer_account(), sender_account);
-    assert_eq!(
-        plan.ciphertext_hash(),
-        offer.descriptor.binding.ciphertext_blob_hash
-    );
-    assert_eq!(plan.providers().len(), 1);
-    assert_eq!(plan.metadata().file_name.as_str(), "offer.bin");
-
-    let mut foreign_ciphertext = Cursor::new(Vec::new());
-    let foreign_content = encrypt_content_container(
-        &mut Cursor::new(b"foreign provider"),
-        16,
-        &mut foreign_ciphertext,
-        &mut PatternEntropy(94),
-    )
-    .unwrap();
-    let foreign_offer = seal_content_offer(
-        &foreign_content,
-        ContentOfferParameters {
-            ciphertext_blob_hash: CiphertextBlobHash::from_bytes([95; 32]),
-            revision: 1,
-            expires_at_ms: Some(10_000),
-            provider_hints: BoundedVec::new(vec![endpoint_only_route(
-                receiver_device.as_ref(),
-                receiver.root.account_id(),
-                1,
-            )])
-            .unwrap(),
-            file_name: ContentFileName::new("foreign.bin".to_owned()).unwrap(),
-            media_type: None,
-        },
-        &receiver_manifest,
-        &mut PatternEntropy(96),
-    )
-    .unwrap();
-    app.store()
-        .content_transfers()
-        .install_incoming_offer(foreign_offer, sender_account, 4_001)
-        .unwrap();
-    assert!(matches!(
-        prepare_content_download(
-            &app,
-            &receiver_device,
-            &receiver_manifest,
-            foreign_content.content_id(),
-            4_002,
-        ),
-        Err(ContentDownloadError::ProviderAccountMismatch)
-    ));
+    assert_eq!(owned.offer, offer);
+    assert_eq!(owned.peer_account, sender_account);
+    assert_eq!(owned.direction, ContentTransferDirection::Incoming);
+    assert_eq!(owned.state, ContentTransferState::Offered);
     drop(ingress);
     drop(app);
-
     let reopened = HubApp::open(Some(directory.path())).unwrap();
     assert!(
         reopened
@@ -1513,7 +1466,7 @@ async fn content_offer_ingress_commits_with_receipt_and_survives_restart() {
             .inbox()
             .lookup_receipt(packet_id)
             .unwrap()
-            .is_some()
+            .is_none()
     );
     assert_eq!(
         reopened
@@ -1521,339 +1474,9 @@ async fn content_offer_ingress_commits_with_receipt_and_survives_restart() {
             .content_transfers()
             .get(content_id)
             .unwrap()
-            .unwrap()
-            .offer,
-        offer
+            .unwrap(),
+        owned
     );
-}
-
-#[tokio::test]
-#[ignore = "direct-message attachments are post-MVP: outgoing offers carry no provider hints yet"]
-async fn outgoing_file_preparation_encrypts_imports_and_persists_pin() {
-    let sender = AccountFixture::new(SENDER_MNEMONIC, 24);
-    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 44);
-    let live = support::live_authenticated_peer(receiver.endpoint_secret.clone()).await;
-    let request = request_body(&receiver, &sender);
-    let sender_account = sender.root.account_id();
-    let receiver_account = receiver.root.account_id();
-    let sender_manifest = sender.proof.manifest.clone();
-    let sender_proof = sender.proof_bytes();
-    let sender_card = sender.card();
-    let receiver_manifest = receiver.proof.manifest.clone();
-    let directory = tempfile::tempdir().unwrap();
-    let app = Arc::new(HubApp::open(Some(&directory.path().join("app"))).unwrap());
-    install_initial_account(&app, &sender, SENDER_MNEMONIC, 24);
-    let sender_device = Arc::new(sender.device);
-    FriendRequestIngress::with_clock(
-        Arc::clone(&app),
-        Arc::clone(&sender_device),
-        sender_proof.clone(),
-        fixed_time,
-    )
-    .unwrap()
-    .receive_test(live.peer(), FriendControlBody::Request(request))
-    .unwrap();
-    app.friend_authoring()
-        .accept(
-            Arc::clone(&sender_device),
-            sender_proof.clone(),
-            &sender_card,
-            receiver_account,
-            FriendRequestId::from_bytes([41; 16]),
-            2_500,
-            &mut PatternEntropy(97),
-        )
-        .unwrap();
-
-    let plaintext = b"sender preparation keeps plaintext out of control packets";
-    let source_path = directory.path().join("source.bin");
-    std::fs::write(&source_path, plaintext).unwrap();
-    let blobs = FilesystemBlobStore::load(directory.path().join("blobs"))
-        .await
-        .unwrap();
-    let prepared = prepare_outgoing_content(
-        &app,
-        &blobs,
-        Arc::clone(&sender_device),
-        &sender_manifest,
-        &receiver_manifest,
-        ContentPreparationRequest {
-            source_path: &source_path,
-            temporary_directory: directory.path(),
-            file_name: ContentFileName::new("prepared.bin".to_owned()).unwrap(),
-            media_type: None,
-            expires_at_ms: Some(10_000),
-            storage_policy: ContentStoragePolicy::default(),
-        },
-        3_000,
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(prepared.plaintext_bytes, plaintext.len() as u64);
-    assert_eq!(prepared.offer.recipient_account, receiver_account);
-    let record = app
-        .store()
-        .content_transfers()
-        .get(prepared.offer.descriptor.binding.content_id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(record.direction, ContentTransferDirection::Outgoing);
-    let pin = app
-        .store()
-        .content_pins()
-        .get(prepared.offer.descriptor.binding.content_id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(pin.references, vec![record.pin_reference()]);
-    assert!(record.source().is_some());
-    assert_eq!(record.peer_account, receiver_account);
-    assert_eq!(sender_account, sender_manifest.id_body.account_id);
-
-    let opened = open_content_offer(&receiver.device, &receiver_manifest, &prepared.offer).unwrap();
-    let orphan_id = hub_core::ids::ContentId::from_bytes([98; 32]);
-    blobs
-        .import_pinned_ciphertext(&source_path, orphan_id)
-        .await
-        .unwrap();
-    let reconciliation = reconcile_content_pins(&app, &blobs, 3_000).await.unwrap();
-    assert_eq!(reconciliation.scanned_pins, 2);
-    assert_eq!(reconciliation.retained_pins, 1);
-    assert_eq!(reconciliation.removed_orphans, 1);
-    assert_eq!(blobs.list_content_pins().await.unwrap().len(), 1);
-    let (_, mut reader) = blobs
-        .open_verified_ciphertext(prepared.offer.descriptor.binding.ciphertext_blob_hash)
-        .await
-        .unwrap();
-    let mut ciphertext = Vec::new();
-    reader.read_to_end(&mut ciphertext).await.unwrap();
-    let mut decrypted = Vec::new();
-    decrypt_content_container_to_staging(
-        &mut Cursor::new(ciphertext),
-        &mut decrypted,
-        opened.content_key(),
-    )
-    .unwrap();
-    assert_eq!(decrypted, plaintext);
-
-    let binding = &prepared.offer.descriptor.binding;
-    let verified_payload = encode_canonical_body(&ContentVerifiedReceipt {
-        version: WireVersion::new(),
-        content_id: binding.content_id,
-        ciphertext_blob_hash: binding.ciphertext_blob_hash,
-        ciphertext_bytes: binding.ciphertext_bytes,
-        verified_at_ms: 3_000,
-    })
-    .unwrap();
-    let verified_packet = encrypt_packet(
-        &receiver.device,
-        &receiver_manifest,
-        &sender_manifest,
-        PacketMetadata {
-            delivery_id: DeliveryId::from_bytes([99; 16]),
-            delivery_revision: 0,
-            packet_seq: 2,
-            created_at_ms: 3_000,
-            expires_at_ms: None,
-            kind: PacketKind::GENERIC,
-            content_type: ContentType::new(CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE.to_owned())
-                .unwrap(),
-            schema_version: 1,
-            payload_class: PayloadClass::INLINE,
-        },
-        &verified_payload,
-        &mut PatternEntropy(99),
-    )
-    .unwrap();
-    let verified_body = FriendPacketBody {
-        version: WireVersion::new(),
-        authority: receiver.authority(&verified_packet),
-        packet: verified_packet,
-    };
-    let ingress = FriendPacketIngress::with_clock(
-        Arc::clone(&app),
-        Arc::clone(&sender_device),
-        sender_proof,
-        || 3_100,
-    )
-    .unwrap();
-    let first = ingress
-        .receive_test(live.peer(), verified_body.clone())
-        .unwrap();
-    let after_first = app
-        .store()
-        .content_transfers()
-        .get(binding.content_id)
-        .unwrap()
-        .unwrap();
-    let second = ingress.receive_test(live.peer(), verified_body).unwrap();
-    let after_duplicate = app
-        .store()
-        .content_transfers()
-        .get(binding.content_id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(first.receipt, second.receipt);
-    assert_eq!(after_first.peer_verified_at_ms, Some(3_000));
-    assert_eq!(after_duplicate.revision, after_first.revision);
-
-    let replay_payload = encode_canonical_body(&ContentVerifiedReceipt {
-        version: WireVersion::new(),
-        content_id: binding.content_id,
-        ciphertext_blob_hash: binding.ciphertext_blob_hash,
-        ciphertext_bytes: binding.ciphertext_bytes,
-        verified_at_ms: 2_900,
-    })
-    .unwrap();
-    let replay_packet = encrypt_packet(
-        &receiver.device,
-        &receiver_manifest,
-        &sender_manifest,
-        PacketMetadata {
-            delivery_id: DeliveryId::from_bytes([100; 16]),
-            delivery_revision: 0,
-            packet_seq: 3,
-            created_at_ms: 3_200,
-            expires_at_ms: None,
-            kind: PacketKind::GENERIC,
-            content_type: ContentType::new(CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE.to_owned())
-                .unwrap(),
-            schema_version: 1,
-            payload_class: PayloadClass::INLINE,
-        },
-        &replay_payload,
-        &mut PatternEntropy(100),
-    )
-    .unwrap();
-    ingress
-        .receive_test(
-            live.peer(),
-            FriendPacketBody {
-                version: WireVersion::new(),
-                authority: receiver.authority(&replay_packet),
-                packet: replay_packet,
-            },
-        )
-        .unwrap();
-    let after_semantic_replay = app
-        .store()
-        .content_transfers()
-        .get(binding.content_id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(after_semantic_replay.revision, after_first.revision);
-    assert_eq!(after_semantic_replay.peer_verified_at_ms, Some(3_000));
-
-    let retained_reference = ContentPinReference {
-        owner_id: ContentPinOwnerId::from_bytes([0x77; 16]),
-        reason: ContentPinReason::User,
-        created_at_ms: 3_299,
-        expires_at_ms: None,
-        retain_until_ms: 3_299,
-    };
-    app.store()
-        .content_pins()
-        .add_reference(
-            binding.content_id,
-            binding.ciphertext_blob_hash,
-            binding.ciphertext_bytes,
-            retained_reference.clone(),
-            3_299,
-        )
-        .unwrap();
-    let (cancelled, _, removed_transfer_pin) = app
-        .store()
-        .content_transfers()
-        .cancel(binding.content_id, after_semantic_replay.revision, 3_300)
-        .unwrap();
-    assert!(removed_transfer_pin);
-    assert_eq!(
-        app.store()
-            .content_pins()
-            .get(binding.content_id)
-            .unwrap()
-            .unwrap()
-            .references,
-        vec![retained_reference]
-    );
-    let cancelled_replay_payload = encode_canonical_body(&ContentVerifiedReceipt {
-        version: WireVersion::new(),
-        content_id: binding.content_id,
-        ciphertext_blob_hash: binding.ciphertext_blob_hash,
-        ciphertext_bytes: binding.ciphertext_bytes,
-        verified_at_ms: 3_400,
-    })
-    .unwrap();
-    let cancelled_replay_packet = encrypt_packet(
-        &receiver.device,
-        &receiver_manifest,
-        &sender_manifest,
-        PacketMetadata {
-            delivery_id: DeliveryId::from_bytes([101; 16]),
-            delivery_revision: 0,
-            packet_seq: 4,
-            created_at_ms: 3_400,
-            expires_at_ms: None,
-            kind: PacketKind::GENERIC,
-            content_type: ContentType::new(CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE.to_owned())
-                .unwrap(),
-            schema_version: 1,
-            payload_class: PayloadClass::INLINE,
-        },
-        &cancelled_replay_payload,
-        &mut PatternEntropy(101),
-    )
-    .unwrap();
-    ingress
-        .receive_test(
-            live.peer(),
-            FriendPacketBody {
-                version: WireVersion::new(),
-                authority: receiver.authority(&cancelled_replay_packet),
-                packet: cancelled_replay_packet,
-            },
-        )
-        .unwrap();
-    let after_cancelled_replay = app
-        .store()
-        .content_transfers()
-        .get(binding.content_id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(after_cancelled_replay.revision, cancelled.revision);
-    assert_eq!(
-        after_cancelled_replay.state,
-        ContentTransferState::Cancelled
-    );
-    assert_eq!(after_cancelled_replay.peer_verified_at_ms, Some(3_000));
-
-    assert!(
-        blobs
-            .unpin(prepared.offer.descriptor.binding.content_id)
-            .await
-            .unwrap()
-    );
-    blobs
-        .import_pinned_ciphertext(&source_path, prepared.offer.descriptor.binding.content_id)
-        .await
-        .unwrap();
-    assert!(matches!(
-        reconcile_content_pins(&app, &blobs, 3_500).await,
-        Err(ContentPinReconciliationError::PinHashMismatch(id))
-            if id == prepared.offer.descriptor.binding.content_id
-    ));
-    assert!(
-        blobs
-            .unpin(prepared.offer.descriptor.binding.content_id)
-            .await
-            .unwrap()
-    );
-    assert!(matches!(
-        reconcile_content_pins(&app, &blobs, 3_501).await,
-        Err(ContentPinReconciliationError::MissingPin(id))
-            if id == prepared.offer.descriptor.binding.content_id
-    ));
-    blobs.shutdown().await.unwrap();
 }
 
 #[test]

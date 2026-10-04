@@ -55,6 +55,18 @@ impl ContentLifecycle {
         })
     }
 
+    /// Serializes the final SYNCHRONOUS source-CAS/reference transaction with a newly starting managed staging/fetch.
+    /// Never holds the process state across an await; active operations and closed admission defer collection.
+    pub(crate) fn when_idle<T>(&self, work: impl FnOnce() -> T) -> Option<T> {
+        let state = self.operations.lock().ok()?;
+        if state.admission != ContentAdmissionState::Open || state.active != 0 {
+            return None;
+        }
+        let result = work();
+        drop(state);
+        Some(result)
+    }
+
     pub(crate) fn close(&self) {
         let mut state = self
             .operations
@@ -131,7 +143,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::content_finalize::supervisor::BlockingContentTask;
+    use crate::content_blocking::BlockingContentTask;
 
     #[tokio::test]
     async fn admission_closes_and_clone_shares_one_lossless_registration() {

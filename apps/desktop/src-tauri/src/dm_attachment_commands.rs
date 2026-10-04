@@ -248,3 +248,18 @@ pub async fn scoped_shared_content(
         .await
         .map_err(Into::into)
 }
+
+/// Local IPC only; handle is bound to the active desktop/network/device and archived DM selectors.
+#[tauri::command]
+pub async fn dm_cancel_attachment_fetch(
+    peer_account_id: String,
+    delivery_id: String,
+    content_id: String,
+    fetch_cancel_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<bool, CommandError> {
+    state
+        .dm_cancel_attachment_fetch(peer_account_id, delivery_id, content_id, fetch_cancel_id)
+        .await
+        .map_err(Into::into)
+}

@@ -105,6 +105,7 @@ pub(crate) use dm_calls::incoming_ring;
 pub use dm_calls::{DmCallLogResponse, DmCallOwnerDto, DmCallStartResponse, DmCallStateResponse};
 mod device_unlock;
 mod dm_attachments;
+mod dm_fetch_cancellation;
 use dm_attachments::DmAttachmentTransfers;
 pub use dm_attachments::{
     DmAttachmentSelectionRef, DmExportAttachmentResponse, DmFetchAttachmentResponse,
@@ -2070,6 +2071,10 @@ impl DesktopState {
                 .store(generation, Ordering::Release);
             generation
         };
+        self.dm_attachment_transfers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .cancel_all_fetches();
         let _ = self.network_generation.send(generation);
         generation
     }

@@ -117,7 +117,7 @@ use super::{
     ScopedMessageSent, ScopedRoomError, ScopedRoomUseCases, authoring, governance, index,
     require_text_channel,
 };
-use crate::{StateInvalidationScope, content_finalize::supervisor::BlockingContentTask};
+use crate::{StateInvalidationScope, content_blocking::BlockingContentTask};
 
 /// The most file bytes one attachment may hold (ADR 0055 plan slice S23b2):
 /// the content container's own plaintext ceiling
