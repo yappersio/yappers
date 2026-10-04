@@ -12,6 +12,7 @@ export function HomePanel({
   icon,
   title,
   meta,
+  headerInBody = false,
   busy = false,
   children,
 }: {
@@ -21,6 +22,8 @@ export function HomePanel({
   title: string;
   /** A count or a link at the header's end. */
   meta?: ReactNode;
+  /** Split sections own their headings together inside the body grid. */
+  headerInBody?: boolean;
   /** A panel with things to show takes the whole first row (THEME2: Needs attention). */
   busy?: boolean;
   children: ReactNode;
@@ -31,10 +34,24 @@ export function HomePanel({
       data-part="root"
       data-panel={panel}
       data-busy={busy ? "" : undefined}
+      data-header-in-body={headerInBody ? "" : undefined}
       aria-labelledby={id}
       className="hub-has-scope hub-scope-home-panel hub-has-part hub-part-root"
     >
-      <header data-scope="home-panel" data-part="header"
+      {!headerInBody && <HomePanelHeader id={id} icon={icon} title={title} meta={meta} />}
+      <div data-scope="home-panel" data-part="body"
+        className="hub-has-scope hub-scope-home-panel hub-has-part hub-part-body"
+      >
+        {children}
+      </div>
+    </section>
+  );
+}
+
+export function HomePanelHeader({ id, icon, title, meta }: {
+  id: string; icon: ReactNode; title: string; meta?: ReactNode;
+}) {
+  return <header data-scope="home-panel" data-part="header"
         className="hub-has-scope hub-scope-home-panel hub-has-part hub-part-header"
       >
         <span data-scope="home-panel" data-part="icon" aria-hidden="true"
@@ -55,11 +72,5 @@ export function HomePanel({
           </span>
         )}
       </header>
-      <div data-scope="home-panel" data-part="body"
-        className="hub-has-scope hub-scope-home-panel hub-has-part hub-part-body"
-      >
-        {children}
-      </div>
-    </section>
-  );
+  ;
 }

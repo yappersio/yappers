@@ -142,6 +142,10 @@
   min-block-size: var(--hub-control-xs);
 }
 
+.hub-scope-home-panel.hub-part-root[data-header-in-body] {
+  grid-template-rows: minmax(0, 1fr);
+}
+
 .hub-scope-home-panel.hub-part-icon {
   display: inline-grid;
   flex: none;
@@ -674,10 +678,18 @@
 
 .hub-scope-home-unread.hub-part-header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  min-block-size: var(--hub-control-xs);
   justify-content: space-between;
   gap: var(--hub-space-2);
   padding-inline: var(--hub-space-1);
+}
+
+.hub-scope-home-unread.hub-part-meta {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: var(--hub-space-2);
 }
 
 .hub-scope-home-unread.hub-part-title {

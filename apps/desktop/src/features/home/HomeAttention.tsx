@@ -15,7 +15,7 @@ import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubScrollArea } from "../../shared/ui/overlay/HubScrollArea";
 import type { HomeAttention as HomeAttentionItem } from "./homeModel";
-import { HomePanel } from "./HomePanel";
+import { HomePanel, HomePanelHeader } from "./HomePanel";
 import { HomeUnreadSpaces, useUnreadSpaces } from "./HomeUnreadSpaces";
 import { HomeVoiceCard } from "./HomeVoiceCard";
 import { useScopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
@@ -42,6 +42,10 @@ export function HomeAttention({
   const inVoice = useScopedVoiceStore((state) => state.voice?.channel != null);
   const unread = useUnreadSpaces(accountId);
   const calm = shown.length === 0 && unread.length === 0 && !inVoice;
+  const splitHeadings = unread.length > 0 && (inVoice || shown.length > 0);
+  const attentionBadge = shown.length > 0
+    ? <HubBadge kind="attention" tone="warning" size="sm" value={shown.length} />
+    : undefined;
 
   return (
     <HomePanel
@@ -50,11 +54,8 @@ export function HomeAttention({
       icon={<BellDot size={16} />}
       title={text.attention}
       busy={!calm}
-      meta={
-        shown.length > 0 ? (
-          <HubBadge kind="attention" tone="warning" size="sm" value={shown.length} />
-        ) : undefined
-      }
+      headerInBody={splitHeadings}
+      meta={unread.length === 0 ? attentionBadge : undefined}
     >
       {calm ? (
         <div data-scope="home-attention" data-part="empty"
@@ -71,6 +72,7 @@ export function HomeAttention({
               <div data-scope="home-attention" data-part="now"
                 className="hub-has-scope hub-scope-home-attention hub-has-part hub-part-now"
               >
+                {splitHeadings && <HomePanelHeader id="home-attention-title" icon={<BellDot size={16} />} title={text.attention} />}
                 <HomeVoiceCard accountId={accountId} />
                 {shown.length > 0 && (
                   <ul data-scope="home-attention" data-part="list"
@@ -92,7 +94,7 @@ export function HomeAttention({
                 )}
               </div>
             )}
-            {unread.length > 0 && <HomeUnreadSpaces accountId={accountId} rows={unread} />}
+            {unread.length > 0 && <HomeUnreadSpaces accountId={accountId} rows={unread} headerMeta={attentionBadge} />}
           </div>
         </HubScrollArea>
       )}

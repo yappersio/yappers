@@ -1,5 +1,5 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
-import { useMemo, type MouseEvent } from "react";
+import { useMemo, type MouseEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 
 import {
@@ -52,7 +52,7 @@ export function useUnreadSpaces(accountId: string): UnreadSpace[] {
  * its place, its name, its unread total and the channels with unread messages ("#genel · 5");
  * a row opens the first unread channel with the look's portal. Five at most, then "See all".
  */
-export function HomeUnreadSpaces({ accountId, rows }: { accountId: string; rows: readonly UnreadSpace[] }) {
+export function HomeUnreadSpaces({ accountId, rows, headerMeta }: { accountId: string; rows: readonly UnreadSpace[]; headerMeta?: ReactNode }) {
   const { messages } = useI18n();
   const text = messages.home;
   const shown = rows.slice(0, MAX_UNREAD_SPACES);
@@ -62,16 +62,21 @@ export function HomeUnreadSpaces({ accountId, rows }: { accountId: string; rows:
         <h3 id="home-unread-title" data-scope="home-unread" data-part="title" data-type="section-label" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-title">
           {text.unreadSpacesTitle}
         </h3>
-        {rows.length > shown.length && (
-          <Link
-            to={productRoutePaths.spaces}
-            state={productLocationState(accountId)}
-            data-scope="home-unread"
-            data-part="all"
-            data-type="caption" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-all"
-          >
-            {text.unreadSpacesAll}
-          </Link>
+        {(headerMeta !== undefined || rows.length > shown.length) && (
+          <span data-scope="home-unread" data-part="meta" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-meta">
+            {rows.length > shown.length && (
+              <Link
+                to={productRoutePaths.spaces}
+                state={productLocationState(accountId)}
+                data-scope="home-unread"
+                data-part="all"
+                data-type="caption" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-all"
+              >
+                {text.unreadSpacesAll}
+              </Link>
+            )}
+            {headerMeta}
+          </span>
         )}
       </div>
       <ul data-scope="home-unread" data-part="list" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-list">
