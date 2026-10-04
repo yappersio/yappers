@@ -134,7 +134,10 @@ export function createPresenceSettingsStore(
           const settings = await dependencies.read();
           if (generation !== reads) return;
           // A save that is out answers with the newer value.
-          set({ phase: "ready", errorCode: null, ...(saving ? {} : { settings }) });
+          set({ phase: "ready", errorCode: null, ...(saving ? {} : { settings }),
+            // A current successful read resolves uncertainty about the live preference.
+            ...(get().saveFailure === "unknown" ? { saveFailure: null } : {}),
+          });
         } catch (error) {
           if (generation !== reads) return;
           // A read that fails behind a page already showing the settings changes nothing.

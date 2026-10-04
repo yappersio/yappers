@@ -227,6 +227,22 @@ describe("a save that fails", () => {
     });
   });
 
+  it("keeps unknown after a failed retry and clears it only after a current successful read", async () => {
+    const { store, write, read } = fixture;
+    write.mockRejectedValueOnce(new Error("write unavailable"));
+    read.mockRejectedValueOnce(new Error("readback unavailable"));
+    store.getState().update({ shareStatus: false });
+    await settle();
+    expect(store.getState().saveFailure).toBe("unknown");
+    read.mockRejectedValueOnce(new Error("retry unavailable"));
+    await store.getState().load();
+    expect(store.getState().saveFailure).toBe("unknown");
+    read.mockResolvedValueOnce(HIDDEN);
+    await store.getState().load();
+    expect(store.getState().settings).toEqual(HIDDEN);
+    expect(store.getState().saveFailure).toBeNull();
+  });
+
   it("drops the change that waited behind it, and clears the notice at the next", async () => {
     const { store, write } = fixture;
     const first = deferred<PresenceSettings>();

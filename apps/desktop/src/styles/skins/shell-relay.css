@@ -1078,7 +1078,9 @@
 
 /* The identity strip (the mockup's .me): full bleed, 60 tall, on black. */
 .hub-exp-relay .hub-scope-identity-strip.hub-part-root {
-  gap: 11px;
+  column-gap: 11px;
+
+  row-gap: 0;
   min-height: 60px;
   padding: 0 6px 0 12px;
   border-radius: 0;
@@ -1087,7 +1089,7 @@
   box-shadow: none;
 }
 
-.hub-exp-relay .hub-scope-identity-strip.hub-part-root > .hub-scope-avatar.hub-part-root {
+.hub-exp-relay .hub-scope-identity-strip.hub-part-profile > .hub-scope-avatar.hub-part-root {
   width: 35px;
   height: 35px;
 }

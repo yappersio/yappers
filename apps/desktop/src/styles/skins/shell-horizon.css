@@ -1235,7 +1235,9 @@
 
   /* .me: the identity card, 60 px, radius 20 */
   .hub-scope-identity-strip.hub-part-root {
-    gap: 10px;
+    column-gap: 10px;
+
+    row-gap: 0;
     min-height: 60px;
     height: 60px;
     padding: 0 8px 0 10px;
@@ -1244,7 +1246,7 @@
     box-shadow: var(--horizon-card-edge), var(--hub-shadow-raised);
   }
 
-  .hub-scope-identity-strip.hub-part-root > .hub-scope-avatar.hub-part-root {
+  .hub-scope-identity-strip.hub-part-profile > .hub-scope-avatar.hub-part-root {
     width: 36px;
     height: 36px;
   }
@@ -1252,7 +1254,7 @@
   .hub-scope-identity-strip.hub-part-presence {
     width: 11.8px;
     height: 11.8px;
-    margin: 0 -1px -1px 0;
+
     box-shadow: 0 0 0 2.5px var(--horizon-cutout);
   }
 
@@ -1309,7 +1311,7 @@
     line-height: 1.35;
   }
 
-  .hub-scope-identity-strip.hub-part-root > .hub-scope-avatar.hub-part-root {
+  .hub-scope-identity-strip.hub-part-profile > .hub-scope-avatar.hub-part-root {
     font-size: 12.96px;
     line-height: 1.35;
   }

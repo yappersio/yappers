@@ -1,15 +1,10 @@
-// Identity strip (design-system 9.7): the bottom of the nav column -- your
-// avatar (generated art) with a presence square, and a button with your
-// display name, a secondary line (your status text, else "This device") and
-// a separate friend-code action (T65); then the lock button
-// (only while an app password is set; test round 1, T30) and Settings. Mute
-// and Deafen live in the voice panel above it while this device is in a voice
-// channel (owner 2026-09-28: the strip no longer repeats them). The presence
-// square states only what this device knows of itself: online while its
-// network runs.
+// Identity strip: avatar, name and chosen status form one profile action.
+// Friend code, the per-device presence menu, Lock and Settings stay separate.
+// The menu reads/writes the same presenceSettingsStore as Settings > Privacy;
+// network down, invisible and shown online remain distinct.
 
 import { Settings } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
 import type { ProfileSnapshot } from "../../bridge/backend";
@@ -25,6 +20,10 @@ import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { toast } from "../../shared/ui/overlay/toast";
+import { HubMenu } from "../../shared/ui/primitive/HubMenu";
+import { presenceSettingsStore, usePresenceSettings } from "../../features/settings/presenceSettingsStore";
+import type { PresenceSettings } from "../../bridge/scopedPresenceBridge";
+import { identityPresence, identityPresenceMenu } from "./identityPresence";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { buildSettingsRoute, productLocationState } from "../router/routeDescriptors";
 import { copyIdentityFriendCode } from "./identityFriendCodeActions";
@@ -78,6 +77,34 @@ export function IdentityStrip({ accountId, profile, online }: IdentityStripProps
   const entry = useCurrentFriendCode(accountId);
   const masked = useFriendCodeMasked();
   const [copying, setCopying] = useState(false);
+  const settings = usePresenceSettings((state) => state.pending ?? state.settings);
+  const presencePhase = usePresenceSettings((state) => state.phase);
+  const saveFailure = usePresenceSettings((state) => state.saveFailure);
+  // Each account adoption has a different owner, including A → B → A.
+  const presenceOwner = useMemo(() => ({ live: false, feedback: false }), [accountId]);
+  const presenceFeedback = useRef(messages.presence.settings);
+  presenceFeedback.current = messages.presence.settings;
+  useEffect(() => {
+    presenceOwner.live = true;
+    const unsubscribe = presenceSettingsStore.subscribe((state, previous) => {
+      if (!presenceOwner.live || activeAccount.current !== accountId || !presenceOwner.feedback) return;
+      // Failure can atomically clear pending: deliver it before terminal disarm.
+      if (state.saveFailure !== null && state.saveFailure !== previous.saveFailure) {
+        presenceOwner.feedback = false;
+        const feedback = presenceFeedback.current;
+        toast.show({ tone: state.saveFailure === "applied" ? "warning" : "danger",
+          title: feedback.saveFailedTitle,
+          description: state.saveFailure === "applied" ? feedback.saveFailedApplied :
+            state.saveFailure === "unchanged" ? feedback.saveFailedUnchanged : feedback.saveFailedUnknown,
+          dedupeKey: "shell:presence-save", owner: "shell" });
+        return;
+      }
+      // One shared coalesced device cohort, not an individual request ticket.
+      if (previous.pending !== null && state.pending === null) presenceOwner.feedback = false;
+    });
+    void presenceSettingsStore.getState().load();
+    return () => { presenceOwner.live = false; presenceOwner.feedback = false; unsubscribe(); };
+  }, [presenceOwner, accountId]);
   const busy = useRef(false);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -118,34 +145,17 @@ export function IdentityStrip({ accountId, profile, online }: IdentityStripProps
     <section data-scope="identity-strip" data-part="root" aria-label={text.label}
       className="hub-has-scope hub-scope-identity-strip hub-has-part hub-part-root"
     >
-      <HubAvatar
-        seed={accountId}
-        name={name ?? ""}
-        size="md"
-        presence={online === null ? null : online ? "online" : "offline"}
-      />
-      {online !== null && (
-        <span data-scope="identity-strip" data-part="presence-text" className="hub-visually-hidden hub-has-scope hub-scope-identity-strip hub-has-part hub-part-presence-text">
-          {online ? text.online : text.offline}
-        </span>
-      )}
-      <div data-scope="identity-strip" data-part="text"
-        className="hub-has-scope hub-scope-identity-strip hub-has-part hub-part-text"
+      <button type="button" data-scope="identity-strip" data-part="profile"
+        aria-label={text.editProfileOf(shownName)} data-focus-origin="profile-trigger"
+        onClick={() => {
+          if (!presenceOwner.live || !mounted.current || activeAccount.current !== accountId) return;
+          void openModal({ kind: "profile-edit", target: { accountId }, origin: "profile-trigger" });
+        }}
+        className="hub-has-scope hub-scope-identity-strip hub-has-part hub-part-profile"
       >
-        <button
-          type="button"
-          data-scope="identity-strip"
-          data-part="profile"
-          aria-label={text.editProfileOf(shownName)}
-          data-focus-origin="profile-trigger"
-          onClick={() =>
-            void openModal({
-              kind: "profile-edit",
-              target: { accountId },
-              origin: "profile-trigger",
-            })
-          }
-          className="hub-has-scope hub-scope-identity-strip hub-has-part hub-part-profile"
+        <HubAvatar seed={accountId} name={name ?? ""} size="md" standalone={false} />
+        <span data-scope="identity-strip" data-part="text"
+          className="hub-has-scope hub-scope-identity-strip hub-has-part hub-part-text"
         >
           <span
             data-scope="identity-strip"
@@ -167,9 +177,25 @@ export function IdentityStrip({ accountId, profile, online }: IdentityStripProps
           >
             {secondary}
           </span>
-        </button>
-        <IdentityFriendCodeControl entry={entry} masked={masked} copying={copying} onAction={codeAction} />
-      </div>
+        </span>
+      </button>
+      <IdentityStatusControl online={online} settings={settings} uncertain={saveFailure === "unknown"}
+        loading={presencePhase === "idle" || presencePhase === "loading"}
+        error={(presencePhase === "error" && settings === null) || saveFailure === "unknown"}
+        onChange={(patch) => {
+          if (!presenceOwner.live || !mounted.current || activeAccount.current !== accountId) return;
+          const current = presenceSettingsStore.getState();
+          const base = current.pending ?? current.settings;
+          if (base === null || patch.shareStatus === undefined || patch.shareStatus === base.shareStatus) return;
+          presenceOwner.feedback = true;
+          current.update(patch);
+        }}
+        onRetry={() => {
+          if (presenceOwner.live && mounted.current && activeAccount.current === accountId) {
+            void presenceSettingsStore.getState().load();
+          }
+        }} />
+      <IdentityFriendCodeControl entry={entry} masked={masked} copying={copying} onAction={codeAction} />
       <div data-scope="identity-strip" data-part="actions"
         className="hub-has-scope hub-scope-identity-strip hub-has-part hub-part-actions"
       >
@@ -185,4 +211,26 @@ export function IdentityStrip({ accountId, profile, online }: IdentityStripProps
       </div>
     </section>
   );
+}
+
+/** A sibling control: clicking the dot cannot dispatch the profile or friend-code action. */
+export function IdentityStatusControl({ online, settings, loading, error, uncertain = false, onChange, onRetry }: {
+  online: boolean | null; settings: PresenceSettings | null; loading: boolean; error: boolean; uncertain?: boolean;
+  onChange(patch: Partial<PresenceSettings>): void; onRetry(): void;
+}) {
+  const { messages } = useI18n();
+  const text = messages.shell.identity;
+  const presence = identityPresence(online, settings, uncertain);
+  const stateLabel = presence === "online" ? text.online : presence === "invisible" ? text.appearOffline :
+    presence === "offline" ? text.offline : text.statusUnknown;
+  return <HubMenu label={text.changeStatus(stateLabel)}
+    items={identityPresenceMenu(text, settings, onChange, error ? onRetry : undefined)}
+    trigger={{ kind: "custom", render: (props) => <button {...props}
+      aria-label={text.changeStatus(stateLabel)} aria-busy={loading || undefined}
+      data-scope="identity-strip" data-part="status-control" data-presence={presence}
+      className="hub-has-scope hub-scope-identity-strip hub-has-part hub-part-status-control"
+    >
+      <span data-scope="identity-strip" data-part="presence" data-presence={presence} aria-hidden="true"
+        className="hub-has-scope hub-scope-identity-strip hub-has-part hub-part-presence" />
+    </button> }} />;
 }

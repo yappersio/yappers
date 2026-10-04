@@ -749,7 +749,9 @@
 
 /* The identity strip (`.me`): flush with the rail's foot, under a hairline. */
 .hub-exp-night .hub-scope-identity-strip.hub-part-root {
-  gap: 10px;
+  column-gap: 10px;
+
+  row-gap: 0;
   min-height: 58px;
   height: 58px;
   padding: 0 var(--hub-space-2) 0 var(--hub-space-3);
@@ -759,7 +761,7 @@
   box-shadow: none;
 }
 
-.hub-exp-night .hub-scope-identity-strip.hub-part-root > .hub-scope-avatar.hub-part-root {
+.hub-exp-night .hub-scope-identity-strip.hub-part-profile > .hub-scope-avatar.hub-part-root {
   width: 34px;
   height: 34px;
 }

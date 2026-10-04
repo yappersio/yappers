@@ -781,7 +781,9 @@
   }
 
   [data-layout="lens"] .hub-scope-identity-strip.hub-part-root {
-    gap: 11px;
+    column-gap: 11px;
+
+    row-gap: 0;
     min-height: 58px;
     margin: 0 10px 8px;
     padding: 0 4px 0 8px;
@@ -794,7 +796,7 @@
     background: var(--hub-surface-nav-hover);
   }
 
-  [data-layout="lens"] .hub-scope-identity-strip.hub-part-root > .hub-scope-avatar.hub-part-root {
+  [data-layout="lens"] .hub-scope-identity-strip.hub-part-profile > .hub-scope-avatar.hub-part-root {
     width: 34px;
     height: 34px;
   }

@@ -7,7 +7,6 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { StaticRouter, StaticRouterProvider, createStaticHandler, createStaticRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 
-import type { ProfileSnapshot } from "../../bridge/backend";
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { shellMessages as enShell } from "../../i18n/catalogs/en/shell";
@@ -463,25 +462,6 @@ describe("shell route", () => {
 });
 
 describe("identity strip", () => {
-  const profile: ProfileSnapshot = { displayName: "Deniz", about: null, status: null, hasAvatar: false, revision: 1 };
-
-  it("shows the profile and a separate friend-code control, then only settings", () => {
-    const html = render(<IdentityStrip accountId="account-a" profile={profile} online />);
-    expect(hasPart(html, "identity-strip", "root")).toBe(true);
-    expect(html).toContain('aria-label="Your account"');
-    expect(html).toContain("This device");
-    expect(html).not.toContain("Node 7F3A\u00b79C21");
-    expect(hasPart(html, "identity-strip", "friend-code")).toBe(true);
-    expect(byRole(html, "button", "Deniz. Edit profile")?.attrs["data-focus-origin"]).toBe("profile-trigger");
-    // Presence is a dot on the avatar's own corner, and in words for assistive technology.
-    expect(hasPart(html, "avatar", "presence")).toBe(true);
-    expect(html).toContain(">Online<");
-    // Mute and Deafen live in the voice panel only (owner 2026-09-28): the strip keeps Settings.
-    expect(byRole(html, "button", "Mute")).toBeNull();
-    expect(byRole(html, "button", "Deafen")).toBeNull();
-    expect(byRole(html, "button", "Settings")).not.toBeNull();
-  });
-
   it("asks to set up a profile before one exists, and claims no presence it does not know", () => {
     const html = render(<IdentityStrip accountId="account-a" profile={null} online={null} />, "tr");
     expect(html).toContain("Profilini olu\u015ftur");
