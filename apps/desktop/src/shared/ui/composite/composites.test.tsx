@@ -389,6 +389,24 @@ describe("HubMessageGroup", () => {
 });
 
 describe("HubAttachmentCard", () => {
+  it.each(["en", "tr"] as const)("keeps long %s feedback whole for live status and hover without hiding safety/action content", (locale) => {
+    const note = locale === "en"
+      ? "No Space member is connected right now. Try again when a member reconnects. TRACE_WITHOUT_BREAKS_012345678901234567890123456789"
+      : "Şu an hiçbir Space üyesi bağlı değil. Bir üye yeniden bağlanınca tekrar dene. KESİNTİSİZ_İZ_012345678901234567890123456789";
+    const label = locale === "en" ? "Save" : "Kaydet";
+    for (const fullName of [false, true]) {
+      const html = render(<HubAttachmentCard name="very-long-report-final.pdf" fullName={fullName} mediaType="application/pdf" size="4.2 MB"
+        state="unavailable" action={<button>{label}</button>} message={{tone:"danger",text:note}}
+        messageContent={<span aria-label="File safety warning">File safety warning</span>}/>);
+      const status = part(html,"attachment-card","message");
+      expect(status.attrs.role).toBe("status");expect(status.attrs["data-tone"]).toBe("danger");
+      expect(text(status)).toContain(note);expect(text(status)).toContain("File safety warning");
+      const hover = status.children.find(node=>node.attrs.title===note);
+      expect(hover).toBeDefined();expect(hover===undefined?null:text(hover)).toBe(note);
+      expect(byRole(html,"button",label)).not.toBeNull();
+      expect(part(html,"attachment-card","root").attrs["data-state"]).toBe("unavailable");
+    }
+  });
   const states: AttachmentCardState[] = ["available", "downloadable", "transferring", "unavailable"];
 
   it("renders every state with its action slot and reserved message line", () => {

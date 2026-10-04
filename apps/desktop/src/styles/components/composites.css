@@ -754,11 +754,17 @@
 
 .hub-scope-attachment-card.hub-part-message {
   grid-area: message;
+  min-inline-size: 0;
   min-block-size: 1lh;
-  overflow: hidden;
+  overflow: visible;
   color: var(--hub-text-tertiary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.hub-scope-attachment-card.hub-part-message > span {
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
 
 .hub-scope-attachment-card.hub-part-message[data-tone="positive"] {

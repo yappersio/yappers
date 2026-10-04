@@ -1,10 +1,10 @@
-// Attachment card (design-system 6.49): a fixed-size file card. The file
+// Attachment card (design-system 6.49): a width-bounded file card. The file
 // name is another member's claimed data: plain text only, without bidi
 // control characters and with each half in its own isolate, so nothing can
 // disguise the extension; truncated in the middle so the extension always
 // shows.
 // The action slot has a fixed box; a state change swaps its content in
-// place, and the reserved message line holds saved and error notes. The glyph is the one the
+// place, and the minimum feedback row wraps saved and error notes. The glyph is the one the
 // composer tray and the viewer give the file (`shared/files/fileKind.ts`): its media type first,
 // then its extension, so a file sent as `application/octet-stream` still shows what it is.
 
@@ -37,7 +37,7 @@ export interface HubAttachmentCardProps {
   progress?: number | null;
   /** A note in the reserved line: saved, or an error. */
   message?: { tone: "neutral" | "positive" | "danger"; text: string } | null;
-  /** Uses the existing reserved feedback line; late inspection must not resize the card. */
+  /** Safety notes share the feedback row with the complete status/error. */
   messageContent?: ReactNode;
 }
 
@@ -105,7 +105,7 @@ export function HubAttachmentCard({
         role="status"
         className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-message"
       >
-        {messageContent}{message?.text !== undefined && <span>{message.text}</span>}
+        {messageContent}{message?.text !== undefined && <span title={message.text}>{message.text}</span>}
       </span>
     </div>
   );

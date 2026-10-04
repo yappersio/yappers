@@ -41,7 +41,21 @@
   unicode-bidi: isolate;
 }
 
-.hub-scope-attachment-card.hub-part-root[data-full] > .hub-part-message,
+.hub-scope-attachment-card.hub-part-root[data-full] > .hub-part-message {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--hub-space-2);
+  min-block-size: 26px;
+  block-size: auto;
+  overflow: visible;
+}
+
+.hub-scope-attachment-card.hub-part-root[data-full] .hub-scope-attachment-safety.hub-part-compact {
+  flex-wrap: wrap;
+  white-space: normal;
+}
+
 .hub-scope-shared-item.hub-part-safety {
   display: flex;
   align-items: center;
@@ -101,7 +115,8 @@
   box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
 }
 
-.hub-scope-space-attachment.hub-part-root .hub-scope-attachment-card.hub-part-action {
+.hub-scope-space-attachment.hub-part-root .hub-scope-attachment-card.hub-part-action,
+.hub-scope-space-attachment.hub-part-root .hub-scope-attachment-card.hub-part-message {
   position: relative;
   z-index: var(--hub-layer-local-overlay);
 }
