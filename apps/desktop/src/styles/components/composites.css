@@ -647,6 +647,16 @@
   --hub-attachment-edge: var(--hub-rim);
   --hub-attachment-shadow: var(--hub-shadow-raised);
   position: relative;
+  container-type: inline-size;
+  display: block;
+  inline-size: min(var(--hub-attachment-width), 100%);
+  padding: var(--hub-space-2-5) var(--hub-space-3) var(--hub-space-1-5);
+  border-radius: var(--hub-attachment-radius);
+  background: var(--hub-attachment-bg);
+  box-shadow: var(--hub-attachment-shadow);
+}
+
+.hub-scope-attachment-card.hub-part-layout {
   display: grid;
   grid-template-columns: var(--hub-control-lg) minmax(0, 1fr) auto;
   grid-template-rows: auto auto;
@@ -655,11 +665,15 @@
     "icon message message";
   align-items: center;
   column-gap: var(--hub-space-3);
-  inline-size: min(var(--hub-attachment-width), 100%);
-  padding: var(--hub-space-2-5) var(--hub-space-3) var(--hub-space-1-5);
-  border-radius: var(--hub-attachment-radius);
-  background: var(--hub-attachment-bg);
-  box-shadow: var(--hub-attachment-shadow);
+  min-inline-size: 0;
+}
+
+@container (max-width: 240px) {
+  .hub-scope-attachment-card.hub-part-layout {
+    grid-template-columns: var(--hub-control-lg) minmax(0, 1fr);
+    grid-template-areas: "icon text" "message message" "action action";
+    row-gap: var(--hub-space-2);
+  }
 }
 
 /* The edge is its own layer: a shadow list with a look's "none" in it would be invalid. */
@@ -765,6 +779,13 @@
 .hub-scope-attachment-card.hub-part-message > span {
   min-inline-size: 0;
   max-inline-size: 100%;
+}
+
+.hub-scope-attachment-card.hub-part-message-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
 }
 
 .hub-scope-attachment-card.hub-part-message[data-tone="positive"] {

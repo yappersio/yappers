@@ -4,7 +4,7 @@
 // disguise the extension; truncated in the middle so the extension always
 // shows.
 // The action slot has a fixed box; a state change swaps its content in
-// place, and the minimum feedback row wraps saved and error notes. The glyph is the one the
+// place, and bounded feedback keeps the complete note on hover and for screen readers. The glyph is the one the
 // composer tray and the viewer give the file (`shared/files/fileKind.ts`): its media type first,
 // then its extension, so a file sent as `application/octet-stream` still shows what it is.
 
@@ -26,7 +26,7 @@ export interface HubAttachmentCardProps {
   /** The file name as the sender wrote it. */
   name: string;
   mediaType: string;
-  /** Received files disclose the whole original name, including invisible controls. */
+  /** Received files disclose invisible controls in their full hover/accessibility name. */
   fullName?: boolean;
   /** The formatted size ("4.2 MB"). */
   size: string;
@@ -53,12 +53,14 @@ export function HubAttachmentCard({
   messageContent,
 }: HubAttachmentCardProps) {
   const { icon } = detectFileKind(name, mediaType);
-  const { start, end } = splitFileName(name);
+  const fullDisplayName = fullName ? visibleAttachmentName(name) : null;
+  const { start, end } = splitFileName(fullDisplayName ?? name);
   const determinate = progress !== undefined && progress !== null;
   return (
     <div data-scope="attachment-card" data-part="root" data-state={state} data-full={fullName ? "" : undefined} aria-label={fullName ? visibleAttachmentName(name) : start + end} role="group"
       className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-root"
     >
+      <div data-scope="attachment-card" data-part="layout" className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-layout">
       <span data-scope="attachment-card" data-part="icon" aria-hidden="true"
         className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-icon"
       >
@@ -68,10 +70,9 @@ export function HubAttachmentCard({
       <span data-scope="attachment-card" data-part="text"
         className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-text"
       >
-        <span data-scope="attachment-card" data-part="name" data-type="body" dir={fullName ? "ltr" : "auto"} data-selectable="" data-full={fullName ? "" : undefined}
+        <span data-scope="attachment-card" data-part="name" data-type="body" dir={fullName ? "ltr" : "auto"} data-selectable="" data-full={fullName ? "" : undefined} title={fullDisplayName ?? start + end}
           className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-name"
         >
-          {fullName ? visibleAttachmentName(name) : <>
           <span data-scope="attachment-card" data-part="name-start"
             className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-name-start"
           >
@@ -84,7 +85,6 @@ export function HubAttachmentCard({
               {end}
             </span>
           )}
-          </>}
         </span>
         <span data-scope="attachment-card" data-part="size" data-type="meta" data-numeric=""
           className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-size"
@@ -105,8 +105,9 @@ export function HubAttachmentCard({
         role="status"
         className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-message"
       >
-        {messageContent}{message?.text !== undefined && <span title={message.text}>{message.text}</span>}
+        {messageContent}{message?.text !== undefined && <span data-scope="attachment-card" data-part="message-text" className="hub-has-scope hub-scope-attachment-card hub-has-part hub-part-message-text" title={message.text}>{message.text}</span>}
       </span>
+      </div>
     </div>
   );
 }

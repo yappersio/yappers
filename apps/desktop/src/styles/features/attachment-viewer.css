@@ -28,9 +28,8 @@
   unicode-bidi: isolate;
 }
 
-/* Security names wrap in full; only the compact composer keeps middle truncation. */
-.hub-scope-file-name.hub-part-full,
-.hub-scope-attachment-card.hub-part-name[data-full] {
+/* Full security names outside cards wrap; cards disclose their whole name on hover and to assistive tools. */
+.hub-scope-file-name.hub-part-full {
   display: block;
   min-inline-size: 0;
   max-inline-size: 100%;
@@ -41,7 +40,7 @@
   unicode-bidi: isolate;
 }
 
-.hub-scope-attachment-card.hub-part-root[data-full] > .hub-part-message {
+.hub-scope-attachment-card.hub-part-root[data-full] .hub-scope-attachment-card.hub-part-message {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -49,6 +48,10 @@
   min-block-size: 26px;
   block-size: auto;
   overflow: visible;
+}
+
+.hub-scope-attachment-card.hub-part-root[data-full] .hub-scope-attachment-card.hub-part-message-text {
+  flex: 1 1 100%;
 }
 
 .hub-scope-attachment-card.hub-part-root[data-full] .hub-scope-attachment-safety.hub-part-compact {
@@ -116,6 +119,7 @@
 }
 
 .hub-scope-space-attachment.hub-part-root .hub-scope-attachment-card.hub-part-action,
+.hub-scope-space-attachment.hub-part-root .hub-scope-attachment-card.hub-part-text,
 .hub-scope-space-attachment.hub-part-root .hub-scope-attachment-card.hub-part-message {
   position: relative;
   z-index: var(--hub-layer-local-overlay);

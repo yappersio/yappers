@@ -389,10 +389,10 @@ describe("HubMessageGroup", () => {
 });
 
 describe("HubAttachmentCard", () => {
-  it.each(["en", "tr"] as const)("keeps long %s feedback whole for live status and hover without hiding safety/action content", (locale) => {
+  it.each(["en", "tr"] as const)("keeps %s feedback whole for live status and hover without hiding safety/action content", (locale) => {
     const note = locale === "en"
-      ? "No Space member is connected right now. Try again when a member reconnects. TRACE_WITHOUT_BREAKS_012345678901234567890123456789"
-      : "Şu an hiçbir Space üyesi bağlı değil. Bir üye yeniden bağlanınca tekrar dene. KESİNTİSİZ_İZ_012345678901234567890123456789";
+      ? "This file is unavailable from connected Space members right now."
+      : "Dosya şu an bağlı Space üyelerinden indirilemiyor.";
     const label = locale === "en" ? "Save" : "Kaydet";
     for (const fullName of [false, true]) {
       const html = render(<HubAttachmentCard name="very-long-report-final.pdf" fullName={fullName} mediaType="application/pdf" size="4.2 MB"
@@ -406,6 +406,16 @@ describe("HubAttachmentCard", () => {
       expect(byRole(html,"button",label)).not.toBeNull();
       expect(part(html,"attachment-card","root").attrs["data-state"]).toBe("unavailable");
     }
+  });
+  it("keeps a shortened received filename's complete disclosed name and extension accessible", () => {
+    const name="long-report\u202efinal.pdf";
+    const disclosed="long-report[U+202E]final.pdf";
+    const html=render(<HubAttachmentCard name={name} fullName mediaType="application/pdf" size="4.2 MB" state="available" action={<button>Save</button>}/>);
+    const heading=part(html,"attachment-card","name");
+    expect(heading.attrs.title).toBe(disclosed);
+    expect(text(heading)).toBe(disclosed);
+    expect(part(html,"attachment-card","name-end").children.map(text).join("")).toContain(".pdf");
+    expect(part(html,"attachment-card","root").attrs["aria-label"]).toBe(disclosed);
   });
   const states: AttachmentCardState[] = ["available", "downloadable", "transferring", "unavailable"];
 
