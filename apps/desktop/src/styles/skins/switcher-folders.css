@@ -42,27 +42,18 @@
   cursor: grabbing;
 }
 
-.hub-scope-switcher.hub-part-item[data-drop="onto"] {
+/* One owned overlay paints the mark; current/hover frame shadows cannot cover it. */
+.hub-scope-switcher.hub-part-drop-marker {
+  position: fixed;
+  inset: 0 auto auto 0;
+  pointer-events: none;
+  background: var(--hub-accent);
+}
+.hub-scope-switcher.hub-part-drop-marker[hidden] { display: none; }
+.hub-scope-switcher.hub-part-drop-marker[data-drop="onto"] {
+  background: none;
   outline: 2px solid var(--hub-accent);
   outline-offset: 3px;
-}
-
-/* Before or after: a bar of the accent on that edge of the target (the item keeps its own
-   pseudo-elements, which several looks draw with). */
-.hub-scope-switcher.hub-part-item[data-drop="before"] {
-  box-shadow: inset 3px 0 0 var(--hub-accent);
-}
-
-.hub-scope-switcher.hub-part-item[data-drop="after"] {
-  box-shadow: inset -3px 0 0 var(--hub-accent);
-}
-
-.hub-scope-switcher.hub-part-list[data-orientation="vertical"] .hub-scope-switcher.hub-part-item[data-drop="before"] {
-  box-shadow: inset 0 3px 0 var(--hub-accent);
-}
-
-.hub-scope-switcher.hub-part-list[data-orientation="vertical"] .hub-scope-switcher.hub-part-item[data-drop="after"] {
-  box-shadow: inset 0 -3px 0 var(--hub-accent);
 }
 
 /* ------------------------------------------------------------------------------------------ */

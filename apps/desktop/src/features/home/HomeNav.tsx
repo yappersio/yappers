@@ -1,5 +1,5 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
-import { useMemo, type MouseEvent } from "react";
+import { useMemo, useRef, type MouseEvent } from "react";
 import { Link } from "react-router";
 
 import {
@@ -27,6 +27,8 @@ import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
 import type { UiLayoutDocument } from "../../state/layout/schema";
+import { orderHomeSpaces } from "./homeDockOrder";
+import { useHomeSpaceReorder } from "./useHomeSpaceReorder";
 
 /** Each Home nav list shows its first rows, then "Show all" (design-system 10.10). */
 const MAX_HOME_LIST_ROWS = 8;
@@ -70,10 +72,10 @@ function HomeSpacesSection({ accountId }: { accountId: string }) {
   const entry = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
   const spaces = entry?.kind === "spaceList" ? entry.spaces : [];
   const syncing = entry?.kind === "spaceList" ? entry.syncing : [];
-  const ordered = useMemo(() => {
-    const collator = new Intl.Collator(localeTag, { sensitivity: "base" });
-    return [...spaces].sort((left, right) => collator.compare(left.name, right.name));
-  }, [spaces, localeTag]);
+  const heldLayout = useUiLayoutStore((state) => state.accountId === accountId ? state.document : null);
+  const ordered = useMemo(() => orderHomeSpaces(spaces, heldLayout?.dock ?? null, localeTag), [spaces, heldLayout, localeTag]);
+  const listRef = useRef<HTMLUListElement>(null);
+  const reorder = useHomeSpaceReorder(accountId, listRef, ordered.map((space) => space.spaceId));
   const visible = ordered.slice(0, MAX_HOME_LIST_ROWS);
   const empty = visible.length === 0 && syncing.length === 0;
 
@@ -99,15 +101,16 @@ function HomeSpacesSection({ accountId }: { accountId: string }) {
           {text.noSpacesYet}
         </p>
       ) : (
-        <ul data-scope="home-nav" data-part="list" aria-labelledby="home-nav-spaces" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-list">
+        <ul ref={listRef} data-scope="home-nav" data-part="list" aria-labelledby="home-nav-spaces" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-list">
           {visible.map((space) => (
-            <HomeSpaceRow key={space.spaceId} accountId={accountId} spaceId={space.spaceId} name={space.name} />
+            <HomeSpaceRow key={space.spaceId} accountId={accountId} spaceId={space.spaceId} name={space.name} reorder={reorder.bindings(space.spaceId, space.name)} />
           ))}
           {syncing.map((item) => (
             <HomeSyncingSpaceRow key={item.spaceId} text={text} state={item.state} />
           ))}
         </ul>
       )}
+      {reorder.menuNode}
       {!empty && (
         <Link
           to={productRoutePaths.spaces}
@@ -126,10 +129,12 @@ function HomeSpaceRow({
   accountId,
   spaceId,
   name,
+  reorder,
 }: {
   accountId: string;
   spaceId: string;
   name: string;
+  reorder: ReturnType<ReturnType<typeof useHomeSpaceReorder>["bindings"]>;
 }) {
   const { messages } = useI18n();
   const spaceTravel = useSpaceTravel();
@@ -151,7 +156,7 @@ function HomeSpaceRow({
   }
 
   return (
-    <li data-scope="home-nav" data-part="item" data-row="space" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-item">
+    <li data-scope="home-nav" data-part="item" data-row="space" data-home-space={spaceId} className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-item">
       <Link
         to={`${productRoutePaths.spaces}/${encodeURIComponent(spaceId)}`}
         state={productLocationState(accountId)}
@@ -160,7 +165,8 @@ function HomeSpaceRow({
 "data-part": "root",
 "data-row": "space",
 "onClick": onClick,
-...(prepare)
+...(prepare),
+...(reorder)
 })}
       >
         <span data-scope="nav-item" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-icon">

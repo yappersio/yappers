@@ -60,6 +60,7 @@ import { placeOfSpace, spaceIdOfPath, useSpaceTravel } from "./spaceTravel";
 import { folderControlId, SwitcherFolderFrames } from "./SwitcherFolderFrames";
 import { expandSwitcherFolders, visibleFolderOf } from "./switcherFolderView";
 import { dragSourceOf, dropZoneAt, switcherDrop } from "./switcherDrag";
+import { dropMarkerBox, gapDropAt, type GapCandidate } from "./switcherGap";
 import { buildSwitcherItems, type SpaceFacts, type SwitcherItem } from "./switcherModel";
 import type { SwitcherItemBindings, SwitcherProps, SwitcherStatus } from "./useSwitcherItem";
 import { useSwitcherKeyboard, type SwitcherOrientation } from "./useSwitcherKeyboard";
@@ -149,26 +150,32 @@ interface DragState {
   release: (() => void) | null;
   /** The element marked as the drop target, with `data-drop`. */
   marked: HTMLElement | null;
+  indicator: HTMLElement | null;
 }
 
-/** The item element under a point, found by its box, so decor layered over an item never hides it. */
-function itemElementAt(root: HTMLElement, x: number, y: number): HTMLElement | null {
-  let best: HTMLElement | null = null;
+/** Preserve ordinary box hits; only a missing hit tries a visible adjacent insertion gap. */
+function itemDropAt(root: HTMLElement, x: number, y: number, vertical: boolean) {
+  type ItemBox = { element: HTMLElement; rect: DOMRect; borderRadius: string };
+  let best: ItemBox | null = null;
   let bestArea = Infinity;
+  const candidates: GapCandidate<ItemBox>[] = [];
+  const clips = new Map<Element, DOMRect>();
   for (const element of root.querySelectorAll<HTMLElement>("[data-switcher-item]")) {
     const rect = element.getBoundingClientRect();
-    if (rect.width === 0 || x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue;
-    if (element.closest("[data-far]") !== null || getComputedStyle(element).visibility === "hidden") continue;
-    // A Space scrolled out of its strip is not under the pointer, whatever its box says.
-    const clip = element.closest("[data-scroller]")?.getBoundingClientRect();
-    if (clip !== undefined && (x < clip.left || x > clip.right || y < clip.top || y > clip.bottom)) continue;
+    if (rect.width === 0) continue;
+    const style = getComputedStyle(element);
+    const excluded = element.closest("[data-far]") !== null || style.visibility === "hidden";
+    const scroller = element.closest("[data-scroller]");
+    let clip: DOMRect | undefined;
+    if (scroller !== null) { clip = clips.get(scroller); if (clip === undefined) { clip = scroller.getBoundingClientRect(); clips.set(scroller, clip); } }
+    const value = { element, rect, borderRadius: style.borderRadius };
+    candidates.push({ value, rect, clip, excluded: excluded || element.closest("[inert]") !== null });
+    if (excluded || x < rect.left || x > rect.right || y < rect.top || y > rect.bottom ||
+      (clip !== undefined && (x < clip.left || x > clip.right || y < clip.top || y > clip.bottom))) continue;
     const area = rect.width * rect.height;
-    if (area < bestArea) {
-      best = element;
-      bestArea = area;
-    }
+    if (area < bestArea) { best = value; bestArea = area; }
   }
-  return best;
+  return best !== null ? { kind: "item" as const, value: best } : gapDropAt(candidates, { x, y }, vertical);
 }
 
 /** Room at a scroller's edge where a drag scrolls it (px). */
@@ -383,12 +390,20 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
     if (element === null || layout === null) return null;
     const band = element.getBoundingClientRect();
     if (point.x < band.left || point.x > band.right || point.y < band.top || point.y > band.bottom) return null;
-    const target = itemElementAt(element, point.x, point.y);
+    const hit = itemDropAt(element, point.x, point.y, orientation === "vertical");
+    if (hit.kind === "occupied") return null;
+    const target = hit.kind === "empty" ? null : hit.value.element;
     const targetItem = target === null ? null : (items.find((candidate) => candidate.id === target.dataset.switcherItem) ?? null);
-    const zone = target === null ? "after" : dropZoneAt(target.getBoundingClientRect(), point, orientation === "vertical");
+    const zone = hit.kind === "gap" ? hit.side : hit.kind === "empty" ? "after" : dropZoneAt(hit.value.rect, point, orientation === "vertical");
+    if (hit.kind === "gap") {
+      if (targetItem === null) return null;
+      const sourcePinned = state.item.kind === "space" && state.item.pinned;
+      const targetPinned = targetItem.kind === "space" && targetItem.pinned;
+      if (sourcePinned !== targetPinned) return null;
+    }
     const drop = switcherDrop(state.item, targetItem, zone, { folderId: nextDockFolderId(layout), label: messages.dock.newGroup });
     if (drop === null) return null;
-    return { drop, target, zone: drop.kind === "group" || drop.kind === "into" ? "onto" : zone };
+    return { drop, target, rect: hit.kind === "empty" ? null : hit.value.rect, borderRadius: hit.kind === "empty" ? "0" : hit.value.borderRadius, zone: drop.kind === "group" || drop.kind === "into" ? "onto" : zone };
   }
 
   /** Marks the item the drag would drop on (`data-drop`: before, onto or after). */
@@ -398,6 +413,17 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
     if (state.marked !== element) state.marked?.removeAttribute("data-drop");
     state.marked = element;
     if (element !== null && next !== null) element.setAttribute("data-drop", next.zone);
+    const indicator = state.indicator;
+    if (indicator !== null) {
+      indicator.hidden = next === null || next.rect === null;
+      if (next !== null && next.rect !== null) {
+        const box = dropMarkerBox(next.rect, next.zone, orientation === "vertical");
+        indicator.dataset.drop = next.zone;
+        indicator.style.transform = `translate(${box.x}px, ${box.y}px)`;
+        indicator.style.width = `${box.width}px`; indicator.style.height = `${box.height}px`;
+        indicator.style.borderRadius = next.zone === "onto" ? next.borderRadius : "0";
+      }
+    }
   }
 
   /** Near a scroller's edge a drag scrolls it, so a far Space can be reached. */
@@ -418,6 +444,7 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
     if (state === null) return;
     state.release?.();
     state.preview?.remove();
+    state.indicator?.remove();
     state.marked?.removeAttribute("data-drop");
     root.current?.removeAttribute("data-dragging");
     if (state.preview === null || commitDrop === null) return;
@@ -443,6 +470,10 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
     preview.textContent = itemName(state.item);
     layer.append(preview);
     state.preview = preview;
+    const indicator = document.createElement("div");
+    indicator.dataset.scope = "switcher"; indicator.dataset.part = "drop-marker";
+    syncAnatomy(indicator); indicator.setAttribute("aria-hidden", "true"); indicator.hidden = true;
+    layer.append(indicator); state.indicator = indicator;
     state.release = promoteForGesture(preview);
     root.current?.setAttribute("data-dragging", "");
     element.setPointerCapture(state.pointerId);
@@ -527,7 +558,7 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
         // Docked Spaces and folders move; a click still opens a folder or travels.
         if (event.button !== 0 || dragSourceOf(item) === null) return;
         drag.current = { item, pointerId: event.pointerId, x: event.clientX, y: event.clientY,
-          preview: null, release: null, marked: null };
+          preview: null, release: null, marked: null, indicator: null };
       },
       onPointerMove(event: PointerEvent<HTMLElement>) {
         const state = drag.current;

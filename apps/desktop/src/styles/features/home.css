@@ -760,3 +760,17 @@
 .hub-scope-home-unread.hub-part-channel + :is(.hub-part-channel, .hub-part-more) {
   margin-inline-start: 0.75em;
 }
+
+/* Home uses the same Dock order without creating folders. The marker stays outside row art. */
+.hub-scope-home-nav.hub-part-item[data-home-space] { position: relative; }
+.hub-scope-home-nav.hub-part-item[data-home-space][data-drop]::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  block-size: 3px;
+  pointer-events: none;
+  background: var(--hub-accent);
+  z-index: var(--hub-layer-local-raised);
+}
+.hub-scope-home-nav.hub-part-item[data-home-space][data-drop="before"]::after { inset-block-start: 0; }
+.hub-scope-home-nav.hub-part-item[data-home-space][data-drop="after"]::after { inset-block-end: 0; }

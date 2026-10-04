@@ -58,3 +58,18 @@ describe("where a switcher drag drops", () => {
     expect(dragSourceOf(create)).toBeNull();
   });
 });
+
+describe("Dock orientation and marker meaning", () => {
+  for (const vertical of [false, true]) {
+    it(`${vertical ? "vertical" : "horizontal"}: before/onto/after agree with the committed drop`, () => {
+      for (const [fraction, expected] of [[0.1, "before"], [0.5, "onto"], [0.9, "after"]] as const) {
+        const point = vertical ? { x: 20, y: 40 * fraction } : { x: 40 * fraction, y: 20 };
+        const zone = dropZoneAt(rect, point, vertical);
+        expect(zone).toBe(expected);
+        const result = switcherDrop(space("source"), space("target"), zone, fresh);
+        if (expected === "onto") expect(result).toEqual({ kind: "group", target: { kind: "space", spaceId: "target" }, ...fresh });
+        else expect(result).toEqual({ kind: "beside", target: { kind: "space", spaceId: "target" }, side: expected });
+      }
+    });
+  }
+});

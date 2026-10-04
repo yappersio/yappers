@@ -13,6 +13,7 @@ import {
   type DockMoveDirection,
 } from "./dockMutations";
 import { dropDockEntity, type DockDragSource, type DockDrop } from "./dockDrop";
+import { dropHomeSpace } from "./homeDockDrop";
 import { migrateUiLayout } from "./migrations";
 import {
   commitMessagesAppearance,
@@ -80,6 +81,7 @@ export interface UiLayoutState {
   ): Promise<UiLayoutCommitResult>;
   /** Drops a dragged Dock item where the switcher's drag ended (`dockDrop.ts`). */
   drop(source: DockDragSource, drop: DockDrop): Promise<UiLayoutCommitResult>;
+  dropHomeSpace(accountId: string, spaceId: string, targetId: string | null, side: "before" | "after", stillEligible: () => boolean): Promise<UiLayoutCommitResult>;
   createFolder(
     folderId: string,
     label: string,
@@ -305,6 +307,8 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
         commit((document) => moveDockEntity(document, ref, direction)),
       drop: (source, drop) =>
         commit((document) => dropDockEntity(document, source, drop)),
+      dropHomeSpace: (accountId, spaceId, targetId, side, stillEligible) =>
+        commit((document) => document.accountId !== accountId || !stillEligible() ? document : dropHomeSpace(document, spaceId, targetId, side)),
       createFolder: (folderId, label) =>
         commit((document) => createDockFolder(document, folderId, label)),
       renameFolder: (folderId, label) =>
