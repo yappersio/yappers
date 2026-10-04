@@ -1210,51 +1210,33 @@ fn a_cutoff_keeps_a_forked_chain_only_on_its_tips_path() {
 /// exactly the core content rows the room's own live, incremental index
 /// already held.
 ///
-/// The bug this guards is the review's own: without clearing the room's
-/// late-unread rows first and skipping them during the replay
-/// (`IndexBatch::note_late_arrival_if_needed`'s own `Judging::Rebuild`
-/// guard), `Rows::rebuilding`'s committed-blind reads make every listed
-/// create older than the marker look late all over again, so every channel
-/// with a marker showed 100 unread after any rebuild. The fix's own cost is
-/// documented here too: a rebuild cannot faithfully replay *when* a create
-/// arrived relative to the marker's own advancement in real time -- nothing
-/// durable records that history -- so a late-unread row genuinely earned
-/// before the rebuild does not survive it either; the badge simply resets
-/// to what the marker-bounded timeline scan alone shows, never inflated,
-/// never left stale.
+/// A replay must not manufacture historical late arrivals. C10 additionally
+/// preserves already-held local late-unread evidence: operation timestamps cannot
+/// reconstruct when that foreign record arrived relative to this device's marker.
+/// Core index rows, one genuine late row and repeat Ready reads stay stable.
 #[test]
 fn a_stale_meta_row_is_rebuilt_to_match_the_live_index() {
     let owner = TestAccount::create("s46e-m2-owner");
+    let foreign = TestAccount::create("c10-foreign-stale-meta");
+    let (room_id, channel_id) = room_with_member(&owner, &foreign, &[]);
     let owner_rooms = owner.app.scoped_rooms();
-    let room_id = owner_rooms
-        .create_space(owner.device(), "Space", 1_000)
-        .expect("create space")
-        .room_id;
-    let channel_id = owner_rooms
-        .create_channel(owner.device(), room_id, "general", 1_010)
-        .expect("create channel");
-    owner_rooms
-        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_020)
-        .expect("open the owner's lane");
     let mut newest = None;
     for index in 0..20_u64 {
-        let sent = owner_rooms
-            .send_text(
-                owner.device(),
-                room_id,
-                channel_id,
-                &format!("message {index}"),
-                2_000 + index * 10,
-            )
-            .expect("the owner sends");
-        newest = Some(sent.operation_id);
+        let sent = send(
+            &foreign,
+            room_id,
+            channel_id,
+            &format!("message {index}"),
+            2_000 + index * 10,
+        );
+        newest = Some(sent.create_operation_id);
     }
+    import_lanes_of(&foreign, &owner, room_id, channel_id, foreign.account_id());
     owner_rooms
         .mark_channel_read(room_id, channel_id, newest.expect("twenty messages sent"))
         .expect("mark the channel read");
-    owner_rooms
-        .send_text(owner.device(), room_id, channel_id, "a late arrival", 2_005)
-        .expect("the owner sends a late arrival");
+    send(&foreign, room_id, channel_id, "a late arrival", 2_005);
+    import_lanes_of(&foreign, &owner, room_id, channel_id, foreign.account_id());
 
     let unread_count = || -> u32 {
         owner_rooms
@@ -1281,8 +1263,8 @@ fn a_stale_meta_row_is_rebuilt_to_match_the_live_index() {
     );
     assert_eq!(
         unread_count(),
-        0,
-        "the rebuild resets late-unread bookkeeping rather than inflating it to the cap"
+        1,
+        "the rebuild preserves the genuine late foreign arrival without manufacturing more"
     );
 
     // Idempotent: already `Ready` at the current version, a second call

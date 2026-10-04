@@ -3864,7 +3864,7 @@ impl ScopedRoomUseCases {
         operations: Vec<SignedRoomScopedOperation>,
         objects: Vec<RoomScopedAdmissionObject>,
         authorities: &BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>,
-        invalidation_scopes: Vec<StateInvalidationScope>,
+        mut invalidation_scopes: Vec<StateInvalidationScope>,
     ) -> Result<(), ScopedRoomError> {
         let Some(author_account_id) = operations
             .first()
@@ -3930,6 +3930,7 @@ impl ScopedRoomUseCases {
         let index::IndexFinish {
             rows: mut index_rows,
             fallout_left,
+            own_read_candidates,
         } = index_batch.finish()?;
         index_rows.extend(governance_rows.unwrap_or_default());
         let batch = RoomScopedAdmissionBatch {
@@ -3949,6 +3950,19 @@ impl ScopedRoomUseCases {
         // there, so the broadcast below goes out one read sooner.
         if fallout_left {
             index::drain(&self.app, room_id)?;
+        }
+        let fresh_own = content
+            .iter()
+            .map(|operation| operation.unsigned.operation_id)
+            .collect();
+        if index::reconcile_own_read_for_commit(
+            &self.app,
+            room_id,
+            &own_read_candidates,
+            &fresh_own,
+        )? && !invalidation_scopes.contains(&StateInvalidationScope::SpaceList)
+        {
+            invalidation_scopes.push(StateInvalidationScope::SpaceList);
         }
         tracing::info!(
             target: "hub_latency",

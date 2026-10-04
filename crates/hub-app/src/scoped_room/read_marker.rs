@@ -8,14 +8,12 @@
 //! The legacy room path signs a read marker as a room operation so it
 //! follows an account across its devices; the owner decided (the plan doc's
 //! own "S7 decisions") that the scoped path does not do this -- a synced
-//! marker would need a whole new signed operation kind, and same-account
-//! device sync of rooms is already deferred past the MVP. An unread badge
-//! that is correct on the device you are using is the actual bar here, not
-//! a badge that agrees across every device of an account. Nothing in this
-//! module's public surface signs, commits or admits anything, and nothing
-//! here should ever be mistaken for the account-wide marker the legacy path
-//! has: two devices of the same account marking the same channel read here
-//! simply do not affect each other.
+//! marker would need a whole new signed operation kind. Manual reads on two
+//! devices still do not affect each other. Each device also derives a local
+//! read position when it admits a verified message written by its own account,
+//! including a sibling device; that uses the existing admitted create cursor,
+//! not a synced marker. Nothing in this module's public surface signs, commits
+//! or admits a read-marker operation.
 //!
 //! This module never trusts a caller-supplied position directly: both
 //! methods below resolve their own position from admitted local state
@@ -169,6 +167,9 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
     ) -> Result<Option<ScopedMessageCursor>, ScopedReadMarkerError> {
         let local_account_id = self.local_account_id()?;
+        // Also reconcile valid held own messages from an older Ready index on
+        // this app's first read; the bootstrap never consumes late arrivals.
+        index::ensure_index_ready(&self.app, room_id)?;
         let position =
             self.app
                 .store()

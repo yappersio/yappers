@@ -28,10 +28,14 @@ export interface NewDirectMessages {
 
 export function detectNewDirectMessages(input: NewDirectMessagesInput): NewDirectMessages {
   const { seen, messages, readThroughSeq, startedAtMs } = input;
+  // The archive sequence is this conversation's actual admitted order, never a peer clock.
+  let effectiveReadThrough = readThroughSeq;
+  for (const message of messages) if (message.direction === "outgoing" &&
+    (effectiveReadThrough === null || compareDecimalStrings(message.archiveSeq,effectiveReadThrough)>0)) effectiveReadThrough=message.archiveSeq;
   const fresh = messages.filter(
     (message) =>
       message.direction === "incoming" &&
-      (readThroughSeq === null || compareDecimalStrings(message.archiveSeq, readThroughSeq) > 0) &&
+      (effectiveReadThrough === null || compareDecimalStrings(message.archiveSeq, effectiveReadThrough) > 0) &&
       (seen === undefined
         ? message.admittedAtMs >= startedAtMs
         : compareDecimalStrings(message.archiveSeq, seen) > 0),

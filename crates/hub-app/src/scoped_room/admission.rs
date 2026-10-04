@@ -1905,6 +1905,7 @@ impl ScopedRoomUseCases {
         let index::IndexFinish {
             rows: mut index_rows,
             fallout_left,
+            own_read_candidates,
         } = index_batch.finish()?;
         #[cfg(test)]
         drop(_fallout_timer);
@@ -1979,6 +1980,18 @@ impl ScopedRoomUseCases {
             index::drain(&self.app, room_id)?;
         }
 
+        if committed.is_some() {
+            let fresh_own = newly_admitted
+                .iter()
+                .map(|operation| operation.unsigned.operation_id)
+                .collect();
+            index::reconcile_own_read_through(
+                &self.app,
+                room_id,
+                &own_read_candidates,
+                &fresh_own,
+            )?;
+        }
         let mut touch_targets = BTreeMap::new();
         if committed.is_some() {
             report.newly_admitted = newly_admitted

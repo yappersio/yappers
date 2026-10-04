@@ -126,6 +126,10 @@ use super::{
 };
 use crate::HubApp;
 
+mod own_read;
+use own_read::{bootstrap_own_read, own_read_needs_bootstrap};
+pub(super) use own_read::{reconcile_own_read_for_commit, reconcile_own_read_through};
+
 type KeyValueRows = Vec<(Vec<u8>, Vec<u8>)>;
 type DeviceLossTip = (RoomOperationId, DeviceId, u32, u64, RoomOperationId);
 pub(super) type TimelinePosition = (u64, RoomOperationId);
@@ -1406,6 +1410,7 @@ fn store_bound(app: &HubApp) -> u64 {
 pub(super) struct IndexFinish {
     pub(super) rows: RoomScopedIndexDelta,
     pub(super) fallout_left: bool,
+    pub(super) own_read_candidates: Vec<RoomOperationId>,
 }
 
 /// One batch of index reads and writes: an admission's or an authored
@@ -1430,6 +1435,7 @@ pub(super) struct IndexBatch<'a> {
     /// late-unread check read (PERF1), `None` for a channel without one:
     /// read once per batch.
     read_markers: BTreeMap<RoomChannelId, Option<RoomScopedReadMarkerPosition>>,
+    own_read_candidates: BTreeSet<RoomOperationId>,
 }
 
 impl<'a> IndexBatch<'a> {
@@ -1444,6 +1450,7 @@ impl<'a> IndexBatch<'a> {
             forks: BTreeMap::new(),
             stored: BTreeMap::new(),
             read_markers: BTreeMap::new(),
+            own_read_candidates: BTreeSet::new(),
         }
     }
 
@@ -1926,6 +1933,7 @@ impl<'a> IndexBatch<'a> {
             .range(Table::ChainPositions, &start, &end, 1)?
             .iter()
             .any(|(key, _)| position_of(key).is_ok_and(|(_, other)| other != operation_id));
+        self.track_own_read(operation_id, &row);
         self.stored.insert(operation_id, operation.clone());
         self.rows.put(
             Table::ChainPositions,
@@ -2155,8 +2163,8 @@ impl<'a> IndexBatch<'a> {
             // committed-blind for this table exactly like every other (`Rows::base_store`), so
             // this pass could never see, and so never dedup against, whatever late rows already
             // exist either: every listed create older than the marker would be re-recorded on
-            // every single rebuild, up to the cap. `rebuild_content_index` clears this room's
-            // late-unread rows once, before replaying, instead; nothing here re-populates them.
+            // every single rebuild, up to the cap. Preserve existing late rows instead;
+            // nothing in this replay re-populates or consumes them.
             return Ok(());
         }
         if !row.listed() {
@@ -2172,6 +2180,10 @@ impl<'a> IndexBatch<'a> {
             return Ok(());
         };
         let channel_id = row.chain.lane.channel_id;
+        // The lane's account is cryptographically admitted; a sibling device is still ourselves.
+        if row.chain.lane.account_id == local_account_id {
+            return Ok(());
+        }
         let marker = match self.read_markers.get(&channel_id) {
             Some(marker) => *marker,
             None => {
@@ -2403,6 +2415,7 @@ impl<'a> IndexBatch<'a> {
         let Some(mut row) = self.content(operation_id)? else {
             return Ok(());
         };
+        self.track_own_read(operation_id, &row);
         let state = self.state()?;
         let chain_state = self.chain_state(row.chain, &state)?;
         let standing = self.standing(
@@ -3028,6 +3041,7 @@ impl<'a> IndexBatch<'a> {
         Ok(IndexFinish {
             rows: self.rows.into_delta(),
             fallout_left,
+            own_read_candidates: self.own_read_candidates.into_iter().collect(),
         })
     }
 
@@ -3582,6 +3596,7 @@ fn snapshot_marker_key(
 /// the room lock after every admission and authored commit, and before
 /// them, which finishes a queue a crash left behind.
 pub(super) fn drain(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoomError> {
+    let mut own_read_candidates = BTreeSet::new();
     #[cfg(test)]
     let mut transactions = 0_usize;
     loop {
@@ -3599,6 +3614,7 @@ pub(super) fn drain(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoomError
         }
         let mut batch = IndexBatch::new(app, room_id);
         let emptied = batch.run_fallout(drain_chunk_rows(app))?;
+        own_read_candidates.extend(batch.own_read_candidates);
         let delta = batch.rows.into_delta();
         #[cfg(test)]
         app.scoped_room_runtime
@@ -3608,6 +3624,12 @@ pub(super) fn drain(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoomError
             app.store().commit_room_scoped_index(&delta)?;
         }
         if emptied {
+            reconcile_own_read_through(
+                app,
+                room_id,
+                &own_read_candidates.into_iter().collect::<Vec<_>>(),
+                &BTreeSet::new(),
+            )?;
             return Ok(());
         }
     }
@@ -4344,7 +4366,7 @@ impl<'a> ModerationLogReader<'a> {
 /// point read; a rebuild runs under the room lock, so no admission of `room_id` ever observes a
 /// partly rebuilt index.
 ///
-/// **Scope of the rebuild this slice ships.** It clears the room's own late-unread rows, then
+/// **Scope of the rebuild this slice ships.** It preserves local late-unread rows, then
 /// replays every stored writer-lane operation fresh, in one transaction (design section 8.1, I7;
 /// the same algorithm the test-only [`rebuild`] proves against ordinary admission). Review round
 /// 1 (M2): this covers every room this slice can actually reach today, not only an empty one --
@@ -4362,7 +4384,7 @@ impl<'a> ModerationLogReader<'a> {
 /// Takes the room lock itself: a caller that already holds it calls [`ensure_index_ready_held`]
 /// instead, since the lock is not reentrant.
 pub(super) fn ensure_index_ready(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoomError> {
-    if index_ready(app.store(), room_id) {
+    if index_ready(app.store(), room_id) && !own_read_needs_bootstrap(app, room_id) {
         return Ok(());
     }
     let owner = room_owner(app, room_id)?;
@@ -4378,10 +4400,10 @@ pub(super) fn ensure_index_ready_held(
     app: &HubApp,
     room_id: RoomId,
 ) -> Result<(), ScopedRoomError> {
-    if index_ready(app.store(), room_id) {
-        return Ok(());
+    if !index_ready(app.store(), room_id) {
+        rebuild_content_index(app, room_id)?;
     }
-    rebuild_content_index(app, room_id)
+    bootstrap_own_read(app, room_id)
 }
 
 /// [`ensure_index_ready`]'s own rebuild, run under the room lock.
@@ -4392,22 +4414,8 @@ fn rebuild_content_index(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoom
     drain(app, room_id)?;
 
     let store = app.store();
-    // Review round 1, M2: cleared before the replay, in its own committed transaction, and never
-    // repopulated by it (`note_late_arrival_if_needed`'s own `Judging::Rebuild` guard) --
-    // `Rows::rebuilding`'s reads are committed-blind for this table exactly like every other
-    // (`Rows::base_store`), so the replay below could never see, and so never dedup against,
-    // whatever this room already held here; left alone, every listed create older than the
-    // marker would be re-recorded as late on every single rebuild. Committing this ahead of the
-    // main rebuild transaction, rather than folding it into the same one, costs nothing extra a
-    // crash between the two could not already cost: `index_ready` still reads this room as
-    // needing a rebuild until the main transaction below also commits, so a crash here simply
-    // means the next call starts over (clearing an already-empty table, harmlessly) rather than
-    // leaving the room half migrated.
-    if let Ok(local_account_id) = app.scoped_room_runtime.local_account_id(store) {
-        for channel_id in projection::known_channel_ids(store, room_id)? {
-            clear_late_unread(store, local_account_id, room_id, channel_id)?;
-        }
-    }
+    // Local late-arrival history is not derivable from operation timestamps. Preserve
+    // it across rebuilds; Judging::Rebuild still prevents recording held history again.
 
     let mut operations = Vec::new();
     for scope in store.room_scoped_known_scopes(room_id)? {
@@ -4445,7 +4453,9 @@ fn rebuild_content_index(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoom
         &index_meta_key(room_id),
         IndexMeta::ready(fallout_seqno).encode(),
     );
+    let own_read_candidates = batch.own_read_candidates.into_iter().collect::<Vec<_>>();
     store.commit_room_scoped_index(&batch.rows.into_delta())?;
+    reconcile_own_read_through(app, room_id, &own_read_candidates, &BTreeSet::new())?;
     Ok(())
 }
 
@@ -4646,7 +4656,9 @@ impl ScopedRoomUseCases {
             let Some(create_row) = batch.content(operation_id)? else {
                 continue;
             };
-            if batch.listing(operation_id, &create_row)?.shown {
+            if create_row.chain.lane.account_id != local_account_id
+                && batch.listing(operation_id, &create_row)?.shown
+            {
                 counted = counted.saturating_add(1);
             }
         }
@@ -4714,7 +4726,7 @@ impl ScopedRoomUseCases {
                 continue;
             };
             let shown = batch.listing(operation_id, &row)?;
-            if shown.shown && !shown.deleted {
+            if row.chain.lane.account_id != local_account_id && shown.shown && !shown.deleted {
                 creates.push(operation_id);
             }
         }
@@ -4737,6 +4749,7 @@ impl ScopedRoomUseCases {
             };
             let shown = batch.listing(operation_id, &row)?;
             if history.shows(row.created_at_ms)
+                && row.chain.lane.account_id != local_account_id
                 && shown.shown
                 && !shown.deleted
                 && !creates.contains(&operation_id)
@@ -4811,7 +4824,11 @@ fn late_unread_count(
             continue;
         };
         let listed = batch.listing(operation_id, &create_row)?;
-        if history.shows(create_row.created_at_ms) && listed.shown && !listed.deleted {
+        if create_row.chain.lane.account_id != account_id
+            && history.shows(create_row.created_at_ms)
+            && listed.shown
+            && !listed.deleted
+        {
             count = count.saturating_add(1);
         }
     }

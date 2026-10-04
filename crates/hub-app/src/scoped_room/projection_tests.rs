@@ -379,6 +379,78 @@ fn move_writer_lane(
     assert!(report.rejected.is_empty(), "lane rejected: {report:?}");
 }
 
+/// Real foreign author for unread-positive fixtures; identity is never relabelled.
+/// Reuses existing admitted Space membership/grants, signed lanes and encrypted objects.
+fn import_foreign_unread_fixture(
+    reader: &TestAccount,
+    foreign: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) {
+    assert_ne!(
+        reader.account_id(),
+        foreign.account_id(),
+        "unread fixture needs an independent author"
+    );
+    let lane = channel_lane(reader, room_id, channel_id, foreign.account_id());
+    let writer = authoring::writer_scope(room_id, channel_id, foreign.account_id(), lane);
+    let mut operations = authoring::fetch_scope_operations(foreign.app.store(), writer)
+        .expect("read the genuine foreign writer lane");
+    operations.sort_by_key(|operation| {
+        (
+            operation.unsigned.id_body.author_seq,
+            operation.unsigned.operation_id,
+        )
+    });
+    // At most one object per operation: 1,024 operations +1,024 objects
+    // remain below the existing 10,000 item admission bound. Keep all5,000
+    // source messages and the original page20/marker4950/unread49 assertions.
+    for chunk in operations.chunks(1024) {
+        let mut objects = Vec::new();
+        for operation in chunk {
+            if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
+                continue;
+            }
+            let publication =
+                decode_scoped_channel_publication(operation).expect("decode foreign publication");
+            let object_id = derive_channel_object_commitment_digest(&publication.commitment)
+                .expect("foreign object id");
+            if let Some(object) = foreign
+                .app
+                .store()
+                .room_scoped_object(object_id)
+                .expect("foreign object")
+            {
+                objects.push(object);
+            }
+        }
+        let expected = chunk
+            .iter()
+            .map(|operation| operation.unsigned.operation_id)
+            .collect::<Vec<_>>();
+        assert!(chunk.len() + objects.len() <= authoring::SCOPED_ROOM_WORK_LIMIT as usize);
+        let report = reader
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, chunk.to_vec(), objects)
+            .expect("import a bounded foreign lane chunk");
+        assert!(
+            report.rejected.is_empty(),
+            "foreign chunk rejected: {report:?}"
+        );
+        assert!(
+            report.pending.is_empty(),
+            "foreign fixture must be admitted, not merely unrejected: {report:?}"
+        );
+        assert!(
+            expected
+                .iter()
+                .all(|operation| report.admitted.contains(operation)),
+            "foreign chunk admission incomplete: {report:?}"
+        );
+    }
+}
+
 #[test]
 fn messages_are_ordered_by_time_then_operation_id() {
     let owner = TestAccount::create("s7-owner-1");
@@ -870,7 +942,9 @@ fn non_member_cannot_list_space_members() {
 #[test]
 fn mark_channel_read_stores_reads_back_and_never_regresses() {
     let owner = TestAccount::create("s7a-owner-3");
-    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let foreign =
+        TestAccount::create("c10-foreign-mark_channel_read_stores_reads_back_and_never_regresses");
+    let (room_id, channel_id) = setup_shared_channel(&owner, &foreign, 1_000);
 
     assert!(
         owner
@@ -881,21 +955,23 @@ fn mark_channel_read_stores_reads_back_and_never_regresses() {
             .is_none()
     );
 
-    let first = owner
+    let first = foreign
         .app
         .scoped_rooms()
-        .send_text(owner.device(), room_id, channel_id, "one", 2_000)
+        .send_text(foreign.device(), room_id, channel_id, "one", 2_000)
         .unwrap();
-    let second = owner
+    let second = foreign
         .app
         .scoped_rooms()
-        .send_text(owner.device(), room_id, channel_id, "two", 2_010)
+        .send_text(foreign.device(), room_id, channel_id, "two", 2_010)
         .unwrap();
-    let third = owner
+    let third = foreign
         .app
         .scoped_rooms()
-        .send_text(owner.device(), room_id, channel_id, "three", 2_020)
+        .send_text(foreign.device(), room_id, channel_id, "three", 2_020)
         .unwrap();
+
+    import_foreign_unread_fixture(&owner, &foreign, room_id, channel_id);
 
     let advanced = owner
         .app
@@ -958,19 +1034,23 @@ fn mark_channel_read_stores_reads_back_and_never_regresses() {
 fn mark_channel_read_publishes_invalidation_only_when_marker_advances() {
     let owner = TestAccount::create("s18-owner-5");
     let owner_account = owner.account_id();
-    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let foreign = TestAccount::create(
+        "c10-foreign-mark_channel_read_publishes_invalidation_only_when_marker_advances",
+    );
+    let (room_id, channel_id) = setup_shared_channel(&owner, &foreign, 1_000);
 
-    let first = owner
+    let first = foreign
         .app
         .scoped_rooms()
-        .send_text(owner.device(), room_id, channel_id, "one", 2_000)
+        .send_text(foreign.device(), room_id, channel_id, "one", 2_000)
         .unwrap();
-    let second = owner
+    let second = foreign
         .app
         .scoped_rooms()
-        .send_text(owner.device(), room_id, channel_id, "two", 2_010)
+        .send_text(foreign.device(), room_id, channel_id, "two", 2_010)
         .unwrap();
 
+    import_foreign_unread_fixture(&owner, &foreign, room_id, channel_id);
     let mut invalidations = owner.app.subscribe_state_invalidations();
 
     let advanced = owner
@@ -1034,7 +1114,8 @@ fn mark_channel_read_unknown_message_is_typed_error() {
 #[test]
 fn channel_unread_count_reflects_read_marker() {
     let owner = TestAccount::create("s7a-owner-5");
-    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let foreign = TestAccount::create("c10-foreign-channel_unread_count_reflects_read_marker");
+    let (room_id, channel_id) = setup_shared_channel(&owner, &foreign, 1_000);
 
     let unread_count = || -> u32 {
         owner
@@ -1051,23 +1132,24 @@ fn channel_unread_count_reflects_read_marker() {
     // A channel with no messages at all has nothing unread.
     assert_eq!(unread_count(), 0);
 
-    let first = owner
+    let first = foreign
         .app
         .scoped_rooms()
-        .send_text(owner.device(), room_id, channel_id, "one", 2_000)
+        .send_text(foreign.device(), room_id, channel_id, "one", 2_000)
         .unwrap();
-    owner
+    foreign
         .app
         .scoped_rooms()
-        .send_text(owner.device(), room_id, channel_id, "two", 2_010)
+        .send_text(foreign.device(), room_id, channel_id, "two", 2_010)
         .unwrap();
-    let third = owner
+    let third = foreign
         .app
         .scoped_rooms()
-        .send_text(owner.device(), room_id, channel_id, "three", 2_020)
+        .send_text(foreign.device(), room_id, channel_id, "three", 2_020)
         .unwrap();
 
-    // No marker yet: every admitted message counts as unread.
+    import_foreign_unread_fixture(&owner, &foreign, room_id, channel_id);
+    // No marker yet: every admitted foreign message counts as unread.
     assert_eq!(unread_count(), 3);
 
     owner
@@ -1088,15 +1170,16 @@ fn channel_unread_count_reflects_read_marker() {
 #[test]
 fn channel_unread_count_saturates_at_cap() {
     let owner = TestAccount::create("s7a-owner-6");
-    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let foreign = TestAccount::create("c10-foreign-channel_unread_count_saturates_at_cap");
+    let (room_id, channel_id) = setup_shared_channel(&owner, &foreign, 1_000);
 
     let over_cap = u64::from(MAX_SCOPED_CHANNEL_UNREAD_COUNT) + 5;
     for index in 0..over_cap {
-        owner
+        foreign
             .app
             .scoped_rooms()
             .send_text(
-                owner.device(),
+                foreign.device(),
                 room_id,
                 channel_id,
                 &format!("message {index}"),
@@ -1104,6 +1187,8 @@ fn channel_unread_count_saturates_at_cap() {
             )
             .unwrap();
     }
+
+    import_foreign_unread_fixture(&owner, &foreign, room_id, channel_id);
 
     let unread_count = owner
         .app
@@ -1128,16 +1213,21 @@ fn channel_unread_count_saturates_at_cap() {
 #[test]
 fn page_and_badge_reads_never_touch_history_before_their_window() {
     let owner = TestAccount::create("s46e2-o-page-owner");
-    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let foreign = TestAccount::create(
+        "c10-foreign-page_and_badge_reads_never_touch_history_before_their_window",
+    );
+    let (room_id, channel_id) = setup_shared_channel(&owner, &foreign, 1_000);
     let rooms = owner.app.scoped_rooms();
 
     const TOTAL: u64 = 5_000;
     const MARKER_INDEX: u64 = 4_950;
     let mut operation_ids = Vec::with_capacity(TOTAL as usize);
     for index in 0..TOTAL {
-        let sent = rooms
+        let sent = foreign
+            .app
+            .scoped_rooms()
             .send_text(
-                owner.device(),
+                foreign.device(),
                 room_id,
                 channel_id,
                 &format!("message {index}"),
@@ -1146,6 +1236,7 @@ fn page_and_badge_reads_never_touch_history_before_their_window() {
             .unwrap();
         operation_ids.push(sent.operation_id);
     }
+    import_foreign_unread_fixture(&owner, &foreign, room_id, channel_id);
     let marker_operation_id = operation_ids[MARKER_INDEX as usize];
     rooms
         .mark_channel_read(room_id, channel_id, marker_operation_id)
@@ -1197,6 +1288,11 @@ fn page_and_badge_reads_never_touch_history_before_their_window() {
         )
         .expect("a page read must never touch history before its window");
     assert_eq!(page.messages.len(), 20);
+    assert!(
+        page.messages
+            .iter()
+            .all(|message| message.author_account_id == foreign.account_id())
+    );
     assert_eq!(
         page.messages[0].create_operation_id,
         *operation_ids.last().unwrap()
@@ -2596,20 +2692,23 @@ fn build_attachment_origin(
 #[test]
 fn attachment_origin_is_excluded_from_the_message_list() {
     let owner = TestAccount::create("s23b1-owner-4");
-    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let foreign =
+        TestAccount::create("c10-foreign-attachment_origin_is_excluded_from_the_message_list");
+    let (room_id, channel_id) = setup_shared_channel(&owner, &foreign, 1_000);
 
-    let first = owner
+    let first = foreign
         .app
         .scoped_rooms()
-        .send_text(owner.device(), room_id, channel_id, "hello", 1_100)
+        .send_text(foreign.device(), room_id, channel_id, "hello", 1_100)
         .unwrap();
-    let second = owner
+    let second = foreign
         .app
         .scoped_rooms()
-        .send_text(owner.device(), room_id, channel_id, "world", 1_110)
+        .send_text(foreign.device(), room_id, channel_id, "world", 1_110)
         .unwrap();
 
-    let (signed, object) = build_attachment_origin(&owner, room_id, channel_id, 1_120);
+    import_foreign_unread_fixture(&owner, &foreign, room_id, channel_id);
+    let (signed, object) = build_attachment_origin(&foreign, room_id, channel_id, 1_120);
     let attachment_operation_id = signed.unsigned.operation_id;
     let report = owner
         .app
@@ -2645,6 +2744,11 @@ fn attachment_origin_is_excluded_from_the_message_list() {
         )
         .expect("an admitted attachment origin must not fail the whole page");
     assert_eq!(page.messages.len(), 2, "{page:?}");
+    assert!(
+        page.messages
+            .iter()
+            .all(|message| message.author_account_id == foreign.account_id())
+    );
     let listed_ids: Vec<_> = page
         .messages
         .iter()
@@ -2747,14 +2851,19 @@ fn channel_created_after_a_join_is_granted_to_every_member_once() {
 #[test]
 fn first_catch_up_bounds_the_badge_and_a_late_arrival_counts_once() {
     let owner = TestAccount::create("s46e-m8-owner");
-    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let foreign = TestAccount::create(
+        "c10-foreign-first_catch_up_bounds_the_badge_and_a_late_arrival_counts_once",
+    );
+    let (room_id, channel_id) = setup_shared_channel(&owner, &foreign, 1_000);
     let topic = index::channel_topic(room_id, channel_id).unwrap();
     let owner_rooms = owner.app.scoped_rooms();
     let mut newest = None;
     for index in 0..20_u64 {
-        let sent = owner_rooms
+        let sent = foreign
+            .app
+            .scoped_rooms()
             .send_text(
-                owner.device(),
+                foreign.device(),
                 room_id,
                 channel_id,
                 &format!("message {index}"),
@@ -2763,6 +2872,7 @@ fn first_catch_up_bounds_the_badge_and_a_late_arrival_counts_once() {
             .unwrap();
         newest = Some(sent.operation_id);
     }
+    import_foreign_unread_fixture(&owner, &foreign, room_id, channel_id);
     let newest = newest.expect("twenty messages sent");
     let unread_count = || -> u32 {
         owner_rooms
@@ -2815,9 +2925,18 @@ fn first_catch_up_bounds_the_badge_and_a_late_arrival_counts_once() {
     // A late arrival: created well before the marker's position, but stored
     // only now, as gossip or a topic pull might deliver one after this
     // device already read the channel.
-    let late = owner_rooms
-        .send_text(owner.device(), room_id, channel_id, "a late arrival", 2_005)
+    let late = foreign
+        .app
+        .scoped_rooms()
+        .send_text(
+            foreign.device(),
+            room_id,
+            channel_id,
+            "a late arrival",
+            2_005,
+        )
         .unwrap();
+    import_foreign_unread_fixture(&owner, &foreign, room_id, channel_id);
     assert!(
         (2_005_u64, late.operation_id) < (marker.created_at_ms(), marker.operation_id()),
         "the fixture's late create must sort before the marker"

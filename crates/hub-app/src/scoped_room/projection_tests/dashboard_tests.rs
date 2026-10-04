@@ -86,7 +86,31 @@ fn dashboard_counts_unread_names_replies_and_late_arrivals_without_counting_self
         .scoped_rooms()
         .send_text(member.device(), room, channel, "@cagri self", 3000)
         .unwrap();
-    transfer(&member, &owner, room, channel);
+    import_foreign_unread_fixture(&owner, &member, room, channel);
+    let self_only = member
+        .app
+        .scoped_rooms()
+        .spaces_dashboard(member.device())
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        self_only.unread_count, 0,
+        "an own create does not badge itself"
+    );
+    assert_eq!(
+        self_only.mention_count, 0,
+        "an own name mention never notifies"
+    );
+    assert_eq!(
+        member
+            .app
+            .scoped_rooms()
+            .channel_read_marker(room, channel)
+            .unwrap()
+            .unwrap()
+            .operation_id(),
+        own.operation_id
+    );
     owner
         .app
         .scoped_rooms()
@@ -103,6 +127,14 @@ fn dashboard_counts_unread_names_replies_and_late_arrivals_without_counting_self
         .scoped_rooms()
         .send_text(owner.device(), room, channel, "Hello @ÇAĞRI!", 5000)
         .unwrap();
+    // Four genuinely foreign unread creates follow our own read-through floor.
+    // Email, ordinary text, a name mention and a reply preserve the old count4
+    // without using the now-excluded own create as a positive fixture.
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room, channel, "ordinary foreign text", 5500)
+        .unwrap();
     let reply = owner
         .app
         .scoped_rooms()
@@ -115,7 +147,7 @@ fn dashboard_counts_unread_names_replies_and_late_arrivals_without_counting_self
             6000,
         )
         .unwrap();
-    transfer(&owner, &member, room, channel);
+    import_foreign_unread_fixture(&member, &owner, room, channel);
     let rooms = member.app.scoped_rooms();
     let first = rooms.spaces_dashboard(member.device()).unwrap().remove(0);
     assert_eq!(first.member_count, 2);
@@ -135,7 +167,7 @@ fn dashboard_counts_unread_names_replies_and_late_arrivals_without_counting_self
         .scoped_rooms()
         .send_text(owner.device(), room, channel, "late @cagri", 3500)
         .unwrap();
-    transfer(&owner, &member, room, channel);
+    import_foreign_unread_fixture(&member, &owner, room, channel);
     let late = rooms.spaces_dashboard(member.device()).unwrap().remove(0);
     assert_eq!(late.unread_count, 1);
     assert_eq!(late.mention_count, 1);
@@ -257,26 +289,42 @@ fn dashboard_keeps_missing_unread_bodies_explicitly_partial_then_recovers_locall
 #[test]
 fn dashboard_caps_opened_creates_and_never_reads_poisoned_history_below_its_window() {
     let owner = TestAccount::create("t18-bounded");
-    let (room, channel) = setup_owned_channel(&owner, 1000);
+    let foreign = TestAccount::create("c10-foreign-t18-bounded");
+    let (room, channel) = setup_shared_channel(&owner, &foreign, 1000);
+    assert_ne!(owner.account_id(), foreign.account_id());
     let rooms = owner.app.scoped_rooms();
     let mut operations = Vec::new();
     for at in 0..110 {
         operations.push(
-            rooms
-                .send_text(owner.device(), room, channel, "retained", 2000 + at)
+            foreign
+                .app
+                .scoped_rooms()
+                .send_text(foreign.device(), room, channel, "retained", 2000 + at)
                 .unwrap()
                 .operation_id,
         );
     }
+    import_foreign_unread_fixture(&owner, &foreign, room, channel);
+    assert_eq!(
+        operations.len(),
+        110,
+        "retain the complete original cap fixture"
+    );
+    let mut emptied = false;
     for _ in 0..10 {
         if rooms
             .run_decrypt_chunk(owner.device(), room)
             .unwrap()
             .emptied
         {
+            emptied = true;
             break;
         }
     }
+    assert!(
+        emptied,
+        "all admitted foreign decrypt work completes before history is poisoned"
+    );
     let mut poison = RoomScopedIndexDelta::default();
     for operation in &operations[..10] {
         poison.put(
@@ -290,6 +338,10 @@ fn dashboard_caps_opened_creates_and_never_reads_poisoned_history_below_its_wind
         .spaces_dashboard(owner.device())
         .expect("never open records below bounded window")
         .remove(0);
+    assert_eq!(
+        row.member_count, 2,
+        "real foreign membership, not relabelled local data"
+    );
     assert_eq!(row.unread_count, 100);
     assert_eq!(row.mention_count, 0);
     assert!(row.mentions_partial);

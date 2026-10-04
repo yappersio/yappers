@@ -148,6 +148,44 @@ impl MessageArchiveRepository<'_> {
             .get(cursor_key.as_slice())
             .map_err(StoreError::from)?
             .map(|cursor| cursor.value());
+        // Query-only own floor: a display/unread bound, not a mark_read_through input.
+        // The persisted table and public marking gate still
+        // name incoming records, so unchanged older startup audits remain valid.
+        // Scan the complete bounded conversation, independent of this history page.
+        let (own_start, own_end) = conversation_index_range(account_id, peer_account_id);
+        let mut own_floor = None;
+        for row in index
+            .range(own_start.as_slice()..=own_end.as_slice())
+            .map_err(StoreError::from)?
+            .rev()
+        {
+            let (key, delivery) = row.map_err(StoreError::from)?;
+            let (stored_account, stored_peer, seq) = decode_conversation_index_key(key.value())?;
+            let stored_delivery = decode_delivery_marker(delivery.value())?;
+            let record = records
+                .get(record_key(stored_account, seq).as_slice())
+                .map_err(StoreError::from)?
+                .ok_or(MessageArchiveStoreError::Corrupt(
+                    "own floor record is missing",
+                ))?;
+            let message = decode_record(stored_account, seq, record.value())?;
+            if stored_account != account_id
+                || stored_peer != peer_account_id
+                || message.peer_account_id != stored_peer
+                || message.delivery_id != stored_delivery
+            {
+                return Err(MessageArchiveStoreError::Corrupt(
+                    "own floor index does not match its record",
+                ));
+            }
+            if message.direction == LocalMessageDirection::Outgoing {
+                own_floor = Some(seq);
+                break;
+            }
+        }
+        // Duplicate/backdated authoring cannot change the archive sequence of a held
+        // delivery. A foreign arrival after this exact own sequence stays unread.
+        let read_through_seq = read_through_seq.into_iter().chain(own_floor).max();
         let next_before_seq = has_more
             .then(|| messages.last().map(ArchivedMessage::archive_seq))
             .flatten();

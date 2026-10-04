@@ -59,6 +59,13 @@ describe("the first time a conversation is seen", () => {
 });
 
 describe("a conversation seen before", () => {
+  it("an exact outgoing record reads through older foreign sequences, but not a later foreign message", () => {
+    const older=incoming(11),mine=outgoing(12),future=incoming(13);
+    expect(detect([future,mine,older],"10","10").fresh).toEqual([future]);
+    expect(detect([future,mine,older],"10","14").fresh).toEqual([]);
+    const later=incoming(15);
+    expect(detect([later,mine],"13","10").fresh).toEqual([later]);
+  });
   it("takes the messages past the newest sequence it looked at, newest first", () => {
     const eleven = incoming(11);
     const twelve = incoming(12);

@@ -430,6 +430,8 @@ pub(crate) struct ScopedRoomRuntime {
     /// ADR 0055 plan slice P3: the local account id, once the store's
     /// identity names one; see [`Self::local_account_id`].
     local_account_id: OnceLock<AccountId>,
+    /// Cold Ready-index own read reconciliation; app-owned, account-bound, max 128 rooms.
+    own_read_ready: Mutex<VecDeque<(AccountId, RoomId)>>,
     /// PB-A: each room's pending buffer with its wake-up index
     /// ([`RoomPending`]).
     pending: Mutex<BTreeMap<RoomId, RoomPending>>,
@@ -561,6 +563,32 @@ pub(crate) struct ScopedRoomRuntime {
 }
 
 impl ScopedRoomRuntime {
+    pub(super) fn own_read_ready(&self, account: AccountId, room: RoomId) -> bool {
+        self.own_read_ready
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&(account, room))
+    }
+
+    pub(super) fn note_own_read_ready(&self, account: AccountId, room: RoomId) {
+        let mut ready = self
+            .own_read_ready
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        ready.retain(|entry| *entry != (account, room));
+        if ready.len() >= 128 {
+            ready.pop_front();
+        }
+        ready.push_back((account, room));
+    }
+
+    pub(super) fn invalidate_own_read_ready(&self, account: AccountId, room: RoomId) {
+        self.own_read_ready
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|entry| *entry != (account, room));
+    }
+
     pub(super) fn register(&self, authority: Arc<AcceptedRoomAccountAuthority>) {
         let key = (authority.room_id(), authority.account_id());
         let mut authorities = self
@@ -1526,5 +1554,36 @@ impl ScopedRoomUseCases {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod own_read_ready_tests {
+    use super::*;
+
+    #[test]
+    fn cold_read_registry_is_app_owned_account_bound_bounded_and_does_not_retain_restart_state() {
+        let runtime = ScopedRoomRuntime::default();
+        let account = AccountId::from_bytes([1; 32]);
+        let other = AccountId::from_bytes([2; 32]);
+        let first = RoomId::from_bytes([1; 32]);
+        for index in 1..=129_u8 {
+            runtime.note_own_read_ready(account, RoomId::from_bytes([index; 32]));
+        }
+        assert_eq!(runtime.own_read_ready.lock().unwrap().len(), 128);
+        assert!(!runtime.own_read_ready(account, first));
+        let last = RoomId::from_bytes([129; 32]);
+        assert!(runtime.own_read_ready(account, last));
+        assert!(!runtime.own_read_ready(other, last));
+        runtime.note_own_read_ready(account, last);
+        assert_eq!(
+            runtime.own_read_ready.lock().unwrap().len(),
+            128,
+            "same-key observation never duplicates a slot"
+        );
+        assert!(
+            !ScopedRoomRuntime::default().own_read_ready(account, last),
+            "restart/app replacement must revalidate its own store"
+        );
     }
 }

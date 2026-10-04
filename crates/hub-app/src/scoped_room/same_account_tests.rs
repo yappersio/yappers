@@ -73,6 +73,50 @@ const WAIT_FOR_HARD_BOUND: Duration = Duration::from_secs(900);
 /// and the runtimes' own passes run once a second.
 const WAIT_FOR_POLL: Duration = Duration::from_secs(1);
 
+#[tokio::test(start_paused = true)]
+async fn an_admitted_own_account_message_from_a_distinct_device_never_adds_unread() {
+    let seed = fresh_seed();
+    let a = Device::import("own-unread-a", &seed).await;
+    let b = Device::import("own-unread-b", &seed).await;
+    pair(&a, &b);
+    assert_eq!(a.account_id(), b.account_id());
+    assert_ne!(a.device_id(), b.device_id());
+    let base = test_now_ms() - 60_000;
+    let (room, channel, _) = room_with_members(&a, &[], base);
+    send(&a, room, channel, "initial own marker", base + 100);
+    sync_account_core(&a, &b);
+    import_room(&a, &b, room, channel);
+    let initial = b
+        .app
+        .scoped_rooms()
+        .messages(
+            &b.device,
+            room,
+            channel,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .expect("read admitted seed");
+    let marker = initial.messages[0].create_operation_id;
+    b.app
+        .scoped_rooms()
+        .mark_channel_read(room, channel, marker)
+        .expect("establish an existing marker");
+    send(&a, room, channel, "own sibling mention @me", base + 200);
+    import_room(&a, &b, room, channel);
+    assert!(shows_text(&b, room, channel, "own sibling mention @me"));
+    assert_eq!(unread_count(&a, room, channel), 0);
+    assert_eq!(unread_count(&b, room, channel), 0);
+    import_room(&a, &b, room, channel);
+    assert_eq!(
+        unread_count(&b, room, channel),
+        0,
+        "duplicate sync never creates late own unread"
+    );
+}
+
 /// Installs a `tracing` subscriber the first time a test here calls it, so
 /// the runtimes' diagnostics show when a test runs with `RUST_LOG` set, and
 /// stay silent otherwise. Copied from `end_to_end_tests.rs`.
@@ -2733,3 +2777,5 @@ async fn targeted_invites_include_a_sibling_devices_invite_once_held() {
     assert_eq!(row.lifecycle, "available");
     assert_eq!(listed(&b).map(|row| row.lifecycle), Some("available"));
 }
+
+mod own_read_through_tests;

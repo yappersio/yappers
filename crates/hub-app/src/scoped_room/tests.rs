@@ -688,15 +688,19 @@ fn space_channel_and_message_authoring_publish_chosen_scopes_only() {
         .scoped_rooms()
         .send_text(owner.device(), room_id, channel_id, "hello space", 1_030)
         .unwrap();
-    // MC3 F1-d: a message names its channel alone, never the Space.
+    // Own posting also advances this device's inferred read marker: refresh
+    // the list badge and this channel together, without a full Space refresh.
     let sent = invalidations.try_recv().expect("send_text invalidation");
     assert_eq!(sent.account_id, owner_account);
     assert_eq!(
         sent.scopes.as_ref(),
-        &[StateInvalidationScope::SpaceChannel {
-            room_id,
-            channel_id,
-        }]
+        &[
+            StateInvalidationScope::SpaceList,
+            StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id
+            },
+        ]
     );
 
     assert!(matches!(invalidations.try_recv(), Err(TryRecvError::Empty)));

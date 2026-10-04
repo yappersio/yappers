@@ -20,6 +20,25 @@ function recent(overrides: Parameters<typeof scopedMessage>[0] = {}) {
 }
 
 describe("the first time a channel is seen", () => {
+  it("reads through the exact own sibling-device create, keeping a later foreign mention news", () => {
+    const older=recent({createdAtMs:NOW-3000,text:"before"});
+    const mine=recent({createdAtMs:NOW-2000,authorAccountId:ME,authorDeviceId:BOB,text:"@me own mention"});
+    const future=recent({createdAtMs:NOW-1000,text:"@me after"});
+    expect(detect([future,mine,older],{ids:new Set()}).fresh).toEqual([future]);
+  });
+  it("an existing own reaction reads only through its exact target, never a foreign future cursor", () => {
+    const target=recent({createdAtMs:NOW-2000,reactions:[{emoji:"ok",count:1,reactedByMe:true}]});
+    const future=recent({createdAtMs:NOW-1000,text:"after target"});
+    expect(detect([target]).fresh).toEqual([]);
+    expect(detect([future,target],{ids:new Set()}).fresh).toEqual([future]);
+  });
+  it("pending/deleted or blocked own-interaction targets cannot grant a read-through prefix", () => {
+    const older=recent({createdAtMs:NOW-3000});
+    const deleted=recent({createdAtMs:NOW-2000,content:{kind:"deleted"},authorAccountId:ME});
+    expect(detect([deleted,older],{ids:new Set()}).fresh).toEqual([older]);
+    const blocked=recent({createdAtMs:NOW-2000,authorAccountId:BOB,reactions:[{emoji:"ok",count:1,reactedByMe:true}]});
+    expect(detect([blocked,older],{ids:new Set()},new Set([BOB])).fresh).toEqual([older]);
+  });
   it("takes only the newest message, the one the event most likely came from", () => {
     const newest = recent({ text: "newest" });
     const older = recent({ text: "older" });

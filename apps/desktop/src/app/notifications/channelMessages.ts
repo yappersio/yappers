@@ -47,9 +47,18 @@ function settled(message: ScopedMessage): boolean {
 
 export function detectNewChannelMessages(input: NewChannelMessagesInput): NewChannelMessages {
   const { seen, page, localAccountId, blockedAuthors, nowMs } = input;
+  const compare = (a:ScopedMessage,b:ScopedMessage) => a.createdAtMs-b.createdAtMs ||
+    (a.createOperationId<b.createOperationId?-1:a.createOperationId>b.createOperationId?1:0);
+  // Own interactions refer to an exact admitted message cursor, not the reaction's timestamp.
+  let ownThrough:ScopedMessage|undefined;
+  for (const message of page) if (message.content.kind==="available" && !message.blockedAuthor &&
+      !blockedAuthors.has(message.authorAccountId) &&
+      (message.authorAccountId===localAccountId || message.reactions.some(reaction=>reaction.reactedByMe)) &&
+      (ownThrough===undefined || compare(message,ownThrough)>0)) ownThrough=message;
   const isNews = (message: ScopedMessage) =>
     message.content.kind === "available" &&
     message.authorAccountId !== localAccountId &&
+    (ownThrough===undefined || compare(message,ownThrough)>0) &&
     !blockedAuthors.has(message.authorAccountId) &&
     nowMs - message.createdAtMs <= RECENT_MESSAGE_MS;
   const newest = page[0];

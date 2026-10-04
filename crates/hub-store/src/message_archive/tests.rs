@@ -1212,3 +1212,5 @@ impl EntropySource for TestEntropy {
         Ok(())
     }
 }
+
+mod own_floor_tests;
