@@ -104,6 +104,23 @@ impl AccountProtocolServer {
         Ok((server, runtime.expect("content runtime requested")))
     }
 
+    async fn load_recovery_context(
+        app: &Arc<HubApp>,
+        account_id: AccountId,
+    ) -> Result<AccountRecoveryContext, AccountProtocolServerError> {
+        let root = app
+            .store()
+            .vault()
+            .unlock_root_platform_user(VaultKey::new(account_id, VaultRecordKind::Root))
+            .await?;
+        if root.root().account_id() != account_id {
+            return Err(AccountProtocolServerError::RecoveryRootMismatch);
+        }
+        let material = root.recovery_material()?;
+        root.lock();
+        Ok(AccountRecoveryContext::load(app, material)?)
+    }
+
     async fn start_inner(
         app: Arc<HubApp>,
         mode: EndpointMode,
@@ -115,18 +132,18 @@ impl AccountProtocolServer {
         let recovery = if mode != EndpointMode::LocalOnly
             && app.has_local_root(unlocked.identity().account_id())?
         {
-            let account_id = unlocked.identity().account_id();
-            let root = app
-                .store()
-                .vault()
-                .unlock_root_platform_user(VaultKey::new(account_id, VaultRecordKind::Root))
-                .await?;
-            if root.root().account_id() != account_id {
-                return Err(AccountProtocolServerError::RecoveryRootMismatch);
+            // The recovery service is optional: a device that cannot offer it still runs
+            // every other protocol.
+            match Self::load_recovery_context(&app, unlocked.identity().account_id()).await {
+                Ok(context) => Some(context),
+                Err(error) => {
+                    tracing::warn!(
+                        ?error,
+                        "account network: the account recovery service is off on this device"
+                    );
+                    None
+                }
             }
-            let material = root.recovery_material()?;
-            root.lock();
-            Some(AccountRecoveryContext::load(&app, material)?)
         } else {
             None
         };
