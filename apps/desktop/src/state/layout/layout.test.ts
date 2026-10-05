@@ -419,7 +419,7 @@ describe("account-scoped layout store", () => {
     const expected = store.getState().document!.messages.canvases["canvas-a"];
     const appearance = store.getState().commitAppearance(
       { scope: "canvas", accountId: "account-a", canvasId: "canvas-a" },
-      { ...expected.appearance, material: "soft-glass" },
+      { ...expected.appearance, frameTint: "accent" },
     );
     const staleLayout = store.getState().commitCanvas(
       "canvas-a",
@@ -438,7 +438,7 @@ describe("account-scoped layout store", () => {
       reason: "already_applied",
     });
     expect(store.getState().document?.messages.canvases["canvas-a"]).toMatchObject({
-      appearance: { material: "soft-glass" },
+      appearance: { frameTint: "accent" },
       focusedPanelId: null,
       panels: {},
       root: null,
@@ -657,7 +657,7 @@ describe("account-scoped layout store", () => {
       { scope: "classic", accountId: "account-a" },
       {
         ...createDefaultAppearance(),
-        material: "soft-glass",
+        frameTint: "accent",
       },
     );
     releaseWrite.resolve();
@@ -684,7 +684,7 @@ describe("account-scoped layout store", () => {
         { scope: "classic", accountId: "account-a" },
         {
           ...createDefaultAppearance(),
-          material: "soft-glass",
+          frameTint: "accent",
         },
       ),
     ).resolves.toEqual({ status: "committed" });

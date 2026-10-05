@@ -963,6 +963,8 @@
 
 /* You (`.me`): 60 px on the sunken surface under a 2 px rule, the sprite 36, the keys 32. */
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-root {
+  --hub-identity-avatar-size: 36px;
+  --hub-identity-dot-at: 0.42;
   column-gap: 10px;
 
   row-gap: 0;
@@ -981,8 +983,6 @@
 }
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-profile > .hub-scope-avatar.hub-part-root {
-  inline-size: 36px;
-  block-size: 36px;
   background: none;
 }
 

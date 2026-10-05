@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createDefaultUiLayout } from "../../state/layout/schema";
 import { flattenDock } from "../../state/layout/dockOrder";
 import { dropHomeSpace } from "../../state/layout/homeDockDrop";
-import { orderHomeSpaces, homeDropTarget, homeKeyboardTarget } from "./homeDockOrder";
+import { orderHomeSpaces, homeDropTarget, homeKeyboardTarget, isDockedSpace } from "./homeDockOrder";
 const ref = (spaceId: string) => ({ kind: "space", spaceId } as const);
 function fixture() { const doc = createDefaultUiLayout("a".repeat(64)); doc.dock.pinned = [ref("pinned")]; doc.dock.order = [ref("z"), { kind: "folder", folderId: "f" }, ref("b")]; doc.dock.folders.f = { label: "Folder", children: [ref("inside"), ref("a")] }; return doc; }
 describe("Home Dock order", () => {
@@ -48,5 +48,15 @@ describe("Home Dock order", () => {
     expect(homeKeyboardTarget(dock, ids, "pinned", "after")).toBeNull();
     expect(homeKeyboardTarget(dock, ids, "z", "before")).toBeNull();
     expect(homeKeyboardTarget(dock, ids, "extra", "before")).toBeNull();
+  });
+  it("adds a Space outside the Dock at the Dock's end, the keyboard path of Add to Dock", () => {
+    const doc = fixture();
+    expect(isDockedSpace(doc.dock, "pinned")).toBe(true);
+    expect(isDockedSpace(doc.dock, "inside")).toBe(true);
+    expect(isDockedSpace(doc.dock, "outside")).toBe(false);
+    const next = dropHomeSpace(doc, "outside", null, "after");
+    expect(next.dock.order.at(-1)).toEqual(ref("outside"));
+    expect(isDockedSpace(next.dock, "outside")).toBe(true);
+    expect(next.layoutRevision).toBe(doc.layoutRevision + 1);
   });
 });

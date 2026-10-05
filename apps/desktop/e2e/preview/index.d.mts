@@ -23,6 +23,7 @@ export type PreviewScenarioName =
   | "onboarding"
   | "offline"
   | "network-starting"
+  | "network-cold-start"
   | "startup"
   | "syncing-space"
   | "link-map-mixed"
@@ -65,8 +66,10 @@ export interface PreviewWorld {
   /** Whether the app snapshot is held back for good (the `startup` scenario). */
   readonly holdSnapshot: boolean;
   readonly offline: boolean;
-  /** The network never comes up (`network-starting`, C27): short codes are refused until it would. */
-  readonly networkStarting: boolean;
+  /** The network is not running yet (C27): short codes are refused while this holds. */
+  networkStarting: boolean;
+  /** `network-cold-start`: when the stopped first snapshot's network runs, else `null`. */
+  readonly networkReadyAfterMs: number | null;
   readonly snapshot: AppSnapshot;
   /** The profile photos the world holds (test round 1, T9): PNG bytes as base64 and the profile revision they came with, by account id. */
   readonly photos: Readonly<Record<string, { revision: number; base64: string }>>;

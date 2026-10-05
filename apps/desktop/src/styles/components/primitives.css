@@ -243,10 +243,10 @@
   grid-area: 1 / 1;
   transition: opacity var(--hub-motion-control) var(--hub-ease-standard);
 }
-/* A square glyph does not inherit native button padding or shrink with its hit area.
- * Skins can still size the glyph and draw their own frame. */
-.hub-scope-icon-button.hub-part-icon > svg,
-.hub-scope-icon-button.hub-part-icon-alt > svg {
+/* A channel row's actions keep a readable glyph inside their hit area (C12); every other
+ * icon button keeps its caller's glyph size. Skins can still size it and draw their frame. */
+.hub-scope-channel-row.hub-part-tool .hub-scope-icon-button.hub-part-icon > svg,
+.hub-scope-channel-row.hub-part-tool .hub-scope-icon-button.hub-part-icon-alt > svg {
   inline-size: var(--hub-icon-md);
   block-size: var(--hub-icon-md);
 }

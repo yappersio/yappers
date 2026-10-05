@@ -57,6 +57,7 @@ export const PREVIEW_SCENARIOS = {
   onboarding: "No account yet: the onboarding flow",
   offline: "Like default, with the network down and the mailbox degraded",
   "network-starting": "Like default, with the network still starting: short codes wait for it",
+  "network-cold-start": "Like default, from a cold start: the first snapshot says stopped, the network runs after 5 s",
   startup: "The app snapshot never answers: the startup screen",
   "syncing-space": "Like default, with two placeholder Spaces still syncing from another device",
   "link-map-mixed": "Like default, with Tokyo Crew's presence scripted: three direct sessions, one relayed, one member online without one",
@@ -85,6 +86,9 @@ export function resolvePreviewScenario(name) {
 
 /** How long every read waits in the `loading` scenario unless `?delay=` says otherwise. */
 const LOADING_DELAY_MS = 30_000;
+
+/** When the `network-cold-start` scenario's network runs (C27). */
+const NETWORK_COLD_START_MS = 5_000;
 
 /** The typed code each scoped read fails with in the `error` scenario; the Space list itself answers so a Space can be opened. */
 const SCOPED_READ_FAILURES = {
@@ -123,6 +127,7 @@ function readySnapshot({
   empty,
   offline,
   networkStarting = false,
+  networkColdStart = false,
   contactsOverride = null,
   devicesOverride = null,
   displayNameOverride = null,
@@ -136,7 +141,9 @@ function readySnapshot({
       schemaVersion: 20,
       supportedSchemaVersion: 20,
       contentStorageDegraded: false,
-      network: { state: offline ? "error" : networkStarting ? "starting" : "ready" },
+      network: {
+        state: offline ? "error" : networkColdStart ? "stopped" : networkStarting ? "starting" : "ready",
+      },
       mailbox: { state: offline ? "degraded" : "ready" },
     },
     account: {
@@ -251,7 +258,8 @@ function directMessagesFor(empty, scenario) {
 export function buildPreviewWorld(scenario, options = {}) {
   const empty = scenario === "empty" || scenario === "onboarding";
   const offline = scenario === "offline";
-  const networkStarting = scenario === "network-starting";
+  const networkColdStart = scenario === "network-cold-start";
+  const networkStarting = scenario === "network-starting" || networkColdStart;
   const onboarding = scenario === "onboarding";
   const mockup = mockupExperienceFor(scenario);
   const baseSpecs =
@@ -395,6 +403,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     empty: "/spaces",
     "syncing-space": "/spaces",
     "network-starting": "/home",
+    "network-cold-start": "/home",
   };
   return {
     scenario,
@@ -404,6 +413,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     handoffMode: onboarding ? "play" : "skip",
     offline,
     networkStarting,
+    networkReadyAfterMs: networkColdStart ? NETWORK_COLD_START_MS : null,
     failures: scenario === "error" ? { ...SCOPED_READ_FAILURES } : {},
     localKey: LOCAL_KEY,
     snapshot: onboarding
@@ -412,6 +422,7 @@ export function buildPreviewWorld(scenario, options = {}) {
           empty,
           offline,
           networkStarting,
+          networkColdStart,
           contactsOverride:
             mockup?.contacts ?? (scenario === "link-map-crowd" ? [...previewContacts(), ...FIFTY_CONTACTS] : null),
           devicesOverride: mockup !== null ? [] : null,

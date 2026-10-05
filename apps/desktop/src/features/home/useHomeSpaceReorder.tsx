@@ -5,7 +5,7 @@ import { syncAnatomy } from "../../shared/ui/anatomy";
 import { toast } from "../../shared/ui/overlay/toast";
 import { getLayerRoots } from "../../shared/ui/overlay/useLayerRoot";
 import { HubContextMenuLayer } from "../../shared/ui/primitive/HubMenu";
-import { homeDropTarget, homeKeyboardTarget } from "./homeDockOrder";
+import { homeDropTarget, homeKeyboardTarget, isDockedSpace } from "./homeDockOrder";
 import { createHomeReorderScope, type HomeReorderLease } from "./homeReorderScope";
 
 interface Gesture { lease: HomeReorderLease; source: string; pointerId: number; x: number; y: number; active: boolean; capture: HTMLElement; preview: HTMLElement | null; marked: HTMLElement | null }
@@ -50,7 +50,9 @@ export function useHomeSpaceReorder(accountId: string, list: RefObject<HTMLUList
     const lease = owners.capture(accountId);
     if (lease === null || !eligible(lease, id, null)) return false;
     const dock = uiLayoutStore.getState().document?.dock;
-    if (dock === undefined || (!homeKeyboardTarget(dock, latest.current.ids, id, "before") && !homeKeyboardTarget(dock, latest.current.ids, id, "after"))) return false;
+    // A docked Space moves earlier or later; one outside the Dock can be added at its end.
+    if (dock === undefined || (isDockedSpace(dock, id) && !homeKeyboardTarget(dock, latest.current.ids, id, "before") &&
+      !homeKeyboardTarget(dock, latest.current.ids, id, "after"))) return false;
     const rect = anchor.getBoundingClientRect();
     setMenu({ lease, accountId, id, name, anchor, position: { x: rect.left, y: rect.bottom } });
     return true;
@@ -114,10 +116,17 @@ export function useHomeSpaceReorder(accountId: string, list: RefObject<HTMLUList
     if (next === null || !eligible(lease, id, next.targetId)) return;
     void commit(lease, uiLayoutStore.getState().dropHomeSpace(accountId, id, next.targetId, next.side, () => eligible(lease, id, next.targetId)));
   }
+  function addToDock(lease: HomeReorderLease, id: string) {
+    if (!eligible(lease, id, null)) return;
+    void commit(lease, uiLayoutStore.getState().dropHomeSpace(accountId, id, null, "after", () => eligible(lease, id, null)));
+  }
   const menuDock = uiLayoutStore.getState().document?.dock;
+  const menuItems = menu === null ? [] : menuDock !== undefined && !isDockedSpace(menuDock, menu.id)
+    ? [{ id: "add", label: text.addToDock, onSelect: () => addToDock(menu.lease, menu.id) }]
+    : [{ id: "earlier", label: text.moveEarlier, disabled: menuDock === undefined || homeKeyboardTarget(menuDock, latest.current.ids, menu.id, "before") === null, onSelect: () => move(menu.lease, menu.id, "before") },
+      { id: "later", label: text.moveLater, disabled: menuDock === undefined || homeKeyboardTarget(menuDock, latest.current.ids, menu.id, "after") === null, onSelect: () => move(menu.lease, menu.id, "after") }];
   const menuNode = menu === null || !owners.isCurrent(menu.lease, accountId) || menu.accountId !== accountId || !latest.current.ids.includes(menu.id) ? null : <HubContextMenuLayer label={text.itemMenu(menu.name)}
-    items={[{ id: "earlier", label: text.moveEarlier, disabled: menuDock === undefined || homeKeyboardTarget(menuDock, latest.current.ids, menu.id, "before") === null, onSelect: () => move(menu.lease, menu.id, "before") },
-      { id: "later", label: text.moveLater, disabled: menuDock === undefined || homeKeyboardTarget(menuDock, latest.current.ids, menu.id, "after") === null, onSelect: () => move(menu.lease, menu.id, "after") }]}
+    items={menuItems}
     position={menu.position} anchor={menu.anchor} onClose={() => setMenu((current) => current === menu ? null : current)} />;
   return { bindings, menuNode };
 }

@@ -220,7 +220,7 @@ export function IdentityStatusControl({ online, settings, loading, error, uncert
 }) {
   const { messages } = useI18n();
   const text = messages.shell.identity;
-  const presence = identityPresence(online, settings, uncertain);
+  const presence = identityPresence(online, settings, uncertain, loading);
   const stateLabel = presence === "online" ? text.online : presence === "invisible" ? text.appearOffline :
     presence === "offline" ? text.offline : text.statusUnknown;
   return <HubMenu label={text.changeStatus(stateLabel)}

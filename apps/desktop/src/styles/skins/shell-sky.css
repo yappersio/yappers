@@ -997,6 +997,7 @@
 
   /* The identity strip (`.me`): a raised card at the foot of the nav sheet. */
   .hub-scope-identity-strip.hub-part-root {
+    --hub-identity-avatar-size: 36px;
     column-gap: var(--hub-space-2-5);
 
     row-gap: 0;
@@ -1005,11 +1006,6 @@
     border-radius: var(--hub-radius-lg);
     background: var(--hub-surface-raised);
     box-shadow: var(--hub-shadow-raised);
-  }
-
-  .hub-scope-identity-strip.hub-part-profile > .hub-scope-avatar.hub-part-root {
-    inline-size: 36px;
-    block-size: 36px;
   }
 
   .hub-scope-identity-strip.hub-part-name {

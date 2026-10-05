@@ -28,7 +28,6 @@ function appearanceVariables(appearance: AppearanceConfig): Record<string, strin
 
 export function appearancePresentation(appearance: AppearanceConfig): {
   style: CSSProperties;
-  material: AppearanceConfig["material"];
   background: string;
   frameTint: AppearanceConfig["frameTint"];
   incomingSurface: AppearanceConfig["incomingBubbleSurface"];
@@ -36,7 +35,6 @@ export function appearancePresentation(appearance: AppearanceConfig): {
 } {
   return {
     style: appearanceVariables(appearance) as CSSProperties,
-    material: appearance.material,
     background:
       appearance.background.kind === "safe-color"
         ? appearance.background.token

@@ -4,7 +4,7 @@ import type { RefreshState } from "../../state/canonical/canonicalStore";
 export type HomeAttention =
   | { kind: "pending-relationships"; count: number }
   | { kind: "content-storage-degraded" }
-  | { kind: "network-state"; state: "error" | "stopped" }
+  | { kind: "network-state"; state: "error" }
   | { kind: "refreshing" }
   | { kind: "refresh-failed"; code: string };
 
@@ -26,7 +26,9 @@ export function deriveHomeAttention({
   if (contentStorageDegraded) {
     attention.push({ kind: "content-storage-degraded" });
   }
-  if (networkState === "error" || networkState === "stopped") {
+  // Only a real failure needs the person; a network still starting (a cold start's stopped
+  // snapshot included, C27) is not attention.
+  if (networkState === "error") {
     attention.push({ kind: "network-state", state: networkState });
   }
   if (refreshState.kind === "refreshing") {

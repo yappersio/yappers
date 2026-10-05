@@ -3,17 +3,17 @@ import { describe, expect, it } from "vitest";
 import { networkPhase, showsNetworkLoader, waitsForNetwork } from "./networkPhase";
 
 describe("networkPhase", () => {
-  it("is connecting until the network first runs", () => {
+  it("is connecting until the network runs, the cold start's first stopped snapshot included", () => {
     expect(networkPhase(null)).toBe("connecting");
-    expect(networkPhase("unconfigured")).toBe("connecting");
+    expect(networkPhase("stopped")).toBe("connecting");
     expect(networkPhase("waiting_for_account")).toBe("connecting");
     expect(networkPhase("starting")).toBe("connecting");
   });
 
-  it("is ready while it runs and down once it failed or stopped", () => {
+  it("is ready while it runs and down once it failed or has no network", () => {
     expect(networkPhase("ready")).toBe("ready");
     expect(networkPhase("error")).toBe("down");
-    expect(networkPhase("stopped")).toBe("down");
+    expect(networkPhase("unconfigured")).toBe("down");
   });
 });
 

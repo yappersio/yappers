@@ -4,7 +4,6 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { BackdropPicker } from "../../shared/ui/art/BackdropPicker";
 import { backdropChoices } from "../../shared/ui/art/catalogChoices";
-export {backdropChoices} from "../../shared/ui/art/catalogChoices";
 import { HubFormDialog } from "../../shared/ui/overlay/HubFormDialog";
 import {
   defaultSpacePlace,

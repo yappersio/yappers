@@ -1,22 +1,26 @@
 // What a screen that waits for the P2P network makes of its state (batch 3,
 // C27): while the network is still starting, a code that needs it shows the
 // look's `NetworkLoader`, never an error; the error, with its retry, stays for
-// a real failure (a stopped or failed network, or a refusal once it runs).
+// a real failure (a failed or unconfigured network, or a refusal once it runs).
 
 import type { AppSnapshot } from "../../bridge/backend";
 
 export type NetworkState = AppSnapshot["backend"]["network"]["state"];
 
-/** `connecting` until the network first runs, `ready` while it runs, `down` once it failed or stopped. */
+/** `connecting` until the network runs, `ready` while it runs, `down` on a failure or with none. */
 export type NetworkPhase = "connecting" | "ready" | "down";
 
-/** The phase of `state`; `null` (no snapshot read yet) is still connecting. */
+/**
+ * The phase of `state`; `null` (no snapshot read yet) is still connecting. The backend reports
+ * `stopped` from launch until its first start sets `starting`, and after a shutdown that a start
+ * follows, so `stopped` is connecting too. `unconfigured` has no network to wait for.
+ */
 export function networkPhase(state: NetworkState | null): NetworkPhase {
   switch (state) {
     case "ready":
       return "ready";
     case "error":
-    case "stopped":
+    case "unconfigured":
       return "down";
     default:
       return "connecting";

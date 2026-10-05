@@ -781,6 +781,7 @@
   }
 
   [data-layout="lens"] .hub-scope-identity-strip.hub-part-root {
+    --hub-identity-avatar-size: 34px;
     column-gap: 11px;
 
     row-gap: 0;
@@ -794,11 +795,6 @@
 
   [data-layout="lens"] .hub-scope-identity-strip.hub-part-root:hover {
     background: var(--hub-surface-nav-hover);
-  }
-
-  [data-layout="lens"] .hub-scope-identity-strip.hub-part-profile > .hub-scope-avatar.hub-part-root {
-    width: 34px;
-    height: 34px;
   }
 
   [data-layout="lens"] .hub-scope-identity-strip.hub-part-text {

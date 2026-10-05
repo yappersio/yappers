@@ -881,6 +881,10 @@
 }
 
 .hub-scope-identity-strip.hub-part-root {
+  /* The avatar's size, which the status dot's place follows; looks set their own. */
+  --hub-identity-avatar-size: 24px;
+  /* Where the dot sits from the avatar's centre, as a share of its size: on a disc's rim. */
+  --hub-identity-dot-at: 0.354;
   position: relative;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
@@ -896,12 +900,12 @@
   box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
 }
 
-/* The dot has its own 24px sibling hit area over the avatar corner. */
+/* The dot has its own 24px sibling hit area, centred on the avatar and moved to its corner. */
 .hub-scope-identity-strip.hub-part-status-control {
   position: absolute;
   grid-area: 1 / 1 / 3 / 2;
   align-self: center;
-  justify-self: end;
+  justify-self: center;
   z-index: var(--hub-layer-local-raised);
   display: grid;
   place-items: center;
@@ -909,7 +913,8 @@
   block-size: 24px;
   padding: 0;
   background: none;
-  translate: 8px 12px;
+  translate: calc(var(--hub-identity-avatar-size) * var(--hub-identity-dot-at))
+    calc(var(--hub-identity-avatar-size) * var(--hub-identity-dot-at));
   cursor: pointer;
 }
 .hub-scope-identity-strip.hub-part-presence {
@@ -930,7 +935,11 @@
   grid-template-rows: subgrid;
   align-items: center;
 }
-.hub-scope-identity-strip.hub-part-profile > .hub-scope-avatar.hub-part-root { grid-area: 1 / 1 / 3 / 2; }
+.hub-scope-identity-strip.hub-part-profile > .hub-scope-avatar.hub-part-root {
+  grid-area: 1 / 1 / 3 / 2;
+  inline-size: var(--hub-identity-avatar-size);
+  block-size: var(--hub-identity-avatar-size);
+}
 .hub-scope-identity-strip.hub-part-profile > .hub-part-text { grid-area: 1 / 2 / 2 / 3; }
 .hub-scope-identity-strip.hub-part-friend-code { grid-area: 2 / 2 / 3 / 3; position: relative; }
 .hub-scope-identity-strip.hub-part-actions { grid-area: 1 / 3 / 3 / 4; }

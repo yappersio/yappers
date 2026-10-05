@@ -160,14 +160,6 @@ describe("HomeRoute hero", () => {
 });
 
 describe("HomeRoute attention", () => {
-  it.each(["en", "tr"] as const)("keeps the %s actual stopped-network title and activity action without a generic delivery disclaimer", (locale) => {
-    const html = render(null, [], devices(), backend({ network: { state: "stopped" } }), locale);
-    const attention = partOf(html, "home-attention", "item");
-    expect(attention).not.toBeNull();
-    expect(textContent(attention as MarkupNode)).toContain(locale === "en" ? "Network runtime is stopped" : "Ağ çalışma zamanı durduruldu");
-    expect(findPart(attention as MarkupNode, "callout", "body")).toBeNull();
-    expect(byRole(html, "link", locale === "en" ? "View activity" : "Etkinliği göster")?.attrs.href).toBe("/activity");
-  });
   it("shows nothing needs you when there is no attention item", () => {
     const html = render(null, [], devices(), backend());
     expect(html).toContain("Nothing needs you");
@@ -183,12 +175,6 @@ describe("HomeRoute attention", () => {
     const html = render(null, [], devices(), backend({ contentStorageDegraded: true }));
     expect(html).toContain("Content storage needs maintenance.");
     expect(byRole(html, "link", "Settings")?.attrs.href).toBe("/settings/contribution");
-  });
-
-  it("surfaces a stopped network with a View activity link, never a bare refreshing item", () => {
-    const html = render(null, [], devices(), backend({ network: { state: "stopped" } }));
-    expect(html).toContain("Network runtime is stopped");
-    expect(byRole(html, "link", "View activity")?.attrs.href).toBe("/activity");
   });
 
   it("never renders a refreshing attention item even though refreshState is refreshing", () => {

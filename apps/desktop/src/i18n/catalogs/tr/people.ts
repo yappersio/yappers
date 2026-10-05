@@ -131,7 +131,7 @@ export const peopleMessages: MessageCatalog["people"] = {
       case "pending":
         return "Beklemede";
       case "accepted":
-        return "Kabul edildi";
+        return "Arkadaş";
       case "ignored":
         return "Yok sayıldı";
       case "blocked":

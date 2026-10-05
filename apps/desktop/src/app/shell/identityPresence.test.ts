@@ -21,6 +21,10 @@ describe("identity device presence", () => {
     expect(identityPresence(false, hidden)).toBe("offline");
     expect(identityPresence(null, shown)).toBe("unknown");
     expect(identityPresence(true, null)).toBe("unknown");
+    // While the settings are read, the dot shows the network's own state.
+    expect(identityPresence(true, null, false, true)).toBe("online");
+    expect(identityPresence(false, null, false, true)).toBe("offline");
+    expect(identityPresence(null, null, false, true)).toBe("unknown");
     // Failed native readback cannot turn cached pre-write settings into a current truth.
     expect(identityPresence(true, shown, true)).toBe("unknown");
     expect(identityPresence(true, hidden, true)).toBe("unknown");

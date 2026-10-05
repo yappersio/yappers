@@ -4,9 +4,19 @@ import type { HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
 
 export type IdentityPresence = "online" | "invisible" | "offline" | "unknown";
 
-export function identityPresence(online: boolean | null, settings: PresenceSettings | null, uncertain = false): IdentityPresence {
+/**
+ * The dot's state. While the presence settings are still read (`loading`), it shows the network's
+ * own state; settings that could not be read, or a save whose outcome is unknown, are unknown.
+ */
+export function identityPresence(
+  online: boolean | null,
+  settings: PresenceSettings | null,
+  uncertain = false,
+  loading = false,
+): IdentityPresence {
   if (online === false) return "offline";
-  if (online === null || settings === null || uncertain) return "unknown";
+  if (online === null || uncertain) return "unknown";
+  if (settings === null) return loading ? "online" : "unknown";
   return settings.shareStatus ? "online" : "invisible";
 }
 

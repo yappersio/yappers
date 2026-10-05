@@ -170,7 +170,7 @@ describe("Messages layout mutations", () => {
     };
     const canvasAppearance = {
       ...document.messages.canvases["canvas-a"].appearance,
-      material: "soft-glass" as const,
+      frameTint: "accent" as const,
     };
     document = commitMessagesAppearance(
       document,

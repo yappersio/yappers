@@ -1235,6 +1235,7 @@
 
   /* .me: the identity card, 60 px, radius 20 */
   .hub-scope-identity-strip.hub-part-root {
+    --hub-identity-avatar-size: 36px;
     column-gap: 10px;
 
     row-gap: 0;
@@ -1244,11 +1245,6 @@
     border-radius: 20px;
     background: var(--horizon-card);
     box-shadow: var(--horizon-card-edge), var(--hub-shadow-raised);
-  }
-
-  .hub-scope-identity-strip.hub-part-profile > .hub-scope-avatar.hub-part-root {
-    width: 36px;
-    height: 36px;
   }
 
   .hub-scope-identity-strip.hub-part-presence {

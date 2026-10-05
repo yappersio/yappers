@@ -13,6 +13,11 @@ export function orderHomeSpaces<T extends { spaceId: string; name: string }>(spa
   return [...ordered, ...[...byId.values()].sort((a, b) => collator.compare(a.name, b.name))];
 }
 
+/** Whether `spaceId` has a place in the Dock (pinned, in the order or in a folder). */
+export function isDockedSpace(dock: DockLayout, spaceId: string): boolean {
+  return flattenDock(dock).some((ref) => ref.kind === "space" && ref.spaceId === spaceId);
+}
+
 /** Undocked rows are alphabetical: their drop boundary is the end of the Dock, not a false item position. */
 export function homeDropTarget(dock: DockLayout, visible: readonly string[], targetId: string, side: "before" | "after") {
   const docked = new Set(flattenDock(dock).flatMap((ref) => ref.kind === "space" ? [ref.spaceId] : []));

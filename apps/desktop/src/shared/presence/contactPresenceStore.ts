@@ -5,7 +5,7 @@ import { currentSessions, useCurrentSession, type CurrentSession } from "../../s
 import { useI18n } from "../../i18n/I18nProvider";
 import { createContactPresenceQuery, presenceBindingKey, type ContactPresenceQueryState } from "./contactPresenceQuery";
 import { personPresenceLabel, type PersonPresence } from "./personPresence";
-const empty: ContactPresenceQueryState = { snapshot: null, pending: false };
+const empty: ContactPresenceQueryState = { snapshot: null, stale: false };
 const entries = new Map<string, ReturnType<typeof entryFor>>();
 function networkReady() {
   const load = canonicalStore.getState().loadState;
@@ -49,8 +49,9 @@ export function usePersonPresenceLookup(readerAccountId?: string | null) {
   const state = useSyncExternalStore(entry?.query.subscribe ?? (() => () => undefined),
     entry?.query.getSnapshot ?? (() => empty), entry?.query.getSnapshot ?? (() => empty));
   return useMemo(() => (peer: string, requestedStatus?: string | null) => {
+    // The lane owns staleness: its last good reading shows until reads have failed for a while.
     const now = Date.now(), snapshot = state.snapshot;
-    const usable = valid && session !== null && session.current() && snapshot !== null && snapshot.capturedAtMs <= now + 1000 && now - snapshot.capturedAtMs <= 10_000;
+    const usable = valid && session !== null && session.current() && snapshot !== null && !state.stale;
     const presence: PersonPresence | null = usable ? snapshot.people.find(row => row.accountId === peer) ?? null : null;
     const load = canonicalStore.getState().loadState;
     const contact = valid && session !== null && load.kind === "ready" && load.snapshot.account.state === "ready" && load.snapshot.account.accountId === session.accountId

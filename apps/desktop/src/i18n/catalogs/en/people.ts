@@ -140,7 +140,7 @@ export const peopleMessages = {
       case "pending":
         return "Pending";
       case "accepted":
-        return "Accepted";
+        return "Friend";
       case "ignored":
         return "Ignored";
       case "blocked":
