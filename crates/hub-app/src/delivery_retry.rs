@@ -1,9 +1,7 @@
 pub(crate) mod recipient_devices;
 
 use std::{
-    future::Future,
-    num::NonZeroU16,
-    sync::{Arc, Mutex},
+    collections::VecDeque, future::Future, num::NonZeroU16, pin::Pin, sync::Arc, task::Poll,
 };
 
 use hub_core::{
@@ -39,15 +37,18 @@ use hub_net::{
 };
 use hub_store::{
     LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
-    LocalDiagnosticProtocol, OutboxReceiptApplyOutcome, OutboxState, OutboxStatus,
-    OutboxStoreError,
+    LocalDiagnosticProtocol, OutboxState, OutboxStatus, OutboxStoreError,
 };
 
 use crate::{ApplyReceiptError, HubApp, RelationshipDeliveryClosed, RelationshipDeliveryKey};
 
 const MAILBOX_MAINTENANCE_INTERVAL_MS: u64 = 21_600_000;
-const DIRECT_FAILOVER_CANDIDATES_PER_QUANTUM: usize = 2;
+/// D1 of P-MULTI-DEVICE-DM: an attempt dials every current device of the peer, at most this
+/// many at once; a queued dial starts when one in flight ends.
+const DIRECT_FAN_OUT_IN_FLIGHT: usize = 8;
 const DIRECT_FAILOVER_CANDIDATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(75);
+/// How long the other dials of an attempt may still answer after the first receipt.
+const DIRECT_RECEIPT_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 const FAILOVER_MAILBOX_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(75);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,7 +257,9 @@ pub struct DeliveryRetry<'app> {
 
 #[cfg(test)]
 type DirectSendHook = Arc<
-    dyn Fn() -> std::pin::Pin<
+    dyn Fn(
+            IrohEndpointAddr,
+        ) -> std::pin::Pin<
             Box<
                 dyn std::future::Future<
                         Output = Result<Option<hub_net::FriendReceipt>, DirectSendFailure>,
@@ -304,6 +307,71 @@ impl DeliverySnapshot {
             && delivery.envelope.packet_id == self.packet_id
             && delivery.state == self.state
     }
+}
+
+/// One dial of a fan-out: the transport outcome within `DIRECT_FAILOVER_CANDIDATE_TIMEOUT`.
+type DirectDial<'attempt> = Pin<Box<dyn Future<Output = DirectDialOutput> + Send + 'attempt>>;
+type DirectDialOutput =
+    Result<Result<Option<hub_net::FriendReceipt>, DirectSendFailure>, DeliveryRetryError>;
+
+struct DirectFanOut<'attempt> {
+    endpoint: &'attempt IrohEndpoint,
+    local_device: &'attempt DeviceKeyBundle,
+    envelope: &'attempt hub_core::packet::PacketEnvelope,
+    snapshot: DeliverySnapshot,
+    exact_lane: Option<ExactDeliveryLane>,
+    now_ms: u64,
+}
+
+enum DirectFanOutExit {
+    Finished(DirectFanOutOutcome),
+    RelationshipClosed { attempted: bool },
+    DeliveryChanged,
+}
+
+struct DirectFanOutOutcome {
+    attempted: bool,
+    delivered: bool,
+    diagnostic_outcome: LocalDiagnosticOutcome,
+    exact_failure: Option<ExactDeliveryFailure>,
+    /// The pending delivery as the last undelivered result found it.
+    latest: Option<hub_store::OutboxDelivery>,
+    /// The recipient devices whose receipt settled the delivery.
+    answered: Vec<(DeviceId, u32)>,
+}
+
+/// The next finished dial among the first `DIRECT_FAN_OUT_IN_FLIGHT` queued ones. A dial
+/// further back is not polled yet, so neither its transport nor its timeout has started.
+async fn next_direct_result(dials: &mut VecDeque<DirectDial<'_>>) -> Option<DirectDialOutput> {
+    if dials.is_empty() {
+        return None;
+    }
+    std::future::poll_fn(|context| {
+        let ready = dials
+            .iter_mut()
+            .take(DIRECT_FAN_OUT_IN_FLIGHT)
+            .enumerate()
+            .find_map(|(index, dial)| match dial.as_mut().poll(context) {
+                Poll::Ready(output) => Some((index, output)),
+                Poll::Pending => None,
+            });
+        match ready {
+            Some((index, output)) => {
+                dials.remove(index);
+                Poll::Ready(Some(output))
+            }
+            None => Poll::Pending,
+        }
+    })
+    .await
+}
+
+fn receipt_device(receipt: &hub_net::FriendReceipt) -> (DeviceId, u32) {
+    let unsigned = &receipt.body.receipt.unsigned;
+    (
+        unsigned.receiving_device,
+        unsigned.receiving_device_generation,
+    )
 }
 
 #[derive(Clone, Debug)]
@@ -543,15 +611,6 @@ pub(crate) struct DeliveryManifestRefreshContext {
     local_device: Arc<DeviceKeyBundle>,
     responder_device_id: DeviceId,
     responder_device_generation: u32,
-    failover_cursor: Arc<Mutex<PeerFailoverCursor>>,
-}
-
-type PeerFailoverIdentity = (ManifestId, Vec<([u8; 32], Option<u64>)>);
-
-#[derive(Default)]
-struct PeerFailoverCursor {
-    identity: Option<PeerFailoverIdentity>,
-    next: usize,
 }
 
 impl std::fmt::Debug for DeliveryManifestRefreshContext {
@@ -618,11 +677,11 @@ impl DeliveryManifestRefreshContext {
             local_device,
             responder_device_id,
             responder_device_generation,
-            failover_cursor: Arc::new(Mutex::new(PeerFailoverCursor::default())),
         })
     }
 
-    async fn current_peer_candidate_quantum(
+    /// Every current device of the peer an attempt dials, live links first.
+    async fn current_peer_candidates(
         &self,
         endpoint: &IrohEndpoint,
         local_account: AccountId,
@@ -630,7 +689,7 @@ impl DeliveryManifestRefreshContext {
         now_ms: u64,
         configured_destination: &IrohEndpointAddr,
     ) -> Result<Vec<IrohEndpointAddr>, DeliveryRetryError> {
-        let (manifest_id, mut candidates) =
+        let mut candidates =
             current_peer_delivery_candidates(&self.app, local_account, peer_account, now_ms)?;
         for candidate in &mut candidates {
             if candidate.destination.id == configured_destination.id {
@@ -644,15 +703,10 @@ impl DeliveryManifestRefreshContext {
             candidate.destination.id
         })
         .await;
-        let mut cursor = self
-            .failover_cursor
-            .lock()
-            .map_err(|_| DeliveryRetryError::CoordinationUnavailable)?;
-        Ok(select_failover_quantum(
-            &mut cursor,
-            manifest_id,
-            candidates,
-        ))
+        Ok(candidates
+            .into_iter()
+            .map(|candidate| candidate.destination)
+            .collect())
     }
 
     fn current_peer_destination(
@@ -949,7 +1003,7 @@ impl<'app> DeliveryRetry<'app> {
             )?,
         };
         let mut report = DeliveryRetryReport::default();
-        'delivery: for queued_delivery in due {
+        for queued_delivery in due {
             let delivery_id = queued_delivery.envelope.delivery_id;
             let lock = self
                 .app
@@ -1154,7 +1208,7 @@ impl<'app> DeliveryRetry<'app> {
                 Vec::new()
             } else if let Some(refresh) = refresh {
                 refresh
-                    .current_peer_candidate_quantum(
+                    .current_peer_candidates(
                         endpoint,
                         local_account,
                         peer_account,
@@ -1166,72 +1220,46 @@ impl<'app> DeliveryRetry<'app> {
                 vec![direct_destination.clone()]
             };
 
-            let mut delivered = false;
-            let mut _receipt_applied = false;
-            let mut diagnostic_outcome = LocalDiagnosticOutcome::TransportError;
-            let mut exact_failure = None;
-            let mut attempted = false;
-            for candidate in direct_candidates {
-                let direct_attempt = tokio::time::timeout(
-                    DIRECT_FAILOVER_CANDIDATE_TIMEOUT,
-                    self.run_packet_network_attempt(
-                        &envelope,
-                        self.send_direct(endpoint, candidate, local_device, &envelope),
-                    ),
+            let fan_out = self
+                .direct_fan_out(
+                    DirectFanOut {
+                        endpoint,
+                        local_device,
+                        envelope: &envelope,
+                        snapshot,
+                        exact_lane,
+                        now_ms,
+                    },
+                    direct_candidates,
+                )
+                .await?;
+            let Some(fan_out) = Self::record_fan_out_exit(&mut report, exact_lane, fan_out) else {
+                continue;
+            };
+            if let Some(current) = fan_out.latest {
+                delivery = current;
+            }
+            if fan_out.delivered {
+                self.record_direct_diagnostic(
+                    local_account,
+                    &envelope,
+                    now_ms,
+                    fan_out.diagnostic_outcome,
+                );
+                self.copy_for_unanswered_devices(
+                    endpoint,
+                    mailbox,
+                    &delivery,
+                    &fan_out.answered,
+                    now_ms,
+                    &mut report,
                 )
                 .await;
-                let direct_attempt = match direct_attempt {
-                    Ok(attempt) => attempt,
-                    Err(_) => Ok(Err(DirectSendFailure::Deadline)),
-                };
-                let Some(direct_attempt) = Self::finish_network_attempt(direct_attempt)? else {
-                    report.exact_outcome =
-                        exact_lane.map(|_| ExactDeliveryRetryOutcome::RelationshipClosed);
-                    continue 'delivery;
-                };
-                if !attempted {
-                    report.attempted = report.attempted.saturating_add(1);
-                    attempted = true;
-                }
-                let (candidate_receipt, transport_failure) = match direct_attempt {
-                    Ok(candidate_receipt) => (candidate_receipt, None),
-                    Err(error) => (None, exact_lane.map(|lane| error.diagnostic(lane))),
-                };
-                let guard = lock.lock().await;
-                let Some(current) = self.current_if_exact(snapshot)? else {
-                    report.exact_outcome =
-                        exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
-                    continue 'delivery;
-                };
-                delivery = current;
-                let receipt_failure;
-                (
-                    delivered,
-                    _receipt_applied,
-                    diagnostic_outcome,
-                    receipt_failure,
-                ) = self.apply_direct_receipt(candidate_receipt.as_ref(), now_ms);
-                replace_exact_attempt_failure(
-                    &mut exact_failure,
-                    exact_lane,
-                    transport_failure,
-                    receipt_failure,
-                );
-                if delivered {
-                    report.delivered = report.delivered.saturating_add(1);
-                    report.exact_outcome = exact_lane.map(|_| ExactDeliveryRetryOutcome::Attempted);
-                    self.record_direct_diagnostic(
-                        local_account,
-                        &envelope,
-                        now_ms,
-                        diagnostic_outcome,
-                    );
-                    drop(guard);
-                    continue 'delivery;
-                }
-                drop(guard);
+                continue;
             }
-            if !attempted && !mailbox_only {
+            let mut diagnostic_outcome = fan_out.diagnostic_outcome;
+            let mut exact_failure = fan_out.exact_failure;
+            if !fan_out.attempted && !mailbox_only {
                 replace_exact_attempt_failure(&mut exact_failure, exact_lane, None, Some(50));
             }
             #[cfg(test)]
@@ -1243,8 +1271,7 @@ impl<'app> DeliveryRetry<'app> {
             // on both sides, which a friend request or decision in flight
             // lacks, so control packets refresh only above, from a manifest
             // this device learned otherwise.
-            if !delivered
-                && !mailbox_only
+            if !mailbox_only
                 && let Some(refresh) = refresh.filter(|_| envelope.kind == PacketKind::GENERIC)
             {
                 let before = current_peer_manifest_id(self.app, peer_account)?;
@@ -1337,80 +1364,64 @@ impl<'app> DeliveryRetry<'app> {
                                 }
                                 Err(error) => return Err(error),
                             }
-                            direct_destination = refresh.current_peer_destination(
-                                local_account,
-                                peer_account,
-                                now_ms,
-                                Some(destination),
-                            )?;
-                            let direct_attempt = self
-                                .run_packet_network_attempt(
-                                    &envelope,
-                                    self.send_direct(
-                                        endpoint,
-                                        direct_destination,
-                                        local_device,
-                                        &envelope,
-                                    ),
+                            let candidates = refresh
+                                .current_peer_candidates(
+                                    endpoint,
+                                    local_account,
+                                    peer_account,
+                                    now_ms,
+                                    destination,
                                 )
-                                .await;
-                            let Some(refreshed_attempt) =
-                                Self::finish_network_attempt(direct_attempt)?
+                                .await?;
+                            let fan_out = self
+                                .direct_fan_out(
+                                    DirectFanOut {
+                                        endpoint,
+                                        local_device,
+                                        envelope: &envelope,
+                                        snapshot,
+                                        exact_lane,
+                                        now_ms,
+                                    },
+                                    candidates,
+                                )
+                                .await?;
+                            let Some(fan_out) =
+                                Self::record_fan_out_exit(&mut report, exact_lane, fan_out)
                             else {
-                                report.exact_outcome = exact_lane
-                                    .map(|_| ExactDeliveryRetryOutcome::RelationshipClosed);
                                 continue;
                             };
-                            let (refreshed_receipt, refreshed_transport_failure) =
-                                match refreshed_attempt {
-                                    Ok(receipt) => (receipt, None),
-                                    Err(error) => {
-                                        (None, exact_lane.map(|lane| error.diagnostic(lane)))
-                                    }
-                                };
-                            let receipt = refreshed_receipt;
-                            report.attempted = report.attempted.saturating_add(1);
-                            let guard = lock.lock().await;
-                            let Some(current) = self.current_if_exact(snapshot)? else {
-                                report.exact_outcome =
-                                    exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
-                                continue;
-                            };
-                            delivery = current;
-                            let receipt_failure;
-                            (
-                                delivered,
-                                _receipt_applied,
-                                diagnostic_outcome,
-                                receipt_failure,
-                            ) = self.apply_direct_receipt(receipt.as_ref(), now_ms);
-                            replace_exact_attempt_failure(
-                                &mut exact_failure,
-                                exact_lane,
-                                refreshed_transport_failure,
-                                receipt_failure,
-                            );
-                            if delivered {
-                                report.delivered = report.delivered.saturating_add(1);
-                                report.exact_outcome =
-                                    exact_lane.map(|_| ExactDeliveryRetryOutcome::Attempted);
+                            if let Some(current) = fan_out.latest {
+                                delivery = current;
+                            }
+                            if fan_out.delivered {
                                 self.record_direct_diagnostic(
                                     local_account,
                                     &envelope,
                                     now_ms,
-                                    diagnostic_outcome,
+                                    fan_out.diagnostic_outcome,
                                 );
-                                drop(guard);
+                                self.copy_for_unanswered_devices(
+                                    endpoint,
+                                    mailbox,
+                                    &delivery,
+                                    &fan_out.answered,
+                                    now_ms,
+                                    &mut report,
+                                )
+                                .await;
                                 continue;
                             }
-                            drop(guard);
+                            if fan_out.attempted {
+                                diagnostic_outcome = fan_out.diagnostic_outcome;
+                                exact_failure = fan_out.exact_failure;
+                            }
                         } else {
                             report.mailbox_failed = report.mailbox_failed.saturating_add(1);
                         }
                     }
                 }
             }
-            debug_assert!(!delivered);
             match self.validate_final_friend_packet_content(&envelope) {
                 Ok(()) => {}
                 Err(DeliveryRetryError::UnsupportedFriendPacketContent) => {
@@ -1420,7 +1431,7 @@ impl<'app> DeliveryRetry<'app> {
                 Err(error) => return Err(error),
             }
             let mailbox_result = match run_bounded_mailbox_work(
-                self.maintain_after_failed_direct(endpoint, mailbox, &delivery, now_ms),
+                self.maintain_mailbox_after_direct(endpoint, mailbox, &delivery, now_ms),
             )
             .await
             {
@@ -1509,6 +1520,184 @@ impl<'app> DeliveryRetry<'app> {
             Ok(output) => Ok(Some(output)),
             Err(DeliveryRetryError::RelationshipClosed(_)) => Ok(None),
             Err(error) => Err(error),
+        }
+    }
+
+    /// D1 of P-MULTI-DEVICE-DM: dials every candidate at once, at most
+    /// `DIRECT_FAN_OUT_IN_FLIGHT` in flight. Each device answers with its own receipt; the
+    /// first valid one delivers, and the others may still answer within
+    /// `DIRECT_RECEIPT_GRACE`. Every dial stays bound to exact current authority in
+    /// `send_direct`, so an unreachable device never blocks a reachable one.
+    async fn direct_fan_out(
+        &self,
+        attempt: DirectFanOut<'_>,
+        candidates: Vec<IrohEndpointAddr>,
+    ) -> Result<DirectFanOutExit, DeliveryRetryError> {
+        let DirectFanOut {
+            endpoint,
+            local_device,
+            envelope,
+            snapshot,
+            exact_lane,
+            now_ms,
+        } = attempt;
+        let lock = self
+            .app
+            .delivery_lock(snapshot.delivery_id)
+            .ok_or(DeliveryRetryError::CoordinationUnavailable)?;
+        // An async block starts its transport and its timeout only when first polled.
+        let mut dials: VecDeque<DirectDial<'_>> = candidates
+            .into_iter()
+            .map(|candidate| {
+                let dial: DirectDial<'_> = Box::pin(async move {
+                    tokio::time::timeout(
+                        DIRECT_FAILOVER_CANDIDATE_TIMEOUT,
+                        self.run_packet_network_attempt(
+                            envelope,
+                            self.send_direct(endpoint, candidate, local_device, envelope),
+                        ),
+                    )
+                    .await
+                    .unwrap_or(Ok(Err(DirectSendFailure::Deadline)))
+                });
+                dial
+            })
+            .collect();
+        let mut outcome = DirectFanOutOutcome {
+            attempted: false,
+            delivered: false,
+            diagnostic_outcome: LocalDiagnosticOutcome::TransportError,
+            exact_failure: None,
+            latest: None,
+            answered: Vec::new(),
+        };
+        let mut grace: Option<Pin<Box<tokio::time::Sleep>>> = None;
+        loop {
+            let next = match grace.as_mut() {
+                Some(grace) => tokio::select! {
+                    next = next_direct_result(&mut dials) => next,
+                    () = grace.as_mut() => None,
+                },
+                None => next_direct_result(&mut dials).await,
+            };
+            let Some(direct_attempt) = next else {
+                break;
+            };
+            let Some(direct_attempt) = Self::finish_network_attempt(direct_attempt)? else {
+                if outcome.delivered {
+                    break;
+                }
+                return Ok(DirectFanOutExit::RelationshipClosed {
+                    attempted: outcome.attempted,
+                });
+            };
+            outcome.attempted = true;
+            let (receipt, transport_failure) = match direct_attempt {
+                Ok(receipt) => (receipt, None),
+                Err(error) => (None, exact_lane.map(|lane| error.diagnostic(lane))),
+            };
+            let guard = lock.lock().await;
+            if outcome.delivered {
+                // Another device of the recipient account: the store keeps the first
+                // receipt archived and settles this one as already delivered.
+                if let Some(receipt) = receipt.as_ref()
+                    && self.apply_direct_receipt(Some(receipt), now_ms).0
+                {
+                    outcome.answered.push(receipt_device(receipt));
+                }
+                drop(guard);
+                continue;
+            }
+            let Some(current) = self.current_if_exact(snapshot)? else {
+                return Ok(DirectFanOutExit::DeliveryChanged);
+            };
+            outcome.latest = Some(current);
+            let (delivered, diagnostic_outcome, receipt_failure) =
+                self.apply_direct_receipt(receipt.as_ref(), now_ms);
+            outcome.diagnostic_outcome = diagnostic_outcome;
+            replace_exact_attempt_failure(
+                &mut outcome.exact_failure,
+                exact_lane,
+                transport_failure,
+                receipt_failure,
+            );
+            if delivered && let Some(receipt) = receipt.as_ref() {
+                outcome.delivered = true;
+                outcome.answered.push(receipt_device(receipt));
+                grace = Some(Box::pin(tokio::time::sleep(DIRECT_RECEIPT_GRACE)));
+            }
+            drop(guard);
+        }
+        Ok(DirectFanOutExit::Finished(outcome))
+    }
+
+    /// Records how a fan-out ended; `None` ends this delivery's attempt.
+    fn record_fan_out_exit(
+        report: &mut DeliveryRetryReport,
+        exact_lane: Option<ExactDeliveryLane>,
+        exit: DirectFanOutExit,
+    ) -> Option<DirectFanOutOutcome> {
+        match exit {
+            DirectFanOutExit::Finished(outcome) => {
+                if outcome.attempted {
+                    report.attempted = report.attempted.saturating_add(1);
+                }
+                if outcome.delivered {
+                    report.delivered = report.delivered.saturating_add(1);
+                    report.exact_outcome = exact_lane.map(|_| ExactDeliveryRetryOutcome::Attempted);
+                }
+                Some(outcome)
+            }
+            DirectFanOutExit::RelationshipClosed { attempted } => {
+                if attempted {
+                    report.attempted = report.attempted.saturating_add(1);
+                }
+                report.exact_outcome =
+                    exact_lane.map(|_| ExactDeliveryRetryOutcome::RelationshipClosed);
+                None
+            }
+            DirectFanOutExit::DeliveryChanged => {
+                report.attempted = report.attempted.saturating_add(1);
+                report.exact_outcome =
+                    exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
+                None
+            }
+        }
+    }
+
+    /// D1.3 of P-MULTI-DEVICE-DM: a direct delivery that left a slot device of the packet
+    /// without a receipt (offline, unreachable or silent through the grace) leaves one
+    /// mailbox copy for it in the same attempt. The outbox is Delivered by now, so the copy
+    /// is neither recorded nor retried; the mailbox keeps it until every slot device acked.
+    async fn copy_for_unanswered_devices(
+        &self,
+        endpoint: &IrohEndpoint,
+        mailbox: Option<&DeliveryMailboxTarget>,
+        delivery: &hub_store::OutboxDelivery,
+        answered: &[(DeviceId, u32)],
+        now_ms: u64,
+        report: &mut DeliveryRetryReport,
+    ) {
+        let envelope = &delivery.envelope;
+        let unanswered =
+            envelope.recipient_key_slots.as_slice().iter().any(|slot| {
+                !answered.contains(&(slot.target_device, slot.target_device_generation))
+            });
+        if envelope.kind != PacketKind::GENERIC || !unanswered {
+            return;
+        }
+        let copied = run_bounded_mailbox_work(
+            self.maintain_mailbox_after_direct(endpoint, mailbox, delivery, now_ms),
+        )
+        .await;
+        match copied {
+            Ok(Ok(MailboxMaintenance::Acknowledged(_))) => {
+                report.mailbox_acknowledged = report.mailbox_acknowledged.saturating_add(1);
+            }
+            Ok(Ok(MailboxMaintenance::NotDue)) => {}
+            Ok(Ok(MailboxMaintenance::Failed) | Err(_)) | Err(()) => {
+                report.mailbox_failed = report.mailbox_failed.saturating_add(1);
+            }
         }
     }
 
@@ -1632,7 +1821,7 @@ impl<'app> DeliveryRetry<'app> {
     ) -> Result<Option<hub_net::FriendReceipt>, DirectSendFailure> {
         #[cfg(test)]
         if let Some(hook) = &self.direct_send_hook {
-            return hook().await;
+            return hook(destination).await;
         }
         if envelope.kind == PacketKind::GENERIC {
             let current = recipient_devices::current_manifest(
@@ -1745,7 +1934,7 @@ impl<'app> DeliveryRetry<'app> {
 
     #[cfg(test)]
     fn successful_direct_send_hook(receipt: hub_net::FriendReceipt) -> DirectSendHook {
-        Arc::new(move || {
+        Arc::new(move |_: IrohEndpointAddr| {
             let receipt = receipt.clone();
             Box::pin(async move { Ok(Some(receipt)) })
         })
@@ -1755,49 +1944,31 @@ impl<'app> DeliveryRetry<'app> {
         &self,
         receipt: Option<&hub_net::FriendReceipt>,
         now_ms: u64,
-    ) -> (bool, bool, LocalDiagnosticOutcome, Option<u16>) {
+    ) -> (bool, LocalDiagnosticOutcome, Option<u16>) {
         match receipt {
             Some(receipt) => match self
                 .app
                 .deliveries()
                 .apply_receipt_exchange_with_outcome(receipt, now_ms)
             {
-                Ok(outcome) => (
-                    true,
-                    matches!(outcome, OutboxReceiptApplyOutcome::Applied { .. }),
-                    LocalDiagnosticOutcome::Accepted,
-                    None,
-                ),
+                Ok(_) => (true, LocalDiagnosticOutcome::Accepted, None),
                 Err(ApplyReceiptError::Carrier(_)) => {
-                    (false, false, LocalDiagnosticOutcome::Malformed, Some(60))
+                    (false, LocalDiagnosticOutcome::Malformed, Some(60))
                 }
                 Err(
                     ApplyReceiptError::Authority(_)
                     | ApplyReceiptError::ArtifactGovernance(_)
                     | ApplyReceiptError::ManifestProof(_)
                     | ApplyReceiptError::Verification(_),
-                ) => (
-                    false,
-                    false,
-                    LocalDiagnosticOutcome::InvalidSignature,
-                    Some(61),
-                ),
+                ) => (false, LocalDiagnosticOutcome::InvalidSignature, Some(61)),
                 Err(ApplyReceiptError::Store(OutboxStoreError::ReceiptMismatch)) => {
-                    (false, false, LocalDiagnosticOutcome::Rejected, Some(62))
+                    (false, LocalDiagnosticOutcome::Rejected, Some(62))
                 }
-                Err(ApplyReceiptError::Store(_)) => (
-                    false,
-                    false,
-                    LocalDiagnosticOutcome::RetryScheduled,
-                    Some(63),
-                ),
+                Err(ApplyReceiptError::Store(_)) => {
+                    (false, LocalDiagnosticOutcome::RetryScheduled, Some(63))
+                }
             },
-            None => (
-                false,
-                false,
-                LocalDiagnosticOutcome::TransportError,
-                Some(50),
-            ),
+            None => (false, LocalDiagnosticOutcome::TransportError, Some(50)),
         }
     }
 
@@ -1855,7 +2026,7 @@ impl<'app> DeliveryRetry<'app> {
         Ok(cleared)
     }
 
-    async fn maintain_after_failed_direct(
+    async fn maintain_mailbox_after_direct(
         &self,
         endpoint: &IrohEndpoint,
         mailbox: Option<&DeliveryMailboxTarget>,
@@ -2304,8 +2475,7 @@ pub(crate) fn current_peer_destination(
     now_ms: u64,
     configured_destination: Option<&IrohEndpointAddr>,
 ) -> Result<IrohEndpointAddr, DeliveryRetryError> {
-    let (_, candidates) =
-        current_peer_delivery_candidates(app, local_account, peer_account, now_ms)?;
+    let candidates = current_peer_delivery_candidates(app, local_account, peer_account, now_ms)?;
     let mut destination = candidates
         .into_iter()
         .next()
@@ -2326,7 +2496,7 @@ fn current_peer_delivery_candidates(
     local_account: AccountId,
     peer_account: AccountId,
     now_ms: u64,
-) -> Result<(ManifestId, Vec<PeerDeliveryCandidate>), DeliveryRetryError> {
+) -> Result<Vec<PeerDeliveryCandidate>, DeliveryRetryError> {
     let current = app
         .store()
         .hub_cards()
@@ -2355,13 +2525,9 @@ fn current_peer_delivery_candidates(
             )) => continue,
             Err(error) => return Err(error.into()),
         };
-        let route_generation = selected
-            .route()
-            .map(|route| route.unsigned.route_generation);
         let destination = endpoint_addr_from_device_route(selected.endpoint(), selected.route())?;
         candidates.push(PeerDeliveryCandidate {
             destination,
-            route_generation,
             issued_at_ms: selected.route().map(|route| route.unsigned.issued_at_ms),
             published: current.cards().iter().any(|card| {
                 card.unsigned.signer_device_id == entry.device_id
@@ -2376,51 +2542,12 @@ fn current_peer_delivery_candidates(
             candidate.destination.id,
         )
     });
-    Ok((current.manifest_id(), candidates))
-}
-
-fn select_failover_quantum(
-    cursor: &mut PeerFailoverCursor,
-    manifest_id: ManifestId,
-    candidates: Vec<PeerDeliveryCandidate>,
-) -> Vec<IrohEndpointAddr> {
-    let identity = (
-        manifest_id,
-        candidates
-            .iter()
-            .map(|candidate| {
-                (
-                    *candidate.destination.id.as_bytes(),
-                    candidate.route_generation,
-                )
-            })
-            .collect::<Vec<_>>(),
-    );
-    if cursor.identity.as_ref() != Some(&identity) {
-        cursor.identity = Some(identity);
-        cursor.next = 0;
-    }
-    if candidates.is_empty() {
-        cursor.next = 0;
-        return Vec::new();
-    }
-    let selected_count =
-        (candidates.len() - cursor.next).min(DIRECT_FAILOVER_CANDIDATES_PER_QUANTUM);
-    let selected = candidates[cursor.next..cursor.next + selected_count]
-        .iter()
-        .map(|candidate| candidate.destination.clone())
-        .collect();
-    cursor.next += selected_count;
-    if cursor.next == candidates.len() {
-        cursor.next = 0;
-    }
-    selected
+    Ok(candidates)
 }
 
 #[derive(Clone)]
 struct PeerDeliveryCandidate {
     destination: IrohEndpointAddr,
-    route_generation: Option<u64>,
     issued_at_ms: Option<u64>,
     published: bool,
 }
@@ -2833,9 +2960,8 @@ mod tests {
         DIRECT_FAILOVER_CANDIDATE_TIMEOUT, DeliveryRetryBatch, DeliveryRetryTarget,
         DirectSendFailure, DirectSendHook, ExactDeliveryDeadlineBucket, ExactDeliveryFailure,
         ExactDeliveryFailureStage, ExactDeliveryLane, ExactDeliveryRetryOutcome,
-        FAILOVER_MAILBOX_TIMEOUT, ManifestRefreshExit, PeerDeliveryCandidate, PeerFailoverCursor,
-        RetryPolicy, exact_attempt_failure, exact_manifest_refresh_outcome,
-        replace_exact_attempt_failure, run_bounded_mailbox_work, select_failover_quantum,
+        FAILOVER_MAILBOX_TIMEOUT, ManifestRefreshExit, RetryPolicy, exact_attempt_failure,
+        exact_manifest_refresh_outcome, replace_exact_attempt_failure, run_bounded_mailbox_work,
     };
     use crate::HubApp;
     use hub_core::{
@@ -2856,6 +2982,7 @@ mod tests {
     use tokio::sync::{Semaphore, oneshot};
 
     mod control_refresh_tests;
+    mod fan_out_tests;
     mod relationship_fence_tests;
 
     use relationship_fence_tests::AcceptedDeliveryFixture;
@@ -3008,7 +3135,7 @@ mod tests {
 
     fn stalled_send_hook(entered: oneshot::Sender<()>, release: Arc<Semaphore>) -> DirectSendHook {
         let entered = Arc::new(Mutex::new(Some(entered)));
-        Arc::new(move || {
+        Arc::new(move |_: hub_net::IrohEndpointAddr| {
             let entered = Arc::clone(&entered);
             let release = Arc::clone(&release);
             Box::pin(async move {
@@ -3023,7 +3150,7 @@ mod tests {
     }
 
     fn counting_send_hook(count: Arc<AtomicUsize>) -> DirectSendHook {
-        Arc::new(move || {
+        Arc::new(move |_: hub_net::IrohEndpointAddr| {
             let count = Arc::clone(&count);
             Box::pin(async move {
                 count.fetch_add(1, Ordering::Relaxed);
@@ -3033,7 +3160,7 @@ mod tests {
     }
 
     fn friend_packet_timeout_hook() -> DirectSendHook {
-        Arc::new(|| {
+        Arc::new(|_: hub_net::IrohEndpointAddr| {
             Box::pin(async {
                 Err(DirectSendFailure::FriendPacket(Box::new(
                     hub_net::FriendPacketClientError::Timeout,
@@ -3172,86 +3299,6 @@ mod tests {
     }
 
     #[test]
-    fn failover_cursor_finishes_sweep_and_resets_for_new_manifest() {
-        let candidates = |markers: &[u8], route_generation: u64| {
-            markers
-                .iter()
-                .map(|marker| PeerDeliveryCandidate {
-                    destination: hub_net::IrohEndpointAddr::new(
-                        IrohSecretKey::from_bytes(&[*marker; 32]).public(),
-                    ),
-                    route_generation: Some(route_generation),
-                    issued_at_ms: None,
-                    published: true,
-                })
-                .collect::<Vec<_>>()
-        };
-        let ids = |selected: Vec<hub_net::IrohEndpointAddr>| {
-            selected
-                .into_iter()
-                .map(|candidate| *candidate.id.as_bytes())
-                .collect::<Vec<_>>()
-        };
-        let expected = |markers: &[u8]| {
-            candidates(markers, 1)
-                .into_iter()
-                .map(|candidate| *candidate.destination.id.as_bytes())
-                .collect::<Vec<_>>()
-        };
-        let mut cursor = PeerFailoverCursor::default();
-        let manifest = ManifestId::from_bytes([1; 32]);
-
-        assert_eq!(
-            ids(select_failover_quantum(
-                &mut cursor,
-                manifest,
-                candidates(&[1, 2, 3, 4, 5], 1),
-            )),
-            expected(&[1, 2])
-        );
-        assert_eq!(
-            ids(select_failover_quantum(
-                &mut cursor,
-                manifest,
-                candidates(&[1, 2, 3, 4, 5], 1),
-            )),
-            expected(&[3, 4])
-        );
-        assert_eq!(
-            ids(select_failover_quantum(
-                &mut cursor,
-                manifest,
-                candidates(&[1, 2, 3, 4, 5], 1),
-            )),
-            expected(&[5])
-        );
-        assert_eq!(
-            ids(select_failover_quantum(
-                &mut cursor,
-                manifest,
-                candidates(&[1, 2, 3, 4, 5], 1),
-            )),
-            expected(&[1, 2])
-        );
-        assert_eq!(
-            ids(select_failover_quantum(
-                &mut cursor,
-                manifest,
-                candidates(&[1, 2, 3, 4, 5], 2),
-            )),
-            expected(&[1, 2])
-        );
-        assert_eq!(
-            ids(select_failover_quantum(
-                &mut cursor,
-                ManifestId::from_bytes([2; 32]),
-                candidates(&[9, 10], 1),
-            )),
-            expected(&[9, 10])
-        );
-    }
-
-    #[test]
     fn direct_send_hook_success_propagates_some_receipt() {
         let _: fn(hub_net::FriendReceipt) -> DirectSendHook =
             super::DeliveryRetry::successful_direct_send_hook;
@@ -3262,7 +3309,7 @@ mod tests {
         let retry = include_str!("delivery_retry.rs");
         let direct = retry.find("self.send_direct(").expect("direct send exists");
         let mailbox = retry
-            .find("self.maintain_after_failed_direct")
+            .find("self.maintain_mailbox_after_direct")
             .expect("mailbox maintenance exists");
         let validation = "self.validate_final_friend_packet_content(&envelope)";
         assert!(retry[..direct].contains(validation));
@@ -3324,7 +3371,7 @@ mod tests {
         let (release_tx, release_rx) = oneshot::channel::<()>();
         let entered = Arc::new(Mutex::new(Some(entered_tx)));
         let release = Arc::new(Mutex::new(Some(release_rx)));
-        let hook: DirectSendHook = Arc::new(move || {
+        let hook: DirectSendHook = Arc::new(move |_: hub_net::IrohEndpointAddr| {
             let entered = entered.lock().unwrap().take().unwrap();
             let release = release.lock().unwrap().take().unwrap();
             Box::pin(async move {

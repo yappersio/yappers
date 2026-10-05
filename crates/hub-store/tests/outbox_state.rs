@@ -12,8 +12,8 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, verify_receipt_for_manifest};
 use hub_store::{
-    DocumentDescriptor, GovernanceStoreError, OutboxMailboxCopyState, OutboxState,
-    OutboxStoreError, SenderSelector, Store,
+    DocumentDescriptor, GovernanceStoreError, OutboxMailboxCopyState, OutboxReceiptApplyOutcome,
+    OutboxState, OutboxStoreError, SenderSelector, Store,
 };
 use support::outbox::{
     TwoFillEntropy, build_envelope as build_generic_envelope,
@@ -917,6 +917,210 @@ fn historical_manifest_receipt_settles_without_current_peer_authority() {
     );
 }
 
+/// P-MULTI-DEVICE-DM D1: every recipient device answers a fanned-out packet with its own
+/// receipt. The first one delivers and stays archived; a later one from another device of
+/// the recipient account is already delivered, not a mismatch.
+#[test]
+fn second_device_receipt_is_already_delivered() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let first = DeviceKeyBundle::generate(1, &mut TwoFillEntropy::new(140, 141)).unwrap();
+    let second = DeviceKeyBundle::generate(1, &mut TwoFillEntropy::new(142, 143)).unwrap();
+    let recipient_manifest = devices_manifest(recipient(), &[&first, &second], 1);
+    let queued = store
+        .outbox()
+        .enqueue_new(
+            sender(),
+            recipient(),
+            &mut TwoFillEntropy::new(144, 145),
+            |allocation, entropy| packet_for_manifest(allocation, entropy, &recipient_manifest),
+        )
+        .unwrap();
+    let verified = |receipt: &hub_core::receipt::Receipt| {
+        verify_receipt_for_manifest(receipt, &recipient_manifest).unwrap()
+    };
+    let first_receipt = signed_receipt(
+        &first,
+        &recipient_manifest,
+        &queued.envelope,
+        InvalidReceipt::None,
+    );
+    let applied = store
+        .outbox()
+        .apply_direct_receipt_attempt_with_historical_authority_with_outcome(
+            verified(&first_receipt),
+            &recipient_manifest,
+            4_000,
+        )
+        .unwrap();
+    assert!(matches!(applied, OutboxReceiptApplyOutcome::Applied { .. }));
+
+    let second_receipt = second
+        .sign_receipt(ReceiptUnsigned {
+            receiving_device: second.device_id(),
+            receiving_device_generation: second.generation(),
+            received_at_ms: 2_100,
+            ..first_receipt.unsigned.clone()
+        })
+        .unwrap();
+    let later = store
+        .outbox()
+        .apply_direct_receipt_attempt_with_historical_authority_with_outcome(
+            verified(&second_receipt),
+            &recipient_manifest,
+            4_100,
+        )
+        .unwrap();
+    assert!(matches!(
+        later,
+        OutboxReceiptApplyOutcome::AlreadyDelivered { .. }
+    ));
+    assert_eq!(later.status(), applied.status());
+    let guard = peer_authority_guard(
+        &store,
+        queued.envelope.from_account,
+        queued.envelope.to_account,
+    );
+    assert!(matches!(
+        store
+            .outbox()
+            .apply_receipt_with_outcome(verified(&second_receipt), &guard, 4_200)
+            .unwrap(),
+        OutboxReceiptApplyOutcome::AlreadyDelivered { .. }
+    ));
+
+    // The first receipt stays archived: it replays as delivered, while a different
+    // receipt from that same device is still a mismatch.
+    assert!(matches!(
+        store
+            .outbox()
+            .apply_receipt_with_historical_authority_with_outcome(
+                verified(&first_receipt),
+                &recipient_manifest,
+                4_300,
+            )
+            .unwrap(),
+        OutboxReceiptApplyOutcome::AlreadyDelivered { .. }
+    ));
+    let altered = first
+        .sign_receipt(ReceiptUnsigned {
+            receipt_seq: 2,
+            ..first_receipt.unsigned.clone()
+        })
+        .unwrap();
+    assert!(matches!(
+        store.outbox().apply_receipt_with_historical_authority(
+            verified(&altered),
+            &recipient_manifest,
+            4_400,
+        ),
+        Err(OutboxStoreError::ReceiptMismatch)
+    ));
+    assert_eq!(
+        store
+            .outbox()
+            .archived_received_receipt_identity(queued.envelope.delivery_id)
+            .unwrap(),
+        Some(hub_store::OutboxReceivedReceiptIdentity {
+            delivery_revision: queued.envelope.delivery_revision,
+            packet_id: queued.envelope.packet_id,
+        })
+    );
+    let status = store
+        .outbox()
+        .status(queued.envelope.delivery_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(status.state, OutboxState::Delivered);
+    assert_eq!(status.attempt_count, 1);
+    assert_eq!(status.terminal_at_ms, Some(4_000));
+    store.outbox().audit(sender()).unwrap();
+}
+
+/// A later receipt for a delivered packet settles only from the recipient account: one that
+/// names another account is a mismatch, and one claiming the recipient account but signed
+/// by a device outside its manifest fails authority.
+#[test]
+fn receipt_from_another_account_is_still_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let device = DeviceKeyBundle::generate(1, &mut TwoFillEntropy::new(146, 147)).unwrap();
+    let outsider = DeviceKeyBundle::generate(1, &mut TwoFillEntropy::new(148, 149)).unwrap();
+    let recipient_manifest = manifest(recipient(), &device, 1);
+    let other_account = AccountId::from_bytes([97; 32]);
+    let other_manifest = manifest(other_account, &outsider, 1);
+    let queued = store
+        .outbox()
+        .enqueue_new(
+            sender(),
+            recipient(),
+            &mut TwoFillEntropy::new(150, 151),
+            |allocation, entropy| packet_for_manifest(allocation, entropy, &recipient_manifest),
+        )
+        .unwrap();
+    let receipt = signed_receipt(
+        &device,
+        &recipient_manifest,
+        &queued.envelope,
+        InvalidReceipt::None,
+    );
+    let delivered = store
+        .outbox()
+        .apply_receipt_with_historical_authority(
+            verify_receipt_for_manifest(&receipt, &recipient_manifest).unwrap(),
+            &recipient_manifest,
+            4_000,
+        )
+        .unwrap();
+    assert_eq!(delivered.state, OutboxState::Delivered);
+
+    let other_receipt = outsider
+        .sign_receipt(ReceiptUnsigned {
+            receiver_account: other_account,
+            receiving_device: outsider.device_id(),
+            receiving_device_generation: outsider.generation(),
+            recipient_manifest_id: other_manifest.manifest_id,
+            ..receipt.unsigned.clone()
+        })
+        .unwrap();
+    assert!(matches!(
+        store.outbox().apply_receipt_with_historical_authority(
+            verify_receipt_for_manifest(&other_receipt, &other_manifest).unwrap(),
+            &other_manifest,
+            4_100,
+        ),
+        Err(OutboxStoreError::ReceiptMismatch)
+    ));
+
+    // Verified against a manifest that wrongly lists the outsider under the recipient
+    // account; the store checks it against the real one.
+    let forged_manifest = manifest(recipient(), &outsider, 1);
+    let forged = outsider
+        .sign_receipt(ReceiptUnsigned {
+            receiving_device: outsider.device_id(),
+            receiving_device_generation: outsider.generation(),
+            recipient_manifest_id: forged_manifest.manifest_id,
+            ..receipt.unsigned.clone()
+        })
+        .unwrap();
+    assert!(matches!(
+        store.outbox().apply_receipt_with_historical_authority(
+            verify_receipt_for_manifest(&forged, &forged_manifest).unwrap(),
+            &recipient_manifest,
+            4_200,
+        ),
+        Err(OutboxStoreError::ReceiptAuthorityMismatch)
+    ));
+    assert_eq!(
+        store
+            .outbox()
+            .status(queued.envelope.delivery_id)
+            .unwrap()
+            .unwrap(),
+        delivered
+    );
+}
+
 #[test]
 fn receipt_guard_account_mismatch_leaves_pending_state_unchanged() {
     let temp = tempfile::tempdir().unwrap();
@@ -1219,19 +1423,31 @@ fn packet_for_manifest(
 }
 
 fn manifest(account_id: AccountId, device: &DeviceKeyBundle, generation: u32) -> DeviceManifest {
-    let id_body = ManifestIdBody {
-        version: WireVersion::new(),
-        account_id,
-        generation,
-        governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
-        active_devices: ActiveDevices::new(vec![ActiveDeviceEntry {
+    devices_manifest(account_id, &[device], generation)
+}
+
+fn devices_manifest(
+    account_id: AccountId,
+    devices: &[&DeviceKeyBundle],
+    generation: u32,
+) -> DeviceManifest {
+    let mut entries = devices
+        .iter()
+        .map(|device| ActiveDeviceEntry {
             device_id: device.device_id(),
             device_generation: device.generation(),
             signing_public_key: device.signing_key().public_key(),
             encryption_public_key: device.encryption_key().public_key(),
             iroh_endpoint_id: IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
-        }])
-        .unwrap(),
+        })
+        .collect::<Vec<_>>();
+    entries.sort_unstable_by_key(|entry| entry.device_id);
+    let id_body = ManifestIdBody {
+        version: WireVersion::new(),
+        account_id,
+        generation,
+        governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
+        active_devices: ActiveDevices::new(entries).unwrap(),
         mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
     };
     DeviceManifest {

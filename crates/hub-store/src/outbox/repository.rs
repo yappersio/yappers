@@ -2083,9 +2083,6 @@ fn apply_receipt_in_write(
                 .ok_or(OutboxStoreError::ReceiptMismatch)?;
             let archived_receipt: Receipt = decode_canonical_body(archived.value())
                 .map_err(|_| OutboxStoreError::Corrupt("archived receipt is not canonical"))?;
-            if archived_receipt != *receipt {
-                return Err(OutboxStoreError::ReceiptMismatch);
-            }
             if unsigned.status != ReceiptStatus::RECEIVED
                 || unsigned.delivery_revision > meta.active_revision
                 || unsigned.sender_account != meta.sender.account_id
@@ -2098,6 +2095,29 @@ fn apply_receipt_in_write(
                     || authority_guard.peer_account() != unsigned.receiver_account)
             {
                 return Err(OutboxStoreError::PeerGovernanceGuardMismatch);
+            }
+            if archived_receipt != *receipt {
+                // P-MULTI-DEVICE-DM D1: every recipient device answers a fanned-out packet
+                // with its own receipt. A later one from another device of the recipient
+                // account for the same delivery, revision and packet (the archive key) is
+                // already delivered; the first receipt stays archived.
+                let first = &archived_receipt.unsigned;
+                if first.receiver_account != unsigned.receiver_account
+                    || first.recipient_manifest_id != unsigned.recipient_manifest_id
+                    || (first.receiving_device == unsigned.receiving_device
+                        && first.receiving_device_generation
+                            == unsigned.receiving_device_generation)
+                {
+                    return Err(OutboxStoreError::ReceiptMismatch);
+                }
+                if let ReceiptSettlementAuthority::Current(authority_guard) = &authority
+                    && (authority_guard.refresh_required()
+                        || authority_guard.current_manifest().is_some_and(|manifest| {
+                            verify_receipt_for_manifest(receipt, manifest).is_err()
+                        }))
+                {
+                    return Err(OutboxStoreError::ReceiptAuthorityMismatch);
+                }
             }
             return Ok(OutboxReceiptApplyOutcome::AlreadyDelivered {
                 status: OutboxStatus {
