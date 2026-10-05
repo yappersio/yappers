@@ -17,7 +17,9 @@ import type { WatchController, WatchResult } from "./watchController";
 const AIKO = { accountId: "account-aiko", deviceId: "device-aiko" };
 
 function setup(answers: { share?: ShareResult; watch?: WatchResult } = {}) {
-  const notices: { tone: string; title: string }[] = [];
+  const notices: { tone: string; title: string; action?: { label: string; onAction(): void } }[] =
+    [];
+  const openCaptureSettings = vi.fn();
   const share = {
     changeSource: vi.fn(async () => answers.share ?? { ok: true }),
     setQuality: vi.fn(async () => answers.share ?? { ok: true }),
@@ -33,8 +35,9 @@ function setup(answers: { share?: ShareResult; watch?: WatchResult } = {}) {
     watch,
     text: () => enCatalog.screenShare,
     notify: (notice) => notices.push(notice),
+    openCaptureSettings,
   };
-  return { dependencies, notices, share, watch };
+  return { dependencies, notices, share, watch, openCaptureSettings };
 }
 
 describe("changing the source of a share", () => {
@@ -49,6 +52,18 @@ describe("changing the source of a share", () => {
       expect(share.changeSource).toHaveBeenCalledOnce();
       expect(notices).toEqual([]);
     }
+  });
+
+  it("tells where macOS allows the capture it refused, with a way there", async () => {
+    const { dependencies, notices, openCaptureSettings } = setup({
+      share: { ok: false, reason: "capture_denied" },
+    });
+    await changeShareSource(dependencies);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.title).toBe(enCatalog.screenShare.captureDenied);
+    expect(notices[0]?.action?.label).toBe(enCatalog.screenShare.openSettings);
+    notices[0]?.action?.onAction();
+    expect(openCaptureSettings).toHaveBeenCalledOnce();
   });
 
   it("tells a capture that failed, and the old source goes on", async () => {

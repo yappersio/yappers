@@ -15,6 +15,43 @@ thiserror.workspace = true
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
 cpal.workspace = true
 
+# T13 SS8: a share's sound on macOS, from a Core Audio process tap
+# (`system_audio/tap.rs`). The objc2 crates at the versions cpal and Tauri
+# already lock; nothing new is fetched. Pinned exactly (`=`) for the reasons
+# the desktop's Cargo.toml gives: approved versions only, and one objc2
+# runtime shared with Tauri, wry and cpal.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "=0.6.4"
+block2 = "=0.6.2"
+objc2-core-audio = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "dispatch2",
+    "objc2",
+    "objc2-core-audio-types",
+    "objc2-foundation",
+    "AudioHardware",
+    "HostTime",
+] }
+objc2-core-audio-types = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "CoreAudioBaseTypes",
+] }
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "CFArray",
+    "CFDictionary",
+    "CFNumber",
+    "CFString",
+] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSString",
+    "NSUUID",
+    "NSValue",
+] }
+
 # T13 SS7: WASAPI process loopback for a screen share's sound. Features of the
 # locked `windows` crate only, and its `windows-core` at the locked version,
 # whose `#[implement]` builds the activation's COM completion handler.

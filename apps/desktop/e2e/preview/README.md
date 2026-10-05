@@ -88,7 +88,9 @@ place in a label).
 | `screen-share-away` | As `default`, with Aiko sharing her screen in Tokyo Crew's Lounge: the LIVE badge in the channel list's voice rows, one click to watch. Opens `#general`. |
 | `screen-share-voice` | As `voice-connected`, with Aiko sharing her screen in the Lounge: LIVE tiles with Watch, the stream stage, and this device's own share to try (Share screen, the Go Live modal). Opens the Lounge. |
 | `screen-share-privacy` | As `voice-connected`, in privacy mode: the Go Live modal offers 720p and 1080p at 30 fps at most and says fewer viewers are fed directly. Opens the Lounge. |
-| `screen-share-unsupported` | As `voice-connected`, on a device that cannot capture the screen (`webviewCapture` false): no Share screen button anywhere, Aiko's stream still watchable. Opens the Lounge. |
+| `screen-share-unsupported` | As `voice-connected`, on a device that cannot capture the screen (`capture` is `none`): no Share screen button anywhere, Aiko's stream still watchable. Opens the Lounge. |
+| `screen-share-native` | As `screen-share-voice`, on a Mac (`capture` is `native`, SS8): Go live asks the backend to show the system's picker and capture natively, which the preview answers at once; the live panel has no local preview. Opens the Lounge. |
+| `screen-share-native-denied` | As `screen-share-native`, with Screen Recording not allowed: Go live is refused with `screen_share_capture_denied`, and the modal says where to allow it, with Open Settings. Opens the Lounge. |
 | `screen-share-dm` | As `dm-call-in-call`, with Aiko sharing her screen in the call: the DM call view shows "Aiko is sharing their screen" with Watch. |
 | `message-body` | As `default`, with a `#message-lab` channel added to Tokyo Crew and Aiko's conversation replaced (`fixtures/message-body.mjs`): every kind of message text (markup, code blocks, spoilers, quotes, links, an IDN look-alike and a user name in an address, images, a YouTube card, a video card, Space invitation cards in every state, mentions) and replies in every state. Opens `#message-lab`. |
 
@@ -141,7 +143,8 @@ readable label, so the same screen renders the same way on every run.
 - **Screen sharing** (`fixtures/screen-share.mjs`, driven by `screen-share-backend.mjs`; T13): who
   is live in which voice channel (Aiko, in the Lounge), the people who join this device's own share
   one after the other, privacy mode, a device that cannot capture, and the friend whose share a DM
-  call carries. Only the five `screen-share-*` worlds carry a script.
+  call carries, and a Mac's native capture, allowed or not. Only the seven `screen-share-*` worlds
+  carry a script.
 - **Message lab** (`fixtures/message-body.mjs`; test round 1, wave 4): only the `message-body` world
   has it. Tokyo Crew's `#message-lab` holds a message of every kind of text the message body
   draws, and Aiko's conversation is replaced by one with the same kinds (formatting, code, a quote,
@@ -368,7 +371,8 @@ sheet per scenario (every requested look side by side) as
 `<scenario>--contact-sheet.html`. Waits out a `motion.mjs` run before
 starting (section 6.4's machine-wide lock). The default cases cover every
 route each scenario makes sense on, in the dark color scheme, at 1440x900
-and 1024x700.
+and 1024x700. A case fails (exit 1) on an uncaught page error or an empty
+`#root`.
 
 Options: `--scenario a,b|package:P5|all` (a committed world, a catalogue id,
 every catalogue id a package's `scenarios/*.mjs` module owns, or everything),
@@ -376,12 +380,29 @@ every catalogue id a package's `scenarios/*.mjs` module owns, or everything),
 a catalogue id already carries its own route), `--look a,b|all` (or its
 alias `--theme`), `--locale en,tr`, `--scale 1,1.25`, `--out <dir>` (under
 `e2e/preview/out/`, default `manual`), `--viewport 1280x800`,
-`--scheme dark,light`, `--browser edge|chromium`, `--settle <ms>` (wait
+`--scheme dark,light`, `--browser edge|chromium|webkit`, `--settle <ms>` (wait
 before each shot, 1500 by default), `--list`, and the accessibility flags of
 section 6.5: `--keyboard` (walks Tab stops, shoots each, fails on a missing
 accessible name or focus ring), `--forced-colors`, `--reduced-motion`,
 `--material solid`, `--zoom <n>`, `--browser-keys` (presses Hub's
 accelerators), `--layout-shift`.
+
+## WebKit smoke
+
+```powershell
+cd apps/desktop
+npx playwright-core install webkit
+npm run test:webkit
+```
+
+macOS WKWebView and Linux WebKitGTK are WebKit, while the unit tests run in
+Node and every other harness here on Chromium or WebView2. `test:webkit` runs
+capture.mjs with `--browser webkit` (Playwright's WebKit build, installed once
+by the first command) on onboarding and the `default` world's home in all nine
+looks, into `out/webkit/`. WebKit ships without `requestIdleCallback`: an
+unguarded call once threw in the root effect, React unmounted the whole tree
+and the first macOS build opened a black window. Append `-- --port <n>` to use
+another preview port.
 
 ## Motion check
 

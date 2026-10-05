@@ -169,6 +169,23 @@ describe("the lowered-quality notices and the refusals", () => {
 });
 
 describe("the notice desk", () => {
+  it("raises a blocked sound with a button to System Settings (R04)", () => {
+    const { notices, shown } = desk();
+    notices.observe(
+      { ...SHARE_IDLE, notice: { kind: "sound_blocked" as const, seq: 1 } },
+      WATCH_IDLE,
+    );
+    expect(shown).toEqual([
+      {
+        tone: "warning",
+        title: text.soundBlocked,
+        key: "share-sound-blocked",
+        openSettings: text.openSettings,
+      },
+    ]);
+    expect(trCatalog.screenShare.soundBlocked).toContain("Sistem Ayarları");
+  });
+
   it("raises one toast per lowered-quality notice, however often the state is read", () => {
     const { notices, shown } = desk();
     const lowered = { ...SHARE_IDLE, notice: { kind: "slow_upload" as const, seq: 1 } };

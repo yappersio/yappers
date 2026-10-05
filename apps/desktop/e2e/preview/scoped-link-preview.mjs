@@ -111,6 +111,12 @@ export function linkPreviewHandlers(context) {
       return lower.includes("slow") ? later(answer, SLOW_MS) : answer;
     },
 
+    // The preview plays a Windows desktop: YouTube plays in its embedded player, never in a window
+    // of its own (that is macOS, `link_video_window.rs`).
+    link_video_window_supported() {
+      return false;
+    },
+
     async fetch_link_metadata(args) {
       const url = new URL(String(args.url ?? ""));
       if (url.href.includes("broken")) throw { code: "link_image_unavailable" };

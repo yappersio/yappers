@@ -1,5 +1,5 @@
 //! Cutting what a capture delivers into the 20 ms frames of a share's sound
-//! (see the parent module).
+//! (see the parent module), for Windows's loopback and macOS's tap alike.
 
 use hub_audio::{STREAM_AUDIO_CHANNELS, STREAM_AUDIO_FRAME_SAMPLES};
 
@@ -28,7 +28,8 @@ pub(crate) struct FrameAssembler {
 }
 
 impl FrameAssembler {
-    /// Where the last packet ended, if one came.
+    /// Where the last packet ended, if one came (the Windows loopback's).
+    #[cfg(any(target_os = "windows", test))]
     pub(crate) const fn expected_us(&self) -> Option<u64> {
         self.next_us
     }

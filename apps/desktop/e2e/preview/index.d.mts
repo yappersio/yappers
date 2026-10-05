@@ -34,6 +34,8 @@ export type PreviewScenarioName =
   | "screen-share-voice"
   | "screen-share-privacy"
   | "screen-share-unsupported"
+  | "screen-share-native"
+  | "screen-share-native-denied"
   | "screen-share-dm"
   | "message-body"
   // The six concept-mockup worlds (docs/design/mockups, fixtures/mockups.mjs):

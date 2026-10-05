@@ -1,8 +1,10 @@
 // The capability probe (T13, SS4; `docs/design/screen-share.md`, "Encoding"): what this device can
 // share and watch, found once and kept.
-//   - A device can capture when the host installed its capture guard (`webviewCapture`, which is
-//     `false` on macOS until the native capture slice, and on a WebView2 too old for the guard) and
-//     the webview has `getDisplayMedia`, `MediaStreamTrackProcessor`, `VideoEncoder` and workers.
+//   - The host says how the device captures (`ScreenShareSettings.capture`). In the webview
+//     (Windows, Linux) a device can capture when the host installed its capture guard (not on a
+//     WebView2 too old for it) and the webview has `getDisplayMedia`, `MediaStreamTrackProcessor`,
+//     `VideoEncoder` and workers. Natively (macOS 14 and later, SS8) Rust captures and encodes with
+//     the hardware H.264 encoder, High at each preset's level: every preset is offered.
 //   - For each preset -- a size preset at a frame rate -- the probe asks
 //     `VideoEncoder.isConfigSupported` for the largest size the preset encodes at: H.264 first,
 //     hardware before software, and at each the High profile, then Main, then Constrained
@@ -14,6 +16,7 @@
 
 import {
   getScreenShareSettings,
+  type ScreenShareCaptureKind,
   type ScreenShareCodec,
   type ScreenSharePreset,
   type ScreenShareSettings,
@@ -36,6 +39,8 @@ export interface PresetCapability extends ScreenSharePreset {
 export interface ScreenShareCapabilities {
   /** Whether this device can share its screen at all: see the module comment. */
   canCapture: boolean;
+  /** Rust captures and encodes natively (macOS): the page neither captures nor encodes. */
+  native: boolean;
   /** Every preset the host lists, in its order. */
   presets: PresetCapability[];
   /** The codecs this device decodes, H.264 first. */
@@ -120,6 +125,15 @@ async function chooseEncoder(
   return (await supported(software)) ? software : null;
 }
 
+/** What the native capture encodes `preset` with: hardware H.264, High at the preset's level. */
+function nativeEncoder(preset: ScreenSharePreset): EncoderChoice | null {
+  const size = { width: preset.maxWidth, height: preset.maxHeight };
+  const codecString = avcCodecString("high", size, preset.frameRate);
+  return codecString === null
+    ? null
+    : { codec: "h264_annexb", codecString, hardwareAcceleration: "prefer-hardware" };
+}
+
 /** The codecs this device decodes: H.264 at the level of 1080p30, VP8. */
 async function probeDecoders(environment: ProbeEnvironment): Promise<ScreenShareCodec[]> {
   const probed = await Promise.all(
@@ -132,21 +146,28 @@ async function probeDecoders(environment: ProbeEnvironment): Promise<ScreenShare
 }
 
 /**
- * What this device can share and watch. `webviewCapture` is the host's word on its capture guard
- * (`ScreenShareSettings.webviewCapture`).
+ * What this device can share and watch. `capture` is the host's word on how it captures
+ * (`ScreenShareSettings.capture`).
  */
 export async function probeScreenShareCapabilities(
   presets: readonly ScreenSharePreset[],
-  webviewCapture: boolean,
+  capture: ScreenShareCaptureKind,
   environment: ProbeEnvironment,
 ): Promise<ScreenShareCapabilities> {
-  const canCapture = webviewCapture && environment.hasCapture;
+  const native = capture === "native";
+  const webview = capture === "webview" && environment.hasCapture;
   const [encoders, decoders] = await Promise.all([
-    Promise.all(presets.map((preset) => (canCapture ? chooseEncoder(preset, environment) : null))),
+    Promise.all(
+      presets.map((preset) => {
+        if (native) return nativeEncoder(preset);
+        return webview ? chooseEncoder(preset, environment) : null;
+      }),
+    ),
     probeDecoders(environment),
   ]);
   return {
-    canCapture: canCapture && encoders.some((encoder) => encoder !== null),
+    canCapture: (native || webview) && encoders.some((encoder) => encoder !== null),
+    native,
     presets: presets.map((preset, index) => ({ ...preset, encoder: encoders[index] ?? null })),
     decoders,
   };
@@ -184,7 +205,7 @@ export function createCapabilityLoader(dependencies: {
         .then((settings) =>
           probeScreenShareCapabilities(
             settings.presets,
-            settings.webviewCapture,
+            settings.capture,
             dependencies.environment(),
           ),
         )

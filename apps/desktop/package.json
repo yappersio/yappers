@@ -19,6 +19,7 @@
     "test:visual:ci": "node e2e/visual/run.mjs --ci-artifact",
     "test:utility-inventory": "node e2e/utility/inventory-validator.mjs && node e2e/utility/inventory-mutation.mjs",
     "test:ui-shell": "npm run test:utility-inventory && node e2e/product-shell-smoke.mjs",
+    "test:webkit": "node e2e/preview/capture.mjs --browser webkit --scenario onboarding,default --route entry,home --look all --viewport 1440x900 --out webkit",
     "test:settings-shell": "node e2e/plan-007-settings-smoke.mjs",
     "test:runtime": "node e2e/runtime-smoke.mjs",
     "test:runtime-harness": "node e2e/runtime/harness.test.mjs",

@@ -4,14 +4,16 @@
 // (every requested look side by side, section 6.3). Reuses a preview server
 // already listening on the given port, else starts one for the run. Drives
 // Windows' Microsoft Edge headless through playwright-core when it is
-// installed, else the visual harness's bundled Chromium. Waits out a
-// motion.mjs run before starting a batch (section 6.4: one run at a time,
-// on an idle machine).
+// installed, else the visual harness's bundled Chromium; `--browser webkit`
+// drives Playwright's WebKit, the engine of macOS WKWebView and Linux
+// WebKitGTK. A case fails on an uncaught page error or an empty `#root`.
+// Waits out a motion.mjs run before starting a batch (section 6.4: one run
+// at a time, on an idle machine).
 //
 //   node e2e/preview/capture.mjs --port 1421 [--scenario a,b|package:P5|all]
 //     [--route a,b] [--look a,b|all] [--locale en,tr] [--scale 1,1.25]
 //     [--out dir] [--viewport 1440x900,1060x720] [--theme a,b] [--scheme dark,light]
-//     [--browser edge|chromium] [--settle ms]
+//     [--browser edge|chromium|webkit] [--settle ms]
 //     [--keyboard] [--forced-colors] [--reduced-motion] [--material solid]
 //     [--zoom 2] [--browser-keys] [--layout-shift] [--list]
 //
@@ -26,7 +28,7 @@ import { access, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { chromium } from "playwright-core";
+import { chromium, webkit } from "playwright-core";
 
 import { launchBundledChromium } from "../visual/compare.mjs";
 import { buildContactSheet } from "./contact-sheet.mjs";
@@ -43,6 +45,8 @@ const desktopDir = path.resolve(here, "..", "..");
 const vite = path.join(desktopDir, "node_modules", "vite", "bin", "vite.js");
 const edgePath = "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe";
 const DEFAULT_PORT = 1430;
+/** How long a case waits for `__HUB_PREVIEW__.ready`, which waits for `#root`'s first child: a tree that throws before its first commit never gets one. */
+const READY_TIMEOUT_MS = 15_000;
 
 /**
  * The nine looks (design-system 3.4). Mirrors `shared/theme/experiences.ts`'s
@@ -337,6 +341,7 @@ async function stopServer(server) {
 }
 
 async function launchBrowser(choice) {
+  if (choice === "webkit") return webkit.launch({ headless: true });
   const edgeInstalled = await access(edgePath).then(
     () => true,
     () => false,
@@ -521,9 +526,16 @@ async function capture(browser, testCase, options) {
   try {
     await page.goto(testCase.url, { waitUntil: "load" });
     await page
-      .evaluate(() => window.__HUB_PREVIEW__?.ready)
+      .evaluate(
+        (ms) => Promise.race([window.__HUB_PREVIEW__?.ready, new Promise((resolve) => setTimeout(resolve, ms))]),
+        READY_TIMEOUT_MS,
+      )
       .catch(() => undefined);
     await page.waitForTimeout(options.settleMs);
+    // An uncaught error unmounts the whole React tree, leaving a blank window.
+    if (await page.evaluate(() => document.getElementById("root")?.firstElementChild == null)) {
+      errors.push("#root is empty");
+    }
     if (options.zoom !== null) {
       await page.evaluate((zoom) => {
         document.documentElement.style.zoom = String(zoom);

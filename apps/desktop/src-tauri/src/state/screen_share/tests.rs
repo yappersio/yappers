@@ -65,6 +65,8 @@ fn hold_share(state: &DesktopState, generation: u64) {
     *lock(&state.screen_share.share) = Some(ShareSlot {
         gate: PushGate::new(generation),
         sound: None,
+        #[cfg(target_os = "macos")]
+        native: None,
     });
 }
 
@@ -250,9 +252,9 @@ fn the_settings_answer_lists_the_presets_and_no_capture_without_a_guard() {
     assert_eq!(value["privacyMode"], json!(false));
     assert_eq!(value["uploadEstimateBps"], json!(4_000_000));
     assert_eq!(
-        value["webviewCapture"],
-        json!(false),
-        "no platform hook is installed in a test"
+        value["capture"],
+        json!("none"),
+        "no platform hook is installed, and no native capture, in a test"
     );
     assert_eq!(value["presets"].as_array().unwrap().len(), 12);
     assert_eq!(

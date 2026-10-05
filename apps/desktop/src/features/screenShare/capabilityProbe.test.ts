@@ -56,7 +56,7 @@ const profileOf = (config: VideoEncoderConfig) => config.codec.slice(5, 7);
 describe("the encoders", () => {
   it("prefers H.264 in hardware, at the High profile", async () => {
     const { env } = environment((config) => isH264(config) && isHardware(config));
-    const capabilities = await probeScreenShareCapabilities(presets(), true, env);
+    const capabilities = await probeScreenShareCapabilities(presets(), "webview", env);
     expect(capabilities.canCapture).toBe(true);
     const preset = presetOf(capabilities, "p1080", 30);
     expect(preset?.encoder).toEqual({
@@ -72,7 +72,7 @@ describe("the encoders", () => {
 
   it("tries hardware before software, and High, Main and Baseline in turn", async () => {
     const { env, asked } = environment(() => false);
-    await probeScreenShareCapabilities([presets()[4] as ScreenSharePreset], true, env);
+    await probeScreenShareCapabilities([presets()[4] as ScreenSharePreset], "webview", env);
     expect(
       asked.map((config) =>
         config.codec === "vp8" ? "vp8" : `${config.hardwareAcceleration}:${profileOf(config)}`,
@@ -90,7 +90,7 @@ describe("the encoders", () => {
 
   it("probes the preset's largest size and bitrate, in real time, with Annex B", async () => {
     const { env, asked } = environment(() => false);
-    await probeScreenShareCapabilities([presets()[4] as ScreenSharePreset], true, env);
+    await probeScreenShareCapabilities([presets()[4] as ScreenSharePreset], "webview", env);
     expect(asked[0]).toEqual({
       codec: "avc1.640028",
       width: 1_920,
@@ -108,7 +108,7 @@ describe("the encoders", () => {
 
   it("takes the first profile the device encodes", async () => {
     const { env } = environment((config) => isH264(config) && profileOf(config) === "4d");
-    const capabilities = await probeScreenShareCapabilities(presets(), true, env);
+    const capabilities = await probeScreenShareCapabilities(presets(), "webview", env);
     expect(presetOf(capabilities, "p720", 30)?.encoder).toEqual({
       codec: "h264_annexb",
       codecString: "avc1.4d001f",
@@ -118,7 +118,7 @@ describe("the encoders", () => {
 
   it("falls back to software H.264 when no hardware encoder takes it", async () => {
     const { env } = environment((config) => isH264(config) && !isHardware(config));
-    const capabilities = await probeScreenShareCapabilities(presets(), true, env);
+    const capabilities = await probeScreenShareCapabilities(presets(), "webview", env);
     expect(presetOf(capabilities, "p1080", 30)?.encoder?.hardwareAcceleration).toBe(
       "no-preference",
     );
@@ -126,7 +126,7 @@ describe("the encoders", () => {
 
   it("falls back to VP8 where H.264 cannot be encoded, as on a Windows N edition", async () => {
     const { env } = environment((config) => config.codec === "vp8");
-    const capabilities = await probeScreenShareCapabilities(presets(), true, env);
+    const capabilities = await probeScreenShareCapabilities(presets(), "webview", env);
     expect(capabilities.canCapture).toBe(true);
     for (const preset of capabilities.presets) {
       expect(preset.encoder).toEqual({
@@ -143,7 +143,7 @@ describe("the encoders", () => {
       if (isH264(config)) return (config.width ?? 0) <= 1_920 && (config.framerate ?? 0) <= 30;
       return (config.width ?? 0) <= 1_280;
     });
-    const capabilities = await probeScreenShareCapabilities(presets(), true, env);
+    const capabilities = await probeScreenShareCapabilities(presets(), "webview", env);
     expect(presetOf(capabilities, "p1080", 30)?.encoder?.codec).toBe("h264_annexb");
     expect(presetOf(capabilities, "p720", 60)?.encoder?.codec).toBe("vp8");
     expect(presetOf(capabilities, "p1080", 60)?.encoder).toBeNull();
@@ -154,28 +154,49 @@ describe("the encoders", () => {
 
   it("cannot capture when no preset has an encoder", async () => {
     const { env } = environment(() => false);
-    const capabilities = await probeScreenShareCapabilities(presets(), true, env);
+    const capabilities = await probeScreenShareCapabilities(presets(), "webview", env);
     expect(capabilities.canCapture).toBe(false);
     expect(capabilities.presets.every((preset) => preset.encoder === null)).toBe(true);
   });
 
   it("asks no encoder without a capture guard or without the webview APIs", async () => {
     const guardless = environment(() => true);
-    const noGuard = await probeScreenShareCapabilities(presets(), false, guardless.env);
+    const noGuard = await probeScreenShareCapabilities(presets(), "none", guardless.env);
     expect(noGuard.canCapture).toBe(false);
     expect(guardless.asked).toHaveLength(0);
 
     const bare = environment(() => true, { hasCapture: false });
-    const noApis = await probeScreenShareCapabilities(presets(), true, bare.env);
+    const noApis = await probeScreenShareCapabilities(presets(), "webview", bare.env);
     expect(noApis.canCapture).toBe(false);
     expect(bare.asked).toHaveLength(0);
     expect(noApis.presets.every((preset) => preset.encoder === null)).toBe(true);
   });
 
+  it("offers every preset with H.264 in hardware where Rust captures, asking nothing", async () => {
+    const { env, asked } = environment(() => false, { hasCapture: false });
+    const capabilities = await probeScreenShareCapabilities(presets(), "native", env);
+    expect(asked).toHaveLength(0);
+    expect(capabilities.canCapture).toBe(true);
+    expect(capabilities.native).toBe(true);
+    expect(capabilities.presets.every((preset) => preset.encoder?.codec === "h264_annexb")).toBe(
+      true,
+    );
+    // High at each preset's level: 4.0 for 1080p30, 5.1 for 1440p60.
+    expect(presetOf(capabilities, "p1080", 30)?.encoder).toEqual({
+      codec: "h264_annexb",
+      codecString: "avc1.640028",
+      hardwareAcceleration: "prefer-hardware",
+    });
+    expect(presetOf(capabilities, "p1440", 60)?.encoder?.codecString).toBe("avc1.640033");
+
+    const webview = await probeScreenShareCapabilities(presets(), "webview", env);
+    expect(webview.native).toBe(false);
+  });
+
   it("keeps the presets the host listed, their costs included", async () => {
     const { env } = environment(() => true);
     const listed = presets();
-    const capabilities = await probeScreenShareCapabilities(listed, true, env);
+    const capabilities = await probeScreenShareCapabilities(listed, "webview", env);
     expect(capabilities.presets.map(({ encoder: _encoder, ...rest }) => rest)).toEqual(listed);
   });
 });
@@ -189,10 +210,8 @@ describe("the decoders", () => {
         return true;
       },
     });
-    expect((await probeScreenShareCapabilities(presets(), true, both.env)).decoders).toEqual([
-      "h264_annexb",
-      "vp8",
-    ]);
+    const bothCapabilities = await probeScreenShareCapabilities(presets(), "webview", both.env);
+    expect(bothCapabilities.decoders).toEqual(["h264_annexb", "vp8"]);
     // H.264 is probed as High at 1080p30's level, tuned for latency.
     expect(decoded).toContainEqual({ codec: "avc1.640028", optimizeForLatency: true });
     expect(decoded).toContainEqual({ codec: "vp8", optimizeForLatency: true });
@@ -200,17 +219,17 @@ describe("the decoders", () => {
     const vp8Only = environment(() => false, {
       decoderSupported: async (config) => config.codec === "vp8",
     });
-    expect((await probeScreenShareCapabilities(presets(), true, vp8Only.env)).decoders).toEqual([
-      "vp8",
-    ]);
+    const vp8 = await probeScreenShareCapabilities(presets(), "webview", vp8Only.env);
+    expect(vp8.decoders).toEqual(["vp8"]);
 
     const none = environment(() => false, { decoderSupported: async () => false });
-    expect((await probeScreenShareCapabilities(presets(), true, none.env)).decoders).toEqual([]);
+    const neither = await probeScreenShareCapabilities(presets(), "webview", none.env);
+    expect(neither.decoders).toEqual([]);
   });
 
   it("finds them even where the device cannot share", async () => {
     const watcher = environment(() => false, { hasCapture: false });
-    const capabilities = await probeScreenShareCapabilities(presets(), false, watcher.env);
+    const capabilities = await probeScreenShareCapabilities(presets(), "none", watcher.env);
     expect(capabilities.canCapture).toBe(false);
     expect(capabilities.decoders).toEqual(["h264_annexb", "vp8"]);
   });
@@ -258,11 +277,11 @@ describe("the webview's own answers", () => {
 });
 
 describe("the loader", () => {
-  const settings = (webviewCapture: boolean): ScreenShareSettings => ({
+  const settings = (guard: boolean): ScreenShareSettings => ({
     helpRelay: true,
     privacyMode: false,
     uploadEstimateBps: 10_000_000,
-    webviewCapture,
+    capture: guard ? "webview" : "none",
     streamAudio: false,
     streamVolume: { gainPercent: 100, muted: false },
     presets: presets(),

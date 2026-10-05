@@ -1,5 +1,5 @@
 import { Square } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -9,6 +9,12 @@ import { frameProvider, providerEmbedUrl, type FramePlan } from "./embedModel";
 import { createLinkMetadataController, type LinkPosterState } from "./linkMetadataController";
 import { LinkPlayerPoster } from "./LinkPlayerPoster";
 import { usePreviewsEnabled } from "./linkPolicyStore";
+import {
+  createLinkVideoWindow,
+  linkVideoWindowDependencies,
+  useLinkVideoWindow,
+  type LinkVideoWindow,
+} from "./linkVideoWindow";
 import { useSeen } from "./useSeen";
 
 export interface ProviderEmbedViewProps {
@@ -16,13 +22,15 @@ export interface ProviderEmbedViewProps {
   playing: boolean;
   poster?: LinkPosterState;
   origin?: string;
+  /** The video plays in a window of its own (YouTube on macOS), not in a frame here. */
+  windowed?: boolean;
   onPlay(): void;
   onStop(): void;
   onOpenLink(href: string): void;
 }
 
 export function ProviderEmbedView({ plan, playing, poster = { title: null, thumbnail: null },
-  origin = typeof window === "undefined" ? "" : window.location.origin,
+  origin = typeof window === "undefined" ? "" : window.location.origin, windowed = false,
   onPlay, onStop, onOpenLink,
 }: ProviderEmbedViewProps) {
   const { messages } = useI18n();
@@ -39,7 +47,11 @@ export function ProviderEmbedView({ plan, playing, poster = { title: null, thumb
       <div data-scope="link-embed" data-part="frame"
         className="hub-has-scope hub-scope-link-embed hub-has-part hub-part-frame"
       >
-        {active ? (
+        {active && windowed ? (
+          <LinkPlayerPoster title={poster.title ?? text.providerTitle(provider.label)}
+            provider={provider.label} glyph={provider.glyph} thumbnail={poster.thumbnail}
+            label={text.playingInWindow} disabled onPlay={onPlay} />
+        ) : active ? (
           <iframe src={url} title={text.providerPlayer(provider.label)}
             aria-label={text.providerPlayer(provider.label)}
             allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen
@@ -68,6 +80,11 @@ export function ProviderEmbedView({ plan, playing, poster = { title: null, thumb
       >
         {url === null ? text.twitchUnsupported : text.spotifyManualPlay}
       </p>}
+      {active && windowed && <p data-scope="link-embed" data-part="note" data-type="caption"
+        className="hub-has-scope hub-scope-link-embed hub-has-part hub-part-note"
+      >
+        {text.playingInWindow}
+      </p>}
     </div>
   );
 }
@@ -82,11 +99,38 @@ export function ProviderEmbed({ plan, onOpenLink }: {
   useEffect(() => metadata.load(previews && seen), [metadata, previews, seen]);
   useEffect(() => setPlaying(false), [plan.href]);
   const poster = useStore(metadata.store);
+  // macOS: YouTube plays in a window of its own, which goes with this embed.
+  const windowed = useLinkVideoWindow() && plan.kind === "youtube";
+  const videoWindow = useRef<LinkVideoWindow | null>(null);
+  useEffect(() => {
+    if (!windowed) return undefined;
+    const current = createLinkVideoWindow(linkVideoWindowDependencies(), () => setPlaying(false));
+    videoWindow.current = current;
+    return () => {
+      current.dispose();
+      if (videoWindow.current === current) videoWindow.current = null;
+    };
+  }, [windowed, plan.href]);
+  const play = () => {
+    if (!windowed || plan.kind !== "youtube") {
+      setPlaying(true);
+      return;
+    }
+    const current = videoWindow.current;
+    if (current === null) return;
+    void current.play({ videoId: plan.videoId, start: plan.start }).then((opened) => {
+      if (opened) setPlaying(true);
+    });
+  };
+  const stop = () => {
+    videoWindow.current?.stop();
+    setPlaying(false);
+  };
   return <div ref={ref} data-scope="link-embed-observer"
     className="hub-has-scope hub-scope-link-embed-observer"
   >
-    <ProviderEmbedView plan={plan} playing={playing}
+    <ProviderEmbedView plan={plan} playing={playing} windowed={windowed}
       poster={previews ? poster : { title: null, thumbnail: null }}
-      onPlay={() => setPlaying(true)} onStop={() => setPlaying(false)} onOpenLink={onOpenLink} />
+      onPlay={play} onStop={stop} onOpenLink={onOpenLink} />
   </div>;
 }
