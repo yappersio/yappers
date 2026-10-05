@@ -7,7 +7,8 @@ export const peopleMessages = {
   addFriend: "Add person",
   friendInvite: "Friend invite",
   prepareFriendInvite: "Retry friend invite",
-  friendInviteUnavailable: "The long invite link isn't ready.",
+  friendInviteUnavailable: "The friend invite couldn't be prepared.",
+  friendInvitePreparing: "Preparing friend invite…",
   showFriendInviteQr: "Show friend invite QR",
   friendInviteQr: "Friend invite QR",
   friendInviteQrDetail:

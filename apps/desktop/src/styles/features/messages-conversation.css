@@ -113,8 +113,14 @@
   font-weight: 600;
 }
 
-.hub-scope-messages-conversation.hub-part-notice-action:hover {
+.hub-scope-messages-conversation.hub-part-notice-action:hover:not(:disabled) {
   background: var(--hub-surface-hover);
+}
+
+/* A retry that is running: the action waits until the read answers. */
+.hub-scope-messages-conversation.hub-part-notice-action:disabled {
+  opacity: 0.55;
+  cursor: progress;
 }
 
 /* Loading: eight group skeletons in the final geometry, shown after the skeleton delay. */

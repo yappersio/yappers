@@ -33,6 +33,7 @@ import {
   type ScopedMessageGroup,
   type ScopedTimelineGroup,
 } from "./scopedTimelineAdapter";
+import { openPersonProfile } from "../profile/PersonProfileModal";
 
 export interface ScopedChannelTimelineProps {
   spaceId: string;
@@ -185,6 +186,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
             author={{ name: author.name, seed: group.author, roleLabel, color, badge }}
             time={{ label: timeFormat.format(group.startedAtMs), dateTime: new Date(group.startedAtMs).toISOString() }}
             own={own}
+            onOpenAuthor={() => openPersonProfile(group.author)}
           >
             {group.messages.map((message) => (
               <ScopedMessageRow

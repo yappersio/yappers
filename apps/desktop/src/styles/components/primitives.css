@@ -102,6 +102,9 @@
   background: var(--hub-danger-fill);
   box-shadow: var(--hub-danger-fill-edge);
 }
+.hub-scope-button.hub-part-root[data-variant="danger"]:hover:not([aria-disabled="true"]) {
+  color: var(--hub-danger-fill-hover-fg);
+}
 .hub-scope-button.hub-part-root[data-variant="danger"]:hover:not([aria-disabled="true"])::before {
   background: var(--hub-danger-fill-hover);
 }
@@ -521,6 +524,8 @@
   color: var(--hub-text-tertiary);
 }
 .hub-scope-search-field.hub-part-root { display: block; }
+/* A search field never shrinks below its placeholder's first word ("Search", "Ara"). */
+.hub-scope-search-field.hub-part-input { min-width: 4.5em; }
 .hub-scope-search-field.hub-part-icon { display: grid; place-items: center; }
 
 /* TextArea (6.13) */

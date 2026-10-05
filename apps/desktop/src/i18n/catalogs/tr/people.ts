@@ -9,7 +9,8 @@ export const peopleMessages: MessageCatalog["people"] = {
   addFriend: "Kişi ekle",
   friendInvite: "Arkadaş daveti",
   prepareFriendInvite: "Tekrar dene",
-  friendInviteUnavailable: "Uzun davet bağlantısı hazır değil.",
+  friendInviteUnavailable: "Arkadaş daveti hazırlanamadı.",
+  friendInvitePreparing: "Arkadaş daveti hazırlanıyor…",
   showFriendInviteQr: "Davet QR kodu",
   friendInviteQr: "Arkadaş daveti QR kodu",
   friendInviteQrDetail:

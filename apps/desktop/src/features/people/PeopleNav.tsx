@@ -5,6 +5,7 @@ import type { ProfileSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { FriendCodeCard } from "./FriendCodeCard";
 import type { PeopleCollection } from "./PeopleList";
@@ -21,7 +22,8 @@ const COLLECTION_ICON: Record<PeopleCollection, typeof UsersRound> = {
  * Pending, Ignored, Blocked; only answerable incoming requests have a badge), "Add friend", "Your friend
  * code" (`FriendCodeCard` compact, plan slice FF1) and, as its quiet
  * fallback, one line for the long invite: its QR dialog (with the invite to
- * copy) when there is one, else Retry friend invite.
+ * copy) when there is one, a preparing line while it prepares itself, and
+ * Retry friend invite after a failure.
  * The collections switch which list the stage shows; they are not routes, so
  * they use the nav-item anatomy directly as same-page selections.
  */
@@ -137,9 +139,16 @@ export function PeopleNav({
         <div data-scope="people-nav" data-part="invite" aria-label={text.friendInvite}
           className="hub-has-scope hub-scope-people-nav hub-has-part hub-part-invite"
         >
-          {friendInvite === null ? (
-            // The long ticket is only the short code's fallback: when it is missing, one quiet
-            // line says so, with a compact retry beside it -- never a standing button.
+          {friendInvite === null && preparingInvite ? (
+            <p data-scope="people-nav" data-part="invite-note" data-type="caption" role="status"
+              className="hub-has-scope hub-scope-people-nav hub-has-part hub-part-invite-note"
+            >
+              <HubSpinner size={12} />
+              <span>{text.friendInvitePreparing}</span>
+            </p>
+          ) : friendInvite === null ? (
+            // The long ticket is only the short code's fallback: when it could not be prepared,
+            // one quiet line says so, with a compact retry beside it -- never a standing button.
             <p data-scope="people-nav" data-part="invite-note" data-type="caption"
               className="hub-has-scope hub-scope-people-nav hub-has-part hub-part-invite-note"
             >
@@ -148,7 +157,6 @@ export function PeopleNav({
                 type="button"
                 variant="link"
                 size="xs"
-                busy={preparingInvite}
                 icon={<RefreshCw aria-hidden="true" size={12} />}
                 onClick={onPrepareInvite}
               >

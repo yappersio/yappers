@@ -70,6 +70,12 @@
   padding-inline: var(--hub-space-2);
 }
 
+/* The QR button spans the column under the friend code card, its label centred. */
+.hub-scope-people-nav.hub-part-invite > .hub-scope-button.hub-part-root {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+
 .hub-scope-people-nav.hub-part-invite-note {
   display: flex;
   flex-wrap: wrap;

@@ -64,7 +64,7 @@ export const ConversationPanel = memo(function ConversationPanel({
   onSnapshot(snapshot: AppSnapshot): void;
   placement: "stage" | "panel";
 }) {
-  const { messages } = useI18n();
+  const { messages, localeTag } = useI18n();
   const text = messages.messages;
   const key = conversationKey(accountId, contact.accountId);
   const entry = useConversationEntry(key);
@@ -255,12 +255,21 @@ export const ConversationPanel = memo(function ConversationPanel({
           action: text.retryHistory,
           onAction: retryHistory,
         }
-      : deliveryQuery.status === "degraded"
+      : deliveryQuery.failedAtMs !== null
         ? {
             Icon: TriangleAlert,
-            text: text.deliveryRefreshFailed,
+            // A retry keeps the notice up and says so; it leaves once a read succeeds.
+            text:
+              deliveryQuery.status === "degraded"
+                ? text.deliveryRefreshFailed(
+                    new Intl.DateTimeFormat(localeTag, { timeStyle: "short" }).format(
+                      deliveryQuery.failedAtMs,
+                    ),
+                  )
+                : text.deliveryRefreshRetrying,
             action: text.retryDeliveryFacts,
             onAction: refreshDelivery,
+            busy: deliveryQuery.status !== "degraded",
           }
         : entry.window.mode === "archive"
           ? {
@@ -292,13 +301,14 @@ export const ConversationPanel = memo(function ConversationPanel({
               data-scope="messages-conversation"
               data-part="notice-icon" className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-notice-icon"
             />
-            <span data-scope="messages-conversation" data-part="notice-text" data-truncate="" className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-notice-text">
+            <span data-scope="messages-conversation" data-part="notice-text" data-truncate="" title={notice.text} className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-notice-text">
               {notice.text}
             </span>
             <button
               type="button"
               data-scope="messages-conversation"
               data-part="notice-action"
+              disabled={"busy" in notice && notice.busy}
               onClick={notice.onAction} className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-notice-action"
             >
               {notice.action}

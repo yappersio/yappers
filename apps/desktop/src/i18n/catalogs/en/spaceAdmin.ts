@@ -118,7 +118,6 @@ export const spaceAdminMessages = {
   relayedCount: (count: number) => (count === 1 ? "1 through a relay" : `${count} through a relay`),
   shelfNote: (direct: number, relayed: number) =>
     `${direct} direct, ${relayed} through a relay.`,
-  relayBrand: "Relay",
   waitingForPeers: "Waiting for peers.",
   waitingForPeersDetail: (space: string) =>
     space.length > 0 ? `Nobody from ${space} is reachable right now.` : "No one is reachable right now.",

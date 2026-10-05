@@ -286,7 +286,7 @@ describe("ScopedMemberPanel", () => {
 
   it("draws a Peers panel in Night Transit and Relay, a Members panel elsewhere", () => {
     expect(MEMBER_DIALECTS.night).toMatchObject({ kind: "peers", grouping: "path", foot: "service" });
-    expect(MEMBER_DIALECTS.relay).toMatchObject({ kind: "peers", grouping: "presence", foot: "node" });
+    expect(MEMBER_DIALECTS.relay).toMatchObject({ kind: "peers", grouping: "presence", foot: "none" });
     for (const experience of ["sky", "lens", "horizon", "pixel"] as const) {
       expect(MEMBER_DIALECTS[experience].kind).toBe("members");
     }
@@ -566,14 +566,14 @@ describe("ScopedMemberPanel in each concept", () => {
     expect(html).toContain("24 ms");
   });
 
-  it("draws Relay's Peers panel: the link map, the online count and the path column, the node foot", () => {
+  it("draws Relay's Peers panel: the link map, the online count and the path column, no foot", () => {
     stub.experience = "relay";
     stub.presence = presence;
     const html = render(false);
     expect(html).toContain('data-kind="peers"');
     expect(html).toContain('data-part="map"');
     expect(html).toContain('data-section="online"');
-    expect(html).toContain('data-foot="node"');
+    expect(html).not.toContain('data-part="foot"');
     expect(html).toMatch(/data-part="count"[^>]*>.*03.*\/3/);
     expect(html).toContain("<b>Direct</b>");
     expect(html).toContain("<b>Relay</b>");

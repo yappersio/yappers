@@ -249,7 +249,6 @@ export const messagesMessages = {
   e2eeAbbreviation: "E2EE",
   composerE2eeTooltip: "Messages are end-to-end encrypted and stored on your devices first",
   composerE2eeBandDetail: "stored on your devices first",
-  composerE2eeFooterDetail: "Kept on your devices",
   byteCount: (count: string, limit: string) => `${count} / ${limit}`,
   draftTooLarge: "This message is over 16,384 bytes. Shorten it to send.",
   send: "Send",
@@ -309,8 +308,8 @@ export const messagesMessages = {
         return "The delivery state could not be fully refreshed.";
     }
   },
-  deliveryRefreshFailed:
-    "Messages without a confirmed receipt show no tick until it works.",
+  deliveryRefreshFailed: (time: string) => `Delivery ticks couldn't refresh · tried ${time}`,
+  deliveryRefreshRetrying: "Refreshing delivery ticks…",
   retryDeliveryFacts: "Try again",
   retryDelivery: "Retry delivery",
   retryRequested: "Retry requested.",

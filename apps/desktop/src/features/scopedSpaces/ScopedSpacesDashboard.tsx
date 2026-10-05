@@ -1,7 +1,8 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
 import { Link2, Plus, RotateCcw, Volume2 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Link } from "react-router";
+import { useStore } from "zustand";
 
 import { buildSpaceRoute, productLocationState } from "../../app/router/routeDescriptors";
 import { NavSlot, StageHeaderSlot } from "../../app/shell/RegionSlots";
@@ -19,7 +20,8 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
-import { useSpaceArt } from "../../state/appearance/spaceArtStore";
+import { defaultSpacePlace, useSpaceArt } from "../../state/appearance/spaceArtStore";
+import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { usePlaceArt } from "../../shared/ui/art/usePlaceArt";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
@@ -136,12 +138,12 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
         {ordered.map((space) => <DashboardSpaceCard key={space.spaceId} accountId={accountId} space={space}
           contacts={contacts} localName={localName} voice={voice} loading={loading} />)}
         <li data-scope="spaces-dashboard" data-part="action-cell" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-action-cell">
-          <div data-scope="spaces-dashboard" data-part="action-card" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-action-card">
+          <DashboardActionCard artSeed="create-space">
             <HubButton type="button" variant="secondary" icon={<Plus />} onClick={onCreate}>{text.createSpace}</HubButton>
-          </div>
-          <div data-scope="spaces-dashboard" data-part="action-card" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-action-card">
+          </DashboardActionCard>
+          <DashboardActionCard artSeed="join-space">
             <HubButton type="button" variant="secondary" icon={<Link2 />} onClick={onJoin}>{text.joinWithLink}</HubButton>
-          </div>
+          </DashboardActionCard>
         </li>
       </ul>
       <div data-scope="spaces-dashboard" data-part="voice-feedback" role="status" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-voice-feedback">
@@ -149,6 +151,20 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
       </div>
     </section>
   </>;
+}
+
+/** Create and Join: one button each over a picture from the look's own backdrop catalog. */
+function DashboardActionCard({ artSeed, children }: { artSeed: string; children: ReactNode }) {
+  const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
+  const art = usePlaceArt({ place: defaultSpacePlace(artSeed, look), kind: "thumb", size: 256 });
+  return (
+    <div data-scope="spaces-dashboard" data-part="action-card" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-action-card">
+      <span data-scope="spaces-dashboard" data-part="banner" aria-hidden="true" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-banner">
+        {art.status === "url" && <img src={art.url} loading="lazy" decoding="async" alt="" draggable={false} />}
+      </span>
+      {children}
+    </div>
+  );
 }
 
 function DashboardSpaceCard({ accountId, space, contacts, localName, voice, loading }: {

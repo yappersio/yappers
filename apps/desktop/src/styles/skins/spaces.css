@@ -940,25 +940,6 @@
     backdrop-filter: blur(18px) saturate(1.6);
   }
 
-  .hub-scope-channel-header.hub-part-place {
-    position: relative;
-    display: block;
-    flex: none;
-    inline-size: 176px;
-    block-size: 48px;
-    overflow: hidden;
-    border-radius: var(--hub-radius-pill);
-    background: var(--lens-window-sky, var(--hub-surface-sunken));
-    box-shadow: var(--lens-window-ring, var(--hub-surface-selected-edge));
-  }
-
-  .hub-scope-channel-header.hub-part-place > img {
-    display: block;
-    inline-size: 100%;
-    block-size: 100%;
-    object-fit: cover;
-  }
-
   .hub-scope-channel-header.hub-part-heading {
     gap: 3px;
   }
@@ -1063,7 +1044,7 @@
     }
 
     /* .msgs: 104 px under the history, kept above the composer's live height */
-    &.hub-scope-space-channel.hub-part-root {
+    &:is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
       --space-composer-growth: max(0px, calc(var(--space-composer-block, 72px) - 72px));
       --space-history-end: calc(104px + var(--space-composer-growth));
     }
@@ -1529,7 +1510,7 @@
 
     /* .msgs: 104 px under the history, kept above the composer's live height; fades 26 px at the top and behind the
      * composer */
-    &.hub-scope-space-channel.hub-part-root {
+    &:is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
       --space-composer-growth: max(0px, calc(var(--space-composer-block, 70px) - 70px));
       --space-history-end: calc(104px + var(--space-composer-growth));
     }
@@ -2437,15 +2418,6 @@
     text-transform: inherit;
   }
 
-  .hub-scope-channel-list.hub-part-category-number {
-    display: inline;
-  }
-
-  .hub-scope-channel-list.hub-part-category-rule {
-    color: var(--hub-accent);
-    white-space: pre;
-  }
-
   .hub-scope-channel-list.hub-part-category-name {
     color: var(--hub-text-secondary);
   }
@@ -2745,14 +2717,17 @@
       white-space: nowrap;
     }
 
-    /* The state in words on the newest message only (#mLast) */
+    /* The state in words on the newest message only (#mLast), and only where the tick runs on in
+       the text's line: the end column (a message of files only) has room for the tick alone. */
     .hub-scope-timeline.hub-part-item:last-child
       .hub-scope-message-row.hub-part-row:last-child
+      .hub-scope-message-row.hub-part-meta[data-placement="inline"]
       .hub-scope-space-message.hub-part-tick-label {
       display: inline;
     }
 
     .hub-scope-space-message.hub-part-tick-label {
+      white-space: nowrap;
       font: 500 9px/1 var(--hub-font-mono);
       letter-spacing: 0.12em;
       text-transform: uppercase;
@@ -3200,10 +3175,6 @@
 
   .hub-scope-space-search-field.hub-part-root[data-state="closed"]
     .hub-scope-space-search-field.hub-part-placeholder {
-    display: none;
-  }
-
-  .hub-exp-lens .hub-scope-channel-header.hub-part-place {
     display: none;
   }
 }

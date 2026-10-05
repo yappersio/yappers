@@ -15,6 +15,7 @@ import {
   type ProfileSnapshot,
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import { useNetworkPhase } from "../../shared/network/useNetworkPhase";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
@@ -76,6 +77,9 @@ export function PeopleLibrary({
   const confirm = useConfirm();
   const memberNames = useKnownMemberNames();
   const library = useMemo(() => buildPeopleLibrary(contacts, query), [contacts, query]);
+  const network = useNetworkPhase();
+  // The long invite prepares itself once the network runs; a failure leaves Retry to the reader.
+  const [inviteAttempted, setInviteAttempted] = useState(false);
   const friendInviteProposal = isFriendInvite(query.trim());
   const friendInviteActionAvailable = friendInviteProposal && profile !== null;
 
@@ -98,6 +102,12 @@ export function PeopleLibrary({
   useEffect(() => {
     peopleSessionStore.getState().reconcileRelationship(accountId, contacts);
   }, [accountId, contacts]);
+
+  useEffect(() => {
+    if (friendInvite !== null || inviteAttempted || network !== "ready") return;
+    setInviteAttempted(true);
+    void prepareInvite();
+  }, [friendInvite, inviteAttempted, network]);
 
   async function prepareInvite() {
     if (preparingInvite) return;
@@ -216,7 +226,7 @@ export function PeopleLibrary({
         onSelectCollection={setCollection}
         onAddFriend={openAddFriend}
         onPrepareInvite={() => void prepareInvite()}
-        preparingInvite={preparingInvite}
+        preparingInvite={preparingInvite || (friendInvite === null && !inviteAttempted)}
       />
       <PeopleList
         accountId={accountId}
@@ -250,6 +260,7 @@ export function PeopleLibrary({
           onAction={(contact, action) => void runRelationshipAction(contact, action)}
           onBlock={openBlockContact}
           onUnblock={requestUnblock}
+          onRemoveFriend={requestRemoveFriend}
         />
       </ContextSlot>
     </>
@@ -263,6 +274,7 @@ function PeopleContext({
   onAction,
   onBlock,
   onUnblock,
+  onRemoveFriend,
 }: {
   accountId: string;
   shown: ContactSnapshot | null;
@@ -270,6 +282,7 @@ function PeopleContext({
   onAction(contact: ContactSnapshot, action: "accept" | "ignore"): void;
   onBlock(contact: ContactSnapshot): void;
   onUnblock(contact: ContactSnapshot): void;
+  onRemoveFriend(contact: ContactSnapshot): void;
 }) {
   const { messages } = useI18n();
   const ContextCard = useDecor("ContextCard");
@@ -319,6 +332,7 @@ function PeopleContext({
           onAction={onAction}
           onBlock={onBlock}
           onUnblock={onUnblock}
+          onRemoveFriend={onRemoveFriend}
         />
       )}
     </div>

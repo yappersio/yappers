@@ -36,7 +36,7 @@ describe("Lens top-centre Dock", () => {
     expect(declarations('[data-layout="lens"] .hub-scope-switcher.hub-part-list')).toMatchObject({
       flex: "1 1 0", height: "100%", "justify-content": "safe center",
     });
-    expect(declarations('[data-layout="lens"] .hub-scope-search-pill.hub-part-root').flex).toBe("0 0 clamp(128px, 10vw, 176px)");
+    expect(declarations('[data-layout="lens"] .hub-scope-search-pill.hub-part-root').flex).toBe("0 0 clamp(184px, 14vw, 224px)");
     expect(declarations(".hub-scope-lens-band.hub-part-start").width).toBe("auto");
     expect(declarations(".hub-scope-lens-band.hub-part-end")["min-width"]).toBe("0");
   });

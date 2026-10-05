@@ -69,11 +69,6 @@
     text-transform: uppercase;
   }
 
-  .hub-scope-word-filter.hub-part-group-title::before {
-    content: "// " / "";
-    color: var(--hub-accent);
-  }
-
   .hub-scope-word-filter.hub-part-chip {
     border-radius: 0;
     background: transparent;

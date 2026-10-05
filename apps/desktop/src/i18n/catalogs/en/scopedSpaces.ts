@@ -359,8 +359,8 @@ export const scopedSpacesMessages = {
   joinWithLinkTitle: "Join a Space",
   joinPreviewInviteOnly: "This Space requires a personal invitation.",
   joinLinkRequired: "Enter an invite code or paste a link.",
-  joinDisplayNameLabel: "Display name",
-  joinDisplayNameHint: "Shown to the owner if this link needs approval. Optional.",
+  joinDisplayNameLabel: "Name for the owner",
+  joinDisplayNameHint: "Shown only if joining needs the owner's approval.",
   join: "Join",
   joining: "Joining…",
   joinRequestPending: "Your request was sent. When it is approved, press Check approval to join.",
@@ -445,7 +445,6 @@ export const scopedSpacesMessages = {
   optional: "Optional",
   channelActions: (channelName: string) => `Actions for #${channelName}`,
   moveFailed: (channelName: string) => `Couldn't move #${channelName}`,
-  channelKicker: (ordinal: string) => `CH ${ordinal}`,
   privateLabel: "Private",
   readOnlyLabel: "Read only",
   timelineDegradedTitle: "Couldn't refresh this channel",
@@ -536,7 +535,6 @@ export const scopedSpacesMessages = {
   channelE2eeTooltip: "Messages in this channel are end-to-end encrypted",
   composerE2eeTooltip: "Messages are end-to-end encrypted and stored on your devices first",
   composerE2eeBandDetail: "delivered peer to peer",
-  composerE2eeFooterDetail: "Kept on your devices, synced peer to peer",
 
   errorMessage: (code: string | null): string => {
     const platformVaultError = code === null ? null : platformVaultErrorMessage(code);

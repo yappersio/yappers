@@ -132,9 +132,9 @@ export function personRowIntent(
  * One People collection's rows (design-system 10.11): avatar, name (with a
  * short id suffix for duplicate names), about, and Message / Accept / a
  * "More" menu (Ignore, Block; Unblock in the Blocked collection); the same
- * actions as a context menu. A click,
- * Enter or Space selects a row (`personRowIntent`); pointer and focus only
- * preview it. Up to `LIST_ANIMATE_MAX` rows render in flow and share one
+ * actions as a context menu. A click or Enter on a friend's row opens the
+ * conversation; otherwise a click, Enter or Space selects a row
+ * (`personRowIntent`); pointer and focus only preview it. Up to `LIST_ANIMATE_MAX` rows render in flow and share one
  * hover highlight that slides from row to row; above that the rows
  * window through `@tanstack/react-virtual` over the stage's scrolling area
  * and nothing animates (the 500-member mandate).
@@ -267,6 +267,12 @@ export function ContactSection({
 
   function onRowKeyDown(event: KeyboardEvent<HTMLElement>, contact: ContactSnapshot, index: number) {
     if (event.defaultPrevented || event.target !== event.currentTarget) return;
+    if (event.key === "Enter" && opensConversation(contact)) {
+      event.preventDefault();
+      event.stopPropagation();
+      onMessage?.(contact);
+      return;
+    }
     const intent = personRowIntent(event.key, contact.accountId, selectedContactId);
     if (intent === null) return;
     if (intent.kind === "select") {
@@ -290,9 +296,18 @@ export function ContactSection({
     );
   }
 
+  /** A friend's row opens the conversation (click or Enter); Space still pins their card. */
+  function opensConversation(contact: ContactSnapshot): boolean {
+    return contact.state === "accepted" && onMessage !== undefined;
+  }
+
   function onRowClick(event: MouseEvent<HTMLElement>, contact: ContactSnapshot) {
     // The row's own buttons act on their own.
     if (event.target instanceof Element && event.target.closest("button") !== null) return;
+    if (opensConversation(contact)) {
+      onMessage?.(contact);
+      return;
+    }
     onSelect(selectedContactId === contact.accountId ? null : contact.accountId);
   }
 

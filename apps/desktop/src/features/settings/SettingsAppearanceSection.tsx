@@ -137,13 +137,11 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
         <ExperiencePicker variant="settings" labelledBy={titleId} ref={pickerRef} />
       </SettingsGroup>
 
-      <SettingsGroup>
-        <SettingsRow label={text.homePlace} description={text.homePlaceDescription}>
-          <BackdropPicker key={`${accountId}:${look}`} seed={accountId} look={look} legend={text.homePlace} value={displayedHome}
-            onValueIntent={(key)=>{if(homeScope.current!==scope)return;const intent={accountId,look,key};homeIntentRef.current=intent;setHomeIntent(intent);}}
-            onValueChange={(key)=>{if(homeScope.current===scope&&homeIntentRef.current?.accountId===accountId&&homeIntentRef.current.look===look&&homeIntentRef.current.key===key)persistHomeIntent();}}/>
-
-        </SettingsRow>
+      {/* The picker spans the group: its legend names it, the group's description says what it is. */}
+      <SettingsGroup description={text.homePlaceDescription}>
+        <BackdropPicker key={`${accountId}:${look}`} seed={accountId} look={look} legend={text.homePlace} value={displayedHome}
+          onValueIntent={(key)=>{if(homeScope.current!==scope)return;const intent={accountId,look,key};homeIntentRef.current=intent;setHomeIntent(intent);}}
+          onValueChange={(key)=>{if(homeScope.current===scope&&homeIntentRef.current?.accountId===accountId&&homeIntentRef.current.look===look&&homeIntentRef.current.key===key)persistHomeIntent();}}/>
       </SettingsGroup>
 
       <SettingsGroup title={text.renderingTitle}>

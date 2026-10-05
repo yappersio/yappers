@@ -23,6 +23,7 @@ import type { PlaceRef } from "../../state/appearance/spaceArtStore";
 import { userTextLang } from "../../shared/theme/userTextLang";
 import { placeOfSpace } from "../../app/shell/spaceTravel";
 import { usePlaceArt } from "../../shared/ui/art/usePlaceArt";
+import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
@@ -224,6 +225,17 @@ function HomeSyncingSpaceRow({
   );
 }
 
+/** A friend's presence at the row's end: a dot named by its label; nothing while unknown. */
+function HomePersonPresence({ shown }: { shown: { label: string; dot: "online" | "offline" | null } }) {
+  if (shown.dot === null) return null;
+  return (
+    <span data-scope="home-nav" data-part="presence" data-presence={shown.dot} role="img"
+      aria-label={shown.label} title={shown.label}
+      className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-presence"
+    />
+  );
+}
+
 function HomePeopleSection({
   accountId,
   contacts,
@@ -235,6 +247,7 @@ function HomePeopleSection({
   const text = messages.home;
   const document = useUiLayoutStore((state) => state.document);
   const peerTravel = usePeerTravel();
+  const presenceOf = usePersonPresenceLookup(accountId);
   const entries = useMemo(() => {
     const collator = new Intl.Collator(localeTag, { sensitivity: "base" });
     const pinned = pinnedContactIds(document);
@@ -306,6 +319,7 @@ function HomePeopleSection({
                     {entry.name}
                   </span>
                 </span>
+                <HomePersonPresence shown={presenceOf(entry.contact.accountId)} />
               </Link>
             </li>
           ))}

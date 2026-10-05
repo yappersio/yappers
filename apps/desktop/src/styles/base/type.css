@@ -174,7 +174,8 @@ body {
 [data-truncate][data-type="badge"],
 [data-truncate][data-type="kicker"],
 [data-truncate][data-type="brand"],
-.hub-exp-relay [data-truncate][data-type="button"] {
+.hub-exp-relay [data-truncate][data-type="button"],
+.hub-scope-search-pill.hub-part-placeholder[data-truncate] {
   padding-block: 0.14em;
   margin-block: -0.14em;
 }

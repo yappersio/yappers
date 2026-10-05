@@ -162,6 +162,15 @@
     background: var(--hub-bg-window);
   }
 
+  /* The world: the current place's picture, full bleed under the panels (owner, 2026-10-05). */
+  .hub-scope-world.hub-part-picture {
+    position: absolute;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    object-fit: cover;
+  }
+
   /* `.sheet`: one white card around the stage and the context column. */
   .hub-scope-lens-sheet.hub-part-root {
     grid-area: sheet;
@@ -207,10 +216,11 @@
   /* ---------------------------------------------------------------------------------------- */
   /* The title band keeps natural side groups; Dock fills the centre beside compact search. */
 
+  /* The band is the frame's top plate over the world, as the nav is its side plate. */
   [data-layout="lens"] > .hub-scope-shell.hub-part-titlebar {
     gap: var(--hub-space-2);
     padding-inline-start: 0;
-    background: none;
+    background: var(--hub-chrome-bg);
   }
 
   .hub-scope-lens-band.hub-part-start {
@@ -340,7 +350,8 @@
 
   /* Compact search stays at the centre group's edge; its accessible name remains complete. */
   [data-layout="lens"] .hub-scope-search-pill.hub-part-root {
-    flex: 0 0 clamp(128px, 10vw, 176px);
+    /* Wide enough that the placeholder's first word always shows beside the shortcut. */
+    flex: 0 0 clamp(184px, 14vw, 224px);
     gap: 9px;
     min-width: 0;
     height: 30px;
@@ -1199,7 +1210,7 @@
     height: 100%;
   }
 
-  /* The Home hero: a pill aperture, 200 px tall, radius 100; the greeting under it on the sheet. */
+  /* The Home hero: the greeting on the sheet. */
   .hub-scope-home-hero.hub-part-root {
     gap: var(--hub-space-4);
     min-height: 0;
@@ -1209,15 +1220,6 @@
 
   .hub-scope-home-hero.hub-part-content {
     padding: 0 var(--hub-space-3);
-  }
-
-  .hub-scope-home-hero.hub-part-art {
-    position: relative;
-    height: 200px;
-    overflow: hidden;
-    border-radius: 100px;
-    background: var(--lens-window-sky);
-    box-shadow: var(--lens-window-ring);
   }
 
   /* The onboarding lens: 520 px at (0.70 W, 0.50 H); 400 px at (0.74 W, 0.50 H) in small windows. */

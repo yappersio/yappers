@@ -337,9 +337,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   joinWithLinkTitle: "Bir Space'e katıl",
   joinPreviewInviteOnly: "Bu Space için kişisel davet gerekir.",
   joinLinkRequired: "Bir davet kodu gir ya da bir bağlantı yapıştır.",
-  joinDisplayNameLabel: "Görünen ad",
-  joinDisplayNameHint:
-    "Bu bağlantı onay gerektiriyorsa sahibine gösterilir. İsteğe bağlı.",
+  joinDisplayNameLabel: "Sahibine görünecek ad",
+  joinDisplayNameHint: "Yalnızca katılım sahibin onayını gerektirirse gösterilir.",
   join: "Katıl",
   joining: "Katılınıyor…",
   joinRequestPending: "İsteğin gönderildi. Onaylandığında katılmak için Onayı kontrol et'e bas.",
@@ -426,7 +425,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   optional: "İsteğe bağlı",
   channelActions: (channelName: string) => `#${channelName} işlemleri`,
   moveFailed: (channelName: string) => `#${channelName} taşınamadı`,
-  channelKicker: (ordinal: string) => `KN ${ordinal}`,
   privateLabel: "Özel",
   readOnlyLabel: "Salt okunur",
   timelineDegradedTitle: "Bu kanal yenilenemedi",
@@ -513,7 +511,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   channelE2eeTooltip: "Bu kanaldaki mesajlar uçtan uca şifreli",
   composerE2eeTooltip: "Mesajlar uçtan uca şifreli ve önce senin cihazlarında saklanır",
   composerE2eeBandDetail: "eşten eşe iletilir",
-  composerE2eeFooterDetail: "Cihazlarında tutulur, eşten eşe eşitlenir",
 
   errorMessage: (code: string | null): string => {
     const platformVaultError = code === null ? null : platformVaultErrorMessage(code);

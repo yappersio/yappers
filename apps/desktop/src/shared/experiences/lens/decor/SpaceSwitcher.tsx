@@ -172,11 +172,23 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
   }
 }
 
-function glide(element: HTMLElement, dx: number): void {
-  element.animate([{ transform: `translateX(${dx}px)` }, { transform: "translateX(0)" }], {
+function glide(element: HTMLElement, dx: number, axis: "X" | "Y" = "X"): void {
+  element.animate([{ transform: `translate${axis}(${dx}px)` }, { transform: `translate${axis}(0)` }], {
     duration: LENS_SPRING_MS,
     easing: LENS_SPRING,
   });
+}
+
+/** One lens and the row's gap (styles/skins/shell-lens.css): how far a folder's opening moves the rest. */
+const FOLDER_STEP = LENS_PX + 8;
+/** The lenses of an opening folder arrive one after another, this far apart. */
+const FOLDER_STAGGER_MS = 28;
+
+/** The Spaces shown out of folders, by item id, with the folder each sits in. */
+function openFolderSpaces(items: SpaceSwitcherProps["items"]): ReadonlyMap<string, string> {
+  const open = new Map<string, string>();
+  for (const item of items) if (item.kind === "space" && item.folderId !== null) open.set(item.id, item.folderId);
+  return open;
 }
 
 export function SpaceSwitcher(props: SpaceSwitcherProps) {
@@ -222,6 +234,51 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
       }
     }
   }, [currentIndex, reduced]);
+
+  // A folder that opens grows its lenses in place (scale and opacity, one after another) while
+  // the lenses after it glide aside; one that closes lets the lenses after it glide back. Only
+  // transform and opacity move, the offsets come from indices, and nothing moves under reduced
+  // motion or a portal.
+  const shownFolderSpaces = useRef(openFolderSpaces(items));
+  useLayoutEffect(() => {
+    const before = shownFolderSpaces.current;
+    const now = openFolderSpaces(items);
+    shownFolderSpaces.current = now;
+    const element = list.current;
+    if (element === null || reduced || portalStore.getState().phase !== "idle") return;
+    const axis = orientation === "vertical" ? "Y" : "X";
+    const entries = [...element.querySelectorAll<HTMLElement>(':scope > [data-part="entry"][data-index]')];
+    const indexOf = (entryElement: HTMLElement) => Number(entryElement.dataset.index);
+    const opened = items.flatMap((item, index) => (now.has(item.id) && !before.has(item.id) ? [index] : []));
+    if (opened.length > 0) {
+      const first = opened[0];
+      for (const entryElement of entries) {
+        const index = indexOf(entryElement);
+        const order = opened.indexOf(index);
+        if (order >= 0) {
+          entryElement.animate([{ opacity: 0, transform: "scale(0.6)" }, { opacity: 1, transform: "none" }], {
+            duration: LENS_SPRING_MS,
+            delay: order * FOLDER_STAGGER_MS,
+            easing: LENS_SPRING,
+            fill: "backwards",
+          });
+        } else if (index > first) {
+          glide(entryElement, -opened.filter((openedIndex) => openedIndex < index).length * FOLDER_STEP, axis);
+        }
+      }
+    }
+    const closedFolders = new Map<string, number>();
+    for (const [id, folderId] of before) {
+      if (!now.has(id)) closedFolders.set(folderId, (closedFolders.get(folderId) ?? 0) + 1);
+    }
+    for (const [folderId, count] of closedFolders) {
+      const groupIndex = items.findIndex((item) => item.kind === "group" && item.folderId === folderId);
+      if (groupIndex < 0) continue;
+      for (const entryElement of entries) {
+        if (indexOf(entryElement) > groupIndex) glide(entryElement, count * FOLDER_STEP, axis);
+      }
+    }
+  }, [items, orientation, reduced]);
 
   const entry = (index: number) => (
     <li

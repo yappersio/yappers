@@ -177,7 +177,7 @@ export interface MembersDialect {
   /** Open Sky lists who is here and keeps the rest behind "Show all". */
   collapsible: boolean;
   action: "invite" | "find" | "close" | "none";
-  foot: "offline" | "facts" | "mesh" | "shelf" | "service" | "node";
+  foot: "offline" | "facts" | "mesh" | "shelf" | "service" | "none";
 }
 
 export const MEMBER_DIALECTS: Record<ExperienceId, MembersDialect> = {
@@ -186,7 +186,7 @@ export const MEMBER_DIALECTS: Record<ExperienceId, MembersDialect> = {
   horizon: { kind: "members", grouping: "presence", collapsible: false, action: "invite", foot: "mesh" },
   pixel: { kind: "members", grouping: "presence", collapsible: false, action: "close", foot: "shelf" },
   night: { kind: "peers", grouping: "path", collapsible: false, action: "close", foot: "service" },
-  relay: { kind: "peers", grouping: "presence", collapsible: false, action: "none", foot: "node" },
+  relay: { kind: "peers", grouping: "presence", collapsible: false, action: "none", foot: "none" },
 };
 
 /** Owner first, then Admins, then members holding a role, then the rest. */

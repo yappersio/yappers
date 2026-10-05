@@ -4,6 +4,7 @@ import {
   useMemo,
   useReducer,
   useRef,
+  useState,
   useSyncExternalStore,
   type RefObject,
 } from "react";
@@ -20,6 +21,7 @@ import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
+import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { keepShortCodeCaret } from "../shortCodes/keepShortCodeCaret";
 import { formatShortCodeInput, isInlineCodeError } from "../shortCodes/shortCode";
 
@@ -168,14 +170,27 @@ export function ScopedJoinWithLinkDialog({
     prefill={prefill} session={session} onClose={onClose} />;
 }
 
+/** The reader's own profile name, or empty while there is none. */
+function ownProfileName(): string {
+  const load = canonicalStore.getState().loadState;
+  return load.kind === "ready" && load.snapshot.account.state === "ready"
+    ? (load.snapshot.account.profile?.displayName ?? "")
+    : "";
+}
+
 function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
   accountId: string; prefill: string; session: InvitePreviewSession; onClose(): void;
 }) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
   const navigate = useNavigate();
-  const [state, dispatch] = useReducer(joinDialogReducer,
-    { ...JOIN_DIALOG_START, link: formatShortCodeInput(prefill, "space") });
+  // The name starts as the reader's own profile name: the owner sees who asks.
+  const [ownName] = useState(ownProfileName);
+  const [state, dispatch] = useReducer(joinDialogReducer, {
+    ...JOIN_DIALOG_START,
+    link: formatShortCodeInput(prefill, "space"),
+    displayName: ownName,
+  });
   const linkRef = useRef<HTMLTextAreaElement>(null);
   const start = formatShortCodeInput(prefill, "space");
 
@@ -206,7 +221,7 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
     <ScopedJoinDialogView
       open
       state={state}
-      dirty={!state.pending && (state.link !== start || state.displayName.length > 0)}
+      dirty={!state.pending && (state.link !== start || state.displayName !== ownName)}
       linkRef={linkRef}
       preview={preview}
       network={network}

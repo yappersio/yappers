@@ -326,6 +326,7 @@
 
 .hub-exp-sky .hub-scope-voice-stage-bar [data-voice-part="bar-leave"]:hover {
   background: var(--hub-danger-fill-hover);
+  color: var(--hub-danger-fill-hover-fg);
 }
 
 .hub-exp-sky .hub-scope-voice-stage-bar [data-toolbar-item="leave"] {
@@ -2903,7 +2904,7 @@
 
 .hub-exp-relay .hub-scope-voice-stage.hub-part-kicker-sep::before,
 .hub-exp-relay .hub-scope-voice-session.hub-part-kicker-sep::before {
-  content: "//" / "";
+  content: "\00b7" / "";
   color: var(--hub-accent);
 }
 
@@ -3360,7 +3361,7 @@
 .hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-codec::before,
 .hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-links::before,
 .hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-ns::before {
-  content: "//" / "";
+  content: "\00b7" / "";
   color: var(--hub-accent);
 }
 

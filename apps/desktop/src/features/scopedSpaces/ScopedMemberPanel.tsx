@@ -7,13 +7,12 @@ import { useStore } from "zustand";
 import { useSpacePresence } from "../../app/shell/spacePresence";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
-import type { ScopedSpaceMember, ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
+import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { useDecor } from "../../shared/theme/decorSlots";
 import type { ExperienceId } from "../../shared/theme/experiences";
 import { userTextLang } from "../../shared/theme/userTextLang";
-import { spaceCodes } from "../../shared/ui/art/spaceCode";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
@@ -412,7 +411,6 @@ export function ScopedMemberPanel({
         <MembersFoot
           dialect={dialect}
           spaceId={spaceId}
-          spaces={spaces}
           views={views}
           tally={tally}
           collapsed={collapsed}
@@ -426,14 +424,14 @@ export function ScopedMemberPanel({
   );
 }
 
-/** Relay's kicker above the title: "SPACE // <name>". */
+/** Relay's kicker above the title: "SPACE, a middle dot, <name>". */
 function SpaceKicker({ name }: { name: string }) {
   const { messages } = useI18n();
   return (
     <p data-scope="space-members" data-part="kicker" aria-hidden="true" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-kicker">
       <span>{messages.spaceAdmin.spaceKicker}</span>
       <span data-scope="space-members" data-part="kicker-sep" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-kicker-sep">
-        //
+        {"\u00b7"}
       </span>
       <span lang={userTextLang(name)}>{name}</span>
     </p>
@@ -569,7 +567,6 @@ function PeersMap({ views, tally }: { views: readonly MemberView[]; tally: Membe
 function MembersFoot({
   dialect,
   spaceId,
-  spaces,
   views,
   tally,
   collapsed,
@@ -579,7 +576,6 @@ function MembersFoot({
 }: {
   dialect: MembersDialect;
   spaceId: string;
-  spaces: readonly ScopedSpaceSummary[] | null;
   views: readonly MemberView[];
   tally: MemberTally;
   collapsed: boolean;
@@ -654,8 +650,8 @@ function MembersFoot({
       );
     case "service":
       return <ServiceFoot />;
-    case "node":
-      return <NodeFoot spaceId={spaceId} spaces={spaces} />;
+    case "none":
+      return null;
   }
 }
 
@@ -690,48 +686,6 @@ function ServiceFoot() {
   return (
     <footer data-scope="space-members" data-part="foot" data-foot="service" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-foot">
       <ContextCard network={summary} voiceLinks={null} devices={devices} />
-    </footer>
-  );
-}
-
-/** Relay's foot: the Space's code and this device's node, with the seeded barcode. */
-function NodeFoot({ spaceId, spaces }: { spaceId: string; spaces: readonly ScopedSpaceSummary[] | null }) {
-  const { messages } = useI18n();
-  const Texture = useDecor("Texture");
-  const deviceId = useCanonicalStore((state) =>
-    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
-      ? state.loadState.snapshot.account.deviceId
-      : null,
-  );
-  const code = useMemo(
-    () =>
-      spaces === null
-        ? null
-        : (spaceCodes(spaces.map((space) => ({ id: space.spaceId, name: space.name }))).get(spaceId) ?? null),
-    [spaceId, spaces],
-  );
-  return (
-    <footer data-scope="space-members" data-part="foot" data-foot="node" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-foot">
-      <span data-scope="space-members" data-part="foot-node" data-numeric="" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-foot-node">
-        <span lang="en">{messages.spaceAdmin.relayBrand}</span>
-        {code !== null && (
-          <>
-            <span data-scope="space-members" data-part="kicker-sep" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-kicker-sep">
-              //
-            </span>
-            <span>{code}</span>
-          </>
-        )}
-        {deviceId !== null && (
-          <>
-            <span data-scope="space-members" data-part="kicker-sep" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-kicker-sep">
-              //
-            </span>
-            <span>{messages.voice.nodeLabel(voiceDeviceCode(deviceId))}</span>
-          </>
-        )}
-      </span>
-      <Texture kind="barcode" seed={`space-${spaceId}`} width={64} height={14} />
     </footer>
   );
 }

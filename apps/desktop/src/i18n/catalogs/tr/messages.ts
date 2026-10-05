@@ -257,7 +257,6 @@ export const messagesMessages: MessageCatalog["messages"] = {
   e2eeAbbreviation: "E2EE",
   composerE2eeTooltip: "Mesajlar uçtan uca şifreli ve önce senin cihazlarında saklanır",
   composerE2eeBandDetail: "önce senin cihazlarında saklanır",
-  composerE2eeFooterDetail: "Cihazlarında saklanır",
   byteCount: (count: string, limit: string) => `${count} / ${limit}`,
   draftTooLarge: "Bu mesaj 16.384 baytı aşıyor. Göndermek için kısalt.",
   send: "Gönder",
@@ -317,8 +316,8 @@ export const messagesMessages: MessageCatalog["messages"] = {
         return "İletim durumu tam yenilenemedi.";
     }
   },
-  deliveryRefreshFailed:
-    "Onaylı alındı bilgisi olmayan mesajlar, bu düzelene kadar işaretsiz görünür.",
+  deliveryRefreshFailed: (time: string) => `Teslim işaretleri yenilenemedi · ${time} denendi`,
+  deliveryRefreshRetrying: "Teslim işaretleri yenileniyor…",
   retryDeliveryFacts: "Yeniden dene",
   retryDelivery: "Tekrar dene",
   retryRequested: "Yeniden deneme istendi.",

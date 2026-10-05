@@ -41,6 +41,7 @@ import {
   type ScopedLocalStanding,
 } from "./scopedRoleModel";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
+import { openPersonProfile } from "../profile/PersonProfileModal";
 
 /** What every row of one panel shares: the Space, the reader's standing and the calls rows make. */
 export interface MemberRowContext {
@@ -151,7 +152,13 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
   }
 
   function openMenuFromKeyboard(event: KeyboardEvent<HTMLElement>) {
-    if (items.length === 0 || event.target !== event.currentTarget) return;
+    if (event.target !== event.currentTarget) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      openPersonProfile(view.accountId);
+      return;
+    }
+    if (items.length === 0) return;
     if (!opensContextMenu(event.key, event.shiftKey)) return;
     event.preventDefault();
     const rect = event.currentTarget.getBoundingClientRect();
@@ -174,6 +181,12 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
         data-has-role-chips={tag !== null || view.roles.length > 0 ? "" : undefined}
         onContextMenu={openMenuFromPointer}
         onKeyDown={openMenuFromKeyboard}
+        onClick={(event) => {
+          // The row's own buttons (More, the extra roles) act on their own.
+          if (event.target instanceof Element && event.target.closest("button") !== null) return;
+          openPersonProfile(view.accountId);
+        }}
+        data-focus-origin="person-profile-trigger"
         style={
           offset === undefined
             ? { height }

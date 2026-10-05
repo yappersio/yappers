@@ -1,5 +1,5 @@
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
-import { Ban, Eraser, X } from "lucide-react";
+import { Ban, Eraser, UserMinus, X } from "lucide-react";
 import { useNavigate } from "react-router";
 
 import { blockContact, type AppSnapshot, type ContactSnapshot } from "../../bridge/backend";
@@ -15,6 +15,7 @@ import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { ProfileSummary } from "../profile/ProfileSummary";
+import { isContactFriend, removeFriendRequest, runRemoveFriend } from "../people/removeFriend";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { endPersonCallsAfter, personCallLinesNow } from "../calls/callImpact";
 import { markConversationClearOpener } from "./ClearConversationModal";
@@ -30,7 +31,8 @@ import {
  * (never presence), their account id to copy, the relationship, and this
  * device's local controls: clear this device's copy (type-to-confirm) and
  * block (confirmation, D8). A contact that is no longer accepted shows the
- * unavailable state.
+ * unavailable state. Remove friend asks first (`removeFriend.ts`) and, like block, leaves for
+ * People once confirmed.
  */
 export function ConversationProfileDrawer({
   accountId,
@@ -130,6 +132,26 @@ export function ConversationProfileDrawer({
     });
   }
 
+  async function removeFriend() {
+    const people = messages.people;
+    const answer = await confirm(
+      removeFriendRequest(
+        current.accountId,
+        name,
+        people,
+        () => runRemoveFriend(current.accountId, onSnapshot, people),
+        () => isContactFriend(current.accountId),
+        personCallLinesNow(messages.calls, name, current.accountId, false),
+      ),
+    );
+    if (answer.status !== "confirmed") return;
+    onClose?.();
+    void navigate(productRoutePaths.people, {
+      replace: true,
+      state: productLocationState(accountId),
+    });
+  }
+
   return (
     <section
       data-scope="messages-profile"
@@ -221,6 +243,16 @@ export function ConversationProfileDrawer({
           }}
         >
           {text.clearThisDeviceEllipsis}
+        </HubButton>
+        <HubButton
+          type="button"
+          variant="quiet"
+          size="sm"
+          icon={<UserMinus aria-hidden="true" />}
+          data-tone="danger"
+          onClick={() => void removeFriend()}
+        >
+          {messages.people.removeFriend}
         </HubButton>
         {current.canBlock && (
           <HubButton

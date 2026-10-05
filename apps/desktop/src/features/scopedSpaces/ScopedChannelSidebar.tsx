@@ -303,10 +303,6 @@ export function ScopedChannelSidebar({
                 }}
                 trigger={
                   <span data-scope="channel-list" data-part="category-label" data-type="section-label" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category-label">
-                    <span data-scope="channel-list" data-part="category-number" data-numeric="" aria-hidden="true" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category-number">
-                      {String(index + 1).padStart(2, "0")}
-                      <span data-scope="channel-list" data-part="category-rule" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category-rule">{" // "}</span>
-                    </span>
                     <span data-scope="channel-list" data-part="category-name" lang={userTextLang(name)} className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category-name">
                       {name}
                     </span>

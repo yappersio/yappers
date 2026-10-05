@@ -1,7 +1,6 @@
 // Aperture's decor kit (design-system 2.7, 4.3), loaded lazily by the
-// manifest. Slots Aperture does not override keep their defaults: the world
-// backdrop (none: the frame colour is the world), the channel list
-// decoration, the frame and texture (none) and the context card (none).
+// manifest. Slots Aperture does not override keep their defaults: the channel
+// list decoration, the frame and texture (none) and the context card (none).
 
 import type { DecorKit } from "../../../theme/decorSlots";
 import { ArrivalEffect } from "./ArrivalEffect";
@@ -18,6 +17,7 @@ import { SpaceSwitcher } from "./SpaceSwitcher";
 import { SpeakingRing } from "./SpeakingRing";
 import { VoiceStageDecor } from "./VoiceStageDecor";
 import { Wordmark } from "./Wordmark";
+import { WorldBackdrop } from "./WorldBackdrop";
 
 export const lensDecor: DecorKit = {
   ShellLayout,
@@ -34,4 +34,5 @@ export const lensDecor: DecorKit = {
   EmptyArt,
   OnboardingStage,
   HomeHero,
+  WorldBackdrop,
 };

@@ -68,24 +68,13 @@
   }
 }
 
-/* Relay: black plates with a hairline and the chamfered corner; the panels are numbered
-   sections ("01 // FRIEND CODE"), as the concept numbers the channel list's. */
+/* Relay: black plates with a hairline and the chamfered corner. */
 .hub-exp-relay {
-  .hub-scope-home.hub-part-panels {
-    counter-reset: relay-home-panel;
-  }
-
   .hub-scope-home-panel.hub-part-root {
-    counter-increment: relay-home-panel;
     border-radius: 0;
     background: var(--hub-surface-raised);
     /* The edge is the notched ring (styles/skins/relay-notch.css). */
     clip-path: polygon(0 0, calc(100% - var(--hub-cut-m)) 0, 100% var(--hub-cut-m), 100% 100%, 0 100%);
-  }
-
-  .hub-scope-home-panel.hub-part-title::before {
-    content: counter(relay-home-panel, decimal-leading-zero) " // " / "";
-    color: var(--hub-accent);
   }
 
   .hub-scope-home-panel.hub-part-icon {

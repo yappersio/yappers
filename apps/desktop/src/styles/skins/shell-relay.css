@@ -903,6 +903,9 @@
 
 .hub-exp-relay .hub-scope-relay-door.hub-part-action-label {
   min-width: 0;
+  /* The clip reaches past the 1.0 line, so descenders and Turkish marks are never cut. */
+  padding-block: 0.14em;
+  margin-block: -0.14em;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -1179,10 +1182,10 @@
   z-index: var(--hub-layer-local-overlay);
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
+  justify-content: flex-end;
 }
 
-/* The Space menu's plate chevron (`.place-actions button`), the node chip's neighbour. */
+/* The Space menu's plate chevron (`.place-actions button`) in the card's top corner. */
 .hub-exp-relay .hub-scope-space-header.hub-part-top .hub-scope-icon-button.hub-part-root {
   inline-size: 26px;
   block-size: 26px;
@@ -1194,25 +1197,6 @@
 .hub-exp-relay .hub-scope-space-header.hub-part-top .hub-scope-icon-button.hub-part-root:hover {
   background: var(--hub-accent);
   color: var(--hub-text-on-accent);
-}
-
-.hub-exp-relay :is(.hub-scope-space-header, .hub-scope-home-hero).hub-part-node {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 7px;
-  color: var(--hub-text-primary);
-  background: var(--relay-chip);
-  font: 500 9.5px/1 var(--hub-font-mono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  font-variant-ligatures: none;
-}
-
-.hub-exp-relay :is(.hub-scope-space-header, .hub-scope-home-hero).hub-part-node :is(i, b) {
-  color: var(--hub-accent);
-  font-style: normal;
-  font-weight: 500;
 }
 
 .hub-exp-relay .hub-scope-space-header.hub-part-bottom {
@@ -1782,13 +1766,6 @@
   inset: 0;
   background: var(--relay-scanlines);
   opacity: 0.3;
-}
-
-.hub-exp-relay .hub-scope-home-hero.hub-part-node {
-  position: absolute;
-  inset-block-start: 10px;
-  inset-inline-start: 10px;
-  z-index: var(--hub-layer-local-raised);
 }
 
 .hub-exp-relay .hub-scope-home-hero.hub-part-content {

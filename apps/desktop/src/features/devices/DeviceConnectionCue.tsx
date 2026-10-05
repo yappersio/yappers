@@ -5,7 +5,12 @@ import { useCurrentSession } from "../../state/session/currentSession";
 import { deviceConnectionView } from "./deviceConnectionModel";
 import { useDeviceConnections } from "./deviceConnectionStore";
 
+/** Whether a device is reachable, and when it was last seen; a removed device has no connection to show. */
 export function DeviceConnectionCue({ accountId, device }: { accountId: string; device: DeviceSnapshot }) {
+  return device.status === "revoked" ? null : <LiveDeviceConnectionCue accountId={accountId} device={device} />;
+}
+
+function LiveDeviceConnectionCue({ accountId, device }: { accountId: string; device: DeviceSnapshot }) {
   const { messages, localeTag } = useI18n();
   const session = useCurrentSession(), reading = useDeviceConnections(accountId);
   const now = Date.now();

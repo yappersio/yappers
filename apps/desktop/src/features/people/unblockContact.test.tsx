@@ -135,6 +135,7 @@ describe("the Unblock action", () => {
         onAction={() => undefined}
         onBlock={() => undefined}
         onUnblock={() => undefined}
+        onRemoveFriend={() => undefined}
       />,
     );
     expect(byRole(html, "button", "Unblock Yuki")).not.toBeNull();
@@ -150,6 +151,7 @@ describe("the Unblock action", () => {
         onAction={() => undefined}
         onBlock={() => undefined}
         onUnblock={() => undefined}
+        onRemoveFriend={() => undefined}
       />,
     );
     expect(byRole(html, "button", "Unblock")).not.toBeNull();

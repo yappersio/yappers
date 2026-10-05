@@ -100,6 +100,22 @@
   inset: 0;
 }
 
+/* Every look's world sits 10% darker under its 90% panels (owner, 2026-10-05), so the panels
+ * read on it; the shade never moves and takes no pointer. */
+.hub-scope-world.hub-part-root::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgb(0 0 0 / 0.1);
+  pointer-events: none;
+}
+
+@media (forced-colors: active) {
+  .hub-scope-world.hub-part-root::after {
+    content: none;
+  }
+}
+
 /* ---------------------------------------------------------------------- */
 /* Strip state tokens. The title strip and the window strip draw every state
  * (hover, pressed, current, the status pill's alarm states, badge rings) from

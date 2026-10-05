@@ -70,6 +70,7 @@ import { directReplyOf, isReplyKey } from "../composer/replyModel";
 import { composerReplies, useCanReply } from "../composer/replyStore";
 import { dmSendRetryable } from "./dmAttachmentModel";
 import { DmAttachmentView } from "./DmAttachmentView";
+import { openPersonProfile } from "../profile/PersonProfileModal";
 import { DmPendingFiles } from "./DmPendingFiles";
 import { MentionEnvironmentProvider } from "../messageBody/mentionEnvironment";
 import { DmReplyQuote } from "../messageBody/ReplyQuote";
@@ -280,6 +281,7 @@ export function MessageTimeline({
               dateTime: new Date(group.startedAtMs).toISOString(),
             }}
             own={group.own}
+            onOpenAuthor={() => openPersonProfile(seed)}
           >
             {group.messages.map((message) => (
               <DirectMessageRow

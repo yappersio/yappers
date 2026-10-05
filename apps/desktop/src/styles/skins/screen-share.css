@@ -55,12 +55,3 @@
     border-radius: 0;
   }
 }
-
-.hub-exp-relay {
-  /* Terminal: corners are cut, labels carry the slashes. */
-  .hub-scope-quality-fields.hub-part-label::before,
-  .hub-scope-go-live .hub-scope-choice-cards.hub-part-label::before {
-    content: "// " / "";
-    color: var(--hub-accent);
-  }
-}

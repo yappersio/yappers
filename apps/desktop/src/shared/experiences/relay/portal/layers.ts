@@ -588,13 +588,13 @@ function micro(size = 9.5): Style {
   };
 }
 
-/** A label with lime `//` separators. */
+/** A label with lime middle-dot separators. */
 function slashed(doc: Document, pieces: readonly (string | HTMLElement)[], style: Style): HTMLElement {
   const label = el(doc, "div", style);
   pieces.forEach((piece, index) => {
     if (index > 0) {
       const slash = el(doc, "span", { color: LIME });
-      slash.textContent = " // ";
+      slash.textContent = " \u00b7 ";
       label.append(slash);
     }
     label.append(typeof piece === "string" ? doc.createTextNode(piece) : piece);

@@ -86,11 +86,6 @@
     color: var(--hub-accent);
   }
 
-  .hub-scope-onboarding-card.hub-part-step-number::after {
-    content: " // " / "";
-    color: var(--hub-text-tertiary);
-  }
-
   /* ---- progress: the numbered tabs ---- */
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-root {
     gap: var(--hub-space-2);
@@ -113,14 +108,6 @@
 
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step[data-state="current"] {
     color: var(--hub-accent);
-  }
-
-  /* ---- fields: Fira caps labels after a lime "//" ---- */
-  .hub-scope-onboarding-card .hub-scope-field.hub-part-label::before {
-    content: "//" / "";
-    color: var(--hub-accent);
-    font: var(--hub-type-section-label);
-    letter-spacing: 0;
   }
 
   .hub-scope-onboarding-card .hub-scope-combobox.hub-part-input {

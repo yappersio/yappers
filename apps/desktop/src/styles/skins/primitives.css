@@ -440,7 +440,7 @@
     color: var(--hub-accent);
   }
 
-  /* The stepper reads "01 // 02 // 03": markers become step numbers. */
+  /* The stepper reads "01, 02, 03" with middle dots between: markers become step numbers. */
   .hub-scope-stepper.hub-part-root {
     counter-reset: hub-step;
   }
@@ -448,7 +448,7 @@
     counter-increment: hub-step;
   }
   .hub-scope-stepper.hub-part-step + .hub-part-step::before {
-    content: "//" / "";
+    content: "\00b7" / "";
     color: var(--hub-text-tertiary);
     font: var(--hub-type-micro);
   }
@@ -474,12 +474,7 @@
     border: 0;
     block-size: 6px;
     background: repeating-linear-gradient(-60deg, var(--hub-line-default) 0 1px, transparent 1px 6px);
-  }
-  .hub-scope-divider.hub-part-label::before {
-    content: "// " / "";
-    color: var(--hub-accent);
-  }
-  .hub-scope-progress.hub-part-track {
+  }  .hub-scope-progress.hub-part-track {
     block-size: 6px;
     mask-image: repeating-linear-gradient(
       to right,

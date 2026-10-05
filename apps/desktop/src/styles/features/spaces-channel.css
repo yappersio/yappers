@@ -138,10 +138,6 @@
   text-overflow: ellipsis;
 }
 
-.hub-scope-channel-list.hub-part-category-number {
-  display: none;
-}
-
 /* The rows follow their category at once (the disclosure's own inset is for prose). */
 .hub-scope-channel-list.hub-part-category > .hub-scope-disclosure > .hub-part-content
   > .hub-part-content-inner {
@@ -287,10 +283,6 @@
   min-width: 0;
   block-size: var(--hub-layout-header-h);
   padding: 0 var(--hub-space-3) 0 var(--hub-space-5);
-}
-
-.hub-scope-channel-header.hub-part-place {
-  display: none;
 }
 
 .hub-scope-channel-header.hub-part-heading {
@@ -950,6 +942,11 @@
   color: var(--hub-text-body);
 }
 
+/* Nothing typed yet: no reserved band between the field and the name (the live region stays). */
+.hub-scope-space-join.hub-part-preview:empty {
+  min-block-size: 0;
+}
+
 .hub-scope-space-join.hub-part-preview-icon {
   flex: 0 0 auto;
 }
@@ -1188,9 +1185,56 @@
 .hub-scope-spaces-dashboard.hub-part-card > article { display:flex;flex-direction:column;block-size:100%;min-block-size:0; }
 .hub-scope-spaces-dashboard.hub-part-action-cell { display:grid;grid-template-rows:repeat(2,minmax(0,1fr));gap:var(--hub-space-3); }
 .hub-scope-spaces-dashboard.hub-part-action-card { display:grid;place-items:center;min-block-size:0; }
-.hub-scope-spaces-dashboard.hub-part-banner { grid-area:1 / 1;display:block;block-size:7rem;overflow:hidden; }
-.hub-scope-spaces-dashboard.hub-part-banner > img { inline-size:100%;block-size:100%;object-fit:cover; }
-.hub-scope-spaces-dashboard.hub-part-identity { grid-area:1 / 1;align-self:end;position:relative;z-index:1;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:var(--hub-space-2);padding:var(--hub-space-2);background:var(--hub-surface-reading-solid); }
+.hub-scope-spaces-dashboard.hub-part-identity { display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:var(--hub-space-2);padding:var(--hub-space-2); }
+
+/* The Space's backdrop fills its whole card (and a picture from the look's catalog fills Create's
+ * and Join's) under a 50% dark scrim; the text over it reads light in every look. */
+.hub-scope-spaces-dashboard:is(.hub-part-card, .hub-part-action-card) {
+  position: relative;
+  isolation: isolate;
+}
+
+.hub-scope-spaces-dashboard.hub-part-banner {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  display: block;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.hub-scope-spaces-dashboard.hub-part-banner > img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
+.hub-scope-spaces-dashboard.hub-part-banner:has(> img)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgb(0 0 0 / 0.5);
+}
+
+.hub-scope-spaces-dashboard:is(.hub-part-card, .hub-part-action-card):has(.hub-part-banner > img) {
+  --hub-text-primary: #ffffff;
+  --hub-text-body: #ffffff;
+  --hub-text-secondary: rgb(255 255 255 / 0.84);
+  --hub-text-tertiary: rgb(255 255 255 / 0.7);
+  color: var(--hub-text-primary);
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.45);
+}
+
+.hub-scope-spaces-dashboard.hub-part-card:has(.hub-part-banner > img) .hub-scope-spaces-dashboard.hub-part-space-link {
+  background: none;
+}
+
+.hub-scope-spaces-dashboard.hub-part-card:has(.hub-part-banner > img)
+  .hub-scope-spaces-dashboard.hub-part-voice-channel
+  > .hub-scope-button.hub-part-root:not([data-variant="primary"]) {
+  color: var(--hub-text-primary);
+}
 .hub-scope-spaces-dashboard.hub-part-identity h2 { margin:0;font:var(--hub-type-panel-title);min-inline-size:0;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere; }
 .hub-scope-spaces-dashboard.hub-part-space-link {
   display: grid;
@@ -1252,7 +1296,8 @@
 .hub-scope-spaces-dashboard:is(.hub-part-recent,.hub-part-voice-channels) > ul { flex:1 1 0;min-block-size:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable; }
 .hub-scope-spaces-dashboard:is(.hub-part-recent,.hub-part-voice-channels) > ul:focus-visible { outline:var(--hub-focus-width) solid var(--hub-focus-ring);outline-offset:2px; }
 .hub-scope-spaces-dashboard.hub-part-space-link:hover { box-shadow:inset 0 0 0 var(--hub-focus-width) var(--hub-line-accent); }
-.hub-scope-spaces-dashboard.hub-part-space-link:active { transform:scale(var(--hub-press-scale)) translateY(var(--hub-press-shift)); }
+/* The press moves the name, not the link: a transformed link would capture the card's backdrop. */
+.hub-scope-spaces-dashboard.hub-part-space-link:active > .hub-part-identity { transform:scale(var(--hub-press-scale)) translateY(var(--hub-press-shift)); }
 .hub-scope-spaces-dashboard.hub-part-channel-link {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto auto;

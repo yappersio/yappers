@@ -428,6 +428,20 @@
   color: var(--hub-text-tertiary);
 }
 
+/* A friend's presence at the end of their row: the avatar's presence colours. */
+.hub-scope-home-nav.hub-part-presence {
+  flex: none;
+  inline-size: 8px;
+  block-size: 8px;
+  margin-inline-end: var(--hub-space-1);
+  border-radius: var(--hub-radius-avatar);
+  background: var(--hub-text-tertiary);
+}
+
+.hub-scope-home-nav.hub-part-presence[data-presence="online"] {
+  background: var(--hub-positive);
+}
+
 .hub-scope-home-nav.hub-part-name {
   display: block;
   min-width: 0;

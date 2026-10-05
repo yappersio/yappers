@@ -94,6 +94,12 @@ select {
   border-radius: 0;
 }
 
+/* A one-line field clips its glyphs to its line box, so it never takes a tight display line
+   height from its surroundings: descenders and Turkish capitals' marks need the font's own line. */
+input {
+  line-height: normal;
+}
+
 button {
   cursor: pointer;
 }

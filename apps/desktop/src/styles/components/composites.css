@@ -374,6 +374,25 @@
   color: var(--hub-message-author);
 }
 
+/* The author's name and avatar open their profile: the pointer reaches them through the header's
+ * and avatar's pass-through, and the name shows it is a link on hover. */
+.hub-scope-message-group:is(.hub-part-author-open, button.hub-part-author) {
+  padding: 0;
+  text-align: start;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.hub-scope-message-group.hub-part-author-open {
+  display: grid;
+  border-radius: 50%;
+}
+
+button.hub-scope-message-group.hub-part-author:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
 .hub-scope-message-group.hub-part-role {
   flex: none;
   max-inline-size: 12em;
@@ -528,6 +547,13 @@
   flex: none;
 }
 
+/* A file card's slot in the row takes the card's set width and shrinks with a narrow row, never
+ * below a readable card. */
+.hub-scope-message-row.hub-part-attachments > :has(> .hub-scope-attachment-card) {
+  flex: 0 1 auto;
+  min-inline-size: min(13rem, 100%);
+}
+
 .hub-scope-message-row.hub-part-meta {
   display: flex;
   align-self: end;
@@ -650,21 +676,28 @@
   --hub-attachment-shadow: var(--hub-shadow-raised);
   position: relative;
   container-type: inline-size;
-  display: block;
-  inline-size: min(var(--hub-attachment-width), 100%);
-  padding: var(--hub-space-2-5) var(--hub-space-3) var(--hub-space-1-5);
+  /* A column whose one layout fills it: a look's taller card (a min-block-size) keeps its row
+   * centred. */
+  display: flex;
+  flex-direction: column;
+  /* A set width, not min(width, 100%): a size container has no intrinsic width, so a row that
+   * sizes its items from their content would otherwise collapse the card to its padding. */
+  inline-size: var(--hub-attachment-width);
+  max-inline-size: 100%;
+  padding: var(--hub-space-2-5) var(--hub-space-3);
   border-radius: var(--hub-attachment-radius);
   background: var(--hub-attachment-bg);
   box-shadow: var(--hub-attachment-shadow);
 }
 
 .hub-scope-attachment-card.hub-part-layout {
+  flex: 1 1 auto;
   display: grid;
   grid-template-columns: var(--hub-control-lg) minmax(0, 1fr) auto;
-  grid-template-rows: auto auto;
+  grid-template-rows: 1fr auto;
   grid-template-areas:
     "icon text action"
-    "icon message message";
+    "message message message";
   align-items: center;
   column-gap: var(--hub-space-3);
   min-inline-size: 0;
@@ -691,7 +724,7 @@
 .hub-scope-attachment-card.hub-part-icon {
   position: relative;
   grid-area: icon;
-  align-self: start;
+  align-self: center;
   display: grid;
   place-items: center;
   inline-size: var(--hub-control-lg);
@@ -776,6 +809,12 @@
   color: var(--hub-text-tertiary);
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+/* No message: no empty line under the name, so the card's contents sit centred. The live region
+ * stays in the tree, so a message that arrives is still announced. */
+.hub-scope-attachment-card.hub-part-message:empty {
+  min-block-size: 0;
 }
 
 .hub-scope-attachment-card.hub-part-message > span {

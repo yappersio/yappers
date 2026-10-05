@@ -17,6 +17,8 @@ export type DeliveryProjectionStatus =
 export interface DeliveryProjectionQuery {
   status: DeliveryProjectionStatus;
   items: ActivityItemSnapshot[];
+  /** When the last read failed; kept through a retry until one succeeds. */
+  failedAtMs: number | null;
 }
 
 export type MessageDeliveryProjection =
@@ -144,6 +146,7 @@ export function useDeliveryProjection(
   const [query, setQuery] = useState<DeliveryProjectionQuery>({
     status: "loading",
     items: [],
+    failedAtMs: null,
   });
   const generation = useRef(0);
   const target = `${accountId}:${peerAccountId}`;
@@ -180,7 +183,7 @@ export function useDeliveryProjection(
       const retargeted = previousTarget.current !== target;
       previousTarget.current = target;
       return retargeted
-        ? { status: "loading", items: [] }
+        ? { status: "loading", items: [], failedAtMs: null }
         : {
             ...current,
             status: current.items.length === 0 ? "loading" : "refreshing",
@@ -203,6 +206,7 @@ export function useDeliveryProjection(
         if (!active || generation.current !== requestGeneration) return;
         setQuery({
           status: "ready",
+          failedAtMs: null,
           items: response.items.filter(
             (item) =>
               item.peerAccountId === peerAccountId &&
@@ -213,7 +217,7 @@ export function useDeliveryProjection(
       },
       () => {
         if (!active || generation.current !== requestGeneration) return;
-        setQuery((current) => ({ ...current, status: "degraded" }));
+        setQuery((current) => ({ ...current, status: "degraded", failedAtMs: Date.now() }));
       },
     );
     return () => {

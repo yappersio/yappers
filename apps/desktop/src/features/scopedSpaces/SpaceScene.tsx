@@ -682,7 +682,6 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
 
   const textChannel = channel !== null && channel.channelType === "text" ? channel : null;
   useStageContextControls(active && textChannel !== null);
-  const position = textChannel === null ? 0 : ordered.findIndex((candidate) => candidate === textChannel) + 1;
   let stageHeader: ReactNode = null;
   if (textChannel !== null) {
     stageHeader = (
@@ -691,8 +690,6 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
         spaceId={spaceId}
         channel={textChannel}
         categoryName={categories.find((category) => category.categoryId === textChannel.categoryId)?.name ?? null}
-        position={position}
-        place={place}
         membersOpen={membersShown}
         onToggleMembers={toggleMembers}
         pinsOpen={pinsShown}

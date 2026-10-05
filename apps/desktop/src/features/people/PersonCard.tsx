@@ -1,5 +1,5 @@
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
-import { Ban, Check, EyeOff, MessageCircle, Undo2 } from "lucide-react";
+import { Ban, Check, EyeOff, MessageCircle, Undo2, UserMinus } from "lucide-react";
 import { useNavigate } from "react-router";
 
 import { executeMessagesContactIntent } from "../../app/targets/messagesContactHandoff";
@@ -13,8 +13,8 @@ import { contactDisplayName, useKnownMemberNames } from "./personName";
 
 /**
  * The People context column's selected person (design-system 9.6, 10.11):
- * their profile as friends see it (`ProfileSummary`) and account id, with Message and Block for an
- * accepted friend, Accept and Ignore for a pending request, or Unblock for a
+ * their profile as friends see it (`ProfileSummary`) and account id, with Message, Remove friend
+ * and Block for an accepted friend, Accept and Ignore for a pending request, or Unblock for a
  * blocked person.
  */
 export function PersonCard({
@@ -24,6 +24,7 @@ export function PersonCard({
   onAction,
   onBlock,
   onUnblock,
+  onRemoveFriend,
 }: {
   accountId: string;
   contact: ContactSnapshot;
@@ -31,6 +32,8 @@ export function PersonCard({
   onAction(contact: ContactSnapshot, action: "accept" | "ignore"): void;
   onBlock(contact: ContactSnapshot): void;
   onUnblock(contact: ContactSnapshot): void;
+  /** Remove friend (a confirmation first). */
+  onRemoveFriend(contact: ContactSnapshot): void;
 }) {
   const { messages } = useI18n();
   const text = messages.people;
@@ -91,6 +94,17 @@ export function PersonCard({
               onClick={() => void executeMessagesContactIntent(accountId, contact.accountId, navigate)}
             >
               {text.message}
+            </HubButton>
+            <HubButton
+              type="button"
+              variant="quiet"
+              size="sm"
+              data-tone="danger"
+              icon={<UserMinus aria-hidden="true" />}
+              disabled={busy}
+              onClick={() => onRemoveFriend(contact)}
+            >
+              {text.removeFriend}
             </HubButton>
             {contact.canBlock && (
               <HubButton

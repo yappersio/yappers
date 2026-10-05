@@ -289,7 +289,6 @@ export const ScopedChannelView = memo(function ScopedChannelView({
       abbreviation: text.e2eeAbbreviation,
       tooltip: text.composerE2eeTooltip,
       bandDetail: text.composerE2eeBandDetail,
-      footerDetail: text.composerE2eeFooterDetail,
     }),
     [text],
   );
