@@ -297,7 +297,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
 
   return (
     <div ref={root} data-scope="space-channel" data-part="root" data-phase={phase} data-chat-surface="" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-root">
-      <div data-scope="space-channel" data-part="messages" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-messages">
+      <div data-scope="space-channel" data-part="messages" className="hub-empty-body hub-has-scope hub-scope-space-channel hub-has-part hub-part-messages">
         {phase === "loading" && <ScopedChannelSkeleton />}
 
         {phase === "error" && (
@@ -318,7 +318,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
         )}
 
         {phase === "empty" && (
-          <div data-scope="space-channel" data-part="empty" data-variant={variant} className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-empty">
+          <div data-scope="space-channel" data-part="empty" data-variant={variant} className="hub-empty-region hub-has-scope hub-scope-space-channel hub-has-part hub-part-empty">
             {variant === "start" ? head : <EmptyChannel variant={variant} channelName={channel.name} place={place} />}
           </div>
         )}
@@ -458,7 +458,7 @@ function ScopedChannelSkeleton() {
 export function ScopedChannelLoading() {
   return (
     <div data-scope="space-channel" data-part="root" data-phase="loading" data-chat-surface="" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-root">
-      <div data-scope="space-channel" data-part="messages" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-messages">
+      <div data-scope="space-channel" data-part="messages" className="hub-empty-body hub-has-scope hub-scope-space-channel hub-has-part hub-part-messages">
         <ScopedChannelSkeleton />
       </div>
     </div>

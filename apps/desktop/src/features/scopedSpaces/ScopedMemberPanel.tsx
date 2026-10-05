@@ -250,7 +250,7 @@ export function ScopedMemberPanel({
       data-part="root"
       data-kind={dialect.kind}
       data-collapsed={collapsed ? "" : undefined}
-      aria-label={title} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-root"
+      aria-label={title} className="hub-empty-body hub-has-scope hub-scope-space-members hub-has-part hub-part-root"
     >
       <header data-scope="space-members" data-part="header" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-header">
         <div data-scope="space-members" data-part="heading" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-heading">

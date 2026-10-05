@@ -40,7 +40,7 @@ export function HomePanel({
     >
       {!headerInBody && <HomePanelHeader id={id} icon={icon} title={title} meta={meta} />}
       <div data-scope="home-panel" data-part="body"
-        className="hub-has-scope hub-scope-home-panel hub-has-part hub-part-body"
+        className="hub-empty-body hub-has-scope hub-scope-home-panel hub-has-part hub-part-body"
       >
         {children}
       </div>

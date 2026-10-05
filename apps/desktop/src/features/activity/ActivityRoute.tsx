@@ -142,7 +142,7 @@ export function ActivityRoute({
         )}
       </StageNoticeSlot>
 
-      <main className="activity-route" aria-labelledby="activity-route-title">
+      <main className="activity-route hub-empty-body" aria-labelledby="activity-route-title">
         {shownSkeleton && (
           <HubSkeletonGroup label={messages.common.loading} className="activity-stream-skeleton">
             {Array.from({ length: SKELETON_ROWS }, (_, index) => (

@@ -58,7 +58,7 @@ export function DevicesRoute({
             </h1>
           </div>
         </StageHeaderSlot>
-        <main className="devices-route" aria-labelledby="devices-heading">
+        <main className="devices-route hub-empty-body" aria-labelledby="devices-heading">
           <HubEmptyState
             kind="error"
             size="page"
@@ -155,7 +155,7 @@ export function DevicesRoute({
         </div>
       </StageHeaderSlot>
 
-      <main className="devices-route" aria-labelledby="devices-heading">
+      <main className="devices-route hub-empty-body" aria-labelledby="devices-heading">
         <div className="hub-visually-hidden" role="status">
           <span>{messages.devices.activeCount(counts.active)}</span>
           <span>{messages.devices.inactiveCount(counts.inactive)}</span>

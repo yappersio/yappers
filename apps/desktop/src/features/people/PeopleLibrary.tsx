@@ -286,7 +286,7 @@ function PeopleContext({
 
   return (
     <div data-scope="people-context" data-part="root"
-      className="hub-has-scope hub-scope-people-context hub-has-part hub-part-root"
+      className="hub-empty-body hub-has-scope hub-scope-people-context hub-has-part hub-part-root"
     >
       {backend !== null && (
         <ContextCard
@@ -306,7 +306,7 @@ function PeopleContext({
       )}
       {shown === null ? (
         <p data-scope="people-context" data-part="empty" data-type="caption"
-          className="hub-has-scope hub-scope-people-context hub-has-part hub-part-empty"
+          className="hub-empty-region hub-has-scope hub-scope-people-context hub-has-part hub-part-empty"
         >
           {messages.people.contextEmpty}
         </p>

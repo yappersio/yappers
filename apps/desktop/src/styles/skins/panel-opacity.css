@@ -19,7 +19,8 @@
   .hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark,
   .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark)
   .hub-scope-shell.hub-part-root :is(.hub-scope-space-channel.hub-part-root,
-    .hub-scope-messages-conversation.hub-part-root, .hub-scope-shell.hub-part-stage-header) {
+    .hub-scope-messages-conversation.hub-part-root, .hub-scope-shell.hub-part-stage-header,
+    .hub-scope-shell.hub-part-stage-content:has(> .hub-scope-people-stage.hub-part-body)) {
   background: var(--hub-surface-reading);
 }
 

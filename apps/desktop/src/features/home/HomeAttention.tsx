@@ -59,7 +59,7 @@ export function HomeAttention({
     >
       {calm ? (
         <div data-scope="home-attention" data-part="empty"
-          className="hub-has-scope hub-scope-home-attention hub-has-part hub-part-empty"
+          className="hub-empty-region hub-has-scope hub-scope-home-attention hub-has-part hub-part-empty"
         >
           <HubEmptyState kind="nothing-needs-you" size="inline" description={text.attentionEmpty} />
         </div>

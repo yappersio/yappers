@@ -117,7 +117,7 @@ export function ScopedReviewQueueView({
 
   return (
     <div data-scope="review-queue" data-part="root"
-      className="hub-has-scope hub-scope-review-queue hub-has-part hub-part-root"
+      className="hub-empty-body hub-has-scope hub-scope-review-queue hub-has-part hub-part-root"
     >
       <div data-scope="review-queue" data-part="head"
         className="hub-has-scope hub-scope-review-queue hub-has-part hub-part-head"

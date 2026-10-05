@@ -1,0 +1,96 @@
+/* One body-owner contract; only a sole empty region consumes available height.
+ * Intrinsic popovers keep their existing compact layout. */
+:is(.hub-empty-body, .hub-scope-sheet.hub-part-body,
+  .hub-scope-shell.hub-part-stage-content, .hub-scope-scroll-area.hub-part-viewport,
+  .hub-scope-space-search.hub-part-body, .hub-scope-shared-list.hub-part-body,
+  .hub-scope-voice-stage.hub-part-scroll, .hub-scope-icon-picker.hub-part-body,
+  .hub-scope-messages-chooser.hub-part-root, .hub-scope-messages-conversation.hub-part-error,
+  .hub-scope-shell.hub-part-route-state, .hub-scope-space-edge.hub-part-root):has(> :is(.hub-scope-empty-state.hub-part-root, .hub-empty-region):only-child),
+:is(.hub-empty-body, .hub-scope-sheet.hub-part-body,
+  .hub-scope-shell.hub-part-stage-content, .hub-scope-scroll-area.hub-part-viewport,
+  .hub-scope-space-search.hub-part-body, .hub-scope-shared-list.hub-part-body,
+  .hub-scope-voice-stage.hub-part-scroll, .hub-scope-icon-picker.hub-part-body,
+  .hub-scope-messages-chooser.hub-part-root, .hub-scope-messages-conversation.hub-part-error,
+  .hub-scope-shell.hub-part-route-state, .hub-scope-space-edge.hub-part-root):has(> :only-child > :is(.hub-scope-empty-state.hub-part-root, .hub-empty-region):only-child) {
+  display: grid;
+  grid-template-rows: minmax(min-content, 1fr);
+  align-content: stretch;
+}
+
+:is(.hub-empty-body, .hub-scope-sheet.hub-part-body,
+  .hub-scope-shell.hub-part-stage-content, .hub-scope-scroll-area.hub-part-viewport,
+  .hub-scope-space-search.hub-part-body, .hub-scope-shared-list.hub-part-body,
+  .hub-scope-voice-stage.hub-part-scroll, .hub-scope-icon-picker.hub-part-body,
+  .hub-scope-messages-chooser.hub-part-root, .hub-scope-messages-conversation.hub-part-error,
+  .hub-scope-shell.hub-part-route-state, .hub-scope-space-edge.hub-part-root) > :is(.hub-scope-empty-state.hub-part-root, .hub-empty-region):only-child,
+:is(.hub-empty-body, .hub-scope-sheet.hub-part-body,
+  .hub-scope-shell.hub-part-stage-content, .hub-scope-scroll-area.hub-part-viewport,
+  .hub-scope-space-search.hub-part-body, .hub-scope-shared-list.hub-part-body,
+  .hub-scope-voice-stage.hub-part-scroll, .hub-scope-icon-picker.hub-part-body,
+  .hub-scope-messages-chooser.hub-part-root, .hub-scope-messages-conversation.hub-part-error,
+  .hub-scope-shell.hub-part-route-state, .hub-scope-space-edge.hub-part-root):has(> :only-child > :is(.hub-scope-empty-state.hub-part-root, .hub-empty-region):only-child) > :only-child {
+  display: grid;
+  align-self: stretch;
+  justify-self: stretch;
+  min-inline-size: 0;
+  align-content: center;
+  align-content: safe center;
+  justify-items: center;
+}
+
+.hub-empty-region {
+  display: grid;
+  min-inline-size: 0;
+  min-block-size: 0;
+  justify-items: center;
+  align-content: center;
+  align-content: safe center;
+  text-align: center;
+  padding-block: var(--hub-space-2);
+  margin-block: 0;
+}
+
+/* A direct owner fills its existing stage/sheet/scroll body even when it
+ * retains a header, footer or status sibling. This is the host content box,
+ * not a viewport-derived height. */
+:is(.hub-scope-shell.hub-part-stage-content, .hub-scope-sheet.hub-part-body,
+  .hub-scope-scroll-area.hub-part-viewport)
+  > .hub-empty-body:has(> :is(.hub-scope-empty-state.hub-part-root, .hub-empty-region)),
+.hub-scope-shell.hub-part-context-content
+  > .hub-empty-body:has(> :is(.hub-scope-empty-state.hub-part-root, .hub-empty-region)) {
+  min-block-size: 100%;
+}
+
+/* An explicitly declared body may retain intrinsic header/filter/SR siblings.
+ * Only its direct empty child grows; controls and live lists keep their flow. */
+.hub-empty-body:has(> :is(.hub-scope-empty-state.hub-part-root, .hub-empty-region)) {
+  display: flex;
+  flex-direction: column;
+}
+.hub-empty-body > :is(.hub-scope-empty-state.hub-part-root, .hub-empty-region) {
+  flex: 1 1 auto;
+  align-content: center;
+  align-content: safe center;
+}
+.hub-scope-shell.hub-part-stage-content:has(> .hub-empty-body:has(> .hub-scope-empty-state.hub-part-root):only-child) {
+  display: grid;
+  grid-template-rows: minmax(min-content, 1fr);
+  align-content: stretch;
+}
+
+/* A shared Surface already reserves a header/body/footer. Only its empty
+ * body opts into this track model; absent header/footer tracks collapse. */
+.hub-surface:has(> .hub-empty-body > .hub-scope-empty-state.hub-part-root:only-child) {
+  display: grid;
+  grid-template-areas: "header" "body" "footer";
+  grid-template-rows: auto minmax(min-content, 1fr) auto;
+}
+.hub-surface:has(> .hub-empty-body > .hub-scope-empty-state.hub-part-root:only-child) > .hub-scope-surface.hub-part-header { grid-area: header; }
+.hub-surface:has(> .hub-empty-body > .hub-scope-empty-state.hub-part-root:only-child) > .hub-empty-body { grid-area: body; }
+.hub-surface:has(> .hub-empty-body > .hub-scope-empty-state.hub-part-root:only-child) > .hub-scope-surface.hub-part-footer { grid-area: footer; }
+
+/* A channel's start block keeps uneven timeline padding above loaded messages;
+ * as the whole empty content it drops that padding so the group centres. */
+.hub-empty-region.hub-scope-space-channel.hub-part-empty > .hub-scope-space-channel.hub-part-start {
+  padding: 0;
+}

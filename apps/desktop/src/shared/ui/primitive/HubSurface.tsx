@@ -44,7 +44,7 @@ export function HubSurface({
           {header}
         </div>
       )}
-      <div data-scope="surface" data-part="body" className="hub-has-scope hub-scope-surface hub-has-part hub-part-body">
+      <div data-scope="surface" data-part="body" className="hub-empty-body hub-has-scope hub-scope-surface hub-has-part hub-part-body">
         {children}
       </div>
       {footer !== undefined && (
