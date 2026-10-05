@@ -1895,6 +1895,105 @@ fn build_routes(
             Err(error) if is_unresolved_contact_route(&error) => {
                 tracing::warn!(peer = ?peer_account, ?error, "account network: a contact has no delivery route");
                 unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
+                let accepted =
+                    checkpoint
+                        .snapshot
+                        .id_body
+                        .contacts
+                        .as_slice()
+                        .iter()
+                        .any(|contact| {
+                            contact.peer_account == peer_account
+                                && contact.state == ContactState::ACCEPTED
+                        });
+                if accepted {
+                    let candidates =
+                        match crate::delivery_retry::recipient_devices::refresh_candidates(
+                            app,
+                            identity.account_id(),
+                            peer_account,
+                            observed_now_ms,
+                        ) {
+                            Ok(candidates) => candidates,
+                            Err(error) => {
+                                tracing::warn!(
+                                    ?peer_account,
+                                    ?error,
+                                    "account network: current contact refresh candidates are unavailable; retaining the verified historical signer route"
+                                );
+                                Vec::new()
+                            }
+                        };
+                    let candidate = candidates
+                        .iter()
+                        .find(|candidate| {
+                            candidate.device_id == entry.device_id
+                                && candidate.generation == entry.device_generation
+                        })
+                        .or_else(|| candidates.first());
+                    if let Some(candidate) = candidate {
+                        contact_refresh.push((
+                            (peer_account, candidate.device_id, candidate.generation),
+                            ManifestRefreshRetryRoute::new_for_contact(
+                                identity.account_id(),
+                                peer_account,
+                                candidate.device_id,
+                                candidate.generation,
+                                candidate.destination.clone(),
+                            ),
+                        ));
+                    } else {
+                        match device_destination(
+                            entry.iroh_endpoint_id,
+                            card.unsigned.route.as_ref(),
+                        ) {
+                            Ok(destination) => contact_refresh.push((
+                                (peer_account, entry.device_id, entry.device_generation),
+                                ManifestRefreshRetryRoute::new_for_contact(
+                                    identity.account_id(),
+                                    peer_account,
+                                    entry.device_id,
+                                    entry.device_generation,
+                                    destination,
+                                ),
+                            )),
+                            Err(error) => tracing::warn!(
+                                ?peer_account,
+                                ?error,
+                                "account network: historical contact refresh hints are invalid"
+                            ),
+                        }
+                    }
+                    // Background refresh remains armed independently; this route can only
+                    // submit freshly encrypted GENERIC work to the verified historical broker.
+                    for mailbox_card in snapshot.cards() {
+                        if let Ok(mailbox_destination) = endpoint_addr_from_hints(
+                            mailbox_card.unsigned.mailbox_service_endpoint_id,
+                            &mailbox_card.unsigned.mailbox_service_direct_addresses,
+                            &mailbox_card.unsigned.mailbox_service_relay_urls,
+                        ) {
+                            match DeliveryRetryRoute::new_mailbox_fallback(
+                                app,
+                                Arc::clone(&device),
+                                identity.account_id(),
+                                peer_account,
+                                mailbox_destination,
+                            ) {
+                                Ok(route) => {
+                                    delivery.push(route);
+                                    delivery_peers.insert(peer_account);
+                                    break;
+                                }
+                                Err(error) => tracing::warn!(
+                                    ?peer_account,
+                                    ?error,
+                                    "account network: historical mailbox capability is unavailable"
+                                ),
+                            }
+                        }
+                    }
+                    continue;
+                }
                 match device_destination(entry.iroh_endpoint_id, card.unsigned.route.as_ref()) {
                     Ok(destination) => contact_refresh.push((
                         (peer_account, entry.device_id, entry.device_generation),
@@ -2369,3 +2468,6 @@ mod tests {
         local.endpoint().close().await;
     }
 }
+
+#[cfg(all(test, windows))]
+mod c20_regression_tests;

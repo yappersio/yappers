@@ -248,7 +248,7 @@ fn the_settings_answer_lists_the_presets_and_no_capture_without_a_guard() {
     let value = serde_json::to_value(&settings).unwrap();
     assert_eq!(value["helpRelay"], json!(true));
     assert_eq!(value["privacyMode"], json!(false));
-    assert_eq!(value["uploadEstimateBps"], json!(10_000_000));
+    assert_eq!(value["uploadEstimateBps"], json!(4_000_000));
     assert_eq!(
         value["webviewCapture"],
         json!(false),
@@ -346,7 +346,7 @@ async fn saving_help_relay_answers_with_it_and_reaches_hub_app() {
     let relay = state.app.screen_share().relay_settings();
     assert!(!relay.help_relay);
     assert!(!relay.privacy_mode);
-    assert_eq!(relay.upload_estimate_bps, 10_000_000);
+    assert_eq!(relay.upload_estimate_bps, 4_000_000);
     assert!(!DesktopScreenShare::open(directory.path()).help_relay());
 
     state.screen_share_set_help_relay(true).await.unwrap();

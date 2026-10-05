@@ -1,3 +1,5 @@
+mod mailbox_authority_tests;
+
 use std::{
     future,
     sync::{

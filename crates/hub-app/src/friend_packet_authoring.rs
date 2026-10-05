@@ -81,12 +81,12 @@ impl<'app> FriendPacketAuthoring<'app> {
         let local_account = local.manifest.id_body.account_id;
         validate_local_device(self.app, &local.manifest, device)?;
         require_accepted_contact(self.app, local_account, peer_account)?;
-        let peer_route = self
-            .app
-            .store()
-            .hub_cards()
-            .current(peer_account)?
-            .ok_or(FriendPacketAuthoringError::PeerRouteUnavailable)?;
+        // Encryption follows validated complete peer-root evidence, not an older route card.
+        let peer_manifest = crate::delivery_retry::recipient_devices::current_manifest(
+            self.app,
+            local_account,
+            peer_account,
+        )?;
         let sender = SenderSelector {
             account_id: local_account,
             device_id: device.device_id(),
@@ -105,7 +105,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             let envelope = encrypt_packet_with_nonce(
                 device,
                 &local.manifest,
-                peer_route.manifest(),
+                &peer_manifest,
                 PacketMetadata {
                     delivery_id: allocation.delivery_id,
                     delivery_revision: allocation.delivery_revision,
@@ -214,13 +214,23 @@ impl<'app> FriendPacketAuthoring<'app> {
         if !control {
             require_accepted_contact(self.app, local_account, envelope.to_account)?;
         }
-        let peer_route = self
-            .app
-            .store()
-            .hub_cards()
-            .current(envelope.to_account)?
-            .ok_or(FriendPacketAuthoringError::PeerRouteUnavailable)?;
-        if envelope.recipient_manifest_id == peer_route.manifest_id() {
+        // Pending/removed relationship controls retain their existing known-card boundary.
+        let peer_manifest = if control {
+            self.app
+                .store()
+                .hub_cards()
+                .current(envelope.to_account)?
+                .ok_or(FriendPacketAuthoringError::PeerRouteUnavailable)?
+                .manifest()
+                .clone()
+        } else {
+            crate::delivery_retry::recipient_devices::current_manifest(
+                self.app,
+                local_account,
+                envelope.to_account,
+            )?
+        };
+        if envelope.recipient_manifest_id == peer_manifest.manifest_id {
             return Ok(None);
         }
 
@@ -244,7 +254,7 @@ impl<'app> FriendPacketAuthoring<'app> {
                 encrypt_packet_with_nonce(
                     &device,
                     &local.manifest,
-                    peer_route.manifest(),
+                    &peer_manifest,
                     PacketMetadata {
                         delivery_id: allocation.delivery_id,
                         delivery_revision: allocation.delivery_revision,
@@ -378,6 +388,8 @@ fn validate_friend_control_payload(
 
 #[derive(Debug, thiserror::Error)]
 pub enum FriendPacketAuthoringError {
+    #[error(transparent)]
+    PeerDestination(Box<hub_store::PeerDestinationStoreError>),
     #[error("friend packet content is unsupported")]
     UnsupportedFriendPacketContent,
     #[error("managed DM content operations are unavailable")]
@@ -449,5 +461,11 @@ impl From<crate::supported_friend_content::UnsupportedFriendPacketContent>
 {
     fn from(_: crate::supported_friend_content::UnsupportedFriendPacketContent) -> Self {
         Self::UnsupportedFriendPacketContent
+    }
+}
+
+impl From<hub_store::PeerDestinationStoreError> for FriendPacketAuthoringError {
+    fn from(error: hub_store::PeerDestinationStoreError) -> Self {
+        Self::PeerDestination(Box::new(error))
     }
 }

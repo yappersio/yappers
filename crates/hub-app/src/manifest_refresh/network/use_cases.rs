@@ -5,7 +5,7 @@ use std::{
 
 use hub_core::{
     ids::{AccountId, DeliveryId, DeviceId, IrohEndpointId},
-    manifest::{DeviceManifest, ManifestProofBytes},
+    manifest::{DeviceManifest, ManifestGovernanceProof, ManifestProofBytes},
     manifest_refresh::ManifestRefreshRequestUnsigned,
     wire::{ContactState, ManifestRefreshRequestNonce, WireVersion},
 };
@@ -128,14 +128,38 @@ impl ManifestRefreshUseCases {
         responder_device_generation: u32,
         entropy: &mut E,
     ) -> Result<AcceptedContactManifestRefreshReport, ManifestRefreshNetworkError> {
-        let baseline = self
-            .app
-            .store()
-            .hub_cards()
-            .current(peer_account)?
-            .ok_or(ManifestRefreshNetworkError::Unavailable)?
-            .manifest()
-            .clone();
+        let app = Arc::clone(&self.app);
+        let permit = acquire_manifest_refresh_blocking_permit().await?;
+        let baseline = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            require_accepted_contact(&app, local_account, peer_account)?;
+            let (snapshot, guard) = app
+                .store()
+                .peer_governance()
+                .snapshot_with_guard(local_account, peer_account)
+                .map_err(|error| {
+                    ManifestRefreshNetworkError::RecipientCandidates(Box::new(
+                        crate::DeliveryRetryError::PeerDestination(error.into()),
+                    ))
+                })?;
+            let snapshot = snapshot.ok_or(ManifestRefreshNetworkError::Unavailable)?;
+            if snapshot.frontier.refresh_required {
+                return Err(ManifestRefreshNetworkError::Unavailable);
+            }
+            let baseline = guard
+                .current_manifest()
+                .cloned()
+                .ok_or(ManifestRefreshNetworkError::Unavailable)?;
+            let mut catalog = hub_viewbase::ManifestCatalog::new();
+            catalog.validate_and_insert(&baseline, &snapshot.operations)?;
+            let validated = catalog
+                .validated_manifest(baseline.manifest_id)
+                .ok_or(ManifestRefreshNetworkError::Unavailable)?;
+            app.store().manifests().put_trusted(&validated)?;
+            Ok::<_, ManifestRefreshNetworkError>(baseline)
+        })
+        .await
+        .map_err(|_| ManifestRefreshNetworkError::Unavailable)??;
         self.refresh_accepted_contact_from_manifest(
             endpoint,
             destination,
@@ -149,6 +173,168 @@ impl ManifestRefreshUseCases {
             entropy,
         )
         .await
+    }
+
+    /// One accepted-contact trigger keeps the armed route's exact selector first, then
+    /// tries every other current active device. One frozen current-root baseline is used
+    /// for the whole attempt; availability metadata never changes authority.
+    pub(crate) async fn refresh_accepted_contact_any_device<E: EntropySource>(
+        &self,
+        endpoint: &IrohEndpoint,
+        local: AccountId,
+        device: &DeviceKeyBundle,
+        peer: AccountId,
+        preferred: Option<(DeviceId, u32, IrohEndpointAddr)>,
+        entropy: &mut E,
+    ) -> Result<AcceptedContactManifestRefreshReport, ManifestRefreshNetworkError> {
+        require_accepted_contact(&self.app, local, peer)?;
+        let preferred_selector = preferred
+            .as_ref()
+            .map(|(device_id, generation, _)| (*device_id, *generation));
+        let baseline_selector = preferred_selector;
+        let app = Arc::clone(&self.app);
+        let permit = acquire_manifest_refresh_blocking_permit().await?;
+        let baseline = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            require_accepted_contact(&app, local, peer)?;
+            let (snapshot, guard) = app
+                .store()
+                .peer_governance()
+                .snapshot_with_guard(local, peer)
+                .map_err(|error| {
+                    ManifestRefreshNetworkError::RecipientCandidates(Box::new(
+                        crate::DeliveryRetryError::PeerDestination(error.into()),
+                    ))
+                })?;
+            let snapshot = snapshot.ok_or(ManifestRefreshNetworkError::Unavailable)?;
+            let (baseline, baseline_operations) = if snapshot.frontier.refresh_required {
+                let cached = app
+                    .store()
+                    .hub_cards()
+                    .current(peer)?
+                    .ok_or(ManifestRefreshNetworkError::Unavailable)?;
+                let card = baseline_selector
+                    .and_then(|(device_id, generation)| {
+                        cached.cards().iter().find(|card| {
+                            card.unsigned.signer_device_id == device_id
+                                && card.unsigned.signer_device_generation == generation
+                                && card.unsigned.inline_manifest_proof.is_some()
+                        })
+                    })
+                    .or_else(|| {
+                        cached
+                            .cards()
+                            .iter()
+                            .find(|card| card.unsigned.inline_manifest_proof.is_some())
+                    })
+                    .ok_or(ManifestRefreshNetworkError::Unavailable)?;
+                let proof = hub_core::codec::decode_canonical_body::<ManifestGovernanceProof>(
+                    card.unsigned
+                        .inline_manifest_proof
+                        .as_ref()
+                        .ok_or(ManifestRefreshNetworkError::Unavailable)?
+                        .as_slice(),
+                )?;
+                if proof.manifest != *cached.manifest()
+                    || proof.manifest.manifest_id != card.unsigned.manifest_id
+                    || proof.manifest.id_body.account_id != peer
+                {
+                    return Err(ManifestRefreshNetworkError::Unavailable);
+                }
+                hub_crypto::verify_hub_card(card, &proof.manifest)?;
+                (
+                    proof.manifest,
+                    proof.governance_operations.as_slice().to_vec(),
+                )
+            } else {
+                (
+                    guard
+                        .current_manifest()
+                        .cloned()
+                        .ok_or(ManifestRefreshNetworkError::Unavailable)?,
+                    snapshot.operations,
+                )
+            };
+            let mut catalog = hub_viewbase::ManifestCatalog::new();
+            catalog.validate_and_insert(&baseline, &baseline_operations)?;
+            let validated = catalog
+                .validated_manifest(baseline.manifest_id)
+                .ok_or(ManifestRefreshNetworkError::Unavailable)?;
+            app.store().manifests().put_trusted(&validated)?;
+            Ok::<_, ManifestRefreshNetworkError>(baseline)
+        })
+        .await
+        .map_err(|_| ManifestRefreshNetworkError::Unavailable)??;
+        let mut last = None;
+        if let Some((device_id, generation, destination)) = preferred {
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                self.refresh_accepted_contact_from_manifest(
+                    endpoint,
+                    destination,
+                    local,
+                    device,
+                    peer,
+                    device_id,
+                    generation,
+                    baseline.clone(),
+                    None,
+                    entropy,
+                ),
+            )
+            .await
+            {
+                Ok(Ok(report)) => return Ok(report),
+                Ok(Err(error)) => last = Some(error),
+                Err(_) => last = Some(ManifestRefreshNetworkError::Unavailable),
+            }
+        }
+        let mut candidates = match crate::delivery_retry::recipient_devices::refresh_candidates(
+            &self.app,
+            local,
+            peer,
+            system_now_ms(),
+        ) {
+            Ok(candidates) => candidates,
+            Err(error) => {
+                return Err(last.unwrap_or_else(|| {
+                    ManifestRefreshNetworkError::RecipientCandidates(Box::new(error))
+                }));
+            }
+        };
+        candidates.retain(|candidate| {
+            preferred_selector != Some((candidate.device_id, candidate.generation))
+        });
+        candidates = crate::delivery_retry::recipient_devices::prefer_active(
+            endpoint,
+            candidates,
+            |candidate| candidate.destination.id,
+        )
+        .await;
+        for candidate in candidates {
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                self.refresh_accepted_contact_from_manifest(
+                    endpoint,
+                    candidate.destination,
+                    local,
+                    device,
+                    peer,
+                    candidate.device_id,
+                    candidate.generation,
+                    baseline.clone(),
+                    None,
+                    entropy,
+                ),
+            )
+            .await
+            {
+                Ok(Ok(report)) => return Ok(report),
+                Ok(Err(error)) => last = Some(error),
+                Err(_) => last = Some(ManifestRefreshNetworkError::Unavailable),
+            }
+        }
+        Err(last.unwrap_or(ManifestRefreshNetworkError::Unavailable))
     }
 
     #[allow(clippy::too_many_arguments)]

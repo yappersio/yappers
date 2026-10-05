@@ -114,14 +114,20 @@ pub(super) fn load_ring_snapshot(
     {
         return Err(AdmissionError::Changed);
     }
-    let peer_manifest = app
+    let peer_authority = app
         .store()
-        .hub_cards()
-        .current(peer_account_id)
-        .map_err(|_| AdmissionError::Unavailable)?
-        .ok_or(AdmissionError::Changed)?
-        .manifest()
-        .clone();
+        .peer_destinations()
+        .prepare_current_device(
+            local_account_id,
+            peer_account_id,
+            hub_store::DeviceRouteSelector {
+                account_id: peer_account_id,
+                device_id: peer_device.0,
+                device_generation: peer_device.1,
+            },
+        )
+        .map_err(|_| AdmissionError::Changed)?;
+    let peer_manifest = peer_authority.manifest().clone();
     if peer_manifest.id_body.account_id != peer_account_id {
         return Err(AdmissionError::Changed);
     }
@@ -216,13 +222,12 @@ pub(crate) fn dm_call_ring_targets(
     let (local_checkpoint, _) =
         current_local_authority(app, local_account_id).map_err(targets_error)?;
     require_accepted_contact(&local_checkpoint, peer_account_id).map_err(targets_error)?;
-    let card = app
+    let authority = app
         .store()
-        .hub_cards()
-        .current(peer_account_id)
-        .map_err(|_| RingTargetsError::Unavailable)?
-        .ok_or(RingTargetsError::NotAContact)?;
-    let manifest = card.manifest();
+        .peer_destinations()
+        .prepare_current(local_account_id, peer_account_id, None)
+        .map_err(|_| RingTargetsError::Unavailable)?;
+    let manifest = authority.manifest();
     if manifest.id_body.account_id != peer_account_id {
         return Err(RingTargetsError::NotAContact);
     }

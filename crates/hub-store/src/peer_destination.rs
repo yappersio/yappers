@@ -1,4 +1,4 @@
-﻿//! Exact current peer authority for outbound Iroh destinations.
+//! Exact current peer authority for outbound Iroh destinations.
 
 use hub_core::{
     codec::{CanonicalWireError, encode_canonical_body},
@@ -70,7 +70,11 @@ impl PreparedPeerDestinationAuthority {
     }
 
     pub(crate) fn advertised_route(&self) -> Option<&DeviceRouteEnvelope> {
-        self.card.unsigned.route.as_ref()
+        self.card.unsigned.route.as_ref().filter(|route| {
+            route.unsigned.account_id == self.selector.account_id
+                && route.unsigned.device_id == self.selector.device_id
+                && route.unsigned.device_generation == self.selector.device_generation
+        })
     }
 
     pub(crate) fn assert_in_write(
@@ -84,6 +88,17 @@ impl PreparedPeerDestinationAuthority {
     }
 
     fn validate_seal(&self) -> Result<(), PeerDestinationStoreError> {
+        let selected = self
+            .authority
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .find(|entry| {
+                entry.device_id == self.selector.device_id
+                    && entry.device_generation == self.selector.device_generation
+            });
         if self.local_account == self.peer_account
             || self.authority.account_id() != self.peer_account
             || self.frontier_guard.local_account() != self.local_account
@@ -92,9 +107,8 @@ impl PreparedPeerDestinationAuthority {
             || self.card_guard.account_id() != self.peer_account
             || self.card_guard.raw().is_none()
             || self.card.unsigned.account_id != self.peer_account
-            || self.card.unsigned.signer_device_id != self.selector.device_id
-            || self.card.unsigned.signer_device_generation != self.selector.device_generation
-            || self.card.unsigned.iroh_endpoint_id != self.stable_endpoint
+            || self.selector.account_id != self.peer_account
+            || selected.is_none_or(|entry| entry.iroh_endpoint_id != self.stable_endpoint)
             || prepared_seal(
                 self.local_account,
                 self.peer_account,
@@ -154,6 +168,72 @@ impl PeerDialSelection {
     }
 }
 
+/// Refresh-purpose identity proof. It permits only fetching public/current
+/// root evidence from an active endpoint; it is never a data/mailbox permit.
+#[derive(Clone)]
+pub struct PreparedPeerRefreshAuthority {
+    local_account: AccountId,
+    peer_account: AccountId,
+    authority: GovernanceAuthoritySnapshot,
+    selector: DeviceRouteSelector,
+    stable_endpoint: IrohEndpointId,
+    frontier_guard: PeerGovernanceFrontierGuard,
+    advertised: Option<DeviceRouteEnvelope>,
+}
+impl PreparedPeerRefreshAuthority {
+    pub fn manifest(&self) -> &DeviceManifest {
+        self.authority.manifest()
+    }
+    pub const fn selector(&self) -> DeviceRouteSelector {
+        self.selector
+    }
+    pub const fn stable_endpoint(&self) -> IrohEndpointId {
+        self.stable_endpoint
+    }
+    pub(crate) fn authority(&self) -> &GovernanceAuthoritySnapshot {
+        &self.authority
+    }
+    pub(crate) fn advertised_route(&self) -> Option<&DeviceRouteEnvelope> {
+        self.advertised.as_ref()
+    }
+    pub(crate) fn assert_in_write(
+        &self,
+        write: &WriteTransaction,
+    ) -> Result<(), PeerDestinationStoreError> {
+        if self.local_account == self.peer_account
+            || self.selector.account_id != self.peer_account
+            || self.frontier_guard.local_account() != self.local_account
+            || self.frontier_guard.peer_account() != self.peer_account
+            || self.frontier_guard.current_manifest() != Some(self.authority.manifest())
+            || !self
+                .authority
+                .manifest()
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .any(|entry| {
+                    entry.device_id == self.selector.device_id
+                        && entry.device_generation == self.selector.device_generation
+                        && entry.iroh_endpoint_id == self.stable_endpoint
+                })
+        {
+            return Err(PeerDestinationStoreError::InvalidPreparedAuthority);
+        }
+        assert_frontier_guard_in_write(write, &self.frontier_guard)?;
+        Ok(())
+    }
+}
+impl std::fmt::Debug for PreparedPeerRefreshAuthority {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedPeerRefreshAuthority")
+            .field("peer_account", &self.peer_account)
+            .field("selector", &self.selector)
+            .field("stable_endpoint", &self.stable_endpoint)
+            .finish_non_exhaustive()
+    }
+}
+
 pub struct PeerDestinationRepository<'store> {
     store: &'store Store,
 }
@@ -176,7 +256,103 @@ impl<'store> PeerDestinationRepository<'store> {
             .database()
             .begin_read()
             .map_err(StoreError::from)?;
-        prepare_current_in_read(&read, local_account, peer_account, required_card)
+        prepare_current_in_read(&read, local_account, peer_account, required_card, None)
+    }
+
+    /// One current-root-authorized recipient device, including a sibling that
+    /// has no independently cached HubCard. Exact current card/frontier equality
+    /// remains mandatory; this is never a stale-card refresh or mailbox permit.
+    pub fn prepare_current_device(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        selector: DeviceRouteSelector,
+    ) -> Result<PreparedPeerDestinationAuthority, PeerDestinationStoreError> {
+        if selector.account_id != peer_account {
+            return Err(PeerDestinationStoreError::InvalidScope);
+        }
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        prepare_current_in_read(&read, local_account, peer_account, None, Some(selector))
+    }
+
+    /// Derive refresh-only identity from complete current peer governance even
+    /// while the newest verified card names an ancestor manifest. No data grant.
+    pub fn prepare_current_refresh_device(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        selector: DeviceRouteSelector,
+    ) -> Result<PreparedPeerRefreshAuthority, PeerDestinationStoreError> {
+        if local_account == peer_account || selector.account_id != peer_account {
+            return Err(PeerDestinationStoreError::InvalidScope);
+        }
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let (snapshot, frontier_guard) =
+            snapshot_with_guard_in_read(&read, local_account, peer_account)?;
+        let snapshot = snapshot.ok_or(PeerDestinationStoreError::CurrentAuthorityUnavailable)?;
+        if snapshot.frontier.refresh_required {
+            return Err(PeerDestinationStoreError::RefreshRequired);
+        }
+        if !frontier_matches_evidence(
+            &snapshot.frontier,
+            local_account,
+            peer_account,
+            &snapshot.operations,
+        )? {
+            return Err(PeerDestinationStoreError::AuthorityMismatch);
+        }
+        let authority = validate_complete_governance(peer_account, &snapshot.operations)
+            .map_err(|_| PeerDestinationStoreError::AuthorityMismatch)?
+            .authority_snapshot()
+            .map_err(|_| PeerDestinationStoreError::AuthorityMismatch)?;
+        if frontier_guard.current_manifest() != Some(authority.manifest()) {
+            return Err(PeerDestinationStoreError::AuthorityMismatch);
+        }
+        let entry = authority
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .find(|entry| {
+                entry.device_id == selector.device_id
+                    && entry.device_generation == selector.device_generation
+            })
+            .ok_or(PeerDestinationStoreError::SignerNotActive)?;
+        let endpoint = entry.iroh_endpoint_id;
+        let (card_snapshot, _) = current_with_descriptor_in_read(&read, peer_account)?;
+        // Candidate hints are independently revalidated against current root
+        // device authority by the route selector, not trusted because cached.
+        let advertised = card_snapshot.as_ref().and_then(|snapshot| {
+            snapshot
+                .cards()
+                .iter()
+                .filter_map(|card| card.unsigned.route.as_ref())
+                .filter(|route| {
+                    route.unsigned.account_id == peer_account
+                        && route.unsigned.device_id == selector.device_id
+                        && route.unsigned.device_generation == selector.device_generation
+                })
+                .max_by_key(|route| route.unsigned.route_generation)
+                .cloned()
+        });
+        Ok(PreparedPeerRefreshAuthority {
+            local_account,
+            peer_account,
+            authority,
+            selector,
+            stable_endpoint: endpoint,
+            frontier_guard,
+            advertised,
+        })
     }
 
     /// Re-read both guards and full authority without mutating route state.
@@ -195,6 +371,7 @@ impl<'store> PeerDestinationRepository<'store> {
             prepared.local_account,
             prepared.peer_account,
             Some(&prepared.card),
+            Some(prepared.selector),
         )?;
         if current.seal != prepared.seal {
             return Err(PeerDestinationStoreError::PreparedStateChanged);
@@ -208,6 +385,7 @@ fn prepare_current_in_read(
     local_account: AccountId,
     peer_account: AccountId,
     required_card: Option<&HubCard>,
+    selected_device: Option<DeviceRouteSelector>,
 ) -> Result<PreparedPeerDestinationAuthority, PeerDestinationStoreError> {
     if local_account == peer_account {
         return Err(PeerDestinationStoreError::InvalidScope);
@@ -252,16 +430,26 @@ fn prepare_current_in_read(
             .ok_or(PeerDestinationStoreError::RequiredCardNotCurrent)?,
         None => card_snapshot
             .cards()
-            .first()
+            .iter()
+            .find(|card| {
+                selected_device.is_some_and(|selector| {
+                    card.unsigned.signer_device_id == selector.device_id
+                        && card.unsigned.signer_device_generation == selector.device_generation
+                })
+            })
+            .or_else(|| card_snapshot.cards().first())
             .cloned()
             .ok_or(PeerDestinationStoreError::CurrentCardUnavailable)?,
     };
     verify_hub_card(&card, authority.manifest())?;
-    let selector = DeviceRouteSelector {
+    let selector = selected_device.unwrap_or(DeviceRouteSelector {
         account_id: peer_account,
         device_id: card.unsigned.signer_device_id,
         device_generation: card.unsigned.signer_device_generation,
-    };
+    });
+    if selector.account_id != peer_account {
+        return Err(PeerDestinationStoreError::InvalidScope);
+    }
     let stable = authority
         .manifest()
         .id_body
@@ -273,8 +461,9 @@ fn prepare_current_in_read(
                 && entry.device_generation == selector.device_generation
         })
         .ok_or(PeerDestinationStoreError::SignerNotActive)?;
-    if stable.signing_public_key != card.unsigned.signer_public_key
-        || stable.iroh_endpoint_id != card.unsigned.iroh_endpoint_id
+    if selected_device.is_none()
+        && (stable.signing_public_key != card.unsigned.signer_public_key
+            || stable.iroh_endpoint_id != card.unsigned.iroh_endpoint_id)
     {
         return Err(PeerDestinationStoreError::AuthorityMismatch);
     }

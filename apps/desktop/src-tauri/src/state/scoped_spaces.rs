@@ -1893,12 +1893,9 @@ mod tests {
 
         let channels_after_send = state.scoped_space_channels(space_id.clone()).await.unwrap();
         let channels_after_send = serde_json::to_value(channels_after_send).unwrap();
-        assert!(
-            channels_after_send["channels"][0]["unreadCount"]
-                .as_u64()
-                .unwrap()
-                > 0,
-            "an unmarked-read message must count as unread"
+        assert_eq!(
+            channels_after_send["channels"][0]["unreadCount"], 0,
+            "the local account's own message must not add unread"
         );
 
         let mark_read = state

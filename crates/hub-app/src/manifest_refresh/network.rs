@@ -830,6 +830,8 @@ fn active_device(
 
 #[derive(Debug, thiserror::Error)]
 pub enum ManifestRefreshNetworkError {
+    #[error("current recipient device candidates are unavailable: {0}")]
+    RecipientCandidates(Box<crate::DeliveryRetryError>),
     #[error(
         "requester root authority is unavailable: requested {requested:?}, cached card {cached:?}"
     )]
@@ -910,6 +912,7 @@ mod tests {
         _directory: tempfile::TempDir,
         device: DeviceKeyBundle,
         revoked: DeviceKeyBundle,
+        root: hub_crypto::RootSigningKey,
         request: ManifestRefreshRequest,
         closure: hub_viewbase::ValidatedGovernanceClosure,
         card: HubCard,
@@ -933,7 +936,10 @@ mod tests {
             let password = hub_crypto::VaultPassword::new("requester-proof-fixture");
             app.create_account(crate::InitialVaultProtector::Password(&password))
                 .unwrap();
-            let root = hub_crypto::AccountMnemonic::import("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").unwrap().derive_root_signing_key().unwrap();
+            let root = hub_crypto::AccountMnemonic::generate(&mut hub_crypto::OsEntropy)
+                .unwrap()
+                .derive_root_signing_key()
+                .unwrap();
             let revoked = DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
             let device = DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
             let mailbox = MailboxInboxId::from_bytes([170; 32]);
@@ -1088,6 +1094,7 @@ mod tests {
                 _directory: directory,
                 device,
                 revoked,
+                root,
                 request,
                 closure,
                 card,
@@ -1345,7 +1352,7 @@ mod tests {
     #[test]
     fn a_new_requester_manifest_without_cached_root_evidence_is_unavailable() {
         let fixture = RequesterFixture::new();
-        let root = hub_crypto::AccountMnemonic::import("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").unwrap().derive_root_signing_key().unwrap();
+        let root = &fixture.root;
         let extra = DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
         let authorization = root
             .authorize_device(

@@ -273,7 +273,44 @@ impl<'store> DeviceRouteRepository<'store> {
             .map_err(StoreError::from)?;
         configure_durable_write(&mut write)?;
         authority.assert_in_write(&write)?;
-        let selected = resolve_peer_route_in_write(&write, authority, observed_now_ms)?;
+        let selected = resolve_peer_route_in_write(
+            &write,
+            authority.authority(),
+            authority.selector(),
+            authority.stable_endpoint(),
+            authority.advertised_route(),
+            observed_now_ms,
+        )?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(selected)
+    }
+
+    /// Refresh-only root-evidence dial: no stale address hints, no payload
+    /// delivery or mailbox grant. Expired hints fall back to the active stable
+    /// endpoint while preserving the existing route tombstone/high-water logic.
+    pub fn resolve_peer_refresh_for_dial(
+        &self,
+        authority: &crate::PreparedPeerRefreshAuthority,
+        observed_now_ms: u64,
+    ) -> Result<PeerDialSelection, PeerDestinationStoreError> {
+        if observed_now_ms == 0 {
+            return Err(DeviceRouteStoreError::InvalidObservedTime.into());
+        }
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        configure_durable_write(&mut write)?;
+        authority.assert_in_write(&write)?;
+        let selected = resolve_peer_route_in_write(
+            &write,
+            authority.authority(),
+            authority.selector(),
+            authority.stable_endpoint(),
+            authority.advertised_route(),
+            observed_now_ms,
+        )?;
         write.commit().map_err(StoreError::from)?;
         Ok(selected)
     }
@@ -299,7 +336,14 @@ impl<'store> DeviceRouteRepository<'store> {
             .map_err(StoreError::from)?;
         configure_durable_write(&mut write)?;
         authority.assert_in_write(&write)?;
-        let selected = resolve_peer_route_in_write(&write, authority, observed_now_ms)?;
+        let selected = resolve_peer_route_in_write(
+            &write,
+            authority.authority(),
+            authority.selector(),
+            authority.stable_endpoint(),
+            authority.advertised_route(),
+            observed_now_ms,
+        )?;
         let rejection = failover_route_rejection_in_write(&write, authority.selector())?;
         write.commit().map_err(StoreError::from)?;
         if let Some(rejection) = rejection {
@@ -423,15 +467,15 @@ where
 
 fn resolve_peer_route_in_write(
     write: &WriteTransaction,
-    authority: &PreparedPeerDestinationAuthority,
+    authority: &GovernanceAuthoritySnapshot,
+    selector: DeviceRouteSelector,
+    stable_endpoint: IrohEndpointId,
+    advertised: Option<&DeviceRouteEnvelope>,
     observed_now_ms: u64,
 ) -> Result<PeerDialSelection, DeviceRouteStoreError> {
-    let selector = authority.selector();
-    let advertised = authority.advertised_route();
     let advertised_digest = advertised
         .map(|route| {
-            let candidate =
-                validate_route_candidate(authority.authority(), route, observed_now_ms)?;
+            let candidate = validate_route_candidate(authority, route, observed_now_ms)?;
             if candidate != selector {
                 return Err(DeviceRouteStoreError::AuthoritySelectorMismatch);
             }
@@ -466,7 +510,7 @@ fn resolve_peer_route_in_write(
         None if current.is_none() => {
             state::enforce_state(&table, &expected_table_state)?;
             return Ok(PeerDialSelection::EndpointOnly {
-                endpoint: authority.stable_endpoint(),
+                endpoint: stable_endpoint,
             });
         }
         None => current.expect("checked current route state exists"),
@@ -489,14 +533,14 @@ fn resolve_peer_route_in_write(
             .ok_or(DeviceRouteStoreError::Corrupt(
                 "fresh peer route selection is missing",
             ))?;
-        validate_stored_selection(authority.authority(), selector, &route)?;
+        validate_stored_selection(authority, selector, &route)?;
         PeerDialSelection::Selected {
-            endpoint: authority.stable_endpoint(),
+            endpoint: stable_endpoint,
             route: Box::new(route),
         }
     } else {
         PeerDialSelection::EndpointOnly {
-            endpoint: authority.stable_endpoint(),
+            endpoint: stable_endpoint,
         }
     };
 

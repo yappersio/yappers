@@ -1119,21 +1119,16 @@ async fn later_retry_proof_failure_preserves_queued_text_across_revoke_and_resta
 }
 
 #[tokio::test]
-async fn later_retry_proof_failure_precommit_route_and_entropy_errors_are_effect_free() {
+async fn later_retry_without_a_route_card_uses_current_authority_and_entropy_errors_are_effect_free()
+ {
     let route_fixture = Fixture::new().await;
-    let route_pending = pending_identity_set(&route_fixture.app);
-    let route_archive = archive_identity_set(
-        &route_fixture.app,
-        route_fixture.local_account_id(),
-        route_fixture.peer_account_id(),
-    );
     route_fixture
         .app
         .store()
         .hub_cards()
         .remove_account(route_fixture.peer_account_id())
         .unwrap();
-    let route_error = route_fixture
+    let cardless = route_fixture
         .app
         .friend_packet_authoring()
         .enqueue(
@@ -1144,23 +1139,40 @@ async fn later_retry_proof_failure_precommit_route_and_entropy_errors_are_effect
                 .unwrap(),
             route_fixture.peer_account_id(),
             ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-            b"route precommit failure",
+            b"current authority without route card",
             3_500,
             &mut PatternEntropy(191),
         )
-        .unwrap_err();
-    assert!(matches!(
-        route_error,
-        FriendPacketAuthoringError::PeerRouteUnavailable
-    ));
-    assert_eq!(pending_identity_set(&route_fixture.app), route_pending);
+        .unwrap();
     assert_eq!(
+        cardless.envelope.recipient_manifest_id,
+        route_fixture.peer.manifest.manifest_id
+    );
+    assert!(
+        route_fixture
+            .app
+            .store()
+            .hub_cards()
+            .current(route_fixture.peer_account_id())
+            .unwrap()
+            .is_none()
+    );
+    assert!(pending_identity_set(&route_fixture.app).contains(&(
+        *cardless.envelope.delivery_id.as_bytes(),
+        cardless.envelope.delivery_revision,
+        *cardless.envelope.packet_id.as_bytes(),
+    )));
+    assert!(
         archive_identity_set(
             &route_fixture.app,
             route_fixture.local_account_id(),
             route_fixture.peer_account_id(),
-        ),
-        route_archive
+        )
+        .contains(&(
+            *cardless.envelope.delivery_id.as_bytes(),
+            *cardless.envelope.packet_id.as_bytes(),
+            LocalMessageDirection::Outgoing as u8,
+        ))
     );
 
     let entropy_fixture = Fixture::new().await;

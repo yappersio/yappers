@@ -503,6 +503,7 @@ mod tests {
                 "plaintextBytes": 12,
                 "state": "not_downloaded",
                 "failure": null,
+                "fetchCancelId": null,
             }])
         );
         let plain = serde_json::to_value(ConversationMessageSnapshot::new(

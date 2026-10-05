@@ -273,7 +273,7 @@ pub use pairing_catch_up::{
 };
 pub use peer_destination::{
     PeerDestinationRepository, PeerDestinationStoreError, PeerDialSelection,
-    PreparedPeerDestinationAuthority,
+    PreparedPeerDestinationAuthority, PreparedPeerRefreshAuthority,
 };
 pub use peer_governance::{
     ArtifactAuthorityIngressPrepareError, PeerGovernanceDeltaApplyError,

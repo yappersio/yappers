@@ -515,14 +515,16 @@ async fn refresh_route(
     if contact.state == ContactState::ACCEPTED {
         return app
             .manifest_refresh()
-            .refresh_accepted_contact(
+            .refresh_accepted_contact_any_device(
                 endpoint,
-                route.destination.clone(),
                 route.local_account,
                 local_device,
                 route.account_id,
-                route.responder_device_id,
-                route.responder_device_generation,
+                Some((
+                    route.responder_device_id,
+                    route.responder_device_generation,
+                    route.destination.clone(),
+                )),
                 entropy,
             )
             .await
@@ -539,7 +541,11 @@ async fn refresh_route(
         .ok_or(RefreshRouteError::ContactUnavailable)?;
     let card = snapshot
         .cards()
-        .first()
+        .iter()
+        .find(|card| {
+            card.unsigned.signer_device_id == route.responder_device_id
+                && card.unsigned.signer_device_generation == route.responder_device_generation
+        })
         .ok_or(RefreshRouteError::ContactUnavailable)?;
     let imported = if card.unsigned.inline_manifest_proof.is_some() {
         app.import_inline_contact_hub_card(route.local_account, card)?
