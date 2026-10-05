@@ -1,23 +1,24 @@
 use std::collections::BTreeMap;
 
 use hub_core::{
-    bounded::{BoundedVec, LimitError},
+    bounded::{BoundedBytes, BoundedVec, LimitError},
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
         DirectMessageAttachment, DirectMessageAttachments, DirectMessageAttachmentsText,
         DirectMessageReply, DirectMessageText,
     },
+    dm_history::DmHistoryEntry,
     ids::{AccountId, ContentId, DeliveryId, PacketId},
-    wire::{ContentType, ContentTypeError, WireVersion},
+    wire::{ActivityDirection, ContentType, ContentTypeError, WireVersion},
 };
 use hub_crypto::{
     DeviceKeyBundle, LocalMessageDirection, LocalMessageError, open_local_message,
     open_local_message_body,
 };
 use hub_store::{
-    ArchivedMessage, ArchivedMessageBody, MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchivePage,
-    MessageArchiveStoreError, MessageArchiveUsage,
+    ArchivedMessage, ArchivedMessageBody, MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveCursor,
+    MessageArchivePage, MessageArchiveStoreError, MessageArchiveUsage,
 };
 
 use crate::{
@@ -56,6 +57,10 @@ pub struct ConversationMessage {
     pub created_at_ms: u64,
     pub admitted_at_ms: u64,
     pub archive_seq: u64,
+    /// The opaque cursor of the page just older than this message
+    /// (P-MULTI-DEVICE-DM, D3), for a reader that keeps only part of what it
+    /// loaded and pages on from its oldest kept message.
+    pub page_cursor: String,
     pub text: String,
     /// The DM this one answers (test round 1, T20), `None` for one that
     /// answers nothing.
@@ -96,12 +101,12 @@ pub enum DirectMessageSharedItem {
 }
 
 /// One page of a DM conversation's shared content (test round 1, T23),
-/// newest first; `next_before_seq` resumes older messages as a conversation
+/// newest first; `next_before` resumes older messages as a conversation
 /// page's does, `None` once the oldest was read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirectMessageSharedContentPage {
     pub entries: Vec<DirectMessageSharedEntry>,
-    pub next_before_seq: Option<u64>,
+    pub next_before: Option<String>,
 }
 
 /// An archived DM opened (test round 1, T29h): its text, and the files it
@@ -153,11 +158,15 @@ pub enum ConversationReplyState {
     Missing,
 }
 
-/// One bounded newest-first device-local conversation page.
+/// One bounded newest-first device-local conversation page, ordered by when
+/// each message was written (P-MULTI-DEVICE-DM, D3). `next_before` is the
+/// opaque cursor the next older page starts from, `None` once the oldest was
+/// read; `read_through_seq` is in archive sequence, which unread counting
+/// keeps.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ConversationHistoryPage {
     pub messages: Vec<ConversationMessage>,
-    pub next_before_seq: Option<u64>,
+    pub next_before: Option<String>,
     pub read_through_seq: Option<u64>,
 }
 
@@ -189,19 +198,24 @@ impl<'app> MessageHistoryUseCases<'app> {
         Self { app }
     }
 
+    /// The newest-first page of the conversation with `peer` older than the
+    /// opaque cursor `before`, a previous page's `next_before`; the newest
+    /// page without one. A cursor this module did not hand out is
+    /// [`MessageHistoryError::InvalidCursor`].
     pub fn page(
         &self,
         device: &DeviceKeyBundle,
         local_account: AccountId,
         peer: AccountId,
-        before_seq: Option<u64>,
+        before: Option<&str>,
         limit: usize,
     ) -> Result<ConversationHistoryPage, MessageHistoryError> {
-        let page =
-            self.app
-                .store()
-                .message_archive()
-                .page(local_account, peer, before_seq, limit)?;
+        let before = before.map(decode_page_cursor).transpose()?;
+        let page = self
+            .app
+            .store()
+            .message_archive()
+            .page(local_account, peer, before, limit)?;
         self.open_page(device, local_account, peer, page)
     }
 
@@ -292,9 +306,10 @@ impl<'app> MessageHistoryUseCases<'app> {
 
     /// The media, files or links shared in the conversation with `peer` (test
     /// round 1, T23), newest first, paged as `crate::shared_content`'s doc
-    /// says: `before_seq` resumes where a previous page's `next_before_seq`
-    /// stopped. A link counts once per DM; a file is listed with whether this
-    /// device holds it. `limit` is between 1 and
+    /// says: `before` resumes where a previous page's `next_before` stopped,
+    /// an opaque cursor as a conversation page's. A link counts once per DM;
+    /// a file is listed with whether this device holds it. `limit` is between
+    /// 1 and
     /// [`MAX_SHARED_CONTENT_PAGE`], else [`MessageHistoryError::InvalidPage`].
     pub fn shared_content(
         &self,
@@ -302,14 +317,14 @@ impl<'app> MessageHistoryUseCases<'app> {
         local_account: AccountId,
         peer: AccountId,
         kind: SharedContentKind,
-        before_seq: Option<u64>,
+        before: Option<&str>,
         limit: usize,
     ) -> Result<DirectMessageSharedContentPage, MessageHistoryError> {
         if !(1..=MAX_SHARED_CONTENT_PAGE).contains(&limit) {
             return Err(MessageHistoryError::InvalidPage);
         }
         let mut entries = Vec::new();
-        let mut before = before_seq;
+        let mut before = before.map(decode_page_cursor).transpose()?;
         let mut scanned = 0_usize;
         loop {
             let page = self.app.store().message_archive().page(
@@ -354,14 +369,64 @@ impl<'app> MessageHistoryUseCases<'app> {
                     );
                 }
             }
-            before = page.next_before_seq;
+            before = page.next_before;
             if before.is_none() || entries.len() >= limit || scanned >= MAX_SHARED_CONTENT_SCAN {
                 break;
             }
         }
         Ok(DirectMessageSharedContentPage {
             entries,
-            next_before_seq: before,
+            next_before: before.map(encode_page_cursor),
+        })
+    }
+
+    /// The DM history log entry (P-MULTI-DEVICE-DM, D2) of `message`, a DM
+    /// this device archived, at `history_seq` of its log: the record opened
+    /// with this device's key and its body rebuilt as exactly the plaintext
+    /// of its original content type -- the bare text, the
+    /// [`DirectMessageReply`] that answers another DM, or the whole
+    /// [`DirectMessageAttachments`] of one that carries files.
+    pub fn history_message_entry(
+        &self,
+        device: &DeviceKeyBundle,
+        history_seq: u64,
+        message: &ArchivedMessage,
+    ) -> Result<DmHistoryEntry, MessageHistoryError> {
+        let binding = message.binding(device)?;
+        let (content_type, body) = match (message.body(), message.reply_to()) {
+            (ArchivedMessageBody::Text, None) => (
+                MESSAGE_ARCHIVE_CONTENT_TYPE,
+                open_local_message(device, &binding, message.sealed())?.into_bytes(),
+            ),
+            (ArchivedMessageBody::Text, Some(reply_to)) => {
+                let text = open_local_message(device, &binding, message.sealed())?;
+                let reply = DirectMessageReply {
+                    version: WireVersion::new(),
+                    reply_to,
+                    text: DirectMessageText::new(text)?,
+                };
+                (
+                    DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+                    encode_canonical_body(&reply)?,
+                )
+            }
+            (ArchivedMessageBody::Attachments, _) => (
+                DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+                open_local_message_body(device, &binding, message.sealed())?,
+            ),
+        };
+        Ok(DmHistoryEntry::Message {
+            seq: history_seq,
+            peer: message.peer_account_id(),
+            direction: match message.direction() {
+                LocalMessageDirection::Outgoing => ActivityDirection::SENT,
+                LocalMessageDirection::Incoming => ActivityDirection::RECEIVED,
+            },
+            delivery_id: message.delivery_id(),
+            packet_id: message.packet_id(),
+            created_at_ms: message.created_at_ms(),
+            content_type: ContentType::new(content_type.to_owned())?,
+            body: BoundedBytes::new(body)?,
         })
     }
 
@@ -470,6 +535,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                 created_at_ms: message.created_at_ms(),
                 admitted_at_ms: message.admitted_at_ms(),
                 archive_seq: message.archive_seq(),
+                page_cursor: encode_page_cursor(message.cursor()),
                 attachments: body
                     .attachments
                     .iter()
@@ -481,7 +547,7 @@ impl<'app> MessageHistoryUseCases<'app> {
         }
         Ok(ConversationHistoryPage {
             messages,
-            next_before_seq: page.next_before_seq,
+            next_before: page.next_before.map(encode_page_cursor),
             read_through_seq: page.read_through_seq,
         })
     }
@@ -528,6 +594,36 @@ impl<'app> MessageHistoryUseCases<'app> {
             },
         })
     }
+}
+
+/// The opaque string of a page cursor (P-MULTI-DEVICE-DM, D3): the creation
+/// time in the high 64 bits and the archive sequence in the low 64 bits of
+/// one decimal number, so it stays a plain sequence-like string at the UI
+/// boundary.
+fn encode_page_cursor(cursor: MessageArchiveCursor) -> String {
+    ((u128::from(cursor.created_at_ms) << 64) | u128::from(cursor.archive_seq)).to_string()
+}
+
+fn decode_page_cursor(value: &str) -> Result<MessageArchiveCursor, MessageHistoryError> {
+    if value.is_empty()
+        || value.starts_with('0')
+        || !value.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err(MessageHistoryError::InvalidCursor);
+    }
+    let combined = value
+        .parse::<u128>()
+        .map_err(|_| MessageHistoryError::InvalidCursor)?;
+    let cursor = MessageArchiveCursor {
+        created_at_ms: u64::try_from(combined >> 64)
+            .map_err(|_| MessageHistoryError::InvalidCursor)?,
+        archive_seq: u64::try_from(combined & u128::from(u64::MAX))
+            .map_err(|_| MessageHistoryError::InvalidCursor)?,
+    };
+    if cursor.created_at_ms == 0 || cursor.archive_seq == 0 {
+        return Err(MessageHistoryError::InvalidCursor);
+    }
+    Ok(cursor)
 }
 
 /// Opens `message` by what its record says it seals (test round 1, T29h):
@@ -585,6 +681,9 @@ pub enum MessageHistoryError {
     /// than it may hold.
     #[error("shared content page request is invalid")]
     InvalidPage,
+    /// P-MULTI-DEVICE-DM, D3: a page cursor this module did not hand out.
+    #[error("conversation page cursor is invalid")]
+    InvalidCursor,
     #[error(transparent)]
     Canonical(#[from] CanonicalWireError),
     #[error(transparent)]

@@ -51,7 +51,6 @@ use super::attachment_selections::{
     AttachmentSelectionError, AttachmentSelectionLease, DiscardSpaceAttachmentSelectionResponse,
     PickSpaceAttachmentsResponse, SelectionTarget, map_attachment_selection_error,
 };
-use super::message::parse_archive_sequence;
 use super::packet::PacketDeliveryResponse;
 use super::scoped_attachments::{
     SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES, sanitize_export_file_name, scoped_attachment_media_type,
@@ -473,7 +472,9 @@ fn map_dm_history_error(error: MessageHistoryError) -> DesktopStateError {
             DesktopStateError::DirectMessageReplyOutsideConversation
         }
         MessageHistoryError::Limit(_) => dm_error(DmAttachmentErrorKind::TextTooLong),
-        MessageHistoryError::InvalidPage => dm_error(DmAttachmentErrorKind::InvalidInput),
+        MessageHistoryError::InvalidPage | MessageHistoryError::InvalidCursor => {
+            dm_error(DmAttachmentErrorKind::InvalidInput)
+        }
         _ => DesktopStateError::MessageHistory,
     }
 }
@@ -1360,10 +1361,6 @@ impl DesktopState {
     ) -> Result<DmSharedContentResponse, DesktopStateError> {
         let peer_account = parse_account_id(&peer_account_id)?;
         let kind = parse_shared_content_kind(&kind)?;
-        let before_seq = before_seq
-            .as_deref()
-            .map(parse_archive_sequence)
-            .transpose()?;
         let limit =
             usize::try_from(limit).map_err(|_| dm_error(DmAttachmentErrorKind::InvalidInput))?;
         let (device, binding) = self
@@ -1379,7 +1376,7 @@ impl DesktopState {
             device.identity().account_id(),
             peer_account,
             kind,
-            before_seq,
+            before_seq.as_deref(),
             limit,
         );
         device.lock();
@@ -1461,7 +1458,7 @@ fn dm_shared_content_response(
                 },
             })
             .collect(),
-        next_before_seq: page.next_before_seq.map(|seq| seq.to_string()),
+        next_before_seq: page.next_before,
     }
 }
 

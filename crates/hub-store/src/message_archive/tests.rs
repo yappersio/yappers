@@ -109,10 +109,11 @@ fn message_archive_roundtrip_and_restart_audit() {
         .page(account, peer, None, 1)
         .unwrap();
     assert_eq!(page.messages.len(), 1);
-    assert_eq!(page.next_before_seq, Some(2));
+    assert_eq!(page.messages[0].archive_seq(), 2);
+    assert_eq!(page.next_before, Some(page.messages[0].cursor()));
     let older = reopened
         .message_archive()
-        .page(account, peer, page.next_before_seq, 1)
+        .page(account, peer, page.next_before, 1)
         .unwrap();
     assert_eq!(open(&device, &older.messages[0]), "hello out");
 }
@@ -863,7 +864,7 @@ fn message_archive_pages_around_a_delivery() {
         .unwrap()
         .unwrap();
     assert_eq!(sequences(&page), [5, 4, 3, 2]);
-    assert_eq!(page.next_before_seq, Some(2));
+    assert_eq!(page.next_before, Some(page.messages[3].cursor()));
     assert!(has_newer);
 
     let (page, has_newer) = archive
@@ -1213,4 +1214,5 @@ impl EntropySource for TestEntropy {
     }
 }
 
+mod history_tests;
 mod own_floor_tests;

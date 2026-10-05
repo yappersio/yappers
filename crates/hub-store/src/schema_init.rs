@@ -4,13 +4,48 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema, source_log};
 
-/// Schema 75 (ADR 0055 plan slice S46h): the admission log (`room_scoped_admission_log`, schema
-/// 66) is dropped. Schema 74 (plan slice S46a) changed no table, but key seals moved into writer
-/// lanes (`KEYS_SEALED`), epoch announcements carry `key_commitment`, and control kind 17 is
-/// refused. Pre-release stores are reset, never migrated.
-pub const CURRENT_SCHEMA_VERSION: u64 = 75;
+/// Schema 76 (P-MULTI-DEVICE-DM, MD2a): the message archive gains its timeline, DM history log,
+/// sibling cursors, edit overlays, tombstones and pending edits and deletes, migrated in place
+/// from 75 (`MIGRATIONS`). Schema 75 (ADR 0055 plan slice S46h) dropped the admission log. A
+/// store at any version without a migration step to the current one is refused, never reset.
+pub const CURRENT_SCHEMA_VERSION: u64 = 76;
+
+/// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
+/// write, so a failed step leaves the store at `from` and the next open tries again.
+struct Migration {
+    from: u64,
+    /// Tables the step creates; the store at `from` holds none of them.
+    added_tables: &'static [&'static str],
+    apply: fn(&redb::WriteTransaction) -> StoreResult<()>,
+}
+
+static MIGRATIONS: [Migration; 1] = [Migration {
+    from: 75,
+    added_tables: &[
+        "message_archive_timeline",
+        "message_archive_log",
+        "message_archive_log_meta",
+        "message_archive_cursors",
+        "message_archive_edits",
+        "message_archive_tombstones",
+        "message_archive_pending",
+    ],
+    apply: crate::message_archive::migrate_to_76_in_write,
+}];
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_NEXT_MIGRATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Makes the next migration step on this thread fail before its commit.
+#[cfg(test)]
+pub(crate) fn fail_next_migration() {
+    FAIL_NEXT_MIGRATION.with(|fail| fail.set(true));
+}
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
+    migrate(database)?;
     let fresh = require_current_table_set(database)?;
     if !fresh {
         let found = read_version(database)?;
@@ -134,6 +169,13 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::MESSAGE_ARCHIVE_USAGE)?;
     write.open_table(schema::MESSAGE_ARCHIVE_CONVERSATION_USAGE)?;
     write.open_table(schema::MESSAGE_ARCHIVE_READ_CURSORS)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_TIMELINE)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_LOG)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_LOG_META)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_CURSORS)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_EDITS)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_PENDING)?;
     write.open_table(schema::ROOM_SCOPED_READ_MARKERS)?;
     write.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
     write.open_table(schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS)?;
@@ -183,6 +225,69 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_GOV_FRONTIERS)?;
     write.open_table(schema::ROOM_SCOPED_GOV_CHAINS)?;
     Ok(())
+}
+
+/// Upgrades a store at a migratable version that holds exactly that version's table set, one
+/// committed step at a time. Any other store is left untouched for the table-set and version
+/// checks to judge.
+fn migrate(database: &redb::Database) -> StoreResult<()> {
+    while let Some(migration) = pending_migration(database)? {
+        let mut write = database.begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
+        write.set_two_phase_commit(true);
+        write.set_quick_repair(true);
+        (migration.apply)(&write)?;
+        write
+            .open_table(schema::META)?
+            .insert(schema::SCHEMA_VERSION_KEY, migration.from + 1)?;
+        #[cfg(test)]
+        if FAIL_NEXT_MIGRATION.with(|fail| fail.replace(false)) {
+            return Err(StoreError::Corrupt("injected migration fault"));
+        }
+        write.commit()?;
+    }
+    Ok(())
+}
+
+fn pending_migration(database: &redb::Database) -> StoreResult<Option<&'static Migration>> {
+    let read = database.begin_read()?;
+    let found = read
+        .list_tables()?
+        .map(|table| table.name().to_owned())
+        .collect::<BTreeSet<_>>();
+    if !found.contains(schema::META.name()) {
+        return Ok(None);
+    }
+    let meta = read.open_table(schema::META)?;
+    if meta.len()? != 1 {
+        return Ok(None);
+    }
+    let Some(version) = meta
+        .get(schema::SCHEMA_VERSION_KEY)?
+        .map(|value| value.value())
+    else {
+        return Ok(None);
+    };
+    let Some(index) = MIGRATIONS
+        .iter()
+        .position(|migration| migration.from == version)
+    else {
+        return Ok(None);
+    };
+    Ok((found == tables_before(index)).then_some(&MIGRATIONS[index]))
+}
+
+/// The table set of the schema the step at `index` upgrades.
+fn tables_before(index: usize) -> BTreeSet<String> {
+    let added = MIGRATIONS[index..]
+        .iter()
+        .flat_map(|migration| migration.added_tables.iter().copied())
+        .collect::<BTreeSet<_>>();
+    schema::TABLE_NAMES
+        .into_iter()
+        .filter(|name| !added.contains(name))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn initialize_or_audit_repository_usage(

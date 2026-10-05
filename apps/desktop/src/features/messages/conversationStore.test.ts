@@ -669,6 +669,7 @@ function message(archiveSeq: string): ConversationMessageSnapshot {
     createdAtMs: 100,
     admittedAtMs: 101,
     archiveSeq,
+    pageCursor: archiveSeq,
     text: `message-${archiveSeq}`,
     replyTo: null,
     attachments: [],

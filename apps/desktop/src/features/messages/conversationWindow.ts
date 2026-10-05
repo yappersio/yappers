@@ -153,7 +153,7 @@ function normalizeWindow(
   const effectiveMode = trimEdge === "newest" && trimmed ? "archive" : mode;
   const effectiveCursor =
     trimEdge === "oldest" && trimmed
-      ? messages.at(-1)?.archiveSeq ?? null
+      ? messages.at(-1)?.pageCursor ?? null
       : nextBeforeSeq;
   return {
     mode: effectiveMode,

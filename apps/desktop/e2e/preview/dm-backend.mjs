@@ -114,6 +114,7 @@ export function createDirectMessageBackend(world, host, mock) {
       createdAtMs: message.createdAtMs,
       admittedAtMs: message.createdAtMs + 400,
       archiveSeq: String(message.seq),
+      pageCursor: String(message.seq),
       text: message.text,
       replyTo: replyView(peerAccountId, message),
       attachments: (message.files ?? []).map((file, index) => dmFileView(peerAccountId, message.seq, index, file)),

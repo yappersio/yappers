@@ -355,6 +355,9 @@ export interface ConversationMessageSnapshot {
   createdAtMs: number;
   admittedAtMs: number;
   archiveSeq: string;
+  /** The opaque page cursor that pages older messages from this one (creation time, then
+   * arrival), as `nextBeforeSeq` does; absent on a message this device is still sending. */
+  pageCursor?: string;
   text: string;
   /** The DM this one answers, `null` for one that answers nothing. */
   replyTo: ConversationReplySnapshot | null;

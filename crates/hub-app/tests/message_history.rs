@@ -275,7 +275,7 @@ async fn page_decrypts_outgoing_and_incoming_in_newest_first_pages() {
     );
     assert_eq!(first.messages[0].direction, LocalMessageDirection::Outgoing);
     assert_eq!(first.messages[1].direction, LocalMessageDirection::Incoming);
-    assert_eq!(first.next_before_seq, Some(first.messages[1].archive_seq));
+    assert!(first.next_before.is_some());
 
     let second = fixture
         .app
@@ -284,7 +284,7 @@ async fn page_decrypts_outgoing_and_incoming_in_newest_first_pages() {
             &fixture.local.device,
             fixture.local_account_id(),
             fixture.peer_account_id(),
-            first.next_before_seq,
+            first.next_before.as_deref(),
             2,
         )
         .unwrap();
@@ -294,7 +294,7 @@ async fn page_decrypts_outgoing_and_incoming_in_newest_first_pages() {
         second.messages[0].direction,
         LocalMessageDirection::Outgoing
     );
-    assert_eq!(second.next_before_seq, None);
+    assert_eq!(second.next_before, None);
 }
 
 /// Test round 1, T20: every DM of the conversation, newest first.
@@ -663,9 +663,9 @@ async fn attachments_dm_reads_its_files_and_lists_shared_content() {
         Err(DirectMessageAttachmentError::Io(_))
     ));
 
-    let shared = |kind, before_seq, limit| {
+    let shared = |kind, before: Option<&str>, limit| {
         history
-            .shared_content(&fixture.local.device, local, peer, kind, before_seq, limit)
+            .shared_content(&fixture.local.device, local, peer, kind, before, limit)
             .unwrap()
     };
     let newest_link = shared(SharedContentKind::Links, None, 1);
@@ -680,7 +680,11 @@ async fn attachments_dm_reads_its_files_and_lists_shared_content() {
             DirectMessageSharedItem::Link("https://b.example".to_owned())
         )]
     );
-    let older_link = shared(SharedContentKind::Links, newest_link.next_before_seq, 1);
+    let older_link = shared(
+        SharedContentKind::Links,
+        newest_link.next_before.as_deref(),
+        1,
+    );
     assert_eq!(
         older_link
             .entries
@@ -691,7 +695,7 @@ async fn attachments_dm_reads_its_files_and_lists_shared_content() {
             "https://a.example/notes".to_owned()
         )]
     );
-    assert_eq!(older_link.next_before_seq, None);
+    assert_eq!(older_link.next_before, None);
     let media = shared(SharedContentKind::Media, None, 10);
     assert_eq!(
         media

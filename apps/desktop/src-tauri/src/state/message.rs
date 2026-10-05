@@ -51,6 +51,7 @@ struct ConversationMessageSnapshot {
     created_at_ms: u64,
     admitted_at_ms: u64,
     archive_seq: String,
+    page_cursor: String,
     text: String,
     reply_to: Option<ConversationReplySnapshot>,
     attachments: Vec<DmAttachmentSnapshot>,
@@ -124,9 +125,6 @@ impl DesktopState {
         before_seq: Option<String>,
     ) -> Result<ConversationPageResponse, DesktopStateError> {
         let peer_account_id = parse_account_id(&peer_account_id)?;
-        let before_seq = before_seq
-            .map(|value| parse_archive_sequence(&value))
-            .transpose()?;
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
             .await?;
@@ -139,11 +137,14 @@ impl DesktopState {
             device.signing_device(),
             device.identity().account_id(),
             peer_account_id,
-            before_seq,
+            before_seq.as_deref(),
             CONVERSATION_PAGE_MESSAGES,
         );
         device.lock();
-        let page = page.map_err(|_| DesktopStateError::MessageHistory)?;
+        let page = page.map_err(|error| match error {
+            MessageHistoryError::InvalidCursor => DesktopStateError::InvalidArchiveSequence,
+            _ => DesktopStateError::MessageHistory,
+        })?;
         let transfers = self
             .dm_attachment_transfers
             .lock()
@@ -319,7 +320,7 @@ impl ConversationPageResponse {
                 .into_iter()
                 .map(|message| ConversationMessageSnapshot::new(message, transfers))
                 .collect(),
-            next_before_seq: page.next_before_seq.map(|value| value.to_string()),
+            next_before_seq: page.next_before,
             read_through_seq: page.read_through_seq.map(|value| value.to_string()),
         }
     }
@@ -354,6 +355,7 @@ impl ConversationMessageSnapshot {
             created_at_ms: message.created_at_ms,
             admitted_at_ms: message.admitted_at_ms,
             archive_seq: message.archive_seq.to_string(),
+            page_cursor: message.page_cursor,
             text: message.text,
             reply_to: message.reply_to.map(ConversationReplySnapshot::from),
             attachments: message
@@ -400,7 +402,7 @@ impl From<LocalMessageDirection> for ConversationDirectionSnapshot {
     }
 }
 
-pub(super) fn parse_archive_sequence(value: &str) -> Result<u64, DesktopStateError> {
+fn parse_archive_sequence(value: &str) -> Result<u64, DesktopStateError> {
     if value.is_empty()
         || value.starts_with('0')
         || !value.bytes().all(|byte| byte.is_ascii_digit())
@@ -428,6 +430,7 @@ mod tests {
             created_at_ms: 10,
             admitted_at_ms: 11,
             archive_seq: 4,
+            page_cursor: "184467440737095516164".to_owned(),
             text: "coming".to_owned(),
             reply_to,
             attachments: Vec::new(),

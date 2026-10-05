@@ -1,4 +1,7 @@
-use hub_core::ids::{AccountId, DeliveryId, DeviceId, PacketId};
+use hub_core::{
+    dm_history::DmHistoryLogId,
+    ids::{AccountId, DeliveryId, DeviceId, PacketId},
+};
 use hub_crypto::{DeviceKeyBundle, LocalMessageBinding, LocalMessageDirection, SealedLocalMessage};
 
 use crate::{Store, StoreError};
@@ -128,6 +131,15 @@ impl ArchivedMessage {
         &self.sealed
     }
 
+    /// This message's place in its conversation's timeline.
+    #[must_use]
+    pub const fn cursor(&self) -> MessageArchiveCursor {
+        MessageArchiveCursor {
+            created_at_ms: self.created_at_ms,
+            archive_seq: self.archive_seq,
+        }
+    }
+
     pub fn binding(
         &self,
         device: &DeviceKeyBundle,
@@ -155,11 +167,68 @@ pub enum MessageArchiveInsertOutcome {
     AlreadyPresent { archive_seq: u64 },
 }
 
+/// A place in a conversation's timeline (P-MULTI-DEVICE-DM, D3): messages are ordered by when
+/// they were written, then by archive sequence, so a DM a sibling backfills lands among the
+/// messages written around it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MessageArchiveCursor {
+    pub created_at_ms: u64,
+    pub archive_seq: u64,
+}
+
+/// One newest-first page of a conversation's timeline. `next_before` resumes the older messages,
+/// `None` once the oldest was read; `read_through_seq` is in archive sequence, which unread
+/// counting keeps (arrival order).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessageArchivePage {
     pub messages: Vec<ArchivedMessage>,
-    pub next_before_seq: Option<u64>,
+    pub next_before: Option<MessageArchiveCursor>,
     pub read_through_seq: Option<u64>,
+}
+
+/// A DM a sibling device of the same account holds, copied into this device's archive
+/// (P-MULTI-DEVICE-DM, D2): the identity it has on the sibling and the plaintext of its content
+/// type, from a `hub_core::dm_history::DmHistoryEntry::Message`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopiedArchiveMessage<'body> {
+    pub peer_account_id: AccountId,
+    pub direction: LocalMessageDirection,
+    pub delivery_id: DeliveryId,
+    pub packet_id: PacketId,
+    pub created_at_ms: u64,
+    pub content_type: &'body str,
+    pub body: &'body [u8],
+}
+
+/// One row of this device's DM history log, with what it names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MessageArchiveHistoryEntry {
+    /// A DM this device holds: its sealed record, which only this device's key opens.
+    Message {
+        history_seq: u64,
+        message: ArchivedMessage,
+    },
+}
+
+impl MessageArchiveHistoryEntry {
+    #[must_use]
+    pub const fn history_seq(&self) -> u64 {
+        match self {
+            Self::Message { history_seq, .. } => *history_seq,
+        }
+    }
+}
+
+/// The rows of this device's DM history log after a sequence, oldest first, read in one
+/// transaction: `next_seq` is where the next read resumes, at least the last entry's sequence,
+/// and `head_seq` the newest sequence the log allocated, at least `next_seq`. Rows a newer event
+/// replaced, or whose DM left the archive, leave gaps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageArchiveHistoryPage {
+    pub log_id: DmHistoryLogId,
+    pub entries: Vec<MessageArchiveHistoryEntry>,
+    pub next_seq: u64,
+    pub head_seq: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +254,7 @@ pub(super) struct RecordMetadata {
     pub account_id: AccountId,
     pub peer_account_id: AccountId,
     pub delivery_id: DeliveryId,
+    pub created_at_ms: u64,
     pub archive_seq: u64,
     pub admitted_at_ms: u64,
     pub encoded_bytes: u64,
@@ -223,6 +293,20 @@ impl ConversationUsage {
                 "conversation usage underflow",
             ))?;
         Ok(())
+    }
+}
+
+/// The DM history log's id and the sequence its next row takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct LogMeta {
+    pub log_id: DmHistoryLogId,
+    pub next_seq: u64,
+}
+
+impl LogMeta {
+    /// The newest sequence the log allocated, 0 for a log that never held a row.
+    pub const fn head_seq(&self) -> u64 {
+        self.next_seq - 1
     }
 }
 
@@ -397,6 +481,8 @@ pub enum MessageArchiveStoreError {
     Store(#[from] StoreError),
     #[error(transparent)]
     LocalMessage(#[from] hub_crypto::LocalMessageError),
+    #[error(transparent)]
+    Entropy(#[from] hub_crypto::EntropyError),
     #[error("message archive accepts only validated generic inline DM envelopes")]
     InvalidEnvelope,
     #[error("message archive plaintext is not a valid bounded DM body")]
@@ -409,6 +495,8 @@ pub enum MessageArchiveStoreError {
     InvalidPage,
     #[error("message archive read cursor is invalid")]
     InvalidCursor,
+    #[error("message archive history log request is invalid")]
+    InvalidHistoryRequest,
     #[error("message archive delivery id conflicts with an existing record")]
     DeliveryConflict,
     #[error("message archive sequence allocator is exhausted")]

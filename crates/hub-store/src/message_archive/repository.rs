@@ -7,13 +7,13 @@ use crate::{StoreError, schema};
 use super::{
     codec::decode_record,
     keys::{
-        CONVERSATION_KEY_BYTES, conversation_index_key, conversation_index_range, conversation_key,
-        decode_conversation_index_key, decode_delivery_marker, decode_sequence, delivery_index_key,
-        record_key, validate_conversation,
+        conversation_index_range, conversation_key, decode_conversation_index_key,
+        decode_delivery_marker, decode_sequence, decode_timeline_key, delivery_index_key,
+        record_key, timeline_key, timeline_range, validate_conversation,
     },
     model::{
-        ArchivedMessage, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchivePage, MessageArchiveRepository,
-        MessageArchiveStoreError, MessageArchiveUsage,
+        ArchivedMessage, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor, MessageArchivePage,
+        MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
     },
     retention::{
         conversation_records_in_write, durable_write, load_conversation_usage_in_read,
@@ -82,16 +82,19 @@ impl MessageArchiveRepository<'_> {
         Ok((messages, next))
     }
 
+    /// The newest-first page of the conversation with `peer_account_id` older than `before` in
+    /// its timeline (P-MULTI-DEVICE-DM, D3): ordered by when each message was written, then by
+    /// archive sequence.
     pub fn page(
         &self,
         account_id: AccountId,
         peer_account_id: AccountId,
-        before_seq: Option<u64>,
+        before: Option<MessageArchiveCursor>,
         limit: usize,
     ) -> Result<MessageArchivePage, MessageArchiveStoreError> {
         validate_conversation(account_id, peer_account_id)?;
         if !(1..=MAX_MESSAGE_ARCHIVE_PAGE).contains(&limit)
-            || before_seq.is_some_and(|sequence| sequence == 0)
+            || before.is_some_and(|cursor| cursor.created_at_ms == 0 || cursor.archive_seq == 0)
         {
             return Err(MessageArchiveStoreError::InvalidPage);
         }
@@ -100,38 +103,49 @@ impl MessageArchiveRepository<'_> {
             .database()
             .begin_read()
             .map_err(StoreError::from)?;
+        let timeline = read
+            .open_table(schema::MESSAGE_ARCHIVE_TIMELINE)
+            .map_err(StoreError::from)?;
         let index = read
             .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)
             .map_err(StoreError::from)?;
         let records = read
             .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
             .map_err(StoreError::from)?;
-        let (start, mut end) = conversation_index_range(account_id, peer_account_id);
-        if let Some(before) = before_seq {
-            end[CONVERSATION_KEY_BYTES..].copy_from_slice(&(before - 1).to_be_bytes());
+        let (start, end) = timeline_range(account_id, peer_account_id);
+        let end = before.map_or(end, |cursor| {
+            timeline_key(
+                account_id,
+                peer_account_id,
+                cursor.created_at_ms,
+                cursor.archive_seq,
+            )
+        });
+        let rows = match before {
+            Some(_) => timeline.range(start.as_slice()..end.as_slice()),
+            None => timeline.range(start.as_slice()..=end.as_slice()),
         }
+        .map_err(StoreError::from)?;
         let mut messages = Vec::with_capacity(limit);
         let mut has_more = false;
-        for row in index
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-            .rev()
-        {
+        for row in rows.rev() {
             let (key, delivery) = row.map_err(StoreError::from)?;
-            let (stored_account, stored_peer, archive_seq) =
-                decode_conversation_index_key(key.value())?;
+            let (stored_account, stored_peer, created_at_ms, archive_seq) =
+                decode_timeline_key(key.value())?;
             let delivery_id = decode_delivery_marker(delivery.value())?;
-            let record_key = record_key(stored_account, archive_seq);
             let record = records
-                .get(record_key.as_slice())
+                .get(record_key(stored_account, archive_seq).as_slice())
                 .map_err(StoreError::from)?
                 .ok_or(MessageArchiveStoreError::Corrupt(
-                    "conversation index record is missing",
+                    "timeline record is missing",
                 ))?;
             let message = decode_record(stored_account, archive_seq, record.value())?;
-            if message.peer_account_id != stored_peer || message.delivery_id != delivery_id {
+            if message.peer_account_id != stored_peer
+                || message.delivery_id != delivery_id
+                || message.created_at_ms != created_at_ms
+            {
                 return Err(MessageArchiveStoreError::Corrupt(
-                    "conversation index does not match its record",
+                    "timeline does not match its record",
                 ));
             }
             if messages.len() == limit {
@@ -186,12 +200,12 @@ impl MessageArchiveRepository<'_> {
         // Duplicate/backdated authoring cannot change the archive sequence of a held
         // delivery. A foreign arrival after this exact own sequence stays unread.
         let read_through_seq = read_through_seq.into_iter().chain(own_floor).max();
-        let next_before_seq = has_more
-            .then(|| messages.last().map(ArchivedMessage::archive_seq))
+        let next_before = has_more
+            .then(|| messages.last().map(ArchivedMessage::cursor))
             .flatten();
         Ok(MessageArchivePage {
             messages,
-            next_before_seq,
+            next_before,
             read_through_seq,
         })
     }
@@ -262,35 +276,44 @@ impl MessageArchiveRepository<'_> {
             return Ok(None);
         }
         let newer_limit = limit / 2;
-        let before_seq = {
+        let before = {
             let read = self
                 .store
                 .database()
                 .begin_read()
                 .map_err(StoreError::from)?;
-            let index = read
-                .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)
+            let timeline = read
+                .open_table(schema::MESSAGE_ARCHIVE_TIMELINE)
                 .map_err(StoreError::from)?;
-            let start = conversation_index_key(account_id, peer_account_id, target.archive_seq);
-            let (_, end) = conversation_index_range(account_id, peer_account_id);
-            let mut before_seq = None;
+            let start = timeline_key(
+                account_id,
+                peer_account_id,
+                target.created_at_ms,
+                target.archive_seq,
+            );
+            let (_, end) = timeline_range(account_id, peer_account_id);
+            let mut before = None;
             // The target's own row first, then its newer neighbours: the one
             // just past the newest the page keeps bounds the page.
-            for (position, row) in index
+            for (position, row) in timeline
                 .range(start.as_slice()..=end.as_slice())
                 .map_err(StoreError::from)?
                 .enumerate()
             {
                 let (key, _) = row.map_err(StoreError::from)?;
                 if position > newer_limit {
-                    before_seq = Some(decode_conversation_index_key(key.value())?.2);
+                    let (_, _, created_at_ms, archive_seq) = decode_timeline_key(key.value())?;
+                    before = Some(MessageArchiveCursor {
+                        created_at_ms,
+                        archive_seq,
+                    });
                     break;
                 }
             }
-            before_seq
+            before
         };
-        let page = self.page(account_id, peer_account_id, before_seq, limit)?;
-        Ok(Some((page, before_seq.is_some())))
+        let page = self.page(account_id, peer_account_id, before, limit)?;
+        Ok(Some((page, before.is_some())))
     }
 
     pub fn usage(

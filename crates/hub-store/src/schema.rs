@@ -339,6 +339,25 @@ pub(crate) const MESSAGE_ARCHIVE_CONVERSATION_USAGE: TableDefinition<&[u8], &[u8
     TableDefinition::new("message_archive_conversation_usage");
 pub(crate) const MESSAGE_ARCHIVE_READ_CURSORS: TableDefinition<&[u8], u64> =
     TableDefinition::new("message_archive_read_cursors");
+// P-MULTI-DEVICE-DM (schema 76): the archive's conversation timeline by
+// creation time, its DM history log and the log's id and allocator, this
+// device's cursor into each sibling's log, and the edit overlays, delete
+// tombstones and out-of-order edits and deletes. See
+// `message_archive::keys` for each table's key encoding.
+pub(crate) const MESSAGE_ARCHIVE_TIMELINE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_timeline");
+pub(crate) const MESSAGE_ARCHIVE_LOG: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_log");
+pub(crate) const MESSAGE_ARCHIVE_LOG_META: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_log_meta");
+pub(crate) const MESSAGE_ARCHIVE_CURSORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_cursors");
+pub(crate) const MESSAGE_ARCHIVE_EDITS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_edits");
+pub(crate) const MESSAGE_ARCHIVE_TOMBSTONES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_tombstones");
+pub(crate) const MESSAGE_ARCHIVE_PENDING: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_pending");
 
 pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
     ROOM_SCOPED_DURABLE_OPERATIONS,
@@ -376,7 +395,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 158] = [
+pub(crate) const TABLE_NAMES: [&str; 165] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -503,6 +522,13 @@ pub(crate) const TABLE_NAMES: [&str; 158] = [
     "message_archive_usage",
     "message_archive_conversation_usage",
     "message_archive_read_cursors",
+    "message_archive_timeline",
+    "message_archive_log",
+    "message_archive_log_meta",
+    "message_archive_cursors",
+    "message_archive_edits",
+    "message_archive_tombstones",
+    "message_archive_pending",
     "room_scoped_chain_positions",
     "room_scoped_content",
     "room_scoped_chains",
