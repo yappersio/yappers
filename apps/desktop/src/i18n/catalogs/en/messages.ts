@@ -342,7 +342,6 @@ export const messagesMessages = {
   profileAbout: "About",
   profileAccountId: "Account ID",
   profileRelationship: "Relationship",
-  profileNotProvided: "Not provided",
   localControls: "On this device",
   localControlsDetail:
     "History and read state are kept separately on each of your devices.",

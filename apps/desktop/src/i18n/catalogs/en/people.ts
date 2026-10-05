@@ -134,7 +134,6 @@ export const peopleMessages = {
   sendRequest: "Send request",
   aboutLabel: "About",
   accountIdLabel: "Account ID",
-  notProvided: "Not provided",
   contextEmpty: "Select a person to see their profile here.",
   contactState: (state: ContactSnapshot["state"]): string => {
     switch (state) {

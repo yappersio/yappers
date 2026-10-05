@@ -30,8 +30,8 @@ export const settingsMessages = {
     tr: "Türkçe",
   },
   profileTitle: "Profile",
-  profileDescription:
-    "Signed account details shown according to the relationship privacy boundary.",
+  profileDescription: "Your profile as friends see it.",
+  profileBanner: "Banner",
   profileSaved:
     "Profile saved locally. This does not prove remote peers have observed it.",
   profileRefreshPending:
@@ -41,8 +41,7 @@ export const settingsMessages = {
   profileStale:
     "Profile changed while this draft was open. Reset the draft before saving.",
   resetDraft: "Reset draft",
-  statusNotPresence:
-    "Status is profile text shared with accepted contacts. It is not live presence.",
+  statusNotPresence: "Shown to friends, not your online status.",
   appearanceTitle: "Appearance",
   appearanceDescription:
     "System accessibility settings take priority.",
@@ -88,7 +87,6 @@ export const settingsMessages = {
     "This returns every appearance setting on this device to its defaults.",
   resetAppearanceConfirmAction: "Reset",
   appearanceSaveError: "Appearance couldn't be saved on this device.",
-  notSet: "Not set",
   privacyTitle: "Identity & privacy",
   privacyDescription:
     "Account public key is identity; display names are not globally unique.",

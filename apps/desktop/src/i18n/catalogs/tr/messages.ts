@@ -350,7 +350,6 @@ export const messagesMessages: MessageCatalog["messages"] = {
   profileAbout: "Hakkında",
   profileAccountId: "Hesap kimliği",
   profileRelationship: "İlişki",
-  profileNotProvided: "Belirtilmemiş",
   localControls: "Bu cihazda",
   localControlsDetail:
     "Geçmiş ve okundu durumu her cihazında ayrı tutulur.",

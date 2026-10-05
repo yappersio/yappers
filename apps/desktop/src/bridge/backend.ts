@@ -54,6 +54,8 @@ export interface ProfileSnapshot {
   about: string | null;
   status: string | null;
   hasAvatar: boolean;
+  /** C25: the built-in backdrop key the profile names as its banner; none shows the default. */
+  banner?: string | null;
   revision: number;
 }
 
@@ -72,6 +74,8 @@ export interface ContactProfileSnapshot {
   about: string | null;
   status: string | null;
   hasAvatar: boolean;
+  /** C25: the built-in backdrop key the contact's signed card names as its banner. */
+  banner?: string | null;
   revision: number | null;
 }
 
@@ -518,6 +522,15 @@ export type ProfileAvatarChange =
   | { kind: "remove" }
   | { kind: "set"; bytes: Uint8Array };
 
+/**
+ * C25: what `updateProfile` does with the profile banner: `keep` it, `remove` it (the default
+ * banner shows), or `set` a built-in backdrop key of 1 to 40 `[a-z0-9-]`.
+ */
+export type ProfileBannerChange =
+  | { kind: "keep" }
+  | { kind: "remove" }
+  | { kind: "set"; key: string };
+
 /** A profile photo as `readProfileAvatar` returns it: its bytes, ready for a `Blob`, and its type. */
 export interface ProfileAvatarImage {
   bytes: ArrayBuffer;
@@ -527,19 +540,23 @@ export interface ProfileAvatarImage {
 /**
  * Sets the local account's profile. Friends receive the new profile card and, test round 1, T9,
  * Space members the new member card, the photo in both; the snapshot's `profile.hasAvatar` and
- * `profile.revision` show the result.
+ * `profile.revision` show the result. C25: `banner` keeps, removes or sets the banner's backdrop
+ * key, which friends' cards carry; a key of the wrong shape is refused with
+ * `profile_banner_invalid`.
  */
 export function updateProfile(
   displayName: string,
   about: string,
   status: string,
   avatar: ProfileAvatarChange = { kind: "keep" },
+  banner: ProfileBannerChange = { kind: "keep" },
 ): Promise<AppSnapshot> {
   return invoke<AppSnapshot>("update_profile", {
     displayName,
     about,
     status,
     avatar: profileAvatarInput(avatar),
+    banner: banner.kind === "keep" ? null : banner,
   });
 }
 

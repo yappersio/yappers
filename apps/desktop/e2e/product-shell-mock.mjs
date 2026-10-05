@@ -216,6 +216,15 @@ export function installTauriMock(initial) {
     if (photoKind(bytes) === null) throw { code: "profile_avatar_unsupported_type" };
     return { kind: "set", bytes };
   }
+  /** C25: what `update_profile`'s `banner` argument does, refused as the backend refuses a key of the wrong shape. */
+  function bannerChange(banner, current) {
+    if (banner === null || banner === undefined) return current;
+    if (banner.kind === "remove") return null;
+    if (typeof banner.key !== "string" || !/^[a-z0-9-]{1,40}$/u.test(banner.key)) {
+      throw { code: "profile_banner_invalid" };
+    }
+    return banner.key;
+  }
   let nextFriendOutcome = null;
   let nextRevokeOutcome = null;
   let nextDeliveryActionOutcome = null;
@@ -721,6 +730,7 @@ export function installTauriMock(initial) {
         }
         case "update_profile": {
           const change = photoChange(args.avatar);
+          const banner = bannerChange(args.banner, snapshot.account.profile?.banner ?? null);
           if (change.kind === "set") localPhoto = change.bytes;
           if (change.kind === "remove") localPhoto = null;
           snapshot = {
@@ -734,6 +744,7 @@ export function installTauriMock(initial) {
                 status: args.status || null,
                 hasAvatar:
                   change.kind === "keep" ? (snapshot.account.profile?.hasAvatar ?? false) : change.kind === "set",
+                banner,
                 revision: (snapshot.account.profile?.revision ?? 0) + 1,
               },
             },

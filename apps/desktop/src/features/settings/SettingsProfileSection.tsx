@@ -1,5 +1,6 @@
 import { Check, RotateCcw } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
+import { useStore } from "zustand";
 
 import {
   commandErrorCode,
@@ -8,7 +9,8 @@ import {
   type ProfileSnapshot,
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
-import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
+import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
+import { BackdropPicker } from "../../shared/ui/art/BackdropPicker";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCombobox } from "../../shared/ui/primitive/HubCombobox";
 import { HubField, HubFieldGroup } from "../../shared/ui/primitive/HubField";
@@ -17,7 +19,9 @@ import {
   analyzeProfileDraft,
   MAX_PROFILE_STATUS_GRAPHEMES,
 } from "../onboarding/create/profileDraft";
+import { profileBannerChange, profileBannerPickerValue } from "../profile/profileBanner";
 import { ProfilePhotoEditor, type ProfilePhotoOutcome } from "../profile/ProfilePhotoEditor";
+import { ProfileSummary } from "../profile/ProfileSummary";
 import {
   avatarChangeOf,
   photoChangeBlock,
@@ -39,12 +43,14 @@ export function SettingsProfileSection({
 }) {
   const { messages } = useI18n();
   const offline = useNetworkOffline();
+  const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
   const currentRevision = profile?.revision ?? 0;
   const [baseRevision, setBaseRevision] = useState(currentRevision);
   const [displayName, setDisplayName] = useState(profile?.displayName ?? "");
   const [about, setAbout] = useState(profile?.about ?? "");
   const [status, setStatus] = useState(profile?.status ?? "");
   const [statusDraft, setStatusDraft] = useState(profile?.status ?? "");
+  const [banner, setBanner] = useState(profileBannerPickerValue(profile?.banner));
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{
     tone: "success" | "warning" | "error";
@@ -87,6 +93,7 @@ export function SettingsProfileSection({
     setAbout(profile?.about ?? "");
     setStatus(profile?.status ?? "");
     setStatusDraft(profile?.status ?? "");
+    setBanner(profileBannerPickerValue(profile?.banner));
     setResult(null);
   }, [accountId]);
 
@@ -96,6 +103,7 @@ export function SettingsProfileSection({
     setAbout(profile?.about ?? "");
     setStatus(profile?.status ?? "");
     setStatusDraft(profile?.status ?? "");
+    setBanner(profileBannerPickerValue(profile?.banner));
     setResult(null);
   }
 
@@ -121,6 +129,8 @@ export function SettingsProfileSection({
         analysis.displayName,
         analysis.about,
         analysis.status,
+        { kind: "keep" },
+        profileBannerChange(profile?.banner, banner),
       );
       onSnapshot(snapshot);
       setBaseRevision(
@@ -223,32 +233,19 @@ export function SettingsProfileSection({
           <div data-scope="settings-profile" data-part="preview" aria-label={messages.profile.editProfile}
             className="hub-has-scope hub-scope-settings-profile hub-has-part hub-part-preview"
           >
-            <HubAvatar
-              seed={accountId}
-              name={displayName.trim() || messages.common.unknownPeer}
-              size="2xl"
-            />
-            <strong data-type="body">{displayName.trim() || messages.common.unknownPeer}</strong>
-            <p data-scope="settings-profile" data-part="preview-about" data-type="caption"
-              className={
-                "hub-has-scope " +
-                "hub-scope-settings-profile " +
-                "hub-has-part " +
-                "hub-part-preview-about"
-              }
+            <section data-scope="person-card" data-part="root"
+              className="hub-has-scope hub-scope-person-card hub-has-part hub-part-root"
             >
-              {about.trim() || messages.settings.notSet}
-            </p>
-            <small data-scope="settings-profile" data-part="preview-status" data-type="caption"
-              className={
-                "hub-has-scope " +
-                "hub-scope-settings-profile " +
-                "hub-has-part " +
-                "hub-part-preview-status"
-              }
-            >
-              {statusDraft.trim() || messages.settings.notSet}
-            </small>
+              <ProfileSummary
+                scope="person-card"
+                accountId={accountId}
+                name={displayName.trim() || messages.common.unknownPeer}
+                status={statusDraft}
+                about={about}
+                aboutLabel={messages.people.aboutLabel}
+                banner={banner}
+              />
+            </section>
           </div>
           <SettingsGroup>
             <HubFieldGroup>
@@ -320,6 +317,12 @@ export function SettingsProfileSection({
             </HubFieldGroup>
           </SettingsGroup>
         </div>
+        <SettingsGroup>
+          <BackdropPicker key={`${accountId}:${look}`} seed={accountId} look={look}
+            legend={messages.settings.profileBanner} value={banner}
+            onValueIntent={setBanner} onValueChange={setBanner}
+          />
+        </SettingsGroup>
         {stale && (
           <SettingsResult tone="warning">
             <span>{messages.settings.profileStale}</span>

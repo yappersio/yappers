@@ -30,8 +30,8 @@ export const settingsMessages: MessageCatalog["settings"] = {
     tr: "Türkçe",
   },
   profileTitle: "Profil",
-  profileDescription:
-    "İmzalı hesap bilgileri, ilişki gizlilik sınırına göre gösterilir.",
+  profileDescription: "Profilin, arkadaşlarının gördüğü gibi.",
+  profileBanner: "Kapak",
   profileSaved:
     "Profil yerel olarak kaydedildi. Bu, uzak eşlerin onu gördüğünü kanıtlamaz.",
   profileRefreshPending:
@@ -41,8 +41,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   profileStale:
     "Bu taslak açıkken profil değişti. Kaydetmeden önce taslağı sıfırla.",
   resetDraft: "Taslağı sıfırla",
-  statusNotPresence:
-    "Durum, kabul edilmiş kişilerle paylaşılan profil metnidir. Canlı çevrimiçi bilgisi değildir.",
+  statusNotPresence: "Arkadaşlarına görünür, çevrimiçi durumun değil.",
   appearanceTitle: "Görünüm",
   appearanceDescription:
     "Sistem erişilebilirlik ayarları önceliklidir.",
@@ -87,7 +86,6 @@ export const settingsMessages: MessageCatalog["settings"] = {
     "Bu, bu cihazdaki her görünüm ayarını varsayılanlarına döndürür.",
   resetAppearanceConfirmAction: "Sıfırla",
   appearanceSaveError: "Görünüm bu cihazda kaydedilemedi.",
-  notSet: "Ayarlanmadı",
   privacyTitle: "Kimlik ve gizlilik",
   privacyDescription:
     "Hesap herkese açık anahtarı kimliktir; görünen adlar global olarak benzersiz değildir.",

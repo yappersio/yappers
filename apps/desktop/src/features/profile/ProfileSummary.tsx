@@ -1,0 +1,71 @@
+import type { ReactNode } from "react";
+
+import { userTextLang } from "../../shared/theme/userTextLang";
+import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
+import { ProfileBannerArt } from "./ProfileBannerArt";
+
+/**
+ * A person's profile as their friends see it (C25): the banner, the avatar, the name, the status
+ * and the about, each absent when empty, then the surface's own `fields`. The People card, the
+ * conversation profile and Settings' own preview all draw it, so the preview is what friends see.
+ * `scope` is the surface's styling scope.
+ */
+export function ProfileSummary({
+  scope,
+  titleId,
+  accountId,
+  name,
+  presence = null,
+  status,
+  about,
+  aboutLabel,
+  banner,
+  fields,
+}: {
+  scope: "person-card" | "messages-profile";
+  titleId?: string;
+  accountId: string;
+  name: string;
+  presence?: "online" | "offline" | null;
+  status: string | null;
+  about: string | null;
+  aboutLabel: string;
+  banner: string | null | undefined;
+  fields?: ReactNode;
+}) {
+  const part = (partName: string) =>
+    `hub-has-scope hub-scope-${scope} hub-has-part hub-part-${partName}`;
+  const statusText = status?.trim() ?? "";
+  const aboutText = about?.trim() ?? "";
+  return (
+    <>
+      <ProfileBannerArt accountId={accountId} banner={banner} />
+      <div data-scope={scope} data-part="identity" className={part("identity")}>
+        <HubAvatar seed={accountId} name={name} presence={presence} size="2xl" standalone={false} />
+        <h3 id={titleId} data-scope={scope} data-part="name" data-type="space-title"
+          lang={userTextLang(name)} className={part("name")}
+        >
+          {name}
+        </h3>
+        {statusText.length > 0 && (
+          <p data-scope={scope} data-part="status" data-type="caption" dir="auto"
+            className={part("status")}
+          >
+            {statusText}
+          </p>
+        )}
+      </div>
+      {(aboutText.length > 0 || fields !== undefined) && (
+        <dl data-scope={scope} data-part="fields" className={part("fields")}>
+          {aboutText.length > 0 && (
+            <div data-scope={scope} data-part="field" className={part("field")}>
+              <dt data-type="section-label">{aboutLabel}</dt>
+              <dd data-type="body" dir="auto">{aboutText}</dd>
+            </div>
+          )}
+          {fields}
+        </dl>
+      )}
+    </>
+  );
+}

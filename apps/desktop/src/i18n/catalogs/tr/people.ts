@@ -125,7 +125,6 @@ export const peopleMessages: MessageCatalog["people"] = {
   sendRequest: "İstek gönder",
   aboutLabel: "Hakkında",
   accountIdLabel: "Hesap kimliği",
-  notProvided: "Belirtilmedi",
   contextEmpty: "Profilini burada görmek için bir kişi seç.",
   contactState: (state: ContactSnapshot["state"]): string => {
     switch (state) {

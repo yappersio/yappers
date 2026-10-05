@@ -9,13 +9,12 @@ import {
   productRoutePaths,
 } from "../../app/router/routeDescriptors";
 import { shortId } from "../../shared/format/shortId";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
-import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
+import { ProfileSummary } from "../profile/ProfileSummary";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { endPersonCallsAfter, personCallLinesNow } from "../calls/callImpact";
 import { markConversationClearOpener } from "./ClearConversationModal";
@@ -150,63 +149,42 @@ export function ConversationProfileDrawer({
         </span>
         {close}
       </header>
-      <div data-scope="messages-profile" data-part="identity"
-        className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-identity"
-      >
-        <HubAvatar seed={profile.accountId} name={name} presence={shown.dot} size="2xl" standalone={false} />
-        <h3
-          id="conversation-profile-title"
-          data-scope="messages-profile"
-          data-part="name"
-          data-type="space-title"
-          lang={userTextLang(name)}
-          className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-name"
-        >
-          {name}
-        </h3>
-        {shown.label.length > 0 && (
-          <p data-scope="messages-profile" data-part="status" data-type="caption" dir="auto"
-            className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-status"
-          >
-            {shown.label}
-          </p>
-        )}
-      </div>
-      <dl data-scope="messages-profile" data-part="fields"
-        className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-fields"
-      >
-        <div data-scope="messages-profile" data-part="field"
-          className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-field"
-        >
-          <dt data-type="section-label">{text.profileAbout}</dt>
-          <dd data-type="body" dir="auto" data-empty={profile.about === null || profile.about.length === 0 ? "" : undefined}>
-            {profile.about === null || profile.about.length === 0
-              ? text.profileNotProvided
-              : profile.about}
-          </dd>
-        </div>
-        <div data-scope="messages-profile" data-part="field"
-          className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-field"
-        >
-          <dt data-type="section-label">{text.profileRelationship}</dt>
-          <dd data-type="body">{messages.people.contactState(profile.relationship)}</dd>
-        </div>
-        <div data-scope="messages-profile" data-part="field" data-field="account"
-          className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-field"
-        >
-          <dt data-type="section-label">{text.profileAccountId}</dt>
-          <dd>
-            <HubCopyField
-              value={profile.accountId}
-              label={text.profileAccountId}
-              copyLabel={messages.ui.copyField.copy}
-              copiedLabel={messages.ui.copyField.copied}
-              failedLabel={messages.ui.copyField.failed}
-              format="middle"
-            />
-          </dd>
-        </div>
-      </dl>
+      <ProfileSummary
+        scope="messages-profile"
+        titleId="conversation-profile-title"
+        accountId={profile.accountId}
+        name={name}
+        presence={shown.dot}
+        status={shown.label}
+        about={profile.about}
+        aboutLabel={text.profileAbout}
+        banner={current.profile?.banner}
+        fields={
+          <>
+            <div data-scope="messages-profile" data-part="field"
+              className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-field"
+            >
+              <dt data-type="section-label">{text.profileRelationship}</dt>
+              <dd data-type="body">{messages.people.contactState(profile.relationship)}</dd>
+            </div>
+            <div data-scope="messages-profile" data-part="field" data-field="account"
+              className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-field"
+            >
+              <dt data-type="section-label">{text.profileAccountId}</dt>
+              <dd>
+                <HubCopyField
+                  value={profile.accountId}
+                  label={text.profileAccountId}
+                  copyLabel={messages.ui.copyField.copy}
+                  copiedLabel={messages.ui.copyField.copied}
+                  failedLabel={messages.ui.copyField.failed}
+                  format="middle"
+                />
+              </dd>
+            </div>
+          </>
+        }
+      />
       <section
         data-scope="messages-profile"
         data-part="local"

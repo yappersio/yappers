@@ -413,22 +413,11 @@ span.hub-scope-settings-page.hub-part-home-place-thumb {
 }
 
 .hub-scope-settings-profile.hub-part-preview {
-  min-height: 260px;
-  display: grid;
-  align-content: center;
-  justify-items: center;
-  gap: var(--hub-space-3);
-  padding: var(--hub-space-6);
+  min-width: 0;
+  padding: var(--hub-space-4);
   border: 1px solid var(--hub-border-quiet);
   border-radius: var(--hub-radius-panel);
   background: var(--hub-surface-content-muted);
-  text-align: center;
-}
-
-.hub-scope-settings-profile.hub-part-preview-about,
-.hub-scope-settings-profile.hub-part-preview-status {
-  margin: 0;
-  color: var(--hub-text-muted);
 }
 
 .hub-scope-settings-profile.hub-part-status-count {
