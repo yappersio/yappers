@@ -175,6 +175,9 @@ impl RingAuthorityRefresh for AppRingRefresh {
         let app = Arc::clone(&self.app);
         let account_id = self.local_account_id;
         async move {
+            if !LOCAL_REFRESH_GATE.admit(account_id, std::time::Instant::now()) {
+                return;
+            }
             let refreshed =
                 tokio::task::spawn_blocking(move || refresh_local_authority(&app, account_id))
                     .await;
@@ -242,9 +245,54 @@ fn refresh_local_authority(app: &HubApp, account_id: AccountId) {
         tracing::debug!(?error, "ring admission: trusting the own manifest failed");
         return;
     }
+    let before = app
+        .store()
+        .account_views()
+        .load_current_checkpoint(account_id)
+        .ok()
+        .flatten();
     match app.rebuild_account_view(account_id) {
-        Ok(_) => app.notify_account_state_changed(account_id),
+        // Only a view that changed is news for the rest of the app.
+        Ok(after) if before.as_ref() != Some(&after) => {
+            app.notify_account_state_changed(account_id);
+        }
+        Ok(_) => {}
         Err(error) => tracing::debug!(?error, "ring admission: rebuilding the own view failed"),
+    }
+}
+
+/// The least time between two own-authority rebuilds that rings ask for, across every ring of
+/// this process: rings from many peers at once share one rebuild instead of each paying it.
+const LOCAL_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
+
+static LOCAL_REFRESH_GATE: LocalRefreshGate = LocalRefreshGate::new();
+
+/// Admits one own-authority rebuild per account per [`LOCAL_REFRESH_INTERVAL`].
+struct LocalRefreshGate {
+    last: std::sync::Mutex<std::collections::BTreeMap<AccountId, std::time::Instant>>,
+}
+
+impl LocalRefreshGate {
+    const fn new() -> Self {
+        Self {
+            last: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+        }
+    }
+
+    fn admit(&self, account_id: AccountId, now: std::time::Instant) -> bool {
+        let mut last = self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last
+            .get(&account_id)
+            .is_some_and(|last| now.saturating_duration_since(*last) < LOCAL_REFRESH_INTERVAL)
+        {
+            return false;
+        }
+        last.retain(|_, at| now.saturating_duration_since(*at) < LOCAL_REFRESH_INTERVAL);
+        last.insert(account_id, now);
+        true
     }
 }
 
@@ -358,7 +406,9 @@ pub(super) fn load_ring_snapshot(
     let local = |error| RingLoadError::on(RingStale::Local, error);
     let (local_checkpoint, local_manifest) =
         current_local_authority(app, local_account_id).map_err(local)?;
-    require_accepted_contact(&local_checkpoint, peer_account_id).map_err(local)?;
+    // A caller who is not an accepted contact is refused, not stale: the view was just
+    // read current, and rebuilding it for a stranger's ring would only amplify the ring.
+    require_accepted_contact(&local_checkpoint, peer_account_id).map_err(RingLoadError::refused)?;
     let local_entry = exact_active_device(
         &local_manifest,
         participant(

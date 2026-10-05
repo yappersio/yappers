@@ -304,3 +304,21 @@ async fn offline_sibling_the_retry_never_outlasts_the_ring() {
         started.elapsed()
     );
 }
+
+#[test]
+fn offline_sibling_own_refresh_runs_once_per_account_per_interval() {
+    let gate = LocalRefreshGate::new();
+    let start = std::time::Instant::now();
+    let first = AccountId::from_bytes([1; 32]);
+    let second = AccountId::from_bytes([2; 32]);
+    assert!(gate.admit(first, start));
+    assert!(
+        !gate.admit(first, start + Duration::from_secs(1)),
+        "a ring storm shares one rebuild"
+    );
+    assert!(
+        gate.admit(second, start + Duration::from_secs(1)),
+        "accounts are independent"
+    );
+    assert!(gate.admit(first, start + LOCAL_REFRESH_INTERVAL));
+}

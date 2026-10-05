@@ -239,10 +239,9 @@ async fn dm_call_current_winner_device_revoke_wakes_the_call_without_waiting_for
     let records = timeout(Duration::from_secs(2), dm_call_records(&pair.caller, 1))
         .await
         .expect("peer authority broadcast wakes the active call before five-second polling");
-    assert_eq!(
-        records[0].end_reason,
-        Some(DmCallEndReason::AuthorityChanged)
-    );
+    // The revoke freezes the winner device's lanes at 0, so the rebuilt view no longer holds the
+    // friendship that device signed: the call ends as a contact that ended.
+    assert_eq!(records[0].end_reason, Some(DmCallEndReason::ContactEnded));
     assert!(caller_media.is_stopped());
     assert!(pair.caller.app.dm_calls().join_space_voice(|| ()).is_ok());
     pair.caller.router.shutdown().await.unwrap();
