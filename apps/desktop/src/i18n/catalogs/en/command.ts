@@ -12,6 +12,7 @@ export const commandMessages = {
   empty: (query: string) => `No matches for "${query}"`,
   emptyQuery: "Recents and suggestions",
   groups: {
+    recents: "Recents",
     actions: "Actions",
     spaces: "Spaces",
     channels: "Channels",
