@@ -1,6 +1,17 @@
 {
   "bundle": {
-    "targets": ["deb"],
-    "icon": ["icons/icon.png"]
+    "targets": ["deb", "rpm", "appimage"],
+    "icon": ["icons/icon.png"],
+    "linux": {
+      "deb": {
+        "desktopTemplate": "linux/hub.desktop"
+      },
+      "rpm": {
+        "desktopTemplate": "linux/hub.desktop"
+      },
+      "appimage": {
+        "bundleMediaFramework": true
+      }
+    }
   }
 }

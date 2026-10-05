@@ -65,7 +65,9 @@ jobs:
             librsvg2-dev \
             libasound2-dev \
             pkg-config \
-            patchelf
+            patchelf \
+            gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good
 
       - name: Install Rust 1.91.0
         run: |

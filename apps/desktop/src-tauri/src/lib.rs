@@ -112,6 +112,8 @@ pub fn run() {
     ));
     let app = builder
         .setup(move |app| {
+            #[cfg(target_os = "linux")]
+            register_appimage_deep_links(app);
             // Plan slice M07i: a bundled operator mailbox route lives here.
             let resource_dir = app.path().resource_dir().ok();
             let opened = state::DesktopState::open_embedded(
@@ -406,6 +408,20 @@ pub fn run() {
             single_instance::release_startup_guard(app);
         }
     });
+}
+
+/// A deb or rpm install registers the `iroh-hub` scheme through its desktop
+/// entry; an AppImage has none, so it registers its current path at startup.
+/// A failed registration costs only deep links, never startup.
+#[cfg(target_os = "linux")]
+fn register_appimage_deep_links(app: &tauri::App) {
+    use tauri_plugin_deep_link::DeepLinkExt;
+    if app.env().appimage.is_none() {
+        return;
+    }
+    if let Err(error) = app.deep_link().register_all() {
+        eprintln!("Hub desktop deep link registration failed: {error}");
+    }
 }
 
 fn spawn_network_start(app: AppHandle) {
