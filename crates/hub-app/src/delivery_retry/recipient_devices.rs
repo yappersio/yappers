@@ -41,28 +41,54 @@ pub(crate) fn refresh_candidates(
 ) -> Result<Vec<RefreshCandidate>, crate::DeliveryRetryError> {
     let manifest = current_manifest(app, local, peer)?;
     let mut result = Vec::with_capacity(manifest.id_body.active_devices.len());
+    let mut last_error = None;
     for entry in manifest.id_body.active_devices.as_slice() {
         let selector = DeviceRouteSelector {
             account_id: peer,
             device_id: entry.device_id,
             device_generation: entry.device_generation,
         };
-        let authority = app
+        // One device's failure (a route issued too far ahead, a conflicted route) skips
+        // that device only; it never takes the contact's other devices out of failover.
+        let destination = app
             .store()
             .peer_destinations()
-            .prepare_current_refresh_device(local, peer, selector)?;
-        let selected = app
-            .store()
-            .device_routes()
-            .resolve_peer_refresh_for_dial(&authority, now_ms)?;
-        let issued_at_ms = selected.route().map(|route| route.unsigned.issued_at_ms);
-        let destination = endpoint_addr_from_device_route(selected.endpoint(), selected.route())?;
+            .prepare_current_refresh_device(local, peer, selector)
+            .and_then(|authority| {
+                app.store()
+                    .device_routes()
+                    .resolve_peer_refresh_for_dial(&authority, now_ms)
+            })
+            .map_err(crate::DeliveryRetryError::from)
+            .and_then(|selected| {
+                let issued_at_ms = selected.route().map(|route| route.unsigned.issued_at_ms);
+                endpoint_addr_from_device_route(selected.endpoint(), selected.route())
+                    .map(|destination| (destination, issued_at_ms))
+                    .map_err(crate::DeliveryRetryError::from)
+            });
+        let (destination, issued_at_ms) = match destination {
+            Ok(destination) => destination,
+            Err(error) => {
+                tracing::debug!(
+                    ?peer,
+                    device = ?entry.device_id,
+                    generation = entry.device_generation,
+                    ?error,
+                    "contact refresh: a current device is not a refresh candidate"
+                );
+                last_error = Some(error);
+                continue;
+            }
+        };
         result.push(RefreshCandidate {
             device_id: entry.device_id,
             generation: entry.device_generation,
             destination,
             issued_at_ms,
         });
+    }
+    if result.is_empty() {
+        return Err(last_error.unwrap_or(crate::DeliveryRetryError::PeerRouteUnavailable));
     }
     result.sort_by_key(|candidate| {
         (

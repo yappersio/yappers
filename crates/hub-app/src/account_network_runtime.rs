@@ -2469,5 +2469,5 @@ mod tests {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod c20_regression_tests;

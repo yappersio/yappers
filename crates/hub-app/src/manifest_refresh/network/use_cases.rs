@@ -175,9 +175,10 @@ impl ManifestRefreshUseCases {
         .await
     }
 
-    /// One accepted-contact trigger keeps the armed route's exact selector first, then
-    /// tries every other current active device. One frozen current-root baseline is used
-    /// for the whole attempt; availability metadata never changes authority.
+    /// One accepted-contact trigger tries every current active device, those with a live
+    /// link and then the freshest routes first; the armed route's device alone only when
+    /// no current device list exists. One frozen current-root baseline is used for the
+    /// whole attempt; availability metadata never changes authority.
     pub(crate) async fn refresh_accepted_contact_any_device<E: EntropySource>(
         &self,
         endpoint: &IrohEndpoint,
@@ -188,10 +189,9 @@ impl ManifestRefreshUseCases {
         entropy: &mut E,
     ) -> Result<AcceptedContactManifestRefreshReport, ManifestRefreshNetworkError> {
         require_accepted_contact(&self.app, local, peer)?;
-        let preferred_selector = preferred
+        let baseline_selector = preferred
             .as_ref()
             .map(|(device_id, generation, _)| (*device_id, *generation));
-        let baseline_selector = preferred_selector;
         let app = Arc::clone(&self.app);
         let permit = acquire_manifest_refresh_blocking_permit().await?;
         let baseline = tokio::task::spawn_blocking(move || {
@@ -265,31 +265,7 @@ impl ManifestRefreshUseCases {
         })
         .await
         .map_err(|_| ManifestRefreshNetworkError::Unavailable)??;
-        let mut last = None;
-        if let Some((device_id, generation, destination)) = preferred {
-            match tokio::time::timeout(
-                std::time::Duration::from_secs(15),
-                self.refresh_accepted_contact_from_manifest(
-                    endpoint,
-                    destination,
-                    local,
-                    device,
-                    peer,
-                    device_id,
-                    generation,
-                    baseline.clone(),
-                    None,
-                    entropy,
-                ),
-            )
-            .await
-            {
-                Ok(Ok(report)) => return Ok(report),
-                Ok(Err(error)) => last = Some(error),
-                Err(_) => last = Some(ManifestRefreshNetworkError::Unavailable),
-            }
-        }
-        let mut candidates = match crate::delivery_retry::recipient_devices::refresh_candidates(
+        let candidates = match crate::delivery_retry::recipient_devices::refresh_candidates(
             &self.app,
             local,
             peer,
@@ -297,20 +273,44 @@ impl ManifestRefreshUseCases {
         ) {
             Ok(candidates) => candidates,
             Err(error) => {
-                return Err(last.unwrap_or_else(|| {
-                    ManifestRefreshNetworkError::RecipientCandidates(Box::new(error))
-                }));
+                // No current device list (a refresh is required, say): only the armed
+                // route's device, whose card supplied the baseline, is left to try.
+                let Some((device_id, generation, destination)) = preferred else {
+                    return Err(ManifestRefreshNetworkError::RecipientCandidates(Box::new(
+                        error,
+                    )));
+                };
+                return match tokio::time::timeout(
+                    std::time::Duration::from_secs(15),
+                    self.refresh_accepted_contact_from_manifest(
+                        endpoint,
+                        destination,
+                        local,
+                        device,
+                        peer,
+                        device_id,
+                        generation,
+                        baseline,
+                        None,
+                        entropy,
+                    ),
+                )
+                .await
+                {
+                    Ok(result) => result,
+                    Err(_) => Err(ManifestRefreshNetworkError::Unavailable),
+                };
             }
         };
-        candidates.retain(|candidate| {
-            preferred_selector != Some((candidate.device_id, candidate.generation))
-        });
-        candidates = crate::delivery_retry::recipient_devices::prefer_active(
+        // The armed route's device ranks with the others: it is often the stale card's
+        // signer, which may be the one device that is off.
+        let candidates = crate::delivery_retry::recipient_devices::prefer_active(
             endpoint,
             candidates,
             |candidate| candidate.destination.id,
         )
         .await;
+        let mut last = None;
         for candidate in candidates {
             match tokio::time::timeout(
                 std::time::Duration::from_secs(15),
