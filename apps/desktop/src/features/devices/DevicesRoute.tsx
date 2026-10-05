@@ -128,7 +128,7 @@ export function DevicesRoute({
 
   return (
     <>
-      <DevicesNav devices={projection.devices} selected={selectedTarget} onSelect={inspect} />
+      <DevicesNav accountId={projection.accountId} devices={projection.devices} selected={selectedTarget} onSelect={inspect} />
       <StageHeaderSlot>
         <div data-scope="devices-header" data-part="root"
           className="hub-has-scope hub-scope-devices-header hub-has-part hub-part-root"
@@ -182,6 +182,7 @@ export function DevicesRoute({
           />
         ) : (
           <DeviceMap
+            accountId={projection.accountId}
             devices={projection.devices}
             localDeviceId={projection.localDeviceId}
             localDeviceGeneration={projection.localDeviceGeneration}

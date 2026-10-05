@@ -13,7 +13,7 @@ import type { DeviceSnapshot } from "../../bridge/backend";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, hasPart } from "../../test/markup";
 import { DevicesRoute } from "./DevicesRoute";
-import { deviceLinkMap, type DevicesProjection } from "./deviceModel";
+import type { DevicesProjection } from "./deviceModel";
 
 function device(
   deviceId: string,
@@ -123,19 +123,5 @@ describe("DevicesRoute", () => {
     const html = render(<DevicesRoute projection={projection()} />, "tr");
     expect(html).toContain("Cihazlar\u0131n");
     expect(html).not.toMatch(/nesil|projeksiyon/i);
-  });
-});
-
-describe("the device link map", () => {
-  it("claims no path and no live link for any device, even one with an endpoint", () => {
-    const withEndpoint = { ...device("b", 1, "active", false), irohEndpointId: "endpoint-b" };
-    const map = deviceLinkMap(
-      [device("local", 1, "active", true), withEndpoint, device("c", 2, "inactive", false)],
-      "This device",
-      (entry) => entry.deviceId,
-    );
-    expect(map.nodes.map((node) => node.kind)).toEqual(["self", "device", "device"]);
-    expect(map.edges).toHaveLength(2);
-    expect(map.edges.every((edge) => edge.path === null && !edge.live)).toBe(true);
   });
 });

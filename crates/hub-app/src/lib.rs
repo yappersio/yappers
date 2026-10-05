@@ -37,6 +37,7 @@ mod delivery;
 mod delivery_retry;
 mod delivery_retry_runtime;
 mod device_catalog;
+mod device_connection_observations;
 mod device_management;
 mod dm_attachment_audience;
 mod dm_attachment_maintenance_runtime;
@@ -568,6 +569,8 @@ pub struct HubApp {
     state_invalidations: state_invalidation::StateInvalidationPublisher,
     account_changes: tokio::sync::broadcast::Sender<AccountStateChange>,
     scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime,
+    device_connection_observations:
+        Arc<device_connection_observations::DeviceConnectionObservations>,
     voice_devices: audio_runtime::VoiceDeviceClaims,
     /// Plan slice V5b: this device's voice links and the media attached to
     /// its voice channel.
@@ -646,6 +649,9 @@ impl HubApp {
             state_invalidations: state_invalidation::StateInvalidationPublisher::new(),
             account_changes,
             scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime::default(),
+            device_connection_observations: Arc::new(
+                device_connection_observations::DeviceConnectionObservations::default(),
+            ),
             voice_devices: audio_runtime::VoiceDeviceClaims::default(),
             scoped_voice_links: scoped_room::ScopedVoiceLinks::default(),
             dm_calls: dm_call::DmCallRuntime::default(),
@@ -1418,3 +1424,50 @@ pub(crate) use dm_attachment_maintenance_runtime::{
 };
 
 pub use scoped_room::ScopedContactPresence;
+
+impl HubApp {
+    /// Read-only device-local observation history; never a signed-in/online authority claim.
+    pub fn last_successful_device_contact_at(
+        &self,
+        account: hub_core::ids::AccountId,
+        local_device: hub_core::ids::DeviceId,
+        local_generation: u32,
+        peer_device: hub_core::ids::DeviceId,
+        peer_generation: u32,
+    ) -> Option<u64> {
+        self.device_connection_observations.last_seen(
+            device_connection_observations::ObservationOwner {
+                account_id: account,
+                local_device_id: local_device,
+                local_device_generation: local_generation,
+            },
+            peer_device,
+            peer_generation,
+        )
+    }
+
+    /// The native observer calls this only after current reader/authority and physical connection checks.
+    /// The input is local observation metadata and grants no networking, presence, or content right.
+    pub fn observe_current_sibling_connections(
+        &self,
+        account: hub_core::ids::AccountId,
+        local_device: hub_core::ids::DeviceId,
+        local_generation: u32,
+        peers: &[(hub_core::ids::DeviceId, u32)],
+        captured_at_ms: u64,
+    ) {
+        let owner = device_connection_observations::ObservationOwner {
+            account_id: account,
+            local_device_id: local_device,
+            local_device_generation: local_generation,
+        };
+        for (peer, generation) in peers.iter().take(64) {
+            self.device_connection_observations.note_live(
+                owner,
+                *peer,
+                *generation,
+                captured_at_ms,
+            );
+        }
+    }
+}

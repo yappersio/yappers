@@ -47,13 +47,16 @@ export const deviceMessages = {
   onlyThisDeviceTitle: "Just this device so far",
   onlyThisDeviceDescription:
     "Pair another device to sync Hub across more of your computers.",
-  activeCount: (count: number) => `${count} active`,
+  activeCount: (count: number) => `${count} signed in`,
   inactiveCount: (count: number) => `${count} inactive`,
   conflictCount: (count: number) => `${count} need attention`,
   revokedCount: (count: number) => `${count} removed`,
   openDetails: (name: string) => `Open details for ${name}`,
   inspectorTitle: "Device details",
   closeDetails: "Close device details",
+  connectionOnline: "Online",
+  connectionOffline: "Offline",
+  connectionUnknown: "Connection unknown",
   statusLabel: "Status",
   nameLabel: "Name",
   platformLabel: "Platform",
@@ -133,7 +136,7 @@ export const deviceMessages = {
   status: (status: DeviceSnapshot["status"]): string => {
     switch (status) {
       case "active":
-        return "Active";
+        return "Signed in";
       case "revoked":
         return "Removed";
       case "conflict":

@@ -1,3 +1,4 @@
+import { DeviceConnectionCue } from "./DeviceConnectionCue";
 import { Laptop, ShieldAlert, ShieldOff } from "lucide-react";
 import { useState } from "react";
 
@@ -102,8 +103,9 @@ export function DeviceInspector({
           <dl className="device-facts">
             <div>
               <dt data-type="section-label">{text.statusLabel}</dt>
-              <dd>
+              <dd className="device-status-facts">
                 <DeviceStateCue status={device.status} />
+                <DeviceConnectionCue accountId={projection.accountId} device={device} />
               </dd>
             </div>
             {device.name !== null && (
@@ -124,16 +126,7 @@ export function DeviceInspector({
                 <dd>{formatDateTime(device.addedAtMs, localeTag)}</dd>
               </div>
             )}
-            {device.lastActiveAtMs !== null && (
-              <div>
-                <dt data-type="section-label">{text.lastActiveLabel}</dt>
-                <dd>
-                  {device.isLocal
-                    ? text.lastActiveNow
-                    : formatDateTime(device.lastActiveAtMs, localeTag)}
-                </dd>
-              </div>
-            )}
+
           </dl>
 
           <HubDisclosure

@@ -120,20 +120,23 @@ export const SELF_DEVICE_NODE_ID = "self";
  * (`selfLabel`) at the centre and each of `devices` other than it around
  * it. Devices carry no transport-path telemetry (that exists for voice
  * links only), so no edge claims a path (`path: null`, drawn as a neutral
- * line and counted in no legend) and none is live.
+ * line and counted in no legend). Only actual observed online device subjects get an edge;
+ * signed-in authority alone creates none.
  */
 export function deviceLinkMap(
   devices: readonly DeviceSnapshot[],
   selfLabel: string,
   nameOf: (device: DeviceSnapshot) => string,
+  online: ReadonlySet<string> = new Set(),
 ): { nodes: LinkNode[]; edges: LinkEdge[] } {
   const nodes: LinkNode[] = [{ id: SELF_DEVICE_NODE_ID, kind: "self", label: selfLabel }];
   const edges: LinkEdge[] = [];
   for (const device of devices) {
     if (device.isLocal) continue;
     const id = deviceTargetKey(device);
-    nodes.push({ id, kind: "device", label: nameOf(device), state: device.status });
-    edges.push({ from: SELF_DEVICE_NODE_ID, to: id, path: null, live: false });
+    const observedOnline = device.status === "active" && online.has(id);
+    nodes.push({ id, kind: "device", label: nameOf(device), state: observedOnline ? "active" : "inactive" });
+    if (observedOnline) edges.push({ from: SELF_DEVICE_NODE_ID, to: id, path: null, live: false, connected: true });
   }
   return { nodes, edges };
 }

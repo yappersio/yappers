@@ -347,16 +347,8 @@
   background: var(--hub-text-tertiary);
 }
 
-.hub-scope-home-devices.hub-part-state-dot[data-state="active"] {
+.hub-scope-home-devices.hub-part-state-dot[data-connection="online"] {
   background: var(--hub-positive);
-}
-
-.hub-scope-home-devices.hub-part-state-dot[data-state="conflict"] {
-  background: var(--hub-warning);
-}
-
-.hub-scope-home-devices.hub-part-state-dot[data-state="revoked"] {
-  background: var(--hub-danger);
 }
 
 .hub-scope-home-devices.hub-part-show-more {

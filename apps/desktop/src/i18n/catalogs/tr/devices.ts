@@ -48,13 +48,16 @@ export const deviceMessages: MessageCatalog["devices"] = {
   onlyThisDeviceTitle: "Şimdilik sadece bu cihaz",
   onlyThisDeviceDescription:
     "Hub'ı bilgisayarların arasında senkronize etmek için başka bir cihaz eşleştir.",
-  activeCount: (count: number) => `${count} etkin`,
+  activeCount: (count: number) => `${count} oturum açık`,
   inactiveCount: (count: number) => `${count} pasif`,
   conflictCount: (count: number) => `${count} ilgi bekliyor`,
   revokedCount: (count: number) => `${count} kaldırıldı`,
   openDetails: (name: string) => `${name} ayrıntılarını aç`,
   inspectorTitle: "Cihaz ayrıntıları",
   closeDetails: "Cihaz ayrıntılarını kapat",
+  connectionOnline: "Çevrimiçi",
+  connectionOffline: "Çevrimdışı",
+  connectionUnknown: "Bağlantı bilinmiyor",
   statusLabel: "Durum",
   nameLabel: "Ad",
   platformLabel: "Platform",
@@ -132,7 +135,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
   status: (status: DeviceSnapshot["status"]): string => {
     switch (status) {
       case "active":
-        return "Etkin";
+        return "Oturum açık";
       case "revoked":
         return "Kaldırıldı";
       case "conflict":

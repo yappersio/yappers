@@ -187,6 +187,7 @@ pub struct AccountSyncRuntime {
     commands: mpsc::Sender<RuntimeCommand>,
     snapshots: watch::Receiver<Option<AccountSyncRuntimeSnapshot>>,
     join: Option<JoinHandle<()>>,
+    observation_actor: Arc<crate::device_connection_observations::ObservationActor>,
 }
 
 impl AccountSyncRuntime {
@@ -202,6 +203,13 @@ impl AccountSyncRuntime {
         let state_rx = app.subscribe_state_invalidations();
         let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (snapshot_tx, snapshots) = watch::channel(None);
+        let observation_actor = Arc::new(app.device_connection_observations.activate(
+            crate::device_connection_observations::ObservationOwner {
+                account_id: identity.account_id(),
+                local_device_id: identity.device_id(),
+                local_device_generation: identity.device_generation(),
+            },
+        ));
         let join = scheduler::spawn_runtime(
             app,
             endpoint,
@@ -212,11 +220,13 @@ impl AccountSyncRuntime {
             state_rx,
             command_rx,
             snapshot_tx,
+            Arc::clone(&observation_actor),
         )?;
         Ok(Self {
             commands,
             snapshots,
             join: Some(join),
+            observation_actor,
         })
     }
 
@@ -262,6 +272,7 @@ impl AccountSyncRuntime {
     }
 
     pub async fn shutdown(mut self) -> Result<(), AccountSyncRuntimeError> {
+        self.observation_actor.retire();
         let (reply, response) = oneshot::channel();
         self.commands
             .send(RuntimeCommand::Shutdown { reply })
@@ -280,6 +291,7 @@ impl AccountSyncRuntime {
 
 impl Drop for AccountSyncRuntime {
     fn drop(&mut self) {
+        self.observation_actor.retire();
         if let Some(join) = self.join.take() {
             join.abort();
         }

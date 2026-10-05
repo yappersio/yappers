@@ -58,3 +58,18 @@ describe("connected peer native boundary", () => {
     expect(invoke).toHaveBeenCalledExactlyOnceWith("get_connected_peers");
   });
 });
+
+describe("device-only observation extension", () => {
+  it("keeps absence unknown on the older bridge and parses current device generations separately", () => {
+    expect(parseConnectedPeers(snapshot(), binding).deviceConnections).toBeUndefined();
+    const observed = { ...snapshot(), deviceConnections: [{ deviceId: "f".repeat(64), deviceGeneration: 1, online: false, lastSeenMs: 1000 },
+      { deviceId: "f".repeat(64), deviceGeneration: 2, online: null, lastSeenMs: null }] };
+    expect(parseConnectedPeers(observed, binding).deviceConnections).toEqual(observed.deviceConnections);
+  });
+  it("rejects duplicate subjects, zero generations, invented timestamps and undeclared route metadata", () => {
+    const row = { deviceId: "f".repeat(64), deviceGeneration: 1, online: false, lastSeenMs: null };
+    for (const rows of [[row, row], [{ ...row, deviceGeneration: 0 }], [{ ...row, lastSeenMs: Number.NaN }], [{ ...row, issuedAtMs: 1000 }]]) {
+      expect(() => parseConnectedPeers({ ...snapshot(), deviceConnections: rows }, binding)).toThrow();
+    }
+  });
+});

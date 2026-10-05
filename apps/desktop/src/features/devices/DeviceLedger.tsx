@@ -1,3 +1,4 @@
+import { DeviceConnectionCue } from "./DeviceConnectionCue";
 import { ChevronRight, Laptop } from "lucide-react";
 
 import type { DeviceSnapshot } from "../../bridge/backend";
@@ -14,10 +15,12 @@ import { deviceDisplayName, orderedDevices, type DeviceTarget } from "./deviceMo
  * navigation link -- so it needs no extra keyboard wiring.
  */
 export function DeviceLedger({
+  accountId = null,
   devices,
   selected,
   onSelect,
 }: {
+  accountId?: string | null;
   devices: readonly DeviceSnapshot[];
   selected: DeviceTarget | null;
   onSelect(target: DeviceTarget): void;
@@ -64,6 +67,7 @@ export function DeviceLedger({
                 <span data-scope="list-row" data-part="label" className="device-ledger-identity hub-has-scope hub-scope-list-row hub-has-part hub-part-label">
                   <strong>{name}</strong>
                   <DeviceStateCue status={device.status} />
+                  {accountId !== null && <DeviceConnectionCue accountId={accountId} device={device} />}
                 </span>
                 <span data-scope="list-row" data-part="end" aria-hidden="true"
                   className="hub-has-scope hub-scope-list-row hub-has-part hub-part-end"

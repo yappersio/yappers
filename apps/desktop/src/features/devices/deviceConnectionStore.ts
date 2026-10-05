@@ -1,0 +1,60 @@
+import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { getConnectedPeers } from "../../bridge/connectedPeersBridge";
+import { canonicalStore } from "../../state/canonical/canonicalStore";
+import { currentSessions, useCurrentSession, type CurrentSession } from "../../state/session/currentSession";
+import { connectedBindingKey } from "./connectedPeersModel";
+import { createConnectedPeersQuery, type ConnectedPeersQueryState } from "./connectedPeersQuery";
+
+const empty: ConnectedPeersQueryState = { status: "idle", snapshot: null, refreshing: false, errorCode: null };
+const entries = new Map<string, ReturnType<typeof makeEntry>>();
+function networkReady() {
+  const load = canonicalStore.getState().loadState;
+  return load.kind === "ready" && load.snapshot.backend.network.state === "ready";
+}
+function makeEntry(session: CurrentSession) {
+  const binding = { accountId: session.accountId, localDeviceId: session.localDeviceId, localDeviceGeneration: session.localDeviceGeneration };
+  const query = createConnectedPeersQuery(binding, {
+    read: getConnectedPeers,
+    identity: () => session.current() && networkReady() ? connectedBindingKey(binding) : null,
+    subscribeIdentity(listener) {
+      const account = canonicalStore.subscribe(listener), identity = currentSessions.subscribe(listener);
+      return () => { account(); identity(); };
+    },
+    visible: () => document.visibilityState !== "hidden",
+  });
+  let users = 0, timer: ReturnType<typeof setInterval> | null = null;
+  const visible = () => {
+    if (timer !== null) clearInterval(timer);
+    timer = null;
+    if (document.visibilityState !== "hidden") {
+      void query.refresh(); timer = setInterval(() => void query.refresh(), 5_000);
+    }
+  };
+  return { query, hold() {
+    if (++users === 1) { query.start(); visible(); document.addEventListener("visibilitychange", visible); }
+    return () => {
+      if (--users === 0) {
+        if (timer !== null) clearInterval(timer); timer = null;
+        document.removeEventListener("visibilitychange", visible); query.stop();
+      }
+    };
+  }, unused: () => users === 0 };
+}
+
+/** One foreground read lane shared by the ledger/map/inspector/Home surfaces. */
+export function useDeviceConnections(accountId: string): ConnectedPeersQueryState {
+  const session = useCurrentSession();
+  const key = session !== null && session.accountId === accountId ? `${connectedBindingKey(session)}:${session.epoch}` : null;
+  const entry = useMemo(() => {
+    if (key === null || session === null) return null;
+    let value = entries.get(key);
+    if (value === undefined) {
+      for (const [oldKey, old] of entries) if (old.unused()) entries.delete(oldKey);
+      value = makeEntry(session); entries.set(key, value);
+    }
+    return value;
+  }, [key]);
+  useEffect(() => entry?.hold(), [entry]);
+  return useSyncExternalStore(entry?.query.subscribe ?? (() => () => undefined),
+    entry?.query.getSnapshot ?? (() => empty), entry?.query.getSnapshot ?? (() => empty));
+}

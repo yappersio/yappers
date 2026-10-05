@@ -299,6 +299,12 @@
   overflow-wrap: anywhere;
 }
 
+.device-facts .device-status-facts {
+  display: grid;
+  justify-items: start;
+  gap: var(--hub-space-1);
+}
+
 .device-facts .hub-copy-field {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

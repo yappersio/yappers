@@ -11,6 +11,7 @@ import { createTargetRequestCoordinator } from "../feedback/targetRequestCoordin
 import {
   deviceDisplayName,
   deviceLabel,
+  deviceLinkMap,
   deviceStateCounts,
   deviceOrbitProjection,
   findProjectedDevice,
@@ -110,6 +111,18 @@ describe("Devices projection", () => {
         deviceGeneration: 1,
       })?.isLocal,
     ).toBe(true);
+  });
+});
+
+describe("Device connection map", () => {
+  it("draws an edge only for an exact sampled online generation", () => {
+    const remote = device("remote", 2, "active", false);
+    const key = `${remote.deviceId}:${remote.deviceGeneration}`;
+    expect(deviceLinkMap([remote], "This device", value => value.deviceId).edges).toEqual([]);
+    expect(deviceLinkMap([remote], "This device", value => value.deviceId, new Set([key])).edges)
+      .toEqual([{ from: "self", to: key, path: null, live: false, connected: true }]);
+    expect(deviceLinkMap([{ ...remote, deviceGeneration: 3 }], "This device", value => value.deviceId,
+      new Set([key])).edges).toEqual([]);
   });
 });
 

@@ -35,6 +35,7 @@ pub(super) fn spawn_runtime(
     state_rx: broadcast::Receiver<StateInvalidation>,
     command_rx: mpsc::Receiver<RuntimeCommand>,
     snapshots: watch::Sender<Option<AccountSyncRuntimeSnapshot>>,
+    observation_actor: Arc<crate::device_connection_observations::ObservationActor>,
 ) -> Result<JoinHandle<()>, AccountSyncRuntimeError> {
     let routes = initial_route_map(initial_routes)?;
     Ok(tokio::spawn(run_runtime(
@@ -48,6 +49,7 @@ pub(super) fn spawn_runtime(
             state_rx,
             command_rx,
             snapshots,
+            observation_actor,
         },
     )))
 }
@@ -157,6 +159,7 @@ struct RuntimeInputs {
     state_rx: broadcast::Receiver<StateInvalidation>,
     command_rx: mpsc::Receiver<RuntimeCommand>,
     snapshots: watch::Sender<Option<AccountSyncRuntimeSnapshot>>,
+    observation_actor: Arc<crate::device_connection_observations::ObservationActor>,
 }
 
 async fn run_runtime(
@@ -172,6 +175,7 @@ async fn run_runtime(
         mut state_rx,
         mut command_rx,
         snapshots,
+        observation_actor,
     } = inputs;
     let mut syncs = JoinSet::<SyncCompletion>::new();
     let mut task_owners = BTreeMap::new();
@@ -356,6 +360,20 @@ async fn run_runtime(
                         active_routes.remove(&completion.key);
                         let cancelled = cancelled_routes.remove(&completion.key);
                         if !cancelled {
+                            if completion.report.succeeded > 0
+                                && completion.report.failed == 0
+                                && completion.report.deferred == 0
+                                && let Ok(elapsed) = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                && let Ok(observed_at_ms) = u64::try_from(elapsed.as_millis())
+                            {
+                                observation_actor.sync_succeeded(
+                                    completion.key.0,
+                                    completion.key.1,
+                                    completion.key.2,
+                                    observed_at_ms,
+                                );
+                            }
                             if completion.report.failed != 0 {
                                 pending.failed(completion.key, config.interval);
                             } else {

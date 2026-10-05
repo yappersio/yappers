@@ -1,5 +1,4 @@
-import { Ban, CircleOff, TriangleAlert } from "lucide-react";
-import { SuccessIcon } from "../../shared/ui/icons/HubIcons";
+import { Ban, CircleOff, KeyRound, TriangleAlert } from "lucide-react";
 
 import type { DeviceSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -12,7 +11,7 @@ export function DeviceStateCue({
   const { messages } = useI18n();
   const Icon =
     status === "active"
-      ? SuccessIcon
+      ? KeyRound
       : status === "inactive"
         ? CircleOff
         : status === "conflict"
