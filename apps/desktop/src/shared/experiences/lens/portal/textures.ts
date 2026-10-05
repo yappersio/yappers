@@ -24,7 +24,7 @@ import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
 import type { LookId } from "../../../theme/experiences";
 import type { TextureCache } from "../../../theme/themePack";
 import { rasterizeSvg } from "../../../ui/art/artRaster";
-import { artworkBitmap } from "../../../ui/art/artworks";
+import { catalogBitmap } from "../../../ui/art/catalogImages";
 import { placeKey } from "../../../ui/art/placeModel";
 import { requestQuietIdle } from "../../../ui/portal/appQuiet";
 import { textureKey } from "../../../ui/portal/textureCache";
@@ -534,8 +534,8 @@ export function ensurePortalPicture(
     let blur: ImageBitmap | null = null;
     try {
       const bitmap =
-        place.kind === "artwork"
-          ? await artworkBitmap(place.id, width, height)
+        place.kind === "catalog"
+          ? await catalogBitmap(place.id,look, width, height)
           : await rasterizeSvg(sceneSvg(placeKey(place), { w: width, h: height }, { x: 0, y: 0, w: SCENE_W, h: SCENE_H }), width, height);
       unadopted = bitmap;
       const small = scratch.surface(width / 4, height / 4);

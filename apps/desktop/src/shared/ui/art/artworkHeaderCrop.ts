@@ -145,7 +145,7 @@ export function createHeaderImageCache(options: {
 
 export const headerImages = createHeaderImageCache({ maxEntries: 16, budgetBytes: 4 * 1024 * 1024 });
 
-export type HeaderImageSource = Omit<HeaderImageSpec, "boxWidth" | "boxHeight">;
+export type HeaderImageSource = Omit<HeaderImageSpec, "boxWidth" | "boxHeight"> & {fit?:"cover"};
 
 /** Keeps the adopted CSS URL owned until a replacement is synchronously installed. */
 export function observeHeaderImage(
@@ -169,7 +169,8 @@ export function observeHeaderImage(
     if (disposed || box === null) return;
     const mine = ++generation;
     pending?.release();
-    const lease = cache.acquire({ ...source, boxWidth: box.width, boxHeight: box.height });
+    const framing=source.fit==="cover"?{positionX:.5,positionY:.5,displayHeight:Math.max(box.height,box.width*source.sourceHeight/source.sourceWidth)}:source.framing;
+    const lease = cache.acquire({ ...source,framing, boxWidth: box.width, boxHeight: box.height });
     pending = lease;
     void lease.ready.then((url) => {
       if (disposed || mine !== generation || !lease.isActive()) return;

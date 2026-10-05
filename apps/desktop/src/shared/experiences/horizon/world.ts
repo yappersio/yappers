@@ -22,14 +22,14 @@
 import type { PlaceRef } from "../../../state/appearance/spaceArtStore";
 import type { TextureCache } from "../../theme/themePack";
 import { rasterizeSvg } from "../../ui/art/artRaster";
-import { ARTWORK_SIZE, withArtwork, type ArtworkId } from "../../ui/art/artworks";
+import { catalogBitmap } from "../../ui/art/catalogImages";
 import { derivePlace, placeKey } from "../../ui/art/placeModel";
 import { bake } from "../../ui/portal/effectsClient";
 import { textureKey } from "../../ui/portal/textureCache";
 import { currentWorldTarget, normalizeWorldTarget, type WorldTarget } from "../../ui/portal/worldBakeQueue";
 import { HORIZON_ART_VERSION } from "./artVersion";
 import { renderScene } from "./art/renderPlace";
-import { APEX_Y, WORLD_BLEED, placeScene } from "./geometry";
+import { APEX_Y, WORLD_BLEED } from "./geometry";
 
 export type HorizonTextureKind = "horizon-world" | "horizon-glass";
 
@@ -39,46 +39,6 @@ const GLASS_DOWNSCALE = 8;
 const GLASS_BLUR_CSS = 30;
 /** The frost's grade (`saturate(var(--glass-saturate)) brightness(var(--glass-dim))`). */
 const FROST_FILTER = "saturate(1.9) brightness(0.8)";
-/** Lens pictures are cut at this edge (a 58 px beacon at 2x). */
-const LENS_PX = 128;
-
-interface SceneBox {
-  left: number;
-  top: number;
-  w: number;
-  h: number;
-}
-
-/** A crop of a picture, in fractions of it. */
-interface Crop {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
-/** The mockup's picture boxes at 1440 x 900 (`.scene-tokyo`, `.scene-istanbul`). */
-const ARTWORK_SCENE: Readonly<Record<ArtworkId, SceneBox>> = {
-  tokyo: { left: -479, top: -287, w: 2_322, h: 1_300 },
-  istanbul: { left: -1_328, top: -622, w: 2_858, h: 1_600 },
-};
-
-/**
- * The lens crops of `thumbFor` as fractions of the picture: Tokyo `auto 360%`
- * at 67% 18%, Istanbul `auto 420%` at 57% 44%, in a square lens.
- */
-const ARTWORK_LENS: Readonly<Record<ArtworkId, Crop>> = {
-  tokyo: lensCrop(3.6, 0.67, 0.18),
-  istanbul: lensCrop(4.2, 0.57, 0.44),
-};
-
-function lensCrop(zoom: number, px: number, py: number): Crop {
-  const aspect = ARTWORK_SIZE.w / ARTWORK_SIZE.h;
-  const w = zoom * aspect;
-  const h = zoom;
-  return { x: ((w - 1) * px) / w, y: ((h - 1) * py) / h, w: 1 / w, h: 1 / h };
-}
-
 /** The world's box in CSS px: the window's width, and its height with the bleed above and below. */
 function worldRegion(target: { width: number; height: number }): {
   top: number;
@@ -122,28 +82,8 @@ export function horizonKey(
 // ---------------------------------------------------------------------------
 // Baking.
 
-/** An artwork framed for `target`: the picture's part under the world's box, at device pixels. */
-function renderArtwork(id: ArtworkId, target: WorldTarget, apexY: number): Promise<ImageBitmap> {
-  const region = worldRegion(target);
-  const scene = placeScene(ARTWORK_SCENE[id], target.width, target.height, apexY);
-  const scale = ARTWORK_SIZE.w / scene.w;
-  const crop = {
-    sx: (0 - scene.left) * scale,
-    sy: (region.top - scene.top) * scale,
-    sw: region.w * scale,
-    sh: region.h * scale,
-  };
-  return withArtwork(id, (image) =>
-    createImageBitmap(image, crop.sx, crop.sy, crop.sw, crop.sh, {
-      resizeWidth: devicePx(region.w, target.dpr),
-      resizeHeight: devicePx(region.h, target.dpr),
-      resizeQuality: "high",
-    }),
-  );
-}
-
 function renderWorld(place: PlaceRef, target: WorldTarget, apexY: number): Promise<ImageBitmap> {
-  if (place.kind === "artwork") return renderArtwork(place.id, target, apexY);
+  if(place.kind==="catalog"){const region=worldRegion(target);return catalogBitmap(place.id,target.look,devicePx(region.w,target.dpr),devicePx(region.h,target.dpr));}
   const region = worldRegion(target);
   const frame = { width: target.width, height: target.height, apexY };
   const svg = renderScene(derivePlace(place), target.look, frame, region);
@@ -326,36 +266,4 @@ export function paintFrost(
 }
 
 // ---------------------------------------------------------------------------
-// Lens pictures.
-
-const lensUrls = new Map<ArtworkId, Promise<string>>();
-
-/**
- * A `blob:` URL of an artwork's lens, cut from the decoded picture (kept for
- * the session: two artworks, one size).
- */
-export function artworkLensUrl(id: ArtworkId): Promise<string> {
-  let url = lensUrls.get(id);
-  if (url === undefined) {
-    url = (async () => {
-      const crop = ARTWORK_LENS[id];
-      const bitmap = await withArtwork(id, (image) =>
-        createImageBitmap(
-          image,
-          crop.x * ARTWORK_SIZE.w,
-          crop.y * ARTWORK_SIZE.h,
-          crop.w * ARTWORK_SIZE.w,
-          crop.h * ARTWORK_SIZE.h,
-          { resizeWidth: LENS_PX, resizeHeight: LENS_PX, resizeQuality: "high" },
-        ),
-      );
-      const canvas = new OffscreenCanvas(LENS_PX, LENS_PX);
-      canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
-      bitmap.close();
-      return URL.createObjectURL(await canvas.convertToBlob({ type: "image/png" }));
-    })();
-    lensUrls.set(id, url);
-    url.catch(() => lensUrls.delete(id));
-  }
-  return url;
-}
+// Small lenses use the shared built thumbnail through usePlaceArt.

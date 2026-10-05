@@ -49,7 +49,6 @@ export const experienceHorizonMessages: MessageCatalog["experienceHorizon"] = {
     channels: (count: number) => `${count} kanal`,
   },
   home: {
-    artworks: { tokyo: "Tokyo", istanbul: "İstanbul" },
     coordinates: (latitude: string, longitude: string) => `${latitude}° K ${longitude}° D`,
   },
 };

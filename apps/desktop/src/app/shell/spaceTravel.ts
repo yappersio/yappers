@@ -39,12 +39,12 @@ import { spaceCodes } from "../../shared/ui/art/spaceCode";
 import { portalEngine } from "../../shared/ui/portal/portalEngine";
 import { usePortalArrival } from "../../shared/ui/portal/usePortalArrival";
 import {
-  DEFAULT_HOME_PLACE,
   HOME_PLACE_KEY,
-  defaultSpacePlace,
+  placeForLook,
   spaceArtStore,
   type PlaceRef,
 } from "../../state/appearance/spaceArtStore";
+import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { uiSound } from "../sounds/uiSounds";
 import { dispatchCanvasContactIntent } from "../targets/messagesContactHandoff";
@@ -85,11 +85,11 @@ export function peerArrivalKey(peerAccountId: string): string {
 
 /** The device-local place of a Space, or its default scene (outside React). */
 export function placeOfSpace(spaceId: string): PlaceRef {
-  return spaceArtStore.getState().entries[spaceId] ?? defaultSpacePlace(spaceId);
+  return placeForLook(spaceArtStore.getState().entries[spaceId]??null,spaceId,appliedAppearanceStore.getState().effective.look);
 }
 
 export function homePlace(): PlaceRef {
-  return spaceArtStore.getState().entries[HOME_PLACE_KEY] ?? DEFAULT_HOME_PLACE;
+  return placeForLook(spaceArtStore.getState().entries[HOME_PLACE_KEY]??null,HOME_PLACE_KEY,appliedAppearanceStore.getState().effective.look,true);
 }
 
 /** The Space a pathname shows, if any. */

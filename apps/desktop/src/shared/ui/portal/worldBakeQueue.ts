@@ -16,7 +16,7 @@ import { appliedAppearanceStore } from "../../theme/applyAppearance";
 import { LOOKS, type LookId } from "../../theme/experiences";
 import { getThemePack, loadPackKits } from "../../theme/packRegistry";
 import { DEFAULT_ART_KIT } from "../../theme/themePack";
-import { artworkBitmap } from "../art/artworks";
+import { catalogBitmap } from "../art/catalogImages";
 import { rasterizeSvg } from "../art/artRaster";
 import { derivePlace, placeKey } from "../art/placeModel";
 import { requestQuietIdle } from "./appQuiet";
@@ -135,7 +135,7 @@ function stillCurrent(target: WorldTarget): boolean {
 /** Renders a world bitmap, or null when the pack draws no worlds (the default kit). */
 async function render(place: PlaceRef, target: WorldTarget): Promise<ImageBitmap | null> {
   const size = deviceSize(target);
-  if (place.kind === "artwork") return artworkBitmap(place.id, size.w, size.h);
+  if (place.kind === "catalog") return catalogBitmap(place.id,target.look, size.w, size.h);
   const kit = (await loadPackKits(LOOKS[target.look].experience)).art;
   if (kit === DEFAULT_ART_KIT) return null;
   const svg = kit.renderPlace(derivePlace(place), target.look, { w: target.width, h: target.height });

@@ -10,7 +10,7 @@ import { LENS_EMPTY_COLOURS, renderEmpty } from "./renderEmpty";
 import { personScene, renderAvatar } from "./renderAvatar";
 import { lensSceneOf, placeFramings, renderPlace, sceneSvg } from "./renderPlace";
 import { renderThumb } from "./renderThumb";
-import { ARTWORK_FRAMINGS, PERSON_SCENES, SCENE_FRAMINGS, frameBox, mirrorFramings } from "./scenes";
+import { CATALOG_FRAMINGS, PERSON_SCENES, SCENE_FRAMINGS, frameBox, mirrorFramings } from "./scenes";
 
 /** Node's file reader, typed locally (the desktop app has no Node type definitions). */
 const nodeFs: string = "node:fs";
@@ -67,7 +67,7 @@ describe("Aperture place scenes", () => {
   });
 
   it("frames each place as the mockup frames it: artworks by id, scenes by kind, mirrored with them", () => {
-    expect(placeFramings({ kind: "artwork", id: "tokyo" })).toEqual(ARTWORK_FRAMINGS.tokyo);
+    expect(placeFramings({ kind: "catalog", id: "city-copenhagen" })).toEqual(CATALOG_FRAMINGS);
     for (const model of PLACES.slice(0, 8)) {
       const ref = { kind: "generated" as const, seed: model.key.split(":")[1], variant: 0 as const };
       const scene = lensSceneOf(placeKey(ref));

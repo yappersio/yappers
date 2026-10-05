@@ -18,7 +18,9 @@ import { useStore } from "zustand";
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { rasterizeSvg } from "../../../ui/art/artRaster";
-import { ARTWORK_SIZE, withArtwork } from "../../../ui/art/artworks";
+import { CATALOG_SIZE } from "../../../ui/art/catalogModel";
+import { withCatalogImage } from "../../../ui/art/catalogImages";
+import type { LookId } from "../../../theme/experiences";
 import { artworkBitmaps, type BitmapLease } from "../../../ui/art/artworkBitmapCache";
 import { placeKey } from "../../../ui/art/placeModel";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
@@ -26,7 +28,7 @@ import { sceneSvg } from "../art/renderPlace";
 import { SCENE_H, SCENE_W, frameBox } from "../art/scenes";
 import { DRIFT_MS } from "../portal/curves";
 
-const ARTWORK_ASPECT = ARTWORK_SIZE.w / ARTWORK_SIZE.h;
+const CATALOG_ASPECT = CATALOG_SIZE.w / CATALOG_SIZE.h;
 const SCENE_ASPECT = SCENE_W / SCENE_H;
 /** The inactive lens's softening (`.lens__img` filter), per CSS px of blur. */
 export const SOFT_FILTER = { blur: 0.7, saturate: 0.72, brightness: 1.02 } as const;
@@ -39,7 +41,7 @@ export function apertureRegion(
   width: number,
   f: readonly [number, number],
 ): { u: number; v: number; uw: number; vh: number } {
-  const aspect = place.kind === "artwork" ? ARTWORK_ASPECT : SCENE_ASPECT;
+  const aspect = place.kind === "catalog" ? CATALOG_ASPECT : SCENE_ASPECT;
   const box = frameBox(aspect, w, h, width, f);
   return { u: -box.x / box.W, v: -box.y / box.H, uw: w / box.W, vh: h / box.H };
 }
@@ -52,24 +54,25 @@ export function acquireApertureBitmap(
   width: number,
   f: readonly [number, number],
   dpr: number,
+  look:LookId=appliedAppearanceStore.getState().effective.look,
 ): BitmapLease {
-  const key = `${placeKey(place)}|${w}x${h}|${width.toFixed(1)}|${f[0]},${f[1]}@${dpr}`;
+  const key = `${look}|${placeKey(place)}|${w}x${h}|${width.toFixed(1)}|${f[0]},${f[1]}@${dpr}`;
   return artworkBitmaps.acquire(`lens-aperture|${key}`, () => {
   const region = apertureRegion(place, w, h, width, f);
   const pw = Math.max(1, Math.round(w * dpr));
   const ph = Math.max(1, Math.round(h * dpr));
   const made =
-    place.kind === "artwork"
-      ? withArtwork(place.id, (image) =>
+    place.kind === "catalog"
+      ? withCatalogImage(place.id,look, (image) =>
           createImageBitmap(
             image,
-            region.u * ARTWORK_SIZE.w,
-            region.v * ARTWORK_SIZE.h,
-            region.uw * ARTWORK_SIZE.w,
-            region.vh * ARTWORK_SIZE.h,
+            region.u * image.naturalWidth,
+            region.v * image.naturalHeight,
+            region.uw * image.naturalWidth,
+            region.vh * image.naturalHeight,
             { resizeWidth: pw, resizeHeight: ph, resizeQuality: "high" },
           ),
-        )
+        pw<=320&&ph<=180)
       : rasterizeSvg(
           sceneSvg(placeKey(place), { w: pw, h: ph }, {
             x: region.u * SCENE_W,
@@ -120,10 +123,11 @@ export function Aperture({ place, w, h, width, f, soft = false, part = "picture"
   const sharp = useRef<HTMLCanvasElement>(null);
   const softened = useRef<HTMLCanvasElement>(null);
   const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
-  const key = `${placeKey(place)}|${w}|${h}|${width}|${f[0]}|${f[1]}|${dpr}|${soft ? 1 : 0}`;
+  const look=useStore(appliedAppearanceStore,(state)=>state.effective.look);
+  const key = `${look}|${placeKey(place)}|${w}|${h}|${width}|${f[0]}|${f[1]}|${dpr}|${soft ? 1 : 0}`;
   useEffect(() => {
     let current = true;
-    const lease = acquireApertureBitmap(place, w, h, width, f, dpr);
+    const lease = acquireApertureBitmap(place, w, h, width, f, dpr,look);
     void lease.borrow((bitmap) => {
         if (!current) return;
         if (sharp.current !== null) paintAperture(sharp.current, bitmap);

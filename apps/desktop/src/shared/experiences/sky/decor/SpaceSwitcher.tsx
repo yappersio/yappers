@@ -32,7 +32,9 @@ import { userTextLang } from "../../../theme/userTextLang";
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
 import { pictureKey } from "../../../ui/art/artCache";
 import { svgUrl } from "../../../ui/art/artRaster";
-import { ARTWORK_SIZE, withArtwork, type ArtworkId } from "../../../ui/art/artworks";
+import { type CatalogImageId } from "../../../ui/art/catalogModel";
+import { catalogBitmap } from "../../../ui/art/catalogImages";
+import type { LookId } from "../../../theme/experiences";
 import { artworkBitmaps, type BitmapLease } from "../../../ui/art/artworkBitmapCache";
 import { derivePlace, placeKey } from "../../../ui/art/placeModel";
 import { pictureUrls } from "../../../ui/art/useAvatarArt";
@@ -43,7 +45,7 @@ import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubSkeleton } from "../../../ui/primitive/HubSkeleton";
 import { HubTooltip } from "../../../ui/primitive/HubTooltip";
 import { SCENE_H, SCENE_W, placeFraming, renderPlaceRegion, type Framing } from "../art/renderPlace";
-import { followLayer, gradeCanvasDusk, spinAnimation, viewPanAnimation } from "../portal/layers";
+import { followLayer, spinAnimation, viewPanAnimation } from "../portal/layers";
 
 const SKELETON_ITEMS = 4;
 /** How much wider the current window's box is than the others' (42 against 36 px). */
@@ -58,41 +60,12 @@ function formatCount(value: number): string {
 
 export type PlaceFraming = "window" | "peek" | "start";
 
-/**
- * The artworks' framing in each kind of window (the mockup's `PLACES[...].win`
- * and `.peek`, point u, v at zoom z; the channel start's window is the place
- * window at 0.6 of its zoom, `.empty__win`).
- */
-export const ARTWORK_FRAMING: Readonly<Record<ArtworkId, Record<PlaceFraming, Framing>>> = {
-  tokyo: { window: [0.655, 0.29, 6.2], peek: [0.62, 0.34, 1.35], start: [0.655, 0.29, 3.72] },
-  istanbul: { window: [0.585, 0.5, 5.6], peek: [0.58, 0.46, 1.4], start: [0.585, 0.5, 3.36] },
-};
-
-const ARTWORK_ASPECT = ARTWORK_SIZE.h / ARTWORK_SIZE.w;
-/** A generated scene's aspect (the mockup's `ar: 900 / 1600`). */
-const SCENE_ASPECT = SCENE_H / SCENE_W;
-
-/**
- * The part of an artwork a window shows, as a bitmap at the window's device
- * size: the mockup's framing (`viewHtml`, `cropCss`) cut straight from the
- * decoded artwork, `pad` CSS px wider and 2 px taller so the view can pan.
- */
-export function acquireArtworkCrop(id: ArtworkId, framing: PlaceFraming, w: number, h: number, pad: number, dpr: number): BitmapLease {
-  const key = `sky-window|${id}|${framing}|${w}x${h}+${pad}@${dpr}`;
-  return artworkBitmaps.acquire(key, () => {
-    const view = framedView(w, h, ARTWORK_FRAMING[id][framing], pad, ARTWORK_ASPECT);
-    const scale = ARTWORK_SIZE.w / view.width;
-    const width = w + pad;
-    const height = h + (pad === 0 ? 0 : 2);
-    return withArtwork(id, (decoded) =>
-      createImageBitmap(decoded, -view.left * scale, -view.top * scale, width * scale, height * scale, {
-        resizeWidth: Math.max(1, Math.round(width * dpr)),
-        resizeHeight: Math.max(1, Math.round(height * dpr)),
-        resizeQuality: "high",
-      }),
-    );
-  });
+/** Catalog windows show a centered cover crop, shared by source/look/box/DPR. */
+export function acquireCatalogCrop(id:CatalogImageId,framing:PlaceFraming,w:number,h:number,pad:number,dpr:number,look:LookId):BitmapLease {
+  const width=w+pad,height=h+(pad===0?0:2);
+  return artworkBitmaps.acquire(`sky-window|${look}|${placeKey({kind:"catalog",id})}|${framing}|${width}x${height}@${dpr}`,()=>catalogBitmap(id,look,width*dpr,height*dpr));
 }
+const SCENE_ASPECT=SCENE_H/SCENE_W;
 
 function clampRange(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -134,30 +107,29 @@ export interface PlaceViewProps {
 }
 
 /** An artwork through a window, cropped like the mockup. */
-function ArtworkView({ id, w, h, framing, pan }: { id: ArtworkId; w: number; h: number; framing: PlaceFraming; pan: boolean }) {
+function CatalogView({ id, w, h, framing, pan }: { id: CatalogImageId; w: number; h: number; framing: PlaceFraming; pan: boolean }) {
   const layer = useRef<HTMLSpanElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
-  const dusk = useStore(appliedAppearanceStore, (state) => state.effective.look === "sky-dark");
+  const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
   useAmbientLoop("drift", layer, (element) => (pan ? [viewPanAnimation(element)] : []));
   const pad = framing === "window" ? 8 : 0;
   useEffect(() => {
     const target = canvas.current;
     if (target === null) return undefined;
     let current = true;
-    const lease = acquireArtworkCrop(id, framing, w, h, pad, dpr);
+    const lease = acquireCatalogCrop(id, framing, w, h, pad, dpr,look);
     void lease.borrow((bitmap) => {
         if (!current) return;
         target.width = bitmap.width;
         target.height = bitmap.height;
         target.getContext("2d")?.drawImage(bitmap, 0, 0);
-        if (dusk) gradeCanvasDusk(target);
     }).catch(() => undefined);
     return () => {
       current = false;
       lease.release();
     };
-  }, [dpr, dusk, framing, h, id, pad, w]);
+  }, [dpr, look, framing, h, id, pad, w]);
   return (
     <span ref={layer} data-scope="place-view" data-part="pan" className="hub-has-scope hub-scope-place-view hub-has-part hub-part-pan">
       <canvas
@@ -212,8 +184,8 @@ function SceneView({ place, w, h, framing, pan }: { place: PlaceRef; w: number; 
 
 /** A place through a window, framed like the mockup: an artwork's crop or a generated scene's part. */
 export function PlaceView({ place, w, h, framing, pan = false }: PlaceViewProps) {
-  return place.kind === "artwork" ? (
-    <ArtworkView id={place.id} w={w} h={h} framing={framing} pan={pan} />
+  return place.kind === "catalog" ? (
+    <CatalogView id={place.id} w={w} h={h} framing={framing} pan={pan} />
   ) : (
     <SceneView place={place} w={w} h={h} framing={framing} pan={pan} />
   );

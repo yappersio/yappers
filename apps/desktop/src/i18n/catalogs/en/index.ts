@@ -1,3 +1,4 @@
+import { backdropMessages } from "./backdrops";
 import { activityMessages } from "./activity";
 import { appMessages } from "./app";
 import { appearanceMessages } from "./appearance";
@@ -48,6 +49,7 @@ import { voiceMessages } from "./voice";
 import { wordFilterMessages } from "./wordFilter";
 
 export const enCatalog = {
+  backdrops:backdropMessages,
   common: commonMessages,
   command: commandMessages,
   app: appMessages,

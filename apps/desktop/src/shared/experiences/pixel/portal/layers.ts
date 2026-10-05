@@ -16,7 +16,7 @@ import type { PortalContext } from "../../../theme/themePack";
 import type { LookId } from "../../../theme/experiences";
 import { userTextLang } from "../../../theme/userTextLang";
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
-import { ARTWORK_SIZE, withArtwork, type ArtworkId } from "../../../ui/art/artworks";
+import { catalogBitmap,catalogCoverCrop } from "../../../ui/art/catalogImages";
 import { derivePlace, placeKey } from "../../../ui/art/placeModel";
 import { requestQuietIdle } from "../../../ui/portal/appQuiet";
 import { textureKey, textures } from "../../../ui/portal/textureCache";
@@ -65,25 +65,8 @@ export interface PortalPicture {
   spanH: number;
 }
 
-/**
- * The mockup's framing of the artworks over its 1440 x 816 stage (`MOSAIC.geo`):
- * the zoom over a covering fit and the picture point at the area's centre.
- */
-const ARTWORK_FRAMING: Readonly<Record<ArtworkId, { zoom: number; u: number; v: number }>> = {
-  tokyo: { zoom: 952 / 816, u: (720 + 12) / 1700, v: 408 / 952 },
-  istanbul: { zoom: 1075 / 816, u: (720 + 469) / 1920, v: (408 + 188) / 1075 },
-};
-
-/** The source rectangle of an artwork that fills `area` as the mockup frames it. */
-export function artworkCrop(id: ArtworkId, area: { w: number; h: number }): { sx: number; sy: number; sw: number; sh: number } {
-  const framing = ARTWORK_FRAMING[id];
-  const scale = Math.max(area.w / ARTWORK_SIZE.w, area.h / ARTWORK_SIZE.h) * framing.zoom;
-  const drawnW = ARTWORK_SIZE.w * scale;
-  const drawnH = ARTWORK_SIZE.h * scale;
-  const left = Math.min(0, Math.max(area.w - drawnW, area.w / 2 - framing.u * drawnW));
-  const top = Math.min(0, Math.max(area.h - drawnH, area.h / 2 - framing.v * drawnH));
-  return { sx: -left / scale, sy: -top / scale, sw: area.w / scale, sh: area.h / scale };
-}
+/** Catalog pictures fill the stage with a centered cover crop. */
+export function catalogCrop(area:{w:number;h:number}) {return catalogCoverCrop(area.w,area.h);}
 
 /** The texture key of a place's portal picture for `area`. */
 export function pictureKey(place: PlaceRef, area: Area, look: LookId, dpr: number): string {
@@ -91,15 +74,15 @@ export function pictureKey(place: PlaceRef, area: Area, look: LookId, dpr: numbe
   return textureKey({
     look,
     kind: "pixel-portal",
-    placeKey: place.kind === "artwork" ? placeKey(place) : `${placeKey(place)}@${PIXEL_ART_VERSION}`,
+    placeKey: place.kind === "catalog" ? placeKey(place) : `${placeKey(place)}@${PIXEL_ART_VERSION}`,
     width: Math.round(area.w),
     height: Math.round(area.h),
-    dpr: place.kind === "artwork" ? 1 : dpr,
+    dpr: place.kind === "catalog" ? 1 : dpr,
   });
 }
 
 function describe(place: PlaceRef, area: Area, key: string): PortalPicture {
-  if (place.kind === "artwork") return { key, mode: "picture", spanW: area.w, spanH: area.h };
+  if (place.kind === "catalog") return { key, mode: "picture", spanW: area.w, spanH: area.h };
   return { key, mode: "grid", spanW: Math.ceil(area.w / MOSAIC_PX) * MOSAIC_PX, spanH: Math.ceil(area.h / MOSAIC_PX) * MOSAIC_PX };
 }
 
@@ -124,11 +107,8 @@ export function bakePicture(place: PlaceRef, area: Area, look: LookId, dpr: numb
   if (running !== undefined) return running;
   const bake = (async () => {
     let bitmap: ImageBitmap;
-    if (place.kind === "artwork") {
-      const crop = artworkCrop(place.id, area);
-      bitmap = await withArtwork(place.id, (image) =>
-        createImageBitmap(image, crop.sx, crop.sy, crop.sw, crop.sh),
-      );
+    if (place.kind === "catalog") {
+      bitmap=await catalogBitmap(place.id,look,Math.round(area.w),Math.round(area.h));
     } else {
       const grid = sceneGrid(derivePlace(place), look, Math.ceil(area.w / MOSAIC_PX), Math.ceil(area.h / MOSAIC_PX));
       bitmap = await createImageBitmap(new ImageData(gridPixels(grid), grid.w, grid.h));

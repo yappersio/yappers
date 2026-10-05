@@ -4,8 +4,8 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useI18n } from "../../i18n/I18nProvider";
 import { ExperiencePicker, type ExperiencePickerHandle } from "../../shared/theme/ExperiencePicker";
 import { useAppearance } from "../../shared/theme/useAppearance";
-import { usePlaceArt } from "../../shared/ui/art/usePlaceArt";
-import { HubSelect, type SelectOption } from "../../shared/ui/overlay/HubSelect";
+import { BackdropPicker } from "../../shared/ui/art/BackdropPicker";
+import { isCatalogImageId } from "../../shared/ui/art/catalogModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSegmented } from "../../shared/ui/primitive/HubSegmented";
@@ -28,40 +28,10 @@ import {
 } from "../../state/appearance/spaceArtStore";
 import { SettingsGroup, SettingsPage, SettingsResult, SettingsRow } from "./SettingsPage";
 
-/** The six Home place choices (design-system 10.12.3): the two artworks, then four generated scenes seeded by the account. */
-function homePlaces(accountId: string): readonly PlaceRef[] {
-  return [
-    { kind: "artwork", id: "istanbul" },
-    { kind: "artwork", id: "tokyo" },
-    { kind: "generated", seed: accountId, variant: 0 },
-    { kind: "generated", seed: accountId, variant: 1 },
-    { kind: "generated", seed: accountId, variant: 2 },
-    { kind: "generated", seed: accountId, variant: 3 },
-  ];
-}
-
-export function homePlaceKey(place: PlaceRef): string {
-  return place.kind === "artwork" ? `artwork:${place.id}` : `generated:${place.variant}`;
-}
-
-export function homePlaceFromKey(key: string, accountId: string): PlaceRef | null {
-  if (key === "artwork:istanbul") return { kind: "artwork", id: "istanbul" };
-  if (key === "artwork:tokyo") return { kind: "artwork", id: "tokyo" };
-  const match = /^generated:([0-3])$/u.exec(key);
-  if (match === null) return null;
-  return { kind: "generated", seed: accountId, variant: Number(match[1]) as 0 | 1 | 2 | 3 };
-}
-
-function HomePlaceThumb({ place }: { place: PlaceRef }) {
-  const art = usePlaceArt({ place, kind: "thumb", size: 28 });
-  if (art.status === "url") {
-    return <img data-scope="settings-page" data-part="home-place-thumb" src={art.url} alt="" width={28} height={18}
-      className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-home-place-thumb"
-    />;
-  }
-  return <span data-scope="settings-page" data-part="home-place-thumb" data-empty="" aria-hidden="true"
-    className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-home-place-thumb"
-  />;
+export function homePlaceKey(place:PlaceRef):string {return place.kind==="catalog"?place.id:`scene-${place.variant}`;}
+export function homePlaceFromKey(key:string,accountId:string):PlaceRef|null {
+  if(isCatalogImageId(key))return {kind:"catalog",id:key};
+  const match=/^scene-([0-3])$/.exec(key);return match===null?null:{kind:"generated",seed:accountId,variant:Number(match[1]) as 0|1|2|3};
 }
 
 /**
@@ -123,23 +93,20 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
   const previewActive = useAppearanceStore((state) => state.preview !== null);
   const saveFailed = useAppearanceStore((state) => state.saveFailed);
   const homePlace = useHomePlace();
+  const {effective:{look}}=useAppearance();
+  const [homeIntent,setHomeIntent]=useState<{accountId:string;look:string;key:string}|null>(null);
+  const homeIntentRef=useRef<{accountId:string;look:string;key:string}|null>(null);
+  const scope=`${accountId}:${look}`;const homeScope=useRef(scope);homeScope.current=scope;
+  const displayedHome=homeIntent?.accountId===accountId&&homeIntent.look===look?homeIntent.key:homePlaceKey(homePlace);
+  function persistHomeIntent(){const intent=homeIntentRef.current;if(homeScope.current!==scope||intent?.accountId!==accountId||intent.look!==look)return;const place=homePlaceFromKey(intent.key,accountId);if(place!==null)setHomePlace(place);}
+  useEffect(()=>{homeIntentRef.current=null;setHomeIntent(null);},[accountId,look]);
 
   // Leaving the section with an uncommitted preview rolls back instantly
   // (design-system 10.12.3.1 rule 5); the picker does the same for the look.
   useEffect(() => () => appearanceStore.getState().rollbackPreview(), []);
 
-  const homePlaceOptions: SelectOption[] = homePlaces(accountId).map((place) => ({
-    value: homePlaceKey(place),
-    label:
-      place.kind === "artwork"
-        ? place.id === "istanbul"
-          ? text.homePlaceIstanbul
-          : text.homePlaceTokyo
-        : text.homePlaceGenerated(place.variant + 1),
-    leading: <HomePlaceThumb place={place} />,
-  }));
-
   async function keepChanges() {
+    persistHomeIntent();
     await pickerRef.current?.commit();
     appearanceStore.getState().commitPreview();
   }
@@ -172,17 +139,10 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
 
       <SettingsGroup>
         <SettingsRow label={text.homePlace} description={text.homePlaceDescription}>
-          <HubSelect
-            label={text.homePlace}
-            labelVisibility="hidden"
-            value={homePlaceKey(homePlace)}
-            onValueChange={(value) => {
-              const place = homePlaceFromKey(value, accountId);
-              if (place !== null) setHomePlace(place);
-            }}
-            options={homePlaceOptions}
-            placeholder={text.homePlace}
-          />
+          <BackdropPicker key={`${accountId}:${look}`} seed={accountId} look={look} legend={text.homePlace} value={displayedHome}
+            onValueIntent={(key)=>{if(homeScope.current!==scope)return;const intent={accountId,look,key};homeIntentRef.current=intent;setHomeIntent(intent);}}
+            onValueChange={(key)=>{if(homeScope.current===scope&&homeIntentRef.current?.accountId===accountId&&homeIntentRef.current.look===look&&homeIntentRef.current.key===key)persistHomeIntent();}}/>
+
         </SettingsRow>
       </SettingsGroup>
 

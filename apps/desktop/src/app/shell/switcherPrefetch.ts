@@ -42,7 +42,7 @@ export function useSwitcherPrefetch(accountId: string, spaces: readonly ScopedSp
     let idle: number | null = null;
     let unsubscribe: (() => void) | null = null;
 
-    queueWorldBakes(queue.map(placeOfSpace));
+    queueWorldBakes(queue.map(placeOfSpace).filter((place)=>place.kind==="generated")); // Full catalog files decode on active view/intent, not a Space-list sweep.
 
     function schedule() {
       timer = null;

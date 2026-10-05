@@ -200,7 +200,7 @@ function GlassLayer({ place, look, dpr, loops }: { place: PlaceRef; look: LookId
     () => textures.has(glassKey),
     () => false,
   );
-  const artwork = place.kind === "artwork";
+  const artwork = false; // Catalog pixels are already look-authored; generated pixels retain their kit grade.
   useEffect(() => {
     if (!ready || canvas.current === null) return;
     paintGlass(canvas.current, glassKey, textures, look, artwork, size);
@@ -229,7 +229,7 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
   const glassMaterial = useStore(appliedAppearanceStore, (state) => state.effective.material === "glass");
   // Forced colours hide the world: nothing of it animates then.
   const loops = !useStore(appliedAppearanceStore, (state) => state.env.forcedColors);
-  const artwork = place.kind === "artwork";
+  const artwork = false; // Catalog pixels are already look-authored; generated pixels retain their kit grade.
   const { width } = useSyncExternalStore(windowSizeStore.subscribe, windowSizeStore.getSnapshot, windowSizeStore.getSnapshot);
 
   // The world texture of this place.

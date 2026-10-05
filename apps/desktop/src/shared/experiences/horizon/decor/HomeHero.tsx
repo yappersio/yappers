@@ -11,6 +11,8 @@ import { useEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { HomeHeroProps } from "../../../theme/decorSlots";
+import { catalogImage } from "../../../ui/art/catalogModel";
+import { catalogLabel } from "../../../ui/art/catalogChoices";
 import { derivePlace } from "../../../ui/art/placeModel";
 import { textures } from "../../../ui/portal/textureCache";
 import { HubAvatar } from "../../../ui/primitive/HubAvatar";
@@ -51,7 +53,9 @@ export function HomeHero({ place, profile, children }: HomeHeroProps) {
     const sy = (APEX_Y - BAND_HORIZON + WORLD_BLEED.top) * scale;
     ctx.drawImage(bitmap, sx, sy, width * scale, BAND_H * scale, 0, 0, element.width, element.height);
   }, [width, world.dpr, world.key, world.width]);
-  const artwork = derivePlace(place).artwork;
+  const catalog=derivePlace(place).catalog;
+  const image=catalog===null?null:catalogImage(catalog.id,"horizon-dark");
+  const coordinates=catalog?.coordinates??null;
   const format = new Intl.NumberFormat(localeTag, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   return (
     <section data-scope="home-hero" data-part="root"
@@ -76,13 +80,12 @@ export function HomeHero({ place, profile, children }: HomeHeroProps) {
       <div data-scope="home-hero" data-part="content"
         className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-content"
       >
-        {artwork !== null && (
+        {image !== null && (
           <p data-scope="home-hero" data-part="place" data-numeric=""
             className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-place"
           >
-            <span>{text.artworks[artwork.id]}</span>
-            <span aria-hidden="true">{" \u00b7 "}</span>
-            <span>{text.coordinates(format.format(artwork.latitude), format.format(artwork.longitude))}</span>
+            <span>{catalogLabel(image,messages.backdrops)}</span>
+            {coordinates!==null&&<><span aria-hidden="true">{" \u00b7 "}</span><span>{text.coordinates(format.format(coordinates.latitude),format.format(coordinates.longitude))}</span></>}
           </p>
         )}
         {profile !== null && (

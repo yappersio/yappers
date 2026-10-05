@@ -49,14 +49,14 @@ import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { getLayerRoots } from "../../shared/ui/overlay/useLayerRoot";
 import { HubContextMenuLayer, type HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
 import { promoteForGesture } from "../../shared/ui/motion/promote";
-import { spaceArtStore } from "../../state/appearance/spaceArtStore";
+import { spaceArtStore,placeForLook } from "../../state/appearance/spaceArtStore";
 import { nextDockFolderId } from "../../state/layout/dockMutations";
 import { uiLayoutStore, useUiLayoutStore, type UiLayoutCommitResult } from "../../state/layout/uiLayoutStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { spaceMuteMenuItem } from "../notifications/spaceMuteMenuItem";
 import { productRoutePaths } from "../router/routeDescriptors";
 import { spaceIntentLocationState } from "./spaceIntents";
-import { placeOfSpace, spaceIdOfPath, useSpaceTravel } from "./spaceTravel";
+import { spaceIdOfPath, useSpaceTravel } from "./spaceTravel";
 import { folderControlId, SwitcherFolderFrames } from "./SwitcherFolderFrames";
 import { expandSwitcherFolders, visibleFolderOf } from "./switcherFolderView";
 import { dragSourceOf, dropZoneAt, switcherDrop } from "./switcherDrag";
@@ -92,6 +92,7 @@ export function useSwitcherItems({
   const syncing = listEntry?.kind === "spaceList" ? listEntry.syncing : NO_SYNCING;
   const dock = useUiLayoutStore((state) => state.document?.dock ?? null);
   const art = useStore(spaceArtStore, (state) => state.entries);
+  const look=useStore(appliedAppearanceStore,(state)=>state.effective.look);
   const voiceSpaceId = useScopedVoiceStore((state) => state.voice?.channel?.spaceId ?? null);
   const keys = useMemo(() => spaces.map((space) => scopedChannelsKey(space.spaceId)), [spaces]);
   const entries = useScopedSpaceQueries(accountId, keys);
@@ -113,11 +114,11 @@ export function useSwitcherItems({
       facts,
       voiceSpaceId,
       // `art` is read so a new device-local place choice rebuilds the items.
-      places: (spaceId) => art[spaceId] ?? placeOfSpace(spaceId),
+      places: (spaceId) => placeForLook(art[spaceId]??null,spaceId,look),
       codes,
     });
     return { items, status: listStatus };
-  }, [art, dock, entries, listStatus, spaces, syncing, syncingName, voiceSpaceId]);
+  }, [art, look,dock, entries, listStatus, spaces, syncing, syncingName, voiceSpaceId]);
 }
 
 const NO_SYNCING: readonly ScopedSyncingSpace[] = [];

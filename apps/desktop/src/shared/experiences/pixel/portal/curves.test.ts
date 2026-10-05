@@ -17,7 +17,7 @@ import {
   meterFillAt,
 } from "./curves";
 import { PIXEL_ART_VERSION } from "../artVersion";
-import { artworkCrop, meterFill, pictureKey } from "./layers";
+import { catalogCrop, meterFill, pictureKey } from "./layers";
 
 /** Every block's timing on the mockup's 30 x 17 grid, origin at the bottom left. */
 function grid() {
@@ -95,7 +95,7 @@ describe("the portal pictures' keys", () => {
   it("carry the generator's version for a generated place, never for an artwork's crop", () => {
     const generated = pictureKey({ kind: "generated", seed: "space-1", variant: 0 }, area, "pixel-light", 1);
     expect(generated).toContain(`@${PIXEL_ART_VERSION}`);
-    const artwork = pictureKey({ kind: "artwork", id: "tokyo" }, area, "pixel-light", 1);
+    const artwork = pictureKey({ kind: "catalog", id: "city-copenhagen" }, area, "pixel-light", 1);
     expect(artwork).not.toContain(`@${PIXEL_ART_VERSION}`);
   });
 });
@@ -107,17 +107,9 @@ describe("held keyframes", () => {
   });
 });
 
-describe("the artworks' framing", () => {
-  it("reproduces the mockup's geometry over its 1440 x 816 stage", () => {
-    const tokyo = artworkCrop("tokyo", { w: 1440, h: 816 });
-    const scaleTokyo = 1440 / tokyo.sw;
-    expect(2944 * scaleTokyo).toBeCloseTo(1700, -1);
-    expect(-tokyo.sx * scaleTokyo).toBeCloseTo(-12, 0);
-    expect(tokyo.sy).toBeCloseTo(0, 5);
-    const istanbul = artworkCrop("istanbul", { w: 1440, h: 816 });
-    const scale = 1440 / istanbul.sw;
-    expect(1648 * scale).toBeCloseTo(1075, 0);
-    expect(-istanbul.sx * scale).toBeCloseTo(-469, 0);
-    expect(-istanbul.sy * scale).toBeCloseTo(-188, 0);
+describe("catalog framing",()=>{
+  it("centers every catalog source over the covered stage without retired-image offsets",()=>{
+    const crop=catalogCrop({w:1440,h:816});expect(crop.sx).toBeCloseTo(17.88235,4);expect(crop.sy).toBeCloseTo(0,5);expect(crop.sw).toBeCloseTo(2908.23529,4);expect(crop.sh).toBeCloseTo(1648,5);
+    const tall=catalogCrop({w:300,h:600});expect(tall.sx).toBeGreaterThan(0);expect(tall.sy).toBeCloseTo(0,5);expect(tall.sw/tall.sh).toBeCloseTo(.5,8);
   });
 });

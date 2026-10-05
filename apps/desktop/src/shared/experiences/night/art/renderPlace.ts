@@ -19,17 +19,18 @@
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
 import type { LookId } from "../../../theme/experiences";
 import type { PlaceModel } from "../../../theme/themePack";
-import { withArtwork } from "../../../ui/art/artworks";
+import { withCatalogImage } from "../../../ui/art/catalogImages";
+import { CATALOG_SIZE,type CatalogImageId } from "../../../ui/art/catalogModel";
 import { rasterizeSvg } from "../../../ui/art/artRaster";
 import { fnv1a32, mulberry32 } from "../../../ui/art/seed";
-import { createBakeSurfaceScope, releaseBakeSurface } from "../../../ui/portal/bakeSurfaceScope";
+import { releaseBakeSurface } from "../../../ui/portal/bakeSurfaceScope";
 import { lineColor } from "../palettes";
 
 // ---------------------------------------------------------------------------
 // Framing: `<Place id focus zoom lite/>` of the mockup.
 
 /** The artworks' aspect (2944 x 1648). */
-export const PLACE_ASPECT = 1.78641;
+export const PLACE_ASPECT = CATALOG_SIZE.w/CATALOG_SIZE.h;
 
 export interface Framing {
   /** Focus point in fractions of the art. */
@@ -42,27 +43,7 @@ export type FramingUse = "world" | "port" | "banner" | "stage" | "onboarding";
 
 const CENTRED: Framing = { fx: 0.5, fy: 0.5, zoom: 1 };
 
-/** The mockup's framings of its two artwork places (SPACES.tokyo, SPACES.istanbul). */
-const ARTWORK_FRAMING: Readonly<Record<"tokyo" | "istanbul", Readonly<Record<FramingUse, Framing>>>> = {
-  tokyo: {
-    world: CENTRED,
-    port: { fx: 0.66, fy: 0.3, zoom: 2.6 },
-    banner: { fx: 0.544, fy: 0.265, zoom: 2.3 },
-    stage: { fx: 0.6, fy: 0.36, zoom: 1.35 },
-    onboarding: { fx: 0.6, fy: 0.5, zoom: 1 },
-  },
-  istanbul: {
-    world: CENTRED,
-    port: { fx: 0.575, fy: 0.52, zoom: 3.2 },
-    banner: { fx: 0.56, fy: 0.52, zoom: 2.2 },
-    stage: { fx: 0.56, fy: 0.5, zoom: 1.4 },
-    onboarding: CENTRED,
-  },
-};
-
-export function framingOf(place: PlaceRef, use: FramingUse): Framing {
-  return place.kind === "artwork" ? ARTWORK_FRAMING[place.id][use] : CENTRED;
-}
+export function framingOf(_place:PlaceRef,_use:FramingUse):Framing {return CENTRED;}
 
 /** The art canvas inside a `w` x `h` box: it keeps the art's aspect, covers the box and centres the focus, clamped. */
 export function placeBox(w: number, h: number, framing: Framing): { left: number; top: number; width: number; height: number } {
@@ -101,34 +82,6 @@ export interface PlaceLife {
   trails: readonly Trail[];
 }
 
-export const ARTWORK_LIFE: Readonly<Record<"tokyo" | "istanbul", PlaceLife>> = {
-  tokyo: {
-    beacons: [
-      [69.15, 0.9],
-      [3.8, 32.4],
-    ],
-    trails: [
-      { from: [-6, 45], control: [18, 38.6], to: [41, 35.2], len: 3.6, dur: 11, delay: -3, color: "#FFE3BC", width: 0.2 },
-      { from: [106, 31.5], control: [90, 28.4], to: [73, 27.6], len: 3, dur: 15, delay: -9, color: "#C8F6FF", width: 0.16 },
-      { from: [-6, 27.5], control: [14, 24], to: [36, 22.4], len: 2.2, dur: 17, delay: -1, color: "#FFD9A8", width: 0.13 },
-    ],
-  },
-  istanbul: {
-    beacons: [
-      [31, 59.8],
-      [52.15, 40.9],
-      [54, 41.5],
-      [64.65, 42.2],
-      [65.85, 41.5],
-      [15, 57.2],
-    ],
-    trails: [
-      { from: [101, 49.2], control: [82, 47.2], to: [63, 49.6], len: 1.2, dur: 30, delay: -6, color: "#FFD29A", width: 0.32 },
-      { from: [40, 47.8], control: [60, 46.6], to: [84, 45.4], len: 3.2, dur: 13, delay: -9, color: "#FFE7C8", width: 0.18 },
-    ],
-  },
-};
-
 /** The beacon lamp and the trails' glow (the mockup's `.place__beacon`, `.place__life`). */
 export const LIFE_COLORS = {
   beacon: "#ff4a4a",
@@ -163,7 +116,7 @@ function hueOf(hex: string): number {
  * Space's default place; any other place keeps the model's accent hue.
  */
 function drawnHue(model: PlaceModel): number {
-  if (!model.key.startsWith("gen:") || model.artwork !== null) return model.accentHue;
+  if (!model.key.startsWith("gen:") || model.catalog !== null) return model.accentHue;
   const seed = model.key.slice(4, model.key.lastIndexOf(":"));
   return hueOf(lineColor(seed, { kind: "generated", seed, variant: 0 }));
 }
@@ -257,278 +210,11 @@ export function renderPlace(model: PlaceModel, _look: LookId, _size: { w: number
 }
 
 // ---------------------------------------------------------------------------
-// The grade (canvas).
-
-type Ctx = CanvasRenderingContext2D;
-
-interface Ellipse {
-  /** Radii in fractions of the box (CSS `ellipse 62% 8%`), or "farthest" for a bare circle. */
-  rx: number | "farthest";
-  ry?: number;
-  /** Centre in fractions. */
-  cx: number;
-  cy: number;
-  color: string;
-  /** Where the colour reaches transparent, in fractions of the radius. */
-  fade: number;
-}
-
-function withAlpha(color: string, alpha: number): string {
-  const rgba = /^rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(color);
-  if (rgba !== null) return `rgba(${rgba[1]}, ${rgba[2]}, ${rgba[3]}, ${alpha})`;
-  const hex = /^#([0-9a-f]{6})$/i.exec(color);
-  if (hex === null) return color;
-  const n = Number.parseInt(hex[1], 16);
-  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
-}
-
-function paintEllipse(ctx: Ctx, w: number, h: number, e: Ellipse): void {
-  const cx = e.cx * w;
-  const cy = e.cy * h;
-  let rx: number;
-  let ry: number;
-  if (e.rx === "farthest") {
-    rx = Math.max(Math.hypot(cx, cy), Math.hypot(w - cx, cy), Math.hypot(cx, h - cy), Math.hypot(w - cx, h - cy));
-    ry = rx;
-  } else {
-    rx = e.rx * w;
-    ry = (e.ry ?? e.rx) * h;
-  }
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.scale(rx, ry);
-  const gradient = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
-  gradient.addColorStop(0, e.color);
-  gradient.addColorStop(e.fade, withAlpha(e.color, 0));
-  gradient.addColorStop(1, withAlpha(e.color, 0));
-  ctx.fillStyle = gradient;
-  ctx.fillRect(-cx / rx, -cy / ry, w / rx, h / ry);
-  ctx.restore();
-}
-
-function vertical(ctx: Ctx, h: number, stops: readonly (readonly [number, string])[]): CanvasGradient {
-  const gradient = ctx.createLinearGradient(0, 0, 0, h);
-  for (const [offset, color] of stops) gradient.addColorStop(offset, color);
-  return gradient;
-}
-
-interface ArtworkGrade {
-  sky: readonly (readonly [number, string])[];
-  glow: readonly Ellipse[];
-  landmarks: readonly Ellipse[];
-  /** The lights' vertical mask (transparent until `from`, opaque from `to`). */
-  lightsFrom: number;
-  lightsTo: number;
-  /** Holes cut from the lights (radial masks: transparent inside `inner` of the radius). */
-  holes: readonly { rx: number; ry: number; cx: number; cy: number; inner: number }[];
-}
-
-const NIGHT_SKY: readonly (readonly [number, string])[] = [
-  [0, "rgba(2,3,12,.9)"],
-  [0.12, "rgba(4,6,20,.7)"],
-  [0.22, "rgba(8,10,34,.38)"],
-  [0.29, "rgba(30,20,70,.1)"],
-  [0.36, "rgba(30,20,70,0)"],
-];
-
-const GRADES: Readonly<Record<"tokyo" | "istanbul", ArtworkGrade>> = {
-  tokyo: {
-    sky: NIGHT_SKY,
-    glow: [
-      { rx: 0.62, ry: 0.08, cx: 0.5, cy: 0.285, color: "rgba(255,138,76,.5)", fade: 0.7 },
-      { rx: 0.95, ry: 0.24, cx: 0.5, cy: 0.31, color: "rgba(123,97,255,.26)", fade: 0.7 },
-    ],
-    landmarks: [
-      { rx: 0.04, ry: 0.045, cx: 0.668, cy: 0.22, color: "rgba(255,190,120,.35)", fade: 0.7 },
-      { rx: 0.07, ry: 0.07, cx: 0.624, cy: 0.595, color: "rgba(255,190,120,.4)", fade: 0.7 },
-      { rx: 0.14, ry: 0.26, cx: 0.61, cy: 0.62, color: "rgba(255,120,50,.16)", fade: 0.7 },
-      { rx: 0.08, ry: 0.14, cx: 0.082, cy: 0.64, color: "rgba(69,227,255,.42)", fade: 0.72 },
-      { rx: 0.14, ry: 0.2, cx: 0.1, cy: 0.86, color: "rgba(69,227,255,.14)", fade: 0.72 },
-    ],
-    lightsFrom: 0.27,
-    lightsTo: 0.38,
-    holes: [{ rx: 0.15, ry: 0.34, cx: 0.1, cy: 0.8, inner: 0.7 }],
-  },
-  istanbul: {
-    sky: [
-      [0, "rgba(2,3,12,.9)"],
-      [0.18, "rgba(4,6,20,.72)"],
-      [0.32, "rgba(8,10,34,.42)"],
-      [0.41, "rgba(30,20,70,.12)"],
-      [0.47, "rgba(30,20,70,0)"],
-    ],
-    glow: [
-      { rx: 0.7, ry: 0.07, cx: 0.55, cy: 0.44, color: "rgba(255,138,76,.5)", fade: 0.7 },
-      { rx: 1, ry: 0.22, cx: 0.5, cy: 0.45, color: "rgba(123,97,255,.24)", fade: 0.7 },
-    ],
-    landmarks: [
-      { rx: 0.034, ry: 0.036, cx: 0.59, cy: 0.464, color: "rgba(255,214,160,.5)", fade: 0.75 },
-      { rx: 0.08, ry: 0.08, cx: 0.575, cy: 0.49, color: "rgba(255,200,130,.32)", fade: 0.7 },
-      { rx: 0.16, ry: 0.12, cx: 0.57, cy: 0.53, color: "rgba(255,150,70,.18)", fade: 0.7 },
-      { rx: 0.03, ry: 0.09, cx: 0.31, cy: 0.71, color: "rgba(255,170,96,.25)", fade: 0.7 },
-      { rx: 0.3, ry: 0.09, cx: 0.82, cy: 0.8, color: "rgba(69,227,255,.1)", fade: 0.7 },
-      { rx: 0.06, ry: 0.11, cx: 0.144, cy: 0.84, color: "rgba(69,227,255,.42)", fade: 0.72 },
-    ],
-    lightsFrom: 0.42,
-    lightsTo: 0.5,
-    holes: [
-      { rx: 0.12, ry: 0.26, cx: 0.15, cy: 0.9, inner: 0.7 },
-      { rx: 0.036, ry: 0.046, cx: 0.59, cy: 0.456, inner: 0.8 },
-    ],
-  },
-};
-
-/** The lights' tint: `.place__lights i` of the mockup (multiplied onto the threshold copy). */
-const LIGHT_TINTS: readonly Ellipse[] = [
-  { rx: "farthest", cx: 0.46, cy: 0.48, color: "#ffd09a", fade: 0.2 },
-  { rx: "farthest", cx: 0.78, cy: 0.6, color: "#ffe2b8", fade: 0.26 },
-  { rx: "farthest", cx: 0.22, cy: 0.72, color: "#8fe9ff", fade: 0.22 },
-];
-
-function surface(width: number, height: number): { canvas: HTMLCanvasElement; ctx: Ctx } {
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(width));
-  canvas.height = Math.max(1, Math.round(height));
-  try {
-    const ctx = canvas.getContext("2d");
-    if (ctx === null) throw new Error("no 2D canvas");
-    return { canvas, ctx };
-  } catch (error) {
-    releaseBakeSurface(canvas);
-    throw error;
-  }
-}
-
-/** The mockup's `#nt-lamp` filter, kept once in the document so a canvas filter can read it by url. */
-export const LAMP_FILTER_ID = "hub-night-lamp";
-
-function ensureLampFilter(doc: Document): void {
-  if (doc.getElementById(LAMP_FILTER_ID) !== null) return;
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = doc.createElementNS(ns, "svg");
-  svg.setAttribute("width", "0");
-  svg.setAttribute("height", "0");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("focusable", "false");
-  svg.style.position = "absolute";
-  const filter = doc.createElementNS(ns, "filter");
-  filter.setAttribute("id", LAMP_FILTER_ID);
-  filter.setAttribute("x", "0");
-  filter.setAttribute("y", "0");
-  filter.setAttribute("width", "1");
-  filter.setAttribute("height", "1");
-  filter.setAttribute("color-interpolation-filters", "sRGB");
-  const matrix = doc.createElementNS(ns, "feColorMatrix");
-  matrix.setAttribute("type", "matrix");
-  // Keeps only red and terracotta pixels (alpha = 5 (R - G) - .6 B - .35) and relights them sodium-warm.
-  matrix.setAttribute("values", "1.1 .25 0 0 .02  .5 .38 0 0 0  .14 .08 0 0 0  5 -5 -.6 0 -.35");
-  filter.append(matrix);
-  svg.append(filter);
-  doc.body.append(svg);
-}
-
-/** The artworks' masters are painted at this size (the artwork is 2944 x 1648). */
-export const MASTER = { w: 2048, h: Math.round(2048 / PLACE_ASPECT) } as const;
-
-/**
- * The lite grade of an artwork at master size: the base (darker, cooler,
- * more contrast), the blue-hour multiply, the night sky and the landmark lamp
- * (the mockup's colour matrix, screened at .92). The full grade adds the glow,
- * the landmark glows and the window lights per region (`paintArtworkRegion`).
- */
-export async function paintLiteMaster(id: "tokyo" | "istanbul"): Promise<ImageBitmap> {
-  return withArtwork(id, async (image) => {
-    ensureLampFilter(document);
-    const grade = GRADES[id];
-    const scratch = createBakeSurfaceScope(surface);
-    try {
-    const { canvas, ctx } = scratch.surface(MASTER.w, MASTER.h);
-    const { w, h } = MASTER;
-    ctx.filter = "brightness(.55) saturate(1.1) contrast(1.2)";
-    ctx.drawImage(image, 0, 0, w, h);
-    ctx.filter = "none";
-    ctx.globalCompositeOperation = "multiply";
-    ctx.globalAlpha = 0.95;
-    ctx.fillStyle = vertical(ctx, h, [
-      [0, "#1b2a8f"],
-      [0.3, "#3b3fb0"],
-      [0.6, "#34409a"],
-      [1, "#1a2260"],
-    ]);
-    ctx.fillRect(0, 0, w, h);
-    ctx.globalAlpha = 1;
-    ctx.globalCompositeOperation = "source-over";
-    ctx.fillStyle = vertical(ctx, h, grade.sky);
-    ctx.fillRect(0, 0, w, h);
-    ctx.globalCompositeOperation = "screen";
-    ctx.globalAlpha = 0.92;
-    ctx.filter = `url(#${LAMP_FILTER_ID})`;
-    ctx.drawImage(image, 0, 0, w, h);
-    ctx.filter = "none";
-    ctx.globalAlpha = 1;
-    ctx.globalCompositeOperation = "source-over";
-    return await createImageBitmap(canvas);
-    } finally {
-      scratch.close();
-    }
-  });
-}
-
-/**
- * An artwork's window lights at master size, before their window grid: the
- * threshold copy tinted sodium and neon (multiply), masked to the city (the
- * mockup's vertical mask) with its holes cut (destination-out). The 2 px grid
- * is applied per region, at the region's own pixels.
- */
-export async function paintLightsMaster(id: "tokyo" | "istanbul"): Promise<ImageBitmap> {
-  return withArtwork(id, async (image) => {
-    const grade = GRADES[id];
-    const { w, h } = MASTER;
-    const scratch = createBakeSurfaceScope(surface);
-    try {
-    const { canvas, ctx } = scratch.surface(w, h);
-    ctx.filter = "grayscale(1) brightness(.8) contrast(12)";
-    ctx.drawImage(image, 0, 0, w, h);
-    ctx.filter = "none";
-    const tint = scratch.surface(w, h);
-    tint.ctx.fillStyle = vertical(tint.ctx, h, [
-      [0, "#ffb45e"],
-      [1, "#ff8a2a"],
-    ]);
-    tint.ctx.fillRect(0, 0, w, h);
-    for (const ellipse of [...LIGHT_TINTS].reverse()) paintEllipse(tint.ctx, w, h, ellipse);
-    ctx.globalCompositeOperation = "multiply";
-    ctx.drawImage(tint.canvas, 0, 0);
-    ctx.globalCompositeOperation = "destination-in";
-    ctx.fillStyle = vertical(ctx, h, [
-      [0, "rgba(0,0,0,0)"],
-      [grade.lightsFrom, "rgba(0,0,0,0)"],
-      [grade.lightsTo, "#000"],
-      [1, "#000"],
-    ]);
-    ctx.fillRect(0, 0, w, h);
-    // A hole is clear inside `inner` of its radius and ramps back to opaque at the rim.
-    ctx.globalCompositeOperation = "destination-out";
-    for (const hole of grade.holes) {
-      ctx.save();
-      ctx.translate(hole.cx * w, hole.cy * h);
-      ctx.scale(hole.rx * w, hole.ry * h);
-      const gradient = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
-      gradient.addColorStop(0, "#000");
-      gradient.addColorStop(hole.inner, "#000");
-      gradient.addColorStop(1, "rgba(0,0,0,0)");
-      ctx.fillStyle = gradient;
-      ctx.beginPath();
-      ctx.arc(0, 0, 1, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
-    ctx.globalCompositeOperation = "source-over";
-    return await createImageBitmap(canvas);
-    } finally {
-      scratch.close();
-    }
-  });
+// Catalog regions borrow the URL-keyed master only through their snapshot lifetime.
+type Ctx=CanvasRenderingContext2D;
+function surface(width:number,height:number):{canvas:HTMLCanvasElement;ctx:Ctx} {
+  const canvas=document.createElement("canvas");canvas.width=Math.max(1,Math.round(width));canvas.height=Math.max(1,Math.round(height));
+  const ctx=canvas.getContext("2d");if(ctx===null){releaseBakeSurface(canvas);throw new Error("No 2D canvas");}return {canvas,ctx};
 }
 
 /** The art canvas inside a region, in the region's CSS px. */
@@ -558,75 +244,13 @@ function regionSurface(region: RegionSpec, make: typeof surface = surface): { ca
   }
 }
 
-let gridTiles: { rows: HTMLCanvasElement; columns: HTMLCanvasElement } | null = null;
-
-/** The mockup's 2 px window grid as two tiles: rows of 2 on and 2 off, columns of 2 on and 1 off. */
-function windowGrid(): { rows: HTMLCanvasElement; columns: HTMLCanvasElement } {
-  if (gridTiles !== null) return gridTiles;
-  const rows = surface(1, 4);
-  rows.ctx.fillStyle = "#000";
-  rows.ctx.fillRect(0, 2, 1, 2);
-  const columns = surface(3, 1);
-  columns.ctx.fillStyle = "#000";
-  columns.ctx.fillRect(0, 0, 2, 1);
-  gridTiles = { rows: rows.canvas, columns: columns.canvas };
-  return gridTiles;
-}
-
-/**
- * A region of an artwork place from its masters: the lite grade, then (full)
- * the screened glow and landmark glows and the window lights broken into the
- * 2 px grid at the region's own pixels (anchored like the mockup's masks: rows
- * from the art's foot, columns from its left edge).
- */
-export function paintArtworkRegion(
-  id: "tokyo" | "istanbul",
-  masters: { lite: ImageBitmap; lights: ImageBitmap | null },
-  region: RegionSpec,
-): HTMLCanvasElement {
-  const grade = GRADES[id];
-  const { art } = region;
-  const { canvas, ctx } = regionSurface(region);
-  const scratch = createBakeSurfaceScope(surface);
-  let returned = false;
+/** Owner-authored images need no legacy lamp/grid/mask grade. Returned backing belongs to the consumer. */
+export async function paintCatalogRegion(id:CatalogImageId,region:RegionSpec):Promise<HTMLCanvasElement> {
+  const {canvas,ctx}=regionSurface(region);const {art}=region;
   try {
-  ctx.drawImage(masters.lite, art.left, art.top, art.width, art.height);
-  if (masters.lights === null) {
-    returned = true;
+    await withCatalogImage(id,"night-dark",(image)=>ctx.drawImage(image,art.left,art.top,art.width,art.height),region.w*region.dpr<=320&&region.h*region.dpr<=180);
     return canvas;
-  }
-  ctx.save();
-  ctx.translate(art.left, art.top);
-  ctx.globalCompositeOperation = "screen";
-  for (const ellipse of [...grade.glow].reverse()) paintEllipse(ctx, art.width, art.height, ellipse);
-  for (const ellipse of [...grade.landmarks].reverse()) paintEllipse(ctx, art.width, art.height, ellipse);
-  ctx.restore();
-  const lights = regionSurface(region, scratch.surface);
-  lights.ctx.drawImage(masters.lights, art.left, art.top, art.width, art.height);
-  lights.ctx.imageSmoothingEnabled = false;
-  lights.ctx.globalCompositeOperation = "destination-in";
-  const grid = windowGrid();
-  const rows = lights.ctx.createPattern(grid.rows, "repeat");
-  const columns = lights.ctx.createPattern(grid.columns, "repeat");
-  if (rows !== null && columns !== null) {
-    rows.setTransform(new DOMMatrix().translateSelf(0, art.top + art.height));
-    columns.setTransform(new DOMMatrix().translateSelf(art.left, 0));
-    lights.ctx.fillStyle = rows;
-    lights.ctx.fillRect(0, 0, region.w, region.h);
-    lights.ctx.fillStyle = columns;
-    lights.ctx.fillRect(0, 0, region.w, region.h);
-  }
-  ctx.globalCompositeOperation = "screen";
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.drawImage(lights.canvas, 0, 0);
-  ctx.globalCompositeOperation = "source-over";
-  returned = true;
-  return canvas;
-  } finally {
-    scratch.close();
-    // A successfully returned region belongs to its consumer through that consumer's snapshot.
-    if (!returned) releaseBakeSurface(canvas);
-  }
+  } catch(error){releaseBakeSurface(canvas);throw error;}
 }
 
 /** A region of a generated place: the drawn city rasterised at the art's size, placed in the region. */

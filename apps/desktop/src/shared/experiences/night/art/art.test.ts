@@ -91,9 +91,9 @@ describe("Night Transit art (design-system 11.6 to 11.8)", () => {
     }
   });
 
-  it("rides the artworks on the mockup's lines and every other Space on one of the rest", () => {
-    expect(lineColor("any", { kind: "artwork", id: "tokyo" })).toBe("#45E3FF");
-    expect(lineColor("any", { kind: "artwork", id: "istanbul" })).toBe("#FFA24C");
+  it("keeps line identity independent from the selected catalog image", () => {
+    expect(lineColor("any", { kind: "catalog", id: "city-copenhagen" })).toBe(lineColor("any", { kind: "catalog", id: "city-istanbul" }));
+    expect(NIGHT_LINES.slice(2)).toContain(lineColor("any", { kind: "catalog", id: "city-istanbul" }));
     for (const seed of seeds) {
       const line = lineColor(seed, { kind: "generated", seed, variant: 0 });
       expect(NIGHT_LINES.slice(2)).toContain(line);
@@ -102,13 +102,13 @@ describe("Night Transit art (design-system 11.6 to 11.8)", () => {
   });
 
   it("frames a place like the mockup's <Place>: covering its box, the focus centred and clamped", () => {
-    const world = placeBox(1440, 900, framingOf({ kind: "artwork", id: "tokyo" }, "world"));
+    const world = placeBox(1440, 900, framingOf({ kind: "catalog", id: "city-copenhagen" }, "world"));
     expect(world.height).toBe(900);
     expect(world.width).toBeCloseTo(1607.77, 1);
     expect(world.left).toBeCloseTo(-83.88, 1);
     expect(world.top).toBe(0);
-    const port = placeBox(28, 28, framingOf({ kind: "artwork", id: "tokyo" }, "port"));
-    expect(port.height).toBeCloseTo(72.8, 5);
+    const port = placeBox(28, 28, framingOf({ kind: "catalog", id: "city-copenhagen" }, "port"));
+    expect(port.height).toBeCloseTo(28, 5);
     expect(port.left).toBeLessThanOrEqual(0);
     expect(port.left + port.width).toBeGreaterThanOrEqual(28);
     expect(port.top + port.height).toBeGreaterThanOrEqual(28);

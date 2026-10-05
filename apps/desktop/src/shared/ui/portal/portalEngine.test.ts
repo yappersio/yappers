@@ -271,7 +271,7 @@ function harness(options: HarnessOptions = {}): Harness {
 function request(log: LogEntry[], clock: Clock, arrivalKey: string, kind: PortalRequest["kind"] = "space"): PortalRequest {
   return {
     kind,
-    from: { place: { kind: "artwork", id: "istanbul" }, label: "Home" },
+    from: { place: { kind: "catalog", id: "city-istanbul" }, label: "Home" },
     to: { place: { kind: "generated", seed: arrivalKey, variant: 0 }, label: arrivalKey },
     navigate: () => log.push([`navigate:${arrivalKey}`, clock.t]),
     arrivalKey,

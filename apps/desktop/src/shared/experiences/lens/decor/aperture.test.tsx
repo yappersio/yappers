@@ -2,14 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { artworkBitmaps, InactiveBitmapLeaseError } from "../../../ui/art/artworkBitmapCache";
 import { acquireApertureBitmap, paintAperture, softFilter } from "./aperture";
 const source = vi.hoisted(() => ({ load: vi.fn(), raster: vi.fn(), scene: vi.fn() }));
-vi.mock("../../../ui/art/artworks", async () => {
+vi.mock("../../../ui/art/catalogImages", async () => {
   const { createArtworkDecoder } = await import("../../../ui/art/artworkDecoder");
   const decoder = createArtworkDecoder((id: string) => source.load(id));
-  return { ARTWORK_SIZE: { w: 2944, h: 1648 }, withArtwork: <T,>(id: string, use: (bitmap: ImageBitmap) => T | Promise<T>) => decoder.withArtwork(id, use) };
+  return { withCatalogImage: <T,>(id: string, _look:string,use: (bitmap: ImageBitmap) => T | Promise<T>) => decoder.withArtwork(id, use) };
 });
 vi.mock("../../../ui/art/artRaster", () => ({ rasterizeSvg: source.raster }));
 vi.mock("../art/renderPlace", () => ({ sceneSvg: source.scene }));
-function bitmap(w = 96, h = 48) { return { width: w, height: h, close: vi.fn() } as unknown as ImageBitmap; }
+function bitmap(w = 96, h = 48) { return { width: w, height: h,naturalWidth:w,naturalHeight:h, close: vi.fn() } as unknown as ImageBitmap; }
 beforeEach(() => { artworkBitmaps.clear(); source.load.mockReset(); source.raster.mockReset(); source.scene.mockReset().mockReturnValue("<svg/>"); });
 afterEach(() => { artworkBitmaps.clear(); vi.unstubAllGlobals(); });
 
@@ -17,7 +17,7 @@ describe("Lens leased apertures", () => {
   it("preserves artwork focal crop, output DPR and soft painting without transferring a cache original", async () => {
     const master = bitmap(2944, 1648), output = bitmap(); source.load.mockResolvedValue(master);
     const create = vi.fn().mockResolvedValue(output); vi.stubGlobal("createImageBitmap", create);
-    const lease = acquireApertureBitmap({ kind: "artwork", id: "tokyo" }, 48, 24, 72, [.6, .4], 2);
+    const lease = acquireApertureBitmap({ kind: "catalog", id: "city-copenhagen" }, 48, 24, 72, [.6, .4], 2);
     await lease.ready;
     const imageW = 72, imageH = 72 * 1648 / 2944;
     const left = Math.min(0, Math.max(48 - imageW, 24 - .6 * imageW));

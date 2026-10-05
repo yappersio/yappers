@@ -355,7 +355,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   places.current = ordered.map((item) => item.place);
   useEffect(() => {
     void effects.supported();
-    return warmPictures(places.current, BAR_H, size, look, dpr);
+    return warmPictures(places.current.filter((place)=>place.kind==="generated"), BAR_H, size, look, dpr);
   }, [placesKey, size, look, dpr]);
 
   // The light column rises whenever it moves, never at the first paint.

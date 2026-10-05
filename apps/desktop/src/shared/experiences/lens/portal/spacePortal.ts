@@ -40,7 +40,7 @@ import { experienceLensMessages as enLens } from "../../../../i18n/catalogs/en/e
 import { experienceLensMessages as trLens } from "../../../../i18n/catalogs/tr/experienceLens";
 import type { PortalContext, PortalDirector, PortalRequest, PreparedPortal } from "../../../theme/themePack";
 import { userTextLang } from "../../../theme/userTextLang";
-import { ARTWORK_SIZE } from "../../../ui/art/artworks";
+import { CATALOG_SIZE } from "../../../ui/art/catalogModel";
 import { choreograph, type Choreography, type LayerAnimation } from "../../../ui/motion/choreograph";
 import { placeFramings } from "../art/renderPlace";
 import { SCENE_H, SCENE_W, type PlaceFramings } from "../art/scenes";
@@ -257,7 +257,7 @@ export async function buildLensScene(req: PortalRequest, ctx: PortalContext, opt
   const zoom = zoomOf(ctx);
   const frame = portalFrame(viewport.w, viewport.h, lensOrigin(req, ctx, zoom));
   const framings = placeFramings(req.to.place);
-  const aspect = req.to.place.kind === "artwork" ? ARTWORK_SIZE.w / ARTWORK_SIZE.h : SCENE_W / SCENE_H;
+  const aspect = req.to.place.kind === "catalog" ? CATALOG_SIZE.w / CATALOG_SIZE.h : SCENE_W / SCENE_H;
   const picture = { w: portalPictureWidth(framings.portal.W, viewport.w), h: 0 };
   picture.h = picture.w / aspect;
   const settle: SettleTarget | null = options.variant === "full" ? { win: headerWindow(ctx, zoom), camera: framings.win } : null;

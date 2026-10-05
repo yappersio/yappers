@@ -532,7 +532,7 @@ export async function buildIrisScene(
   const key = (kind: SkyTextureKind) => skyTextureKey(kind, textures.look, textures.dpr);
   const drifts: HTMLDivElement[] = [];
   let blurA: HTMLDivElement | null = null;
-  const dusk = (place: PortalRequest["to"]["place"]) => textures.look === "sky-dark" && place.kind === "artwork";
+  const dusk = (_place: PortalRequest["to"]["place"]) => false; // New catalog images are already look-authored.
   const copy = options.full ? blurredCopy(doc, textures.blurred, ctx.textures, dusk(req.from.place)) : null;
   if (copy !== null) {
     blurA = portalLayer(doc, "world-blur");

@@ -6,12 +6,12 @@ import { anatomyProps } from "../../../ui/anatomy";
 // integer device scale that covers the box). The box is measured by a
 // ResizeObserver, taken at first and then only once a window resize settles.
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
 
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
-import { ARTWORK_SOURCE } from "../../../ui/art/artworks";
+import { useCatalogBackground } from "../../../ui/art/useCatalogBackground";
 import { derivePlace } from "../../../ui/art/placeModel";
 import { windowSizeStore } from "../../../ui/portal/worldBakeQueue";
 import { sceneGrid } from "../art/renderPlace";
@@ -47,19 +47,17 @@ export function PlaceScene({ place, columns, scope, part }: { place: PlaceRef; c
     if (measured.current.w > 0) setBox(measured.current);
   }, [settled]);
   const scene = useMemo(() => {
-    if (place.kind === "artwork" || box === null || box.w <= 0 || box.h <= 0) return null;
+    if (place.kind === "catalog" || box === null || box.w <= 0 || box.h <= 0) return null;
     const cell = Math.max(1, Math.ceil((box.w * dpr) / columns)) / dpr;
     return { cell, grid: sceneGrid(derivePlace(place), look, Math.ceil(box.w / cell), Math.ceil(box.h / cell)) };
   }, [box, columns, dpr, look, place]);
-  const style =
-    place.kind === "artwork" ? ({ backgroundImage: `url("${ARTWORK_SOURCE[place.id]}")` } as CSSProperties) : undefined;
+  useCatalogBackground(root,place.kind==="catalog"?place.id:null,look,dpr);
   return (
     <span ref={root} {...anatomyProps("span", {
 "data-scope": scope,
 "data-part": part,
-"data-artwork": place.kind === "artwork" ? "" : undefined,
-"aria-hidden": "true",
-"style": style
+"data-catalog": place.kind === "catalog" ? "" : undefined,
+"aria-hidden": "true"
 })}>
       {scene !== null && <PixelCanvas grid={scene.grid} cell={scene.cell} scope={scope} part={`${part}-scene`} />}
     </span>

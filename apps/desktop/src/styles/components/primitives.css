@@ -694,6 +694,9 @@
 .hub-scope-radio-group.hub-part-item[data-disabled] { cursor: default; opacity: 0.6; }
 
 /* ChoiceCards (6.19) */
+.hub-scope-choice-cards.hub-part-group { display:grid;grid-template-columns:subgrid;grid-column:1/-1;gap:inherit; }
+.hub-scope-choice-cards.hub-part-group-label { grid-column:1/-1;color:var(--hub-text-secondary);font:var(--hub-type-body); }
+
 .hub-scope-choice-cards.hub-part-root { border: 0; padding: 0; margin: 0; display: grid; gap: var(--hub-space-2); }
 .hub-scope-choice-cards.hub-part-label { padding: 0; color: var(--hub-text-secondary); }
 .hub-scope-choice-cards.hub-part-items {

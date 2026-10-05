@@ -158,11 +158,8 @@ export interface PlaceFramings {
   portal: Framing;
 }
 
-/** The artworks' framings (`PLACES.tokyo`, `PLACES.istanbul`). */
-export const ARTWORK_FRAMINGS: Readonly<Record<"tokyo" | "istanbul", PlaceFramings>> = {
-  tokyo: { lens: { k: 6.2, f: [0.628, 0.5] }, win: { W: 640, f: [0.64, 0.3] }, portal: { W: 1720, f: [0.62, 0.44] } },
-  istanbul: { lens: { k: 7.5, f: [0.585, 0.52] }, win: { W: 610, f: [0.588, 0.47] }, portal: { W: 1720, f: [0.585, 0.47] } },
-};
+/** New catalog images are centered; no retired-image focal points are reused. */
+export const CATALOG_FRAMINGS:PlaceFramings={lens:{k:1.8,f:[.5,.5]},win:{W:200,f:[.5,.5]},portal:{W:1440,f:[.5,.5]}};
 
 export type SceneKind = "fjord" | "night" | "kiln";
 

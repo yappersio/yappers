@@ -16,7 +16,7 @@ import { useStore } from "zustand";
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { DecorSlotProps } from "../../../theme/decorSlots";
-import { ARTWORK_SIZE } from "../../../ui/art/artworks";
+import { CATALOG_SIZE } from "../../../ui/art/catalogModel";
 import { STAGE_BOKEH, drawBokeh } from "../art/bokeh";
 import { SCENE_H, SCENE_W } from "../art/scenes";
 import { acquireApertureBitmap } from "./aperture";
@@ -51,7 +51,7 @@ export async function paintStage(
 ): Promise<void> {
   const bw = size.w + 2 * BLEED;
   const bh = size.h + 2 * BLEED;
-  const aspect = place.kind === "artwork" ? ARTWORK_SIZE.w / ARTWORK_SIZE.h : SCENE_W / SCENE_H;
+  const aspect = place.kind === "catalog" ? CATALOG_SIZE.w / CATALOG_SIZE.h : SCENE_W / SCENE_H;
   const W = PLACE_SCALE * bw;
   const H = W / aspect;
   // `background-position: 64% 16%` as the focal point the aperture framing takes.
@@ -109,7 +109,7 @@ export function VoiceStageDecor({ place }: DecorSlotProps["VoiceStageDecor"]) {
   const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
   const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
   const tones = look === "lens-dark" ? STAGE_TONES["lens-dark"] : STAGE_TONES["lens-light"];
-  const placeId = place.kind === "artwork" ? `artwork:${place.id}` : `gen:${place.seed}:${place.variant}`;
+  const placeId = place.kind === "catalog" ? `catalog:${place.id}` : `gen:${place.seed}:${place.variant}`;
   useEffect(() => {
     const element = root.current;
     const target = canvas.current;

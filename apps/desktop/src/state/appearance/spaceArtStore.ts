@@ -7,8 +7,12 @@ import { useMemo } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
+import { type LookId } from "../../shared/theme/experiences";
+import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
+import { catalogImage, defaultCatalogImage, isCatalogImageId, type CatalogImageId } from "../../shared/ui/art/catalogModel";
+
 export type PlaceRef =
-  | { kind: "artwork"; id: "tokyo" | "istanbul" }
+  | { kind: "catalog"; id: CatalogImageId }
   | { kind: "generated"; seed: string; variant: 0 | 1 | 2 | 3 };
 
 export const SPACE_ART_STORAGE_KEY = "hub.space-art.v1";
@@ -16,16 +20,21 @@ export const SPACE_ART_MAX_ENTRIES = 512;
 /** The reserved key of the Home place inside the Space art map. */
 export const HOME_PLACE_KEY = "home";
 
-export const DEFAULT_HOME_PLACE: PlaceRef = { kind: "artwork", id: "istanbul" };
-export const ONBOARDING_PLACE: PlaceRef = { kind: "artwork", id: "tokyo" };
+export const DEFAULT_HOME_PLACE: PlaceRef = { kind: "catalog", id: "city-istanbul" };
+export const ONBOARDING_PLACE: PlaceRef = { kind: "catalog", id: "city-copenhagen" };
 
-/** A Space's default place: its generated scene, variant 0. */
-export function defaultSpacePlace(spaceId: string): PlaceRef {
-  return { kind: "generated", seed: spaceId, variant: 0 };
+/** A stable image from the current look's whole canonical catalog set. No default is generated. */
+export function defaultSpacePlace(spaceId: string,look:LookId="sky-light"): PlaceRef {
+  return { kind:"catalog",id:defaultCatalogImage(spaceId,look).id };
+}
+/** Preserve a globally valid choice while another look cannot render that id. */
+export function placeForLook(place:PlaceRef|null,seed:string,look:LookId,home=false):PlaceRef {
+  if(place===null)return home?DEFAULT_HOME_PLACE:defaultSpacePlace(seed,look);
+  return place.kind!=="catalog"||catalogImage(place.id,look)!==null?place:home?DEFAULT_HOME_PLACE:defaultSpacePlace(seed,look);
 }
 
 export function placesEqual(a: PlaceRef, b: PlaceRef): boolean {
-  if (a.kind === "artwork") return b.kind === "artwork" && a.id === b.id;
+  if (a.kind === "catalog") return b.kind === "catalog" && a.id === b.id;
   return b.kind === "generated" && a.seed === b.seed && a.variant === b.variant;
 }
 
@@ -33,11 +42,9 @@ export function parsePlaceRef(input: unknown): PlaceRef | null {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return null;
   const record = input as Record<string, unknown>;
   const keys = Object.keys(record);
-  if (record.kind === "artwork" && keys.length === 2) {
-    return record.id === "tokyo" || record.id === "istanbul"
-      ? { kind: "artwork", id: record.id }
-      : null;
-  }
+  // Tolerant retirement: legacy Istanbul selects the new catalog image; Tokyo/unknown means default.
+  if(record.kind==="artwork"&&keys.length===2)return record.id==="istanbul"?{kind:"catalog",id:"city-istanbul"}:null;
+  if(record.kind==="catalog"&&keys.length===2)return isCatalogImageId(record.id)?{kind:"catalog",id:record.id}:null;
   if (
     record.kind === "generated" &&
     keys.length === 3 &&
@@ -111,10 +118,11 @@ export const spaceArtStore = createSpaceArtStore(() =>
   typeof window === "undefined" ? null : window.localStorage,
 );
 
-/** The Space's device-local place, or its default generated scene. */
+/** The Space's device-local place, or its default catalog image. */
 export function useSpaceArt(spaceId: string): PlaceRef {
   const override = useStore(spaceArtStore, (state) => state.entries[spaceId]);
-  return useMemo(() => override ?? defaultSpacePlace(spaceId), [override, spaceId]);
+  const look=useStore(appliedAppearanceStore,(state)=>state.effective.look);
+  return useMemo(() => placeForLook(override??null,spaceId,look), [override, spaceId,look]);
 }
 
 /** Stores (or with `null` clears) the device-local place of a Space. */
@@ -123,10 +131,11 @@ export function setSpaceArt(spaceId: string, ref: PlaceRef | null): void {
   spaceArtStore.getState().set(spaceId, ref);
 }
 
-/** The Home place: the device-local choice or the Istanbul artwork. */
+/** The Home place: the device-local choice or the Istanbul catalog image. */
 export function useHomePlace(): PlaceRef {
   const override = useStore(spaceArtStore, (state) => state.entries[HOME_PLACE_KEY]);
-  return override ?? DEFAULT_HOME_PLACE;
+  const look=useStore(appliedAppearanceStore,(state)=>state.effective.look);
+  return placeForLook(override??null,HOME_PLACE_KEY,look,true);
 }
 
 export function setHomePlace(ref: PlaceRef | null): void {

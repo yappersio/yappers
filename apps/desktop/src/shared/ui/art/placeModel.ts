@@ -3,12 +3,13 @@
 // in its own style. Each feature draws from its own sub-seed, and a variant
 // shifts every sub-seed and the archetype weighting, so the four variants of
 // one Space are four clearly different scenes (their archetypes differ).
-// The two artworks have fixed models used only for metadata.
+// Catalog metadata is image identity; generated scenes retain their seed models.
 
 import type { PlaceRef } from "../../../state/appearance/spaceArtStore";
 import type { PlaceModel } from "../../theme/themePack";
 import { ARCHETYPE_LANDMARKS, type LandmarkKind } from "./landmarks";
 import { between, intBetween, pick, pickWeighted, subRandom } from "./seed";
+import { CATALOG_REVISION, type CatalogImageId } from "./catalogModel";
 
 export type Archetype = "harbor" | "old-city" | "highrise" | "hillside" | "fjord" | "desert" | "lakeside" | "plateau";
 export type RoofStyle = "flat" | "gabled" | "domed" | "stepped";
@@ -54,7 +55,7 @@ declare module "../../theme/themePack" {
     accentHue: number;
     variant: 0 | 1 | 2 | 3;
     /** The artwork's metadata (design-system 11.4), or null for a generated place. */
-    artwork: { id: "tokyo" | "istanbul"; latitude: number; longitude: number } | null;
+    catalog: { id:CatalogImageId; coordinates:{latitude:number;longitude:number}|null } | null;
   }
 }
 
@@ -101,14 +102,9 @@ const LAYER_SPECS: ReadonlyArray<{ depth: SkylineDepth; count: [number, number];
   { depth: "near", count: [18, 32], height: [0.1, 0.3] },
 ];
 
-const ARTWORKS = {
-  tokyo: { archetype: "highrise", landmark: "lattice-tower", latitude: 35.6586, longitude: 139.7454 },
-  istanbul: { archetype: "old-city", landmark: "round-tower", latitude: 41.0086, longitude: 28.9802 },
-} as const;
-
-/** The cache key of a place. */
+/** Asset revision invalidates old resident/persistent derived pictures without changing the local choice id. */
 export function placeKey(ref: PlaceRef): string {
-  return ref.kind === "artwork" ? `artwork:${ref.id}` : `gen:${ref.seed}:${ref.variant}`;
+  return ref.kind === "catalog" ? `catalog:${ref.id}@${CATALOG_REVISION}` : `gen:${ref.seed}:${ref.variant}`;
 }
 
 /** Every sub-seed of a variant hashes under this prefix; variant 0 is the bare seed. */
@@ -184,20 +180,16 @@ function derive(seed: string, key: string, variant: 0 | 1 | 2 | 3, archetype: Ar
     },
     accentHue: Math.floor(subRandom(seed, "accent")() * 360),
     variant,
-    artwork: null,
+    catalog: null,
   };
 }
 
 /** The model of a place; pure and deterministic. */
 export function derivePlace(ref: PlaceRef): PlaceModel {
   const key = placeKey(ref);
-  if (ref.kind === "artwork") {
-    const artwork = ARTWORKS[ref.id];
-    const model = derive(key, key, 0, artwork.archetype, artwork.landmark);
-    return {
-      ...model,
-      artwork: { id: ref.id, latitude: artwork.latitude, longitude: artwork.longitude },
-    };
+  if(ref.kind==="catalog") {
+    const model=derive(key,key,0,variantArchetype(key,0),null);
+    return {...model,catalog:{id:ref.id,coordinates:ref.id==="city-istanbul"?{latitude:41.0086,longitude:28.9802}:null}};
   }
   return derive(variantSeed(ref.seed, ref.variant), key, ref.variant, variantArchetype(ref.seed, ref.variant), null);
 }

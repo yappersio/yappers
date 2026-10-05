@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { CATALOG_REVISION } from "./catalogModel";
 import { ARCHETYPE_LANDMARKS } from "./landmarks";
 import { ARCHETYPE_WEIGHTS, derivePlace, placeKey, variantArchetype } from "./placeModel";
 
@@ -13,7 +14,7 @@ describe("the place model (design-system 11.4)", () => {
 
   it("keys places by kind, seed and variant", () => {
     expect(placeKey({ kind: "generated", seed: "a", variant: 1 })).toBe("gen:a:1");
-    expect(placeKey({ kind: "artwork", id: "tokyo" })).toBe("artwork:tokyo");
+    expect(placeKey({ kind: "catalog", id: "city-copenhagen" })).toBe(`catalog:city-copenhagen@${CATALOG_REVISION}`);
   });
 
   it("keeps every field in its range", () => {
@@ -65,12 +66,10 @@ describe("the place model (design-system 11.4)", () => {
     }
   });
 
-  it("describes the two artworks with fixed metadata", () => {
-    const tokyo = derivePlace({ kind: "artwork", id: "tokyo" });
-    expect(tokyo.landmark.kind).toBe("lattice-tower");
-    expect(tokyo.artwork).toEqual({ id: "tokyo", latitude: 35.6586, longitude: 139.7454 });
-    const istanbul = derivePlace({ kind: "artwork", id: "istanbul" });
-    expect(istanbul.landmark.kind).toBe("round-tower");
-    expect(istanbul.artwork?.latitude).toBe(41.0086);
+  it("uses catalog identity and retains only coordinates already known for Istanbul",()=>{
+    const city=derivePlace({kind:"catalog",id:"city-istanbul"});
+    expect(city.catalog).toEqual({id:"city-istanbul",coordinates:{latitude:41.0086,longitude:28.9802}});
+    expect(derivePlace({kind:"catalog",id:"abstract-01"}).catalog).toEqual({id:"abstract-01",coordinates:null});
+    expect(placeKey({kind:"catalog",id:"city-istanbul"})).toContain("catalog:city-istanbul@");
   });
 });
