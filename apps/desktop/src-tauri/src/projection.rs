@@ -27,6 +27,7 @@ pub struct ProfileSnapshot {
     about: Option<String>,
     status: Option<String>,
     has_avatar: bool,
+    banner: Option<String>,
     revision: u64,
 }
 
@@ -49,6 +50,7 @@ pub struct ContactProfileSnapshot {
     about: Option<String>,
     status: Option<String>,
     has_avatar: bool,
+    banner: Option<String>,
     revision: Option<u64>,
 }
 
@@ -161,6 +163,7 @@ fn map_projection(
             about: profile.about,
             status: profile.status,
             has_avatar: profile.has_avatar,
+            banner: profile.banner,
             revision: profile.revision,
         }),
         friend_invite,
@@ -183,6 +186,7 @@ fn map_projection(
                     about: profile.about,
                     status: profile.status,
                     has_avatar: profile.has_avatar,
+                    banner: profile.banner,
                     revision: profile.revision,
                 }),
                 can_accept: contact.can_accept,

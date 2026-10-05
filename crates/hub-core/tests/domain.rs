@@ -5,16 +5,18 @@ use hub_core::{
         AccountContactBlocked, AccountContactUnblocked, AccountOperationBody,
         AccountOperationPayload, AccountRequestExpired, AccountRequestIgnored,
         ActivityRetentionCheckpoint, ContactAccepted, ContactRemoved, ContactRequested,
-        PacketActivity, ProfileSet, RequestWithdrawn, SpaceDirectoryJoined, SpaceDirectoryLeft,
+        PacketActivity, ProfileBannerKey, ProfileSet, RequestWithdrawn, SpaceDirectoryJoined,
+        SpaceDirectoryLeft,
     },
     ids::{
         AccountId, DeliveryId, FriendRequestId, IrohEndpointId, OperationId, PacketId, RoomId,
         RoomOperationId,
     },
     limits::{
-        ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS, PROFILE_SMALL_AVATAR_BYTES,
-        SIGNED_OP_DOMAIN_PAYLOAD_BYTES, SPACE_DIRECTORY_BOOTSTRAP_HINTS,
-        SPACE_DIRECTORY_JOINED_BYTES, SPACE_DIRECTORY_LEFT_BYTES, SPACE_DIRECTORY_ROOMS,
+        ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS, PROFILE_BANNER_KEY_BYTES,
+        PROFILE_SMALL_AVATAR_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+        SPACE_DIRECTORY_BOOTSTRAP_HINTS, SPACE_DIRECTORY_JOINED_BYTES, SPACE_DIRECTORY_LEFT_BYTES,
+        SPACE_DIRECTORY_ROOMS,
     },
     wire::{
         AccountOperationKind, ActivityDirection, ContentType, PacketKind, SpaceDirectoryLeftReason,
@@ -127,6 +129,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
             about: None,
             status: None,
             small_avatar: None,
+            banner: None,
         },
     );
     assert_carrier_roundtrip(
@@ -349,6 +352,7 @@ fn causal_and_profile_parents_must_be_strictly_sorted_and_unique() {
         about: None,
         status: None,
         small_avatar: None,
+        banner: None,
     };
     assert!(encode_canonical_body(&profile).is_err());
 }
@@ -363,6 +367,7 @@ fn profile_revision_and_activity_bytes_must_be_nonzero() {
         about: None,
         status: None,
         small_avatar: None,
+        banner: None,
     };
     assert!(encode_canonical_body(&profile).is_err());
 
@@ -425,6 +430,7 @@ fn maximal_profile_fills_the_exact_account_payload_budget() {
         about: Some(BoundedString::new("a".repeat(4_096)).unwrap()),
         status: Some(BoundedString::new("s".repeat(4_096)).unwrap()),
         small_avatar: Some(BoundedBytes::new(vec![0; PROFILE_SMALL_AVATAR_BYTES]).unwrap()),
+        banner: None,
     };
     let profile_bytes = encode_canonical_body(&profile).unwrap();
     assert_eq!(profile_bytes.len(), ACCOUNT_OPERATION_BODY_BYTES);
@@ -447,6 +453,111 @@ fn maximal_profile_fills_the_exact_account_payload_budget() {
         BoundedBytes::<PROFILE_SMALL_AVATAR_BYTES>::new(vec![0; PROFILE_SMALL_AVATAR_BYTES + 1])
             .is_err()
     );
+}
+
+/// C25: a banner key is 1 to 40 bytes of lowercase ASCII letters, digits and
+/// hyphens, held to that however it arrives; a key no catalog has is still a
+/// key, which a viewer shows as the default banner.
+#[test]
+fn profile_banner_key_is_bounded_lowercase_ascii() {
+    let longest = "k".repeat(PROFILE_BANNER_KEY_BYTES);
+    for key in [
+        "a",
+        "-",
+        "abstract-01",
+        "region-anatolia",
+        "no-such-backdrop-9",
+        longest.as_str(),
+    ] {
+        assert_eq!(ProfileBannerKey::new(key.to_owned()).unwrap().as_str(), key);
+    }
+    let too_long = "k".repeat(PROFILE_BANNER_KEY_BYTES + 1);
+    for key in [
+        "",
+        "Abstract-01",
+        "a/b",
+        "a b",
+        "a_b",
+        "a.b",
+        "\u{e7}ay",
+        too_long.as_str(),
+    ] {
+        assert!(ProfileBannerKey::new(key.to_owned()).is_err(), "{key:?}");
+    }
+
+    let banner_at = minimal_profile_bytes().len() + 2;
+    let mut profile_bytes = minimal_profile_bytes();
+    profile_bytes.extend([1, 3]);
+    profile_bytes.extend(b"sky");
+    assert!(decode_canonical_body::<ProfileSet>(&profile_bytes).is_ok());
+    for (offset, byte) in [(0, b'S'), (1, b'_'), (2, b' ')] {
+        let mut malformed = profile_bytes.clone();
+        malformed[banner_at + offset] = byte;
+        assert!(
+            decode_canonical_body::<ProfileSet>(&malformed).is_err(),
+            "{offset} {byte}"
+        );
+    }
+    let mut empty = minimal_profile_bytes();
+    empty.extend([1, 0]);
+    assert!(decode_canonical_body::<ProfileSet>(&empty).is_err());
+}
+
+/// A minimal profile as the build before C25 encoded it, and as a minimal
+/// client that writes only the core fields still does: version, revision,
+/// no parents, the name "Ada", no about, status or photo.
+fn minimal_profile_bytes() -> Vec<u8> {
+    vec![1, 1, 0, 3, b'A', b'd', b'a', 0, 0, 0]
+}
+
+fn minimal_profile(banner: Option<&str>) -> ProfileSet {
+    ProfileSet {
+        version: WireVersion::new(),
+        revision: 1,
+        profile_parents: BoundedVec::new(Vec::new()).unwrap(),
+        display_name: BoundedString::new("Ada".to_owned()).unwrap(),
+        about: None,
+        status: None,
+        small_avatar: None,
+        banner: banner.map(|key| ProfileBannerKey::new(key.to_owned()).unwrap()),
+    }
+}
+
+/// C25: a profile without a banner encodes exactly as before the banner was
+/// appended, so stored and older profiles read as "no banner" and older
+/// builds read new ones; a banner follows the core fields, and the explicit
+/// empty form would be a second encoding, refused.
+#[test]
+fn profile_banner_is_an_appended_field_omitted_when_empty() {
+    let core_only = minimal_profile(None);
+    assert_eq!(
+        encode_canonical_body(&core_only).unwrap(),
+        minimal_profile_bytes()
+    );
+    assert_eq!(
+        decode_canonical_body::<ProfileSet>(&minimal_profile_bytes()).unwrap(),
+        core_only
+    );
+
+    let with_banner = minimal_profile(Some("region-anatolia"));
+    let mut expected = minimal_profile_bytes();
+    expected.extend([1, 15]);
+    expected.extend(b"region-anatolia");
+    assert_eq!(encode_canonical_body(&with_banner).unwrap(), expected);
+    assert_eq!(
+        decode_canonical_body::<ProfileSet>(&expected).unwrap(),
+        with_banner
+    );
+
+    let mut explicit_none = minimal_profile_bytes();
+    explicit_none.push(0);
+    assert!(matches!(
+        decode_canonical_body::<ProfileSet>(&explicit_none),
+        Err(CanonicalWireError::NonCanonical)
+    ));
+
+    // The account payload carries the body as the author encoded it.
+    assert_carrier_roundtrip(AccountOperationKind::PROFILE_SET, with_banner);
 }
 
 #[test]

@@ -1599,6 +1599,7 @@ async fn startup_retries_changed_account_view_candidate_after_profile_write() {
                                 about: Some(BoundedString::new("fresh state".to_owned()).unwrap()),
                                 status: None,
                                 avatar: ProfileAvatarUpdate::Keep,
+                                banner: crate::ProfileBannerUpdate::Keep,
                             },
                             1,
                         )

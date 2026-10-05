@@ -92,7 +92,7 @@ async fn update_profile_releases_operations_during_device_unlock() {
         let profile_state = Arc::clone(&state);
         let update = tokio::spawn(async move {
             profile_state
-                .update_profile("Ada".to_owned(), String::new(), String::new(), None)
+                .update_profile("Ada".to_owned(), String::new(), String::new(), None, None)
                 .await
         });
         timeout(SHORT_WAIT, gate.wait_until_entered())

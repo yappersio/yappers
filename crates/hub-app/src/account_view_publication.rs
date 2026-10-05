@@ -11,8 +11,9 @@ use hub_core::{
     bounded::BoundedVec,
     codec::{decode_canonical_body, encode_canonical_body},
     document::RelationshipDocumentIdBody,
+    domain::ProfileBannerKey,
     governance::SignedOp,
-    ids::{AccountId, PacketId},
+    ids::{AccountId, OperationId, PacketId},
     limits::{ACCOUNT_PEER_GOVERNANCE_FRONTIERS_, RELATIONSHIP_CONTACT_VIEWS},
     peer_governance::{
         PeerGovernanceEvidenceSetHashBody, PeerGovernanceFrontier,
@@ -76,6 +77,9 @@ impl From<AccountViewPublicationError> for PrepareAcceptedArtifactIngressError {
         Self::Publication(Box::new(error))
     }
 }
+
+/// C25: per account, its last published view's profile operation and that profile's banner.
+pub(crate) type ProfileBanners = BTreeMap<AccountId, (OperationId, Option<ProfileBannerKey>)>;
 
 impl HubApp {
     pub(crate) fn prepare_accepted_artifact_ingress(
@@ -211,13 +215,67 @@ impl HubApp {
             .account_views()
             .publish_rebuilt_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
         if !prepared.evidence.activity_withheld() {
+            self.remember_profile_banner(&prepared.base);
             return Ok(prepared);
         }
         let current = self.prepare_rebuilt_account_view(prepared.evidence.account_id())?;
         self.store()
             .account_views()
             .publish_rebuilt_checkpoint(&current.evidence, &current.checkpoint)?;
+        self.remember_profile_banner(&current.base);
         Ok(current)
+    }
+
+    fn remember_profile_banner(&self, reduction: &hub_viewbase::AccountReduction) {
+        let account_id = reduction.snapshot().id_body.account_id;
+        let profile = reduction.profile();
+        let mut banners = self
+            .profile_banners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match &profile.profile {
+            Some(selected) => {
+                banners.insert(account_id, (selected.operation_id, profile.banner.clone()));
+            }
+            None => {
+                banners.remove(&account_id);
+            }
+        }
+    }
+
+    /// C25: the banner of `account_id`'s profile operation `operation_id`, which a view the
+    /// caller read selected. The stored view keeps its shape without the banner, so the banner of
+    /// each published view's profile is kept in memory, and read here; a cold app rebuilds the
+    /// view once. `None` when a newer profile replaced that operation: the caller reads the view
+    /// again.
+    pub(crate) fn profile_banner(
+        &self,
+        account_id: AccountId,
+        operation_id: OperationId,
+    ) -> Result<Option<Option<ProfileBannerKey>>, RebuildAccountViewError> {
+        if let Some(banner) = self.remembered_profile_banner(account_id, operation_id) {
+            return Ok(Some(banner));
+        }
+        let reduction = self.rebuild_account_reduction(account_id)?;
+        let profile = reduction.profile();
+        Ok(profile
+            .profile
+            .as_ref()
+            .filter(|selected| selected.operation_id == operation_id)
+            .map(|_| profile.banner.clone()))
+    }
+
+    fn remembered_profile_banner(
+        &self,
+        account_id: AccountId,
+        operation_id: OperationId,
+    ) -> Option<Option<ProfileBannerKey>> {
+        self.profile_banners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&account_id)
+            .filter(|(selected, _)| *selected == operation_id)
+            .map(|(_, banner)| banner.clone())
     }
 
     pub(crate) fn prepare_activity_retention_admission(
@@ -1174,7 +1232,7 @@ impl From<AccountViewPublicationError> for RebuildAccountViewError {
 #[cfg(test)]
 mod activity_admission_tests {
     use super::*;
-    use crate::{InitialVaultProtector, ProfileAvatarUpdate, ProfileUpdate};
+    use crate::{InitialVaultProtector, ProfileAvatarUpdate, ProfileBannerUpdate, ProfileUpdate};
     use hub_core::domain::ProfileDisplayName;
     use hub_core::wire::DocumentKind;
 
@@ -1194,6 +1252,7 @@ mod activity_admission_tests {
                     about: None,
                     status: None,
                     avatar: ProfileAvatarUpdate::Keep,
+                    banner: ProfileBannerUpdate::Keep,
                 },
                 1,
             )

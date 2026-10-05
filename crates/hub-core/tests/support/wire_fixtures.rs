@@ -298,6 +298,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         small_avatar: Some(
             BoundedBytes::new(vec![35, 36, 37]).expect("fixture small avatar must fit"),
         ),
+        banner: None,
     };
     domain_body_and_payload(
         vectors,

@@ -121,7 +121,7 @@ pub use presence_settings::{
     ContactPresenceResponse, PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse,
 };
 mod profile;
-pub use profile::ProfileAvatarInput;
+pub use profile::{ProfileAvatarInput, ProfileBannerInput};
 mod relay_settings;
 use relay_settings::DesktopRelaySettings;
 pub(crate) use relay_settings::RelayStatusDto;
@@ -541,6 +541,9 @@ enum MailboxSnapshot {
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
+// One snapshot is built per IPC answer and serialized at once; boxing the ready
+// variant would only add churn at its 37 use sites.
+#[allow(clippy::large_enum_variant)]
 enum AccountSnapshot {
     Uninitialized {
         pairing: Option<JoinerPairingSnapshot>,
@@ -692,6 +695,8 @@ pub enum DesktopStateError {
     ProfileAvatarInvalid(hub_core::profile_avatar::SmallAvatarError),
     /// Test round 1, T9: the profile photo read failed.
     ProfileAvatarUnavailable,
+    /// C25: the profile banner to set is no built-in backdrop key's shape.
+    ProfileBannerInvalid,
     InvalidSpaceId,
     InvalidSpaceChannelId,
     SpaceAuthorityUnavailable,

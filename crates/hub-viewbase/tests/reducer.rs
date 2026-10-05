@@ -813,6 +813,7 @@ impl Fixture {
             about: None,
             status: None,
             small_avatar: None,
+            banner: None,
         };
         self.domain_operation(
             device,

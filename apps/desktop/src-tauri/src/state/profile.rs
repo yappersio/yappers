@@ -1,7 +1,7 @@
-use hub_app::{ProfileAvatarUpdate, ProfileUpdate};
+use hub_app::{ProfileAvatarUpdate, ProfileBannerUpdate, ProfileUpdate};
 use hub_core::{
     bounded::BoundedString,
-    domain::ProfileSmallAvatar,
+    domain::{ProfileBannerKey, ProfileSmallAvatar},
     limits::{ABOUT_STATUS_BYTES, DISPLAY_NAME_BYTES, PROFILE_SMALL_AVATAR_BYTES},
     profile_avatar::{SmallAvatarError, inspect_small_avatar},
 };
@@ -29,6 +29,22 @@ pub enum ProfileAvatarInput {
     Remove,
 }
 
+/// C25: what `update_profile` does with the profile banner; an absent one
+/// keeps it.
+#[derive(Debug, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ProfileBannerInput {
+    /// A built-in backdrop's catalog key (`hub_core::domain::ProfileBannerKey`).
+    Set {
+        key: String,
+    },
+    Remove,
+}
+
 impl DesktopState {
     pub async fn update_profile(
         &self,
@@ -36,9 +52,11 @@ impl DesktopState {
         about: String,
         status: String,
         avatar: Option<ProfileAvatarInput>,
+        banner: Option<ProfileBannerInput>,
     ) -> Result<super::AppSnapshot, DesktopStateError> {
         let update = ProfileUpdate {
             avatar: avatar_update(avatar)?,
+            banner: banner_update(banner)?,
             ..validate_profile(display_name, about, status)?
         };
         let (device, binding) = self
@@ -84,7 +102,7 @@ impl DesktopState {
     }
 }
 
-/// The text of a profile update, keeping the photo.
+/// The text of a profile update, keeping the photo and the banner.
 fn validate_profile(
     display_name: String,
     about: String,
@@ -103,7 +121,22 @@ fn validate_profile(
         about: optional_text(about)?,
         status: optional_text(status)?,
         avatar: ProfileAvatarUpdate::Keep,
+        banner: ProfileBannerUpdate::Keep,
     })
+}
+
+/// What `banner` does to the profile banner; a key of no banner key's shape
+/// is refused.
+fn banner_update(
+    banner: Option<ProfileBannerInput>,
+) -> Result<ProfileBannerUpdate, DesktopStateError> {
+    match banner {
+        None => Ok(ProfileBannerUpdate::Keep),
+        Some(ProfileBannerInput::Remove) => Ok(ProfileBannerUpdate::Remove),
+        Some(ProfileBannerInput::Set { key }) => ProfileBannerKey::new(key)
+            .map(ProfileBannerUpdate::Set)
+            .map_err(|_| DesktopStateError::ProfileBannerInvalid),
+    }
 }
 
 /// What `avatar` does to the profile photo; a photo that is no small avatar
@@ -189,6 +222,7 @@ mod tests {
                 "Ada".to_owned(),
                 "building Hub".to_owned(),
                 "available".to_owned(),
+                None,
                 None,
             )
             .await
@@ -295,6 +329,7 @@ mod tests {
                 String::new(),
                 String::new(),
                 Some(set(&photo)),
+                None,
             )
             .await
             .unwrap();
@@ -309,6 +344,7 @@ mod tests {
                 String::new(),
                 String::new(),
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -320,6 +356,7 @@ mod tests {
                 String::new(),
                 String::new(),
                 Some(ProfileAvatarInput::Remove),
+                None,
             )
             .await
             .unwrap();

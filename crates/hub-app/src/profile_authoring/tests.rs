@@ -1,5 +1,7 @@
 use hub_core::{
-    bounded::BoundedString, domain::ProfileSmallAvatar, limits::PROFILE_SMALL_AVATAR_BYTES,
+    bounded::BoundedString,
+    domain::{ProfileBannerKey, ProfileSmallAvatar},
+    limits::PROFILE_SMALL_AVATAR_BYTES,
     profile_avatar::SmallAvatarError,
 };
 use hub_crypto::VaultPassword;
@@ -11,7 +13,8 @@ use crate::{
 };
 
 use super::{
-    ProfileAuthoringError, ProfileAvatarUpdate, ProfileUpdate, ProfileWrite, build_operation,
+    ProfileAuthoringError, ProfileAvatarUpdate, ProfileBannerUpdate, ProfileUpdate, ProfileWrite,
+    build_operation,
 };
 
 fn update(display_name: &str, about: Option<&str>, status: Option<&str>) -> ProfileUpdate {
@@ -20,12 +23,20 @@ fn update(display_name: &str, about: Option<&str>, status: Option<&str>) -> Prof
         about: about.map(|value| BoundedString::new(value.to_owned()).unwrap()),
         status: status.map(|value| BoundedString::new(value.to_owned()).unwrap()),
         avatar: ProfileAvatarUpdate::Keep,
+        banner: ProfileBannerUpdate::Keep,
     }
 }
 
 fn with_avatar(avatar: ProfileAvatarUpdate) -> ProfileUpdate {
     ProfileUpdate {
         avatar,
+        ..update("Ada", None, None)
+    }
+}
+
+fn with_banner(banner: ProfileBannerUpdate) -> ProfileUpdate {
+    ProfileUpdate {
+        banner,
         ..update("Ada", None, None)
     }
 }
@@ -287,6 +298,75 @@ fn profile_photo_is_set_replaced_and_removed() {
         .rebuild_account_reduction(unlocked.identity().account_id())
         .unwrap();
     assert_eq!(reduction.profile().accepted.len(), 5);
+}
+
+/// C25: the banner rides the signed profile revision. A text update keeps it,
+/// the local profile card carries it, a removal returns the profile to the
+/// default banner, and a reopened app reads it again.
+#[test]
+fn profile_banner_is_set_kept_signed_removed_and_read_after_reopening() {
+    let directory = tempfile::tempdir().unwrap();
+    let password = VaultPassword::new("profile-banner");
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let account = app
+        .create_account(InitialVaultProtector::Password(&password))
+        .unwrap()
+        .into_account()
+        .identity()
+        .account_id();
+    let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+    let device = unlocked.signing_device();
+    let authoring = app.profile_authoring();
+    let key = ProfileBannerKey::new("region-anatolia".to_owned()).unwrap();
+    let set_key = || with_banner(ProfileBannerUpdate::Set(key.clone()));
+
+    let set = authoring.set(device, set_key(), 2).unwrap();
+    assert_eq!(set.write, ProfileWrite::Inserted);
+    assert_eq!(set.banner.as_ref(), Some(&key));
+    let again = authoring.set(device, set_key(), 3).unwrap();
+    assert_eq!(again.write, ProfileWrite::AlreadyApplied);
+
+    let renamed = authoring
+        .set(device, update("Ada Lovelace", None, None), 4)
+        .unwrap();
+    assert_eq!(renamed.write, ProfileWrite::Inserted);
+    assert_eq!(renamed.banner.as_ref(), Some(&key));
+    let card = app
+        .profile_search()
+        .author_local_profile_card(device, 5)
+        .unwrap()
+        .card;
+    assert_eq!(card.unsigned.profile_revision, renamed.profile.revision);
+    assert_eq!(card.unsigned.banner.as_ref(), Some(&key));
+
+    let removed = authoring
+        .set(device, with_banner(ProfileBannerUpdate::Remove), 6)
+        .unwrap();
+    assert_eq!(removed.write, ProfileWrite::Inserted);
+    assert_eq!(removed.banner, None);
+    let removed_again = authoring
+        .set(device, with_banner(ProfileBannerUpdate::Remove), 7)
+        .unwrap();
+    assert_eq!(removed_again.write, ProfileWrite::AlreadyApplied);
+
+    let restored = authoring.set(device, set_key(), 8).unwrap();
+    unlocked.lock();
+    drop(app);
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    let profile = reopened
+        .current_account_view(account)
+        .unwrap()
+        .snapshot
+        .id_body
+        .profile
+        .unwrap();
+    assert_eq!(profile.operation_id, restored.operation_id);
+    assert_eq!(
+        reopened
+            .profile_banner(account, profile.operation_id)
+            .unwrap(),
+        Some(Some(key))
+    );
 }
 
 /// Test round 1, T9: bytes that are no small avatar -- another image type,

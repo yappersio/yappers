@@ -84,6 +84,9 @@ pub const PROFILE_SMALL_AVATAR_BYTES: usize = 55_138;
 /// (`crate::profile_avatar`).
 pub const PROFILE_SMALL_AVATAR_MAX_DIMENSION: u32 = 512;
 pub const PROFILE_CARD_BYTES: usize = 64 * 1024;
+/// C25: the longest built-in backdrop key a profile's banner may name
+/// (`crate::domain::ProfileBannerKey`).
+pub const PROFILE_BANNER_KEY_BYTES: usize = 40;
 pub const ACCOUNT_VIEW_SNAPSHOT_BYTES: usize = 16_777_216;
 pub const CANONICAL_DECODER_STATIC_NESTING: usize = 8;
 pub const PEAK_FRAME_HEAP_BYTES: usize = 3_145_728;

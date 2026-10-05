@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     codec::{CanonicalBody, CanonicalShapeError, private},
-    domain::{ProfileDisplayName, ProfileSmallAvatar, ProfileText},
+    domain::{ProfileBannerKey, ProfileDisplayName, ProfileSmallAvatar, ProfileText},
     ids::{AccountId, DeviceId, ManifestId},
     limits::PROFILE_CARD_BYTES,
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
@@ -30,6 +30,8 @@ pub struct ProfileCardUnsigned {
     pub status: Option<ProfileText>,
     pub small_avatar: Option<ProfileSmallAvatar>,
     pub issued_at_ms: u64,
+    /// Appended in C25 (`CanonicalBody::APPENDED_FIELDS`): `None` shows the default banner.
+    pub banner: Option<ProfileBannerKey>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +52,11 @@ impl ProfileCardUnsigned {
         if self.issued_at_ms == 0 {
             return Err(ProfileCardShapeError::InvalidIssueTime);
         }
+        if let Some(banner) = &self.banner {
+            banner
+                .validate_shape()
+                .map_err(|_| ProfileCardShapeError::InvalidBannerKey)?;
+        }
         Ok(())
     }
 }
@@ -68,12 +75,17 @@ pub enum ProfileCardShapeError {
     InvalidProfileRevision,
     #[error("profile card issue time must be nonzero")]
     InvalidIssueTime,
+    #[error("profile card banner key is invalid")]
+    InvalidBannerKey,
 }
 
 impl private::Sealed for ProfileCardUnsigned {}
 impl CanonicalBody for ProfileCardUnsigned {
     const BODY_NAME: &'static str = "profile-card-unsigned-v1";
     const MAX_BODY_BYTES: usize = PROFILE_CARD_BYTES;
+    // `banner` was appended in C25.
+    const APPENDED_FIELDS: usize = 1;
+    const OMITS_EMPTY_APPENDED: bool = true;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         ProfileCardUnsigned::validate_shape(self)
@@ -85,6 +97,10 @@ impl private::Sealed for ProfileCard {}
 impl CanonicalBody for ProfileCard {
     const BODY_NAME: &'static str = "profile-card-v1";
     const MAX_BODY_BYTES: usize = PROFILE_CARD_BYTES;
+    // The unsigned card's `banner`, appended in C25, sits before the device signature.
+    const APPENDED_FIELDS: usize = 1;
+    const OMITS_EMPTY_APPENDED: bool = true;
+    const TRAILER_BYTES: usize = Ed25519Signature::BYTE_LEN;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         ProfileCard::validate_shape(self)

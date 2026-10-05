@@ -773,6 +773,7 @@ async fn paired_joiner_pulls_later_account_change_without_manual_route_exchange(
                     about: None,
                     status: None,
                     avatar: ProfileAvatarUpdate::Keep,
+                    banner: hub_app::ProfileBannerUpdate::Keep,
                 },
                 1,
             )

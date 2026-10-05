@@ -153,6 +153,7 @@ fn set_profile(account: &LocalAccount, name: &str, avatar: ProfileAvatarUpdate, 
                 about: None,
                 status: None,
                 avatar,
+                banner: crate::ProfileBannerUpdate::Keep,
             },
             at_ms,
         )

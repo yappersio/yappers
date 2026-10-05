@@ -13,6 +13,7 @@ fn name(account: &TestAccount, value: &str) {
                 about: None,
                 status: None,
                 avatar: ProfileAvatarUpdate::Keep,
+                banner: crate::ProfileBannerUpdate::Keep,
             },
             500,
         )

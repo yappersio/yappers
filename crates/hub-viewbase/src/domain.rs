@@ -478,6 +478,7 @@ mod tests {
             about: None,
             status: None,
             small_avatar: None,
+            banner: None,
         }
     }
 

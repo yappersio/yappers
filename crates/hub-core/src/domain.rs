@@ -11,8 +11,9 @@ use crate::{
     },
     limits::{
         ABOUT_STATUS_BYTES, ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS,
-        DISPLAY_NAME_BYTES, PROFILE_SMALL_AVATAR_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
-        SPACE_DIRECTORY_BOOTSTRAP_HINTS, SPACE_DIRECTORY_JOINED_BYTES, SPACE_DIRECTORY_LEFT_BYTES,
+        DISPLAY_NAME_BYTES, PROFILE_BANNER_KEY_BYTES, PROFILE_SMALL_AVATAR_BYTES,
+        SIGNED_OP_DOMAIN_PAYLOAD_BYTES, SPACE_DIRECTORY_BOOTSTRAP_HINTS,
+        SPACE_DIRECTORY_JOINED_BYTES, SPACE_DIRECTORY_LEFT_BYTES,
     },
     wire::{
         AccountOperationKind, ActivityDirection, ContentType, PacketKind, SpaceDirectoryLeftReason,
@@ -25,6 +26,43 @@ pub type AccountOperationBody = BoundedBytes<ACCOUNT_OPERATION_BODY_BYTES>;
 pub type ProfileDisplayName = BoundedString<DISPLAY_NAME_BYTES>;
 pub type ProfileText = BoundedString<ABOUT_STATUS_BYTES>;
 pub type ProfileSmallAvatar = BoundedBytes<PROFILE_SMALL_AVATAR_BYTES>;
+
+/// C25: the built-in backdrop a profile shows as its banner, by its catalog key: 1 to
+/// [`PROFILE_BANNER_KEY_BYTES`] bytes of lowercase ASCII letters, digits and hyphens. It names a
+/// backdrop each viewer draws from its own assets, never image bytes; a viewer that does not know
+/// the key shows the default banner. A wire-decoded key is held to the length bound by its
+/// `BoundedString`, and to the rest by its containing body's shape validation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ProfileBannerKey(BoundedString<PROFILE_BANNER_KEY_BYTES>);
+
+impl ProfileBannerKey {
+    /// Wraps `key`, refused unless it is a banner key within the bound.
+    pub fn new(key: String) -> Result<Self, CanonicalShapeError> {
+        let key = Self(BoundedString::new(key).map_err(|_| INVALID_BANNER_KEY)?);
+        key.validate_shape()?;
+        Ok(key)
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    pub fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        let key = self.0.as_str();
+        if key.is_empty()
+            || !key
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        {
+            return Err(INVALID_BANNER_KEY);
+        }
+        Ok(())
+    }
+}
+
+const INVALID_BANNER_KEY: CanonicalShapeError = CanonicalShapeError::new("invalid banner key");
 /// Member device endpoint hints of one `SPACE_DIRECTORY_JOINED` record, strictly
 /// sorted and unique.
 pub type SpaceDirectoryBootstrap =
@@ -55,6 +93,8 @@ pub struct ProfileSet {
     pub about: Option<ProfileText>,
     pub status: Option<ProfileText>,
     pub small_avatar: Option<ProfileSmallAvatar>,
+    /// Appended in C25 (`CanonicalBody::APPENDED_FIELDS`): `None` shows the default banner.
+    pub banner: Option<ProfileBannerKey>,
 }
 
 /// The reducer verifies that `peer_account` differs from the owning account.
@@ -241,6 +281,9 @@ impl private::Sealed for ProfileSet {}
 impl CanonicalBody for ProfileSet {
     const BODY_NAME: &'static str = "profile-set-v1";
     const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
+    // `banner` was appended in C25.
+    const APPENDED_FIELDS: usize = 1;
+    const OMITS_EMPTY_APPENDED: bool = true;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         if self.revision == 0 {
@@ -250,6 +293,9 @@ impl CanonicalBody for ProfileSet {
             return Err(CanonicalShapeError::new(
                 "profile parents must be strictly sorted and unique",
             ));
+        }
+        if let Some(banner) = &self.banner {
+            banner.validate_shape()?;
         }
         Ok(())
     }

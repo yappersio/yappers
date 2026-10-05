@@ -50,6 +50,9 @@ pub struct RejectedProfileOperation {
 pub struct ProfileReduction {
     pub account_id: AccountId,
     pub profile: Option<ProfileView>,
+    /// C25: the banner of `profile`'s operation. The stored [`ProfileView`] keeps its shape, so
+    /// the banner rides the reduction, which is never stored.
+    pub banner: Option<hub_core::domain::ProfileBannerKey>,
     pub heads: Vec<OperationId>,
     pub accepted: Vec<AcceptedProfileOperation>,
     pub buffered: Vec<BufferedProfileOperation>,
@@ -326,11 +329,15 @@ fn reduce_profile_iter<'a>(
     buffered.sort_by_key(|evidence| evidence.operation_id);
     rejected.sort_by_key(|evidence| evidence.operation_id);
     let profile = select_profile(&accepted, &indexed);
+    let banner = profile
+        .as_ref()
+        .and_then(|selected| profile_body(selected.operation_id, &indexed).banner.clone());
     let heads = profile_heads(&accepted, &indexed);
 
     Ok(ProfileReduction {
         account_id,
         profile,
+        banner,
         heads,
         accepted,
         buffered,

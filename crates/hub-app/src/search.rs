@@ -27,6 +27,8 @@ pub struct KnownProfile {
     pub about: Option<String>,
     pub status: Option<String>,
     pub small_avatar: Option<Vec<u8>>,
+    /// C25: the built-in backdrop key the profile names as its banner.
+    pub banner: Option<String>,
     pub profile_revision: u64,
     pub cached_at_ms: u64,
 }
@@ -65,6 +67,10 @@ impl<'app> ProfileSearchUseCases<'app> {
             .id_body
             .profile
             .ok_or(ProfileSearchError::ProfileUnavailable)?;
+        let banner = self
+            .app
+            .profile_banner(identity.account_id(), profile.operation_id)?
+            .ok_or(ProfileSearchError::ProfileUnavailable)?;
         let manifest = checkpoint.snapshot.id_body.manifest;
         let unsigned = ProfileCardUnsigned {
             version: WireVersion::new(),
@@ -80,6 +86,7 @@ impl<'app> ProfileSearchUseCases<'app> {
             status: profile.status,
             small_avatar: profile.small_avatar,
             issued_at_ms: now_ms,
+            banner,
         };
         let card = device.sign_profile_card(unsigned)?;
         let validated = validate_local_manifest(self.app, &manifest)?;
@@ -261,6 +268,11 @@ fn known_profile(snapshot: ProfileCacheSnapshot) -> KnownProfile {
             .small_avatar
             .as_ref()
             .map(|value| value.as_slice().to_vec()),
+        banner: card
+            .unsigned
+            .banner
+            .as_ref()
+            .map(|key| key.as_str().to_owned()),
         profile_revision: card.unsigned.profile_revision,
         cached_at_ms: snapshot.cached_at_ms(),
     }
@@ -667,6 +679,7 @@ mod tests {
                 status: Some(ProfileText::new(status.to_owned()).unwrap()),
                 small_avatar: Some(ProfileSmallAvatar::new(avatar.to_vec()).unwrap()),
                 issued_at_ms: 2_500,
+                banner: None,
             })
             .unwrap();
         PeerProfile { card, revision }

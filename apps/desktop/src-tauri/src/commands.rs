@@ -137,6 +137,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::ProfileRefreshPending => "profile_refresh_pending",
             DesktopStateError::ProfileAvatarInvalid(error) => profile_avatar_code(error),
             DesktopStateError::ProfileAvatarUnavailable => "profile_avatar_unavailable",
+            DesktopStateError::ProfileBannerInvalid => "profile_banner_invalid",
             DesktopStateError::InvalidSpaceId => "invalid_space_id",
             DesktopStateError::InvalidSpaceChannelId => "invalid_space_channel_id",
             DesktopStateError::SpaceAuthorityUnavailable => "space_authority_unavailable",
@@ -958,18 +959,21 @@ pub async fn remove_friend(
 /// photo: absent keeps it, `{ kind: "remove" }` removes it and
 /// `{ kind: "set", avatarBase64 }` sets a cropped, compressed PNG, WebP or
 /// JPEG. A photo that is no small avatar is refused with a
-/// `profile_avatar_*` code (`profile_avatar_code`).
+/// `profile_avatar_*` code (`profile_avatar_code`). C25: `banner` does the
+/// same to its banner, `{ kind: "set", key }` naming a built-in backdrop; a
+/// key of no banner key's shape is refused with `profile_banner_invalid`.
 #[tauri::command]
 pub async fn update_profile(
     display_name: String,
     about: String,
     status: String,
     avatar: Option<crate::state::ProfileAvatarInput>,
+    banner: Option<crate::state::ProfileBannerInput>,
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<AppSnapshot, CommandError> {
     let result = state
-        .update_profile(display_name, about, status, avatar)
+        .update_profile(display_name, about, status, avatar, banner)
         .await;
     emit_snapshot_result(&app, &state, result)
 }

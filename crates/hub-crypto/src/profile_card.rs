@@ -76,15 +76,17 @@ pub fn verify_profile_card(
 #[cfg(test)]
 mod tests {
     use hub_core::{
-        domain::ProfileDisplayName,
+        codec::{decode_canonical_body, encode_canonical_body},
+        domain::{ProfileBannerKey, ProfileDisplayName, ProfileSmallAvatar, ProfileText},
         governance::GovernanceRefs,
-        ids::{AccountId, IrohEndpointId, MailboxInboxId},
+        ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId},
         manifest::{
             ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
         },
         profile_card::ProfileCardUnsigned,
-        wire::WireVersion,
+        wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
     };
+    use serde::{Deserialize, Serialize};
 
     use super::*;
     use crate::{DeviceKeyBundle, EntropyError, EntropySource};
@@ -101,28 +103,92 @@ mod tests {
         }
     }
 
-    #[test]
-    fn profile_card_requires_matching_active_manifest_signer() {
+    fn fixture() -> (DeviceKeyBundle, DeviceManifest, ProfileCardUnsigned) {
         let account_id = AccountId::from_bytes([7; 32]);
         let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(1)).unwrap();
         let manifest = build_manifest(account_id, &device);
-        let card = device
-            .sign_profile_card(ProfileCardUnsigned {
-                version: WireVersion::new(),
-                account_id,
-                manifest_id: manifest.manifest_id,
-                manifest_generation: manifest.id_body.generation,
-                signer_device_id: device.device_id(),
-                signer_device_generation: device.generation(),
-                signer_public_key: device.signing_key().public_key(),
-                profile_revision: 3,
-                display_name: ProfileDisplayName::new("Ada".to_owned()).unwrap(),
-                about: None,
-                status: None,
-                small_avatar: None,
-                issued_at_ms: 50,
-            })
-            .unwrap();
+        let unsigned = ProfileCardUnsigned {
+            version: WireVersion::new(),
+            account_id,
+            manifest_id: manifest.manifest_id,
+            manifest_generation: manifest.id_body.generation,
+            signer_device_id: device.device_id(),
+            signer_device_generation: device.generation(),
+            signer_public_key: device.signing_key().public_key(),
+            profile_revision: 3,
+            display_name: ProfileDisplayName::new("Ada".to_owned()).unwrap(),
+            about: Some(ProfileText::new("notes".to_owned()).unwrap()),
+            status: None,
+            small_avatar: None,
+            issued_at_ms: 50,
+            banner: None,
+        };
+        (device, manifest, unsigned)
+    }
+
+    fn banner(key: &str) -> Option<ProfileBannerKey> {
+        Some(ProfileBannerKey::new(key.to_owned()).unwrap())
+    }
+
+    /// C25: a profile card's shape as the build before the banner wrote and
+    /// read it, and as a minimal client that writes only the core fields
+    /// still does.
+    #[derive(Serialize, Deserialize)]
+    struct LegacyUnsigned {
+        version: WireVersion,
+        account_id: AccountId,
+        manifest_id: ManifestId,
+        manifest_generation: u32,
+        signer_device_id: DeviceId,
+        signer_device_generation: u32,
+        signer_public_key: Ed25519PublicKey,
+        profile_revision: u64,
+        display_name: ProfileDisplayName,
+        about: Option<ProfileText>,
+        status: Option<ProfileText>,
+        small_avatar: Option<ProfileSmallAvatar>,
+        issued_at_ms: u64,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct LegacyCard {
+        version: WireVersion,
+        unsigned: LegacyUnsigned,
+        device_signature: Ed25519Signature,
+    }
+
+    fn legacy(unsigned: &ProfileCardUnsigned) -> LegacyUnsigned {
+        LegacyUnsigned {
+            version: unsigned.version,
+            account_id: unsigned.account_id,
+            manifest_id: unsigned.manifest_id,
+            manifest_generation: unsigned.manifest_generation,
+            signer_device_id: unsigned.signer_device_id,
+            signer_device_generation: unsigned.signer_device_generation,
+            signer_public_key: unsigned.signer_public_key,
+            profile_revision: unsigned.profile_revision,
+            display_name: unsigned.display_name.clone(),
+            about: unsigned.about.clone(),
+            status: unsigned.status.clone(),
+            small_avatar: unsigned.small_avatar.clone(),
+            issued_at_ms: unsigned.issued_at_ms,
+        }
+    }
+
+    /// How the build before the banner decodes a card: every byte, no field
+    /// more.
+    fn legacy_decode(bytes: &[u8]) -> Result<LegacyCard, postcard::Error> {
+        match postcard::take_from_bytes::<LegacyCard>(bytes)? {
+            (card, []) => Ok(card),
+            _ => Err(postcard::Error::DeserializeBadEncoding),
+        }
+    }
+
+    #[test]
+    fn profile_card_requires_matching_active_manifest_signer() {
+        let (device, manifest, unsigned) = fixture();
+        let account_id = unsigned.account_id;
+        let card = device.sign_profile_card(unsigned).unwrap();
 
         assert_eq!(verify_profile_card(&card, &manifest).unwrap().card(), &card);
 
@@ -139,6 +205,72 @@ mod tests {
             verify_profile_card(&card, &wrong_manifest),
             Err(CryptoError::SelectorMismatch)
         ));
+    }
+
+    /// C25: a card naming a banner signs it, round-trips, verifies, and no
+    /// other banner, nor none, verifies under its signature.
+    #[test]
+    fn a_banner_card_signs_verifies_and_binds_its_banner() {
+        let (device, manifest, mut unsigned) = fixture();
+        unsigned.banner = banner("region-anatolia");
+        let card = device.sign_profile_card(unsigned).unwrap();
+        let bytes = encode_canonical_body(&card).unwrap();
+        let decoded = decode_canonical_body::<ProfileCard>(&bytes).unwrap();
+        assert_eq!(decoded, card);
+        verify_profile_card(&decoded, &manifest).unwrap();
+        for other in [None, banner("region-europe"), banner("no-such-backdrop")] {
+            let mut tampered = card.clone();
+            tampered.unsigned.banner = other;
+            assert!(matches!(
+                verify_profile_card(&tampered, &manifest),
+                Err(CryptoError::InvalidSignature)
+            ));
+        }
+    }
+
+    /// C25: a card with only the core fields -- stored before the banner, or
+    /// written by a minimal client -- decodes with no banner and verifies over
+    /// the bytes as signed, which are the ones a full client signs without a
+    /// banner.
+    #[test]
+    fn a_core_only_card_verifies_over_its_bytes_as_signed_and_reads_no_banner() {
+        let (device, manifest, unsigned) = fixture();
+        let legacy_unsigned = postcard::to_allocvec(&legacy(&unsigned)).unwrap();
+        assert_eq!(encode_canonical_body(&unsigned).unwrap(), legacy_unsigned);
+
+        let signed = device.sign_profile_card(unsigned.clone()).unwrap();
+        let stored = postcard::to_allocvec(&LegacyCard {
+            version: WireVersion::new(),
+            unsigned: legacy(&unsigned),
+            device_signature: signed.device_signature,
+        })
+        .unwrap();
+        assert_eq!(encode_canonical_body(&signed).unwrap(), stored);
+        let decoded = decode_canonical_body::<ProfileCard>(&stored).unwrap();
+        assert_eq!(decoded.unsigned.banner, None);
+        assert_eq!(decoded, signed);
+        verify_profile_card(&decoded, &manifest).unwrap();
+
+        // The empty banner written out before the signature is no card.
+        let mut explicit = stored.clone();
+        explicit.insert(stored.len() - Ed25519Signature::BYTE_LEN, 0);
+        assert!(decode_canonical_body::<ProfileCard>(&explicit).is_err());
+    }
+
+    /// C25: a build from before the banner reads a card without one as it
+    /// always did, and refuses only a card that names one, as an ordinary
+    /// decode error.
+    #[test]
+    fn an_older_reader_reads_a_core_only_card_and_refuses_only_a_banner_card() {
+        let (device, _manifest, mut unsigned) = fixture();
+        let core_only = device.sign_profile_card(unsigned.clone()).unwrap();
+        let read = legacy_decode(&encode_canonical_body(&core_only).unwrap()).unwrap();
+        assert_eq!(read.device_signature, core_only.device_signature);
+        assert_eq!(read.unsigned.display_name, core_only.unsigned.display_name);
+
+        unsigned.banner = banner("region-anatolia");
+        let banner_card = device.sign_profile_card(unsigned).unwrap();
+        assert!(legacy_decode(&encode_canonical_body(&banner_card).unwrap()).is_err());
     }
 
     fn build_manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifest {

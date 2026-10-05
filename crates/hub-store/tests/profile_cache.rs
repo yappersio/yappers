@@ -1,5 +1,5 @@
 use hub_core::{
-    domain::{ProfileDisplayName, ProfileText},
+    domain::{ProfileBannerKey, ProfileDisplayName, ProfileText},
     governance::{GovernanceRefs, RootGovernanceEnvelope},
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
     profile_card::ProfileCardUnsigned,
@@ -64,6 +64,16 @@ impl Fixture {
         display_name: &str,
         issued_at_ms: u64,
     ) -> (ValidatedManifest, CryptographicallyVerifiedProfileCard) {
+        self.profile_with_banner(revision, display_name, issued_at_ms, None)
+    }
+
+    fn profile_with_banner(
+        &self,
+        revision: u64,
+        display_name: &str,
+        issued_at_ms: u64,
+        banner: Option<&str>,
+    ) -> (ValidatedManifest, CryptographicallyVerifiedProfileCard) {
         let operations = [self.governance.clone()];
         let manifest = reduce_governance(self.root.account_id(), &operations)
             .unwrap()
@@ -85,6 +95,7 @@ impl Fixture {
                 status: None,
                 small_avatar: None,
                 issued_at_ms,
+                banner: banner.map(|key| ProfileBannerKey::new(key.to_owned()).unwrap()),
             })
             .unwrap();
         let verified = verify_profile_card(&card, &manifest).unwrap();
@@ -166,6 +177,61 @@ fn profile_revision_rollback_and_same_revision_conflict_are_rejected() {
             .put(account_id, &manifest, &conflict, 400),
         Err(ProfileCacheStoreError::ConflictingProfile)
     ));
+}
+
+/// C25: a cached card without a banner -- stored before the banner existed,
+/// in the same bytes -- reopens as "no banner"; a banner card reopens with its
+/// banner and signature; one revision naming two banners is a conflict.
+#[test]
+fn cached_cards_keep_their_banner_or_none_across_restarts() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let account_id = fixture.root.account_id();
+    let (manifest, core_only) = fixture.profile(1, "Ada", 100);
+    let store = Store::open(Some(temp.path())).unwrap();
+    store
+        .profile_cache()
+        .put(account_id, &manifest, &core_only, 200)
+        .unwrap();
+    drop(store);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    let cached = reopened
+        .profile_cache()
+        .get(account_id, account_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cached.card(), core_only.card());
+    assert_eq!(cached.card().unsigned.banner, None);
+
+    let (manifest, with_banner) = fixture.profile_with_banner(2, "Ada", 300, Some("abstract-01"));
+    assert_eq!(
+        reopened
+            .profile_cache()
+            .put(account_id, &manifest, &with_banner, 400)
+            .unwrap(),
+        ProfileCachePutOutcome::Updated
+    );
+    drop(reopened);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    let cached = reopened
+        .profile_cache()
+        .get(account_id, account_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cached.card(), with_banner.card());
+    let expected = ProfileBannerKey::new("abstract-01".to_owned()).unwrap();
+    assert_eq!(cached.card().unsigned.banner, Some(expected));
+    for other in [None, Some("abstract-02")] {
+        let (manifest, conflict) = fixture.profile_with_banner(2, "Ada", 500, other);
+        assert!(matches!(
+            reopened
+                .profile_cache()
+                .put(account_id, &manifest, &conflict, 600),
+            Err(ProfileCacheStoreError::ConflictingProfile)
+        ));
+    }
 }
 
 #[test]

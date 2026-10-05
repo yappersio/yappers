@@ -114,6 +114,7 @@ impl TestAccount {
                     about: None,
                     status: None,
                     avatar,
+                    banner: crate::ProfileBannerUpdate::Keep,
                 },
                 at_ms,
             )

@@ -358,7 +358,7 @@ fn classify_update(
         return Err(ProfileCacheStoreError::StaleProfile);
     }
     if proposed.unsigned.profile_revision == current.unsigned.profile_revision {
-        if profile_fields(proposed) != profile_fields(current) {
+        if !same_profile(proposed, current) {
             return Err(ProfileCacheStoreError::ConflictingProfile);
         }
         if proposed.unsigned.manifest_generation == current.unsigned.manifest_generation {
@@ -368,16 +368,14 @@ fn classify_update(
     Ok(ProfileCachePutOutcome::Updated)
 }
 
-fn profile_fields(card: &ProfileCard) -> (&str, Option<&str>, Option<&str>, Option<&[u8]>) {
-    (
-        card.unsigned.display_name.as_str(),
-        card.unsigned.about.as_ref().map(|value| value.as_str()),
-        card.unsigned.status.as_ref().map(|value| value.as_str()),
-        card.unsigned
-            .small_avatar
-            .as_ref()
-            .map(|value| value.as_slice()),
-    )
+/// Whether two cards of one revision show the same profile.
+fn same_profile(left: &ProfileCard, right: &ProfileCard) -> bool {
+    let (left, right) = (&left.unsigned, &right.unsigned);
+    left.display_name == right.display_name
+        && left.about == right.about
+        && left.status == right.status
+        && left.small_avatar == right.small_avatar
+        && left.banner == right.banner
 }
 
 fn enforce_quota(

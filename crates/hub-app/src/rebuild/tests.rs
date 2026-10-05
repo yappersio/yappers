@@ -515,6 +515,7 @@ fn profile_operation(
         about: None,
         status: None,
         small_avatar: None,
+        banner: None,
     };
     let payload = AccountOperationPayload {
         version: WireVersion::new(),

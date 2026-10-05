@@ -361,8 +361,8 @@ pub use peer_governance::{
     PeerGovernanceError, PeerGovernanceIngress, PeerGovernanceRefreshResult, PeerGovernanceUseCases,
 };
 pub use profile_authoring::{
-    ProfileAuthoring, ProfileAuthoringError, ProfileAvatarUpdate, ProfileUpdate, ProfileWrite,
-    ProfileWriteOutcome,
+    ProfileAuthoring, ProfileAuthoringError, ProfileAvatarUpdate, ProfileBannerUpdate,
+    ProfileUpdate, ProfileWrite, ProfileWriteOutcome,
 };
 pub use profile_avatar::ProfileAvatarError;
 pub use profile_publication::{
@@ -587,6 +587,9 @@ pub struct HubApp {
     /// rebuilt behind, so concurrent readers share one rebuild
     /// ([`Self::current_account_view`]).
     account_view_refreshes: Mutex<BTreeMap<hub_core::ids::AccountId, Arc<Mutex<()>>>>,
+    /// C25: per account, its last published view's profile operation and that profile's banner
+    /// ([`Self::profile_banner`]).
+    profile_banners: Mutex<account_view_publication::ProfileBanners>,
     /// Plan slice FF1: the short codes this device shares, read from disk
     /// once.
     short_codes: short_codes::ShortCodeState,
@@ -658,6 +661,7 @@ impl HubApp {
             screen_share_runtime: audio_runtime::ScreenShareRuntime::default(),
             space_mailbox_fanout_wake: tokio::sync::Notify::new(),
             account_view_refreshes: Mutex::new(BTreeMap::new()),
+            profile_banners: Mutex::new(BTreeMap::new()),
             short_codes: short_codes::ShortCodeState::default(),
             app_password: app_password::AppPasswordState::default(),
             #[cfg(test)]

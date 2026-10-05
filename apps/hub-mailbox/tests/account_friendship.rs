@@ -728,6 +728,7 @@ async fn a_space_member_request_reaches_a_member_that_was_offline() {
                     about: None,
                     status: None,
                     avatar: ProfileAvatarUpdate::Keep,
+                    banner: hub_app::ProfileBannerUpdate::Keep,
                 },
                 current_time_ms(),
             )
