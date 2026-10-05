@@ -85,6 +85,10 @@ fn message_codes_are_explicit_and_closed() {
         (MessageType::SpaceBlobPreflight, 0x001e),
         (MessageType::RoomJoin, 0x001f),
         (MessageType::ArtifactAuthority, 0x0020),
+        (MessageType::RoomScoped, 0x0021),
+        (MessageType::DmHistoryHello, 0x0022),
+        (MessageType::DmHistoryWant, 0x0023),
+        (MessageType::DmHistoryPage, 0x0024),
     ];
 
     for (message_type, code) in registered {
@@ -92,10 +96,10 @@ fn message_codes_are_explicit_and_closed() {
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
     assert_eq!(MessageType::from_code(0), None);
-    assert_eq!(MessageType::from_code(0x0022), None);
+    assert_eq!(MessageType::from_code(0x0025), None);
     assert_eq!(MessageType::from_code(u16::MAX), None);
 
-    let invalid_postcard_code = [0x22];
+    let invalid_postcard_code = [0x25];
     assert!(postcard::from_bytes::<MessageType>(&invalid_postcard_code).is_err());
 }
 

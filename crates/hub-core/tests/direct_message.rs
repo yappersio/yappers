@@ -201,3 +201,104 @@ fn attachments_reject_noncanonical_or_truncated_encodings() {
     }
     assert!(format!("{:?}", attachment(1)).contains("[REDACTED]"));
 }
+
+fn edit(target: u8, text: &str) -> DirectMessageEdit {
+    DirectMessageEdit {
+        version: WireVersion::new(),
+        target: DeliveryId::from_bytes([target; 16]),
+        text: DirectMessageText::new(text.to_owned()).unwrap(),
+    }
+}
+
+fn delete(target: u8) -> DirectMessageDelete {
+    DirectMessageDelete {
+        version: WireVersion::new(),
+        target: DeliveryId::from_bytes([target; 16]),
+    }
+}
+
+/// P-MULTI-DEVICE-DM, MD1: an edit and a delete match their golden bytes,
+/// round-trip, and the largest edit encodes to exactly its stated bound.
+#[test]
+fn edit_and_delete_match_golden_bytes_and_round_trip() {
+    assert_eq!(
+        DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
+        "application/vnd.hub.direct-message-edit.v1"
+    );
+    assert_eq!(
+        DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
+        "application/vnd.hub.direct-message-delete.v1"
+    );
+
+    let golden_edit = format!("01{}056669786564", "05".repeat(16));
+    let encoded = encode_canonical_body(&edit(5, "fixed")).unwrap();
+    assert_eq!(hex(&encoded), golden_edit);
+    assert_eq!(
+        decode_canonical_body::<DirectMessageEdit>(&encoded).unwrap(),
+        edit(5, "fixed")
+    );
+
+    let maximum = edit(6, &"e".repeat(DIRECT_MESSAGE_TEXT_BYTES));
+    let encoded = encode_canonical_body(&maximum).unwrap();
+    assert_eq!(encoded.len(), DIRECT_MESSAGE_EDIT_BYTES);
+    assert_eq!(
+        decode_canonical_body::<DirectMessageEdit>(&encoded).unwrap(),
+        maximum
+    );
+
+    let encoded = encode_canonical_body(&delete(5)).unwrap();
+    assert_eq!(hex(&encoded), format!("01{}", "05".repeat(16)));
+    assert_eq!(encoded.len(), DIRECT_MESSAGE_DELETE_BYTES);
+    assert_eq!(
+        decode_canonical_body::<DirectMessageDelete>(&encoded).unwrap(),
+        delete(5)
+    );
+}
+
+#[test]
+fn edit_rejects_a_zero_target_and_an_empty_blank_or_over_long_text() {
+    assert!(encode_canonical_body(&edit(0, "fixed")).is_err());
+    assert!(encode_canonical_body(&edit(5, "")).is_err());
+    assert!(encode_canonical_body(&edit(5, " \n\t")).is_err());
+    assert!(DirectMessageText::new("e".repeat(DIRECT_MESSAGE_TEXT_BYTES + 1)).is_err());
+    let over = postcard::to_allocvec(&(
+        WireVersion::new(),
+        DeliveryId::from_bytes([5; 16]),
+        "e".repeat(DIRECT_MESSAGE_TEXT_BYTES + 1),
+    ))
+    .unwrap();
+    assert!(decode_canonical_body::<DirectMessageEdit>(&over).is_err());
+    let blank = postcard::to_allocvec(&(WireVersion::new(), DeliveryId::from_bytes([5; 16]), "  "))
+        .unwrap();
+    assert!(decode_canonical_body::<DirectMessageEdit>(&blank).is_err());
+
+    assert!(encode_canonical_body(&delete(0)).is_err());
+}
+
+#[test]
+fn edit_and_delete_reject_unknown_version_and_trailing_or_truncated_bytes() {
+    let encodings = [
+        encode_canonical_body(&edit(5, "fixed")).unwrap(),
+        encode_canonical_body(&delete(5)).unwrap(),
+    ];
+    let decoders: [fn(&[u8]) -> bool; 2] = [
+        |bytes| decode_canonical_body::<DirectMessageEdit>(bytes).is_ok(),
+        |bytes| decode_canonical_body::<DirectMessageDelete>(bytes).is_ok(),
+    ];
+    for (raw, decodes) in encodings.iter().zip(decoders) {
+        assert!(decodes(raw));
+        let mut bad = raw.clone();
+        bad[0] = 2;
+        assert!(!decodes(&bad));
+        let mut bad = raw.clone();
+        bad.push(0);
+        assert!(!decodes(&bad));
+        for end in 0..raw.len() {
+            assert!(!decodes(&raw[..end]));
+        }
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}

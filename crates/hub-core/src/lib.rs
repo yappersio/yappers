@@ -25,6 +25,7 @@ pub mod device_catalog;
 pub mod device_route_state;
 pub mod device_sync;
 pub mod direct_message;
+pub mod dm_history;
 pub mod document;
 pub mod domain;
 pub mod domains;
@@ -131,6 +132,8 @@ pub const ALPN_ROOM_SCOPED_SESSION: &[u8] = b"/hub/room-scoped/1";
 /// Test round 1, T8: a link holder's Space join preview (`room_join_preview`).
 pub const ALPN_ROOM_SCOPED_PREVIEW: &[u8] = b"/hub/room-scoped-preview/1";
 pub const ALPN_VOICE_LINK: &[u8] = b"/hub/voice-link/1";
+/// P-MULTI-DEVICE-DM, D2: the DM history log session between current siblings (`dm_history`).
+pub const ALPN_DM_HISTORY: &[u8] = b"/hub/dm-history/1";
 
 pub const MVP_ALPNS: [&[u8]; 8] = [
     ALPN_FRIEND_REQUEST,

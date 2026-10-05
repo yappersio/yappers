@@ -5,7 +5,10 @@ use hub_core::{
         AUDIO_ACCEPT_CONTENT_TYPE, AUDIO_OFFER_CONTENT_TYPE, AUDIO_REJECT_CONTENT_TYPE,
         AUDIO_STOP_CONTENT_TYPE,
     },
-    direct_message::{DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE},
+    direct_message::{
+        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
+        DIRECT_MESSAGE_EDIT_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+    },
     profile_card::PROFILE_CARD_CONTENT_TYPE,
     stream::{
         STREAM_ACCEPT_CONTENT_TYPE, STREAM_OFFER_CONTENT_TYPE, STREAM_REJECT_CONTENT_TYPE,
@@ -27,6 +30,12 @@ pub(crate) enum SupportedFriendPacketContent {
     /// A DM that carries files (test round 1, T29h), archived like
     /// [`Self::TextPlain`] with its whole body.
     DirectMessageAttachments,
+    /// An edit of an earlier DM (P-MULTI-DEVICE-DM, D4): accepted and receipted, applied from
+    /// slice MD6 on.
+    DirectMessageEdit,
+    /// A delete for everyone of an earlier DM (P-MULTI-DEVICE-DM, D4): accepted and receipted,
+    /// applied from slice MD6 on.
+    DirectMessageDelete,
     ProfileCard,
     StreamOffer,
     StreamAccept,
@@ -60,6 +69,8 @@ impl SupportedFriendPacketContent {
             MESSAGE_ARCHIVE_CONTENT_TYPE => Ok(Self::TextPlain),
             DIRECT_MESSAGE_REPLY_CONTENT_TYPE => Ok(Self::DirectMessageReply),
             DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE => Ok(Self::DirectMessageAttachments),
+            DIRECT_MESSAGE_EDIT_CONTENT_TYPE => Ok(Self::DirectMessageEdit),
+            DIRECT_MESSAGE_DELETE_CONTENT_TYPE => Ok(Self::DirectMessageDelete),
             PROFILE_CARD_CONTENT_TYPE => Ok(Self::ProfileCard),
             STREAM_OFFER_CONTENT_TYPE => Ok(Self::StreamOffer),
             STREAM_ACCEPT_CONTENT_TYPE => Ok(Self::StreamAccept),
@@ -79,6 +90,8 @@ impl SupportedFriendPacketContent {
             Self::TextPlain
             | Self::DirectMessageReply
             | Self::DirectMessageAttachments
+            | Self::DirectMessageEdit
+            | Self::DirectMessageDelete
             | Self::ProfileCard
             | Self::Opaque => PayloadClass::INLINE,
             Self::StreamOffer
@@ -143,6 +156,16 @@ mod tests {
             (
                 SupportedFriendPacketContent::DirectMessageAttachments,
                 DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+                PayloadClass::INLINE,
+            ),
+            (
+                SupportedFriendPacketContent::DirectMessageEdit,
+                DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
+                PayloadClass::INLINE,
+            ),
+            (
+                SupportedFriendPacketContent::DirectMessageDelete,
+                DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
                 PayloadClass::INLINE,
             ),
             (

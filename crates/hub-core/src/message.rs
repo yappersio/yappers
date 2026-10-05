@@ -42,6 +42,9 @@ pub enum MessageType {
     ArtifactAuthority = 0x0020,
     RoomJoin = 0x001f,
     RoomScoped = 0x0021,
+    DmHistoryHello = 0x0022,
+    DmHistoryWant = 0x0023,
+    DmHistoryPage = 0x0024,
 }
 
 impl MessageType {
@@ -82,6 +85,9 @@ impl MessageType {
             0x0020 => Some(Self::ArtifactAuthority),
             0x001f => Some(Self::RoomJoin),
             0x0021 => Some(Self::RoomScoped),
+            0x0022 => Some(Self::DmHistoryHello),
+            0x0023 => Some(Self::DmHistoryWant),
+            0x0024 => Some(Self::DmHistoryPage),
             _ => None,
         }
     }

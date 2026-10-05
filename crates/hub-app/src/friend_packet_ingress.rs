@@ -457,7 +457,11 @@ impl FriendPacketIngress {
                             now_ms,
                             build_receipt,
                         )?,
-                    SupportedFriendPacketContent::Opaque => self
+                    // Edits and deletes are receipted and kept like opaque content until slice
+                    // MD6 applies them.
+                    SupportedFriendPacketContent::DirectMessageEdit
+                    | SupportedFriendPacketContent::DirectMessageDelete
+                    | SupportedFriendPacketContent::Opaque => self
                         .app
                         .store()
                         .inbox()

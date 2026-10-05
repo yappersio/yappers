@@ -6,6 +6,14 @@ pub const HEADER_BYTES: usize = 16;
 pub const ABSOLUTE_FRAME_BODY_BYTES: usize = 1_048_576;
 pub const PACKET_BODY_BYTES: usize = 1_048_576;
 pub const FRIEND_REQUEST_BODY_BYTES: usize = 524_288;
+/// Entries in one DM history page (P-MULTI-DEVICE-DM, D2).
+pub const DM_HISTORY_PAGE_ENTRIES: usize = 64;
+/// One DM history page's encoded bound: a whole frame body.
+pub const DM_HISTORY_PAGE_BODY_BYTES: usize = ABSOLUTE_FRAME_BODY_BYTES;
+/// V1 byte + 16-byte log id + maximum u64 varint.
+pub const DM_HISTORY_HELLO_BODY_BYTES: usize = 27;
+/// V1 byte + 16-byte log id + maximum u64 varint + one-byte entry count (at most 64).
+pub const DM_HISTORY_WANT_BODY_BYTES: usize = 28;
 /// V1 byte + four fixed 32-byte selectors + maximum u64 varint.
 pub const FRIEND_REQUEST_ATTEMPT_BODY_BYTES: usize = 139;
 pub const FRIEND_REQUEST_CONTROL_UNSIGNED_BYTES: usize = 293;
@@ -1238,6 +1246,9 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::AccountRecovery => crate::recovery::ACCOUNT_RECOVERY_BODY_BYTES,
         MessageType::RoomJoin => ROOM_JOIN_CONTROL_BYTES,
         MessageType::RoomScoped => ROOM_SCOPED_SESSION_FRAME_BYTES,
+        MessageType::DmHistoryHello => DM_HISTORY_HELLO_BODY_BYTES,
+        MessageType::DmHistoryWant => DM_HISTORY_WANT_BODY_BYTES,
+        MessageType::DmHistoryPage => DM_HISTORY_PAGE_BODY_BYTES,
         MessageType::RoomSession
         | MessageType::RoomLive
         | MessageType::RoomBootstrap
