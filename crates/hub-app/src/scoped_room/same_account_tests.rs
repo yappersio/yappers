@@ -1308,7 +1308,7 @@ async fn a_recovered_device_whose_old_device_is_revoked_regains_every_key_from_a
     let link = ScopedJoinLink::new(room_id, loopback_endpoint_hint(owner.endpoint_id()));
     let redeemed = tokio::time::timeout(
         Duration::from_secs(60),
-        recovered_runtime.redeem_join_link(link, None),
+        recovered_runtime.redeem_join_link(link, None, None),
     )
     .await
     .expect("the redemption finishes within 60 virtual seconds")
@@ -2425,7 +2425,7 @@ async fn a_recovered_device_states_its_old_devices_loss_only_once_caught_up() {
     let link = ScopedJoinLink::new(room_id, loopback_endpoint_hint(owner.endpoint_id()));
     let redeemed = tokio::time::timeout(
         Duration::from_secs(60),
-        recovered_runtime.redeem_join_link(link, None),
+        recovered_runtime.redeem_join_link(link, None, None),
     )
     .await
     .expect("the redemption finishes within 60 virtual seconds")

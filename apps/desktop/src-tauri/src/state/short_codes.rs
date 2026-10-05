@@ -320,11 +320,13 @@ impl DesktopState {
 
     /// Joins the Space the Space code `code` names: at once through an
     /// invite, or as a request the Space may hold for approval through a
-    /// join link. Refused `code_wrong_kind` for a friend code.
+    /// join link, which alone carries `display_name` and `note`. Refused
+    /// `code_wrong_kind` for a friend code.
     pub async fn join_space_by_code(
         &self,
         code: String,
         display_name: Option<String>,
+        note: Option<String>,
     ) -> Result<ScopedRedeemJoinLinkResponse, DesktopStateError> {
         match self.resolve_code(&code).await? {
             ResolvedShortCode::FriendInvite(_) => Err(DesktopStateError::CodeWrongKind),
@@ -335,7 +337,8 @@ impl DesktopState {
                 })
             }
             ResolvedShortCode::SpaceJoin { link_text } => {
-                self.scoped_redeem_join_link(link_text, display_name).await
+                self.scoped_redeem_join_link(link_text, display_name, note)
+                    .await
             }
         }
     }

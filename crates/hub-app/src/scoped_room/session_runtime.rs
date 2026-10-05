@@ -981,6 +981,7 @@ enum RuntimeCommand {
     RedeemJoinLink {
         join_link: ScopedJoinLink,
         display_name: Option<String>,
+        note: Option<String>,
         reply: oneshot::Sender<Result<ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError>>,
     },
     /// ADR 0055 plan slice S23c2a, owner decision 21: forward a requester's
@@ -1207,12 +1208,14 @@ impl ScopedRoomSessionRuntime {
         &self,
         join_link: ScopedJoinLink,
         display_name: Option<String>,
+        note: Option<String>,
     ) -> Result<ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError> {
         let (reply, reply_rx) = oneshot::channel();
         self.commands
             .send(RuntimeCommand::RedeemJoinLink {
                 join_link,
                 display_name,
+                note,
                 reply,
             })
             .await
@@ -2571,6 +2574,7 @@ async fn run(
                     Some(RuntimeCommand::RedeemJoinLink {
                         join_link,
                         display_name,
+                        note,
                         reply,
                     }) => {
                         let abort_handle =
@@ -2580,6 +2584,7 @@ async fn run(
                                 Arc::clone(&device),
                                 join_link,
                                 display_name,
+                                note,
                             ));
                         join_link_replies.insert(abort_handle.id(), reply);
                     }
@@ -4429,9 +4434,10 @@ async fn join_link_redemption_attempt_outcome(
     device: Arc<DeviceKeyBundle>,
     join_link: ScopedJoinLink,
     display_name: Option<String>,
+    note: Option<String>,
 ) -> OutboundAttemptOutcome {
     OutboundAttemptOutcome::JoinLinkRedemption(
-        run_join_link_redemption_attempt(app, dialer, device, join_link, display_name).await,
+        run_join_link_redemption_attempt(app, dialer, device, join_link, display_name, note).await,
     )
 }
 
@@ -4455,11 +4461,12 @@ async fn run_join_link_redemption_attempt(
     device: Arc<DeviceKeyBundle>,
     join_link: ScopedJoinLink,
     display_name: Option<String>,
+    note: Option<String>,
 ) -> Result<JoinLinkRedemptionOutcome, ScopedJoinLinkRedemptionError> {
     let remote = join_link.issuer_endpoint_hint().endpoint_addr()?;
     tokio::time::timeout(
         SCOPED_SESSION_ESTABLISH_DEADLINE,
-        redeem_join_link_over_dial(&app, &dialer, device, join_link, display_name, remote),
+        redeem_join_link_over_dial(&app, &dialer, device, join_link, display_name, note, remote),
     )
     .await
     .map_err(|_elapsed| ScopedJoinLinkRedemptionError::TimedOut)?
@@ -4476,6 +4483,7 @@ async fn redeem_join_link_over_dial(
     device: Arc<DeviceKeyBundle>,
     join_link: ScopedJoinLink,
     display_name: Option<String>,
+    note: Option<String>,
     remote: IrohEndpointAddr,
 ) -> Result<JoinLinkRedemptionOutcome, ScopedJoinLinkRedemptionError> {
     let link = dialer.dial(remote, ALPN_ROOM_SCOPED_SESSION).await?;
@@ -4494,6 +4502,7 @@ async fn redeem_join_link_over_dial(
         session,
         device,
         display_name,
+        note,
         now_ms,
     )
     .await?;

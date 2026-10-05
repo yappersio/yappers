@@ -191,7 +191,8 @@ use hub_core::{
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
         RoomScopedCloseCode, RoomScopedFrame, RoomScopedFrameKind, RoomScopedJoinLinkDisplayName,
-        RoomScopedJoinLinkRefusal, RoomScopedJoinLinkResult, RoomScopedSessionRole,
+        RoomScopedJoinLinkNote, RoomScopedJoinLinkRefusal, RoomScopedJoinLinkResult,
+        RoomScopedSessionRole,
     },
     room_target_join::SignedRoomTargetJoinRequest,
     wire::WireVersion,
@@ -1149,8 +1150,8 @@ async fn run_link_issuer_join(
     now_ms: u64,
 ) -> Result<LinkIssuerOutcome, ScopedJoinError> {
     let first_frame = read_frame(recv, SCOPED_JOIN_FRAME_READ_TIMEOUT).await?;
-    let display_name = match first_frame.kind {
-        RoomScopedFrameKind::JoinLinkRequest { display_name } => display_name,
+    let (display_name, note) = match first_frame.kind {
+        RoomScopedFrameKind::JoinLinkRequest { display_name, note } => (display_name, note),
         RoomScopedFrameKind::Close {
             code,
             retry_after_ms,
@@ -1178,9 +1179,16 @@ async fn run_link_issuer_join(
         }
     };
     let display_name = display_name.map(RoomScopedJoinLinkDisplayName::into_inner);
+    let note = note.map(RoomScopedJoinLinkNote::into_inner);
 
     let use_cases = app.scoped_rooms();
-    match use_cases.record_join_request(room_id, peer_account_id, display_name.as_deref(), now_ms) {
+    match use_cases.record_join_request(
+        room_id,
+        peer_account_id,
+        display_name.as_deref(),
+        note.as_deref(),
+        now_ms,
+    ) {
         Ok(ScopedJoinRequestRecorded::Stored) => {
             reply_join_link(send, RoomScopedJoinLinkResult::RequestStored).await?;
             end_join_link_session(send).await?;
@@ -1342,6 +1350,7 @@ pub(super) async fn establish_and_redeem_join_link(
     session: EstablishedScopedSession,
     device: Arc<DeviceKeyBundle>,
     display_name: Option<String>,
+    note: Option<String>,
     now_ms: u64,
 ) -> Result<ScopedJoinLinkRequesterOutcome, ScopedJoinError> {
     let room_id = session.room_id;
@@ -1350,7 +1359,7 @@ pub(super) async fn establish_and_redeem_join_link(
 
     let (mut send, mut recv) = sync::establish_sync_stream(&link, &session).await?;
 
-    match run_link_requester_join(&mut send, &mut recv, display_name).await? {
+    match run_link_requester_join(&mut send, &mut recv, display_name, note).await? {
         LinkRequesterOutcome::InviteIssued(operation) => {
             let ticket =
                 verify_issued_invite(&app, &mut send, room_id, peer_account_id, operation).await?;
@@ -1387,20 +1396,27 @@ enum LinkRequesterOutcome {
 /// The link-holder (requester) side: sends `JoinLinkRequest` and reads the
 /// answer. `display_name` is validated (bounded, then the frame's own
 /// `validate_shape` on write additionally requires it nonempty with no
-/// control characters) before anything is sent.
+/// control characters) before anything is sent. `note` is trimmed and an
+/// empty one sent as none; the rest is held to the same frame shape.
 async fn run_link_requester_join(
     send: &mut ScopedSendStream,
     recv: &mut ScopedRecvStream,
     display_name: Option<String>,
+    note: Option<String>,
 ) -> Result<LinkRequesterOutcome, ScopedJoinError> {
     let display_name = display_name
         .map(RoomScopedJoinLinkDisplayName::new)
+        .transpose()?;
+    let note = note
+        .map(|note| note.trim().to_owned())
+        .filter(|note| !note.is_empty())
+        .map(RoomScopedJoinLinkNote::new)
         .transpose()?;
     write_frame(
         send,
         &RoomScopedFrame {
             version: WireVersion::new(),
-            kind: RoomScopedFrameKind::JoinLinkRequest { display_name },
+            kind: RoomScopedFrameKind::JoinLinkRequest { display_name, note },
         },
         SCOPED_JOIN_FRAME_WRITE_TIMEOUT,
     )

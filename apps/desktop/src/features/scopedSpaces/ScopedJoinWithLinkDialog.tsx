@@ -32,12 +32,41 @@ import { createScopedJoinPreview, joinPreviewInput, type JoinPreviewState } from
 import { ScopedJoinPreviewView } from "./ScopedJoinPreviewView";
 
 const DISPLAY_NAME_MAX = 200;
+/** `hub_core::limits::ROOM_SCOPED_JOIN_LINK_NOTE_CHARS`. */
+export const JOIN_NOTE_MAX_CHARS = 280;
+/** `hub_core::limits::ROOM_SCOPED_JOIN_LINK_NOTE_BYTES`. */
+const JOIN_NOTE_MAX_BYTES = 1_024;
+
+/**
+ * The note as it is sent (pure): line breaks kept, any other control
+ * character a space, trimmed; `null` when nothing is left.
+ */
+export function joinNoteToSend(note: string): string | null {
+  const cleaned = note.replace(/\r\n?/g, "\n").replace(/[^\P{Cc}\n]/gu, " ").trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+/** The sent note's length in characters, as the owner's side counts them. */
+export function joinNoteLength(note: string): number {
+  return [...(joinNoteToSend(note) ?? "")].length;
+}
+
+/** Whether the sent note fits both of its bounds. */
+export function joinNoteFits(note: string): boolean {
+  const sent = joinNoteToSend(note) ?? "";
+  return (
+    [...sent].length <= JOIN_NOTE_MAX_CHARS &&
+    new TextEncoder().encode(sent).length <= JOIN_NOTE_MAX_BYTES
+  );
+}
 
 /** What the join dialog holds while it is open. */
 export interface JoinDialogState {
   /** The code or link as the field shows it; it stays while a request waits, for every check. */
   link: string;
   displayName: string;
+  /** The optional note to the owner, sent only with a link that asks for approval. */
+  note: string;
   /** The code field's own error line. */
   linkError: string | null;
   /** The request went out and waits for approval: the dialog offers Check approval. */
@@ -49,6 +78,7 @@ export interface JoinDialogState {
 export const JOIN_DIALOG_START: JoinDialogState = {
   link: "",
   displayName: "",
+  note: "",
   linkError: null,
   pending: false,
   stillWaiting: false,
@@ -58,6 +88,7 @@ export type JoinDialogAction =
   | { kind: "open"; prefill: string }
   | { kind: "link"; value: string }
   | { kind: "name"; value: string }
+  | { kind: "note"; value: string }
   | { kind: "linkError"; message: string }
   | { kind: "requested" };
 
@@ -82,6 +113,8 @@ export function joinDialogReducer(
         : { ...state, link: formatShortCodeInput(action.value, "space"), linkError: null };
     case "name":
       return state.pending ? state : { ...state, displayName: action.value };
+    case "note":
+      return state.pending ? state : { ...state, note: action.value };
     case "linkError":
       return { ...state, linkError: action.message };
     case "requested":
@@ -100,7 +133,7 @@ export type JoinAttempt =
 
 /**
  * Redeems what the dialog holds (Join, and every Check approval after a
- * request went out, with the same link and name). An empty field and a
+ * request went out, with the same link, name and note). An empty field and a
  * code's own failures (malformed, not found, expired, the registry
  * unreachable, a friend code) belong to the code field while it is on screen;
  * with a request pending there is no field, so every failure goes to the
@@ -116,9 +149,10 @@ export async function attemptScopedJoin(
   if (link.length === 0) return { kind: "fieldError", message: text.joinLinkRequired };
   const name = state.displayName.trim();
   const displayName = name.length > 0 ? name : null;
+  const note = joinNoteToSend(state.note);
   const result = current === undefined
-    ? await redeemScopedLinkAction(scopedSpaceQueryStore, link, displayName)
-    : await redeemScopedLinkAction(scopedSpaceQueryStore, link, displayName, current);
+    ? await redeemScopedLinkAction(scopedSpaceQueryStore, link, displayName, note)
+    : await redeemScopedLinkAction(scopedSpaceQueryStore, link, displayName, note, current);
   switch (result.outcome) {
     case "joined":
       return { kind: "joined", spaceId: result.spaceId };
@@ -140,7 +174,8 @@ export async function attemptScopedJoin(
  * "Join a Space" (design-system 10.7, md; plan slice FF1): a Space code or
  * an invite or join link (prefilled from deep links and direct-message
  * cards, never redeemed without the user's own Join) and an optional
- * display name for a code or link that needs approval. A code shows
+ * display name, and, for a code or link whose preview says it asks for
+ * approval, an optional note to the owner with its counter. A code shows
  * uppercased and grouped as it is typed (`formatShortCodeInput`). A joined
  * Space opens with its portal's route. A request that waits for approval
  * turns the dialog into its pending state ("Your request was sent...") with
@@ -213,15 +248,21 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
     }
   }, [network, query]);
   const answer = preview.answer;
+  // The note goes only with a request the owner decides.
+  const asksApproval = preview.phase === "ready" && answer?.status === "open" &&
+    answer.details?.admission === "approval";
   const canSubmit = state.pending || (preview.phase === "ready" && answer !== null &&
     (answer.status === "alreadyMember" ||
-      (answer.status === "open" && answer.details?.admission !== "invite_only")));
+      (answer.status === "open" && answer.details?.admission !== "invite_only" &&
+        (!asksApproval || joinNoteFits(state.note)))));
 
   return (
     <ScopedJoinDialogView
       open
       state={state}
-      dirty={!state.pending && (state.link !== start || state.displayName !== ownName)}
+      dirty={!state.pending &&
+        (state.link !== start || state.displayName !== ownName || state.note !== "")}
+      showNote={asksApproval}
       linkRef={linkRef}
       preview={preview}
       network={network}
@@ -233,6 +274,7 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
         dispatch({ kind: "link", value });
       }}
       onNameChange={(value) => dispatch({ kind: "name", value })}
+      onNoteChange={(value) => dispatch({ kind: "note", value })}
       onClose={close}
       onSubmit={async () => {
         const current = query.capture();
@@ -242,7 +284,8 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
           void navigate(buildSpaceRoute(answer.spaceId), { state: productLocationState(accountId) });
           return { ok: true };
         }
-        const attempt = await attemptScopedJoin(state, messages, current);
+        const sent = asksApproval ? state : { ...state, note: "" };
+        const attempt = await attemptScopedJoin(sent, messages, current);
         if (!current()) return;
         switch (attempt.kind) {
           case "fieldError":
@@ -268,17 +311,20 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
 
 /**
  * The join dialog as `state` shows it, presentational (the dialog holds the
- * state): the code or link field and the optional display name, or, with a
- * request pending, its note (and the still-waiting line after a check that
- * found it so) under Check approval and Close.
+ * state): the code or link field, the optional display name and, with
+ * `showNote`, the optional note to the owner, or, with a request pending,
+ * its status line (and the still-waiting line after a check that found it
+ * so) under Check approval and Close.
  */
 export function ScopedJoinDialogView({
   open,
   state,
   dirty,
+  showNote = false,
   linkRef,
   onLinkChange,
   onNameChange,
+  onNoteChange,
   onSubmit,
   onClose,
   portal,
@@ -291,9 +337,12 @@ export function ScopedJoinDialogView({
   open: boolean;
   state: JoinDialogState;
   dirty: boolean;
+  /** The link asks for approval: the note field shows. */
+  showNote?: boolean;
   linkRef?: RefObject<HTMLTextAreaElement | null>;
   onLinkChange(value: string): void;
   onNameChange(value: string): void;
+  onNoteChange?(value: string): void;
   onSubmit(): Promise<FormSubmitResult>;
   onClose(): void;
   /** `false`: a static specimen (markup tests), rendered in place, not modal. */
@@ -383,6 +432,22 @@ export function ScopedJoinDialogView({
               onChange={(event) => onNameChange(event.target.value)}
             />
           </HubField>
+          {showNote && (
+            <HubField
+              label={text.joinNoteLabel}
+              optionalLabel={text.optional}
+              error={joinNoteFits(state.note) ? null : text.joinNoteTooLong}
+              counter={`${joinNoteLength(state.note)} / ${JOIN_NOTE_MAX_CHARS}`}
+            >
+              <HubTextArea
+                value={state.note}
+                rowsMin={2}
+                rowsMax={5}
+                spellCheck
+                onChange={(event) => onNoteChange?.(event.target.value)}
+              />
+            </HubField>
+          )}
         </div>
       )}
     </HubFormDialog>

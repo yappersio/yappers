@@ -750,7 +750,7 @@ async fn requester_redeems_a_join_link_over_the_addresses_it_carries() {
     let owner_runtime = spawn_real_runtime(&owner, &owner_endpoint);
     let requester_runtime = spawn_real_runtime(&requester, &requester_endpoint);
 
-    let outcome = with_timeout(requester_runtime.redeem_join_link(join_link, None))
+    let outcome = with_timeout(requester_runtime.redeem_join_link(join_link, None, None))
         .await
         .expect("the requester redeems the join link over its own addresses");
     assert_eq!(outcome, ScopedJoinLinkRedemption::Joined(room_id));

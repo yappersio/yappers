@@ -283,9 +283,10 @@ export function buildSpaceState(spec, localKey) {
               Object.entries(spec.presence.people).map(([person, entry]) => [accountId(person), entry]),
             ),
           },
-    joinRequests: spec.joinRequests.map(([person, displayName, minutes]) => ({
+    joinRequests: spec.joinRequests.map(([person, displayName, minutes, note = null]) => ({
       requesterAccountId: accountId(person),
       displayName,
+      note,
       requestedAtMs: minutesAgo(minutes),
     })),
     invites: [],

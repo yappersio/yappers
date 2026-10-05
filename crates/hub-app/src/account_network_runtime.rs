@@ -841,15 +841,17 @@ impl AccountNetworkRuntime {
     /// join, leaving a joined session in the scoped session runtime's own
     /// hands so it keeps syncing afterward -- the join-link counterpart of
     /// [`Self::redeem_scoped_invite`], forwarded the same way. `display_name`
-    /// is this account's own bounded, self-asserted name, shown to whichever
-    /// member later decides the request.
+    /// is this account's own bounded, self-asserted name, and `note` its
+    /// optional note, both shown to whichever member later decides the
+    /// request.
     pub async fn redeem_scoped_join_link(
         &self,
         link: crate::ScopedJoinLink,
         display_name: Option<String>,
+        note: Option<String>,
     ) -> Result<crate::ScopedJoinLinkRedemption, crate::ScopedJoinLinkRedemptionError> {
         self.scoped_room_sessions
-            .redeem_join_link(link, display_name)
+            .redeem_join_link(link, display_name, note)
             .await
     }
 

@@ -55,7 +55,7 @@ const TOKYO_CREW = {
   ],
   bans: ["troll"],
   joinRequests: [
-    ["hana", "Hana", 40],
+    ["hana", "Hana", 40, "Hi! Kenji from the design meetup told me about this Space."],
     ["riku", null, 190],
   ],
   categories: [

@@ -74,7 +74,8 @@ use crate::{
         RoomScopeId,
     },
     limits::{
-        ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES, ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS,
+        ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES, ROOM_SCOPED_JOIN_LINK_NOTE_BYTES,
+        ROOM_SCOPED_JOIN_LINK_NOTE_CHARS, ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS,
         ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES, ROOM_SCOPED_SESSION_CONTROL_TTL_MS,
         ROOM_SCOPED_SESSION_FRAME_BYTES, ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS,
         ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND, ROOM_SCOPED_SESSION_HEADS_PER_PAGE,
@@ -133,6 +134,12 @@ pub type RoomScopedAuthorityEnvelopes =
 /// requires it nonempty with no control characters, the same split
 /// `RoomSpaceCreatedAction`'s own `name` field already uses.
 pub type RoomScopedJoinLinkDisplayName = BoundedString<ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES>;
+/// A join-link requester's optional, self-asserted note to whoever decides the request -- see
+/// [`RoomScopedFrameKind::JoinLinkRequest`]. Bytes alone are bounded here;
+/// [`RoomScopedFrameKind::validate_shape`] additionally requires it nonempty, trimmed, at most
+/// [`ROOM_SCOPED_JOIN_LINK_NOTE_CHARS`] characters and free of control characters other than a
+/// line break.
+pub type RoomScopedJoinLinkNote = BoundedString<ROOM_SCOPED_JOIN_LINK_NOTE_BYTES>;
 
 /// One detached-object push: a commitment plus its exact inline ciphertext.
 /// Up to 16 KiB per owner decision item 10 ("the author grants keys to every
@@ -409,6 +416,18 @@ pub fn derive_room_scoped_session_transcript_digest(
     Ok(RoomScopedSessionTranscriptDigest::from_bytes(
         blake3::derive_key("hub.room-scoped-session-transcript-digest.v1", &canonical),
     ))
+}
+
+/// Whether `note` is a well-shaped [`RoomScopedJoinLinkNote`]: nonempty, already trimmed, within
+/// both bounds, and free of control characters other than a line break. A caller trims a typed
+/// note first and sends an empty one as none.
+#[must_use]
+pub fn is_join_link_note(note: &str) -> bool {
+    !note.is_empty()
+        && note.len() <= ROOM_SCOPED_JOIN_LINK_NOTE_BYTES
+        && note.trim() == note
+        && note.chars().count() <= ROOM_SCOPED_JOIN_LINK_NOTE_CHARS
+        && note.chars().all(|c| c == '\n' || !c.is_control())
 }
 
 fn all_zero(bytes: &[u8]) -> bool {
@@ -1316,9 +1335,14 @@ pub enum RoomScopedFrameKind {
     /// holder's first frame on the join stream, alongside (or instead of)
     /// [`Self::JoinRequest`] -- see `hub_app::scoped_room::join`'s own module
     /// doc for exactly which peers may send this and how the issuer answers.
-    /// `display_name` is entirely self-asserted and unverified.
+    /// `display_name` and `note` are entirely self-asserted and unverified.
+    /// `note` was appended after this frame's first release
+    /// (`CanonicalBody::APPENDED_FIELDS`): it is this frame's last field, so a
+    /// request without one encodes exactly as before, and an older build reads
+    /// such a request as it always did and refuses only one with a note.
     JoinLinkRequest {
         display_name: Option<RoomScopedJoinLinkDisplayName>,
+        note: Option<RoomScopedJoinLinkNote>,
     },
     /// The answer to one `JoinLinkRequest`.
     JoinLinkResponse {
@@ -1636,12 +1660,17 @@ impl RoomScopedFrameKind {
                     .validate_shape()
                     .map_err(|_| RoomScopedSessionShapeError::InvalidAttachmentPermitResponse)
             }
-            Self::JoinLinkRequest { display_name } => {
+            Self::JoinLinkRequest { display_name, note } => {
                 if let Some(display_name) = display_name {
                     let display_name = display_name.as_str();
                     if display_name.is_empty() || display_name.chars().any(char::is_control) {
                         return Err(RoomScopedSessionShapeError::InvalidJoinLinkDisplayName);
                     }
+                }
+                if let Some(note) = note
+                    && !is_join_link_note(note.as_str())
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidJoinLinkNote);
                 }
                 Ok(())
             }
@@ -1896,10 +1925,10 @@ impl Serialize for RoomScopedFrameKind {
                 tuple.serialize_element(result)?;
                 tuple.serialize_element(&())?;
             }
-            Self::JoinLinkRequest { display_name } => {
+            Self::JoinLinkRequest { display_name, note } => {
                 tuple.serialize_element(&14_u16)?;
                 tuple.serialize_element(display_name)?;
-                tuple.serialize_element(&())?;
+                tuple.serialize_element(note)?;
                 tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
             }
@@ -2315,8 +2344,8 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                         let display_name = sequence
                             .next_element()?
                             .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        sequence
-                            .next_element::<()>()?
+                        let note = sequence
+                            .next_element()?
                             .ok_or_else(|| de::Error::invalid_length(2, &self))?;
                         sequence
                             .next_element::<()>()?
@@ -2324,7 +2353,7 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                         sequence
                             .next_element::<()>()?
                             .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::JoinLinkRequest { display_name }
+                        RoomScopedFrameKind::JoinLinkRequest { display_name, note }
                     }
                     15 => {
                         let result = sequence
@@ -2723,6 +2752,16 @@ impl private::Sealed for RoomScopedFrame {}
 impl CanonicalBody for RoomScopedFrame {
     const BODY_NAME: &'static str = "room-scoped-frame-v1";
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_SESSION_FRAME_BYTES;
+    // `JoinLinkRequest`'s `note`, the last field of that kind only.
+    const APPENDED_FIELDS: usize = 1;
+    const OMITS_EMPTY_APPENDED: bool = true;
+
+    fn appended_fields(&self) -> usize {
+        usize::from(matches!(
+            self.kind,
+            RoomScopedFrameKind::JoinLinkRequest { .. }
+        ))
+    }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         RoomScopedFrame::validate_shape(self)
@@ -2823,6 +2862,11 @@ pub enum RoomScopedSessionShapeError {
     UnknownJoinLinkRefusal,
     #[error("room scoped join-link display name must be nonempty with no control characters")]
     InvalidJoinLinkDisplayName,
+    #[error(
+        "room scoped join-link note must be nonempty, trimmed, within its character bound and \
+         free of control characters other than a line break"
+    )]
+    InvalidJoinLinkNote,
     #[error("room scoped join-link invite operation failed integrity checks")]
     InvalidJoinLinkInvite,
     #[error("room scoped authority request/unavailable account id or nonce must not be zero")]

@@ -339,6 +339,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   joinLinkRequired: "Bir davet kodu gir ya da bir bağlantı yapıştır.",
   joinDisplayNameLabel: "Sahibine görünecek ad",
   joinDisplayNameHint: "Yalnızca katılım sahibin onayını gerektirirse gösterilir.",
+  joinNoteLabel: "Sahibine not",
+  joinNoteTooLong: "Bu not çok uzun.",
   join: "Katıl",
   joining: "Katılınıyor…",
   joinRequestPending: "İsteğin gönderildi. Onaylandığında katılmak için Onayı kontrol et'e bas.",

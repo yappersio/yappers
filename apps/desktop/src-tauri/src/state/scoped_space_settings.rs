@@ -172,6 +172,7 @@ pub struct ScopedPendingJoinRequestsResponse {
 struct ScopedJoinRequestSummaryDto {
     requester_account_id: String,
     display_name: Option<String>,
+    note: Option<String>,
     requested_at_ms: u64,
 }
 
@@ -193,6 +194,7 @@ fn scoped_join_request_summary_dto(
     ScopedJoinRequestSummaryDto {
         requester_account_id: encode_id(summary.requester_account_id.as_bytes()),
         display_name: summary.display_name,
+        note: summary.note,
         requested_at_ms: summary.requested_at_ms,
     }
 }
@@ -1102,11 +1104,13 @@ impl DesktopState {
 
     /// Redeems a scoped-room approval join link over the network (ADR 0055
     /// plan slice S7b1b). Never holds `self.operations` across the network
-    /// call, matching `scoped_redeem_invite_link`.
+    /// call, matching `scoped_redeem_invite_link`. `note` is the requester's
+    /// optional note to whoever decides; a blank one is sent as none.
     pub async fn scoped_redeem_join_link(
         &self,
         link_text: String,
         display_name: Option<String>,
+        note: Option<String>,
     ) -> Result<ScopedRedeemJoinLinkResponse, DesktopStateError> {
         let link = ScopedJoinLink::parse(&link_text).map_err(map_scoped_join_link_error)?;
         {
@@ -1115,7 +1119,7 @@ impl DesktopState {
         }
         let mut network = self.network.lock().await;
         let redemption = network
-            .redeem_scoped_join_link(Arc::clone(&self.app), link, display_name)
+            .redeem_scoped_join_link(Arc::clone(&self.app), link, display_name, note)
             .await
             .map_err(map_scoped_join_link_redemption_network_error)?;
         drop(network);

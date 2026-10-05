@@ -174,10 +174,11 @@ export async function requestFriendFromSpace(
   });
 }
 
-/** Joins the Space a code stands for, as typed; `displayName` only matters for a request. */
+/** Joins the Space a code stands for, as typed; `displayName` and `note` only matter for a request. */
 export async function joinSpaceByCode(
   code: string,
   displayName: string | null,
+  note: string | null,
 ): Promise<ScopedRedeemJoinLinkResponse> {
-  return invoke<unknown>("join_space_by_code", { code, displayName }).then(parseJoinResponse);
+  return invoke<unknown>("join_space_by_code", { code, displayName, note }).then(parseJoinResponse);
 }

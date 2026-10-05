@@ -914,6 +914,15 @@
   grid-column: 2 / -1;
 }
 
+.hub-scope-space-join-requests.hub-part-note {
+  grid-column: 2 / -1;
+  margin: 0;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-body);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .hub-scope-space-join-requests.hub-part-message:empty {
   display: none;
 }

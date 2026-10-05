@@ -668,7 +668,7 @@ describe("preview scoped backend writes", () => {
     );
     await scopedSetJoinPolicy(ISTANBUL, "approval");
     const { linkText } = await scopedCreateJoinLink(ISTANBUL);
-    await expect(scopedRedeemJoinLink(linkText, "Deniz")).resolves.toEqual({
+    await expect(scopedRedeemJoinLink(linkText, "Deniz", null)).resolves.toEqual({
       outcome: "joined",
       spaceId: ISTANBUL,
     });

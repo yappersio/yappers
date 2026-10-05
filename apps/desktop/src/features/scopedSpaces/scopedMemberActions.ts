@@ -51,9 +51,10 @@ export async function redeemScopedLinkAction(
   store: ScopedSpaceQueryStore,
   linkText: string,
   displayName: string | null,
+  note: string | null,
   current: () => boolean = () => true,
 ): Promise<ScopedLinkRedemptionResult> {
-  const result = await redeemScopedLinkText(linkText, displayName);
+  const result = await redeemScopedLinkText(linkText, displayName, note);
   if (result.outcome === "joined" && current()) {
     await fetchScopedSpaceList(store);
   }

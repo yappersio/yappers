@@ -216,7 +216,7 @@ fn spawn_runtime(account: &TestAccount, network: &MemoryNetwork) -> ScopedRoomSe
 
 /// Requirement 1: under `APPROVAL`, a first redemption is stored (never
 /// joined), the owner sees it in `pending_join_requests` with its own
-/// self-asserted name, approving it lets a *second* redemption of the exact
+/// self-asserted name and trimmed note, approving it lets a *second* redemption of the exact
 /// same link join, and the newly joined requester reads the channel's
 /// pre-join history.
 #[tokio::test(start_paused = true)]
@@ -237,7 +237,11 @@ async fn approval_policy_stores_then_joins_after_the_owner_approves() {
     let requester_runtime = spawn_runtime(&requester, &network);
 
     let first = requester_runtime
-        .redeem_join_link(link.clone(), Some("Ada".to_owned()))
+        .redeem_join_link(
+            link.clone(),
+            Some("Ada".to_owned()),
+            Some("  Grace sent me.\nSee you there  ".to_owned()),
+        )
         .await
         .expect("the first redemption succeeds");
     assert_eq!(first, ScopedJoinLinkRedemption::RequestPending(room_id));
@@ -259,6 +263,10 @@ async fn approval_policy_stores_then_joins_after_the_owner_approves() {
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].requester_account_id, requester_account);
     assert_eq!(pending[0].display_name.as_deref(), Some("Ada"));
+    assert_eq!(
+        pending[0].note.as_deref(),
+        Some("Grace sent me.\nSee you there")
+    );
 
     owner
         .app
@@ -267,7 +275,7 @@ async fn approval_policy_stores_then_joins_after_the_owner_approves() {
         .expect("owner approves the pending request");
 
     let second = requester_runtime
-        .redeem_join_link(link, None)
+        .redeem_join_link(link, None, None)
         .await
         .expect("the second redemption succeeds");
     assert_eq!(second, ScopedJoinLinkRedemption::Joined(room_id));
@@ -301,7 +309,7 @@ async fn open_policy_joins_on_the_first_redemption() {
     let requester_runtime = spawn_runtime(&requester, &network);
 
     let outcome = requester_runtime
-        .redeem_join_link(link, None)
+        .redeem_join_link(link, None, None)
         .await
         .expect("the redemption succeeds");
     assert_eq!(outcome, ScopedJoinLinkRedemption::Joined(room_id));
@@ -345,7 +353,7 @@ async fn invite_only_policy_refuses_at_the_handshake_and_stores_nothing() {
     let requester_runtime = spawn_runtime(&requester, &network);
 
     let error = requester_runtime
-        .redeem_join_link(link, None)
+        .redeem_join_link(link, None, None)
         .await
         .expect_err("an invite-only policy refuses the dial");
     assert!(
@@ -395,7 +403,7 @@ async fn owner_denies_a_pending_request_and_a_new_redemption_is_pending_again() 
     let requester_runtime = spawn_runtime(&requester, &network);
 
     let first = requester_runtime
-        .redeem_join_link(link.clone(), None)
+        .redeem_join_link(link.clone(), None, None)
         .await
         .expect("the first redemption succeeds");
     assert_eq!(first, ScopedJoinLinkRedemption::RequestPending(room_id));
@@ -425,7 +433,7 @@ async fn owner_denies_a_pending_request_and_a_new_redemption_is_pending_again() 
     );
 
     let second = requester_runtime
-        .redeem_join_link(link, None)
+        .redeem_join_link(link, None, None)
         .await
         .expect("the second redemption succeeds");
     assert_eq!(second, ScopedJoinLinkRedemption::RequestPending(room_id));
@@ -465,7 +473,7 @@ async fn requester_store_admits_no_space_operation_before_approval() {
     let requester_runtime = spawn_runtime(&requester, &network);
 
     let outcome = requester_runtime
-        .redeem_join_link(link, None)
+        .redeem_join_link(link, None, None)
         .await
         .expect("the redemption succeeds");
     assert_eq!(outcome, ScopedJoinLinkRedemption::RequestPending(room_id));

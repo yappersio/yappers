@@ -361,6 +361,8 @@ export const scopedSpacesMessages = {
   joinLinkRequired: "Enter an invite code or paste a link.",
   joinDisplayNameLabel: "Name for the owner",
   joinDisplayNameHint: "Shown only if joining needs the owner's approval.",
+  joinNoteLabel: "Note to the owner",
+  joinNoteTooLong: "This note is too long.",
   join: "Join",
   joining: "Joining…",
   joinRequestPending: "Your request was sent. When it is approved, press Check approval to join.",

@@ -88,13 +88,14 @@ impl DesktopNetwork {
         app: Arc<HubApp>,
         link: ScopedJoinLink,
         display_name: Option<String>,
+        note: Option<String>,
     ) -> Result<ScopedJoinLinkRedemption, DesktopScopedJoinLinkRedemptionNetworkError> {
         if !self.ensure_running(app).await? {
             return Err(DesktopScopedJoinLinkRedemptionNetworkError::Unconfigured);
         }
         self.full_supervisor()
             .ok_or(DesktopScopedJoinLinkRedemptionNetworkError::Unconfigured)?
-            .redeem_scoped_join_link(link, display_name)
+            .redeem_scoped_join_link(link, display_name, note)
             .await?
             .map_err(Into::into)
     }

@@ -47,6 +47,14 @@ pub trait CanonicalBody: private::Sealed + Serialize + DeserializeOwned {
     /// before them.
     const TRAILER_BYTES: usize = 0;
 
+    /// How many of `APPENDED_FIELDS` this value's own shape ends with. A tagged body whose shapes
+    /// differ, such as a session frame, appends a field to some of its shapes only: every other
+    /// shape returns 0 and keeps exactly the encoding it had, never shortened on encode and never
+    /// read with a missing field restored.
+    fn appended_fields(&self) -> usize {
+        Self::APPENDED_FIELDS
+    }
+
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         Ok(())
     }
@@ -77,7 +85,7 @@ fn encode_canonical_body_with_limit<T: CanonicalBody>(
     // The limit holds the canonical encoding, which may leave off one byte per empty appended
     // field; a body too long even without them is refused before it is written.
     let omittable = if T::OMITS_EMPTY_APPENDED {
-        T::APPENDED_FIELDS
+        value.appended_fields()
     } else {
         0
     };
@@ -96,19 +104,20 @@ fn encode_canonical_body_with_limit<T: CanonicalBody>(
         });
     }
     if T::OMITS_EMPTY_APPENDED {
-        omit_empty_appended::<T>(&mut encoded);
+        omit_empty_appended::<T>(value.appended_fields(), &mut encoded);
     }
     validate_canonical_body_len_with_limit::<T>(encoded.len(), max_body_bytes)?;
     Ok(encoded)
 }
 
 /// Leaves the body's empty appended fields off its end: the most zero bytes before the trailer,
-/// at most one per appended field, that decoding restores to exactly this encoding.
-fn omit_empty_appended<T: CanonicalBody>(encoded: &mut Vec<u8>) {
+/// at most one per appended field of the value's shape, that decoding restores to exactly this
+/// encoding.
+fn omit_empty_appended<T: CanonicalBody>(appended_fields: usize, encoded: &mut Vec<u8>) {
     let Some(end) = encoded.len().checked_sub(T::TRAILER_BYTES) else {
         return;
     };
-    let omitted = (1..=T::APPENDED_FIELDS.min(end))
+    let omitted = (1..=appended_fields.min(end))
         .take_while(|count| encoded[end - count] == 0)
         .filter(|count| {
             let mut shorter = encoded.clone();
@@ -140,7 +149,8 @@ pub fn decode_canonical_body<T: CanonicalBody>(bytes: &[u8]) -> Result<T, Canoni
 
 /// Parses `bytes` as a whole body, or, when they end before some of its appended fields (a body
 /// from before those fields were appended, or one that omits them empty), with each missing field
-/// read as empty: one zero byte just before the trailer. Returns the value and the bytes parsed.
+/// read as empty: one zero byte just before the trailer, never more than the parsed value's shape
+/// appends. Returns the value and the bytes parsed.
 fn parse_with_appended<T: CanonicalBody>(
     bytes: &[u8],
 ) -> Result<(T, Cow<'_, [u8]>), CanonicalWireError> {
@@ -150,9 +160,11 @@ fn parse_with_appended<T: CanonicalBody>(
     };
     if let Some(end) = bytes.len().checked_sub(T::TRAILER_BYTES) {
         let mut restored = bytes.to_vec();
-        for _ in 0..T::APPENDED_FIELDS {
+        for restored_fields in 1..=T::APPENDED_FIELDS {
             restored.insert(end, 0);
-            if let Ok(value) = parse_canonical_body::<T>(&restored) {
+            if let Ok(value) = parse_canonical_body::<T>(&restored)
+                && restored_fields <= value.appended_fields()
+            {
                 return Ok((value, Cow::Owned(restored)));
             }
         }
@@ -597,5 +609,43 @@ mod tests {
             let encoded = encode_canonical_body(&value).unwrap();
             assert!(decode_canonical_body::<TestOlderEnvelope>(&encoded).is_err());
         }
+    }
+
+    /// A tagged body that appended a field to one of its shapes only: `last` is that field
+    /// (zero is empty) when `tag` is 1, and a core field every other shape always carries.
+    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct TestTagged {
+        tag: u8,
+        last: u8,
+    }
+
+    impl private::Sealed for TestTagged {}
+
+    impl CanonicalBody for TestTagged {
+        const BODY_NAME: &'static str = "test-tagged";
+        const MAX_BODY_BYTES: usize = RECEIPT_BODY_BYTES;
+        const APPENDED_FIELDS: usize = 1;
+        const OMITS_EMPTY_APPENDED: bool = true;
+
+        fn appended_fields(&self) -> usize {
+            usize::from(self.tag == 1)
+        }
+    }
+
+    #[test]
+    fn only_a_shape_that_appended_a_field_omits_or_restores_it() {
+        let appended = TestTagged { tag: 1, last: 0 };
+        assert_eq!(encode_canonical_body(&appended).unwrap(), [1]);
+        assert_eq!(decode_canonical_body::<TestTagged>(&[1]).unwrap(), appended);
+        assert!(matches!(
+            decode_canonical_body::<TestTagged>(&[1, 0]),
+            Err(CanonicalWireError::NonCanonical)
+        ));
+
+        // A core field that happens to be zero keeps its byte, and a body missing it stays cut.
+        let core = TestTagged { tag: 0, last: 0 };
+        assert_eq!(encode_canonical_body(&core).unwrap(), [0, 0]);
+        assert_eq!(decode_canonical_body::<TestTagged>(&[0, 0]).unwrap(), core);
+        assert!(decode_canonical_body::<TestTagged>(&[0]).is_err());
     }
 }

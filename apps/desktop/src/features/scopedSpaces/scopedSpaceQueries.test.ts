@@ -371,6 +371,7 @@ describe("fetchScopedJoinRequests", () => {
     const request = {
       requesterAccountId: "f".repeat(64),
       displayName: null,
+      note: null,
       requestedAtMs: 1_737_000_000_000,
     };
     vi.mocked(scopedPendingJoinRequests).mockResolvedValue({ requests: [request] });

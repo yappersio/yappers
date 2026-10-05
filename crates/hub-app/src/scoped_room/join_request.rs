@@ -110,6 +110,8 @@ pub enum ScopedJoinRequestRecorded {
 pub struct ScopedJoinRequestSummary {
     pub requester_account_id: AccountId,
     pub display_name: Option<String>,
+    /// The requester's optional, self-asserted note to whoever decides.
+    pub note: Option<String>,
     pub requested_at_ms: u64,
 }
 
@@ -227,6 +229,7 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         requester_account_id: AccountId,
         display_name: Option<&str>,
+        note: Option<&str>,
         now_ms: u64,
     ) -> Result<ScopedJoinRequestRecorded, ScopedJoinRequestError> {
         let store = self.app.store();
@@ -258,6 +261,7 @@ impl ScopedRoomUseCases {
                     room_id,
                     requester_account_id,
                     display_name,
+                    note,
                     now_ms,
                 )?;
                 // A stored request, new or refreshed, is what an approval list
@@ -294,6 +298,7 @@ impl ScopedRoomUseCases {
             .map(|request| ScopedJoinRequestSummary {
                 requester_account_id: request.requester_account_id,
                 display_name: request.display_name,
+                note: request.note,
                 requested_at_ms: request.requested_at_ms,
             })
             .collect())

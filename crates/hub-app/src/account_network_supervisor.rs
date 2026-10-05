@@ -807,12 +807,15 @@ impl AccountNetworkSupervisor {
         &self,
         link: crate::ScopedJoinLink,
         display_name: Option<String>,
+        note: Option<String>,
     ) -> Result<
         Result<crate::ScopedJoinLinkRedemption, crate::ScopedJoinLinkRedemptionError>,
         AccountNetworkSupervisorError,
     > {
         let runtime = self.active_runtime()?;
-        Ok(runtime.redeem_scoped_join_link(link, display_name).await)
+        Ok(runtime
+            .redeem_scoped_join_link(link, display_name, note)
+            .await)
     }
 
     /// Creates a scoped-room approval join link naming this device's own

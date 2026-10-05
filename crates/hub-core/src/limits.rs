@@ -539,6 +539,11 @@ pub const ROOM_SCOPED_SESSION_CONTROL_TTL_MS: u64 = 30_000;
 /// member deciding whether to approve the request. Never authenticated --
 /// this only bounds and shapes it.
 pub const ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES: usize = 64;
+/// A join-link requester's optional, self-asserted note to whoever decides the request
+/// (`JoinLinkRequest`, appended after its first release): its UTF-8 byte bound.
+pub const ROOM_SCOPED_JOIN_LINK_NOTE_BYTES: usize = 1_024;
+/// The same note's character bound, checked with its shape.
+pub const ROOM_SCOPED_JOIN_LINK_NOTE_CHARS: usize = 280;
 
 /// `AuthorityPage` bounds one page of the S11a peer account-authority
 /// exchange (owner decision/gap G11): root-governance envelopes for one
