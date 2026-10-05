@@ -1,23 +1,24 @@
 /*
- * Horizon (`horizon-dark`) colour tokens: the 147 names of the colour contract
+ * Horizon (`horizon-dark`) colour tokens: the 148 names of the colour contract
  * (design-system 3.3) with the values of design-system 3.4.6. Imported into
  * hub.tokens by styles/imports/p1a.css; tokenParity.test.ts and
  * tokenContrast.test.ts read this file.
  */
 .hub-look-horizon-dark {
   color-scheme: dark;
+  --hub-panel-opacity: 90%;
   --hub-bg-window: #0a1834;
-  --hub-surface-chrome: rgba(11, 21, 42, 0.46);
+  --hub-surface-chrome: color-mix(in srgb, var(--hub-surface-chrome-solid) var(--hub-panel-opacity), transparent);
   --hub-surface-chrome-solid: #0e1a33;
-  --hub-surface-nav: linear-gradient(180deg, rgba(11, 21, 42, 0.57), rgba(11, 21, 42, 0.62));
+  --hub-surface-nav: color-mix(in srgb, var(--hub-surface-nav-solid) var(--hub-panel-opacity), transparent);
   --hub-surface-nav-solid: #101c36;
-  --hub-surface-reading: linear-gradient(180deg, rgba(11, 21, 42, 0.68), rgba(11, 21, 42, 0.74));
+  --hub-surface-reading: color-mix(in srgb, var(--hub-surface-reading-solid) var(--hub-panel-opacity), transparent);
   --hub-surface-reading-solid: #0d1830;
-  --hub-surface-aside: linear-gradient(180deg, rgba(11, 21, 42, 0.57), rgba(11, 21, 42, 0.62));
+  --hub-surface-aside: color-mix(in srgb, var(--hub-surface-aside-solid) var(--hub-panel-opacity), transparent);
   --hub-surface-aside-solid: #101c36;
   --hub-surface-raised: rgba(255, 255, 255, 0.065);
   --hub-surface-sunken: rgba(255, 255, 255, 0.06);
-  --hub-surface-overlay: rgba(22, 34, 60, 0.9);
+  --hub-surface-overlay: var(--hub-surface-overlay-solid);
   --hub-surface-overlay-solid: #16223c;
   --hub-surface-scrim: rgba(4, 12, 30, 0.6);
   --hub-surface-hover: rgba(255, 255, 255, 0.055);
@@ -30,7 +31,7 @@
   --hub-text-secondary: #c3cddd;
   --hub-text-tertiary: #9fadc3;
   --hub-text-disabled: #75839b;
-  --hub-text-placeholder: #9fadc3;
+  --hub-text-placeholder: #b2c0d6;
   --hub-text-on-accent: #04162e;
   --hub-text-link: #8fd1ff;
   --hub-text-on-art: #f3f6fb;

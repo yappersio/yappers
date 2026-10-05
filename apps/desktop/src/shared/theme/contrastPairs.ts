@@ -390,7 +390,7 @@ function parseAlpha(part: string): number {
 
 function parseMixPart(part: string, tokens: LookTokens): { color: Rgba; weight?: number } {
   const pieces = splitTopLevel(part, " ");
-  const last = pieces[pieces.length - 1];
+  const last = resolveVar(pieces[pieces.length - 1], tokens);
   const weighted = pieces.length > 1 && last.endsWith("%");
   const color = parseColor((weighted ? pieces.slice(0, -1) : pieces).join(" "), tokens);
   if (color === null) throw new Error(`colour ${part}`);

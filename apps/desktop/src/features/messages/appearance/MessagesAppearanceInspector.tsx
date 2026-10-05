@@ -97,9 +97,9 @@ type ImportState =
  * content while it is open: Selects, Sliders with formatted values and the
  * background import. Sliders preview live through CSS variables, batched to
  * one frame, and commit on release (P-08); selects commit at once; each
- * commit ends the preview, so the view shows what is stored. The Surface
- * opacity and Dim sliders start at the readability floor (nothing below it
- * would show). Blur commits wait for a short pause, so a run of key presses
+ * commit ends the preview, so the view shows what is stored. Panel opacity
+ * and material follow the look/system; old serialized values remain readable.
+ * The Dim slider starts at the readability floor. Blur commits wait for a short pause, so a run of key presses
  * bakes once. Undo restores the layer before the last commit; a panel can
  * reset to its Canvas or push its look to the whole Canvas.
  */
@@ -465,7 +465,6 @@ export function MessagesAppearanceInspector({
     surfaceOpacity: 0,
     background: image === null ? draft.background : { ...image, dim: 0 },
   });
-  const minimumOpacity = floors.surfaceOpacity;
   const minimumDim = floors.background.kind === "managed-image" ? floors.background.dim : 0;
 
   return (
@@ -509,29 +508,6 @@ export function MessagesAppearanceInspector({
         className="hub-has-scope hub-scope-messages-appearance hub-has-part hub-part-body"
       >
         <Group label={text.appearanceGroupSurface}>
-          <HubSelect
-            label={text.appearanceMaterial}
-            size="sm"
-            value={draft.material}
-            placeholder={text.appearanceMaterial}
-            options={[
-              { value: "solid", label: text.appearanceSolid },
-              { value: "soft-glass", label: text.appearanceSoftGlass },
-            ]}
-            onValueChange={(value) =>
-              choose("material", value as AppearanceConfig["material"])
-            }
-          />
-          <HubSlider
-            label={text.appearanceSurfaceOpacity}
-            value={draft.surfaceOpacity}
-            min={minimumOpacity}
-            max={1}
-            step={0.05}
-            format={formats.percent}
-            onValueChange={(value) => slide("surfaceOpacity", value)}
-            onValueCommit={release}
-          />
           <HubSlider
             label={text.appearanceFrameStrength}
             value={draft.frameStrength}

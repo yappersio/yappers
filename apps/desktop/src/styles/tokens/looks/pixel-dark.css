@@ -1,23 +1,24 @@
 /*
- * Pixel City, Night (`pixel-dark`) colour tokens: the 147 names of the colour contract
+ * Pixel City, Night (`pixel-dark`) colour tokens: the 148 names of the colour contract
  * (design-system 3.3) with the values of design-system 3.4.8. Imported into
  * hub.tokens by styles/imports/p1a.css; tokenParity.test.ts and
  * tokenContrast.test.ts read this file.
  */
 .hub-look-pixel-dark {
   color-scheme: dark;
+  --hub-panel-opacity: 90%;
   --hub-bg-window: #0c1a33;
-  --hub-surface-chrome: #0c1a33;
+  --hub-surface-chrome: color-mix(in srgb, var(--hub-surface-chrome-solid) var(--hub-panel-opacity), transparent);
   --hub-surface-chrome-solid: #0c1a33;
-  --hub-surface-nav: #0f2233;
+  --hub-surface-nav: color-mix(in srgb, var(--hub-surface-nav-solid) var(--hub-panel-opacity), transparent);
   --hub-surface-nav-solid: #0f2233;
-  --hub-surface-reading: #0e1d2b;
+  --hub-surface-reading: color-mix(in srgb, var(--hub-surface-reading-solid) var(--hub-panel-opacity), transparent);
   --hub-surface-reading-solid: #0e1d2b;
-  --hub-surface-aside: #0f2233;
+  --hub-surface-aside: color-mix(in srgb, var(--hub-surface-aside-solid) var(--hub-panel-opacity), transparent);
   --hub-surface-aside-solid: #0f2233;
   --hub-surface-raised: #15293b;
   --hub-surface-sunken: #0a1622;
-  --hub-surface-overlay: #15293b;
+  --hub-surface-overlay: var(--hub-surface-overlay-solid);
   --hub-surface-overlay-solid: #15293b;
   --hub-surface-scrim: rgba(2, 8, 16, 0.7);
   --hub-surface-hover: #132636;
@@ -28,7 +29,7 @@
   --hub-text-primary: #eef4f8;
   --hub-text-body: #dbe5ec;
   --hub-text-secondary: #aebfcc;
-  --hub-text-tertiary: #8fa6b8;
+  --hub-text-tertiary: #94abbd;
   --hub-text-disabled: #5e7486;
   --hub-text-placeholder: #8fa6b8;
   --hub-text-on-accent: #04101a;
@@ -81,7 +82,7 @@
   --hub-presence-online: #22b35c;
   --hub-presence-away: #eba21c;
   --hub-presence-offline: #5e7486;
-  --hub-voice-live: #22b35c;
+  --hub-voice-live: #26b760;
   --hub-voice-speaking: #22b35c;
   --hub-voice-speaking-glow: rgba(34, 179, 92, 0.35);
   --hub-voice-panel-bg: #0a1a2b;
