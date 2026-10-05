@@ -316,6 +316,7 @@ pub fn run() {
             dm_call_commands::dm_call_hang_up,
             dm_call_commands::dm_call_set_flags,
             dm_call_commands::dm_call_state,
+            dm_call_commands::dm_call_speakers,
             dm_call_commands::dm_call_log,
             screen_share_commands::screen_share_settings,
             screen_share_commands::screen_share_set_help_relay,

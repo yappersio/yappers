@@ -1,6 +1,6 @@
-// DM voice calls (`docs/design/dm-calls.md`). Mirrors the seven `dm_call_*` Tauri commands
+// DM voice calls (`docs/design/dm-calls.md`). Mirrors the eight `dm_call_*` Tauri commands
 // registered from `src-tauri/src/dm_call_commands.rs`, whose state methods live in
-// `src-tauri/src/state/dm_calls.rs`, and the three events that module sends.
+// `src-tauri/src/state/dm_calls.rs`, and the four events that module sends.
 //
 // A call rings every device of a friend; the first device to accept wins, the others stop as
 // `answered_elsewhere`. A ring lasts 45 s; an offline friend is `unavailable` at once. This device
@@ -10,11 +10,12 @@
 // the devices the voice settings select; devices that do not open leave the call without audio,
 // the reason in `mediaError`, while the backend tries them again. A lost device or a changed
 // system default never ends the call; `deviceState` says how its devices stand, as in a voice
-// channel. Push-to-talk and device selection are the voice channels' own
-// (`scopedVoiceBridge.ts`).
+// channel. Push-to-talk, device selection and how loud the friend plays (their voice volume) are
+// the voice channels' own (`scopedVoiceBridge.ts`).
 //
 // Events carry state: `dm-call-incoming` when a ring starts here, `dm-call-changed` with the
-// whole state at every change, `dm-call-ended` with a transient owner/entry/reason envelope.
+// whole state at every change, `dm-call-ended` with a transient owner/entry/reason envelope,
+// `dm-call-speaking` with who speaks in the call (at most ten a second, as a voice channel's).
 // Its nested log entry and the persisted call log keep their existing shape.
 // A malformed event payload is dropped, never handed on.
 
@@ -37,6 +38,7 @@ import {
 export const DM_CALL_INCOMING_EVENT = "dm-call-incoming";
 export const DM_CALL_CHANGED_EVENT = "dm-call-changed";
 export const DM_CALL_ENDED_EVENT = "dm-call-ended";
+export const DM_CALL_SPEAKING_EVENT = "dm-call-speaking";
 
 /** How long a call rings before its caller gives up, in milliseconds. */
 export const DM_CALL_RING_TIMEOUT_MS = 45_000;
@@ -160,6 +162,14 @@ export type DmCallEndReason = (typeof DM_CALL_END_REASONS)[number];
 export interface DmCallEnded { owner: DmCallOwner; entry: DmCallLogEntry; reason: DmCallEndReason | null }
 export interface DmCallInitiation { owner: DmCallOwner; callId: string }
 export interface DmCallStartResponse { state: DmCallState; initiation: DmCallInitiation }
+/**
+ * Who speaks in this device's call, this device's account included: `callId` `null` and nobody
+ * speaking outside a call.
+ */
+export interface DmCallSpeakers {
+  callId: string | null;
+  speakers: { accountId: string }[];
+}
 export const dmCallOwnerKey = (owner: DmCallOwner) =>
   `${owner.accountId}:${owner.localDeviceId}:${owner.localDeviceGeneration}:${owner.callSession}`;
 
@@ -305,6 +315,23 @@ function parseDmCallLog(value: unknown): DmCallLog {
   return { entries: array(log.entries, "DM call log entries").map(parseDmCallLogEntry) };
 }
 
+function parseDmCallSpeakers(value: unknown): DmCallSpeakers {
+  const response = record(value, "DM call speakers");
+  exactKeys(response, ["callId", "speakers"], "DM call speakers");
+  if (response.callId !== null) assertCallId(response.callId, "DM call speakers callId");
+  const speakers = array(response.speakers, "DM call speakers speakers").map((value) => {
+    const speaker = record(value, "DM call speaker");
+    exactKeys(speaker, ["accountId"], "DM call speaker");
+    assertScopedId(speaker.accountId, "DM call speaker accountId");
+    return { accountId: speaker.accountId };
+  });
+  if (response.callId === null && speakers.length > 0) {
+    throw new Error("DM call speakers outside a call are invalid");
+  }
+  if (speakers.length > 2) throw new Error("DM call speakers are invalid");
+  return { callId: response.callId, speakers };
+}
+
 function parseDmCallIncoming(value: unknown): DmCallIncoming {
   const ring = record(value, "DM call incoming");
   exactKeys(ring, ["owner", "callId", "peerAccountId", "ringingSinceMs"], "DM call incoming");
@@ -374,6 +401,11 @@ export async function dmCallLog(peerAccountId: string): Promise<DmCallLog> {
   return invoke<unknown>("dm_call_log", { peerAccountId }).then(parseDmCallLog);
 }
 
+/** Who speaks in the current call now. */
+export async function dmCallSpeakers(): Promise<DmCallSpeakers> {
+  return invoke<unknown>("dm_call_speakers").then(parseDmCallSpeakers);
+}
+
 function listenParsed<T>(
   event: string,
   parse: (value: unknown) => T,
@@ -409,4 +441,11 @@ export function listenForDmCallEnded(
   onEnded: (entry: DmCallEnded) => void,
 ): Promise<UnlistenFn> {
   return listenParsed(DM_CALL_ENDED_EVENT, parseDmCallEnded, onEnded);
+}
+
+/** Hands on every well-formed speaking set of the call. */
+export function listenForDmCallSpeaking(
+  onSpeaking: (speakers: DmCallSpeakers) => void,
+): Promise<UnlistenFn> {
+  return listenParsed(DM_CALL_SPEAKING_EVENT, parseDmCallSpeakers, onSpeaking);
 }

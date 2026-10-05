@@ -10,6 +10,7 @@ import type {
   DmCallLogEntry,
   DmCallMediaError,
   DmCallOutcome,
+  DmCallSpeakers,
   DmCallState,
 } from "../../../bridge/dmCallsBridge";
 import type { MessageCatalog } from "../../../i18n/types";
@@ -229,4 +230,16 @@ export function dmCallEndNotice(entry: DmCallLogEntry): DmCallNoticeKind | null 
     default:
       return null;
   }
+}
+
+/**
+ * Who speaks in call `callId` as one key, the accounts in order and comma-joined, so a repeated
+ * speaking set changes nothing a view holds: `""` for nobody, and for a set of another call.
+ */
+export function dmCallSpeakingKey(speakers: DmCallSpeakers, callId: string): string {
+  if (speakers.callId !== callId) return "";
+  return speakers.speakers
+    .map((speaker) => speaker.accountId)
+    .sort()
+    .join(",");
 }

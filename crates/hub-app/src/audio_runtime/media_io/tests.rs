@@ -1,4 +1,6 @@
-use hub_audio::FRAME_SAMPLES_PER_CHANNEL;
+use hub_audio::{FRAME_SAMPLES_PER_CHANNEL, VoiceLinkId};
+
+use super::super::voice_activity::VOICE_SPEAKING_HOLD;
 
 use super::*;
 
@@ -122,4 +124,47 @@ fn receive_totals_sum_reports_and_keep_the_worst_jitter() {
             max_jitter_ms: 30,
         }
     );
+}
+
+/// A DM call reads who speaks from beside its handle: this device and the
+/// link's remote sender, each for the hold after its last voiced frame,
+/// this device never while muted, and a start of speaking wakes the reader.
+#[tokio::test(start_paused = true)]
+async fn the_handle_tells_who_speaks_and_wakes_its_reader_when_someone_starts() {
+    let (handle, io) = live_audio_media_channel();
+    assert_eq!(handle.speaking(), MediaSpeaking::default());
+
+    let start = Instant::now();
+    io.activity().voiced(VoiceLinkId::new(1), start);
+    handle.speaking_changed().await;
+    assert_eq!(
+        handle.speaking(),
+        MediaSpeaking {
+            local: false,
+            remote: true,
+            stops_at: Some(start + VOICE_SPEAKING_HOLD),
+        }
+    );
+
+    tokio::time::advance(VOICE_SPEAKING_HOLD / 2).await;
+    io.activity().voiced_local(Instant::now());
+    handle.speaking_changed().await;
+    assert_eq!(
+        handle.speaking(),
+        MediaSpeaking {
+            local: true,
+            remote: true,
+            stops_at: Some(start + VOICE_SPEAKING_HOLD),
+        },
+        "the first speaker to stop counts"
+    );
+
+    handle.set_muted(true);
+    handle.speaking_changed().await;
+    assert!(
+        !handle.speaking().local,
+        "muting ends this device's speaking"
+    );
+    tokio::time::advance(VOICE_SPEAKING_HOLD).await;
+    assert_eq!(handle.speaking(), MediaSpeaking::default());
 }

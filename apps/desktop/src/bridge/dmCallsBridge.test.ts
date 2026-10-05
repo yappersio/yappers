@@ -7,16 +7,19 @@ import {
   DM_CALL_ENDED_EVENT,
   DM_CALL_ERROR_CODES,
   DM_CALL_INCOMING_EVENT,
+  DM_CALL_SPEAKING_EVENT,
   dmCallAccept,
   dmCallDecline,
   dmCallHangUp,
   dmCallLog,
   dmCallSetFlags,
+  dmCallSpeakers,
   dmCallStart,
   dmCallState,
   listenForDmCallChanges,
   listenForDmCallEnded,
   listenForDmCallIncoming,
+  listenForDmCallSpeaking,
 } from "./dmCallsBridge";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -158,6 +161,13 @@ describe("state commands", () => {
     });
   });
 
+  it("reads who speaks in the call", async () => {
+    const speakers = { callId: CALL_ID, speakers: [{ accountId: PEER_ACCOUNT_ID }] };
+    vi.mocked(invoke).mockResolvedValue(speakers);
+    await expect(dmCallSpeakers()).resolves.toEqual(speakers);
+    expect(invoke).toHaveBeenLastCalledWith("dm_call_speakers");
+  });
+
   it("names the one-call rule's refusal", () => {
     expect(DM_CALL_ERROR_CODES).toContain("already_in_call");
   });
@@ -236,5 +246,23 @@ describe("events", () => {
     handler({ payload: envelope });
     handler({ payload: null });
     expect(onEnded.mock.calls).toEqual([[envelope]]);
+  });
+
+  it("hands on who speaks in the call and drops a malformed set", async () => {
+    vi.mocked(listen).mockResolvedValue(vi.fn());
+    const onSpeaking = vi.fn();
+    await listenForDmCallSpeaking(onSpeaking);
+
+    const handler = registeredHandler(DM_CALL_SPEAKING_EVENT);
+    const both = {
+      callId: CALL_ID,
+      speakers: [{ accountId: owner.accountId }, { accountId: PEER_ACCOUNT_ID }],
+    };
+    handler({ payload: both });
+    handler({ payload: { callId: null, speakers: [{ accountId: PEER_ACCOUNT_ID }] } });
+    handler({ payload: { callId: CALL_ID, speakers: [{ accountId: "x" }] } });
+    handler({ payload: { callId: CALL_ID, speakers: [], spaceId: null } });
+    handler({ payload: { callId: null, speakers: [] } });
+    expect(onSpeaking.mock.calls).toEqual([[both], [{ callId: null, speakers: [] }]]);
   });
 });

@@ -37,7 +37,8 @@ import { shortCodeHandlers } from "./short-code-backend.mjs";
 /**
  * `world` is `buildPreviewWorld(scenario)`; `host` is described on
  * `createScopedContext`. `invoke` answers a clone, never live state; `tick`
- * moves the voice speaking set and the Night mockup's scripted typist on.
+ * moves the voice and DM call speaking sets and the Night mockup's scripted
+ * typist on.
  */
 export function createScopedBackend(world, host) {
   const context = createScopedContext(world, host);
@@ -76,6 +77,7 @@ export function createScopedBackend(world, host) {
     },
     tick() {
       voice.tick();
+      dmCalls.tick();
       typing.tick();
       screenShare.tick();
     },

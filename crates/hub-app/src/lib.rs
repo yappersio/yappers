@@ -198,10 +198,10 @@ pub use audio_runtime::{
     HubLiveAudioResponder, IncomingAudioSession, IncomingAudioSessions, LiveAudioMediaHandle,
     LiveAudioMediaIo, LiveAudioSessionEnd, LiveAudioSessionReport, LiveAudioTransportError,
     MAX_GATE_SENSITIVITY, MAX_PEER_GAIN_PERCENT, MAX_VOICE_GATEWAY_LINKS, MAX_VOICE_PEER_LINKS,
-    MediaQueuePush, MeterReading, PeerVolume, PreparedAudioSession, VoiceLinkId, VoiceLinkKind,
-    VoiceMediaSettings, VoiceReceiveTotals, VoiceSession, VoiceSessionLinks, VoiceSessionReport,
-    VoiceTuning, incoming_audio_responder, live_audio_media_channel, prepare_audio_session,
-    run_live_audio_session, start_voice_session,
+    MediaQueuePush, MediaSpeaking, MeterReading, PeerVolume, PreparedAudioSession, VoiceLinkId,
+    VoiceLinkKind, VoiceMediaSettings, VoiceReceiveTotals, VoiceSession, VoiceSessionLinks,
+    VoiceSessionReport, VoiceTuning, incoming_audio_responder, live_audio_media_channel,
+    prepare_audio_session, run_live_audio_session, start_voice_session,
 };
 pub use content_contact::ContentContactError;
 pub use content_gc::{

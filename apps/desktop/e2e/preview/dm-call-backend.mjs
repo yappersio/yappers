@@ -1,11 +1,13 @@
-// DM voice calls for the scoped preview backend (`docs/design/dm-calls.md`): the seven `dm_call_*`
-// commands (`src/bridge/dmCallsBridge.ts`) and the three events, over one call state that the
+// DM voice calls for the scoped preview backend (`docs/design/dm-calls.md`): the eight `dm_call_*`
+// commands (`src/bridge/dmCallsBridge.ts`) and the four events, over one call state that the
 // commands really change. A friend answers as `FRIEND_ANSWERS` says (fixtures/dm-calls.mjs): the
 // call rings after a moment, then they answer, decline, are busy, cannot be reached, or say
 // nothing until the 45 seconds are over. A hang-up answers with the call still up and ends it a
 // moment later, as the backend's call task does. The one-call rule reads this device's voice
 // channel (`scoped-voice.mjs` refuses a join while a call holds the slot). A scenario starts in a
 // call or a ring (`world.dmCall.script`); `controls.ring(personKey)` rings the device by hand.
+// While a call runs, `tick()` moves a scripted speaking set on (`dm-call-speaking`), the friend's
+// speaking ring coming and going, this device's own while it is not muted.
 
 import {
   ANSWER_AFTER_MS,
@@ -20,6 +22,10 @@ import { refuse } from "./scoped-context.mjs";
 export const DM_CALL_INCOMING_EVENT = "dm-call-incoming";
 export const DM_CALL_CHANGED_EVENT = "dm-call-changed";
 export const DM_CALL_ENDED_EVENT = "dm-call-ended";
+export const DM_CALL_SPEAKING_EVENT = "dm-call-speaking";
+
+/** Who speaks in a running call, frame by frame: the friend, this device, both or nobody. */
+const SPEAKING_FRAMES = [["peer"], ["peer"], ["self", "peer"], [], ["self"], ["peer"], []];
 
 /** How long a call rings before its caller gives up, and how much longer a callee device waits. */
 const RING_TIMEOUT_MS = 45_000;
@@ -60,6 +66,19 @@ export function dmCallBackend(context) {
   }
 
   const changed = () => context.emit(DM_CALL_CHANGED_EVENT, view());
+
+  let speaking = { callId: null, speakers: [] };
+  let speakingFrame = 0;
+  /** Who speaks in the current call: nobody in a set of a call that is over. */
+  const speakers = () =>
+    speaking.callId === (state.call?.callId ?? null)
+      ? speaking
+      : { callId: state.call?.callId ?? null, speakers: [] };
+  function setSpeaking(next) {
+    if (JSON.stringify(next) === JSON.stringify(speaking)) return;
+    speaking = next;
+    context.emit(DM_CALL_SPEAKING_EVENT, structuredClone(next));
+  }
 
   /** Whether the call holds this device's one-call slot: everything but an unanswered ring. */
   function holdsSlot() {
@@ -250,10 +269,32 @@ export function dmCallBackend(context) {
     dm_call_state() {
       return view();
     },
+    dm_call_speakers() {
+      return speakers();
+    },
     dm_call_log(args) {
       return { entries: structuredClone(log.filter((entry) => entry.peerAccountId === args.peerAccountId)) };
     },
   };
 
-  return { commands, controls: { ring } };
+  /** Moves the scripted speaking set one frame on while a call runs. */
+  function tick() {
+    const call = state.call;
+    if (call?.phase !== "in_call") {
+      setSpeaking({ callId: call?.callId ?? null, speakers: [] });
+      return;
+    }
+    const frame = SPEAKING_FRAMES[speakingFrame % SPEAKING_FRAMES.length];
+    speakingFrame += 1;
+    setSpeaking({
+      callId: call.callId,
+      speakers: frame
+        .filter((who) => who === "peer" || !state.muted)
+        .map((who) => ({
+          accountId: who === "self" ? context.localAccountId() : call.peerAccountId,
+        })),
+    });
+  }
+
+  return { commands, tick, controls: { ring } };
 }

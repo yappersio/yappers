@@ -164,10 +164,11 @@ command, over state that mutations really change, emitting `app-state-changed`
 invalidations, `scoped-voice-changed`, a `scoped-voice-speaking` set that moves
 every 650 ms while this device is in a voice channel, and
 `scoped-typing-changed`. `dm-backend.mjs` gives each friend a conversation of
-its own. `dm-call-backend.mjs` answers the seven `dm_call_*` commands over one
+its own. `dm-call-backend.mjs` answers the eight `dm_call_*` commands over one
 call state they really change (`dm-call-changed`, `dm-call-incoming` and
 `dm-call-ended` events; a hang-up answers with the call still up and ends it a
-moment later, as the real call task does), and applies the one-call rule against
+moment later, as the real call task does), moves a `dm-call-speaking` set on
+the same tick while a call runs, and applies the one-call rule against
 the voice channel (`scoped-voice.mjs` refuses a join while a call holds the
 slot); from the console, `__HUB_PREVIEW__.backend.dmCall.ring("kenji")` rings
 this device as that friend. `screen-share-backend.mjs` answers the sixteen `screen_share_*` commands

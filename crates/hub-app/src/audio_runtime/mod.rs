@@ -29,7 +29,7 @@ use media_crypto::*;
 pub(crate) use media_io::LiveAudioMediaControls;
 pub use media_io::{
     AudioCaptureFrame, AudioCaptureFrameError, AudioPlayoutFrame, LiveAudioMediaHandle,
-    LiveAudioMediaIo, MediaQueuePush, VoiceReceiveTotals, live_audio_media_channel,
+    LiveAudioMediaIo, MediaQueuePush, MediaSpeaking, VoiceReceiveTotals, live_audio_media_channel,
 };
 pub use media_settings::VoiceMediaSettings;
 pub use responder::{

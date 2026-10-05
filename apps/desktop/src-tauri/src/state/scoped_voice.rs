@@ -1824,6 +1824,36 @@ mod tests {
         assert!(Arc::ptr_eq(&handle, &audio.media()));
     }
 
+    /// A person's volume, set with the voice commands, plays the friend of a
+    /// DM call: on the call's media as it opens, and as it changes.
+    #[tokio::test]
+    async fn a_persons_volume_applies_to_a_dm_calls_media() {
+        let (_directory, state, _audio) = voice_state().await;
+        let friend = "62".repeat(32);
+        let account = AccountId::from_bytes([0x62; 32]);
+        state
+            .scoped_voice_set_peer_volume(friend.clone(), 40, false, true)
+            .await
+            .unwrap();
+        let (handle, _io) = live_audio_media_channel();
+        let handle = Arc::new(handle);
+        state.dm_call_open_test_media(Arc::clone(&handle)).await;
+        let settings = handle.settings();
+        assert_eq!(settings.peer_volume(account).gain_percent, 40);
+
+        state
+            .scoped_voice_set_peer_volume(friend, 180, true, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            settings.peer_volume(account),
+            PeerVolume {
+                gain_percent: 180,
+                muted: true,
+            }
+        );
+    }
+
     #[tokio::test]
     async fn flags_go_through_presence_and_mute_the_media() {
         let (_directory, state, audio) = voice_state().await;

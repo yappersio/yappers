@@ -22,6 +22,7 @@ import {
   dmCallLengthSeconds,
   dmCallLineModel,
   dmCallRing,
+  dmCallSpeakingKey,
   dmCallStage,
   dmCallStateText,
   dmCallWith,
@@ -231,5 +232,26 @@ describe("the notice a finished call earns", () => {
         );
       }
     }
+  });
+});
+
+describe("dmCallSpeakingKey", () => {
+  const callId = "a".repeat(32);
+  const self = "b".repeat(64);
+  const friend = "c".repeat(64);
+
+  it("keys who speaks in the call the same whatever their order", () => {
+    const both = [{ accountId: friend }, { accountId: self }];
+    expect(dmCallSpeakingKey({ callId, speakers: both }, callId)).toBe(`${self},${friend}`);
+    expect(dmCallSpeakingKey({ callId, speakers: [...both].reverse() }, callId)).toBe(
+      `${self},${friend}`,
+    );
+    expect(dmCallSpeakingKey({ callId, speakers: [] }, callId)).toBe("");
+  });
+
+  it("keys nobody for another call's set and outside a call", () => {
+    const speakers = [{ accountId: friend }];
+    expect(dmCallSpeakingKey({ callId: "d".repeat(32), speakers }, callId)).toBe("");
+    expect(dmCallSpeakingKey({ callId: null, speakers: [] }, callId)).toBe("");
   });
 });

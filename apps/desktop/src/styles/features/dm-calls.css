@@ -110,6 +110,23 @@
   min-width: 0;
 }
 
+/* The friend opens their volume and Mute for me: the person is the menu's button. */
+.hub-scope-dm-call.hub-part-person[role="button"] {
+  position: relative;
+  border-radius: var(--hub-radius-row);
+  cursor: pointer;
+}
+
+/* The flag of a friend muted on this device rides the avatar's corner, so the name keeps its line. */
+.hub-scope-dm-call.hub-part-flag[data-flag="local-mute"] {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: var(--hub-space-2);
+  display: inline-grid;
+  place-items: center;
+  color: var(--hub-text-tertiary);
+}
+
 .hub-scope-dm-call.hub-part-name {
   max-inline-size: 100%;
   color: var(--hub-text-secondary);

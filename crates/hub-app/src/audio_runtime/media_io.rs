@@ -7,7 +7,7 @@ use std::{
 };
 
 use hub_audio::{FRAME_SAMPLES_PER_CHANNEL, ReceiverReport};
-use tokio::sync::Notify;
+use tokio::{sync::Notify, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 use super::{media_settings::VoiceMediaSettings, voice_activity::VoiceActivity};
@@ -115,6 +115,20 @@ impl VoiceReceiveTotals {
             .saturating_add(u64::from(report.late_frames));
         self.max_jitter_ms = self.max_jitter_ms.max(report.jitter_ms);
     }
+}
+
+/// Who speaks in one voice session's media at one instant (plan slice V8),
+/// read from beside its handle: a DM call shows it, the one call link's
+/// remote sender being the other person.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MediaSpeaking {
+    /// This device speaks; never while it is muted.
+    pub local: bool,
+    /// A link's remote sender speaks.
+    pub remote: bool,
+    /// When the first speaker stops counting unless it speaks again; `None`
+    /// while nobody speaks.
+    pub stops_at: Option<Instant>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -301,6 +315,27 @@ impl LiveAudioMediaHandle {
     #[must_use]
     pub fn is_stopped(&self) -> bool {
         self.stop.is_cancelled()
+    }
+
+    /// Who speaks in the voice session now (see [`MediaSpeaking`]).
+    #[must_use]
+    pub fn speaking(&self) -> MediaSpeaking {
+        let speaking = self.activity.speaking(Instant::now());
+        let local = speaking.local.filter(|_| !self.is_muted());
+        let remote = speaking.links.iter().map(|(_, stops)| *stops).min();
+        MediaSpeaking {
+            local: local.is_some(),
+            remote: remote.is_some(),
+            stops_at: local.into_iter().chain(remote).min(),
+        }
+    }
+
+    /// Resolves once a sender started speaking, or this device stopped by
+    /// muting, since the last time it resolved; one follower at a time. A
+    /// speaker that stops counting moves nothing: wait for
+    /// [`MediaSpeaking::stops_at`] beside it.
+    pub async fn speaking_changed(&self) {
+        self.activity.changed().await;
     }
 
     /// Resolves once the media stops, whoever stops it: this handle, its

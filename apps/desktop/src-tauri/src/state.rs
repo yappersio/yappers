@@ -102,7 +102,10 @@ mod device_book;
 pub(crate) use device_book::{DeviceBook, DeviceDetails};
 use dm_calls::DesktopDmCalls;
 pub(crate) use dm_calls::incoming_ring;
-pub use dm_calls::{DmCallLogResponse, DmCallOwnerDto, DmCallStartResponse, DmCallStateResponse};
+pub use dm_calls::{
+    DmCallLogResponse, DmCallOwnerDto, DmCallSpeakersResponse, DmCallStartResponse,
+    DmCallStateResponse,
+};
 mod device_unlock;
 mod dm_attachments;
 mod dm_fetch_cancellation;

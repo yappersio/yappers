@@ -50,7 +50,7 @@ pub(crate) const VOICE_MIC_TEST_EVENT: &str = "scoped-voice-mic-test";
 
 /// The least time between two links events, and between two speaking
 /// events: ten a second at most.
-const VOICE_EVENT_INTERVAL: Duration = Duration::from_millis(100);
+pub(crate) const VOICE_EVENT_INTERVAL: Duration = Duration::from_millis(100);
 
 #[tauri::command]
 pub async fn scoped_voice_devices(
@@ -213,16 +213,16 @@ pub(crate) enum VoiceChangedEvent {
 }
 
 /// Holds one kind of event to at most one per interval (see the module
-/// doc's "Events").
+/// doc's "Events"); a DM call's speaking event is held the same way.
 #[derive(Debug)]
-struct EventThrottle {
+pub(crate) struct EventThrottle {
     interval: Duration,
     last: Option<Instant>,
     held: bool,
 }
 
 impl EventThrottle {
-    const fn new(interval: Duration) -> Self {
+    pub(crate) const fn new(interval: Duration) -> Self {
         Self {
             interval,
             last: None,
@@ -232,7 +232,7 @@ impl EventThrottle {
 
     /// Takes a change at `now`: `true` when its event goes out now, `false`
     /// when it waits for [`Self::due`].
-    fn change(&mut self, now: Instant) -> bool {
+    pub(crate) fn change(&mut self, now: Instant) -> bool {
         if self.last.is_some_and(|last| now < last + self.interval) {
             self.held = true;
             return false;
@@ -243,14 +243,14 @@ impl EventThrottle {
     }
 
     /// When a held change's event goes out, if one is held.
-    fn due(&self) -> Option<Instant> {
+    pub(crate) fn due(&self) -> Option<Instant> {
         self.last
             .filter(|_| self.held)
             .map(|last| last + self.interval)
     }
 
     /// Takes the time `now`: `true` when a held change's event goes out now.
-    fn fire(&mut self, now: Instant) -> bool {
+    pub(crate) fn fire(&mut self, now: Instant) -> bool {
         if self.due().is_some_and(|due| due <= now) {
             self.last = Some(now);
             self.held = false;
@@ -399,7 +399,7 @@ async fn next_change<T>(receiver: &mut Option<watch::Receiver<T>>) -> bool {
 }
 
 /// Resolves at `deadline`, or never without one.
-async fn until(deadline: Option<Instant>) {
+pub(crate) async fn until(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => std::future::pending().await,

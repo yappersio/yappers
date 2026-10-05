@@ -44,6 +44,7 @@ export const callsMessages = {
   cancelCallLabel: (name: string) => `Cancel the call to ${name}`,
   hangUp: "Hang up",
   hangUpLabel: (name: string) => `Hang up on ${name}`,
+  peerVolumeLabel: (name: string) => `Volume for ${name}`,
 
   // The call panel in the nav footer.
   panelLabel: "Voice call",
