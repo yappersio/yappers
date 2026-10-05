@@ -470,7 +470,9 @@ function syncLines(snapshot: DiagnosticsSnapshot): string[] {
       ` ${report.accountCoreSentBytes} bytes sent,` +
       ` ${report.accountCoreReceivedBytes} bytes received`,
     `  failures: ${failureBreakdown(report)}`,
+    ...(report.skippedContacts > 0 ? [`  contacts skipped: ${report.skippedContacts}`] : []),
     `  last catalog failure: ${orNone(report.lastCatalogFailure)}`,
+    `  last peer governance failure: ${orNone(report.lastPeerGovernanceFailure)}`,
     `  last device sync failure: ${orNone(report.lastDeviceSyncFailure)}`,
     `  device sync records: ${sync.deviceSync.length}, newest first`,
   );

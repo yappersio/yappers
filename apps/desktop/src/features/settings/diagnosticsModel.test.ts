@@ -122,7 +122,9 @@ const SYNC: AccountSyncDiagnostic = {
     manifestRefreshFailures: 0,
     runtimeTaskFailures: 0,
     attemptTimeoutFailures: 0,
+    skippedContacts: 0,
     lastCatalogFailure: null,
+    lastPeerGovernanceFailure: null,
     lastDeviceSyncFailure: "connect",
   },
   routes: ROUTES,
@@ -407,12 +409,14 @@ describe("diagnosticsReport", () => {
       "  account sync: last pass startup",
       "  routes: 3 considered, 2 succeeded, 1 deferred, 0 failed",
       "  failures: 3 (route unavailable 1, device sync 2)",
+      "  last peer governance failure: none",
       "  last device sync failure: connect",
       "    2026-09-29T12:34:50.000Z outbound completed, 2048 bytes",
       "    2026-09-29T12:30:01.000Z inbound timed_out, 0 bytes, failure code 7",
     ]) {
       expect(report.split("\n")).toContain(line);
     }
+    expect(report).not.toContain("contacts skipped");
     expect(report).toContain("routes: delivery 3 (1 direct-only, 0 without address)");
     expect(report).toContain("backoff: generic, attempt 2, deadline within_2_minutes");
     expect(report).toContain("retained failure: generic, receipt_settlement, code 41");

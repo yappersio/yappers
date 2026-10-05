@@ -305,6 +305,16 @@ function SyncGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
         <SettingsRow label={text.syncFailures}>
           <Value>{failures === 0 ? text.syncFailuresNone : failures}</Value>
         </SettingsRow>
+        {report.skippedContacts > 0 && (
+          <SettingsRow label={text.syncSkippedContacts}>
+            <Value>{report.skippedContacts}</Value>
+          </SettingsRow>
+        )}
+        {report.lastPeerGovernanceFailure !== null && (
+          <SettingsRow label={text.syncLastGovernanceFailure}>
+            <Value>{report.lastPeerGovernanceFailure}</Value>
+          </SettingsRow>
+        )}
         {report.lastDeviceSyncFailure !== null && (
           <SettingsRow label={text.syncLastFailure}>
             <Value>{report.lastDeviceSyncFailure}</Value>

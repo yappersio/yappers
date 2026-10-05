@@ -143,7 +143,10 @@ export interface AccountSyncReport {
   manifestRefreshFailures: number;
   runtimeTaskFailures: number;
   attemptTimeoutFailures: number;
+  /** Contacts the pass left out (0 when a backend does not report it). */
+  skippedContacts: number;
   lastCatalogFailure: string | null;
+  lastPeerGovernanceFailure: string | null;
   lastDeviceSyncFailure: string | null;
 }
 
@@ -346,7 +349,9 @@ function parseSyncReport(value: unknown, context: string): AccountSyncReport {
     manifestRefreshFailures: report.u32("manifestRefreshFailures"),
     runtimeTaskFailures: report.u32("runtimeTaskFailures"),
     attemptTimeoutFailures: report.u32("attemptTimeoutFailures"),
+    skippedContacts: report.optionalU32("skippedContacts") ?? 0,
     lastCatalogFailure: report.optionalCode("lastCatalogFailure"),
+    lastPeerGovernanceFailure: report.optionalCode("lastPeerGovernanceFailure"),
     lastDeviceSyncFailure: report.optionalCode("lastDeviceSyncFailure"),
   };
 }

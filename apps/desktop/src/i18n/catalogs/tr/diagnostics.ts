@@ -97,4 +97,6 @@ export const diagnosticsMessages: MessageCatalog["diagnostics"] = {
   syncFailures: "Hatalar",
   syncFailuresNone: "Yok",
   syncLastFailure: "Son cihaz eşitleme hatası",
+  syncSkippedContacts: "Atlanan kişiler",
+  syncLastGovernanceFailure: "Son eş yönetim hatası",
 };

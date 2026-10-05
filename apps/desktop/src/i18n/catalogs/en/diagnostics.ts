@@ -97,4 +97,6 @@ export const diagnosticsMessages = {
   syncFailures: "Failures",
   syncFailuresNone: "None",
   syncLastFailure: "Last device sync failure",
+  syncSkippedContacts: "Contacts skipped",
+  syncLastGovernanceFailure: "Last peer governance failure",
 } as const;
