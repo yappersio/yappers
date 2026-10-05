@@ -1,6 +1,6 @@
 //! Component integration through actual ShareHub authoring/assignment/control paths.
 //! No transport delivery/capacity proof is inferred from these control-only carriers.
-use super::super::carrier::{CarrierError, CarrierFuture};
+use super::super::carrier::{CarrierError, CarrierFuture, FrameLane};
 use super::*;
 use hub_core::{
     ids::{AudioSessionId, RoomChannelId, RoomId},
@@ -58,7 +58,10 @@ impl StreamCarrier for ControlsOnly {
         self.received.lock().unwrap().push(control);
         Box::pin(async { Ok(()) })
     }
-    fn open_frame_stream(&self) -> CarrierFuture<'_, Result<VideoSendStream, CarrierError>> {
+    fn open_frame_stream(
+        &self,
+        _lane: FrameLane,
+    ) -> CarrierFuture<'_, Result<VideoSendStream, CarrierError>> {
         Box::pin(std::future::pending())
     }
     fn accept_frame_stream(&self) -> CarrierFuture<'_, Result<ScopedRecvStream, CarrierError>> {

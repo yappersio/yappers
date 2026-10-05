@@ -1,13 +1,16 @@
 //! Receiving one share's frames (`docs/design/screen-share.md`, "Loss and
 //! lateness"): each link's reader, and the viewer's reorder buffer.
 //!
-//! A link's reader accepts the peer's frame streams and reads a bounded
-//! number of them at once, each within its read timeout; it opens each frame
-//! with the link's video key, holding one whose key's grant has not arrived
-//! yet, reads the signed frame inside and checks that its header repeats
-//! what the sharer signed, then hands it to the hub. Anything else is
-//! dropped: a reset stream, one past the size cap, a frame of another share
-//! or a forgery.
+//! A link's reader accepts the peer's frame streams and reads as many at
+//! once as the peer may hold open, each within its read timeout. Most are a
+//! share's sound, a few hundred bytes each; a frame past a small size first
+//! takes room for its ciphertext from the link's read budget, so the bytes
+//! held stay bounded however many keyframes arrive together. It opens each
+//! frame with the link's video key, holding one whose key's grant has not
+//! arrived yet, reads the signed frame inside and checks that its header
+//! repeats what the sharer signed, then hands it to the hub. Anything else
+//! is dropped: a reset stream, one past the size cap, a frame of another
+//! share or a forgery.
 //!
 //! The viewer delivers frames in sequence order and at once: there is no
 //! jitter buffer. It starts at a keyframe. A later keyframe jumps over
@@ -21,12 +24,18 @@ use std::{
     time::Duration,
 };
 
-use hub_core::video_media::VideoFrameHeader;
-use hub_net::voice_link::read_video_frame;
+use hub_core::{
+    limits::{STREAM_MAX_UNI_STREAMS, VIDEO_FRAME_MAX_BYTES},
+    video_media::{EncryptedVideoFrame, VideoFrameHeader},
+};
+use hub_net::{
+    ScopedRecvStream,
+    voice_link::{VIDEO_FRAME_READ_TIMEOUT, read_video_frame_body, read_video_frame_header},
+};
 use tokio::{
-    sync::mpsc,
+    sync::{Semaphore, mpsc},
     task::{JoinHandle, JoinSet},
-    time::Instant,
+    time::{Instant, timeout},
 };
 
 use super::{
@@ -36,7 +45,15 @@ use super::{
 };
 
 /// Frame streams one link reads at once, the peer's stream limit.
-const MAX_READS: usize = 32;
+const MAX_READS: usize = STREAM_MAX_UNI_STREAMS as usize;
+/// A frame of at most this much ciphertext reads without the read budget:
+/// any frame of a share's sound, and a small video frame. All of the reads
+/// together hold at most 2 MiB of them.
+const SMALL_FRAME_BYTES: usize = 16 * 1024;
+/// The most ciphertext of larger frames one link's reads hold at once:
+/// sixteen of the largest frames. A frame that does not fit waits within its
+/// read timeout for one ahead of it to finish.
+const READ_BUDGET_BYTES: usize = 16 * VIDEO_FRAME_MAX_BYTES;
 /// How long a gap in the sequence waits to be filled.
 pub(super) const GAP_WAIT: Duration = Duration::from_millis(300);
 /// The most a viewer's reorder buffer holds.
@@ -57,6 +74,7 @@ pub(super) fn spawn_reader(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut reads = JoinSet::new();
+        let budget = Arc::new(Semaphore::new(READ_BUDGET_BYTES));
         loop {
             tokio::select! {
                 accepted = carrier.accept_frame_stream(), if reads.len() < MAX_READS => {
@@ -65,8 +83,9 @@ pub(super) fn spawn_reader(
                     };
                     let openers = Arc::clone(&openers);
                     let inbound = inbound.clone();
+                    let budget = Arc::clone(&budget);
                     reads.spawn(async move {
-                        let Ok(frame) = read_video_frame(&mut stream).await else {
+                        let Some(frame) = read_frame(&mut stream, &budget).await else {
                             return;
                         };
                         let opened = openers
@@ -82,6 +101,29 @@ pub(super) fn spawn_reader(
             }
         }
     })
+}
+
+/// Reads the one frame `stream` carries within its read timeout, a frame
+/// past [`SMALL_FRAME_BYTES`] holding room for its ciphertext in `budget`
+/// while its bytes are read; `None` when it could not be read.
+async fn read_frame(
+    stream: &mut ScopedRecvStream,
+    budget: &Arc<Semaphore>,
+) -> Option<EncryptedVideoFrame> {
+    timeout(VIDEO_FRAME_READ_TIMEOUT, async {
+        let header = read_video_frame_header(stream).await.ok()?;
+        // The header checked it is at most `VIDEO_FRAME_MAX_BYTES`.
+        let declared = header.ciphertext_len;
+        let _room = if usize::try_from(declared).is_ok_and(|bytes| bytes > SMALL_FRAME_BYTES) {
+            Some(Arc::clone(budget).acquire_many_owned(declared).await.ok()?)
+        } else {
+            None
+        };
+        read_video_frame_body(stream, header).await.ok()
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// Reads one opened frame and hands it to the hub when its header repeats

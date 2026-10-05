@@ -97,7 +97,7 @@ mod tests {
     #[test]
     fn a_stereo_frame_encodes_within_the_bound_and_plays_back_as_mono() {
         let mut encoder = StreamAudioEncoder::new().unwrap();
-        let mut playout = LivePlayoutEngine::stereo(binding()).unwrap();
+        let mut playout = LivePlayoutEngine::stereo_stream(binding()).unwrap();
         for frame in 0..10_u64 {
             let packet = encoder
                 .encode(&left_tone(usize::try_from(frame).unwrap()))

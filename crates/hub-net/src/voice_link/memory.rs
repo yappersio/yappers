@@ -512,7 +512,11 @@ impl VoiceLinkTransport for MemoryVoiceLink {
         self.shared.path.subscribe()
     }
 
-    fn open_uni(&self) -> ScopedLinkFuture<'_, Result<VideoSendStream, ScopedLinkError>> {
+    /// Every stream's bytes go at once, whatever its priority.
+    fn open_uni(
+        &self,
+        _priority: i32,
+    ) -> ScopedLinkFuture<'_, Result<VideoSendStream, ScopedLinkError>> {
         Box::pin(self.open_video())
     }
 

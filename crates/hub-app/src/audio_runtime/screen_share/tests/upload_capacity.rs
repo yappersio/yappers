@@ -38,7 +38,10 @@ impl StreamCarrier for ControlledCarrier {
     fn send_control(&self, _control: StreamControl) -> CarrierFuture<'_, Result<(), CarrierError>> {
         Box::pin(async { Ok(()) })
     }
-    fn open_frame_stream(&self) -> CarrierFuture<'_, Result<VideoSendStream, CarrierError>> {
+    fn open_frame_stream(
+        &self,
+        _lane: FrameLane,
+    ) -> CarrierFuture<'_, Result<VideoSendStream, CarrierError>> {
         Box::pin(async move {
             if matches!(lock(&self.state).mode, WriterMode::Blocked) {
                 return std::future::pending().await;
@@ -433,7 +436,10 @@ async fn existing_memory_stalled_end_is_broken_pipe_not_a_successful_discard() {
         carrier_peer(receiver.peer, &receiver.device),
     );
     end.set_flow(Flow::Stalled);
-    let mut stream = end.open_frame_stream().await.expect("memory stream");
+    let mut stream = end
+        .open_frame_stream(FrameLane::Video)
+        .await
+        .expect("memory stream");
     use tokio::io::AsyncWriteExt;
     assert_eq!(
         stream

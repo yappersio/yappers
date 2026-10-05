@@ -45,7 +45,7 @@ use tokio::{
 use super::{
     VoiceLinkCapacity, VoiceLinkPermit,
     transport::{VoiceLinkDatagramError, VoiceLinkDialer, VoiceLinkStats, VoiceLinkTransport},
-    video::VideoSendStream,
+    video::{SOUND_STREAM_PRIORITY, VIDEO_STREAM_PRIORITY, VideoSendStream},
 };
 use crate::{
     AuthenticatedTransportPeer, GenericFrameIoError, HubTransportPath, IrohEndpointAddr,
@@ -627,7 +627,13 @@ impl VoiceLink {
     /// (`super::write_video_frame`). Waits while the peer holds as many of
     /// this side's streams open as it allows.
     pub async fn open_video_stream(&self) -> Result<VideoSendStream, VoiceLinkError> {
-        Ok(self.transport.open_uni().await?)
+        Ok(self.transport.open_uni(VIDEO_STREAM_PRIORITY).await?)
+    }
+
+    /// T13: opens the stream one frame of a share's sound goes out on, as
+    /// [`Self::open_video_stream`] does, but written ahead of any video.
+    pub async fn open_sound_stream(&self) -> Result<VideoSendStream, VoiceLinkError> {
+        Ok(self.transport.open_uni(SOUND_STREAM_PRIORITY).await?)
     }
 
     /// T13: the next stream the peer sent one video frame on

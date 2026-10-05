@@ -3,8 +3,9 @@
 //! call's live-audio connection ([`DirectCarrier`]), as one seam.
 //!
 //! A carrier sends stream controls on the link's control stream and opens
-//! and accepts its video frame streams; whoever reads the link's control
-//! stream hands the peer's stream controls to the link's [`StreamInbox`].
+//! and accepts its frame streams, a share's sound written ahead of its
+//! video; whoever reads the link's control stream hands the peer's stream
+//! controls to the link's [`StreamInbox`].
 //! The link's own admission, leave, revoke and block handling stays with
 //! whoever holds it: a carrier never outlives its link's place in the call.
 
@@ -20,7 +21,8 @@ use hub_net::{
     HubStreamError, ScopedRecvStream,
     live_audio::LiveAudioSession,
     voice_link::{
-        VIDEO_STREAM_PRIORITY, VideoSendStream, VoiceLink, VoiceLinkError, VoiceLinkStats,
+        SOUND_STREAM_PRIORITY, VIDEO_STREAM_PRIORITY, VideoSendStream, VoiceLink, VoiceLinkError,
+        VoiceLinkStats,
     },
 };
 use tokio::{sync::mpsc, time::timeout};
@@ -43,6 +45,23 @@ pub(crate) struct CarrierPeer {
     pub(crate) encryption_public_key: X25519PublicKey,
 }
 
+/// What one frame stream carries, which sets how soon its bytes go out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FrameLane {
+    Video,
+    /// A share's sound: written ahead of any video.
+    Sound,
+}
+
+impl FrameLane {
+    const fn priority(self) -> i32 {
+        match self {
+            Self::Video => VIDEO_STREAM_PRIORITY,
+            Self::Sound => SOUND_STREAM_PRIORITY,
+        }
+    }
+}
+
 /// One link a share rides (see the module doc).
 pub(crate) trait StreamCarrier: Send + Sync {
     fn peer(&self) -> CarrierPeer;
@@ -53,10 +72,13 @@ pub(crate) trait StreamCarrier: Send + Sync {
     /// Sends one stream control on the link's control stream.
     fn send_control(&self, control: StreamControl) -> CarrierFuture<'_, Result<(), CarrierError>>;
 
-    /// Opens the stream one video frame goes out on.
-    fn open_frame_stream(&self) -> CarrierFuture<'_, Result<VideoSendStream, CarrierError>>;
+    /// Opens the stream one frame of `lane` goes out on.
+    fn open_frame_stream(
+        &self,
+        lane: FrameLane,
+    ) -> CarrierFuture<'_, Result<VideoSendStream, CarrierError>>;
 
-    /// The next stream the peer sent one video frame on.
+    /// The next stream the peer sent one frame on, of either lane.
     fn accept_frame_stream(&self) -> CarrierFuture<'_, Result<ScopedRecvStream, CarrierError>>;
 
     /// The link's path and statistics, read now.
@@ -134,8 +156,16 @@ impl StreamCarrier for VoiceLinkCarrier {
         Box::pin(async move { Ok(self.link.send_stream_control(control).await?) })
     }
 
-    fn open_frame_stream(&self) -> CarrierFuture<'_, Result<VideoSendStream, CarrierError>> {
-        Box::pin(async move { Ok(self.link.open_video_stream().await?) })
+    fn open_frame_stream(
+        &self,
+        lane: FrameLane,
+    ) -> CarrierFuture<'_, Result<VideoSendStream, CarrierError>> {
+        Box::pin(async move {
+            Ok(match lane {
+                FrameLane::Video => self.link.open_video_stream().await?,
+                FrameLane::Sound => self.link.open_sound_stream().await?,
+            })
+        })
     }
 
     fn accept_frame_stream(&self) -> CarrierFuture<'_, Result<ScopedRecvStream, CarrierError>> {
@@ -193,10 +223,13 @@ impl StreamCarrier for DirectCarrier {
         })
     }
 
-    fn open_frame_stream(&self) -> CarrierFuture<'_, Result<VideoSendStream, CarrierError>> {
+    fn open_frame_stream(
+        &self,
+        lane: FrameLane,
+    ) -> CarrierFuture<'_, Result<VideoSendStream, CarrierError>> {
         Box::pin(async move {
             let mut send = self.session.connection().open_uni().await?;
-            let _ = send.send_mut().set_priority(VIDEO_STREAM_PRIORITY);
+            let _ = send.send_mut().set_priority(lane.priority());
             Ok(Box::new(send) as VideoSendStream)
         })
     }

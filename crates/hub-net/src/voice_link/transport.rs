@@ -5,7 +5,10 @@
 
 use std::{sync::Arc, time::Duration};
 
-use hub_core::{limits::STREAM_MAX_UNI_STREAMS, voice_link::VOICE_LINK_ALPN};
+use hub_core::{
+    limits::{STREAM_CONNECTION_RECEIVE_WINDOW_BYTES, STREAM_MAX_UNI_STREAMS},
+    voice_link::VOICE_LINK_ALPN,
+};
 use iroh::{
     endpoint::{Connection, PathList, SendDatagramError, VarInt},
     protocol::{AcceptError, ProtocolHandler},
@@ -16,7 +19,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-use super::video::{CONTROL_STREAM_PRIORITY, VIDEO_STREAM_PRIORITY, VideoSendStream};
+use super::video::{CONTROL_STREAM_PRIORITY, VideoSendStream};
 use crate::{
     AuthenticatedTransportPeer, HubTransportPath, IrohEndpoint, IrohEndpointAddr,
     scoped_link::{
@@ -43,10 +46,14 @@ pub trait VoiceLinkTransport: ScopedLink {
     /// The connection's current path, updated as it changes.
     fn path(&self) -> watch::Receiver<HubTransportPath>;
 
-    /// T13: opens a unidirectional stream for one video frame, below the
-    /// control stream's priority. Waits while the peer already holds
-    /// [`STREAM_MAX_UNI_STREAMS`] of this side's streams open.
-    fn open_uni(&self) -> ScopedLinkFuture<'_, Result<VideoSendStream, ScopedLinkError>>;
+    /// T13: opens a unidirectional stream for one frame of a share's video
+    /// or sound, written at `priority`, below the control stream's. Waits
+    /// while the peer already holds [`STREAM_MAX_UNI_STREAMS`] of this side's
+    /// streams open.
+    fn open_uni(
+        &self,
+        priority: i32,
+    ) -> ScopedLinkFuture<'_, Result<VideoSendStream, ScopedLinkError>>;
 
     /// T13: the next unidirectional stream the peer opened.
     fn accept_uni(&self) -> ScopedLinkFuture<'_, Result<ScopedRecvStream, ScopedLinkError>>;
@@ -189,10 +196,13 @@ impl Drop for IrohVoiceLink {
     }
 }
 
-/// T13: lets the peer hold up to [`STREAM_MAX_UNI_STREAMS`] video frame
-/// streams open on `connection`; the endpoint allows none by default.
+/// T13: lets the peer hold up to [`STREAM_MAX_UNI_STREAMS`] frame streams
+/// of a share open on `connection`, the endpoint allowing none by default,
+/// and bounds what all of the connection's streams buffer unread to
+/// [`STREAM_CONNECTION_RECEIVE_WINDOW_BYTES`].
 fn allow_video_streams(connection: &Connection) {
     connection.set_max_concurrent_uni_streams(VarInt::from_u32(STREAM_MAX_UNI_STREAMS));
+    connection.set_receive_window(VarInt::from_u32(STREAM_CONNECTION_RECEIVE_WINDOW_BYTES));
 }
 
 /// Direct when the selected path is an IP path, relayed when it runs through
@@ -288,14 +298,17 @@ impl VoiceLinkTransport for IrohVoiceLink {
         self.path.clone()
     }
 
-    fn open_uni(&self) -> ScopedLinkFuture<'_, Result<VideoSendStream, ScopedLinkError>> {
+    fn open_uni(
+        &self,
+        priority: i32,
+    ) -> ScopedLinkFuture<'_, Result<VideoSendStream, ScopedLinkError>> {
         let connection = self.link.connection.clone();
         Box::pin(async move {
             let send = connection
                 .open_uni()
                 .await
                 .map_err(ScopedLinkError::Connection)?;
-            let _ = send.set_priority(VIDEO_STREAM_PRIORITY);
+            let _ = send.set_priority(priority);
             Ok(Box::new(send) as VideoSendStream)
         })
     }

@@ -3,8 +3,12 @@
 //! linked to the others by pairs of memory carriers: a carrier's controls go
 //! straight to the other device's inbox, its frames on in-memory streams. A
 //! test can cut a link, stall it (every frame on it is lost), block it
-//! (opening a frame's stream never completes) or show it relayed. A "raw"
-//! peer is played by the test itself, to send what no honest device sends.
+//! (opening a frame's stream never completes), show it relayed, or make it a
+//! long path: each frame's stream arrives a one-way delay after it opens,
+//! and at most `STREAM_MAX_UNI_STREAMS` of them are open at once, each
+//! giving its place back a one-way delay after its reader is done, as the
+//! far end's QUIC stream credit does. A "raw" peer is played by the test
+//! itself, to send what no honest device sends.
 //!
 //! The encoder is synthetic: a task that pushes frames at a frame rate, a
 //! keyframe first and then only when the share asks for one or dropped a
@@ -25,9 +29,10 @@ use std::{
     time::Duration,
 };
 
-use hub_audio::StreamAudioEncoder;
+use hub_audio::{JitterProfile, PlayoutSource, StreamAudioEncoder};
 use hub_core::{
     ids::{AccountId, AudioSessionId, RoomChannelId, RoomId},
+    limits::STREAM_MAX_UNI_STREAMS,
     video_media::{
         EncryptedVideoFrame, ReparentReason, SignedVideoFrame, StreamControl, StreamInfo,
         StreamParent, StreamPeer, VideoDecoders,
@@ -41,8 +46,9 @@ use hub_net::{
     voice_link::{VideoSend, VideoSendStream, VoiceLinkStats, write_video_frame},
 };
 use tokio::{
-    io::{AsyncWrite, DuplexStream},
-    sync::{Mutex as TokioMutex, mpsc, watch},
+    io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf},
+    runtime::Handle,
+    sync::{Mutex as TokioMutex, OwnedSemaphorePermit, Semaphore, mpsc, watch},
     task::JoinHandle,
     time::{Instant, MissedTickBehavior, interval, sleep, timeout},
 };
@@ -52,7 +58,7 @@ use super::{
     ScreenShareRuntime, ScreenShareState, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution,
     ShareScope, ShareScopeKey, ShareSettings, SharerEvent, SharerNotice, StreamAudioFrame,
     StreamSettings, ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchParent, WatchSession,
-    carrier::{CarrierError, CarrierFuture, CarrierPeer, StreamCarrier, StreamInbox},
+    carrier::{CarrierError, CarrierFuture, CarrierPeer, FrameLane, StreamCarrier, StreamInbox},
     frame::ShareFrame,
     keys::{LinkKeys, VideoSealer},
     sender::LinkSender,
@@ -128,7 +134,16 @@ struct MemoryEnd {
     streams_in: TokioMutex<mpsc::UnboundedReceiver<ScopedRecvStream>>,
     flow: Mutex<Flow>,
     path: Mutex<HubTransportPath>,
+    long_path: Mutex<Option<LongPath>>,
     down: AtomicBool,
+}
+
+/// A memory end's long path (see the module doc).
+#[derive(Clone)]
+struct LongPath {
+    one_way: Duration,
+    /// The places the far end lets this end's frame streams hold.
+    places: Arc<Semaphore>,
 }
 
 impl MemoryEnd {
@@ -149,6 +164,7 @@ impl MemoryEnd {
                 streams_in: TokioMutex::new(streams_in),
                 flow: Mutex::new(Flow::Open),
                 path: Mutex::new(HubTransportPath::Direct),
+                long_path: Mutex::new(None),
                 down: AtomicBool::new(false),
             })
         };
@@ -161,6 +177,14 @@ impl MemoryEnd {
 
     fn set_path(&self, path: HubTransportPath) {
         *lock(&self.path) = path;
+    }
+
+    /// Sends this end's frame streams over a long path of `one_way` delay.
+    fn set_long_path(&self, one_way: Duration) {
+        *lock(&self.long_path) = Some(LongPath {
+            one_way,
+            places: Arc::new(Semaphore::new(STREAM_MAX_UNI_STREAMS as usize)),
+        });
     }
 }
 
@@ -192,7 +216,11 @@ impl StreamCarrier for MemoryEnd {
         })
     }
 
-    fn open_frame_stream(&self) -> CarrierFuture<'_, Result<VideoSendStream, CarrierError>> {
+    /// Every stream's bytes go at once, whatever its lane.
+    fn open_frame_stream(
+        &self,
+        _lane: FrameLane,
+    ) -> CarrierFuture<'_, Result<VideoSendStream, CarrierError>> {
         Box::pin(async move {
             if self.down.load(Ordering::Acquire) {
                 return Err(CarrierError::ControlClosed);
@@ -205,10 +233,31 @@ impl StreamCarrier for MemoryEnd {
                 Flow::Stalled => Ok(Box::new(TestSend(None)) as VideoSendStream),
                 Flow::Open => {
                     let (write, read) = tokio::io::duplex(1 << 20);
-                    let read: ScopedRecvStream = Box::pin(read);
-                    self.streams_out
-                        .send(read)
-                        .map_err(|_| CarrierError::ControlClosed)?;
+                    let long_path = lock(&self.long_path).clone();
+                    match long_path {
+                        None => {
+                            let read: ScopedRecvStream = Box::pin(read);
+                            self.streams_out
+                                .send(read)
+                                .map_err(|_| CarrierError::ControlClosed)?;
+                        }
+                        Some(LongPath { one_way, places }) => {
+                            let place = places
+                                .acquire_owned()
+                                .await
+                                .map_err(|_| CarrierError::ControlClosed)?;
+                            let read: ScopedRecvStream = Box::pin(DistantRecv {
+                                inner: read,
+                                place: Some(place),
+                                one_way,
+                            });
+                            let streams_out = self.streams_out.clone();
+                            tokio::spawn(async move {
+                                sleep(one_way).await;
+                                let _ = streams_out.send(read);
+                            });
+                        }
+                    }
                     Ok(Box::new(TestSend(Some(write))) as VideoSendStream)
                 }
             }
@@ -233,6 +282,38 @@ impl StreamCarrier for MemoryEnd {
             congestion_window_bytes: None,
             lost_packets: 0,
             sent_bytes: 0,
+        }
+    }
+}
+
+/// The reading end of a frame's stream over a long path: it gives its
+/// stream's place back a one-way delay after it is dropped.
+struct DistantRecv {
+    inner: DuplexStream,
+    place: Option<OwnedSemaphorePermit>,
+    one_way: Duration,
+}
+
+impl AsyncRead for DistantRecv {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+    }
+}
+
+impl Drop for DistantRecv {
+    fn drop(&mut self) {
+        let place = self.place.take();
+        let one_way = self.one_way;
+        // Without a runtime, as one shuts down, the place goes back at once.
+        if let Ok(runtime) = Handle::try_current() {
+            runtime.spawn(async move {
+                sleep(one_way).await;
+                drop(place);
+            });
         }
     }
 }
@@ -424,7 +505,29 @@ struct Encoder {
 impl Encoder {
     /// Pushes `bytes`-byte frames at `fps` into `node`'s share, whose events
     /// are `events`.
-    fn start(node: &Node, mut events: mpsc::Receiver<SharerEvent>, fps: u64, bytes: usize) -> Self {
+    fn start(node: &Node, events: mpsc::Receiver<SharerEvent>, fps: u64, bytes: usize) -> Self {
+        Self::spawn(node, events, fps, bytes, None)
+    }
+
+    /// As [`Self::start`], and a keyframe every `keyframe_every` frames too,
+    /// as a real encoder's keyframe interval makes.
+    fn with_keyframe_every(
+        node: &Node,
+        events: mpsc::Receiver<SharerEvent>,
+        fps: u64,
+        bytes: usize,
+        keyframe_every: u64,
+    ) -> Self {
+        Self::spawn(node, events, fps, bytes, Some(keyframe_every))
+    }
+
+    fn spawn(
+        node: &Node,
+        mut events: mpsc::Receiver<SharerEvent>,
+        fps: u64,
+        bytes: usize,
+        keyframe_every: Option<u64>,
+    ) -> Self {
         let runtime = Arc::clone(&node.runtime);
         let log = Arc::new(Mutex::new(EncoderLog::default()));
         let written = Arc::clone(&log);
@@ -461,6 +564,9 @@ impl Encoder {
                     }
                     _ = ticks.tick() => {
                         captured += 1;
+                        if keyframe_every.is_some_and(|every| captured.is_multiple_of(every)) {
+                            keyframe = true;
+                        }
                         let frame = EncodedVideoFrame {
                             keyframe,
                             capture_timestamp_us: captured,
@@ -1181,7 +1287,11 @@ impl RawLink {
     }
 
     async fn send_frame(&self, frame: &EncryptedVideoFrame) {
-        let mut stream = self.end.open_frame_stream().await.expect("a stream");
+        let mut stream = self
+            .end
+            .open_frame_stream(FrameLane::Video)
+            .await
+            .expect("a stream");
         write_video_frame(&mut stream, frame)
             .await
             .expect("the frame is written");
@@ -1820,7 +1930,9 @@ fn sound_frame(index: u64) -> StreamAudioFrame {
 /// pushed into its share every 20 ms on the capture's clock.
 struct SoundSource {
     silent: Arc<AtomicBool>,
-    _task: JoinHandle<()>,
+    /// Frames the share took.
+    accepted: Arc<AtomicU64>,
+    task: JoinHandle<()>,
 }
 
 impl SoundSource {
@@ -1828,6 +1940,8 @@ impl SoundSource {
         let runtime = Arc::clone(&node.runtime);
         let silent = Arc::new(AtomicBool::new(false));
         let quiet = Arc::clone(&silent);
+        let accepted = Arc::new(AtomicU64::new(0));
+        let taken = Arc::clone(&accepted);
         let task = tokio::spawn(async move {
             let mut ticks = interval(Duration::from_millis(20));
             let mut captured = 0_u64;
@@ -1839,18 +1953,27 @@ impl SoundSource {
                 } else {
                     sound_frame(captured)
                 };
-                let _ = runtime.push_audio(frame);
+                if runtime.push_audio(frame) == Ok(PushOutcome::Accepted) {
+                    taken.fetch_add(1, Ordering::Relaxed);
+                }
                 captured += 1;
             }
         });
         Self {
             silent,
-            _task: task,
+            accepted,
+            task,
         }
     }
 
     fn set_silent(&self, silent: bool) {
         self.silent.store(silent, Ordering::Release);
+    }
+
+    /// Stops the capture; returns how many frames the share took.
+    fn stop(&self) -> u64 {
+        self.task.abort();
+        self.accepted.load(Ordering::Relaxed)
     }
 }
 
@@ -2024,7 +2147,7 @@ async fn a_capture_that_outruns_the_share_is_dropped_not_queued() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_links_sound_lane_keeps_the_newest_200_ms_even_while_paused() {
+async fn a_links_sound_lane_keeps_the_newest_500_ms_even_while_paused() {
     let sharer = Node::new(0, relay(WIDE_UPLOAD));
     let viewer = Node::new(1, relay(WIDE_UPLOAD));
     let (end, _viewer_end) = MemoryEnd::pair(sharer.carrier_peer(), viewer.carrier_peer());
@@ -2055,18 +2178,19 @@ async fn a_links_sound_lane_keeps_the_newest_200_ms_even_while_paused() {
         )
     };
 
-    for sequence in 0..30 {
+    for sequence in 0..40 {
         sender.push_audio(&sound(sequence));
     }
-    // Eight go into flight and stay there: the link takes nothing.
+    assert_eq!(sender.sound_waiting(), (15..40).collect::<Vec<u64>>());
+    // The 25 waiting go into flight and stay there: the link takes nothing.
     sleep(Duration::from_millis(100)).await;
-    for sequence in 30..60 {
+    for sequence in 40..80 {
         sender.push_audio(&sound(sequence));
     }
-    assert_eq!(sender.sound_waiting(), (50..60).collect::<Vec<u64>>());
+    assert_eq!(sender.sound_waiting(), (55..80).collect::<Vec<u64>>());
     // A hidden stage pauses the video only.
     sender.set_paused(true);
-    assert_eq!(sender.sound_waiting(), (50..60).collect::<Vec<u64>>());
+    assert_eq!(sender.sound_waiting(), (55..80).collect::<Vec<u64>>());
 }
 
 #[tokio::test(start_paused = true)]
@@ -2152,6 +2276,158 @@ async fn a_sound_frame_its_sharer_did_not_sign_is_never_played() {
         .send_frame(&sealer.seal(&signed(3), Instant::now()).expect("sealed"))
         .await;
     sleep(Duration::from_millis(100)).await;
-    let played = (0..4).filter_map(|_| output.next_frame()).count();
+    // It waits out the stream buffer's starting delay, then plays.
+    let waits = usize::from(JitterProfile::STREAM.initial_target_ms / 20);
+    let played = (0..=waits).filter_map(|_| output.next_frame()).count();
     assert_eq!(played, 1);
+}
+
+/// What a viewer's mix played of a share's sound, tick by tick: the frame
+/// each 20 ms tick played and how, or nothing.
+struct PlayoutTrace {
+    ticks: Arc<Mutex<Vec<Option<(u64, PlayoutSource)>>>>,
+    _task: JoinHandle<()>,
+}
+
+impl PlayoutTrace {
+    fn start(node: &Node) -> Self {
+        let output = node.runtime.stream_audio();
+        let ticks = Arc::new(Mutex::new(Vec::new()));
+        let traced = Arc::clone(&ticks);
+        let task = tokio::spawn(async move {
+            let mut clock = interval(Duration::from_millis(20));
+            loop {
+                clock.tick().await;
+                let played = output.next_played();
+                lock(&traced).push(played);
+            }
+        });
+        Self { ticks, _task: task }
+    }
+
+    /// Waits until a tick played a frame of the stream.
+    async fn first_heard(&self) {
+        let heard = || {
+            lock(&self.ticks)
+                .iter()
+                .any(|tick| matches!(tick, Some((_, PlayoutSource::Packet))))
+        };
+        timeout(BOUND, async {
+            while !heard() {
+                sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the sound in time");
+    }
+}
+
+/// What a viewer heard of a share's sound over a long path.
+struct HeardSound {
+    /// Sound frames sent from the first one played to the last.
+    sent: u64,
+    /// Of those, the frames played.
+    played: u64,
+    /// The most ticks in a row, between the first frame played and the
+    /// last, that played no frame.
+    longest_gap_ticks: usize,
+}
+
+/// A 30 fps share with sound and a keyframe a second, watched for ten
+/// seconds over a link of `rtt` round trip whose far end gives its stream
+/// credit back half a round trip after reading each stream.
+async fn sound_over_a_long_path(rtt: Duration) -> HeardSound {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    connect(&sharer, &viewer);
+    sharer.end_to(&viewer).set_long_path(rtt / 2);
+    viewer.end_to(&sharer).set_long_path(rtt / 2);
+    let share = sharer
+        .runtime
+        .start(with_sound(AudioCodecProfile::H264_ANNEXB))
+        .await
+        .expect("the share starts");
+    let _encoder = Encoder::with_keyframe_every(&sharer, share.events, 30, 20_000, 30);
+    let sound = SoundSource::start(&sharer);
+    let trace = PlayoutTrace::start(&viewer);
+    let _watch = keeping_up(viewer.watch(&sharer).await);
+    trace.first_heard().await;
+    sleep(Duration::from_secs(10)).await;
+    let taken = sound.stop();
+    // Whatever is still on its way plays out.
+    sleep(Duration::from_secs(2)).await;
+
+    let mut played = BTreeSet::new();
+    let playing: Vec<bool> = lock(&trace.ticks)
+        .iter()
+        .map(|tick| match *tick {
+            Some((sequence, PlayoutSource::Packet)) => {
+                played.insert(sequence);
+                true
+            }
+            Some((sequence, PlayoutSource::Merged)) => {
+                played.extend([sequence.saturating_sub(1), sequence]);
+                true
+            }
+            _ => false,
+        })
+        .collect();
+    let first_tick = playing
+        .iter()
+        .position(|tick| *tick)
+        .expect("a frame played");
+    let last_tick = playing
+        .iter()
+        .rposition(|tick| *tick)
+        .expect("a frame played");
+    let longest_gap_ticks = playing[first_tick..=last_tick]
+        .split(|tick| *tick)
+        .map(<[bool]>::len)
+        .max()
+        .unwrap_or(0);
+    let first = *played.first().expect("a frame played");
+    let last = taken.checked_sub(1).expect("the share took sound");
+    HeardSound {
+        sent: last.saturating_sub(first) + 1,
+        played: u64::try_from(played.range(first..=last).count()).expect("a count"),
+        longest_gap_ticks,
+    }
+}
+
+fn assert_heard_whole(heard: &HeardSound) {
+    assert!(
+        heard.played * 100 >= heard.sent * 98,
+        "the viewer played {} of {} sound frames",
+        heard.played,
+        heard.sent
+    );
+    assert!(
+        heard.longest_gap_ticks * 20 <= 60,
+        "the sound stopped for {} ms",
+        heard.longest_gap_ticks * 20
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_shares_sound_plays_whole_over_a_300_ms_round_trip_with_a_keyframe_a_second() {
+    let heard = sound_over_a_long_path(Duration::from_millis(300)).await;
+    assert!(
+        heard.sent >= 490,
+        "only {} sound frames went out",
+        heard.sent
+    );
+    assert_heard_whole(&heard);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_shares_sound_plays_whole_over_a_600_ms_round_trip() {
+    // 50 sound and 30 video streams a second, each holding its place a round
+    // trip: about 48 at once, past what the peer allowed before.
+    let heard = sound_over_a_long_path(Duration::from_millis(600)).await;
+    assert!(
+        heard.sent >= 490,
+        "only {} sound frames went out",
+        heard.sent
+    );
+    assert_heard_whole(&heard);
 }

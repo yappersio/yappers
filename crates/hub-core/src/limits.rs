@@ -1004,9 +1004,19 @@ pub const VIDEO_FRAME_ENVELOPE_BYTES: usize =
 /// T13: the most bytes of one encoded video frame's payload.
 pub const VIDEO_FRAME_PAYLOAD_MAX_BYTES: usize = VIDEO_FRAME_MAX_BYTES - VIDEO_FRAME_ENVELOPE_BYTES;
 /// T13: the most unidirectional streams one voice link or live-audio
-/// connection lets its peer hold open at once, one per video frame in flight.
-/// Every other protocol allows none.
-pub const STREAM_MAX_UNI_STREAMS: u32 = 32;
+/// connection lets its peer hold open at once, one per frame of a share's
+/// video or sound in flight. A stream's place comes back about a round trip
+/// after it opens, so a 600 ms round trip at 50 sound and 60 video frames a
+/// second holds about 66 at once; twice that leaves room for keyframes,
+/// which hold theirs for several round trips. Every other protocol allows
+/// none.
+pub const STREAM_MAX_UNI_STREAMS: u32 = 128;
+/// T13: the most stream data one voice link or live-audio connection
+/// buffers unread, all its streams together, 48 MiB: sixteen 2 MiB keyframes
+/// plus headroom, far above the bandwidth-delay product of a 6 Mbit/s share
+/// at a 600 ms round trip (450 KB). Without it every one of
+/// [`STREAM_MAX_UNI_STREAMS`] streams could fill its own window.
+pub const STREAM_CONNECTION_RECEIVE_WINDOW_BYTES: u32 = 48 * 1024 * 1024;
 /// T13: the most children one node of a screen share's relay tree feeds.
 pub const STREAM_MAX_CHILDREN: u8 = 8;
 /// T13: the most hops from a sharer to a viewer of its relay tree.

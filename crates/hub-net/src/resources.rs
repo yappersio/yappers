@@ -13,7 +13,10 @@ use hub_core::{
     frame::FRAME_HEADER_LEN,
     hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
     ids::IrohEndpointId as CoreEndpointId,
-    limits::{ARTIFACT_AUTHORITY_SESSION_BYTES, STREAM_MAX_UNI_STREAMS},
+    limits::{
+        ARTIFACT_AUTHORITY_SESSION_BYTES, STREAM_CONNECTION_RECEIVE_WINDOW_BYTES,
+        STREAM_MAX_UNI_STREAMS,
+    },
     manifest_authority::{MAX_MANIFEST_AUTHORITY_PAGES, ManifestAuthorityCarrier},
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, Watcher};
@@ -370,6 +373,9 @@ pub struct ProtocolLimits {
     pub max_streams: usize,
     pub max_bi_streams: usize,
     pub max_uni_streams: usize,
+    /// The connection-wide receive window a connection of this protocol
+    /// keeps; `None` keeps the endpoint's.
+    pub receive_window_bytes: Option<u32>,
     pub post_alpn_accept_timeout: Duration,
     pub handler_timeout: Option<Duration>,
     pub connection_timeout: Duration,
@@ -455,6 +461,7 @@ impl ProtocolLimits {
             max_streams,
             max_bi_streams: max_streams,
             max_uni_streams: 0,
+            receive_window_bytes: None,
             post_alpn_accept_timeout: Duration::from_secs(handshake_seconds),
             handler_timeout: Some(Duration::from_secs(connection_seconds)),
             connection_timeout: Duration::from_secs(connection_seconds),
@@ -538,13 +545,16 @@ impl ProtocolLimits {
     }
 
     /// One control stream per call, and (T13) up to
-    /// [`STREAM_MAX_UNI_STREAMS`] video frame streams each way while a
-    /// screen share runs.
+    /// [`STREAM_MAX_UNI_STREAMS`] frame streams of a share's video and
+    /// sound each way while a screen share runs, all of a connection's
+    /// streams buffering at most [`STREAM_CONNECTION_RECEIVE_WINDOW_BYTES`]
+    /// unread.
     const fn live_audio() -> Self {
         let max_uni_streams = STREAM_MAX_UNI_STREAMS as usize;
         let mut limits = Self::new_long_lived(16, 2, 16 + 2 * max_uni_streams, 10, 7_200, 10, 10);
         limits.max_bi_streams = 1;
         limits.max_uni_streams = max_uni_streams;
+        limits.receive_window_bytes = Some(STREAM_CONNECTION_RECEIVE_WINDOW_BYTES);
         limits
     }
 }
@@ -1353,6 +1363,9 @@ impl HubDialer {
         connection.set_max_concurrent_uni_streams(iroh::endpoint::VarInt::from_u32(
             self.runtime.limits().max_uni_streams as u32,
         ));
+        if let Some(window) = self.runtime.limits().receive_window_bytes {
+            connection.set_receive_window(iroh::endpoint::VarInt::from_u32(window));
+        }
         if let Some(events) = &self.connection_events {
             events.emit(HubConnectionEvent::ConnectionEstablished {
                 remote_id: connection.remote_id(),

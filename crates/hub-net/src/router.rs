@@ -330,6 +330,9 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
         connection.set_max_concurrent_uni_streams(iroh::endpoint::VarInt::from_u32(
             self.runtime.limits().max_uni_streams as u32,
         ));
+        if let Some(window) = self.runtime.limits().receive_window_bytes {
+            connection.set_receive_window(iroh::endpoint::VarInt::from_u32(window));
+        }
         if let Some(events) = &self.connection_events {
             events.emit(HubConnectionEvent::ConnectionEstablished {
                 remote_id: connection.remote_id(),

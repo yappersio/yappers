@@ -118,8 +118,9 @@ impl ShareAudio {
 /// Where the sound of the stream this device watches plays: the runtime's
 /// hubs put its frames in, and the voice session's mix takes one out every
 /// 20 ms ([`Self::next_frame`]). It holds one stream at a time, the watch of
-/// the newest hub, in a jitter buffer of eight frames at most, and the
-/// stream volume, which outlasts every watch.
+/// the newest hub, in a stream's jitter buffer -- half a second at most, its
+/// delay rising after a stall up to 400 ms (`hub_audio::JitterProfile`) --
+/// and the stream volume, which outlasts every watch.
 pub(crate) struct StreamAudioOutput {
     state: Mutex<OutputState>,
 }
@@ -180,7 +181,7 @@ impl StreamAudioOutput {
                 if held == Some((hub, sharer, generation)) {
                     return;
                 }
-                state.source = match LivePlayoutEngine::stereo(binding_of(generation)) {
+                state.source = match LivePlayoutEngine::stereo_stream(binding_of(generation)) {
                     Ok(playout) => Some(OutputSource {
                         hub,
                         sharer,
@@ -259,6 +260,19 @@ impl StreamAudioOutput {
                 tracing::debug!(?error, "screen share: the stream's sound did not play");
                 None
             }
+        }
+    }
+
+    /// The stream's next 20 ms as [`Self::next_frame`] takes it, told as the
+    /// frame that played and how; `None` while nothing plays.
+    #[cfg(test)]
+    pub(super) fn next_played(&self) -> Option<(u64, hub_audio::PlayoutSource)> {
+        let mut state = self.state();
+        match state.source.as_mut()?.playout.pop() {
+            Ok(DecodedPlayout::Frame {
+                sequence, source, ..
+            }) => Some((sequence, source)),
+            Ok(DecodedPlayout::Waiting) | Err(_) => None,
         }
     }
 
