@@ -1,5 +1,7 @@
 import { Fragment, useMemo, useRef } from "react";
 
+import { BrandBird } from "../../shared/ui/brand/BrandBird";
+
 import { useI18n } from "../../i18n/I18nProvider";
 
 import {
@@ -53,15 +55,7 @@ export function ScopedTypingLineView({ segments }: { segments: readonly TypingSe
           <span data-scope="typing-line" data-part="indicator" aria-hidden="true"
             className="hub-has-scope hub-scope-typing-line hub-has-part hub-part-indicator"
           >
-            <span data-part="dot"
-              className="hub-has-part hub-part-dot"
-            />
-            <span data-part="dot"
-              className="hub-has-part hub-part-dot"
-            />
-            <span data-part="dot"
-              className="hub-has-part hub-part-dot"
-            />
+            <BrandBird size={16} mode="typing" typing={on} />
           </span>
           <span data-scope="typing-line" data-part="text"
             className="hub-has-scope hub-scope-typing-line hub-has-part hub-part-text"

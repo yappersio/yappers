@@ -143,6 +143,8 @@
   --hub-motion-enter: 280ms;
   --hub-motion-portal: 1100ms;
   --hub-motion-portal-quick: 480ms;
+  --hub-motion-logo-chomp: 280ms;
+  --hub-motion-logo-notify: 500ms;
   --hub-motion-breathe: 1400ms;
   --hub-ease-standard: cubic-bezier(0.2, 0.8, 0.2, 1);
   --hub-ease-in: cubic-bezier(0.55, 0, 0.8, 0.2);

@@ -8,6 +8,8 @@ import type { ContactSnapshot, SpaceAttachmentSelection } from "../../bridge/bac
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
+import { logoComposerInput } from "../../shared/ui/brand/logoMotionSignals";
+
 import { useI18n } from "../../i18n/I18nProvider";
 import type { ExperienceId } from "../../shared/theme/experiences";
 import { useAppearance } from "../../shared/theme/useAppearance";
@@ -643,6 +645,7 @@ export function ScopedComposer({
       <HubComposer
         value={value}
         onValueChange={(next) => {
+          logoComposerInput();
           setValue(next);
           typing.input(next);
           wordFilter.typed();

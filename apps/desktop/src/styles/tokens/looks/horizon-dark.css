@@ -153,4 +153,15 @@
   --hub-match-fg: #f3f6fb;
   --hub-skeleton: rgba(255, 255, 255, 0.08);
   --hub-caret: #8fd1ff;
+
+  /* Shared bird: approved palette, no per-component raw colors. */
+  --hub-logo-body: var(--hub-text-link);
+  --hub-logo-beak: var(--hub-attention);
+  --hub-logo-gradient-start: #e3f2ff;
+  --hub-logo-gradient-mid: var(--hub-text-link);
+  --hub-logo-gradient-end: #4f7fc4;
+  --hub-logo-stroke: var(--hub-text-link);
+  --hub-logo-shade: var(--hub-text-link);
+  --hub-logo-highlight: var(--hub-action-primary-fg);
+  --hub-logo-rim: var(--hub-badge-dot);
 }

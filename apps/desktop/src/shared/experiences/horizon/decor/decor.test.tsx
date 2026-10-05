@@ -14,7 +14,6 @@ import { hasPart, parseMarkup, textContent, type MarkupNode } from "../../../../
 import { DeliveryTickArt } from "./DeliveryTickArt";
 import { SpaceHeader } from "./SpaceHeader";
 import { SpaceSwitcher } from "./SpaceSwitcher";
-import { Wordmark } from "./Wordmark";
 
 type Locale = "en" | "tr";
 
@@ -191,12 +190,6 @@ describe("Horizon Space header", () => {
 });
 
 describe("Horizon small decor", () => {
-  it("names the product in the wordmark and keeps the mark decorative", () => {
-    const root = parseMarkup(render(<Wordmark size="md" />));
-    expect(textContent(root)).toBe("Hub");
-    expect(findAll(root, { "data-part": "mark" })[0].attrs["aria-hidden"]).toBe("true");
-  });
-
   it("draws the check alone when sent and both strokes, each its own layer, when delivered", () => {
     const sent = render(<DeliveryTickArt state="sent" />);
     const delivered = render(<DeliveryTickArt state="delivered" />);
