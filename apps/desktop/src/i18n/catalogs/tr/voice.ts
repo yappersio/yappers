@@ -194,6 +194,8 @@ export const voiceMessages: MessageCatalog["voice"] = {
   modifierMeta: "Win",
   keyName: (code: string, fallback: string): string => {
     switch (code) {
+      case "Backquote":
+        return "Esc altındaki tuş";
       case "Space":
         return "Boşluk";
       case "Enter":

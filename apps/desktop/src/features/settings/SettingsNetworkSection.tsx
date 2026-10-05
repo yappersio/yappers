@@ -38,7 +38,7 @@ import {
   type RelayFieldTest,
   type RelayStatusLine,
 } from "./relaySettingsModel";
-import { SettingsGroup, SettingsPage, SettingsResult } from "./SettingsPage";
+import { SettingsGroup, SettingsPage, SettingsResult, SettingsSaveBar } from "./SettingsPage";
 
 /** The draft before the settings arrive; replaced by them, its field ids never reused. */
 const INITIAL_DRAFT: RelayDraft = {
@@ -208,6 +208,11 @@ export function SettingsNetworkSection() {
       }}
       onTest={(field) => void test(field)}
       onApply={() => void apply()}
+      onDiscard={() => {
+        if (settings === null) return;
+        dispatch({ type: "reset", settings });
+        changed();
+      }}
     />
   );
 }
@@ -248,6 +253,7 @@ export function NetworkSettingsView({
   onRemove,
   onTest,
   onApply,
+  onDiscard,
 }: {
   settings: RelaySettings | null;
   /** The newest relay status, by its `seq`, from the settings, a save's answer or the event. */
@@ -266,6 +272,8 @@ export function NetworkSettingsView({
   onRemove(id: number): void;
   onTest(field: RelayField): void;
   onApply(): void;
+  /** Returns the draft to the saved relays. */
+  onDiscard(): void;
 }) {
   const { messages } = useI18n();
   const text = messages.network;
@@ -371,19 +379,13 @@ export function NetworkSettingsView({
             </SettingsResult>
           )}
           {applied && <SettingsResult tone="success">{text.saved}</SettingsResult>}
-          <footer data-scope="settings-page" data-part="actions"
-            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-actions"
-          >
-            <HubButton
-              variant="primary"
-              type="submit"
-              busy={applying}
-              disabled={!dirty}
-              icon={<Check aria-hidden="true" size={16} />}
-            >
-              {text.save}
-            </HubButton>
-          </footer>
+          <SettingsSaveBar
+            dirty={dirty}
+            busy={applying}
+            label={text.save}
+            icon={<Check aria-hidden="true" size={16} />}
+            onDiscard={onDiscard}
+          />
         </form>
       )}
     </SettingsPage>

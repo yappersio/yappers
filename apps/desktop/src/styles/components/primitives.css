@@ -695,7 +695,9 @@
 /* A badge beside the label text ("Recommended") keeps a gap from it. */
 .hub-scope-radio-group.hub-part-item-label > .hub-scope-badge { margin-inline-start: var(--hub-space-1-5); }
 .hub-scope-radio-group.hub-part-item-description { grid-column: 2; color: var(--hub-text-tertiary); }
-.hub-scope-radio-group.hub-part-message { color: var(--hub-danger-ink); }
+/* The group's message is its help; it reads as an error only while the group is invalid. */
+.hub-scope-radio-group.hub-part-message { color: var(--hub-text-muted); }
+.hub-scope-radio-group.hub-part-root[data-invalid] .hub-part-message { color: var(--hub-danger-ink); }
 .hub-scope-radio-group.hub-part-item[data-disabled] { cursor: default; opacity: 0.6; }
 
 /* ChoiceCards (6.19) */

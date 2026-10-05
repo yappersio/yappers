@@ -2,11 +2,13 @@
 // 10.12.1): a page title and optional description, groups rendered as `HubSurface`s
 // with a panel-title heading, rows in a label-left / control-right layout
 // (the label column is 40% wide, stacking under 720px of the `hub-stage`
-// container), and a reserved action bar for sections that save explicitly.
+// container), an action bar, and the save bar for sections that save explicitly.
 
 import { useEffect, type ReactNode } from "react";
 
 import { uiSound } from "../../app/sounds/uiSounds";
+import { useI18n } from "../../i18n/I18nProvider";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSurface } from "../../shared/ui/primitive/HubSurface";
 
 export function SettingsPage({
@@ -21,7 +23,7 @@ export function SettingsPage({
   scope?: string;
   title: string;
   description?: string;
-  /** The reserved action bar (a Save/Apply button, a result message). */
+  /** The reserved action bar (a section's own buttons). */
   actions?: ReactNode;
   children: ReactNode;
 }) {
@@ -64,6 +66,54 @@ export function SettingsPage({
         </footer>
       )}
     </section>
+  );
+}
+
+/**
+ * The save bar of a section that saves explicitly (Profile, Mailbox, Relays, Contribution), the
+ * last child of its form. While the draft differs from what is saved, the bar says so, offers
+ * Discard and rides the bottom of the view (a Save at the page's end sat below the fold).
+ */
+export function SettingsSaveBar({
+  dirty,
+  canSave = dirty,
+  busy,
+  label,
+  icon,
+  onDiscard,
+}: {
+  /** The draft differs from what is saved. */
+  dirty: boolean;
+  /** Save has something to do; by default only a changed draft. */
+  canSave?: boolean;
+  busy: boolean;
+  label: string;
+  icon: ReactNode;
+  onDiscard(): void;
+}) {
+  const { messages } = useI18n();
+  return (
+    <footer data-scope="settings-page" data-part="actions" data-dirty={dirty ? "" : undefined}
+      role={dirty ? "region" : undefined}
+      aria-label={dirty ? messages.settings.unsavedChanges : undefined}
+      className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-actions"
+    >
+      {dirty && (
+        <p data-scope="settings-page" data-part="unsaved-note" data-type="body"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-unsaved-note"
+        >
+          {messages.settings.unsavedChanges}
+        </p>
+      )}
+      {dirty && (
+        <HubButton type="button" variant="quiet" disabled={busy} onClick={onDiscard}>
+          {messages.settings.discardChanges}
+        </HubButton>
+      )}
+      <HubButton variant="primary" type="submit" busy={busy} disabled={!canSave} icon={icon}>
+        {label}
+      </HubButton>
+    </footer>
   );
 }
 

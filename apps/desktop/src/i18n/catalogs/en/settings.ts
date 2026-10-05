@@ -18,7 +18,6 @@ export const settingsMessages = {
   sectionVoice: "Voice & audio",
   scopeAccount: "Account",
   scopeDevice: "This device",
-  scopeContribution: "Contribution policy",
   languageSectionTitle: "Language & region",
   languageDescription:
     "Language and regional formatting used by this device.",
@@ -41,6 +40,9 @@ export const settingsMessages = {
   profileStale:
     "Profile changed while this draft was open. Reset the draft before saving.",
   resetDraft: "Reset draft",
+  /** The save bar of a section whose draft differs from what is saved. */
+  unsavedChanges: "Unsaved changes",
+  discardChanges: "Discard",
   statusNotPresence: "Shown to friends, not your online status.",
   appearanceTitle: "Appearance",
   appearanceDescription:
@@ -90,15 +92,17 @@ export const settingsMessages = {
   privacyTitle: "Identity & privacy",
   privacyDescription:
     "Account public key is identity; display names are not globally unique.",
-  privacyRootTitle: "Root seed",
+  privacyRootTitle: "Recovery words",
   privacyRoot:
-    "Root seed governs the account. Normal device operations use device keys.",
-  privacyRestoreTitle: "Seed restore",
-  privacyRestore:
-    "Seed restore preserves identity, not guaranteed history or backup.",
+    "Your recovery words control the account. Day to day, each device signs with its own keys.",
+  privacyRestoreTitle: "Restoring from words",
+  privacyRestore: "Your recovery words bring back your account, not necessarily its history.",
   privacyRelationshipTitle: "Contacts",
   privacyRelationship:
-    "About and status are accepted-contact data. Pre-acceptance identity stays bounded.",
+    "Only people you accept see your About and status. Others see just your name.",
+  privacyAddressTitle: "Your IP address",
+  privacyAddress:
+    "Connections are direct whenever possible, so the people you talk to, call or share files with can see your IP address. Relays see it too.",
   contributionTitle: "Content contribution",
   contributionDescription:
     "What this device keeps of other members' files, and how it passes them on.",
@@ -116,13 +120,11 @@ export const settingsMessages = {
     "The microphone and speaker Space voice uses, and how you talk. Kept on this device only.",
   voiceKeyboardTitle: "Keyboard",
   aboutTitle: "About & diagnostics",
-  aboutDescription:
-    "Facts about this device's copy of Hub. They are not a release or health claim.",
-  schemaVersion: "Schema version",
-  supportedSchemaVersion: "Supported schema version",
-  storeOpen: "Store open",
-  contentDegraded: "Content storage degraded",
-  coarseNetwork: "Local network service state",
+  schemaVersion: "Data format version",
+  supportedSchemaVersion: "Newest data format this app reads",
+  storeOpen: "Local data open",
+  contentDegraded: "File storage has problems",
+  coarseNetwork: "Network",
   fontsTitle: "Fonts",
   fontLicensesTrigger: "Third-party font licences (Monda, Fira Code)",
   iconsTitle: "Icons",
@@ -172,6 +174,8 @@ export const settingsMessages = {
   battery: "Battery",
   diskUsage: "Copies of others' files",
   content: "Copies",
+  /** `used` and `limit` are formatted amounts of one kind (bytes or a count). */
+  usageOfLimit: (used: string, limit: string): string => `${used} of ${limit}`,
   ownUsage: "Your own uploads",
   /** `size` is a formatted byte size. */
   ownUsageValue: (size: string, count: number): string =>

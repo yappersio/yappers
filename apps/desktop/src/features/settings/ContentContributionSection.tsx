@@ -1,5 +1,4 @@
 import { Save } from "lucide-react";
-import { AlertIcon } from "../../shared/ui/icons/HubIcons";
 import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 
 import {
@@ -9,9 +8,9 @@ import {
   type ContentConditionPolicy,
   type ContentResourceSettings,
 } from "../../bridge/backend";
-import { formatBytes } from "../../i18n/format";
+import { formatBytes, formatNumber } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
-import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { AlertIcon } from "../../shared/ui/icons/HubIcons";
 import { HubNumberField } from "../../shared/ui/primitive/HubNumberField";
 import { HubProgress } from "../../shared/ui/primitive/HubProgress";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
@@ -23,11 +22,18 @@ import { matchesSessionIdentity, nativeSessionKey } from "../../bridge/sessionBi
 import { previewContentResourceSettings } from "../../bridge/contentResourceBridge";
 import { saveContentPolicyDraft } from "./contentPolicySave";
 import {
+  contentDraftDirty,
   toDraft,
   toInput,
   type ContentSettingsDraft,
 } from "./contentPolicyModel";
-import { SettingsGroup, SettingsPage, SettingsResult, SettingsRow } from "./SettingsPage";
+import {
+  SettingsGroup,
+  SettingsPage,
+  SettingsResult,
+  SettingsRow,
+  SettingsSaveBar,
+} from "./SettingsPage";
 
 export function ContentContributionSection() {
   const session = useCurrentSession();
@@ -141,7 +147,7 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
   return (
     <SettingsPage
       titleId="settings-contribution-title"
-      scope={text.scopeContribution}
+      scope={text.scopeDevice}
       title={text.contributionTitle}
       description={text.contributionDescription}
     >
@@ -298,13 +304,15 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
             <SettingsRow label={text.diskUsage}>
               <Usage
                 value={formatBytes(settings.ciphertextBytes, localeTag, messages.common.units)}
+                limit={formatBytes(settings.maxDiskBytes, localeTag, messages.common.units)}
                 current={settings.ciphertextBytes}
                 maximum={settings.maxDiskBytes}
               />
             </SettingsRow>
             <SettingsRow label={text.content}>
               <Usage
-                value={String(settings.contentCount)}
+                value={formatNumber(settings.contentCount, localeTag, 0)}
+                limit={formatNumber(settings.maxContentCount, localeTag, 0)}
                 current={settings.contentCount}
                 maximum={settings.maxContentCount}
               />
@@ -319,18 +327,13 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
             </SettingsRow>
           </SettingsGroup>
 
-          <footer data-scope="settings-page" data-part="actions"
-            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-actions"
-          >
-            <HubButton
-              variant="primary"
-              type="submit"
-              busy={saving || checking}
-              icon={<Save aria-hidden="true" size={16} />}
-            >
-              {messages.common.save}
-            </HubButton>
-          </footer>
+          <SettingsSaveBar
+            dirty={contentDraftDirty(settings, draft)}
+            busy={saving || checking}
+            label={messages.common.save}
+            icon={<Save aria-hidden="true" size={16} />}
+            onDiscard={() => setDraft(toDraft(settings))}
+          />
         </form>
       )}
     </SettingsPage>
@@ -382,21 +385,26 @@ function ConditionSelect({
   );
 }
 
+/** How much of a limit is used: the amount of the limit, and a bar while the limit is above 0. */
 function Usage({
   value,
+  limit,
   current,
   maximum,
 }: {
   value: string;
+  limit: string;
   current: number;
   maximum: number;
 }) {
+  const { messages } = useI18n();
+  const reading = messages.settings.usageOfLimit(value, limit);
   return (
     <div data-scope="settings-page" data-part="usage"
       className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-usage"
     >
-      <span data-type="body">{value}</span>
-      <HubProgress value={maximum <= 0 ? undefined : Math.min(1, current / Math.max(1, maximum))} valueText={value} />
+      <span data-type="body">{reading}</span>
+      {maximum > 0 && <HubProgress value={Math.min(1, current / maximum)} valueText={reading} />}
     </div>
   );
 }

@@ -70,6 +70,7 @@ function render({
         onRemove={() => {}}
         onTest={() => {}}
         onApply={() => {}}
+        onDiscard={() => {}}
       />
     </I18nProvider>,
   );

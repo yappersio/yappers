@@ -136,7 +136,7 @@ describe("the Privacy section", () => {
     );
     const presence = html.indexOf("Presence &amp; typing");
     const password = html.indexOf("App password");
-    const statements = html.indexOf("Root seed");
+    const statements = html.indexOf("Your IP address");
     expect(presence).toBeGreaterThan(-1);
     expect(password).toBeGreaterThan(presence);
     expect(statements).toBeGreaterThan(password);

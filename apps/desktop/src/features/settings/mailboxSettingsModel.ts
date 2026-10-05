@@ -41,6 +41,15 @@ export function toMailboxDraft(settings: MailboxSettings): MailboxDraft {
   };
 }
 
+/** Whether `draft` asks for another mailbox than `settings` hold: another choice or route text. */
+export function mailboxDraftDirty(draft: MailboxDraft, settings: MailboxSettings): boolean {
+  const saved = toMailboxDraft(settings);
+  return (
+    draft.choice !== saved.choice ||
+    (draft.choice === "custom" && draft.customText.trim() !== saved.customText.trim())
+  );
+}
+
 /**
  * A pasted route file, in the shape `hub-mailbox --write-client-config`
  * writes: an object with a 64-character lowercase hex `endpoint_id` and

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ContentResourceSettings } from "../../bridge/backend";
-import { numberValue, toDraft, toInput } from "./contentPolicyModel";
+import { contentDraftDirty, numberValue, toDraft, toInput } from "./contentPolicyModel";
 
 describe("content policy model", () => {
   it("round trips every editable field with exact expected revision", () => {
@@ -19,6 +19,19 @@ describe("content policy model", () => {
       batteryCondition: "require_allowed",
       retentionMs: 259_200_000,
     });
+  });
+
+  it("is dirty only for a draft that would save another value", () => {
+    const settings = fixture();
+    const draft = toDraft(settings);
+    expect(contentDraftDirty(settings, draft)).toBe(false);
+    expect(contentDraftDirty(settings, { ...draft, paused: true })).toBe(true);
+    expect(contentDraftDirty(settings, { ...draft, maxDiskGiB: draft.maxDiskGiB + 0.25 })).toBe(
+      true,
+    );
+    expect(contentDraftDirty(settings, { ...draft, networkCondition: "require_allowed" })).toBe(
+      true,
+    );
   });
 
   it("bounds numeric draft input", () => {

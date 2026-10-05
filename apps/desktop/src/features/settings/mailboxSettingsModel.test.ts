@@ -4,6 +4,7 @@ import type { MailboxSettings } from "../../bridge/mailboxSettingsBridge";
 import {
   applyMailboxDraft,
   IDLE_ROUTE_TEST,
+  mailboxDraftDirty,
   MAX_MAILBOX_ROUTE_BYTES,
   parseMailboxRouteText,
   routeTestFor,
@@ -78,6 +79,23 @@ describe("toMailboxDraft", () => {
     expect(
       toMailboxDraft({ ...SETTINGS, choice: "operator", customRoute: null }),
     ).toEqual({ choice: "operator", customText: "" });
+  });
+});
+
+describe("mailboxDraftDirty", () => {
+  it("is dirty for another choice or another route, not for the saved one", () => {
+    const saved = toMailboxDraft(SETTINGS);
+    expect(mailboxDraftDirty(saved, SETTINGS)).toBe(false);
+    expect(mailboxDraftDirty({ ...saved, customText: `
+${saved.customText}
+` }, SETTINGS)).toBe(
+      false,
+    );
+    expect(mailboxDraftDirty({ ...saved, customText: "{}" }, SETTINGS)).toBe(true);
+    expect(mailboxDraftDirty({ ...saved, choice: "this_device" }, SETTINGS)).toBe(true);
+    // Another choice's route text is not what it applies.
+    const operator = { ...SETTINGS, choice: "operator" as const };
+    expect(mailboxDraftDirty({ choice: "operator", customText: "{}" }, operator)).toBe(false);
   });
 });
 

@@ -219,6 +219,9 @@ export const voiceMessages = {
   modifierMeta: "Win",
   keyName: (code: string, fallback: string): string => {
     switch (code) {
+      // The key's symbol differs by layout, and a lone backtick is hard to read.
+      case "Backquote":
+        return "Key below Esc";
       case "Space":
         return "Space";
       case "Enter":

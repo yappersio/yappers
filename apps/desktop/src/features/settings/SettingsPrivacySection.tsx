@@ -1,3 +1,5 @@
+import { Globe, KeyRound, RotateCcw, Users } from "lucide-react";
+
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { DeadhandGroups } from "../deadhand/DeadhandGroups";
@@ -31,13 +33,16 @@ export function SettingsPrivacySection({ accountId }: { accountId: string }) {
       <div data-scope="settings-page" data-part="callout-list"
         className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-callout-list"
       >
-        <HubCallout tone="info" title={text.privacyRootTitle}>
+        <HubCallout tone="info" icon={<Globe size={17} />} title={text.privacyAddressTitle}>
+          {text.privacyAddress}
+        </HubCallout>
+        <HubCallout tone="info" icon={<KeyRound size={17} />} title={text.privacyRootTitle}>
           {text.privacyRoot}
         </HubCallout>
-        <HubCallout tone="info" title={text.privacyRestoreTitle}>
+        <HubCallout tone="info" icon={<RotateCcw size={17} />} title={text.privacyRestoreTitle}>
           {text.privacyRestore}
         </HubCallout>
-        <HubCallout tone="info" title={text.privacyRelationshipTitle}>
+        <HubCallout tone="info" icon={<Users size={17} />} title={text.privacyRelationshipTitle}>
           {text.privacyRelationship}
         </HubCallout>
       </div>

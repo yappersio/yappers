@@ -65,6 +65,7 @@ function render({
         onDraft={() => {}}
         onTest={() => {}}
         onApply={() => {}}
+        onDiscard={() => {}}
       />
     </I18nProvider>,
   );

@@ -110,7 +110,7 @@ describe("the presence settings group", () => {
       </I18nProvider>,
     );
     expect(html.indexOf("Presence &amp; typing")).toBeGreaterThan(-1);
-    expect(html.indexOf("Presence &amp; typing")).toBeLessThan(html.indexOf("Root seed"));
+    expect(html.indexOf("Presence &amp; typing")).toBeLessThan(html.indexOf("Your IP address"));
     expect(html).toContain("Identity &amp; privacy");
   });
 });
