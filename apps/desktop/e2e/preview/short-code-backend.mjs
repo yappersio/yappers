@@ -4,6 +4,8 @@
 // does. A code for one person makes a real invite of the Space (`space.invites`, as
 // `scoped_create_invite_link` does) and is listed only while that invite stands, as the backend
 // forgets the code of a cancelled invite. A join-link code needs the Space's policy to allow links.
+// In the `network-starting` world (C27) the network never comes up, so every code that needs it is
+// refused as the backend refuses it before the network runs.
 
 import { refuse } from "./scoped-context.mjs";
 import { previewInvite } from "./scoped-spaces.mjs";
@@ -51,6 +53,7 @@ export function shortCodeHandlers(context) {
       return { accountId: context.localAccountId(), code: friendCode };
     },
     friend_short_code() {
+      if (context.world.networkStarting) refuse("friend_network_unavailable");
       friendCode ??= "4XH2K-9MQ7R";
       return { code: friendCode };
     },
@@ -59,6 +62,7 @@ export function shortCodeHandlers(context) {
       return { code: friendCode };
     },
     create_space_short_code(args) {
+      if (context.world.networkStarting) refuse("scoped_network_unavailable");
       const space = context.memberSpace(args.spaceId);
       context.requirePermission(space, "invite");
       if (live(space).length >= MAX_CODES) refuse("space_codes_full");

@@ -400,6 +400,7 @@
 
 .hub-scope-invite-code.hub-part-loading {
   justify-content: center;
+  align-items: center;
 }
 
 .hub-scope-invite-code.hub-part-card {

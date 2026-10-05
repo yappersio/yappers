@@ -86,6 +86,7 @@
 
 .hub-scope-short-code.hub-part-loading {
   justify-content: center;
+  align-items: center;
 }
 
 .hub-scope-short-code.hub-part-qr-dialog {

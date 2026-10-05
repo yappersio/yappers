@@ -1,9 +1,20 @@
-import { useLayoutEffect, useMemo, useReducer, useRef, useSyncExternalStore, type RefObject } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useSyncExternalStore,
+  type RefObject,
+} from "react";
 import { useNavigate } from "react-router";
 
 import { buildSpaceRoute, productLocationState } from "../../app/router/routeDescriptors";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
+import { NetworkLoader } from "../../shared/network/NetworkLoader";
+import type { NetworkPhase } from "../../shared/network/networkPhase";
+import { useNetworkPhase } from "../../shared/network/useNetworkPhase";
 import { HubFormDialog, type FormSubmitResult } from "../../shared/ui/overlay/HubFormDialog";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
@@ -136,7 +147,8 @@ export async function attemptScopedJoin(
  * next redemption joins), and opens the Space once it joins; while the
  * request still waits, the dialog says so, and Close leaves it. An empty
  * field and a code's own failures sit in the field's own line, every other
- * error in the feedback slot.
+ * error in the feedback slot. While the network starts, the preview of a code
+ * waiting for it is the look's `NetworkLoader` (C27), read again once it runs.
  */
 export function ScopedJoinWithLinkDialog({
   accountId,
@@ -175,6 +187,16 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
     return () => query.stop();
   }, [query]);
   const close = () => { query.stop(); onClose(); };
+  // A preview that failed while the network started is read again once it runs.
+  const network = useNetworkPhase();
+  const wasConnecting = useRef(network === "connecting");
+  useEffect(() => {
+    const was = wasConnecting.current;
+    wasConnecting.current = network === "connecting";
+    if (was && network !== "connecting" && query.getSnapshot().phase === "failed") {
+      void query.refresh();
+    }
+  }, [network, query]);
   const answer = preview.answer;
   const canSubmit = state.pending || (preview.phase === "ready" && answer !== null &&
     (answer.status === "alreadyMember" ||
@@ -187,6 +209,7 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
       dirty={!state.pending && (state.link !== start || state.displayName.length > 0)}
       linkRef={linkRef}
       preview={preview}
+      network={network}
       onRetry={() => void query.refresh()}
       submitDisabled={!canSubmit}
       submitLabel={!state.pending && answer?.status === "alreadyMember" ? messages.messageBody.invite.open : undefined}
@@ -245,6 +268,7 @@ export function ScopedJoinDialogView({
   onClose,
   portal,
   preview,
+  network = "ready",
   onRetry,
   submitDisabled,
   submitLabel,
@@ -260,6 +284,8 @@ export function ScopedJoinDialogView({
   /** `false`: a static specimen (markup tests), rendered in place, not modal. */
   portal?: boolean;
   preview?: JoinPreviewState;
+  /** While the network starts, a preview that waits for it (or failed for it) is the loader. */
+  network?: NetworkPhase;
   onRetry?(): void;
   submitDisabled?: boolean;
   submitLabel?: string;
@@ -323,7 +349,15 @@ export function ScopedJoinDialogView({
               }}
             />
           </HubField>
-          {preview !== undefined && <ScopedJoinPreviewView preview={preview} onRetry={onRetry ?? (() => undefined)} />}
+          {preview !== undefined &&
+            (network === "connecting" && (preview.phase === "loading" || preview.phase === "failed") ? (
+              <NetworkLoader
+                label={messages.shortCodes.connecting}
+                caption={messages.shortCodes.connecting}
+              />
+            ) : (
+              <ScopedJoinPreviewView preview={preview} onRetry={onRetry ?? (() => undefined)} />
+            ))}
           <HubField
             label={text.joinDisplayNameLabel}
             description={text.joinDisplayNameHint}

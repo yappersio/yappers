@@ -56,6 +56,7 @@ export const PREVIEW_SCENARIOS = {
   error: "Like default, but scoped reads fail with typed error codes",
   onboarding: "No account yet: the onboarding flow",
   offline: "Like default, with the network down and the mailbox degraded",
+  "network-starting": "Like default, with the network still starting: short codes wait for it",
   startup: "The app snapshot never answers: the startup screen",
   "syncing-space": "Like default, with two placeholder Spaces still syncing from another device",
   "link-map-mixed": "Like default, with Tokyo Crew's presence scripted: three direct sessions, one relayed, one member online without one",
@@ -121,6 +122,7 @@ const SYNCING_PLACEHOLDERS = [
 function readySnapshot({
   empty,
   offline,
+  networkStarting = false,
   contactsOverride = null,
   devicesOverride = null,
   displayNameOverride = null,
@@ -134,7 +136,7 @@ function readySnapshot({
       schemaVersion: 20,
       supportedSchemaVersion: 20,
       contentStorageDegraded: false,
-      network: { state: offline ? "error" : "ready" },
+      network: { state: offline ? "error" : networkStarting ? "starting" : "ready" },
       mailbox: { state: offline ? "degraded" : "ready" },
     },
     account: {
@@ -249,6 +251,7 @@ function directMessagesFor(empty, scenario) {
 export function buildPreviewWorld(scenario, options = {}) {
   const empty = scenario === "empty" || scenario === "onboarding";
   const offline = scenario === "offline";
+  const networkStarting = scenario === "network-starting";
   const onboarding = scenario === "onboarding";
   const mockup = mockupExperienceFor(scenario);
   const baseSpecs =
@@ -391,6 +394,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     error: spacesRoute("tokyo", "general"),
     empty: "/spaces",
     "syncing-space": "/spaces",
+    "network-starting": "/home",
   };
   return {
     scenario,
@@ -399,6 +403,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     holdSnapshot: scenario === "startup",
     handoffMode: onboarding ? "play" : "skip",
     offline,
+    networkStarting,
     failures: scenario === "error" ? { ...SCOPED_READ_FAILURES } : {},
     localKey: LOCAL_KEY,
     snapshot: onboarding
@@ -406,6 +411,7 @@ export function buildPreviewWorld(scenario, options = {}) {
       : readySnapshot({
           empty,
           offline,
+          networkStarting,
           contactsOverride:
             mockup?.contacts ?? (scenario === "link-map-crowd" ? [...previewContacts(), ...FIFTY_CONTACTS] : null),
           devicesOverride: mockup !== null ? [] : null,

@@ -92,6 +92,8 @@ export function linkPreviewHandlers(context) {
       if (typeof args.linkOrCode !== "string" || args.linkOrCode.length === 0) {
         throw { code: "scoped_invalid_input" };
       }
+      // The `network-starting` world (C27): nothing is read before the network runs.
+      if (context.world?.networkStarting) throw { code: "scoped_network_unavailable" };
       const answer = joinPreview(args.linkOrCode);
       return args.linkOrCode.toUpperCase().includes("SLOW") ? later(answer, SLOW_MS) : answer;
     },

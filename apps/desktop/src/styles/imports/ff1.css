@@ -1,5 +1,7 @@
 /*
- * FF1 import manifest (design-system 2.5): short codes, the friend code and the code fields.
+ * FF1 import manifest (design-system 2.5): short codes, the friend code and the code fields,
+ * and the network loader they wait behind (C27).
  * The package has no pre-existing stylesheets.
  */
 @import url("../features/short-codes.css") layer(hub.features);
+@import url("../components/network-loader.css") layer(hub.components);

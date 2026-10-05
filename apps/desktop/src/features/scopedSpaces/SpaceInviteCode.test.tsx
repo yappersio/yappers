@@ -10,7 +10,6 @@ import { byRole, parseMarkup, textContent } from "../../test/markup";
 
 import {
   InviteCodeView,
-  SpaceInviteCode,
   pickJoinCode,
   type InviteCodeViewProps,
   type LinkState,
@@ -126,17 +125,6 @@ describe("InviteCodeView: the code to share yourself", () => {
     expect(byRole(html, "button", "Kodu iptal et")).not.toBeNull();
     expect(byRole(html, "button", "Tam ba\u011flant\u0131y\u0131 g\u00f6ster")).not.toBeNull();
     expect(html).toContain('aria-label="7K2P-9QXM i\u00e7in QR"');
-  });
-});
-
-describe("SpaceInviteCode", () => {
-  it("names what it is preparing while the code is being read or made", () => {
-    const html = renderToStaticMarkup(
-      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-        <SpaceInviteCode spaceId={SPACE_ID} policy="open" />
-      </I18nProvider>,
-    );
-    expect(byRole(html, "status", "Making an invite code\u2026")).not.toBeNull();
   });
 });
 

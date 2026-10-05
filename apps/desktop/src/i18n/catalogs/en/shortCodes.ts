@@ -30,6 +30,7 @@ export const shortCodesMessages = {
   friendCodeDetail: "Anyone with this code can send you a friend request.",
   friendCodePreparing: "Preparing your friend code…",
   friendCodeRetry: "Try again",
+  connecting: "Connecting…",
   friendCodeQrTitle: "Friend code QR",
   friendCodeQrDetail: "Share this QR only with people you want to hear from.",
   copyCode: "Copy code",

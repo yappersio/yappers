@@ -72,6 +72,7 @@ place in a label).
 | `error` | As `default`, but scoped reads fail with typed codes (the Space list answers). |
 | `onboarding` | No account yet: the onboarding flow, with the hand-off animation. |
 | `offline` | Network down, mailbox degraded: sends stay "sent", voice and fetches fail. |
+| `network-starting` | As `default`, with the network still starting (it never comes up): the friend code and Space codes show the look's network loader. Opens `/home`. |
 | `startup` | The app snapshot never answers: the startup screen. |
 | `syncing-space` | As `default`, plus two placeholder Spaces still syncing from another device (`ScopedSpaceListResponse.syncing`): one still connecting, one that has waited long enough to say so. |
 | `link-map-mixed` | As `default`, with Tokyo Crew's presence scripted (`fixtures/link-maps.mjs`): three direct sessions (37, 15 and 78 ms), one relayed (140 ms), one member online without a session, one offline. Opens `#general`. |
