@@ -320,12 +320,15 @@ impl LiveTransport {
     ) -> Option<RingSession> {
         let prepared = match prepare_ring(
             app,
+            &self.endpoint,
             self.account_id,
             Arc::clone(&self.device),
             call_id,
             peer_account_id,
             &entry,
-        ) {
+        )
+        .await
+        {
             Ok(prepared) => prepared,
             Err(error) => {
                 tracing::debug!(?error, "dm call: a ring was not prepared");
@@ -527,6 +530,17 @@ impl DmCallUseCases {
         DmCallNetwork {
             app: Arc::downgrade(&self.app),
             attachment,
+        }
+    }
+
+    /// The endpoint the attached account network rings from, which a ring's
+    /// admission refreshes a contact's authority over; `None` while no
+    /// account network is attached.
+    pub(crate) fn network_endpoint(&self) -> Option<IrohEndpoint> {
+        let state = self.runtime().state();
+        match state.transport.as_ref().map(|(_, transport)| &**transport) {
+            Some(DmCallTransport::Live(live)) => Some(live.endpoint.clone()),
+            _ => None,
         }
     }
 

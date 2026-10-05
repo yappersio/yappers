@@ -839,7 +839,9 @@ fn record_space_entry(
         SpaceMailboxEntryDisposition::Staged => {
             report.space_entries_staged = report.space_entries_staged.saturating_add(1);
         }
-        SpaceMailboxEntryDisposition::Undeliverable | SpaceMailboxEntryDisposition::Retry => {
+        SpaceMailboxEntryDisposition::Undeliverable
+        | SpaceMailboxEntryDisposition::Retry
+        | SpaceMailboxEntryDisposition::Deferred => {
             report.rejected = report.rejected.saturating_add(1);
         }
         SpaceMailboxEntryDisposition::Held | SpaceMailboxEntryDisposition::Gone => {}

@@ -1,0 +1,306 @@
+//! Bug 2026-10-05 (offline sibling), F5: a DM call ring whose authority the
+//! callee holds stale is admitted once a refresh brings that side up to
+//! date, and refused when current authority still refuses it or the ring's
+//! admission window ends first. Two accounts, each in its own data
+//! directory, that accepted each other (the C20 fixture); the refreshes are
+//! the app's own local one or a scripted one standing in for the network.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use hub_core::governance::{GovernanceRefs, RootGovernanceEnvelope};
+use hub_net::IrohSecretKey;
+
+use super::*;
+use crate::account_network_runtime::c20_regression_tests::{Identity, Seeded, accept_pair, clock};
+
+/// A refresh that counts its calls: the local one rebuilds the callee's own
+/// authority and view as the app's does, the peer one runs `on_peer`, which
+/// stands in for the network.
+struct ScriptedRefresh<'a, F> {
+    callee: &'a Identity,
+    on_peer: F,
+    local: AtomicUsize,
+    peer: AtomicUsize,
+}
+
+impl<'a, F: Fn() + Sync> ScriptedRefresh<'a, F> {
+    const fn new(callee: &'a Identity, on_peer: F) -> Self {
+        Self {
+            callee,
+            on_peer,
+            local: AtomicUsize::new(0),
+            peer: AtomicUsize::new(0),
+        }
+    }
+
+    fn local_refreshes(&self) -> usize {
+        self.local.load(Ordering::SeqCst)
+    }
+
+    fn peer_refreshes(&self) -> usize {
+        self.peer.load(Ordering::SeqCst)
+    }
+}
+
+impl<F: Fn() + Sync> RingAuthorityRefresh for ScriptedRefresh<'_, F> {
+    fn refresh_local(&self) -> impl Future<Output = ()> + Send {
+        self.local.fetch_add(1, Ordering::SeqCst);
+        refresh_local_authority(&self.callee.app, self.callee.root.account_id());
+        std::future::ready(())
+    }
+
+    fn refresh_peer(&self, _peer: RingPeer) -> impl Future<Output = ()> + Send {
+        self.peer.fetch_add(1, Ordering::SeqCst);
+        (self.on_peer)();
+        std::future::ready(())
+    }
+}
+
+fn identity(label: &str, marker: u8) -> Identity {
+    let device = DeviceKeyBundle::generate(1, &mut Seeded::new(&format!("{label}-device")))
+        .expect("generate the device");
+    Identity::new(
+        label,
+        Arc::new(device),
+        IrohSecretKey::from_bytes(&[marker; 32]),
+    )
+}
+
+/// A caller and a callee that accepted each other, each holding the other's
+/// current card.
+fn contacts(label: &str, marker: u8) -> (Identity, Identity) {
+    let caller = identity(&format!("{label}-caller"), marker);
+    let callee = identity(&format!("{label}-callee"), marker + 1);
+    let callee_card = callee.card(&callee.device, callee.endpoint(), None);
+    accept_pair(&caller, &callee, &callee_card);
+    import_card(&caller, &callee);
+    import_card(&callee, &caller);
+    (caller, callee)
+}
+
+/// `holder` imports `account`'s card as `account`'s governance stands now.
+fn import_card(holder: &Identity, account: &Identity) {
+    holder
+        .app
+        .import_contact_hub_card(
+            holder.root.account_id(),
+            &account.card(&account.device, account.endpoint(), None),
+        )
+        .expect("import the current card");
+}
+
+/// `account`'s root authorizes `device`, its next governance record.
+fn authorize(account: &Identity, device: &DeviceKeyBundle, marker: u8) -> RootGovernanceEnvelope {
+    let current = account.authority();
+    let manifest = &current.manifest().id_body;
+    account
+        .root
+        .authorize_device(
+            device,
+            IrohEndpointId::from_bytes([marker; 32]),
+            manifest.mailbox_inbox_id,
+            GovernanceRefs::new(manifest.governance_heads.as_slice().to_vec()).unwrap(),
+            1,
+        )
+        .expect("authorize the device")
+}
+
+fn device(label: &str) -> Arc<DeviceKeyBundle> {
+    Arc::new(DeviceKeyBundle::generate(1, &mut Seeded::new(label)).expect("generate the device"))
+}
+
+/// The parameters `caller`'s `device` rings `callee`'s device with, stamped
+/// at `accepted_at_ms`, as the caller derives them from what it holds now.
+fn ring_from(
+    caller: &Identity,
+    device: &DeviceKeyBundle,
+    callee: &Identity,
+    accepted_at_ms: u64,
+) -> AudioSessionParameters {
+    let Ok(snapshot) = load_ring_snapshot(
+        &caller.app,
+        caller.root.account_id(),
+        device,
+        callee.root.account_id(),
+        (callee.device.device_id(), callee.device.generation()),
+    ) else {
+        panic!("the caller holds the ring's authority");
+    };
+    let secret = AudioAdmissionSecret::from_bytes([31; 32]);
+    ring_parameters(
+        snapshot.local(),
+        snapshot.peer(),
+        RingTerms {
+            call_id: AudioSessionId::from_bytes([32; 16]),
+            offer_packet_id: PacketId::from_bytes([33; 32]),
+            admission_capability_id: derive_audio_admission_capability_id(&secret),
+            transport_epoch: 7,
+            accepted_at_ms,
+        },
+    )
+    .expect("the ring's deadline fits")
+}
+
+/// The callee's single check, without refreshing.
+fn admits_now(callee: &Identity, parameters: AudioSessionParameters) -> bool {
+    admit_ring(
+        &callee.app,
+        callee.root.account_id(),
+        &callee.device,
+        parameters,
+    )
+    .is_ok()
+}
+
+async fn admit(
+    callee: &Identity,
+    parameters: AudioSessionParameters,
+    refresh: &impl RingAuthorityRefresh,
+) -> Result<RingSnapshot, AudioHandshakeError> {
+    admit_ring_refreshing(
+        &callee.app,
+        callee.root.account_id(),
+        &callee.device,
+        parameters,
+        refresh,
+    )
+    .await
+}
+
+/// The callee's own governance moved on -- a sibling paired, as account
+/// sync leaves it -- without its authority or account view rebuilt, while
+/// the caller already rings against the callee's new manifest. The callee
+/// refuses at first, then admits once its own refresh rebuilt both.
+#[tokio::test]
+async fn offline_sibling_a_callee_with_a_stale_own_view_admits_after_the_refresh() {
+    let (caller, callee) = contacts("offline-sibling-ring-own", 201);
+    let sibling = device("offline-sibling-ring-own-sibling");
+    let paired = authorize(&callee, &sibling, 205);
+    callee
+        .app
+        .store()
+        .governance()
+        .append(&paired, paired.unsigned.id_body.parents.as_slice())
+        .expect("store the sibling's pairing");
+    import_card(&caller, &callee);
+    let parameters = ring_from(&caller, &caller.device, &callee, clock());
+    assert!(!admits_now(&callee, parameters), "the own view is stale");
+
+    let refresh = ScriptedRefresh::new(&callee, || {});
+    let admitted = admit(&callee, parameters, &refresh).await;
+    assert!(admitted.is_ok(), "{:?}", admitted.err());
+    assert_eq!(refresh.local_refreshes(), 1);
+    assert_eq!(refresh.peer_refreshes(), 0);
+}
+
+/// The callee learned the caller's newer governance but not its card, so
+/// the caller's destination does not match its authority. The callee
+/// refreshes the caller's side once and admits.
+#[tokio::test]
+async fn offline_sibling_a_caller_destination_needing_refresh_admits_after_the_contact_refresh() {
+    let (caller, callee) = contacts("offline-sibling-ring-peer", 211);
+    let sibling = device("offline-sibling-ring-peer-sibling");
+    caller.append(&authorize(&caller, &sibling, 215));
+    callee
+        .app
+        .store()
+        .peer_governance()
+        .merge_verified_closure(
+            callee.root.account_id(),
+            caller.root.account_id(),
+            caller.authority().operations(),
+        )
+        .expect("merge the caller's governance");
+    let parameters = ring_from(&caller, &caller.device, &callee, clock());
+    assert!(
+        !admits_now(&callee, parameters),
+        "the caller's destination needs a refresh"
+    );
+
+    let refresh = ScriptedRefresh::new(&callee, || import_card(&callee, &caller));
+    let admitted = admit(&callee, parameters, &refresh).await;
+    assert!(admitted.is_ok(), "{:?}", admitted.err());
+    assert_eq!(refresh.peer_refreshes(), 1);
+    assert_eq!(refresh.local_refreshes(), 0);
+}
+
+/// A ring from a caller device its account revoked since stays refused:
+/// the refresh changes nothing, and admission gives up at the window's end.
+#[tokio::test(start_paused = true)]
+async fn offline_sibling_a_revoked_caller_device_is_still_refused() {
+    let (caller, callee) = contacts("offline-sibling-ring-revoked", 221);
+    let second = device("offline-sibling-ring-revoked-second");
+    let paired = authorize(&caller, &second, 225);
+    caller.append(&paired);
+    import_card(&callee, &caller);
+    let parameters = ring_from(&caller, &second, &callee, clock());
+    let revoked = caller
+        .root
+        .revoke_device(
+            second.device_id(),
+            second.generation(),
+            0,
+            None,
+            GovernanceRefs::new(vec![paired.unsigned.governance_op_id]).unwrap(),
+            2,
+        )
+        .expect("revoke the second device");
+    caller.append(&revoked);
+    import_card(&callee, &caller);
+
+    let refresh = ScriptedRefresh::new(&callee, || import_card(&callee, &caller));
+    let started = Instant::now();
+    let refused = admit(&callee, parameters, &refresh).await;
+    assert!(refused.is_err(), "a revoked device never rings");
+    assert_eq!(refresh.peer_refreshes(), 1, "one refresh per stale side");
+    assert_eq!(refresh.local_refreshes(), 0);
+    assert!(started.elapsed() <= Duration::from_millis(RING_REFRESH_WINDOW_MS));
+}
+
+/// A ring near the end of its admission window retries only until that
+/// window ends, not for the whole retry window.
+#[tokio::test(start_paused = true)]
+async fn offline_sibling_the_retry_never_outlasts_the_ring() {
+    let now = clock();
+    assert_eq!(
+        ring_retry_deadline_ms(now, now),
+        now + RING_REFRESH_WINDOW_MS
+    );
+    assert_eq!(
+        ring_retry_deadline_ms(now, now - ALLOWED_CLOCK_SKEW_MS + 2_000),
+        now + 2_000
+    );
+
+    let (caller, callee) = contacts("offline-sibling-ring-expiry", 231);
+    let sibling = device("offline-sibling-ring-expiry-sibling");
+    caller.append(&authorize(&caller, &sibling, 235));
+    callee
+        .app
+        .store()
+        .peer_governance()
+        .merge_verified_closure(
+            callee.root.account_id(),
+            caller.root.account_id(),
+            caller.authority().operations(),
+        )
+        .expect("merge the caller's governance");
+    let window_left_ms = 2_000;
+    let parameters = ring_from(
+        &caller,
+        &caller.device,
+        &callee,
+        clock() - ALLOWED_CLOCK_SKEW_MS + window_left_ms,
+    );
+
+    // The refresh never brings the caller's card, so every check fails.
+    let refresh = ScriptedRefresh::new(&callee, || {});
+    let started = Instant::now();
+    let refused = admit(&callee, parameters, &refresh).await;
+    assert!(refused.is_err());
+    assert_eq!(refresh.peer_refreshes(), 1);
+    assert!(
+        started.elapsed() <= Duration::from_millis(window_left_ms),
+        "retried for {:?}",
+        started.elapsed()
+    );
+}

@@ -1388,6 +1388,27 @@ impl GovernanceState {
             .unwrap_or_default()
     }
 
+    /// Every effective loss that takes something of `account_id`'s standing
+    /// in `channel_id`, ascending by id: an access revocation in that
+    /// channel, or a loss bound to no one channel -- a denial, a role or
+    /// Admin removal, a device loss, an ownership transfer.
+    pub fn channel_losses_of(
+        &self,
+        account_id: AccountId,
+        channel_id: RoomChannelId,
+    ) -> impl Iterator<Item = RoomOperationId> + '_ {
+        self.takes
+            .iter()
+            .filter(move |(_, takes)| {
+                takes.channel.is_none_or(|channel| channel == channel_id)
+                    && takes
+                        .accounts
+                        .get(&account_id)
+                        .is_some_and(|taken| !taken.is_empty())
+            })
+            .map(|(loss_id, _)| *loss_id)
+    }
+
     /// The account's current permission mask: every assignable bit for the
     /// owner and an Admin, else the default mask with its roles' masks.
     #[must_use]

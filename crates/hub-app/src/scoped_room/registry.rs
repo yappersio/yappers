@@ -484,6 +484,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// ADR 0055 plan slice S34f: the introductions use cases ask of this
     /// app's session runtimes; see [`Self::introductions`].
     introductions: super::session_runtime::ScopedIntroductions,
+    /// The Space mailbox entries this device deferred while its state may be
+    /// behind their author's; see [`Self::mailbox_deferrals`].
+    mailbox_deferrals: super::mailbox_ingress::MailboxDeferrals,
     /// Plan slice V4 (ADR 0055 owner decision 45): who is in which voice
     /// channel, in memory only; see [`Self::voice_presence`].
     voice_presence: super::voice_presence::ScopedVoicePresence,
@@ -1322,6 +1325,13 @@ impl ScopedRoomRuntime {
     /// channel (see `super::session_runtime::ScopedIntroductions`).
     pub(super) const fn introductions(&self) -> &super::session_runtime::ScopedIntroductions {
         &self.introductions
+    }
+
+    /// The Space mailbox entries this device deferred, each held back from
+    /// another check until its pause ends (see `super::mailbox_ingress`'s
+    /// "Local state behind").
+    pub(super) const fn mailbox_deferrals(&self) -> &super::mailbox_ingress::MailboxDeferrals {
+        &self.mailbox_deferrals
     }
 
     /// Plan slice V4: this app's voice presence -- every voice state it holds

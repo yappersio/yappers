@@ -263,11 +263,13 @@ impl AudioSessionResponderAuth for AudioSessionResponderAuthService {
         if self.is_ring(initiator.parameters.context.session_id)? {
             let (responder, attempt) = ring_admission::ring_responder(
                 Arc::clone(&self.app),
+                self.app.dm_calls().network_endpoint(),
                 self.local_account_id,
                 Arc::clone(&self.local_device),
                 peer,
                 initiator,
-            )?;
+            )
+            .await?;
             return Ok(PreparedAudioResponder::new(responder, attempt));
         }
         let snapshot = load_snapshot(
@@ -502,7 +504,7 @@ impl HubAudioAuthority {
                         self.peer_device.device_generation,
                     ),
                 )
-                .map_err(authority_error)?;
+                .map_err(|failed| authority_error(failed.error))?;
                 if !current.keeps_peer_device(&self.peer_device) {
                     return Err(AudioAuthorityError::Changed);
                 }

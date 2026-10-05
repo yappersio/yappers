@@ -2470,4 +2470,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod c20_regression_tests;
+pub(crate) mod c20_regression_tests;
