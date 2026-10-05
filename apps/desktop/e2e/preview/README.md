@@ -86,7 +86,9 @@ place in a label).
 | `screen-share-away` | As `default`, with Aiko sharing her screen in Tokyo Crew's Lounge: the LIVE badge in the channel list's voice rows, one click to watch. Opens `#general`. |
 | `screen-share-voice` | As `voice-connected`, with Aiko sharing her screen in the Lounge: LIVE tiles with Watch, the stream stage, and this device's own share to try (Share screen, the Go Live modal). Opens the Lounge. |
 | `screen-share-privacy` | As `voice-connected`, in privacy mode: the Go Live modal offers 720p and 1080p at 30 fps at most and says fewer viewers are fed directly. Opens the Lounge. |
-| `screen-share-unsupported` | As `voice-connected`, on a device that cannot capture the screen (`webviewCapture` false): no Share screen button anywhere, Aiko's stream still watchable. Opens the Lounge. |
+| `screen-share-unsupported` | As `voice-connected`, on a device that cannot capture the screen (`capture` is `none`): no Share screen button anywhere, Aiko's stream still watchable. Opens the Lounge. |
+| `screen-share-native` | As `screen-share-voice`, on a Mac (`capture` is `native`, SS8): Go live asks the backend to show the system's picker and capture natively, which the preview answers at once; the live panel has no local preview. Opens the Lounge. |
+| `screen-share-native-denied` | As `screen-share-native`, with Screen Recording not allowed: Go live is refused with `screen_share_capture_denied`, and the modal says where to allow it, with Open Settings. Opens the Lounge. |
 | `screen-share-dm` | As `dm-call-in-call`, with Aiko sharing her screen in the call: the DM call view shows "Aiko is sharing their screen" with Watch. |
 | `message-body` | As `default`, with a `#message-lab` channel added to Tokyo Crew and Aiko's conversation replaced (`fixtures/message-body.mjs`): every kind of message text (markup, code blocks, spoilers, quotes, links, an IDN look-alike and a user name in an address, images, a YouTube card, a video card, Space invitation cards in every state, mentions) and replies in every state. Opens `#message-lab`. |
 
@@ -139,7 +141,8 @@ readable label, so the same screen renders the same way on every run.
 - **Screen sharing** (`fixtures/screen-share.mjs`, driven by `screen-share-backend.mjs`; T13): who
   is live in which voice channel (Aiko, in the Lounge), the people who join this device's own share
   one after the other, privacy mode, a device that cannot capture, and the friend whose share a DM
-  call carries. Only the five `screen-share-*` worlds carry a script.
+  call carries, and a Mac's native capture, allowed or not. Only the seven `screen-share-*` worlds
+  carry a script.
 - **Message lab** (`fixtures/message-body.mjs`; test round 1, wave 4): only the `message-body` world
   has it. Tokyo Crew's `#message-lab` holds a message of every kind of text the message body
   draws, and Aiko's conversation is replaced by one with the same kinds (formatting, code, a quote,

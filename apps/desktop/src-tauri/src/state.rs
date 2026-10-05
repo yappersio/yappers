@@ -184,6 +184,8 @@ pub use screen_share::{
     ScreenShareStateResponse, ScreenShareStreamersResponse, ShareSettingsInput, SharerEventDto,
     StreamPeerDto,
 };
+#[cfg(target_os = "macos")]
+pub use screen_share::{NativeShareInput, NativeUpdateInput};
 pub use short_codes::{
     CurrentFriendShortCodeResponse, FriendShortCodeResponse, ResolvedShortCodeResponse,
     RevokeSpaceShortCodeResponse, SpaceShortCodeDto, SpaceShortCodesResponse,

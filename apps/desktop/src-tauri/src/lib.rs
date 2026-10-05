@@ -15,6 +15,7 @@ mod latency_trace;
 mod link_image;
 mod link_metadata;
 mod link_preview_commands;
+mod link_video_window;
 mod log_capture;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod log_redaction;
@@ -34,6 +35,8 @@ mod scoped_settings_commands;
 mod scoped_voice_commands;
 mod scoped_word_filter_commands;
 mod screen_share_commands;
+#[cfg(target_os = "macos")]
+mod screen_share_native_commands;
 mod short_code_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod single_instance;
@@ -312,6 +315,16 @@ pub fn run() {
             screen_share_commands::screen_share_report_decoder,
             screen_share_commands::screen_share_ack_frames,
             screen_share_commands::screen_share_unwatch,
+            #[cfg(target_os = "macos")]
+            screen_share_native_commands::screen_share_start_native,
+            #[cfg(target_os = "macos")]
+            screen_share_native_commands::screen_share_change_source_native,
+            #[cfg(target_os = "macos")]
+            screen_share_native_commands::screen_share_cancel_pick_native,
+            #[cfg(target_os = "macos")]
+            screen_share_native_commands::screen_share_update_native,
+            #[cfg(target_os = "macos")]
+            screen_share_native_commands::screen_share_open_capture_settings,
             dm_attachment_commands::pick_dm_attachments,
             dm_attachment_commands::discard_dm_attachment_selection,
             dm_attachment_commands::remove_dm_attachment_selection_file,
@@ -344,7 +357,12 @@ pub fn run() {
             link_preview_commands::scoped_preview_join,
             link_preview_commands::fetch_link_image,
             link_preview_commands::fetch_link_metadata,
-            link_preview_commands::fetch_link_media
+            link_preview_commands::fetch_link_media,
+            link_video_window::link_video_window_supported,
+            #[cfg(target_os = "macos")]
+            link_video_window::macos::link_video_open,
+            #[cfg(target_os = "macos")]
+            link_video_window::macos::link_video_close
         ])
         // The files the operating system drops on the window are the only paths a drop may add to
         // a message's files (`state/composer_attachments.rs`): the page cannot name others.

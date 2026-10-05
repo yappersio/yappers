@@ -17,7 +17,8 @@
 //! stops listening ends it too, since nothing would feed it.
 //!
 //! A share with sound ("Include sound", SS7) runs a capture of what the
-//! system plays, less this app's own sound, beside it (`sound.rs`); the
+//! system plays, less this app's own sound, beside it (`sound.rs`: process
+//! loopback on Windows, a Core Audio tap on macOS 14.2 and later); the
 //! capture starts before the share goes live, turns on and off with the
 //! share's settings, and stops with the share, whichever way it ends.
 //!
@@ -41,12 +42,17 @@
 //! ## Capture
 //!
 //! [`CaptureGate`] lets the webview capture only while a user click armed it
-//! (`capture.rs`); `screen_share_commands.rs` hooks it into the webview.
+//! (`capture.rs`); `screen_share_commands.rs` hooks it into the webview. On
+//! macOS the webview never captures: Rust captures the pictures natively
+//! (`native.rs`, SS8) and they reach the share through the same push gate;
+//! the share's sound is the same platform capture a webview's share has.
 //!
 //! ## The app lock
 //!
 //! Locking the app stops the share, its sound capture first, and the watch
 //! ([`DesktopState::screen_share_lock_stop`]), and a locked app starts neither.
+//! On macOS the system picker, if one is open, closes as cancelled and the
+//! native capture stops before hub-app hears of the lock.
 
 use std::{
     path::{Path, PathBuf},
@@ -58,8 +64,8 @@ use std::{
 };
 
 use hub_app::{
-    EncodedVideoFrame, LockStopped, MAX_PEER_GAIN_PERCENT, PeerVolume, PushOutcome, RelaySettings,
-    ScreenShareError, ScreenShareState,
+    EncodedVideoFrame, HubApp, LockStopped, MAX_PEER_GAIN_PERCENT, PeerVolume, PushOutcome,
+    RelaySettings, ScreenShareError, ScreenShareState,
 };
 use hub_net::EndpointMode;
 use serde::{Deserialize, Serialize};
@@ -73,9 +79,12 @@ mod capture;
 mod dto;
 mod forward;
 mod frame;
+#[cfg(target_os = "macos")]
+mod native;
 mod sound;
 
 pub(crate) use capture::CaptureGate;
+use dto::CaptureDto;
 pub use dto::{
     CodecDto, PushOutcomeDto, ScreenShareSettingsResponse, ScreenShareStartedResponse,
     ScreenShareStateResponse, ScreenShareStreamersResponse, ShareSettingsInput, SharerEventDto,
@@ -84,6 +93,8 @@ pub use dto::{
 use forward::{ForwardEnd, FrameAcks, forward_sharer_events, forward_viewer_events};
 pub(crate) use forward::{SharerSink, ViewerMessage, ViewerSink};
 use frame::{Admission, FrameHeader, PushGate};
+#[cfg(target_os = "macos")]
+pub use native::{NativeShareInput, NativeUpdateInput};
 use sound::{SoundCapture, SoundSupport};
 
 /// Where the settings persist, in the data directory.
@@ -118,6 +129,18 @@ pub(crate) enum ScreenShareErrorKind {
     InvalidFrame,
     /// The settings could not be saved.
     SettingsUnavailable,
+    /// This system has no native capture (macOS before 14).
+    #[cfg(target_os = "macos")]
+    CaptureUnavailable,
+    /// The person closed the system's picker, or the app lock did.
+    #[cfg(target_os = "macos")]
+    CaptureCancelled,
+    /// Screen Recording is not allowed for this app.
+    #[cfg(target_os = "macos")]
+    CaptureDenied,
+    /// The native capture did not start, or System Settings did not open.
+    #[cfg(target_os = "macos")]
+    CaptureFailed,
 }
 
 impl ScreenShareErrorKind {
@@ -136,6 +159,14 @@ impl ScreenShareErrorKind {
             Self::SoundUnavailable => "screen_share_sound_unavailable",
             Self::InvalidFrame => "screen_share_invalid_frame",
             Self::SettingsUnavailable => "screen_share_settings_unavailable",
+            #[cfg(target_os = "macos")]
+            Self::CaptureUnavailable => "screen_share_capture_unavailable",
+            #[cfg(target_os = "macos")]
+            Self::CaptureCancelled => "screen_share_capture_cancelled",
+            #[cfg(target_os = "macos")]
+            Self::CaptureDenied => "screen_share_capture_denied",
+            #[cfg(target_os = "macos")]
+            Self::CaptureFailed => "screen_share_capture_failed",
         }
     }
 }
@@ -163,6 +194,40 @@ const fn invalid_frame() -> DesktopStateError {
 
 const fn settings_unavailable() -> DesktopStateError {
     DesktopStateError::ScreenShare(ScreenShareErrorKind::SettingsUnavailable)
+}
+
+/// Hands the share in `slot` one frame, through its push gate, and says what
+/// became of it: a frame the share refused holds back the frames up to the
+/// next keyframe. The webview's frames and the native capture's alike.
+fn push_into(
+    slot: &mut ShareSlot,
+    app: &Arc<HubApp>,
+    header: &FrameHeader,
+    payload: Vec<u8>,
+) -> Result<PushOutcomeDto, DesktopStateError> {
+    match slot.gate.admit(header) {
+        Admission::Stale => Ok(PushOutcomeDto::Stale),
+        Admission::Skip => Ok(PushOutcomeDto::Dropped),
+        Admission::Take => {
+            let frame = EncodedVideoFrame {
+                keyframe: header.keyframe,
+                capture_timestamp_us: header.timestamp_us,
+                codec: header.codec,
+                payload,
+            };
+            match app.screen_share().push_frame(frame) {
+                Ok(PushOutcome::Accepted) => Ok(PushOutcomeDto::Accepted),
+                Ok(PushOutcome::Dropped) => {
+                    slot.gate.refused();
+                    Ok(PushOutcomeDto::Dropped)
+                }
+                Err(error) => {
+                    slot.gate.refused();
+                    Err(map_screen_share_error(error))
+                }
+            }
+        }
+    }
 }
 
 /// The relay settings of a saved "Help relay streams" choice and the network's
@@ -231,10 +296,14 @@ impl StreamVolumeFile {
 }
 
 /// The share this device is live with: the order and the chain of its
-/// pushed frames, and the capture of its sound while it carries sound.
+/// pushed frames, and the capture of its sound while it carries sound -- or,
+/// on macOS, the native capture of its pictures and sound, which stops when
+/// the slot is emptied.
 struct ShareSlot {
     gate: PushGate,
     sound: Option<SoundCapture>,
+    #[cfg(target_os = "macos")]
+    native: Option<native::NativeSlot>,
 }
 
 /// The stream this device watches: the webview's channel, the count of
@@ -256,6 +325,10 @@ pub(super) struct DesktopScreenShare {
     watch: Mutex<Option<WatchSlot>>,
     capture: Arc<CaptureGate>,
     sound: Arc<SoundSupport>,
+    /// The native capture, where the system has one; set once, at the open
+    /// (in the tests, by a test).
+    #[cfg(target_os = "macos")]
+    native: std::sync::OnceLock<native::NativeCapturer>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -275,7 +348,7 @@ impl DesktopScreenShare {
                 ScreenShareSettingsFile::default()
             }
         };
-        Self {
+        let screen = Self {
             path,
             help_relay: AtomicBool::new(settings.help_relay),
             stream_volume: Mutex::new(settings.stream_volume.volume()),
@@ -283,6 +356,27 @@ impl DesktopScreenShare {
             watch: Mutex::new(None),
             capture: Arc::new(CaptureGate::default()),
             sound: Arc::new(SoundSupport::system()),
+            #[cfg(target_os = "macos")]
+            native: native::NativeCapturer::system().map_or_else(Default::default, From::from),
+        };
+        // macOS's probe asks the system's version only: asked at once, the
+        // first Go Live already offers sound.
+        #[cfg(target_os = "macos")]
+        let _ = screen.sound.available();
+        screen
+    }
+
+    /// How this device captures the screen: natively, in the webview behind
+    /// its guard, or not at all.
+    fn capture_kind(&self) -> CaptureDto {
+        #[cfg(target_os = "macos")]
+        if self.native.get().is_some() {
+            return CaptureDto::Native;
+        }
+        if self.capture.webview_capture() {
+            CaptureDto::Webview
+        } else {
+            CaptureDto::None
         }
     }
 
@@ -309,14 +403,17 @@ impl DesktopScreenShare {
     }
 
     /// The share numbered `generation` is over: its slot is emptied, and its
-    /// sound capture stops. Whether it was still held.
+    /// sound capture -- or its native capture -- stops, once the slot's lock
+    /// is let go. Whether it was still held.
     fn finish_share(&self, generation: u64) -> bool {
         let mut share = lock(&self.share);
         if share
             .as_ref()
             .is_some_and(|slot| slot.gate.generation() == generation)
         {
-            *share = None;
+            let finished = share.take();
+            drop(share);
+            drop(finished);
             return true;
         }
         false
@@ -335,19 +432,21 @@ impl DesktopScreenShare {
 }
 
 impl DesktopState {
-    /// The screen share settings, whether this platform's webview can
-    /// capture the screen, and whether this platform can capture the
-    /// system's sound.
+    /// The screen share settings, how this device captures the screen, and
+    /// whether it can capture the system's sound, which the platform's own
+    /// capture does for a webview's capture and a native one alike.
     #[must_use]
     pub fn screen_share_settings(&self) -> ScreenShareSettingsResponse {
         let relay = RelaySettings {
             help_relay: self.screen_share.help_relay(),
             ..self.app.screen_share().relay_settings()
         };
+        let capture = self.screen_share.capture_kind();
+        let stream_audio = self.screen_share.sound.available();
         ScreenShareSettingsResponse::new(
             relay,
-            self.screen_share.capture.webview_capture(),
-            self.screen_share.sound.available(),
+            capture,
+            stream_audio,
             self.screen_share.stream_volume(),
         )
     }
@@ -469,6 +568,8 @@ impl DesktopState {
         *lock(&self.screen_share.share) = Some(ShareSlot {
             gate: PushGate::new(generation),
             sound,
+            #[cfg(target_os = "macos")]
+            native: None,
         });
         let screen = Arc::clone(&self.screen_share);
         let app = Arc::clone(&self.app);
@@ -499,29 +600,7 @@ impl DesktopState {
         let Some(slot) = share.as_mut() else {
             return Ok(PushOutcomeDto::Stale);
         };
-        match slot.gate.admit(&header) {
-            Admission::Stale => Ok(PushOutcomeDto::Stale),
-            Admission::Skip => Ok(PushOutcomeDto::Dropped),
-            Admission::Take => {
-                let frame = EncodedVideoFrame {
-                    keyframe: header.keyframe,
-                    capture_timestamp_us: header.timestamp_us,
-                    codec: header.codec,
-                    payload: payload.to_vec(),
-                };
-                match self.app.screen_share().push_frame(frame) {
-                    Ok(PushOutcome::Accepted) => Ok(PushOutcomeDto::Accepted),
-                    Ok(PushOutcome::Dropped) => {
-                        slot.gate.refused();
-                        Ok(PushOutcomeDto::Dropped)
-                    }
-                    Err(error) => {
-                        slot.gate.refused();
-                        Err(map_screen_share_error(error))
-                    }
-                }
-            }
-        }
+        push_into(slot, &self.app, &header, payload.to_vec())
     }
 
     /// The sharer changed its quality, or what the encoder produces, or
@@ -684,6 +763,8 @@ impl DesktopState {
             .as_mut()
             .and_then(|slot| slot.sound.take());
         drop(sound);
+        #[cfg(target_os = "macos")]
+        self.screen_share.stop_native_capture();
         tokio::time::timeout(LOCK_STOP_TIMEOUT, self.app.screen_share().lock_stop())
             .await
             .unwrap_or_default()

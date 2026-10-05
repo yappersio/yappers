@@ -1,9 +1,14 @@
 import { Lock, Users } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
-import { getScreenShareSettings, type ShareQuality } from "../../bridge/screenShareBridge";
+import {
+  getScreenShareSettings,
+  openScreenRecordingSettings,
+  type ShareQuality,
+} from "../../bridge/screenShareBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubFormDialog, type FormSubmitResult } from "../../shared/ui/overlay/HubFormDialog";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubChoiceCards } from "../../shared/ui/primitive/HubChoiceCards";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 
@@ -82,6 +87,9 @@ export interface GoLiveDialogViewProps {
   loading: boolean;
   /** Going live is under way: the source picker is open. */
   working: boolean;
+  /** macOS refused the capture: where to allow it shows, with a way there. */
+  denied?: boolean;
+  onOpenSettings?(): void;
   onChange(choice: GoLiveChoiceState): void;
   onSubmit(): FormSubmitResult | Promise<FormSubmitResult>;
   onClose(): void;
@@ -105,6 +113,8 @@ export function GoLiveDialogView({
   soundAvailable,
   loading,
   working,
+  denied = false,
+  onOpenSettings,
   onChange,
   onSubmit,
   onClose,
@@ -130,6 +140,15 @@ export function GoLiveDialogView({
           <p data-scope="go-live" data-part="working">
             {text.goLiveWorking}
           </p>
+        ) : denied ? (
+          <div data-scope="go-live" data-part="denied" role="alert">
+            <p data-scope="go-live" data-part="denied-text">
+              {text.captureDenied}
+            </p>
+            <HubButton type="button" variant="secondary" size="sm" onClick={onOpenSettings}>
+              {text.openSettings}
+            </HubButton>
+          </div>
         ) : null
       }
     >
@@ -243,11 +262,13 @@ export function GoLiveDialog({
     sound: true,
   });
   const [working, setWorking] = useState(false);
+  const [denied, setDenied] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     let current = true;
     setHost(null);
+    setDenied(false);
     const settle = (view: HostView) => {
       if (!current) return;
       const offered = offeredPresets(view.capabilities, view.privacyMode);
@@ -284,6 +305,7 @@ export function GoLiveDialog({
       sound: choice.sound,
     });
     setWorking(true);
+    setDenied(false);
     try {
       const result = await shareController.start({
         surface: choice.surface,
@@ -295,6 +317,10 @@ export function GoLiveDialog({
       if (result.ok || result.reason === "busy") {
         onClose();
         return { ok: true };
+      }
+      if (result.reason === "capture_denied") {
+        setDenied(true);
+        return undefined;
       }
       const message = shareFailureText(text, result);
       return message === null ? undefined : { ok: false, message };
@@ -313,6 +339,8 @@ export function GoLiveDialog({
       soundAvailable={host?.streamAudio ?? false}
       loading={host === null}
       working={working}
+      denied={denied}
+      onOpenSettings={() => void openScreenRecordingSettings().catch(() => undefined)}
       onChange={setChoice}
       onSubmit={submit}
       onClose={onClose}

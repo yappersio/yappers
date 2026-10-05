@@ -331,6 +331,20 @@
   color: var(--hub-danger-ink);
 }
 
+[data-scope="go-live"][data-part="denied"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-2);
+}
+
+[data-scope="go-live"][data-part="denied-text"] {
+  flex: 1 1 14rem;
+  margin: 0;
+  color: var(--hub-danger-ink);
+  font: var(--hub-type-caption);
+}
+
 /* ------------------------------------------------------------------------
  * The panel: Share screen, the live section, the stream being watched.
  */
@@ -399,6 +413,10 @@
   grid-template-columns: minmax(0, 6.5rem) minmax(0, 1fr);
   align-items: center;
   gap: var(--hub-space-2);
+}
+
+[data-scope="share-live"][data-part="body"][data-preview="none"] {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 [data-scope="share-live"][data-part="preview"] {

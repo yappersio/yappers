@@ -12,6 +12,10 @@
 //! process loopback (before 10 2004), and every other platform, captures
 //! nothing ([`SystemAudioCapture::probe`] says so), so sound is not offered.
 //!
+//! On macOS 14.2 and later it is a Core Audio process tap of every process
+//! but this one (`tap.rs`), handed on the same way. A macOS before 14.2
+//! captures nothing.
+//!
 //! The capture stops when its handle is stopped or dropped, or when its
 //! sink refuses a frame. A capture that fails once it ran -- the audio
 //! device it follows disabled, unplugged or changed -- is set up again after
@@ -19,10 +23,12 @@
 //! releases every COM object it holds and leaves its apartment on each of
 //! those paths.
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 mod assembler;
 #[cfg(target_os = "windows")]
 mod loopback;
+#[cfg(target_os = "macos")]
+mod tap;
 
 /// One 20 ms frame of what the system plays: 960 samples a channel at
 /// 48 kHz, left and right interleaved, at its capture time in microseconds,
@@ -53,6 +59,11 @@ impl SystemAudioFrame {
 /// Where a capture hands its frames, on its own thread: `false` stops it.
 pub trait SystemAudioSink: Send + 'static {
     fn frame(&mut self, frame: SystemAudioFrame) -> bool;
+
+    /// The capture heard nothing for a while as other apps kept playing: on
+    /// macOS most likely "System Audio Recording Only" refused or taken
+    /// back. Told once until sound comes again; Windows never tells it.
+    fn sound_blocked(&mut self) {}
 }
 
 impl<F> SystemAudioSink for F
@@ -69,26 +80,35 @@ pub struct SystemAudioCapture {
     /// Held for its drop, which stops the capture's thread.
     #[cfg(target_os = "windows")]
     _running: loopback::Capture,
+    #[cfg(target_os = "macos")]
+    _running: tap::Capture,
 }
 
 impl SystemAudioCapture {
     /// Whether this system captures its sound without this process's own:
     /// on Windows it sets a capture up and lets it go again, which takes a
-    /// moment, so ask once, off the thread that draws the window.
+    /// moment, so ask once, off the thread that draws the window. On macOS
+    /// it asks the system's version only.
     #[must_use]
     pub fn probe() -> bool {
         #[cfg(target_os = "windows")]
         {
             loopback::probe()
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
+        {
+            tap::probe()
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
             false
         }
     }
 
     /// Starts capturing, handing each frame to `sink` on the capture's own
-    /// thread, and returns once the capture runs.
+    /// thread, and returns once the capture runs. On macOS it returns at
+    /// once: the tap's first start waits on the person's permission, and the
+    /// frames come once it runs.
     pub fn start(sink: impl SystemAudioSink) -> Result<Self, SystemAudioError> {
         #[cfg(target_os = "windows")]
         {
@@ -96,7 +116,13 @@ impl SystemAudioCapture {
                 _running: loopback::Capture::start(Box::new(sink))?,
             })
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
+        {
+            Ok(Self {
+                _running: tap::Capture::start(Box::new(sink))?,
+            })
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
             drop(sink);
             Err(SystemAudioError::Unsupported)

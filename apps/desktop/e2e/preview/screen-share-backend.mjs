@@ -1,6 +1,7 @@
 // Screen sharing for the scoped preview backend (T13; `src/bridge/screenShareBridge.ts`): the
-// sixteen `screen_share_*` commands and the `screen-share-changed` event, over one state that the
-// commands really change, in the worlds that script any (`fixtures/screen-share.mjs`).
+// sixteen `screen_share_*` commands, the four of a Mac's native capture (SS8), and the
+// `screen-share-changed` event, over one state that the commands really change, in the worlds that
+// script any (`fixtures/screen-share.mjs`).
 //
 //   - Who is live: the world's scripted streamers (Aiko, in the Lounge), and this device while it
 //     shares. `screen_share_streamers` answers per voice channel, as the channel's signed voice
@@ -11,7 +12,9 @@
 //     `screen_share_sharer_unreachable` while the voice links are still dialing, as the backend
 //     refuses a sharer it has no link to yet.
 //   - Sharing: a start answers the share's number and, on its channel, the targets to encode at;
-//     the scripted viewers join one after the other. Pushed frames are accepted and dropped.
+//     the scripted viewers join one after the other. Pushed frames are accepted and dropped. A
+//     native start (a Mac) stands for the system's picker answering at once; a world can refuse it
+//     as macOS does without the Screen Recording permission (`nativeDenied`).
 //   - A share or a watch ends `call_left` once this device is not in its call any more (`tick`).
 //
 // From the console: `__HUB_PREVIEW__.backend.screenShare` has `endStream(personKey)`,
@@ -121,9 +124,10 @@ export function screenShareBackend(context, options = {}) {
   const state = {
     helpRelay: true,
     privacyMode: script?.privacyMode === true,
-    webviewCapture: script?.webviewCapture !== false,
-    // The preview plays a Windows desktop: the system's sound can be captured.
-    streamAudio: script?.webviewCapture !== false,
+    // The preview plays a Windows desktop, or a Mac where Rust captures (`capture: "native"`):
+    // either captures the system's sound.
+    capture: script?.capture ?? "webview",
+    streamAudio: (script?.capture ?? "webview") !== "none",
     streamVolume: { gainPercent: 100, muted: false },
     live: null,
     watch: null,
@@ -247,7 +251,7 @@ export function screenShareBackend(context, options = {}) {
       helpRelay: state.helpRelay,
       privacyMode: state.privacyMode,
       uploadEstimateBps: UPLOAD_ESTIMATE_BPS,
-      webviewCapture: state.webviewCapture,
+      capture: state.capture,
       streamAudio: state.streamAudio,
       streamVolume: { ...state.streamVolume },
       presets: screenSharePresets({ privacyMode: state.privacyMode }),
@@ -297,6 +301,42 @@ export function screenShareBackend(context, options = {}) {
         }, delay),
       );
     });
+  }
+
+  /** Goes live in `place` with `settings`, telling `events` the targets and the viewers. */
+  function goLive(place, settings, events) {
+    state.started += 1;
+    const live = {
+      generation: String(SHARE_GENERATION_BASE + state.started),
+      quality: { ...settings.quality },
+      stream: { ...settings.stream },
+      events,
+      viewers: [],
+      timers: [],
+      place,
+    };
+    state.live = live;
+    send(live.events, targetsFor(live.quality));
+    scheduleViewers(live);
+    changed();
+    invalidate(place);
+    return { generation: live.generation };
+  }
+
+  /** What a Mac's native capture produces for a request: H.264 at the quality's largest size. */
+  function nativeSettings(request) {
+    const resolution = RESOLUTIONS.find(([name]) => name === request.quality.resolution);
+    const [, width, height] = resolution ?? RESOLUTIONS[1];
+    return {
+      quality: { ...request.quality },
+      stream: {
+        codec: "h264_annexb",
+        width,
+        height,
+        fps: request.quality.frameRate,
+        audio: request.sound === true,
+      },
+    };
   }
 
   // -- Watching -----------------------------------------------------------------------------------
@@ -396,22 +436,34 @@ export function screenShareBackend(context, options = {}) {
       if (args.settings.stream.audio === true && !state.streamAudio) {
         refuse("screen_share_sound_unavailable");
       }
-      state.started += 1;
-      const live = {
-        generation: String(SHARE_GENERATION_BASE + state.started),
-        quality: { ...args.settings.quality },
-        stream: { ...args.settings.stream },
-        events: args.events,
-        viewers: [],
-        timers: [],
-        place,
-      };
-      state.live = live;
+      return goLive(place, args.settings, args.events);
+    },
+    screen_share_start_native(args) {
+      if (state.capture !== "native") refuse("screen_share_capture_unavailable");
+      if (script?.nativeDenied === true) refuse("screen_share_capture_denied");
+      const place = requireCall();
+      if (state.live !== null) refuse("screen_share_already_live");
+      return goLive(place, nativeSettings(args.request), args.events);
+    },
+    screen_share_change_source_native() {
+      if (state.live === null) refuse("screen_share_not_live");
+      return null;
+    },
+    screen_share_cancel_pick_native() {
+      return null;
+    },
+    screen_share_update_native(args) {
+      const live = state.live;
+      if (live === null) refuse("screen_share_not_live");
+      const settings = nativeSettings(args.request);
+      live.quality = settings.quality;
+      live.stream = settings.stream;
       send(live.events, targetsFor(live.quality));
-      scheduleViewers(live);
       changed();
-      invalidate(place);
-      return { generation: live.generation };
+      return null;
+    },
+    screen_share_open_capture_settings() {
+      return null;
     },
     screen_share_update(args) {
       const live = state.live;

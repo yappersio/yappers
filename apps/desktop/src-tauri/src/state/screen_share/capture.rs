@@ -8,7 +8,7 @@
 //! is armed, and each arming lets one capture through. Anything else that asks
 //! for the screen -- a frame of the page, a script -- is cancelled.
 //!
-//! macOS captures natively (a later slice), so its webview never captures.
+//! macOS captures natively (`native.rs`), so its webview never captures.
 
 use std::{
     sync::{
@@ -49,6 +49,7 @@ impl CaptureGate {
 
     /// Whether a capture that starts at `now` is one the host asked for. The
     /// arming is used up: a second capture needs a new one.
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     pub(crate) fn take(&self, now: Instant) -> bool {
         self.armed_until
             .lock()
