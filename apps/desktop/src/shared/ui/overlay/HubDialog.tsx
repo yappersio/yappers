@@ -15,7 +15,8 @@ import { anatomyProps } from "../anatomy";
 // toast deck when the dialog closes.
 
 import { FloatingPortal } from "@floating-ui/react";
-import { CircleCheck, Info, OctagonAlert, TriangleAlert, X } from "lucide-react";
+import { Info, OctagonAlert, TriangleAlert } from "lucide-react";
+import { CloseIcon, SuccessIcon } from "../icons/HubIcons";
 import {
   useCallback,
   useEffect,
@@ -98,7 +99,7 @@ function firstFocus(content: HTMLElement, role: "dialog" | "alertdialog"): HTMLE
 
 const TONE_ICON = {
   info: Info,
-  positive: CircleCheck,
+  positive: SuccessIcon,
   warning: TriangleAlert,
   danger: OctagonAlert,
   progress: Info,
@@ -338,7 +339,7 @@ function DialogSurface({
               if (!dismissLocked && !staticSpecimen && !closing) onClose();
             }} className="hub-has-scope hub-scope-dialog hub-has-part hub-part-close"
           >
-            <X aria-hidden="true" size={18} />
+            <CloseIcon aria-hidden="true" size={18} />
           </button>
         </header>
         <div data-scope="dialog" data-part="body" className="hub-has-scope hub-scope-dialog hub-has-part hub-part-body">

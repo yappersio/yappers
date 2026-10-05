@@ -347,7 +347,6 @@ export function ScopedJoinDialogView({
             label={messages.shortCodes.spaceFieldLabel}
             description={messages.shortCodes.spaceFieldHint}
             error={state.linkError}
-            messageLines={2}
             required
           >
             <HubTextArea

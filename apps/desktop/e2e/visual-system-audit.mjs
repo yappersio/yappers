@@ -9,13 +9,10 @@ const requiredRealConsumers = [
   "HubSkeleton",
   "HubStatus",
   "HubTooltip",
-  "HubRibbon",
   "HubAvatar",
   "HubEmptyState",
   "HubRow",
   "HubCombobox",
-  "SolidSurface",
-  "GlassSurface",
 ];
 
 export async function runVisualSystemAudit({ desktopDir, artifacts }) {
@@ -29,6 +26,14 @@ export async function runVisualSystemAudit({ desktopDir, artifacts }) {
   for (const file of cssFiles) {
     const css = await readFile(file, "utf8");
     for (const match of css.matchAll(/(--hub-[a-z0-9-]+)\s*:/gi)) {
+      tokenDefinitions.add(match[1]);
+    }
+  }
+  // Runtime geometry and per-instance values are written from components (inline style keys
+  // and setProperty); a quoted `--hub-*` name in TS/TSX is such a definition.
+  for (const file of files.filter((name) => /\.tsx?$/.test(name))) {
+    const source = await readFile(file, "utf8");
+    for (const match of source.matchAll(/["'`](--hub-[a-z0-9-]+)["'`]/gi)) {
       tokenDefinitions.add(match[1]);
     }
   }
@@ -120,8 +125,7 @@ export async function runVisualSystemAudit({ desktopDir, artifacts }) {
     }
     if (
       relative.startsWith("test/") ||
-      relative.startsWith("shared/ui/primitive/") ||
-      relative === "shared/ui/material/Surfaces.tsx"
+      relative.startsWith("shared/ui/primitive/")
     ) {
       continue;
     }

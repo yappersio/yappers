@@ -8,9 +8,12 @@ import {
   latestRelayStatus,
   relayApplyError,
   relayDraftChanges,
+  relayDraftDirty,
+  relayDraftDropsCustom,
   relayDraftReducer,
   relayHost,
   relayStatusLine,
+  relayStatusTone,
   toRelayDraft,
   type RelayUrlCheck,
 } from "./relaySettingsModel";
@@ -163,6 +166,46 @@ describe("relayDraftChanges", () => {
   it("is false for a draft that breaks the rules: it is never sent", () => {
     const draft = relayDraftReducer(toRelayDraft(SETTINGS), { type: "add" });
     expect(relayDraftChanges(draft, SETTINGS)).toBe(false);
+  });
+});
+
+describe("relayDraftDirty", () => {
+  const defaults: RelaySettings = { ...SETTINGS, choice: "default", urls: [] };
+
+  it("is false for the settings as they are, however the URLs are spelled", () => {
+    expect(relayDraftDirty(toRelayDraft(SETTINGS), SETTINGS)).toBe(false);
+    const respelled = toRelayDraft({ ...SETTINGS, urls: [" https://RELAY.example.org:443 "] });
+    expect(relayDraftDirty(respelled, SETTINGS)).toBe(false);
+    expect(relayDraftDirty(toRelayDraft(defaults), defaults)).toBe(false);
+  });
+
+  it("is true for another choice, and for a draft that breaks the rules (Save says why)", () => {
+    expect(relayDraftDirty(toRelayDraft(SETTINGS), defaults)).toBe(true);
+    const blank = relayDraftReducer(toRelayDraft(SETTINGS), { type: "add" });
+    expect(relayDraftDirty(blank, SETTINGS)).toBe(true);
+  });
+});
+
+describe("relayDraftDropsCustom", () => {
+  it("is true only when the default relays replace saved custom ones", () => {
+    const defaults: RelaySettings = { ...SETTINGS, choice: "default", urls: [] };
+    const toDefault = relayDraftReducer(toRelayDraft(SETTINGS), {
+      type: "choose",
+      choice: "default",
+    });
+    expect(relayDraftDropsCustom(toDefault, SETTINGS)).toBe(true);
+    expect(relayDraftDropsCustom(toRelayDraft(SETTINGS), SETTINGS)).toBe(false);
+    expect(relayDraftDropsCustom(toRelayDraft(defaults), defaults)).toBe(false);
+  });
+});
+
+describe("relayStatusTone", () => {
+  it("marks relays in use, on their way, standing in and none", () => {
+    expect(relayStatusTone({ kind: "default" })).toBe("positive");
+    expect(relayStatusTone({ kind: "custom", host: "relay.example.org" })).toBe("positive");
+    expect(relayStatusTone({ kind: "connecting" })).toBe("busy");
+    expect(relayStatusTone({ kind: "fallen_back" })).toBe("warning");
+    expect(relayStatusTone({ kind: "off" })).toBe("neutral");
   });
 });
 

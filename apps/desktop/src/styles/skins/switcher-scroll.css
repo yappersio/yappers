@@ -88,7 +88,8 @@
     --_fade: 22px;
     padding-inline: 8px;
     background: var(--sky-flight-dots) 0 50% / 7px 2px repeat-x local;
-    scroll-padding-inline: 16px;
+    /* A window brought into view clears the fade, so its halo is never dimmed at the row's end. */
+    scroll-padding-inline: calc(var(--_fade) + 8px);
   }
 
   .hub-scope-switcher.hub-part-list[data-scroller]::before {
@@ -114,7 +115,7 @@
   [data-layout="lens"] .hub-scope-switcher.hub-part-list[data-scroller] {
     --_fade: 18px;
     padding-inline: 16px 6px;
-    scroll-padding-inline: 16px;
+    scroll-padding-inline: calc(var(--_fade) + 8px);
   }
 
   [data-layout="lens"] .hub-scope-switcher.hub-part-actions {
@@ -147,6 +148,17 @@
      the one you are at keeps the long name (the hover card has every name in full). */
   .hub-scope-switcher.hub-part-item:not([data-current]) .hub-part-label {
     max-width: 128px;
+  }
+
+  /* A narrow window leaves the line about 300 px: both names shorten so three stations show. */
+  @media (max-width: 1279.98px) {
+    .hub-scope-switcher.hub-part-item[data-current] .hub-part-label {
+      max-width: 120px;
+    }
+
+    .hub-scope-switcher.hub-part-item:not([data-current]) .hub-part-label {
+      max-width: 72px;
+    }
   }
 }
 

@@ -4,7 +4,8 @@
 // delivered on screen, the glyph pops in 3 steps (`tick-pop`, 360 ms: up 3
 // px at 1.3, then home). HubDeliveryTick draws the queued and degraded dots.
 
-import { Check, CheckCheck, CircleAlert, Clock, type LucideIcon } from "lucide-react";
+import { Check, CheckCheck, Clock, type LucideIcon } from "lucide-react";
+import { AlertIcon } from "../../../ui/icons/HubIcons";
 import { useEffect, useRef } from "react";
 import { useStore } from "zustand";
 
@@ -16,7 +17,7 @@ const GLYPHS: Record<DeliveryTickState, LucideIcon> = {
   queued: Clock,
   sent: Check,
   delivered: CheckCheck,
-  failed: CircleAlert,
+  failed: AlertIcon,
   degraded: Check,
 };
 

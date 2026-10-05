@@ -8,7 +8,8 @@ import { anatomyProps } from "../../../ui/anatomy";
 // under reduced motion. A clock while sending or queued, an alert when
 // failed; HubDeliveryTick draws the queued and degraded dots itself.
 
-import { CircleAlert, Clock } from "lucide-react";
+import { Clock } from "lucide-react";
+import { AlertIcon } from "../../../ui/icons/HubIcons";
 import { useEffect, useRef } from "react";
 import { useStore } from "zustand";
 
@@ -70,7 +71,7 @@ export function DeliveryTickArt({ state }: { state: DeliveryTickState }) {
     return <Clock aria-hidden="true" focusable={false} data-scope="delivery-tick" data-part="glyph" data-state={state} className="hub-has-scope hub-scope-delivery-tick hub-has-part hub-part-glyph" />;
   }
   if (state === "failed") {
-    return <CircleAlert aria-hidden="true" focusable={false} data-scope="delivery-tick" data-part="glyph" data-state={state} className="hub-has-scope hub-scope-delivery-tick hub-has-part hub-part-glyph" />;
+    return <AlertIcon aria-hidden="true" focusable={false} data-scope="delivery-tick" data-part="glyph" data-state={state} className="hub-has-scope hub-scope-delivery-tick hub-has-part hub-part-glyph" />;
   }
   const delivered = state === "delivered";
   return (

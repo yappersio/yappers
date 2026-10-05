@@ -6,6 +6,11 @@
  * Imported into hub.base by styles/imports/p1a.css.
  */
 html {
+  /* The room a clipped one-line label keeps above and below its line box, so a
+     Turkish capital's dot or breve (I, G, U, O) and a cedilla or descender (C, S, g)
+     are never cut: padding widens the clip box, a matching negative margin keeps
+     the layout. Measured against Hub Bahnschrift, Monda and Segoe UI at 1.0. */
+  --hub-ink-room: 0.3em;
   font-synthesis: none;
   text-rendering: auto;
 }
@@ -153,7 +158,7 @@ body {
 
 /*
  * The shared truncation rule. Roles whose line height is below 1.2 extend
- * the clip box by .14em above and below without changing the line box, so the
+ * the clip box by --hub-ink-room above and below without changing the line box, so the
  * dot of a capital I and the marks of S, C, G, U and O with their Turkish
  * accents are never cut by the ellipsis clip.
  */
@@ -174,10 +179,17 @@ body {
 [data-truncate][data-type="badge"],
 [data-truncate][data-type="kicker"],
 [data-truncate][data-type="brand"],
-.hub-exp-relay [data-truncate][data-type="button"],
-.hub-scope-search-pill.hub-part-placeholder[data-truncate] {
-  padding-block: 0.14em;
-  margin-block: -0.14em;
+.hub-scope-search-pill.hub-part-placeholder[data-truncate],
+.hub-scope-button:is(.hub-part-label, .hub-part-busy-label, .hub-part-done-label),
+.hub-scope-channel-list.hub-part-category-name,
+.hub-scope-channel-row.hub-part-name,
+.hub-scope-message-group.hub-part-author,
+.hub-scope-identity-strip:is(.hub-part-name, .hub-part-secondary),
+.hub-scope-space-header.hub-part-name,
+.hub-scope-horizon-beacon.hub-part-label-text,
+.hub-scope-link-map.hub-part-label {
+  padding-block: var(--hub-ink-room);
+  margin-block: calc(-1 * var(--hub-ink-room));
 }
 
 /* search and filter matches (design-system 6.17) */

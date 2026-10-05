@@ -5,7 +5,8 @@
 // "Show in chat" for all. The name and the address are other people's claimed text: drawn as plain
 // text, the name shortened in the middle so the extension stays.
 
-import { ArrowDownToLine, CircleAlert, Link2, MessageSquareShare } from "lucide-react";
+import { ArrowDownToLine, Link2, MessageSquareShare } from "lucide-react";
+import { AlertIcon } from "../../../shared/ui/icons/HubIcons";
 import type { ReactNode, RefObject } from "react";
 import type { AttachmentSafety } from "../../../shared/files/attachmentSafety";
 import { AttachmentSafetyNotice } from "../../../shared/ui/viewer/AttachmentSafetyNotice";
@@ -80,7 +81,7 @@ function StateGlyph({ state }: { state: SharedFileState }): ReactNode {
       return <HubSpinner size={12} />;
     case "failed":
     case "unavailable":
-      return <CircleAlert aria-hidden="true" focusable={false} />;
+      return <AlertIcon aria-hidden="true" focusable={false} />;
     case "available":
       return null;
   }

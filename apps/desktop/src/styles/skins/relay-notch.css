@@ -96,6 +96,22 @@
     --_line-w: var(--hub-line-width);
   }
 
+  /* A Canvas panel's plate: its frame on the panel's ring element, lime while focused. */
+  .hub-scope-messages-canvas.hub-part-panel-ring {
+    --_cut: var(--hub-cut-m);
+    --_line: var(--messages-frame, transparent);
+    --_line-w: var(--hub-line-width);
+    display: block;
+    position: absolute;
+    inset: var(--hub-space-1);
+    pointer-events: none;
+  }
+
+  .hub-scope-messages-canvas.hub-part-panel[data-focused] > .hub-part-panel-ring {
+    --_line: var(--hub-accent);
+    --_line-w: var(--hub-focus-width);
+  }
+
   /* Onboarding's entry plates (the choice of path) and its panel (notched at two corners). */
   .hub-scope-onboarding.hub-part-choice {
     --_cut: var(--hub-cut-m);
@@ -153,7 +169,8 @@
   }
 
   .hub-scope-messages-surface[data-view="classic"]:not([data-appearance-background="none"])
-    > .hub-scope-messages-conversation {
+    > .hub-scope-messages-conversation,
+  .hub-scope-messages-canvas.hub-part-panel::before {
     outline: none;
   }
 
@@ -174,6 +191,7 @@
       .hub-scope-choice-cards.hub-part-item,
       .hub-scope-checkbox.hub-part-control,
       .hub-scope-onboarding.hub-part-choice,
+      .hub-scope-messages-canvas.hub-part-panel-ring,
       .hub-scope-message-row.hub-part-row:not([data-emoji-only]) :is(.hub-part-body, .hub-part-attachments)
     )::after,
   .hub-scope-messages-surface[data-view="classic"]:not([data-appearance-background="none"])

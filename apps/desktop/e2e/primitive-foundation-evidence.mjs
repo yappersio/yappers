@@ -343,16 +343,6 @@ async function captureVisualMatrix({ browser, url, artifacts }) {
     await page.getByRole("heading", { name: "Foundation primitives" }).waitFor();
     await assertDocumentWidth(page, `primitive ${variant.name}`);
     await assertTypographyFits(page, variant.name);
-    if (variant.name === "reduced-transparency") {
-      assert.equal(
-        await page
-          .locator(".hub-glass-surface")
-          .first()
-          .evaluate((element) => getComputedStyle(element).backdropFilter),
-        "none",
-        "reduced transparency matrix retained blur",
-      );
-    }
     await page.screenshot({
       path: path.join(artifacts, `primitives-${variant.name}.png`),
       fullPage: true,

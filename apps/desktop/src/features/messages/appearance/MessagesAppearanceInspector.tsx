@@ -1,4 +1,5 @@
-import { ImagePlus, RotateCcw, Undo2, X } from "lucide-react";
+import { ImagePlus, RotateCcw, Undo2 } from "lucide-react";
+import { CloseIcon } from "../../../shared/ui/icons/HubIcons";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
@@ -498,7 +499,7 @@ export function MessagesAppearanceInspector({
         <HubIconButton
           label={text.appearanceClose}
           size="sm"
-          icon={<X aria-hidden="true" />}
+          icon={<CloseIcon aria-hidden="true" />}
           onClick={onClose}
         />
       </header>

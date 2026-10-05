@@ -190,8 +190,8 @@ html :is(
   min-width: 0;
   margin: 0;
   overflow: hidden;
-  padding-block: 0.14em;
-  margin-block: -0.14em;
+  padding-block: var(--hub-ink-room);
+  margin-block: calc(-1 * var(--hub-ink-room));
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -243,14 +243,14 @@ html .hub-scope-people-stage.hub-part-search {
 :is(.hub-exp-sky, .hub-exp-horizon) .hub-scope-channel-list.hub-part-category-label,
 .hub-exp-lens .hub-scope-status-pill.hub-part-label > span,
 .hub-scope-space-channel.hub-part-start-title {
-  padding-block: 0.14em;
-  margin-block: -0.14em;
+  padding-block: var(--hub-ink-room);
+  margin-block: calc(-1 * var(--hub-ink-room));
 }
 
 /* The same for the user strip's "THIS DEVICE" line, whose skin rule sets its 5 px top margin. */
 .hub-exp-relay .hub-scope-identity-strip.hub-part-secondary {
-  padding-block: 0.14em;
-  margin-block: calc(5px - 0.14em) -0.14em;
+  padding-block: var(--hub-ink-room);
+  margin-block: calc(5px - var(--hub-ink-room)) calc(-1 * var(--hub-ink-room));
 }
 
 /* ------------------------------------------------------------------------------------------ */

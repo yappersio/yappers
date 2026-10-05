@@ -124,7 +124,7 @@
 .hub-scope-space-settings.hub-part-danger-zone {
   margin-block-start: var(--hub-space-6);
   padding-block-start: var(--hub-space-4);
-  border-block-start: var(--hub-line-width) solid var(--hub-danger-line, var(--hub-line-subtle));
+  border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
 }
 
 .hub-scope-space-settings.hub-part-danger-zone .hub-part-setting-text b {

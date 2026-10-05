@@ -162,7 +162,7 @@
       .hub-scope-number-field,
       .hub-scope-text-area
     ).hub-part-control {
-    --_frame: var(--hub-field-edge, var(--hub-check-border));
+    --_frame: var(--hub-check-border);
 
     &::before,
     &:hover::before {
@@ -177,7 +177,7 @@
     }
   }
   .hub-scope-field.hub-part-control > :is(input, textarea, select):not(.hub-has-part) {
-    box-shadow: inset 0 0 0 var(--hub-px) var(--hub-field-edge, var(--hub-check-border));
+    box-shadow: inset 0 0 0 var(--hub-px) var(--hub-check-border);
   }
   .hub-scope-field.hub-part-root[data-invalid] .hub-part-control > :is(input, textarea, select):not(.hub-has-part) {
     box-shadow: inset 0 0 0 var(--hub-px) var(--hub-danger);
@@ -352,7 +352,7 @@
     ).hub-part-control {
     --_cut: var(--hub-cut-m);
     --_fill: var(--hub-field-bg);
-    --_line: var(--hub-field-edge, var(--hub-check-border));
+    --_line: var(--hub-check-border);
     --_line-w: 1px;
 
     &:hover {

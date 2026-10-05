@@ -56,7 +56,7 @@
   .hub-scope-panic.hub-part-root > .hub-scope-onboarding-card.hub-part-root::before {
     block-size: calc(var(--hub-px) * 3);
     border-radius: 0;
-    box-shadow: 0 var(--hub-px) 0 var(--hub-line-soft);
+    box-shadow: 0 var(--hub-px) 0 var(--hub-line-subtle);
   }
 }
 

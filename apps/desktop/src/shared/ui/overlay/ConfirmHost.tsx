@@ -191,7 +191,7 @@ function ConfirmDialog({
         </div>
       )}
       {request.typeToConfirm !== undefined && (
-        <HubField label={request.typeToConfirm.prompt} messageLines={2}>
+        <HubField label={request.typeToConfirm.prompt}>
           <HubTextField
             ref={fieldRef}
             value={typed}

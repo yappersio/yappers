@@ -323,7 +323,7 @@
   overflow: hidden;
   pointer-events: none;
 }
-/* The message area is always reserved: max(description lines, 1), two in dialogs. */
+/* The message area is always reserved: max(description lines, 1). */
 .hub-scope-field.hub-part-message {
   grid-area: message;
   min-block-size: calc(var(--lines, 1) * 1lh);
@@ -369,7 +369,7 @@
   color: var(--hub-text-primary);
   font: var(--hub-type-body);
   box-shadow:
-    inset 0 -1px 0 0 var(--hub-field-edge, var(--hub-check-border)),
+    inset 0 -1px 0 0 var(--hub-check-border),
     inset 0 0 0 1px var(--hub-field-border);
   user-select: text;
   transition: background var(--hub-motion-control) var(--hub-ease-standard);
@@ -396,7 +396,7 @@
 
 /* Text-like controls (6.11-6.15): the frame paints on ::before. The 3:1
    boundary edge (6.10) is a 1 px inset edge at the block end in
-   --hub-field-edge, under the decorative --hub-field-border outline; focus
+   --hub-check-border, under the decorative --hub-field-border outline; focus
    replaces both with --hub-field-focus. Pixel City and Relay draw their
    whole frame or chamfer outline in the skin. The input itself never shows
    the ring: the control does. */
@@ -426,7 +426,7 @@
   border-radius: var(--hub-radius-control);
   background: var(--hub-field-bg);
   box-shadow:
-    inset 0 -1px 0 0 var(--hub-field-edge, var(--hub-check-border)),
+    inset 0 -1px 0 0 var(--hub-check-border),
     inset 0 0 0 1px var(--hub-field-border);
   transition: background var(--hub-motion-control) var(--hub-ease-standard);
 }
@@ -437,7 +437,7 @@
 .hub-scope-text-area.hub-part-control:hover::before {
   background: var(--hub-field-bg-hover);
   box-shadow:
-    inset 0 -1px 0 0 var(--hub-field-edge, var(--hub-check-border)),
+    inset 0 -1px 0 0 var(--hub-check-border),
     inset 0 0 0 1px var(--hub-field-border-hover);
 }
 .hub-scope-text-field.hub-part-control[data-invalid]::before,
@@ -469,13 +469,13 @@
 .hub-scope-text-field.hub-part-control[data-size="sm"],
 .hub-scope-secret-field.hub-part-control[data-size="sm"],
 .hub-scope-search-field.hub-part-control[data-size="sm"] {
-  min-height: var(--hub-field-height-sm, var(--hub-control-sm));
+  min-height: var(--hub-control-sm);
   padding-inline: var(--hub-space-2-5);
 }
 .hub-scope-text-field.hub-part-control[data-size="md"],
 .hub-scope-secret-field.hub-part-control[data-size="md"],
 .hub-scope-search-field.hub-part-control[data-size="md"] {
-  min-height: var(--hub-field-height-md, var(--hub-control-md));
+  min-height: var(--hub-control-md);
 }
 .hub-scope-text-field.hub-part-control[data-size="lg"],
 .hub-scope-secret-field.hub-part-control[data-size="lg"],

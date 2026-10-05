@@ -9,7 +9,8 @@
 // is hidden or blurred, or a modal is open.
 
 import { FloatingPortal } from "@floating-ui/react";
-import { CircleCheck, Info, LoaderCircle, OctagonAlert, TriangleAlert, X } from "lucide-react";
+import { Info, OctagonAlert, TriangleAlert } from "lucide-react";
+import { BusyIcon, CloseIcon, SuccessIcon } from "../icons/HubIcons";
 import {
   useEffect,
   useLayoutEffect,
@@ -40,10 +41,10 @@ const DECK_LEAVE_DELAY_MS = 150;
 
 const TONE_ICON: Record<ToastTone, typeof Info> = {
   info: Info,
-  positive: CircleCheck,
+  positive: SuccessIcon,
   warning: TriangleAlert,
   danger: OctagonAlert,
-  progress: LoaderCircle,
+  progress: BusyIcon,
 };
 
 export function ToastHost({ portal = true }: { portal?: boolean }) {
@@ -340,7 +341,7 @@ function ToastItem({
         onClick={() => dismissToastByUser(record.id)}
         className="hub-has-scope hub-scope-toast hub-has-part hub-part-close"
       >
-        <X aria-hidden="true" size={16} />
+        <CloseIcon aria-hidden="true" size={16} />
       </button>
       {options.tone === "progress" && <span data-scope="toast" data-part="progress" aria-hidden="true"
         className="hub-has-scope hub-scope-toast hub-has-part hub-part-progress"

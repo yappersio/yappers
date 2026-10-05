@@ -202,12 +202,6 @@
     border-radius: 0;
   }
 
-  /* The focused panel: an inset lime line inside the chamfer. */
-  .hub-scope-messages-canvas.hub-part-panel[data-focused]::before {
-    outline: var(--hub-focus-width) solid var(--hub-accent);
-    outline-offset: calc(-1 * var(--hub-focus-width));
-  }
-
   @media (forced-colors: active) {
     --messages-plate-clip: none;
     --messages-bubble-clip: none;

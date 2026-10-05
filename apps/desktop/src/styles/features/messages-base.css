@@ -561,6 +561,11 @@
   white-space: nowrap;
 }
 
+/* The plate's notched edge, drawn only by a look that notches its plates (relay-notch.css). */
+.hub-scope-messages-canvas.hub-part-panel-ring {
+  display: none;
+}
+
 .hub-scope-messages-canvas.hub-part-panel > .hub-scope-messages-background.hub-part-root {
   inset: var(--hub-space-1);
   border-radius: var(--messages-panel-radius, var(--hub-radius-panel));

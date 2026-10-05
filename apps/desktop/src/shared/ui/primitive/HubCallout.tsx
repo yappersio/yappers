@@ -14,8 +14,7 @@ export interface HubCalloutProps extends HTMLAttributes<HTMLElement> {
 }
 
 /**
- * design-system 6.38 (was `HubRibbon`, design-system Appendix C -- see
- * `guards/deprecations.ts`). Lives in a reserved region (the context column,
+ * design-system 6.38. Lives in a reserved region (the context column,
  * a region's notice slot, a dialog's feedback slot), never inserted above
  * content being read (design-system 8.1).
  */

@@ -5,7 +5,8 @@
 // system navigation, switcher, status and window controls are their own
 // modules.
 
-import { Menu, Search, X } from "lucide-react";
+import { Menu, Search } from "lucide-react";
+import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useRef } from "react";
 import { Link, useLocation } from "react-router";
 
@@ -39,7 +40,7 @@ export function Brand({ homeFor = null }: { homeFor?: string | null }) {
           aria-expanded={drawer.open}
           aria-controls="hub-shell-nav"
           data-shell-part="drawer-toggle"
-          icon={drawer.open ? <X size={16} aria-hidden="true" /> : <Menu size={16} aria-hidden="true" />}
+          icon={drawer.open ? <CloseIcon size={16} aria-hidden="true" /> : <Menu size={16} aria-hidden="true" />}
           onClick={() => drawer.setOpen(!drawer.open)}
         />
       )}

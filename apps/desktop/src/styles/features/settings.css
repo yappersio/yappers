@@ -432,24 +432,73 @@ span.hub-scope-settings-page.hub-part-home-place-thumb {
   gap: var(--hub-space-3);
 }
 
+/* The field's own label, control and message join this grid, so Test and Remove sit beside the
+   input, not under its message line. */
 .hub-scope-settings-network.hub-part-field {
+  position: relative;
   min-width: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
-  gap: var(--hub-space-2) var(--hub-space-3);
+  grid-template-areas:
+    "label counter"
+    "control actions"
+    "message message"
+    "test test";
+  align-items: center;
+  column-gap: var(--hub-space-3);
+  row-gap: var(--hub-space-1-5);
+}
+
+.hub-scope-settings-network.hub-part-field > .hub-scope-field.hub-part-root {
+  display: contents;
 }
 
 .hub-scope-settings-network.hub-part-field-actions {
+  grid-area: actions;
   display: flex;
   align-items: center;
   gap: var(--hub-space-2);
 }
 
 .hub-scope-settings-network.hub-part-field-test {
-  grid-column: 1 / -1;
+  grid-area: test;
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+/* What the relays do now: a dot toned by it, then the line. */
+.hub-scope-settings-network.hub-part-status {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  margin: 0;
+  color: var(--hub-text-primary);
+}
+
+.hub-scope-settings-network.hub-part-status-dot {
+  flex: none;
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-text-muted);
+}
+
+.hub-scope-settings-network.hub-part-status[data-tone="positive"] .hub-part-status-dot {
+  background: var(--hub-positive);
+}
+
+.hub-scope-settings-network.hub-part-status[data-tone="busy"] .hub-part-status-dot {
+  background: var(--hub-accent);
+}
+
+.hub-scope-settings-network.hub-part-status[data-tone="warning"] .hub-part-status-dot {
+  background: var(--hub-warning);
+}
+
+@media (forced-colors: active) {
+  .hub-scope-settings-network.hub-part-status-dot {
+    background: CanvasText;
+  }
 }
 
 .hub-scope-settings-network.hub-part-field-test[data-tone="success"] {

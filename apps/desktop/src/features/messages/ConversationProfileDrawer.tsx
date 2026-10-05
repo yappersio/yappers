@@ -1,5 +1,6 @@
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
-import { Ban, Eraser, UserMinus, X } from "lucide-react";
+import { Ban, Eraser, UserMinus } from "lucide-react";
+import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useNavigate } from "react-router";
 
 import { blockContact, type AppSnapshot, type ContactSnapshot } from "../../bridge/backend";
@@ -67,7 +68,7 @@ export function ConversationProfileDrawer({
       <HubIconButton
         label={messages.common.close}
         size="sm"
-        icon={<X aria-hidden="true" />}
+        icon={<CloseIcon aria-hidden="true" />}
         onClick={onClose}
       />
     );

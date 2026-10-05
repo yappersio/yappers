@@ -133,7 +133,7 @@
   place-items: center;
   inline-size: var(--hub-space-8);
   block-size: var(--hub-space-8);
-  font: 24px/1 var(--hub-font-emoji, sans-serif);
+  font: 24px/1 sans-serif;
 }
 
 .hub-scope-combobox.hub-part-item-emoji-name {

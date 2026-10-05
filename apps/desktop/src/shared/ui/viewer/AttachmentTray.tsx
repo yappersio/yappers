@@ -7,7 +7,7 @@
 // for a file that cannot be sent, the reason in place of the size. A bounded
 // native image thumbnail replaces the glyph inside the same box.
 
-import { X } from "lucide-react";
+import { CloseIcon } from "../icons/HubIcons";
 import { useEffect, useRef, type RefObject } from "react";
 
 import { formatBytes } from "../../../i18n/format";
@@ -133,7 +133,7 @@ export function AttachmentTray({
                   size="xs"
                   disabled={disabled}
                   icon={
-                    removing ? <HubSpinner size={12} label={text.tray.removing} /> : <X aria-hidden="true" />
+                    removing ? <HubSpinner size={12} label={text.tray.removing} /> : <CloseIcon aria-hidden="true" />
                   }
                   onClick={() => onRemove(index)}
                 />

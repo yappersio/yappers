@@ -96,7 +96,7 @@
 
   /* .chead__title h1: 700 17/1.2 */
   .hub-scope-channel-header.hub-part-title {
-    padding-block: 0;
+    padding-block: var(--hub-ink-room);
     font: 700 17px/1.2 var(--hub-font-display);
     letter-spacing: -0.01em;
   }
@@ -565,7 +565,7 @@
   }
 
   .hub-scope-channel-header.hub-part-title {
-    padding-block: 1px 0;
+    padding-block: calc(1px + var(--hub-ink-room)) var(--hub-ink-room);
     color: var(--hub-text-primary);
     font: 600 24px/1 var(--hub-font-display);
     letter-spacing: 0.01em;
@@ -955,7 +955,7 @@
   }
 
   .hub-scope-channel-header.hub-part-title {
-    padding-block: 0;
+    padding-block: var(--hub-ink-room);
     font: 600 17px/22px var(--hub-font-display);
     letter-spacing: -0.012em;
   }
@@ -1378,7 +1378,7 @@
   }
 
   .hub-scope-channel-header.hub-part-title {
-    padding-block: 0;
+    padding-block: var(--hub-ink-room);
     font: 650 17px/22px var(--hub-font-display);
     letter-spacing: -0.01em;
   }
@@ -1911,7 +1911,7 @@
   }
 
   .hub-scope-channel-header.hub-part-title {
-    padding-block: 0;
+    padding-block: var(--hub-ink-room);
     font: 700 17px/24px var(--hub-font-display);
   }
 
@@ -2538,7 +2538,7 @@
   }
 
   .hub-scope-channel-header.hub-part-title {
-    padding-block: 0;
+    padding-block: var(--hub-ink-room);
     font: 700 20px/1.1 var(--hub-font-display);
     font-stretch: 87.5%;
     letter-spacing: 0.025em;
@@ -2938,6 +2938,8 @@
       min-inline-size: 0;
       overflow: hidden;
       text-overflow: ellipsis;
+      padding-block: var(--hub-ink-room);
+      margin-block: calc(-1 * var(--hub-ink-room));
     }
 
     .hub-scope-composer.hub-part-hint

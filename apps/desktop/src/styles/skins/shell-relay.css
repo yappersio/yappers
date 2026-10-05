@@ -710,10 +710,10 @@
   text-transform: uppercase;
   overflow-wrap: anywhere;
   /* Below 1.15, this display font's own line box clips a Turkish capital's
-     dot (I) or cedilla (C, S): widen the clip box by .14em on each side
+     dot (I) or cedilla (C, S): widen the clip box by --hub-ink-room on each side
      without moving the door's layout (matching negative margin-block). */
-  padding-block: 0.14em;
-  margin-block: -0.14em;
+  padding-block: var(--hub-ink-room);
+  margin-block: calc(-1 * var(--hub-ink-room));
 }
 
 .hub-exp-relay .hub-scope-relay-door.hub-part-badge {
@@ -904,8 +904,8 @@
 .hub-exp-relay .hub-scope-relay-door.hub-part-action-label {
   min-width: 0;
   /* The clip reaches past the 1.0 line, so descenders and Turkish marks are never cut. */
-  padding-block: 0.14em;
-  margin-block: -0.14em;
+  padding-block: var(--hub-ink-room);
+  margin-block: calc(-1 * var(--hub-ink-room));
   overflow: hidden;
   text-overflow: ellipsis;
 }

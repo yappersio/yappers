@@ -10,7 +10,6 @@ import {
   type ReactNode,
 } from "react";
 
-import { useModalDepth } from "../overlay/useLayerRoot";
 import { HubTooltip } from "./HubTooltip";
 
 export interface HubFieldControlProps {
@@ -38,19 +37,21 @@ export interface HubFieldProps {
   counter?: ReactNode;
   /**
    * The reserved message height, in lines. Defaults to the description's
-   * own measured line count, at least one line, or two inside a dialog
-   * (design-system 6.10), re-measured by a `ResizeObserver` when the
-   * field's width or the text changes.
+   * own measured line count, at least one line (design-system 6.10),
+   * re-measured by a `ResizeObserver` when the field's width or the text
+   * changes.
    */
   messageLines?: number;
   children: ReactElement<HubFieldControlProps>;
   className?: string;
 }
 
-/** Every field reserves at least this many message lines, so an error never inserts one (8.1). */
+/**
+ * Every field reserves at least this many message lines, so an error never inserts one (8.1).
+ * Dialogs reserve no more: a second empty line left a tall band under every dialog field; a
+ * longer error is clamped with its truncation tooltip.
+ */
 const MIN_MESSAGE_LINES = 1;
-/** Fields inside dialogs reserve two lines, since Turkish errors often need them (6.10). */
-const DIALOG_MESSAGE_LINES = 2;
 
 /**
  * The wrapper for every input (design-system 6.10): a reserved message area
@@ -79,15 +80,13 @@ export function HubField({
   const labelId = useId();
   const messageId = useId();
   const counterId = useId();
-  const inDialog = useModalDepth() > 0;
   const resolvedDescription = description ?? hint;
   const invalid = typeof error === "string" && error.length > 0;
   const messageText = invalid ? error : resolvedDescription;
   const [rootRef, measureRef, measuredLines] = useMeasuredLines(
     messageLines === undefined ? resolvedDescription : undefined,
   );
-  const floorLines = inDialog ? DIALOG_MESSAGE_LINES : MIN_MESSAGE_LINES;
-  const reservedLines = messageLines ?? Math.max(floorLines, measuredLines);
+  const reservedLines = messageLines ?? Math.max(MIN_MESSAGE_LINES, measuredLines);
 
   const ownProps = children.props;
   const describedByIds = [

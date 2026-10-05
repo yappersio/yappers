@@ -1,4 +1,4 @@
-import { X } from "lucide-react";
+import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
@@ -62,7 +62,7 @@ export function LinkPreviewsView({
                   <HubIconButton
                     label={text.untrust(host)}
                     size="sm"
-                    icon={<X aria-hidden="true" />}
+                    icon={<CloseIcon aria-hidden="true" />}
                     onClick={() => onUntrust(host)}
                   />
                 }

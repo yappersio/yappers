@@ -19,14 +19,19 @@ import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubRadioGroup, type HubRadioOption } from "../../shared/ui/primitive/HubRadioGroup";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { applyBehindRestartWarning, singleFlight, useNetworkRestartGuard } from "./networkRestart";
 import {
   applyRelayDraft,
+  BUNDLED_RELAY_HOST,
   checkRelayUrl,
   latestRelayStatus,
   relayDraftChanges,
+  relayDraftDirty,
+  relayDraftDropsCustom,
   relayDraftReducer,
   relayStatusLine,
+  relayStatusTone,
   type RelayApplyError,
   type RelayDraft,
   type RelayField,
@@ -64,6 +69,8 @@ export function SettingsNetworkSection() {
   /** An apply is under way, a question to the person included: a second click starts nothing. */
   const [once] = useState(singleFlight);
   const guard = useNetworkRestartGuard();
+  const confirm = useConfirm();
+  const { messages } = useI18n();
 
   useEffect(() => {
     mounted.current = true;
@@ -134,6 +141,15 @@ export function SettingsNetworkSection() {
       const generation = actionGeneration.current + 1;
       actionGeneration.current = generation;
       const current = () => actionGeneration.current === generation;
+      if (relayDraftDropsCustom(draft, settings)) {
+        const answer = await confirm({
+          title: messages.network.dropCustomTitle,
+          description: messages.network.dropCustomDescription,
+          confirmLabel: messages.network.dropCustomConfirm,
+          tone: "danger",
+        });
+        if (answer.status !== "confirmed" || !current()) return;
+      }
       const guarded = await applyBehindRestartWarning(
         guard,
         settings.applies && relayDraftChanges(draft, settings),
@@ -168,6 +184,7 @@ export function SettingsNetworkSection() {
       settings={settings}
       status={status}
       draft={draft}
+      dirty={settings !== null && relayDraftDirty(draft, settings)}
       loading={loading}
       loadError={loadError}
       applying={applying}
@@ -219,6 +236,7 @@ export function NetworkSettingsView({
   settings,
   status,
   draft,
+  dirty,
   loading,
   loadError,
   applying,
@@ -235,6 +253,8 @@ export function NetworkSettingsView({
   /** The newest relay status, by its `seq`, from the settings, a save's answer or the event. */
   status: RelayStatus | null;
   draft: RelayDraft;
+  /** The draft differs from the settings: Save has something to do. */
+  dirty: boolean;
   loading: boolean;
   loadError: string | null;
   applying: boolean;
@@ -256,7 +276,11 @@ export function NetworkSettingsView({
   }
 
   const options: HubRadioOption[] = [
-    { value: "default", label: text.defaultRelays, description: text.defaultRelaysHint },
+    {
+      value: "default",
+      label: text.defaultRelays,
+      description: text.defaultRelaysHint(BUNDLED_RELAY_HOST),
+    },
     { value: "custom", label: text.ownRelays, description: text.ownRelaysHint },
   ];
 
@@ -285,14 +309,11 @@ export function NetworkSettingsView({
           className="hub-has-scope hub-scope-settings-network hub-has-part hub-part-form"
         >
           {status !== null && (
-            <dl data-scope="settings-page" data-part="diagnostics"
-              className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-diagnostics"
-            >
-              <div>
-                <dt>{text.statusLabel}</dt>
-                <dd aria-live="polite">{statusText(relayStatusLine(status, settings.applies), text)}</dd>
-              </div>
-            </dl>
+            <RelayStatusRow
+              line={relayStatusLine(status, settings.applies)}
+              applying={applying}
+              text={text}
+            />
           )}
           <p data-scope="settings-page" data-part="note" data-type="caption"
             className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
@@ -357,6 +378,7 @@ export function NetworkSettingsView({
               variant="primary"
               type="submit"
               busy={applying}
+              disabled={!dirty}
               icon={<Check aria-hidden="true" size={16} />}
             >
               {text.save}
@@ -365,6 +387,29 @@ export function NetworkSettingsView({
         </form>
       )}
     </SettingsPage>
+  );
+}
+
+/** What the relays do now, its dot toned by it; while a choice applies, that it is applying. */
+function RelayStatusRow({
+  line,
+  applying,
+  text,
+}: {
+  line: RelayStatusLine;
+  applying: boolean;
+  text: MessageCatalog["network"];
+}) {
+  return (
+    <p data-scope="settings-network" data-part="status" aria-live="polite"
+      data-tone={applying ? "busy" : relayStatusTone(line)}
+      className="hub-has-scope hub-scope-settings-network hub-has-part hub-part-status"
+    >
+      <span data-scope="settings-network" data-part="status-dot" aria-hidden="true"
+        className="hub-has-scope hub-scope-settings-network hub-has-part hub-part-status-dot"
+      />
+      {applying ? text.statusApplying : statusText(line, text)}
+    </p>
   );
 }
 
@@ -391,11 +436,14 @@ function RelayUrlField({
   const text = messages.network;
   const testing = field.test.kind === "testing";
   const outcome = testOutcome(field.test, text, localeTag);
+  // A refused address is the field's own fault: it shows once, as the field's error.
+  const fieldError =
+    error ?? (field.test.kind === "refused" ? text.urlError(field.test.error) : null);
   return (
     <div data-scope="settings-network" data-part="field" data-relay-field={position}
       className="hub-has-scope hub-scope-settings-network hub-has-part hub-part-field"
     >
-      <HubField label={text.urlLabel(position)} error={error}>
+      <HubField label={text.urlLabel(position)} error={fieldError}>
         <input
           type="text"
           inputMode="url"
@@ -444,11 +492,10 @@ function testOutcome(
   switch (test.kind) {
     case "idle":
     case "testing":
+    case "refused":
       return null;
     case "connected":
       return { tone: "success", message: text.connected(formatNumber(test.connectMs, localeTag, 0)) };
-    case "refused":
-      return { tone: "error", message: text.urlError(test.error) };
     case "failed":
       return { tone: "error", message: text.testFailed(test.error) };
   }

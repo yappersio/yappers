@@ -8,7 +8,8 @@
 // the dot overlay itself for queued (clock with a dot) and degraded (check
 // with a warning dot), so a pack never draws that dot.
 
-import { Check, CheckCheck, CircleAlert, Clock, type LucideIcon } from "lucide-react";
+import { Check, CheckCheck, Clock, type LucideIcon } from "lucide-react";
+import { AlertIcon } from "../../ui/icons/HubIcons";
 
 import type { DeliveryTickState } from "../decorSlots";
 
@@ -17,7 +18,7 @@ const GLYPHS: Record<DeliveryTickState, LucideIcon> = {
   queued: Clock,
   sent: Check,
   delivered: CheckCheck,
-  failed: CircleAlert,
+  failed: AlertIcon,
   degraded: Check,
 };
 

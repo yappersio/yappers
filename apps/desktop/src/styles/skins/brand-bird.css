@@ -88,16 +88,16 @@
    with the look's easing on the element: the path closes (ease-in), its parent reopens (spring). */
 
 .hub-scope-brand-bird[data-typing] .hub-logo-up {
-  animation: hub-logo-close-up var(--hub-motion-logo-chomp) var(--hub-ease-in) var(--hub-logo-t, 0s) infinite;
+  animation: hub-logo-close-up var(--hub-motion-logo-chomp) var(--hub-ease-in) infinite;
 }
 .hub-scope-brand-bird[data-typing] .hub-logo-open-up {
-  animation: hub-logo-open-up var(--hub-motion-logo-chomp) var(--hub-ease-spring) var(--hub-logo-t, 0s) infinite;
+  animation: hub-logo-open-up var(--hub-motion-logo-chomp) var(--hub-ease-spring) infinite;
 }
 .hub-scope-brand-bird[data-typing] .hub-logo-low {
-  animation: hub-logo-close-low var(--hub-motion-logo-chomp) var(--hub-ease-in) var(--hub-logo-t, 0s) infinite;
+  animation: hub-logo-close-low var(--hub-motion-logo-chomp) var(--hub-ease-in) infinite;
 }
 .hub-scope-brand-bird[data-typing] .hub-logo-open-low {
-  animation: hub-logo-open-low var(--hub-motion-logo-chomp) var(--hub-ease-spring) var(--hub-logo-t, 0s) infinite;
+  animation: hub-logo-open-low var(--hub-motion-logo-chomp) var(--hub-ease-spring) infinite;
 }
 @keyframes hub-logo-close-up {
   0% { transform: rotate(0deg); }
@@ -120,19 +120,19 @@
    Rise (ease-out) and fall (ease-in) are two nested groups; .hub-logo-bird squashes and stretches. */
 
 .hub-scope-brand-bird[data-notifying] .hub-logo-rise {
-  animation: hub-logo-notify-rise var(--hub-motion-logo-notify) var(--hub-ease-standard) var(--hub-logo-t, 0s) both;
+  animation: hub-logo-notify-rise var(--hub-motion-logo-notify) var(--hub-ease-standard) both;
 }
 .hub-scope-brand-bird[data-notifying] .hub-logo-fall {
-  animation: hub-logo-notify-fall var(--hub-motion-logo-notify) var(--hub-ease-in) var(--hub-logo-t, 0s) both;
+  animation: hub-logo-notify-fall var(--hub-motion-logo-notify) var(--hub-ease-in) both;
 }
 .hub-scope-brand-bird[data-notifying] .hub-logo-bird {
-  animation: hub-logo-notify-squash var(--hub-motion-logo-notify) var(--hub-ease-in-out) var(--hub-logo-t, 0s) both;
+  animation: hub-logo-notify-squash var(--hub-motion-logo-notify) var(--hub-ease-in-out) both;
 }
 .hub-scope-brand-bird[data-notifying] .hub-logo-chirp-up {
-  animation: hub-logo-notify-chirp-up var(--hub-motion-logo-notify) var(--hub-ease-in-out) var(--hub-logo-t, 0s) both;
+  animation: hub-logo-notify-chirp-up var(--hub-motion-logo-notify) var(--hub-ease-in-out) both;
 }
 .hub-scope-brand-bird[data-notifying] .hub-logo-chirp-low {
-  animation: hub-logo-notify-chirp-low var(--hub-motion-logo-notify) var(--hub-ease-in-out) var(--hub-logo-t, 0s) both;
+  animation: hub-logo-notify-chirp-low var(--hub-motion-logo-notify) var(--hub-ease-in-out) both;
 }
 @keyframes hub-logo-notify-rise {
   0%, 12% { transform: translateY(0); }
@@ -173,7 +173,7 @@
 }
 .hub-scope-brand-bird[data-kind="pixel"][data-typing] .hub-logo-up { animation: none; }
 .hub-scope-brand-bird[data-kind="pixel"][data-typing] .hub-logo-low {
-  animation: hub-logo-px-chomp var(--hub-motion-logo-chomp) step-end var(--hub-logo-t, 0s) infinite;
+  animation: hub-logo-px-chomp var(--hub-motion-logo-chomp) step-end infinite;
 }
 @keyframes hub-logo-px-chomp {
   0% { transform: translateY(0); }
@@ -181,11 +181,11 @@
   100% { transform: translateY(0); }
 }
 .hub-scope-brand-bird[data-kind="pixel"][data-notifying] .hub-logo-bird {
-  animation: hub-logo-notify-px-hop var(--hub-motion-logo-notify) var(--hub-motion-quantize) var(--hub-logo-t, 0s) both;
+  animation: hub-logo-notify-px-hop var(--hub-motion-logo-notify) var(--hub-motion-quantize) both;
 }
 .hub-scope-brand-bird[data-kind="pixel"][data-notifying] .hub-logo-chirp-up { animation: none; }
 .hub-scope-brand-bird[data-kind="pixel"][data-notifying] .hub-logo-chirp-low {
-  animation: hub-logo-notify-px-chirp var(--hub-motion-logo-notify) step-end var(--hub-logo-t, 0s) both;
+  animation: hub-logo-notify-px-chirp var(--hub-motion-logo-notify) step-end both;
 }
 @keyframes hub-logo-notify-px-hop {
   0%, 100% { transform: translateY(0); }

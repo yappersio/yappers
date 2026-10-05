@@ -55,6 +55,8 @@
   --horizon-sheen: radial-gradient(90% 40% at 18% -8%, rgba(255, 255, 255, 0.075), transparent 70%);
   /* .tabbar: the ornament's glass (--glass-ornament-a .56) */
   --horizon-glass-ornament: linear-gradient(180deg, rgba(11, 21, 42, 0.5152), rgba(11, 21, 42, 0.56));
+  /* The ornament's frost: the one live blur, on a narrow fixed bar (Settings review). */
+  --horizon-ornament-frost: blur(var(--hub-material-blur-floating)) saturate(170%);
   /* .pill-glass: the top pills' edges and drop, and their hover (.jump:hover) */
   --horizon-pill-edge: inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 0 0 1px rgba(255, 255, 255, 0.07),
     0 8px 20px -10px rgba(2, 9, 26, 0.7);
@@ -507,6 +509,8 @@
   .hub-scope-horizon-world.hub-part-pane[data-pane="ornament"] {
     background: var(--horizon-glass-ornament);
     box-shadow: var(--hub-shadow-float);
+    -webkit-backdrop-filter: var(--horizon-ornament-frost);
+    backdrop-filter: var(--horizon-ornament-frost);
   }
 
   /* .glass::before: the rim, a 1 px gradient border */
@@ -2367,6 +2371,16 @@
 /* ------------------------------------------------------------------------------------------ */
 /* Materials: tinted glass has no frost (the tint thickens); solid glass is opaque.             */
 
+:root:is([data-hub-material="tinted"], [data-hub-material="solid"]).hub-exp-horizon {
+  --horizon-ornament-frost: none;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .hub-look-horizon-dark {
+    --horizon-ornament-frost: none;
+  }
+}
+
 :root[data-hub-material="tinted"].hub-exp-horizon .hub-scope-horizon-world.hub-part-pane {
   background: var(--hub-surface-overlay);
 }
@@ -2406,6 +2420,10 @@
 
 /* Forced colours: the world and its glass go; every surface takes the system's colours. */
 @media (forced-colors: active) {
+  .hub-look-horizon-dark {
+    --horizon-ornament-frost: none;
+  }
+
   .hub-exp-horizon {
     .hub-scope-world.hub-part-root {
       display: none;

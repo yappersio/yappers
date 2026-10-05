@@ -5,7 +5,8 @@
 // (a transform; the mockup's stroke draw-in would repaint every frame, so it
 // is left out). HubDeliveryTick draws the queued and degraded dots itself.
 
-import { Check, CheckCheck, CircleAlert, Clock, type LucideIcon } from "lucide-react";
+import { Check, CheckCheck, Clock, type LucideIcon } from "lucide-react";
+import { AlertIcon } from "../../../ui/icons/HubIcons";
 import { useEffect, useRef } from "react";
 import { useStore } from "zustand";
 
@@ -18,7 +19,7 @@ const GLYPHS: Record<DeliveryTickState, LucideIcon> = {
   queued: Clock,
   sent: Check,
   delivered: CheckCheck,
-  failed: CircleAlert,
+  failed: AlertIcon,
   degraded: Check,
 };
 

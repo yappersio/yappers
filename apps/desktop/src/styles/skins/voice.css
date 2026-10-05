@@ -746,7 +746,7 @@
   block-size: 28px;
   margin-inline-end: 6px;
   padding: 0 11px 0 10px;
-  border-radius: var(--hub-radius-2xl, var(--hub-radius-pill));
+  border-radius: var(--hub-radius-pill);
   background: var(--night-sync-bg, var(--hub-positive-soft));
   box-shadow: var(--night-sync-edge, var(--hub-voice-panel-edge));
   color: var(--hub-text-primary);
@@ -1205,7 +1205,7 @@
   block-size: 40px;
   margin: 0 0 26px;
   padding: 0 14px 0 8px;
-  border-radius: var(--hub-radius-2xl, var(--hub-radius-pill));
+  border-radius: var(--hub-radius-pill);
   background: var(--night-near-strip-bg, var(--hub-surface-sunken));
   box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
   color: var(--hub-text-secondary);

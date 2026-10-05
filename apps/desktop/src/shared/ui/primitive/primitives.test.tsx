@@ -11,8 +11,6 @@ import { describe, expect, it } from "vitest";
 
 import { byRole, countRole, describedBy, hasPart, isChecked, isExpanded, isPressed, isSelected, textContent } from "../../../test/markup";
 import { deprecatedAlias, listDeprecatedAliases } from "../guards/deprecations";
-import { GlassSurface, SolidSurface } from "../material/Surfaces";
-import { LayerScopeContext } from "../overlay/useLayerRoot";
 import { HubAccordion } from "./HubAccordion";
 import { HubAvatar } from "./HubAvatar";
 import { HubBadge } from "./HubBadge";
@@ -32,7 +30,6 @@ import { HubNumberField } from "./HubNumberField";
 import { HubProgress } from "./HubProgress";
 import { HubQrFrame } from "./HubQrFrame";
 import { HubRadioGroup } from "./HubRadioGroup";
-import { HubRibbon } from "./HubRibbon";
 import { HubRow } from "./HubRow";
 import { HubSecretField } from "./HubSecretField";
 import { HubSearchField } from "./HubSearchField";
@@ -455,15 +452,6 @@ describe("HubListRow / HubLink / HubSurface", () => {
 });
 
 describe("deprecated aliases (design-system Appendix C) still compile and render", () => {
-  it("HubRibbon keeps its tone/title/icon/children contract", () => {
-    const html = renderToStaticMarkup(
-      <HubRibbon tone="warning" title="Dikkat">
-        <p>Ayrıntı</p>
-      </HubRibbon>,
-    );
-    expect(html).toContain("Dikkat");
-  });
-
   it("HubRow keeps its as/active contract", () => {
     const html = renderToStaticMarkup(
       <HubRow as="li" active>
@@ -474,19 +462,12 @@ describe("deprecated aliases (design-system Appendix C) still compile and render
     expect(html).toContain("Satır");
   });
 
-  it("SolidSurface and GlassSurface keep their as/material contract", () => {
-    const solid = renderToStaticMarkup(<SolidSurface as="section">İçerik</SolidSurface>);
-    expect(solid).toContain("<section");
-    const glass = renderToStaticMarkup(<GlassSurface material="floating">İçerik</GlassSurface>);
-    expect(glass).toContain("İçerik");
-  });
-
   it("registers every P1B alias named in the brief", () => {
     const names = listDeprecatedAliases().map((alias) => alias.name);
     expect(names).toEqual(
-      expect.arrayContaining(["HubRibbon", "HubRow", "SolidSurface", "GlassSurface", 'HubButton variant="quiet"']),
+      expect.arrayContaining(["HubRow", 'HubButton variant="quiet"']),
     );
-    expect(deprecatedAlias("HubRibbon")?.replacement).toBe("HubCallout");
+    expect(deprecatedAlias("HubRow")?.replacement).toBe("HubListRow / HubNavItem");
   });
 });
 
@@ -630,17 +611,6 @@ describe("HubField reservation and wiring (Y8, Y9, Y13, Y14, V3, V5)", () => {
     expect(partAttrs(valid, "field", "message")).toHaveLength(1);
     expect(partAttrs(invalid, "field", "message")).toHaveLength(1);
     expect(partAttrs(valid, "field", "message")[0].style).toBe(partAttrs(invalid, "field", "message")[0].style);
-  });
-
-  it("reserves two lines inside a dialog", () => {
-    const html = renderToStaticMarkup(
-      <LayerScopeContext value={{ modalDepth: 1, roots: null }}>
-        <HubField label="Ad">
-          <HubTextField />
-        </HubField>
-      </LayerScopeContext>,
-    );
-    expect(partAttrs(html, "field", "message")[0].style).toBe("--lines:2");
   });
 
   it("measures the description in the message's own type role", () => {

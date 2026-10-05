@@ -336,7 +336,8 @@
 
 .hub-scope-channel-header.hub-part-title {
   min-width: 0;
-  margin: 0;
+  margin: calc(-1 * var(--hub-ink-room)) 0;
+  padding-block: var(--hub-ink-room);
   overflow: hidden;
   color: var(--hub-text-primary);
   white-space: nowrap;
@@ -1235,7 +1236,9 @@
   > .hub-scope-button.hub-part-root:not([data-variant="primary"]) {
   color: var(--hub-text-primary);
 }
-.hub-scope-spaces-dashboard.hub-part-identity h2 { margin:0;font:var(--hub-type-panel-title);min-inline-size:0;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere; }
+.hub-scope-spaces-dashboard.hub-part-identity h2 { margin:0;font:var(--hub-type-panel-title);min-inline-size:0;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere;
+  /* Top only: bottom room would show the clamped third line. */
+  padding-block-start: var(--hub-ink-room); margin-block-start: calc(-1 * var(--hub-ink-room)); }
 .hub-scope-spaces-dashboard.hub-part-space-link {
   display: grid;
   grid-template-columns: minmax(0,1fr);

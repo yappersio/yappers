@@ -1,6 +1,7 @@
 import { createMemberPersonPresenceProjection } from "./memberPersonPresence";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
-import { ChevronDown, RefreshCw, Search, ShieldCheck, TriangleAlert, UserPlus, X, Zap } from "lucide-react";
+import { ChevronDown, RefreshCw, Search, ShieldCheck, TriangleAlert, UserPlus, Zap } from "lucide-react";
+import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useCallback, useId, useMemo, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
 
@@ -289,7 +290,7 @@ export function ScopedMemberPanel({
             label={text.closePanel}
             size="sm"
             data-member-part="close"
-            icon={<X aria-hidden="true" size={18} />}
+            icon={<CloseIcon aria-hidden="true" size={18} />}
             onClick={onClose}
           />
         )}

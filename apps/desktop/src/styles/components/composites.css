@@ -388,6 +388,11 @@
   border-radius: 50%;
 }
 
+button.hub-scope-message-group.hub-part-author {
+  padding-block: var(--hub-ink-room);
+  margin-block: calc(-1 * var(--hub-ink-room));
+}
+
 button.hub-scope-message-group.hub-part-author:hover {
   text-decoration: underline;
   text-underline-offset: 0.15em;

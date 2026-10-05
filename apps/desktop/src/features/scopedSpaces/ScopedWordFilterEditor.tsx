@@ -11,7 +11,7 @@
 // editor says another moderator saved meanwhile and offers to reload. Saving a rule that stops
 // filtering words asks first through the shared confirm.
 
-import { X } from "lucide-react";
+import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import {
@@ -249,7 +249,7 @@ export function ScopedWordFilterEditorView({
                       <HubIconButton
                         label={text.removeEntry(label)}
                         size="sm"
-                        icon={<X aria-hidden="true" size={12} />}
+                        icon={<CloseIcon aria-hidden="true" size={12} />}
                         onClick={() => onRemove(index)}
                       />
                     </li>

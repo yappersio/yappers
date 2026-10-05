@@ -16,7 +16,7 @@ import { anatomyProps } from "../anatomy";
 // opener. Escape closes it through the layer stack.
 
 import { FloatingPortal } from "@floating-ui/react";
-import { X } from "lucide-react";
+import { CloseIcon } from "../icons/HubIcons";
 import {
   createContext,
   useCallback,
@@ -169,7 +169,7 @@ function SheetHeader({
       </div>
       {closeLabel !== undefined && (
         <button type="button" aria-label={closeLabel} data-scope="sheet" data-part="close" onClick={onClose} className="hub-has-scope hub-scope-sheet hub-has-part hub-part-close">
-          <X aria-hidden="true" size={18} />
+          <CloseIcon aria-hidden="true" size={18} />
         </button>
       )}
     </header>

@@ -725,7 +725,7 @@
   left: 50%;
   z-index: 1;
   width: 56px;
-  height: var(--_height);
+  height: var(--_horizon);
   margin-left: -28px;
   overflow: hidden;
   pointer-events: none;
@@ -1807,8 +1807,8 @@
      of the line box (matching negative margin-block keeps the portal name's
      layout unchanged), the same trick as [data-truncate] in
      styles/base/type.css. */
-  padding-block: 0.14em;
-  margin-block: -0.14em;
+  padding-block: var(--hub-ink-room);
+  margin-block: calc(-1 * var(--hub-ink-room));
 }
 
 /* The meter (`.prog`): 16 segments of 8 px, one pixel unit apart; the fill, one unit wider than the

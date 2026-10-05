@@ -1,4 +1,5 @@
-import { RotateCcw, X } from "lucide-react";
+import { RotateCcw } from "lucide-react";
+import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
@@ -138,7 +139,7 @@ export function ScopedPinnedPanel({
         >
           {text.pinnedPanelTitle(channelName)}
         </h2>
-        <HubIconButton label={text.pinnedClose} size="sm" icon={<X aria-hidden="true" />} onClick={onClose} />
+        <HubIconButton label={text.pinnedClose} size="sm" icon={<CloseIcon aria-hidden="true" />} onClick={onClose} />
       </header>
 
       <div data-scope="space-search" data-part="body" aria-busy={state.status === "loading" || undefined}

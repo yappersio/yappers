@@ -79,7 +79,7 @@
   .hub-scope-lock.hub-part-time {
     font-weight: 700;
     letter-spacing: 0;
-    text-shadow: var(--hub-px) var(--hub-px) 0 var(--hub-line-soft);
+    text-shadow: var(--hub-px) var(--hub-px) 0 var(--hub-line-subtle);
   }
 }
 

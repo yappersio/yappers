@@ -50,12 +50,12 @@
   /* Square tags with the board's one-pixel shadow. */
   .hub-scope-word-filter.hub-part-chip {
     border-radius: 0;
-    box-shadow: var(--hub-px) var(--hub-px) 0 var(--hub-line-soft);
+    box-shadow: var(--hub-px) var(--hub-px) 0 var(--hub-line-subtle);
   }
 
   .hub-scope-review-note.hub-part-root {
     border-radius: 0;
-    box-shadow: var(--hub-px) var(--hub-px) 0 var(--hub-line-soft);
+    box-shadow: var(--hub-px) var(--hub-px) 0 var(--hub-line-subtle);
   }
 }
 

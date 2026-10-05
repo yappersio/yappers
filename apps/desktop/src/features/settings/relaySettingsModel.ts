@@ -107,6 +107,9 @@ export function latestRelayStatus(held: RelayStatus | null, received: RelayStatu
   return held === null || received.seq > held.seq ? received : held;
 }
 
+/** Hub's own relay, the first default one: mirrors hub-net's `BUNDLED_RELAY_URLS`. */
+export const BUNDLED_RELAY_HOST = "relay.example.net";
+
 /** What the status line says, before its wording. */
 export type RelayStatusLine =
   | { kind: "local_only" }
@@ -133,6 +136,25 @@ export function relayStatusLine(status: RelayStatus, applies: boolean): RelaySta
       return { kind: "custom", host: relayHost(status.home ?? "") };
     case "fallen_back":
       return { kind: "fallen_back" };
+  }
+}
+
+/** The status line's dot: relays in use, on their way, standing in, or none in use. */
+export type RelayStatusTone = "positive" | "busy" | "warning" | "neutral";
+
+export function relayStatusTone(line: RelayStatusLine): RelayStatusTone {
+  switch (line.kind) {
+    case "default":
+    case "custom":
+      return "positive";
+    case "connecting":
+    case "fallback_connecting":
+      return "busy";
+    case "fallen_back":
+      return "warning";
+    case "local_only":
+    case "off":
+      return "neutral";
   }
 }
 
@@ -288,6 +310,19 @@ export function relayDraftChanges(draft: RelayDraft, settings: RelaySettings): b
     (input.input.urls.length !== settings.urls.length ||
       input.input.urls.some((url, index) => url !== settings.urls[index]))
   );
+}
+
+/**
+ * Whether `draft` says something other than `settings`, so Save has something to do: what
+ * `relayDraftChanges` counts, and any custom draft that breaks the rules (Save then names why).
+ */
+export function relayDraftDirty(draft: RelayDraft, settings: RelaySettings): boolean {
+  return !relaySettingInput(draft).ok || relayDraftChanges(draft, settings);
+}
+
+/** Whether applying `draft` removes the custom relays `settings` hold (the default keeps none). */
+export function relayDraftDropsCustom(draft: RelayDraft, settings: RelaySettings): boolean {
+  return draft.choice === "default" && settings.urls.length > 0;
 }
 
 /** Applies `draft` through `apply` (the bridge's `setRelaySettings`); a draft that breaks the rules is never sent. */
