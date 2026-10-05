@@ -664,6 +664,11 @@ impl AccountSyncUseCases {
                 return Ok(ContactAdoption::Superseded(detail));
             }
             Err(error) if is_local_adoption_failure(&error) => return Err(error.into()),
+            Err(error) if is_route_not_current(&error) => {
+                return Ok(ContactAdoption::Superseded(
+                    "catalog_adoption_route_expired",
+                ));
+            }
             Err(error) => {
                 tracing::debug!(
                     peer = ?card.unsigned.account_id,
@@ -695,7 +700,9 @@ impl AccountSyncUseCases {
                 "catalog_adoption_route_generation_retained",
             ));
         }
-        Ok(ContactAdoption::Skipped(
+        // The card's embedded route is expired or conflicted: the contact is offline or moved,
+        // which is normal. The card and its authority were adopted; the route resolves later.
+        Ok(ContactAdoption::Superseded(
             "catalog_adoption_route_unresolved",
         ))
     }
@@ -913,9 +920,12 @@ struct CatalogAdoptionOutcome {
 }
 
 impl CatalogAdoptionOutcome {
-    /// A skipped contact re-arms its manifest refresh through the route invalidation.
+    /// Only a stored change re-reads the routes. A skip repeats on every pass while its cause
+    /// lasts, and publishing routes for it would re-run the sibling sync in a loop: the
+    /// reconcile it triggers re-queues the pass. A skipped contact's refresh is the contact
+    /// refresh runtime's job.
     const fn routes_changed(&self) -> bool {
-        self.route_changed || self.skipped_contacts != 0
+        self.route_changed || self.governance_changed
     }
 
     /// The scopes the adoption alone invalidates, for a pass that synced no documents.
@@ -1017,6 +1027,24 @@ fn is_local_manifest_failure(error: &hub_store::ManifestStoreError) -> bool {
     matches!(
         error,
         hub_store::ManifestStoreError::Store(_) | hub_store::ManifestStoreError::Corrupt(_)
+    )
+}
+
+/// An offline or moved contact's card carries a route that is expired or superseded: normal,
+/// and no reason to warn or to re-read the routes.
+fn is_route_not_current(error: &AcceptedContactHubCardAdoptionError) -> bool {
+    let route_error = match error {
+        AcceptedContactHubCardAdoptionError::RouteAuthority(error) => match error.as_ref() {
+            hub_store::AcceptedContactRouteAuthorityError::DeviceRoute(error) => error,
+            _ => return false,
+        },
+        AcceptedContactHubCardAdoptionError::DeviceRoute(error) => error.as_ref(),
+        _ => return false,
+    };
+    matches!(
+        route_error,
+        DeviceRouteStoreError::RouteExpired { .. }
+            | DeviceRouteStoreError::RouteGenerationConflicted { .. }
     )
 }
 
@@ -1453,14 +1481,15 @@ mod offline_sibling_tests {
     }
 
     #[test]
-    fn offline_sibling_skipped_contacts_rearm_route_refresh() {
+    fn offline_sibling_only_a_stored_change_republishes_routes() {
         assert!(!CatalogAdoptionOutcome::default().routes_changed());
         assert!(
-            CatalogAdoptionOutcome {
+            !CatalogAdoptionOutcome {
                 skipped_contacts: 1,
                 ..CatalogAdoptionOutcome::default()
             }
-            .routes_changed()
+            .routes_changed(),
+            "a skip repeats every pass while its cause lasts; republishing it loops the sync"
         );
         assert!(
             !CatalogAdoptionOutcome {
@@ -1470,6 +1499,24 @@ mod offline_sibling_tests {
             .routes_changed(),
             "a newer local artifact needs no refresh"
         );
+        assert!(
+            CatalogAdoptionOutcome {
+                route_changed: true,
+                ..CatalogAdoptionOutcome::default()
+            }
+            .routes_changed()
+        );
+    }
+
+    #[test]
+    fn offline_sibling_an_expired_embedded_route_is_not_a_skip() {
+        let expired = AcceptedContactHubCardAdoptionError::DeviceRoute(Box::new(
+            DeviceRouteStoreError::RouteExpired { generation: 1 },
+        ));
+        assert!(is_route_not_current(&expired));
+        assert!(!is_route_not_current(
+            &AcceptedContactHubCardAdoptionError::AuthorityMismatch
+        ));
     }
 
     #[test]
