@@ -125,7 +125,10 @@ pub use room_gossip::{
     ROOM_GOSSIP_GRAFT_TIMEOUT, ROOM_GOSSIP_MAX_ROUND, RoomGossipAction, RoomGossipAnnouncement,
     RoomGossipCore, RoomGossipTimer, RoomGossipTopicStats,
 };
-pub use router::{HubProtocol, HubProtocolHandler, HubRouterBuildError, HubRouterBuilder};
+pub use router::{
+    HandshakeAdmissionPolicy, HubProtocol, HubProtocolHandler, HubRouterBuildError,
+    HubRouterBuilder,
+};
 pub use scoped_attachment_permit::{
     SCOPED_ATTACHMENT_PERMIT_GLOBAL_LIMIT, SCOPED_ATTACHMENT_PERMIT_TTL_MS,
     ScopedAttachmentPermitAuthority, ScopedAttachmentPermitBook, ScopedAttachmentPermitError,

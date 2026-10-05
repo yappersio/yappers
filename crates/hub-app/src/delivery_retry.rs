@@ -2238,7 +2238,7 @@ impl<'app> DeliveryRetry<'app> {
                 &authority.page_plan,
             )
             .await
-            .is_ok_and(|response| response.outcome == MailboxOutcome::ACCEPTED)
+            .is_ok_and(|response| mailbox_submit_stored(response.outcome))
     }
 
     async fn refresh_mailbox(
@@ -2868,6 +2868,14 @@ impl DeliveryMailboxTarget {
             sender_endpoint_id: self.sender_endpoint_id,
         }
     }
+}
+
+/// Whether a mailbox answered a submit by storing the copy. `RETRY_LATER`
+/// (its rate limits, or a full queue) stores nothing, so the delivery stays
+/// pending without a recorded copy and its next retry, at the regular
+/// backoff, submits again.
+fn mailbox_submit_stored(outcome: MailboxOutcome) -> bool {
+    outcome == MailboxOutcome::ACCEPTED
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,4 +1,9 @@
-use std::fmt;
+use std::{
+    collections::HashMap,
+    fmt,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use hub_core::{
     codec::{WireBody, encode_canonical_body},
@@ -32,17 +37,29 @@ use super::{
 };
 use crate::{
     AuthorityExchangeDeadline, AuthorityExchangeFrameBudget, AuthorityExchangePolicy,
-    AuthorityTransferPermit, FrameIoError, HubConnectError, HubConnectionEvents, HubDialer,
-    HubProtocol, HubStreamError, IrohEndpoint, IrohEndpointAddr, ProtocolLimits,
-    read_frame_with_authority_exchange_admission, read_frame_with_authority_exchange_budget,
-    write_wire_body,
+    AuthorityTransferPermit, FrameIoError, HubBiStream, HubConnectError, HubConnection,
+    HubConnectionEvents, HubDialer, HubProtocol, HubStreamError, IrohEndpoint, IrohEndpointAddr,
+    IrohEndpointId, ProtocolLimits, read_frame_with_authority_exchange_admission,
+    read_frame_with_authority_exchange_budget, write_wire_body,
 };
 
+/// How long a pooled connection may sit unused and still carry the next
+/// request: well inside the server's idle close
+/// ([`super::CONNECTION_IDLE_TIMEOUT`]).
+pub(super) const MAX_REUSE_IDLE: Duration = Duration::from_secs(15);
+/// Pooled connections one client keeps; each holds one of its dialer's
+/// connection permits, so the rest stay free for new destinations.
+const MAX_POOLED_CONNECTIONS: usize = 8;
+
+/// A mailbox client. Clones share one connection per local endpoint and
+/// mailbox, which every request to that mailbox reuses (polls, submits and
+/// receipt returns alike), reconnecting once it closed or idled.
 #[derive(Clone, Debug)]
 pub struct MailboxClient {
     dialer: HubDialer,
     fetch_response_byte_limit: usize,
     deadline_policy: AuthorityExchangePolicy,
+    connections: ConnectionPool,
 }
 
 impl MailboxClient {
@@ -52,6 +69,7 @@ impl MailboxClient {
             dialer: HubDialer::new(HubProtocol::Mailbox),
             fetch_response_byte_limit: super::MAX_MAILBOX_FETCH_RESPONSE_BYTES,
             deadline_policy: mailbox_deadline_policy(),
+            connections: ConnectionPool::default(),
         }
     }
 
@@ -61,6 +79,7 @@ impl MailboxClient {
             dialer: HubDialer::new(HubProtocol::Mailbox).with_connection_events(connection_events),
             fetch_response_byte_limit: super::MAX_MAILBOX_FETCH_RESPONSE_BYTES,
             deadline_policy: mailbox_deadline_policy(),
+            connections: ConnectionPool::default(),
         }
     }
 
@@ -146,14 +165,7 @@ impl MailboxClient {
         validate_submit(request, item, authority)?;
         let session_bytes = submit_session_wire_bytes(request_id, request, item, authority)?;
         let limits = self.dialer.limits();
-        let (connection, mut stream) =
-            tokio::time::timeout(limits.post_alpn_accept_timeout, async {
-                let connection = self.dialer.connect(endpoint, destination).await?;
-                let stream = connection.open_bi().await?;
-                Ok::<_, MailboxClientError>((connection, stream))
-            })
-            .await
-            .map_err(|_| MailboxClientError::Timeout)??;
+        let (connection, mut stream) = self.open_stream(endpoint, destination).await?;
         let deadline =
             AuthorityExchangeDeadline::start(self.deadline_policy).map_err(FrameIoError::from)?;
         let result = match tokio::time::timeout_at(deadline.hard_deadline(), async {
@@ -173,7 +185,8 @@ impl MailboxClient {
             Ok(result) => result,
             Err(_) => Err(MailboxClientError::Timeout),
         };
-        connection.close(0u8.into(), b"mailbox complete");
+        self.connections
+            .settle(endpoint.id(), &connection, result.is_ok());
         result
     }
 
@@ -413,14 +426,7 @@ impl MailboxClient {
         let limits = self.dialer.limits();
         let request_id = request.command.unsigned.request_id;
         let session_bytes = mutation_session_wire_bytes(operation, request, &carrier, authority)?;
-        let (connection, mut stream) =
-            tokio::time::timeout(limits.post_alpn_accept_timeout, async {
-                let connection = self.dialer.connect(endpoint, destination).await?;
-                let stream = connection.open_bi().await?;
-                Ok::<_, MailboxClientError>((connection, stream))
-            })
-            .await
-            .map_err(|_| MailboxClientError::Timeout)??;
+        let (connection, mut stream) = self.open_stream(endpoint, destination).await?;
         let deadline =
             AuthorityExchangeDeadline::start(self.deadline_policy).map_err(FrameIoError::from)?;
         let result = match tokio::time::timeout_at(deadline.hard_deadline(), async {
@@ -434,7 +440,8 @@ impl MailboxClient {
             Ok(result) => result,
             Err(_) => Err(MailboxClientError::Timeout),
         };
-        connection.close(0u8.into(), b"mailbox complete");
+        self.connections
+            .settle(endpoint.id(), &connection, result.is_ok());
         result
     }
 
@@ -447,13 +454,7 @@ impl MailboxClient {
         validate_client_request(&request)?;
         let request_wire_bytes = request_session_wire_bytes(&request)?;
         let limits = self.dialer.limits();
-        let (connection, stream) = tokio::time::timeout(limits.post_alpn_accept_timeout, async {
-            let connection = self.dialer.connect(endpoint, destination).await?;
-            let stream = connection.open_bi().await?;
-            Ok::<_, MailboxClientError>((connection, stream))
-        })
-        .await
-        .map_err(|_| MailboxClientError::Timeout)??;
+        let (connection, stream) = self.open_stream(endpoint, destination).await?;
         let mut authority_admission = (request.operation() == MailboxOperation::FETCH)
             .then(|| connection.authority_transfer_resources().begin_transfer());
         let deadline =
@@ -475,8 +476,112 @@ impl MailboxClient {
             Ok(result) => result,
             Err(_) => Err(MailboxClientError::Timeout),
         };
-        connection.close(0u8.into(), b"mailbox complete");
+        self.connections
+            .settle(endpoint.id(), &connection, result.is_ok());
         result
+    }
+
+    /// A stream to `destination` on the pooled connection, or on a new one
+    /// when none is pooled or the pooled one no longer opens streams.
+    async fn open_stream(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+    ) -> Result<(Arc<HubConnection>, HubBiStream), MailboxClientError> {
+        let local = endpoint.id();
+        let deadline = self.dialer.limits().post_alpn_accept_timeout;
+        tokio::time::timeout(deadline, async {
+            if let Some(connection) = self.connections.reusable(local, destination.id) {
+                match connection.open_bi().await {
+                    Ok(stream) => return Ok((connection, stream)),
+                    Err(_) => self.connections.settle(local, &connection, false),
+                }
+            }
+            let connection = Arc::new(self.dialer.connect(endpoint, destination).await?);
+            let stream = connection.open_bi().await?;
+            self.connections.insert(local, Arc::clone(&connection));
+            Ok((connection, stream))
+        })
+        .await
+        .map_err(|_| MailboxClientError::Timeout)?
+    }
+}
+
+/// The connections one client and its clones reuse, by local endpoint and
+/// mailbox.
+#[derive(Clone, Debug, Default)]
+struct ConnectionPool(Arc<Mutex<HashMap<(IrohEndpointId, IrohEndpointId), PooledConnection>>>);
+
+#[derive(Debug)]
+struct PooledConnection {
+    connection: Arc<HubConnection>,
+    last_used: tokio::time::Instant,
+}
+
+impl ConnectionPool {
+    fn lock(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<(IrohEndpointId, IrohEndpointId), PooledConnection>>
+    {
+        self.0.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// The pooled connection to `destination` when it is open and idled less
+    /// than [`MAX_REUSE_IDLE`]; drops every connection that is not.
+    fn reusable(
+        &self,
+        local: IrohEndpointId,
+        destination: IrohEndpointId,
+    ) -> Option<Arc<HubConnection>> {
+        let now = tokio::time::Instant::now();
+        let mut pooled = self.lock();
+        pooled.retain(|_, entry| {
+            !entry.connection.is_closed()
+                && now.saturating_duration_since(entry.last_used) < MAX_REUSE_IDLE
+        });
+        let entry = pooled.get_mut(&(local, destination))?;
+        entry.last_used = now;
+        Some(Arc::clone(&entry.connection))
+    }
+
+    /// Pools a new connection, dropping the least recently used one past
+    /// [`MAX_POOLED_CONNECTIONS`].
+    fn insert(&self, local: IrohEndpointId, connection: Arc<HubConnection>) {
+        let mut pooled = self.lock();
+        let key = (local, connection.remote_id());
+        if !pooled.contains_key(&key) && pooled.len() >= MAX_POOLED_CONNECTIONS {
+            let oldest = pooled
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| *key);
+            if let Some(oldest) = oldest {
+                pooled.remove(&oldest);
+            }
+        }
+        pooled.insert(
+            key,
+            PooledConnection {
+                connection,
+                last_used: tokio::time::Instant::now(),
+            },
+        );
+    }
+
+    /// Ends one request on `connection`: after a failure the connection leaves
+    /// the pool, and closes once its other requests end.
+    fn settle(&self, local: IrohEndpointId, connection: &Arc<HubConnection>, succeeded: bool) {
+        let mut pooled = self.lock();
+        let key = (local, connection.remote_id());
+        if succeeded {
+            if let Some(entry) = pooled.get_mut(&key) {
+                entry.last_used = tokio::time::Instant::now();
+            }
+        } else if pooled
+            .get(&key)
+            .is_some_and(|entry| Arc::ptr_eq(&entry.connection, connection))
+        {
+            pooled.remove(&key);
+        }
     }
 }
 

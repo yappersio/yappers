@@ -9,7 +9,7 @@ use hub_app::{
     AccountNetworkRuntimeConfig, AccountNetworkSupervisor, AccountNetworkSupervisorError,
     AccountPacketError, AccountPairingApprovalError, AccountPairingApprovalReport,
     AccountSyncRuntimeSnapshot, CleanupDisposition, DefaultMailboxRoute, DeliveryCancelReport,
-    DeliveryRetryRuntimeReport, HubApp, RelationshipPublicationRuntime,
+    DeliveryRetryRuntimeReport, HubApp, MailboxPollRuntimeConfig, RelationshipPublicationRuntime,
     RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
     RelationshipPublicationRuntimeSnapshot, ScopedInviteRedemptionError, ScopedInviteTicket,
 };
@@ -783,6 +783,9 @@ impl DesktopNetwork {
                         operation: "full_start",
                     },
                 );
+                // The poll never dials this process's own mailbox as a grace route.
+                let mailbox_poll = MailboxPollRuntimeConfig::default()
+                    .with_local_mailbox(config.mailbox.destination().id);
                 // Keep supervisor lifecycle futures off every enclosing IPC future.
                 let result = match config.adopted.clone() {
                     // Plan slice M07i: the card adopts the chosen mailbox.
@@ -794,6 +797,7 @@ impl DesktopNetwork {
                             config.mailbox.clone(),
                             AccountNetworkRuntimeConfig {
                                 hosted_mailbox: adopted.hosted,
+                                mailbox_poll,
                                 relays: config.relays.clone(),
                                 relay_status: config.relay_status.clone(),
                                 ..AccountNetworkRuntimeConfig::default()
@@ -808,6 +812,7 @@ impl DesktopNetwork {
                             config.mode,
                             config.mailbox.clone(),
                             AccountNetworkRuntimeConfig {
+                                mailbox_poll,
                                 relays: config.relays.clone(),
                                 relay_status: config.relay_status.clone(),
                                 ..AccountNetworkRuntimeConfig::default()

@@ -32,10 +32,11 @@ use hub_core::{
     wire::{MailboxItemKind, MailboxOperation, MailboxOutcome, MailboxRecordRole},
 };
 use iroh::protocol::AcceptError;
+use n0_future::{FuturesUnordered, StreamExt};
 
 use crate::{
     AuthenticatedTransportPeer, AuthorityExchangeDeadline, AuthorityExchangeFrameBudget,
-    AuthorityExchangePolicy, AuthorityTransferPermit, FrameIoError, HubConnection, HubProtocol,
+    AuthorityExchangePolicy, AuthorityTransferPermit, FrameIoError, HubBiStream, HubConnection,
     HubProtocolHandler, HubStreamError, HubTransportPath, ProtocolLimits,
     read_frame_with_authority_exchange_admission, read_frame_with_authority_exchange_budget,
     write_wire_body,
@@ -50,6 +51,11 @@ pub use client::{
 };
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a mailbox connection may carry no request before the server
+/// closes it. A client reuses one only while it idled for less
+/// ([`client::MAX_REUSE_IDLE`]), so a reused connection never meets this
+/// close mid-request.
+const CONNECTION_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_MAILBOX_RESOLVER_GOVERNANCE_SESSION_BYTES: usize = 128 * 1024 * 1024;
 /// Covers one maximum 64 MiB authority closure, its item frame, and fetch framing.
 pub const MAX_MAILBOX_FETCH_RESPONSE_BYTES: usize = ARTIFACT_AUTHORITY_SESSION_BYTES;
@@ -320,10 +326,11 @@ pub trait MailboxProtocolService: Send + Sync + std::fmt::Debug + 'static {
     ) -> impl Future<Output = Result<MailboxProtocolResponse, MailboxProtocolServiceError>> + Send;
 }
 
+/// Serves mailbox requests, one per stream, on a connection a client reuses
+/// until it idles out; the connection's [`ProtocolLimits`] bound it.
 #[derive(Debug)]
 pub struct MailboxProtocolHandler<S> {
     service: S,
-    limits: ProtocolLimits,
     deadline_policy: AuthorityExchangePolicy,
 }
 
@@ -332,7 +339,6 @@ impl<S> MailboxProtocolHandler<S> {
     pub fn new(service: S) -> Self {
         Self {
             service,
-            limits: ProtocolLimits::for_protocol(HubProtocol::Mailbox),
             deadline_policy: mailbox_deadline_policy(),
         }
     }
@@ -345,12 +351,54 @@ impl<S> MailboxProtocolHandler<S> {
 }
 
 impl<S: MailboxProtocolService> HubProtocolHandler for MailboxProtocolHandler<S> {
+    /// Serves the connection's streams concurrently, up to its stream limit,
+    /// until the client closes it or it idles out. The first request must
+    /// arrive within the handshake deadline. A failed request ends the
+    /// connection; the client reconnects.
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
-        let mut stream =
-            tokio::time::timeout(self.limits.post_alpn_accept_timeout, connection.accept_bi())
-                .await
-                .map_err(|_| AcceptError::from_err(FrameIoError::ReadTimeout))?
-                .map_err(AcceptError::from_err)?;
+        let limits = connection.limits();
+        let first = tokio::time::timeout(limits.post_alpn_accept_timeout, connection.accept_bi())
+            .await
+            .map_err(|_| AcceptError::from_err(FrameIoError::ReadTimeout))?
+            .map_err(AcceptError::from_err)?;
+        let mut requests = FuturesUnordered::new();
+        requests.push(self.serve(&connection, first, limits));
+        loop {
+            let next = if requests.is_empty() {
+                match tokio::time::timeout(CONNECTION_IDLE_TIMEOUT, connection.accept_bi()).await {
+                    Ok(next) => next,
+                    Err(_) => {
+                        connection.close(0u8.into(), b"mailbox idle");
+                        return Ok(());
+                    }
+                }
+            } else {
+                tokio::select! {
+                    next = connection.accept_bi() => next,
+                    Some(served) = requests.next() => {
+                        served?;
+                        continue;
+                    }
+                }
+            };
+            match next {
+                Ok(stream) => requests.push(self.serve(&connection, stream, limits)),
+                // A stream past the limit was refused; the connection stays.
+                Err(HubStreamError::Resource(_)) => {}
+                Err(_) => return Ok(()),
+            }
+        }
+    }
+}
+
+impl<S: MailboxProtocolService> MailboxProtocolHandler<S> {
+    /// Answers the one request `stream` carries.
+    async fn serve(
+        &self,
+        connection: &HubConnection,
+        mut stream: HubBiStream,
+        limits: ProtocolLimits,
+    ) -> Result<(), AcceptError> {
         let deadline = AuthorityExchangeDeadline::start(self.deadline_policy)
             .map_err(AcceptError::from_err)?;
         let mut authority_admission = connection.authority_transfer_resources().begin_transfer();
@@ -368,7 +416,7 @@ impl<S: MailboxProtocolService> HubProtocolHandler for MailboxProtocolHandler<S>
             .pending
             .finalize_after_request_end()
             .map_err(AcceptError::from_err)?;
-        let peer = MailboxPeer::from_connection(&connection);
+        let peer = MailboxPeer::from_connection(connection);
         let expectation =
             ResponseExpectation::from_request(&request).map_err(AcceptError::from_err)?;
         let response = tokio::time::timeout_at(
@@ -392,7 +440,7 @@ impl<S: MailboxProtocolService> HubProtocolHandler for MailboxProtocolHandler<S>
         .map_err(AcceptError::from_err)?;
         tokio::time::timeout_at(
             response_deadline,
-            write_response(&mut stream, &response, self.limits),
+            write_response(&mut stream, &response, limits),
         )
         .await
         .map_err(|_| AcceptError::from_err(FrameIoError::WriteTimeout))??;
@@ -1943,9 +1991,10 @@ mod resolver_governance_tests {
         ResolverGovernancePageReader, resolver_frame_bytes, validate_resolver_update_pages,
     };
     use crate::{
-        EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder, IrohSecretKey, MailboxClient,
-        MailboxPeer, MailboxProtocolHandler, MailboxProtocolRequest, MailboxProtocolResponse,
-        MailboxProtocolService, MailboxProtocolServiceError,
+        EndpointConfig, EndpointMode, HandshakeAdmissionPolicy, HubConnectionEvents, HubDialer,
+        HubProtocol, HubRouterBuilder, IrohSecretKey, MailboxClient, MailboxPeer,
+        MailboxProtocolHandler, MailboxProtocolRequest, MailboxProtocolResponse,
+        MailboxProtocolService, MailboxProtocolServiceError, ProtocolLimits,
     };
 
     const ACCOUNT: AccountId = AccountId::from_bytes([1; 32]);
@@ -2322,6 +2371,102 @@ mod resolver_governance_tests {
             .await
             .unwrap();
         assert_eq!(outcome.outcome, hub_core::wire::MailboxOutcome::ACCEPTED);
+        client.close().await;
+        router.shutdown().await.unwrap();
+    }
+
+    /// A router configured as the hosted mailbox service configures its own.
+    async fn service_mailbox_endpoints(
+        server_marker: u8,
+        client_marker: u8,
+    ) -> (iroh::protocol::Router, crate::IrohEndpoint) {
+        let server = EndpointConfig::new(
+            IrohSecretKey::from_bytes(&[server_marker; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        let router = HubRouterBuilder::new(server)
+            .with_handshake_admission(HandshakeAdmissionPolicy::MAILBOX_SERVICE)
+            .accept_handler_with_limits(
+                HubProtocol::Mailbox,
+                MailboxProtocolHandler::new(DelayedResponseService {
+                    delay: Duration::ZERO,
+                }),
+                ProtocolLimits::mailbox_service(),
+            )
+            .unwrap()
+            .spawn()
+            .unwrap();
+        let client = EndpointConfig::new(
+            IrohSecretKey::from_bytes(&[client_marker; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        (router, client)
+    }
+
+    #[tokio::test]
+    async fn mailbox_requests_reuse_one_connection() {
+        let (router, client) = service_mailbox_endpoints(78, 79).await;
+        let events = HubConnectionEvents::new();
+        let mut established = events.subscribe();
+        let mailbox = MailboxClient::with_connection_events(events);
+        for _ in 0..5 {
+            let response = mailbox
+                .fetch(&client, router.endpoint().addr(), &fetch_request())
+                .await
+                .unwrap();
+            assert_eq!(response.complete.item_count, 0);
+        }
+        let mut handshakes = 0;
+        while established.try_recv().is_ok() {
+            handshakes += 1;
+        }
+        assert_eq!(handshakes, 1);
+        drop(mailbox);
+        client.close().await;
+        router.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stalled_connections_do_not_lock_out_the_next_client() {
+        let (router, client) = service_mailbox_endpoints(80, 81).await;
+        // Four throwaway endpoints each hold four connections and never send
+        // a request: every slot the device defaults would have.
+        let mut stalled = Vec::new();
+        let mut attackers = Vec::new();
+        for marker in 82..86 {
+            let attacker = EndpointConfig::new(
+                IrohSecretKey::from_bytes(&[marker; 32]),
+                EndpointMode::LocalOnly,
+            )
+            .bind()
+            .await
+            .unwrap();
+            let dialer = HubDialer::new(HubProtocol::Mailbox);
+            for _ in 0..4 {
+                stalled.push(
+                    dialer
+                        .connect(&attacker, router.endpoint().addr())
+                        .await
+                        .unwrap(),
+                );
+            }
+            attackers.push(attacker);
+        }
+        let response = MailboxClient::new()
+            .fetch(&client, router.endpoint().addr(), &fetch_request())
+            .await
+            .unwrap();
+        assert_eq!(response.complete.item_count, 0);
+        drop(stalled);
+        for attacker in attackers {
+            attacker.close().await;
+        }
         client.close().await;
         router.shutdown().await.unwrap();
     }

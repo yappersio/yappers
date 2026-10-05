@@ -24,6 +24,7 @@ use crate::{
 };
 
 const HANDSHAKE_ADMISSION_WINDOW: Duration = Duration::from_secs(1);
+// The device default: a device's router answers its own peers.
 const VALIDATED_HANDSHAKES_PER_WINDOW: usize = 16;
 // Direct peers behind one NAT (and hermetic multi-process clients on loopback)
 // share an IP load-shedding key. Reserve global capacity for other sources,
@@ -39,7 +40,43 @@ const VALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW: usize =
 // real client answers it with a validated attempt, a forged source never does.
 const UNVALIDATED_HANDSHAKES_PER_WINDOW: usize = 16;
 const UNVALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW: usize = 4;
-const VALIDATED_PRESSURE_THRESHOLD: usize = VALIDATED_HANDSHAKES_PER_WINDOW / 2;
+
+/// How many new QUIC handshakes a router admits per one-second window, in
+/// total and per source (a direct IP address, or the relayed sender).
+/// Validated attempts (an address QUIC validated, or a relayed sender) and
+/// unvalidated direct ones have separate budgets; unvalidated ones get a
+/// stateless Retry past theirs, or while validated ones fill half of their
+/// window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HandshakeAdmissionPolicy {
+    validated_per_window: usize,
+    validated_per_source: usize,
+    unvalidated_per_window: usize,
+    unvalidated_per_source: usize,
+}
+
+impl HandshakeAdmissionPolicy {
+    /// A device's router, which [`HubRouterBuilder::new`] uses.
+    pub const DEVICE: Self = Self {
+        validated_per_window: VALIDATED_HANDSHAKES_PER_WINDOW,
+        validated_per_source: VALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW,
+        unvalidated_per_window: UNVALIDATED_HANDSHAKES_PER_WINDOW,
+        unvalidated_per_source: UNVALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW,
+    };
+
+    /// A hosted mailbox service, which every account naming it reconnects
+    /// to: a large total, while one source keeps a device-sized share.
+    pub const MAILBOX_SERVICE: Self = Self {
+        validated_per_window: 2_048,
+        validated_per_source: 32,
+        unvalidated_per_window: 1_024,
+        unvalidated_per_source: 8,
+    };
+
+    const fn validated_pressure_threshold(self) -> usize {
+        self.validated_per_window / 2
+    }
+}
 
 /// Versioned protocols owned by the Hub application.
 ///
@@ -101,6 +138,7 @@ impl HubProtocol {
 #[derive(Debug)]
 pub struct HubRouterBuilder {
     inner: RouterBuilder,
+    admission: Arc<Mutex<HandshakeAdmission>>,
     local_endpoint_id: iroh::EndpointId,
     protocols: HashSet<HubProtocol>,
     blobs_registered: bool,
@@ -113,7 +151,11 @@ pub struct HubRouterBuilder {
 impl HubRouterBuilder {
     #[must_use]
     pub fn new(endpoint: Endpoint) -> Self {
-        let admission = Arc::new(Mutex::new(HandshakeAdmission::new(Instant::now())));
+        let admission = Arc::new(Mutex::new(HandshakeAdmission::new(
+            Instant::now(),
+            HandshakeAdmissionPolicy::DEVICE,
+        )));
+        let filter_admission = Arc::clone(&admission);
         let local_endpoint_id = endpoint.id();
         Self {
             // A stateless Retry only for an unvalidated direct attempt under pressure: its token
@@ -126,7 +168,7 @@ impl HubRouterBuilder {
                 let source = HandshakeSource::from_incoming(incoming);
                 let validated = incoming.remote_addr_validated()
                     || !matches!(source, Some(HandshakeSource::Ip(_)));
-                match admission
+                match filter_admission
                     .lock()
                     .map(|mut admission| admission.decide_at(Instant::now(), source, validated))
                     .unwrap_or(HandshakeDecision::Ignore)
@@ -136,6 +178,7 @@ impl HubRouterBuilder {
                     HandshakeDecision::Ignore => IncomingFilterOutcome::Ignore,
                 }
             })),
+            admission,
             local_endpoint_id,
             protocols: HashSet::new(),
             blobs_registered: false,
@@ -149,6 +192,17 @@ impl HubRouterBuilder {
     #[must_use]
     pub fn with_connection_events(mut self, connection_events: HubConnectionEvents) -> Self {
         self.connection_events = Some(connection_events);
+        self
+    }
+
+    /// Replaces the device default handshake admission, for a router that
+    /// serves many accounts (the hosted mailbox service).
+    #[must_use]
+    pub fn with_handshake_admission(self, policy: HandshakeAdmissionPolicy) -> Self {
+        self.admission
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .policy = policy;
         self
     }
 
@@ -179,6 +233,18 @@ impl HubRouterBuilder {
         protocol: HubProtocol,
         handler: impl HubProtocolHandler,
     ) -> Result<Self, HubRouterBuildError> {
+        let limits = crate::ProtocolLimits::for_protocol(protocol);
+        self.accept_handler_with_limits(protocol, handler, limits)
+    }
+
+    /// Registers `handler` under inbound `limits` other than the protocol's
+    /// defaults, which outbound dialers of the protocol keep.
+    pub fn accept_handler_with_limits(
+        self,
+        protocol: HubProtocol,
+        handler: impl HubProtocolHandler,
+        limits: crate::ProtocolLimits,
+    ) -> Result<Self, HubRouterBuildError> {
         let connection_events = self.connection_events.clone();
         let local_endpoint_id = self.local_endpoint_id;
         let authority_transfer_resources = self.authority_transfer_resources.clone();
@@ -188,6 +254,7 @@ impl HubRouterBuilder {
                 protocol,
                 local_endpoint_id,
                 handler,
+                limits,
                 connection_events,
                 authority_transfer_resources,
             ),
@@ -285,13 +352,14 @@ impl<H> BoundedProtocolHandler<H> {
         protocol: HubProtocol,
         local_endpoint_id: iroh::EndpointId,
         inner: H,
+        limits: crate::ProtocolLimits,
         connection_events: Option<HubConnectionEvents>,
         authority_transfer_resources: AuthorityTransferResources,
     ) -> Self {
         Self {
             inner,
             local_endpoint_id,
-            runtime: ProtocolRuntime::new(crate::ProtocolLimits::for_protocol(protocol)),
+            runtime: ProtocolRuntime::new(limits),
             protocol,
             connection_events,
             authority_transfer_resources,
@@ -322,7 +390,10 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
     async fn accept(&self, connection: Connection) -> Result<(), iroh::protocol::AcceptError> {
         let permit = self
             .runtime
-            .try_acquire_inbound_connection(connection.remote_id())
+            .try_acquire_inbound_connection(
+                connection.remote_id(),
+                crate::resources::selected_transport(&connection).direct_ip,
+            )
             .map_err(iroh::protocol::AcceptError::from_err)?;
         connection.set_max_concurrent_bi_streams(iroh::endpoint::VarInt::from_u32(
             self.runtime.limits().max_bi_streams as u32,
@@ -413,6 +484,7 @@ impl std::error::Error for HubRouterBuildError {}
 
 #[derive(Debug)]
 struct HandshakeAdmission {
+    policy: HandshakeAdmissionPolicy,
     window_start: Instant,
     validated: usize,
     unvalidated: usize,
@@ -446,8 +518,9 @@ impl HandshakeSource {
 }
 
 impl HandshakeAdmission {
-    fn new(now: Instant) -> Self {
+    fn new(now: Instant, policy: HandshakeAdmissionPolicy) -> Self {
         Self {
+            policy,
             window_start: now,
             validated: 0,
             unvalidated: 0,
@@ -476,21 +549,21 @@ impl HandshakeAdmission {
                 &mut self.validated,
                 &mut self.validated_sources,
                 source,
-                VALIDATED_HANDSHAKES_PER_WINDOW,
-                VALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW,
+                self.policy.validated_per_window,
+                self.policy.validated_per_source,
             ) {
                 HandshakeDecision::Accept
             } else {
                 HandshakeDecision::Ignore
             };
         }
-        if self.validated >= VALIDATED_PRESSURE_THRESHOLD
+        if self.validated >= self.policy.validated_pressure_threshold()
             || !admit(
                 &mut self.unvalidated,
                 &mut self.unvalidated_sources,
                 source,
-                UNVALIDATED_HANDSHAKES_PER_WINDOW,
-                UNVALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW,
+                self.policy.unvalidated_per_window,
+                self.policy.unvalidated_per_source,
             )
         {
             return HandshakeDecision::Retry;
@@ -528,7 +601,7 @@ mod tests {
     #[test]
     fn validated_handshake_admission_is_bounded_and_refills() {
         let start = Instant::now();
-        let mut admission = HandshakeAdmission::new(start);
+        let mut admission = HandshakeAdmission::new(start, HandshakeAdmissionPolicy::DEVICE);
         for _ in 0..VALIDATED_HANDSHAKES_PER_WINDOW {
             assert_eq!(
                 admission.decide_at(start, None, true),
@@ -548,7 +621,7 @@ mod tests {
     #[test]
     fn handshake_admission_keeps_one_source_from_consuming_global_capacity() {
         let start = Instant::now();
-        let mut admission = HandshakeAdmission::new(start);
+        let mut admission = HandshakeAdmission::new(start, HandshakeAdmissionPolicy::DEVICE);
         let source_a = HandshakeSource::Ip("127.0.0.1".parse().unwrap());
         let source_b = HandshakeSource::Relay(iroh::SecretKey::from_bytes(&[9; 32]).public());
 
@@ -573,7 +646,7 @@ mod tests {
     fn handshake_admission_supports_nat_fanout_and_reserves_global_capacity() {
         const PRODUCT_NAT_FANOUT_BURST: usize = 6;
         let start = Instant::now();
-        let mut admission = HandshakeAdmission::new(start);
+        let mut admission = HandshakeAdmission::new(start, HandshakeAdmissionPolicy::DEVICE);
         let nat = HandshakeSource::Ip("127.0.0.1".parse().unwrap());
         let other = HandshakeSource::Relay(iroh::SecretKey::from_bytes(&[7; 32]).public());
 
@@ -623,7 +696,7 @@ mod tests {
     #[test]
     fn forged_unvalidated_attempts_never_consume_the_validated_budget() {
         let start = Instant::now();
-        let mut admission = HandshakeAdmission::new(start);
+        let mut admission = HandshakeAdmission::new(start, HandshakeAdmissionPolicy::DEVICE);
         let mut accepted = 0;
         for index in 0..1_000 {
             match admission.decide_at(start, Some(ip(index)), false) {
@@ -658,7 +731,7 @@ mod tests {
     #[test]
     fn a_legitimate_burst_from_several_hosts_is_admitted() {
         let start = Instant::now();
-        let mut admission = HandshakeAdmission::new(start);
+        let mut admission = HandshakeAdmission::new(start, HandshakeAdmissionPolicy::DEVICE);
         let hosts =
             UNVALIDATED_HANDSHAKES_PER_WINDOW / UNVALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW;
         for host in 0..hosts {
@@ -686,7 +759,7 @@ mod tests {
     #[test]
     fn one_host_is_capped_in_both_budgets() {
         let start = Instant::now();
-        let mut admission = HandshakeAdmission::new(start);
+        let mut admission = HandshakeAdmission::new(start, HandshakeAdmissionPolicy::DEVICE);
         let host = ip(1);
         for _ in 0..UNVALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW {
             assert_eq!(
@@ -721,8 +794,9 @@ mod tests {
     #[test]
     fn unvalidated_attempts_meet_retry_while_the_validated_budget_is_under_pressure() {
         let start = Instant::now();
-        let mut admission = HandshakeAdmission::new(start);
-        for peer in 0..VALIDATED_PRESSURE_THRESHOLD {
+        let mut admission = HandshakeAdmission::new(start, HandshakeAdmissionPolicy::DEVICE);
+        let threshold = HandshakeAdmissionPolicy::DEVICE.validated_pressure_threshold();
+        for peer in 0..threshold {
             assert_eq!(
                 admission.decide_at(start, Some(relay(peer as u8 + 1)), true),
                 HandshakeDecision::Accept
@@ -740,6 +814,49 @@ mod tests {
         assert_eq!(
             admission.decide_at(later, Some(ip(2)), false),
             HandshakeDecision::Accept
+        );
+    }
+
+    #[test]
+    fn the_mailbox_service_policy_admits_a_burst_from_many_sources() {
+        let start = Instant::now();
+        let mut admission =
+            HandshakeAdmission::new(start, HandshakeAdmissionPolicy::MAILBOX_SERVICE);
+        // 1,000 devices reconnecting within one second, each from its own
+        // address: far past the device default of 16.
+        for index in 0..1_000 {
+            assert_eq!(
+                admission.decide_at(start, Some(ip(index)), true),
+                HandshakeDecision::Accept
+            );
+        }
+        // One source still keeps a bounded share.
+        let host = ip(9_999);
+        for _ in 0..HandshakeAdmissionPolicy::MAILBOX_SERVICE.validated_per_source {
+            assert_eq!(
+                admission.decide_at(start, Some(host), true),
+                HandshakeDecision::Accept
+            );
+        }
+        assert_eq!(
+            admission.decide_at(start, Some(host), true),
+            HandshakeDecision::Ignore
+        );
+    }
+
+    #[test]
+    fn the_device_policy_keeps_its_budget() {
+        let start = Instant::now();
+        let mut admission = HandshakeAdmission::new(start, HandshakeAdmissionPolicy::DEVICE);
+        for index in 0..VALIDATED_HANDSHAKES_PER_WINDOW {
+            assert_eq!(
+                admission.decide_at(start, Some(ip(index as u32)), true),
+                HandshakeDecision::Accept
+            );
+        }
+        assert_eq!(
+            admission.decide_at(start, Some(ip(100)), true),
+            HandshakeDecision::Ignore
         );
     }
 }
