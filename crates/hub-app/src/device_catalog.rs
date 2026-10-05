@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use hub_core::{
     bounded::BoundedVec,
@@ -11,7 +11,7 @@ use hub_core::{
     device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
     hub_card::HubCard,
-    ids::{AccountId, DeviceId, IrohEndpointId, ManifestId},
+    ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId},
     manifest::ManifestProofBytes,
     manifest_authority::{
         ManifestAuthorityCarrier, ManifestAuthorityPage, ManifestAuthoritySubject,
@@ -457,10 +457,20 @@ impl<'app> DeviceCatalogUseCases<'app> {
             hub_cards.extend(page.unsigned.hub_cards.as_slice().iter().cloned());
         }
         let response_summaries = response_summaries.ok_or(DeviceCatalogError::InvalidPagination)?;
-        let refresh_requirements = plan_refreshes(
-            request.unsigned.peer_governance_summaries.as_slice(),
-            response_summaries.as_slice(),
-        );
+        let refresh_requirements = retain_remote_ahead(
+            plan_refreshes(
+                request.unsigned.peer_governance_summaries.as_slice(),
+                response_summaries.as_slice(),
+            ),
+            |peer_account, targets| {
+                Ok(local_holds_peer_target(
+                    self.app,
+                    account_id,
+                    peer_account,
+                    targets,
+                )?)
+            },
+        )?;
         let catalog_body = CatalogIdBody {
             version: WireVersion::new(),
             account_id: current_manifest.id_body.account_id,
@@ -1155,6 +1165,62 @@ fn plan_refreshes(
         .collect()
 }
 
+/// Drops each requirement whose remote target this device already holds. That sibling is
+/// behind for the peer, and fetching its older closure could only fail; it pulls from this
+/// side on its own pass.
+fn retain_remote_ahead(
+    requirements: Vec<PeerGovernanceRefreshRequirement>,
+    mut holds: impl FnMut(AccountId, &[GovernanceOpId]) -> Result<bool, DeviceCatalogError>,
+) -> Result<Vec<PeerGovernanceRefreshRequirement>, DeviceCatalogError> {
+    let mut retained = Vec::with_capacity(requirements.len());
+    for requirement in requirements {
+        if let Some(remote) = requirement.remote.as_ref()
+            && remote.target_manifest_id.is_some()
+            && holds(
+                requirement.peer_account,
+                remote.target_governance_op_ids.as_slice(),
+            )?
+        {
+            continue;
+        }
+        retained.push(requirement);
+    }
+    Ok(retained)
+}
+
+/// Whether this device's settled closure for `peer_account` already holds every target
+/// operation. A closure is complete, so holding the heads means holding their history.
+pub(crate) fn local_holds_peer_target(
+    app: &HubApp,
+    local_account: AccountId,
+    peer_account: AccountId,
+    targets: &[GovernanceOpId],
+) -> Result<bool, hub_store::PeerGovernanceStoreError> {
+    let Some(snapshot) = app
+        .store()
+        .peer_governance()
+        .snapshot(local_account, peer_account)?
+    else {
+        return Ok(false);
+    };
+    if snapshot.frontier.refresh_required {
+        return Ok(false);
+    }
+    let held = snapshot
+        .operations
+        .iter()
+        .map(|operation| operation.unsigned.governance_op_id)
+        .collect::<BTreeSet<_>>();
+    Ok(holds_every_target(&held, targets))
+}
+
+pub(crate) fn holds_every_target(
+    held: &BTreeSet<GovernanceOpId>,
+    targets: &[GovernanceOpId],
+) -> bool {
+    !targets.is_empty() && targets.iter().all(|target| held.contains(target))
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DeviceCatalogError {
     #[error(transparent)]
@@ -1483,6 +1549,58 @@ mod tests {
         assert!(plan[1].local.is_some() && plan[1].remote.is_some());
         assert!(plan[2].local.is_none());
         assert!(plan_refreshes(&local, &local).is_empty());
+    }
+
+    #[test]
+    fn offline_sibling_ahead_side_plans_no_refresh_for_held_targets() {
+        // This device is ahead for peer 1 and behind for peer 2; it alone knows peer 3, and
+        // the sibling's peer-4 closure is mid-refresh.
+        let mut refreshing = summary(4, 40);
+        refreshing.target_manifest_id = None;
+        let local = [summary(1, 11), summary(2, 20), summary(3, 30)];
+        let remote = [summary(1, 10), summary(2, 21), refreshing];
+        let held = std::collections::BTreeMap::from([
+            (
+                AccountId::from_bytes([1; 32]),
+                BTreeSet::from([
+                    GovernanceOpId::from_bytes([10; 32]),
+                    GovernanceOpId::from_bytes([11; 32]),
+                ]),
+            ),
+            (
+                AccountId::from_bytes([2; 32]),
+                BTreeSet::from([GovernanceOpId::from_bytes([20; 32])]),
+            ),
+        ]);
+        let mut asked = Vec::new();
+
+        let plan = retain_remote_ahead(plan_refreshes(&local, &remote), |peer, targets| {
+            asked.push(peer);
+            Ok(held
+                .get(&peer)
+                .is_some_and(|held| holds_every_target(held, targets)))
+        })
+        .unwrap();
+
+        assert_eq!(
+            plan.iter()
+                .map(|requirement| requirement.peer_account)
+                .collect::<Vec<_>>(),
+            vec![
+                AccountId::from_bytes([2; 32]),
+                AccountId::from_bytes([3; 32]),
+                AccountId::from_bytes([4; 32]),
+            ],
+            "the side that is ahead never pulls the older target"
+        );
+        assert_eq!(
+            asked,
+            vec![
+                AccountId::from_bytes([1; 32]),
+                AccountId::from_bytes([2; 32])
+            ]
+        );
+        assert!(!holds_every_target(&BTreeSet::new(), &[]));
     }
 
     #[test]

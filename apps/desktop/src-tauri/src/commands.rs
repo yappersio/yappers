@@ -560,7 +560,9 @@ pub struct AccountSyncDiagnosticReport {
     manifest_refresh_failures: u32,
     runtime_task_failures: u32,
     attempt_timeout_failures: u32,
+    skipped_contacts: u32,
     last_catalog_failure: Option<&'static str>,
+    last_peer_governance_failure: Option<&'static str>,
     last_device_sync_failure: Option<&'static str>,
 }
 
@@ -609,7 +611,9 @@ pub async fn get_account_sync_diagnostic(
             manifest_refresh_failures: report.manifest_refresh_failures,
             runtime_task_failures: report.runtime_task_failures,
             attempt_timeout_failures: report.attempt_timeout_failures,
+            skipped_contacts: report.skipped_contacts,
             last_catalog_failure: report.last_catalog_failure,
+            last_peer_governance_failure: report.last_peer_governance_failure,
             last_device_sync_failure: report.last_device_sync_failure.map(
                 |failure| match failure {
                     hub_app::AccountDeviceSyncFailure::Connect => "connect",

@@ -795,15 +795,16 @@ async fn peer_governance_frontier_change_before_persistence_fails_closed() {
         error,
         hub_app::PeerGovernanceError::AuthorityChanged
     ));
-    let marker = fixture
-        .app_a
-        .store()
-        .peer_governance_refresh()
-        .marker(local_account, peer_root.account_id())
-        .expect("read refresh marker")
-        .expect("refresh remains pending");
-    assert_eq!(marker.staged_record_count, 0);
-    assert_eq!(marker.staged_bytes, 0);
+    assert!(
+        fixture
+            .app_a
+            .store()
+            .peer_governance_refresh()
+            .marker(local_account, peer_root.account_id())
+            .expect("read refresh marker")
+            .is_none(),
+        "a failed refresh aborts the marker it created"
+    );
     assert!(
         fixture
             .app_a

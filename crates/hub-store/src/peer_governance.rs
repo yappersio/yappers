@@ -516,6 +516,58 @@ pub(crate) fn mark_refresh_required_in_write(
     Ok(Some(frontier))
 }
 
+/// Reopens a frontier that an abandoned refresh marked, keeping the stored evidence.
+///
+/// Returns `false` and changes nothing when the stored evidence no longer validates as complete
+/// governance: that frontier stays fail-closed until a refresh replaces it.
+pub(crate) fn clear_refresh_required_in_write(
+    write: &WriteTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<bool, PeerGovernanceStoreError> {
+    let Some(current) = load_frontier_in_write(write, local_account, peer_account)? else {
+        if !load_pair_in_write(write, local_account, peer_account)?.is_empty() {
+            return Err(PeerGovernanceStoreError::Corrupt);
+        }
+        return Ok(true);
+    };
+    let union = load_pair_in_write(write, local_account, peer_account)?;
+    if current
+        != build_frontier(
+            local_account,
+            peer_account,
+            current.revision,
+            current.refresh_required,
+            &union,
+        )?
+    {
+        return Err(PeerGovernanceStoreError::Corrupt);
+    }
+    if !current.refresh_required {
+        return Ok(true);
+    }
+    let operations = union.values().cloned().collect::<Vec<_>>();
+    if validate_complete_governance(peer_account, &operations).is_err() {
+        return Ok(false);
+    }
+    let revision = current
+        .revision
+        .checked_add(1)
+        .ok_or(PeerGovernanceStoreError::RevisionExhausted)?;
+    let frontier = build_frontier(local_account, peer_account, revision, false, &union)?;
+    write
+        .open_table(schema::PEER_GOVERNANCE_FRONTIER)
+        .map_err(StoreError::from)?
+        .insert(
+            frontier_key(local_account, peer_account).as_slice(),
+            encode_canonical_body(&frontier)
+                .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?
+                .as_slice(),
+        )
+        .map_err(StoreError::from)?;
+    Ok(true)
+}
+
 pub(crate) fn pair_snapshot_in_read(
     read: &ReadTransaction,
     local_account: AccountId,

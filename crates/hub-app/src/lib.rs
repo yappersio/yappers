@@ -621,7 +621,17 @@ struct AccountAuthorityState {
 
 impl HubApp {
     pub fn open(data_dir: Option<&Path>) -> StoreResult<Self> {
-        Store::open(data_dir).map(|store| Self::from_shared_store(Arc::new(store)))
+        let store = Store::open(data_dir)?;
+        // No peer-governance refresh is in flight before the app starts; a marker left by a
+        // crash would otherwise keep that contact fail-closed with no expiry.
+        match store.peer_governance_refresh().abort_leftover() {
+            Ok(0) => {}
+            Ok(aborted) => tracing::info!(aborted, "startup: aborted leftover authority refreshes"),
+            Err(error) => {
+                tracing::warn!(?error, "startup: leftover authority refresh cleanup failed");
+            }
+        }
+        Ok(Self::from_shared_store(Arc::new(store)))
     }
 
     fn from_shared_store(store: Arc<Store>) -> Self {

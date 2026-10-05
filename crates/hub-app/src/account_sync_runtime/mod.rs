@@ -100,8 +100,14 @@ pub struct AccountSyncRuntimeReport {
     pub manifest_refresh_failures: u32,
     pub runtime_task_failures: u32,
     pub attempt_timeout_failures: u32,
+    /// Contacts skipped in converged passes because their sibling catalog artifact could not
+    /// be adopted.
+    pub skipped_contacts: u32,
     pub last_local_state_failure: Option<&'static str>,
     pub last_catalog_failure: Option<&'static str>,
+    /// The exact peer-governance variant of the last failed pass, or the last per-contact
+    /// skip of a converged one.
+    pub last_peer_governance_failure: Option<&'static str>,
     pub last_device_sync_failure: Option<AccountDeviceSyncFailure>,
 }
 
@@ -133,7 +139,7 @@ pub enum AccountDeviceSyncFailure {
     ConnectionTimeout,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum AccountSyncFailureClass {
     LocalState,
     RouteUnavailable,
@@ -144,6 +150,22 @@ pub(super) enum AccountSyncFailureClass {
     ManifestRefresh,
     RuntimeTask,
     AttemptTimeout,
+}
+
+impl AccountSyncFailureClass {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::LocalState => "local_state",
+            Self::RouteUnavailable => "route_unavailable",
+            Self::PeerAuthority => "peer_authority",
+            Self::Catalog => "catalog",
+            Self::PeerGovernance => "peer_governance",
+            Self::DeviceSync => "device_sync",
+            Self::ManifestRefresh => "manifest_refresh",
+            Self::RuntimeTask => "runtime_task",
+            Self::AttemptTimeout => "attempt_timeout",
+        }
+    }
 }
 
 impl AccountSyncRuntimeReport {

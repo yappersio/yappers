@@ -1,18 +1,21 @@
 use hub_core::{
     bounded::BoundedVec,
     governance::{GovernanceRefs, RootGovernanceEnvelope},
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId},
+    ids::{
+        AccountId, GovernanceOpId, IrohEndpointId, MailboxInboxId, ManifestId,
+        PeerGovernanceRequestId,
+    },
     peer_governance::{
         PeerGovernanceEvidenceEntry, PeerGovernanceEvidenceSetHashBody,
         derive_peer_governance_envelope_digest, derive_peer_governance_evidence_set_hash,
     },
     peer_governance_exchange::{
-        PeerGovernanceClosureIdBody, PeerGovernancePageUnsigned, PeerGovernanceRequestUnsigned,
-        derive_peer_governance_closure_id,
+        PeerGovernanceClosureIdBody, PeerGovernancePage, PeerGovernancePageUnsigned,
+        PeerGovernanceRequest, PeerGovernanceRequestUnsigned, derive_peer_governance_closure_id,
     },
     wire::{PeerGovernanceRequestNonce, WireVersion},
 };
-use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
+use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_store::{PeerGovernanceRefreshStoreError, PeerGovernanceStoreError, Store};
 use hub_viewbase::validate_complete_governance;
 
@@ -446,4 +449,397 @@ fn begin_refresh_marks_existing_frontier_fail_closed() {
         .unwrap();
     assert!(!refreshed.frontier.refresh_required);
     assert_eq!(refreshed.frontier.revision, blocked.revision + 1);
+}
+
+fn peer_root() -> RootSigningKey {
+    AccountMnemonic::import(
+        "legal winner thank year wave sausage worth useful legal winner thank yellow",
+    )
+    .unwrap()
+    .derive_root_signing_key()
+    .unwrap()
+}
+
+fn second_peer_root() -> RootSigningKey {
+    AccountMnemonic::import(
+        "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+    )
+    .unwrap()
+    .derive_root_signing_key()
+    .unwrap()
+}
+
+fn test_device(seed: u8) -> DeviceKeyBundle {
+    DeviceKeyBundle::generate(
+        1,
+        &mut ScriptEntropy {
+            values: [
+                [seed; 32],
+                [seed.wrapping_add(1); 32],
+                [seed.wrapping_add(2); 32],
+            ],
+            index: 0,
+        },
+    )
+    .unwrap()
+}
+
+fn authorize_peer_device(
+    root: &RootSigningKey,
+    seed: u8,
+    parents: Vec<GovernanceOpId>,
+    logical_height: u64,
+) -> RootGovernanceEnvelope {
+    root.authorize_device(
+        &test_device(seed),
+        IrohEndpointId::from_bytes([seed; 32]),
+        MailboxInboxId::from_bytes([5; 32]),
+        GovernanceRefs::new(parents).unwrap(),
+        logical_height,
+    )
+    .unwrap()
+}
+
+fn sorted(mut operations: Vec<RootGovernanceEnvelope>) -> Vec<RootGovernanceEnvelope> {
+    operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
+    operations
+}
+
+/// One complete single-page exchange in which a sibling serves `served` for its own target.
+fn sibling_exchange(
+    local_account: AccountId,
+    peer_account: AccountId,
+    served: &[RootGovernanceEnvelope],
+    seed: u8,
+) -> (
+    PeerGovernanceRequest,
+    PeerGovernancePage,
+    PeerGovernanceClosureIdBody,
+) {
+    let served = sorted(served.to_vec());
+    let target = validate_complete_governance(peer_account, &served)
+        .unwrap()
+        .authority_snapshot()
+        .unwrap()
+        .manifest()
+        .clone();
+    let requester = test_device(seed);
+    let responder = test_device(seed.wrapping_add(10));
+    let request = requester
+        .sign_peer_governance_request(PeerGovernanceRequestUnsigned {
+            version: WireVersion::new(),
+            local_account,
+            peer_account,
+            target_manifest_id: target.manifest_id,
+            target_governance_op_ids: BoundedVec::new(
+                target.id_body.governance_heads.as_slice().to_vec(),
+            )
+            .unwrap(),
+            requester_device_id: requester.device_id(),
+            requester_device_generation: requester.generation(),
+            requester_manifest_id: ManifestId::from_bytes([seed.wrapping_add(20); 32]),
+            initiator_endpoint_id: IrohEndpointId::from_bytes([seed.wrapping_add(21); 32]),
+            responder_endpoint_id: IrohEndpointId::from_bytes([seed.wrapping_add(22); 32]),
+            request_nonce: PeerGovernanceRequestNonce::from_bytes([seed.wrapping_add(23); 32]),
+            limit: 16,
+        })
+        .unwrap();
+    let entries = served
+        .iter()
+        .map(|operation| PeerGovernanceEvidenceEntry {
+            governance_op_id: operation.unsigned.governance_op_id,
+            envelope_digest: derive_peer_governance_envelope_digest(operation).unwrap(),
+        })
+        .collect();
+    let closure = PeerGovernanceClosureIdBody {
+        version: WireVersion::new(),
+        local_account,
+        peer_account,
+        target_manifest_id: target.manifest_id,
+        target_governance_op_ids: request.unsigned.target_governance_op_ids.clone(),
+        evidence_set_hash: derive_peer_governance_evidence_set_hash(
+            &PeerGovernanceEvidenceSetHashBody::new(local_account, peer_account, entries).unwrap(),
+        )
+        .unwrap(),
+        record_count: served.len() as u64,
+    };
+    let page = responder
+        .sign_peer_governance_page(PeerGovernancePageUnsigned {
+            version: WireVersion::new(),
+            request_id: request.request_id,
+            request_nonce: request.unsigned.request_nonce,
+            local_account,
+            peer_account,
+            target_manifest_id: target.manifest_id,
+            responder_device_id: responder.device_id(),
+            responder_device_generation: responder.generation(),
+            responder_manifest_id: target.manifest_id,
+            initiator_endpoint_id: request.unsigned.initiator_endpoint_id,
+            responder_endpoint_id: request.unsigned.responder_endpoint_id,
+            closure_id: derive_peer_governance_closure_id(&closure).unwrap(),
+            page_index: 0,
+            envelopes: BoundedVec::new(served).unwrap(),
+            next_cursor: None,
+            complete: true,
+        })
+        .unwrap();
+    (request, page, closure)
+}
+
+#[test]
+fn offline_sibling_refresh_from_an_older_sibling_keeps_the_newer_closure() {
+    let temp = tempfile::tempdir().unwrap();
+    let local_account = AccountId::from_bytes([41; 32]);
+    let root = peer_root();
+    let peer_account = root.account_id();
+    let first = authorize_peer_device(&root, 42, Vec::new(), 0);
+    let second = authorize_peer_device(&root, 52, vec![first.unsigned.governance_op_id], 1);
+    let newer = sorted(vec![first.clone(), second]);
+    let store = Store::open(Some(temp.path())).unwrap();
+    store
+        .peer_governance()
+        .merge_verified_closure(local_account, peer_account, &newer)
+        .unwrap();
+    let (request, page, closure) = sibling_exchange(
+        local_account,
+        peer_account,
+        std::slice::from_ref(&first),
+        60,
+    );
+    store.peer_governance_refresh().begin(request).unwrap();
+    store.peer_governance_refresh().stage_page(&page).unwrap();
+
+    let manifest_id = store
+        .peer_governance_refresh()
+        .complete(local_account, peer_account, &closure, &[])
+        .expect("an older sibling target completes without rolling the closure back");
+
+    let kept = store
+        .peer_governance()
+        .snapshot(local_account, peer_account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.operations, newer);
+    assert!(!kept.frontier.refresh_required);
+    assert_eq!(
+        manifest_id,
+        validate_complete_governance(peer_account, &newer)
+            .unwrap()
+            .authority_snapshot()
+            .unwrap()
+            .manifest()
+            .manifest_id
+    );
+    assert!(
+        store
+            .peer_governance_refresh()
+            .marker(local_account, peer_account)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn offline_sibling_incomparable_refresh_converges_to_the_union() {
+    let temp = tempfile::tempdir().unwrap();
+    let local_account = AccountId::from_bytes([71; 32]);
+    let root = peer_root();
+    let peer_account = root.account_id();
+    let first = authorize_peer_device(&root, 72, Vec::new(), 0);
+    let local_branch = authorize_peer_device(&root, 82, vec![first.unsigned.governance_op_id], 1);
+    let remote_branch = authorize_peer_device(&root, 92, vec![first.unsigned.governance_op_id], 1);
+    let store = Store::open(Some(temp.path())).unwrap();
+    store
+        .peer_governance()
+        .merge_verified_closure(
+            local_account,
+            peer_account,
+            &sorted(vec![first.clone(), local_branch.clone()]),
+        )
+        .unwrap();
+    let (request, page, closure) = sibling_exchange(
+        local_account,
+        peer_account,
+        &[first.clone(), remote_branch.clone()],
+        100,
+    );
+    store.peer_governance_refresh().begin(request).unwrap();
+    store.peer_governance_refresh().stage_page(&page).unwrap();
+
+    let manifest_id = store
+        .peer_governance_refresh()
+        .complete(local_account, peer_account, &closure, &[])
+        .expect("incomparable sibling histories converge by union");
+
+    let union = sorted(vec![first, local_branch, remote_branch]);
+    let merged = store
+        .peer_governance()
+        .snapshot(local_account, peer_account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(merged.operations, union);
+    assert!(!merged.frontier.refresh_required);
+    assert_eq!(
+        manifest_id,
+        validate_complete_governance(peer_account, &union)
+            .unwrap()
+            .authority_snapshot()
+            .unwrap()
+            .manifest()
+            .manifest_id
+    );
+    assert_ne!(manifest_id, closure.target_manifest_id);
+    drop(store);
+    Store::open(Some(temp.path())).expect("the union passes the reopen audit");
+}
+
+#[test]
+fn offline_sibling_abort_removes_only_its_own_marker_and_reopens_the_frontier() {
+    let temp = tempfile::tempdir().unwrap();
+    let local_account = AccountId::from_bytes([111; 32]);
+    let root = peer_root();
+    let peer_account = root.account_id();
+    let first = authorize_peer_device(&root, 112, Vec::new(), 0);
+    let store = Store::open(Some(temp.path())).unwrap();
+    let initial = store
+        .peer_governance()
+        .merge_verified_closure(local_account, peer_account, std::slice::from_ref(&first))
+        .unwrap();
+    let (request, page, _) = sibling_exchange(
+        local_account,
+        peer_account,
+        std::slice::from_ref(&first),
+        120,
+    );
+    store
+        .peer_governance_refresh()
+        .begin(request.clone())
+        .unwrap();
+    store.peer_governance_refresh().stage_page(&page).unwrap();
+
+    assert!(
+        !store
+            .peer_governance_refresh()
+            .abort(
+                local_account,
+                peer_account,
+                PeerGovernanceRequestId::from_bytes([130; 32]),
+            )
+            .unwrap(),
+        "another request's abort leaves this marker alone"
+    );
+    assert!(
+        store
+            .peer_governance_refresh()
+            .marker(local_account, peer_account)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .peer_governance_refresh()
+            .abort(local_account, peer_account, request.request_id)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .peer_governance_refresh()
+            .abort(local_account, peer_account, request.request_id)
+            .unwrap(),
+        "abort is idempotent"
+    );
+    let reopened_frontier = store
+        .peer_governance()
+        .snapshot(local_account, peer_account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(reopened_frontier.operations, vec![first]);
+    assert!(!reopened_frontier.frontier.refresh_required);
+    assert_eq!(reopened_frontier.frontier.revision, initial.revision + 2);
+    assert!(
+        store
+            .peer_governance_refresh()
+            .marker(local_account, peer_account)
+            .unwrap()
+            .is_none()
+    );
+    drop(store);
+    let reopened = Store::open(Some(temp.path())).expect("the audit holds after an abort");
+    assert!(
+        !reopened
+            .peer_governance()
+            .snapshot(local_account, peer_account)
+            .unwrap()
+            .unwrap()
+            .frontier
+            .refresh_required
+    );
+}
+
+#[test]
+fn offline_sibling_leftover_markers_are_aborted_at_startup() {
+    let temp = tempfile::tempdir().unwrap();
+    let local_account = AccountId::from_bytes([141; 32]);
+    let root = peer_root();
+    let peer_account = root.account_id();
+    let first = authorize_peer_device(&root, 142, Vec::new(), 0);
+    let fresh_root = second_peer_root();
+    let fresh_peer = fresh_root.account_id();
+    let fresh_first = authorize_peer_device(&fresh_root, 162, Vec::new(), 0);
+    let store = Store::open(Some(temp.path())).unwrap();
+    store
+        .peer_governance()
+        .merge_verified_closure(local_account, peer_account, std::slice::from_ref(&first))
+        .unwrap();
+    let (request, page, _) = sibling_exchange(
+        local_account,
+        peer_account,
+        std::slice::from_ref(&first),
+        150,
+    );
+    store.peer_governance_refresh().begin(request).unwrap();
+    store.peer_governance_refresh().stage_page(&page).unwrap();
+    let (fresh_request, _, _) = sibling_exchange(local_account, fresh_peer, &[fresh_first], 170);
+    store
+        .peer_governance_refresh()
+        .begin(fresh_request)
+        .unwrap();
+    drop(store);
+
+    let reopened = Store::open(Some(temp.path())).expect("leftover markers pass the audit");
+    assert!(
+        reopened
+            .peer_governance()
+            .snapshot(local_account, peer_account)
+            .unwrap()
+            .unwrap()
+            .frontier
+            .refresh_required
+    );
+    assert_eq!(
+        reopened.peer_governance_refresh().abort_leftover().unwrap(),
+        2
+    );
+    assert_eq!(
+        reopened.peer_governance_refresh().abort_leftover().unwrap(),
+        0
+    );
+    for peer in [peer_account, fresh_peer] {
+        assert!(
+            reopened
+                .peer_governance_refresh()
+                .marker(local_account, peer)
+                .unwrap()
+                .is_none()
+        );
+    }
+    let cleaned = reopened
+        .peer_governance()
+        .snapshot(local_account, peer_account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cleaned.operations, vec![first]);
+    assert!(!cleaned.frontier.refresh_required);
+    drop(reopened);
+    Store::open(Some(temp.path())).expect("the audit holds after startup cleanup");
 }

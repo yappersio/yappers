@@ -283,11 +283,14 @@ impl PeerGovernanceRepository<'_> {
         )
     }
 
+    /// Prepares a refresh completion that installs the union of the stored closure and the
+    /// fetched one. A sibling may serve an older target, or hold valid operations this side
+    /// lacks; the union must still validate as complete governance.
     pub(crate) fn prepare_refresh(
         &self,
         local_account: AccountId,
         peer_account: AccountId,
-        proposed_governance: &[RootGovernanceEnvelope],
+        incoming: &[RootGovernanceEnvelope],
     ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
         if local_account == peer_account {
             return Err(PeerGovernanceDeltaPrepareError::InvalidScope);
@@ -312,7 +315,13 @@ impl PeerGovernanceRepository<'_> {
             .as_ref()
             .map(|snapshot| validate_durable_governance(peer_account, &snapshot.operations))
             .transpose()?;
-        let proposed_governance = validate_governance_closure(peer_account, proposed_governance)?;
+        let incoming = validate_governance_closure(peer_account, incoming)?;
+        let proposed_governance = match expected_governance.as_ref() {
+            Some(current) => current
+                .union(&incoming)
+                .map_err(|_| PeerGovernanceDeltaPrepareError::CurrentConflict)?,
+            None => incoming,
+        };
         self.prepare_delta_from_capabilities_in_read(
             &read,
             local_account,
