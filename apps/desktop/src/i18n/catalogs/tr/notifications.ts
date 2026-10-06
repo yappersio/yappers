@@ -1,3 +1,4 @@
+import type { NotificationLevel } from "../../../app/notifications/notificationLevels";
 import type { MessageCatalog } from "../../types";
 
 export const notificationsMessages: MessageCatalog["notifications"] = {
@@ -32,9 +33,18 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
   doNotDisturbDescription:
     "Bu cihazdaki tüm bildirimleri ve bildirim seslerini kapatır. Arayüz sesleri açık kalır. Okunmamış sayıları ve uygulama simgesindeki rozet yine de güncellenir.",
   mutesNote:
-    "Bir Space'i Space'ler listesindeki menüsünden, bir kanalı ise başlığındaki zil düğmesiyle sessize alabilirsin. Sessize alınan Space veya kanal bildirim ya da ses çıkarmaz ve rozete sayı eklemez.",
-  muteSpace: "Space'i sessize al",
-  unmuteSpace: "Space'in sesini aç",
+    "Bir Space'in seni neyle bildireceğini Space'ler listesindeki menüsünden seçebilir, bir kanalı başlığındaki zil düğmesiyle sessize alabilirsin. Hiçbiri seçili Space veya sessize alınan kanal bildirim ya da ses çıkarmaz ve rozete sayı eklemez.",
+  spaceNotifications: "Bildirimler",
+  notificationLevel: (level: NotificationLevel): string => {
+    switch (level) {
+      case "all":
+        return "Tüm mesajlar";
+      case "mentions":
+        return "Yalnızca bahsetmeler";
+      case "nothing":
+        return "Hiçbiri";
+    }
+  },
   muteChannel: "Kanalı sessize al",
   conversationGone: "Bu konuşma artık kullanılamıyor.",
   toast: {

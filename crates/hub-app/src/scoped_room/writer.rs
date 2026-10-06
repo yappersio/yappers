@@ -33,14 +33,14 @@
 //!   dropped, and the next digest round covers it.
 //! - **C1 requested replies and requests** ([`WriterQueue::enqueue_required`]
 //!   for repair -- heads rounds, `WantOps` and their answers, authority
-//!   relay, permits, pull requests, and member profile cards, which carry
-//!   the names people see -- and [`WriterQueue::enqueue_bulk`] for the
-//!   windows of a topic pull this side serves). Never dropped once
-//!   queued. The peer paces them with its own requests; past
-//!   [`SCOPED_SYNC_QUEUE_HARD_CEILING_BYTES`] of both together, a memory cap
-//!   far above what the pull's windows and `WantOps` rounds hold, a further
-//!   reply is refused before it is queued, and the requester's own patience
-//!   asks again.
+//!   relay, permits, pull requests, mention notices, and member profile
+//!   cards and requests for them, which carry the names people see -- and
+//!   [`WriterQueue::enqueue_bulk`] for the windows of a topic pull this side
+//!   serves). Never dropped once queued. The peer paces them with its own
+//!   requests; past [`SCOPED_SYNC_QUEUE_HARD_CEILING_BYTES`] of both
+//!   together, a memory cap far above what the pull's windows and `WantOps`
+//!   rounds hold, a further reply is refused before it is queued, and the
+//!   requester's own patience asks again.
 //! - **C2 live pushes** ([`WriterQueue::enqueue_push`]): gossip pushes,
 //!   stamped as they are queued. One still waiting past its deadline --
 //!   [`FORWARDED_PUSH_DEADLINE`] for operations this device forwards,
@@ -52,10 +52,11 @@
 //!   driver announces instead, until its pushes have all been written. A
 //!   graft's answer is taken while it is congested, up to
 //!   [`LIVE_QUEUE_CAP_BYTES`].
-//! - **C3 ephemeral** ([`WriterQueue::enqueue_live`]): presence and typing.
-//!   A newer presence state or typing signal of the same device replaces the
-//!   queued one; past [`EPHEMERAL_QUEUE_BUDGET_BYTES`] the oldest are
-//!   dropped. They are the first thing shed.
+//! - **C3 ephemeral** ([`WriterQueue::enqueue_live`]): presence, its gossip
+//!   tree's frames, viewing notices and typing. A newer presence state or
+//!   typing signal of the same device replaces the queued one; past
+//!   [`EPHEMERAL_QUEUE_BUDGET_BYTES`] the oldest are dropped. They are the
+//!   first thing shed.
 //!
 //! The writer takes C0 first, then C1 repair, then C2, then C1 bulk, then C3
 //! -- except that every [`BULK_SHARE`]th frame goes to bulk while bulk
@@ -256,6 +257,14 @@ impl FrameKey {
                     *topic,
                     state.unsigned.account_id,
                     state.unsigned.device_id,
+                )),
+                _ => None,
+            },
+            RoomScopedFrameKind::PresencePush { topic, entries } => match entries.as_slice() {
+                [entry] => Some(Self::Presence(
+                    *topic,
+                    entry.state.unsigned.account_id,
+                    entry.state.unsigned.device_id,
                 )),
                 _ => None,
             },
@@ -583,9 +592,22 @@ fn frame_touches(frame: &RoomScopedFrame, topics: &BTreeSet<RoomScopeId>) -> boo
         | RoomScopedFrameKind::VoiceStateRequest { topic }
         | RoomScopedFrameKind::PresenceState { topic, .. }
         | RoomScopedFrameKind::PresenceRequest { topic, .. }
+        | RoomScopedFrameKind::PresencePush { topic, .. }
+        | RoomScopedFrameKind::PresenceIHave { topic, .. }
+        | RoomScopedFrameKind::PresenceGraft { topic, .. }
+        | RoomScopedFrameKind::PresencePrune { topic }
+        | RoomScopedFrameKind::PresenceRequestEnd { topic, .. }
+        | RoomScopedFrameKind::PresenceQuery { topic, .. }
+        | RoomScopedFrameKind::PresenceQueryAnswer { topic, .. }
         | RoomScopedFrameKind::Typing { topic, .. }
+        | RoomScopedFrameKind::Viewing { topic, .. }
+        | RoomScopedFrameKind::ViewersQuery { topic }
+        | RoomScopedFrameKind::Viewers { topic, .. }
         | RoomScopedFrameKind::MemberProfiles { topic, .. }
-        | RoomScopedFrameKind::MemberProfilesRequest { topic }
+        | RoomScopedFrameKind::MemberCardsRequest { topic, .. }
+        | RoomScopedFrameKind::MentionNotice { topic, .. }
+        | RoomScopedFrameKind::ObjectHave { topic, .. }
+        | RoomScopedFrameKind::CheckpointAttestations { topic, .. }
         | RoomScopedFrameKind::TopicPullEnd { topic, .. } => topics.contains(topic),
         RoomScopedFrameKind::TopicPull(pull) => topics.contains(&pull.topic),
         _ => false,
@@ -959,15 +981,15 @@ impl WriterQueue {
         Ok(self.shared().admit(queued, requested))
     }
 
-    /// Queues a C3 ephemeral frame -- presence or typing -- replacing the
-    /// one of the same device waiting, and shedding the oldest past the
-    /// class's budget; a member profile card, or a request for them, goes
-    /// on the repair class instead (module doc "Classes"). `true` once
-    /// queued.
+    /// Queues a C3 ephemeral frame -- presence, viewing or typing --
+    /// replacing the one of the same device waiting, and shedding the oldest
+    /// past the class's budget; a member profile card, or a request for
+    /// cards, goes on the repair class instead (module doc "Classes").
+    /// `true` once queued.
     pub(super) fn enqueue_live(&self, frame: RoomScopedFrame) -> Result<bool, ScopedSyncError> {
         let class = match frame.kind {
             RoomScopedFrameKind::MemberProfiles { .. }
-            | RoomScopedFrameKind::MemberProfilesRequest { .. } => FrameClass::Repair,
+            | RoomScopedFrameKind::MemberCardsRequest { .. } => FrameClass::Repair,
             _ => FrameClass::Ephemeral,
         };
         let queued = QueuedFrame::new(frame, class)?;
@@ -1139,8 +1161,8 @@ pub(super) struct WrittenFrames {
     pub(super) digest_requests: u64,
     /// Plan slice M07e1: `OpsAdmitted` frames.
     pub(super) ops_admitted: u64,
-    /// Plan slices S44e and S45b: `PresenceState`, `PresenceRequest` and
-    /// `Typing` frames.
+    /// Plan slices S44e and S45b, P-PRESENCE-SCALE: `PresenceState`,
+    /// `PresenceRequest`, `PresencePush` and `Typing` frames.
     pub(super) presence: u64,
     /// ADR 0055 plan slice S46g: `TopicPull` frames.
     pub(super) pulls: u64,
@@ -1176,6 +1198,7 @@ fn count_written(kind: &RoomScopedFrameKind, written: bool) {
         RoomScopedFrameKind::OpsAdmitted { .. } => frames.ops_admitted += 1,
         RoomScopedFrameKind::PresenceState { .. }
         | RoomScopedFrameKind::PresenceRequest { .. }
+        | RoomScopedFrameKind::PresencePush { .. }
         | RoomScopedFrameKind::Typing { .. } => frames.presence += 1,
         RoomScopedFrameKind::TopicPull(_) => frames.pulls += 1,
         RoomScopedFrameKind::WantOps { .. } => frames.wants += 1,

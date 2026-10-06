@@ -1,6 +1,5 @@
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    content::{CONTENT_OFFER_CONTENT_TYPE, ContentOffer},
     content_provider::ContentProviderClaim,
     ids::{
         AccountId, CapabilityId, DeliveryId, DeviceId, GovernanceOpId, IrohEndpointId,
@@ -9,7 +8,7 @@ use hub_core::{
     packet::PacketEnvelope,
     receipt::Receipt,
     relationship_publication::RelationshipDocumentRecord,
-    wire::{PacketKind, PacketNonce, PayloadClass, ReceiptStatus},
+    wire::{PacketKind, PacketNonce, ReceiptStatus},
 };
 use hub_crypto::{
     CryptoError, DeviceKeyBundle, EntropyError, EntropySource, LocalMessageDirection,
@@ -166,13 +165,6 @@ struct Usage {
     bytes: u64,
 }
 
-struct ContentFinalizationHook<'content> {
-    expected_revision: u64,
-    lease_token: crate::ContentTransferLeaseToken,
-    published: &'content crate::PublishedContent,
-    now_ms: u64,
-}
-
 struct ContentProviderClaimHook<'content> {
     local_account_id: AccountId,
     expected_revision: Option<u64>,
@@ -194,12 +186,17 @@ pub struct OutboxRepository<'store> {
 
 mod audit;
 mod codec;
+mod pending_index;
 mod repository;
 mod support;
 mod terminal;
 
 pub(crate) use audit::{audit_delivery_history, audit_packet_evidence};
 use codec::*;
+pub(crate) use pending_index::{
+    audit_pending_index, migrate_to_87_in_write, rebuild_pending_index,
+};
+use pending_index::{decode_pending_index_key, pending_route_bounds, reindex_pending_in_write};
 use support::*;
 pub(crate) use terminal::{audit_terminal_index, migrate_to_78_in_write, rebuild_terminal_index};
 use terminal::{decode_terminal_index_row, insert_terminal_index, terminal_index_key};
@@ -253,8 +250,6 @@ pub enum OutboxStoreError {
     #[error(transparent)]
     PeerGovernance(#[from] crate::PeerGovernanceStoreError),
 
-    #[error(transparent)]
-    ContentTransfer(#[from] crate::ContentTransferStoreError),
     #[error(transparent)]
     ContentProvider(#[from] crate::ContentProviderStoreError),
     #[error(transparent)]
@@ -350,7 +345,7 @@ mod tests {
             ContactView, RelationshipEventProvenance, RelationshipFreezeGovernanceIds,
             RelationshipGovernanceHeads, SpaceDirectoryViews, TrustedSourceHeads,
         },
-        wire::{ContactState, ContentType, ReceiptStatus, WireVersion},
+        wire::{ContactState, ContentType, PayloadClass, ReceiptStatus, WireVersion},
     };
     use hub_crypto::{AccountMnemonic, PacketMetadata, encrypt_packet_with_nonce};
     use redb::ReadableTableMetadata;
@@ -688,6 +683,125 @@ mod tests {
         audit_terminal_index(store.database()).unwrap();
         audit_delivery_history(store.database()).unwrap();
         audit_packet_evidence(store.database()).unwrap();
+    }
+
+    /// A-9: a route's and a peer's retry sweeps read the same history rows with one delivery
+    /// behind them as with ten thousand terminal deliveries and a thousand due deliveries on
+    /// another route; and schema 87 indexes the pending deliveries of a schema-86 store.
+    #[test]
+    fn retry_sweeps_read_rows_independent_of_other_routes_and_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local_account = AccountId::from_bytes([1; 32]);
+        let local_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+        let local_manifest = test_manifest(local_account, &local_device, Vec::new());
+        let peer_account = AccountId::from_bytes([9; 32]);
+        let peer_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(30)).unwrap();
+        let peer_manifest = test_manifest(peer_account, &peer_device, Vec::new());
+        install_accepted_contact_for_test(&store, local_account, &local_manifest, peer_account);
+        let sender = SenderSelector {
+            account_id: local_account,
+            device_id: local_device.device_id(),
+            device_generation: local_device.generation(),
+        };
+        let queued = store
+            .outbox()
+            .enqueue_new(
+                sender,
+                peer_account,
+                &mut PatternEntropy(100),
+                |allocation, entropy| {
+                    encrypt_packet_with_nonce(
+                        &local_device,
+                        &local_manifest,
+                        &peer_manifest,
+                        PacketMetadata {
+                            delivery_id: allocation.delivery_id,
+                            delivery_revision: allocation.delivery_revision,
+                            packet_seq: allocation.packet_seq,
+                            created_at_ms: 1_000_000,
+                            expires_at_ms: None,
+                            kind: PacketKind::GENERIC,
+                            content_type: ContentType::new("application/octet-stream".to_owned())
+                                .unwrap(),
+                            schema_version: 1,
+                            payload_class: PayloadClass::INLINE,
+                        },
+                        allocation.nonce,
+                        b"sweep cost",
+                        entropy,
+                    )
+                },
+            )
+            .unwrap();
+        let sweeps = |store: &Store| {
+            HISTORY_ROWS_READ.set(0);
+            let route = store
+                .outbox()
+                .pending_due_for_route(u64::MAX, local_account, peer_account, 10)
+                .unwrap();
+            assert_eq!(route.len(), 1);
+            assert_eq!(route[0].envelope.delivery_id, queued.envelope.delivery_id);
+            let route_rows = HISTORY_ROWS_READ.get();
+            HISTORY_ROWS_READ.set(0);
+            let peer = store
+                .outbox()
+                .pending_due_for_peer(u64::MAX, peer_account, 10)
+                .unwrap();
+            assert_eq!(peer.len(), 1);
+            (route_rows, HISTORY_ROWS_READ.get())
+        };
+
+        let small = sweeps(&store);
+        seed_history(
+            &store,
+            sender,
+            peer_account,
+            MAX_TERMINAL_DELIVERIES as u64 - 1,
+            0,
+        );
+        let other_account = AccountId::from_bytes([7; 32]);
+        let write = durable_write(store.database()).unwrap();
+        {
+            let mut outbox = write.open_table(schema::OUTBOX).unwrap();
+            for row in 0..1_000_u128 {
+                let delivery_id = DeliveryId::from_bytes((1_000_000 + row).to_be_bytes());
+                // A pending delivery holds its envelope's bytes.
+                let meta = DeliveryMeta {
+                    terminal_at_ms: None,
+                    envelope_bytes: 1,
+                    ..terminal_meta(sender, other_account, OutboxState::Pending, 1)
+                };
+                outbox
+                    .insert(
+                        delivery_id.as_bytes().as_slice(),
+                        encode_meta(meta).as_slice(),
+                    )
+                    .unwrap();
+                reindex_pending_in_write(&write, delivery_id, &meta).unwrap();
+            }
+        }
+        write.commit().unwrap();
+        assert_eq!(sweeps(&store), small);
+        audit_pending_index(store.database()).unwrap();
+
+        let path = store.database_path();
+        drop(store);
+        let database = redb::Database::open(&path).unwrap();
+        let write = database.begin_write().unwrap();
+        crate::schema_init::rewind_in_write(&write, 86);
+        write.commit().unwrap();
+        drop(database);
+        let store = Store::open(Some(temp.path())).unwrap();
+        assert_eq!(
+            store.schema_version().unwrap(),
+            crate::CURRENT_SCHEMA_VERSION
+        );
+        audit_pending_index(store.database()).unwrap();
+        assert_eq!(sweeps(&store), small);
+        let read = store.database().begin_read().unwrap();
+        let index = read.open_table(schema::OUTBOX_PENDING_ROUTES).unwrap();
+        assert_eq!(index.len().unwrap(), 1_001);
     }
 
     fn insert_terminal_rows(store: &Store, rows: &[(u64, u64)], indexed: &[(u64, u64)]) {

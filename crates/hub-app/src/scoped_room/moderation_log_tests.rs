@@ -309,6 +309,14 @@ fn moderation_log_preserves_observed_moderator_delete_and_rejudges_unobserved_de
         .scoped_rooms()
         .unassign_role(owner.device(), room, moderator, member.account_id(), 1800)
         .unwrap();
+    // P-SPACE-AUTHZ section 4: the unassignment states nothing in channels;
+    // cutting the member's use of it takes the delete the owner never saw.
+    let cuts = owner
+        .app
+        .scoped_rooms()
+        .cut_member_use(owner.device(), room, member.account_id(), 1810)
+        .unwrap();
+    assert!(!cuts.is_empty());
     let lost = member
         .app
         .scoped_rooms()
@@ -489,7 +497,7 @@ fn moderation_log_held_channel_record_settles_when_loss_evidence_arrives_and_rej
     let (room, channel) = room_with_member(&owner, &manager, &[&reader]);
     join(&owner, &reader, room, 1400);
     role(&owner, &reader, room, RoomPermissions::KICK, 1500);
-    let manager_role = role(
+    role(
         &owner,
         &manager,
         room,
@@ -525,16 +533,12 @@ fn moderation_log_held_channel_record_settles_when_loss_evidence_arrives_and_rej
             .status,
         "effective"
     );
+    // A kick states its cut in every channel (an unassignment no longer
+    // does, P-SPACE-AUTHZ): the manager's channel record waits for it.
     owner
         .app
         .scoped_rooms()
-        .unassign_role(
-            owner.device(),
-            room,
-            manager_role,
-            manager.account_id(),
-            1800,
-        )
+        .kick_member(owner.device(), room, manager.account_id(), 1800)
         .unwrap();
     import_scope(&owner, &reader, room, authoring::space_scope(room));
     let held = audit(&reader, room);

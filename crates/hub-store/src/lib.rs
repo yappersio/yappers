@@ -11,7 +11,6 @@ mod account_view;
 mod audio_session;
 mod authority_commit;
 mod content_gc;
-mod content_meta;
 mod content_provider_store;
 mod content_resource_policy;
 mod content_staging;
@@ -59,35 +58,42 @@ mod room_scoped_index;
 pub use room_scoped_index::{
     ATTACHMENT_REFS_KEY_BYTES, CHAIN_POSITIONS_KEY_BYTES, CHAIN_TOUCHES_KEY_BYTES,
     CHAINS_KEY_BYTES, CONTENT_KEY_BYTES, DECRYPT_QUEUE_KEY_BYTES, EMOJI_HASH_BYTES,
-    EPOCH_CONTENT_KEY_BYTES, FALLOUT_KEY_BYTES, FINGERPRINTS_KEY_BYTES, GOV_CHAINS_KEY_BYTES,
-    GOV_DEPENDENTS_KEY_BYTES, GOV_FRONTIERS_KEY_BYTES, GOV_POSITIONS_KEY_BYTES,
-    GOV_RECORDS_KEY_BYTES, GOV_SUBJECTS_KEY_BYTES, HELD_CHAINS_KEY_BYTES, INDEX_META_KEY_BYTES,
-    KEY_GRANTS_KEY_BYTES, LANE_CHAIN_KEY_BYTES, LANES_KEY_BYTES, LATE_UNREAD_KEY_BYTES,
-    LOSS_SNAPSHOTS_KEY_BYTES, MESSAGE_IDS_KEY_BYTES, MESSAGE_PAYLOAD_REFS_KEY_BYTES,
-    MESSAGES_KEY_BYTES, OBJECTLESS_KEY_BYTES, REACTION_CACHE_KEY_BYTES, REACTION_CHIPS_KEY_BYTES,
+    EPOCH_CONTENT_KEY_BYTES, FALLOUT_KEY_BYTES, FINGERPRINTS_KEY_BYTES, GOV_ATTESTATIONS_KEY_BYTES,
+    GOV_CHAINS_KEY_BYTES, GOV_CHECKPOINTS_KEY_BYTES, GOV_DEPENDENTS_KEY_BYTES,
+    GOV_FRONTIERS_KEY_BYTES, GOV_POSITIONS_KEY_BYTES, GOV_RECORDS_KEY_BYTES,
+    GOV_SUBJECTS_KEY_BYTES, HELD_CHAINS_KEY_BYTES, INDEX_META_KEY_BYTES, KEY_GRANTS_KEY_BYTES,
+    LANE_CHAIN_KEY_BYTES, LANES_KEY_BYTES, LATE_UNREAD_KEY_BYTES, LOSS_SNAPSHOTS_KEY_BYTES,
+    MENTIONS_KEY_BYTES, MESSAGE_IDS_KEY_BYTES, MESSAGE_PAYLOAD_REFS_KEY_BYTES, MESSAGES_KEY_BYTES,
+    OBJECTLESS_KEY_BYTES, REACTION_CACHE_KEY_BYTES, REACTION_CHIPS_KEY_BYTES,
     REACTION_WINNERS_KEY_BYTES, REFUSALS_KEY_BYTES, RoomScopedIndexDelta, RoomScopedIndexTable,
     SCOPE_REVISION_KEY_BYTES, SEAL_RECIPIENTS_KEY_BYTES, TIMELINE_KEY_BYTES, TOUCHES_KEY_BYTES,
-    attachment_refs_key, chain_positions_key, chain_touches_key, chains_key, content_key,
-    decrypt_queue_key, epoch_content_key, fallout_key, fingerprints_key, gov_chains_key,
-    gov_dependents_key, gov_frontiers_key, gov_positions_key, gov_records_key, gov_subjects_key,
-    held_chains_key, index_meta_key, key_grants_key, lane_chain_key, lanes_key, late_unread_key,
-    late_unread_range, loss_snapshots_key, message_ids_key, message_payload_refs_key, messages_key,
+    UNREAD_COUNTERS_KEY_BYTES, attachment_refs_key, chain_positions_key, chain_touches_key,
+    chains_key, content_key, decrypt_queue_key, epoch_content_key, fallout_key, fingerprints_key,
+    gov_attestations_key, gov_chains_key, gov_checkpoints_key, gov_dependents_key,
+    gov_frontiers_key, gov_positions_key, gov_records_key, gov_subjects_key, held_chains_key,
+    index_meta_key, key_grants_key, lane_chain_key, lanes_key, late_unread_key, late_unread_range,
+    loss_snapshots_key, mentions_key, message_ids_key, message_payload_refs_key, messages_key,
     objectless_key, reaction_cache_key, reaction_chips_key, reaction_winners_key, refusals_key,
-    scope_revision_key, seal_recipients_key, timeline_key, touches_key,
+    scope_revision_key, seal_recipients_key, timeline_key, touches_key, unread_counters_key,
 };
 mod room_scoped_join_request;
 pub use room_scoped_join_request::{
     MAX_ROOM_SCOPED_JOIN_REQUESTS, MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM, RoomScopedJoinRequest,
     RoomScopedJoinRequestError, RoomScopedJoinRequestPut,
 };
+mod room_scoped_key_bundle;
+pub use room_scoped_key_bundle::{
+    HELD_BUNDLES_PER_LINE, RoomScopedKeyBundleError, RoomScopedKeyPart,
+};
 mod room_scoped_last_seen;
 pub use room_scoped_last_seen::{
-    MAX_ROOM_SCOPED_LAST_SEEN, MAX_ROOM_SCOPED_LAST_SEEN_PER_PUT, RoomScopedLastSeen,
+    MAX_ROOM_SCOPED_LAST_SEEN_PER_PUT, ROOM_SCOPED_LAST_SEEN_CACHE_ROWS, RoomScopedLastSeen,
     RoomScopedLastSeenError,
 };
 mod room_scoped_member_profile;
 pub use room_scoped_member_profile::{
-    MAX_ROOM_SCOPED_MEMBER_PROFILES, RoomScopedMemberProfileError, RoomScopedMemberProfilePut,
+    ROOM_SCOPED_MEMBER_PROFILE_CACHE_ROWS, RoomScopedMemberName, RoomScopedMemberProfileError,
+    RoomScopedMemberProfilePut,
 };
 mod room_scoped_read_marker;
 pub use room_scoped_read_marker::{
@@ -149,11 +155,6 @@ pub use authority_commit::{
     GovernanceManifestCommitError, RelationshipFreezePublication,
 };
 pub use content_gc::{ContentGcRepository, PhysicalBlobGcCompletion};
-pub use content_meta::{
-    ContentStagingToken, ContentTransferDirection, ContentTransferLease, ContentTransferLeaseToken,
-    ContentTransferRecord, ContentTransferRepository, ContentTransferState,
-    ContentTransferStoreError, MAX_CONTENT_TRANSFER_BYTES_TOTAL,
-};
 pub use content_provider_store::{
     ContentProviderApply, ContentProviderBook, ContentProviderBookKey, ContentProviderBookPage,
     ContentProviderBookSnapshot, ContentProviderKey, ContentProviderRecord,
@@ -166,9 +167,7 @@ pub use content_resource_policy::{
     ContentResourcePolicyRepository, ContentResourcePolicyStoreError,
     MAX_CONTENT_RESOURCE_COPY_COUNT, MAX_CONTENT_RESOURCE_DISK_BYTES,
 };
-pub use content_staging::{
-    ContentSourceFile, ContentStagingError, ContentStagingFile, PublishedContent,
-};
+pub use content_staging::{ContentSourceFile, ContentStagingError};
 pub use data_dir::{DataDir, DataDirNotice, DataDirResolution, HUB_DATA_DIR_ENV};
 pub use db::Store;
 pub use device_route::{
@@ -319,7 +318,7 @@ pub use source_log::{
     LocalSourceRepository, MAX_SOURCE_BYTES_PER_ACCOUNT, MAX_SOURCE_OPERATIONS_PER_ACCOUNT,
     MAX_SOURCE_PAGE_BYTES, MAX_SOURCE_SELECTORS_PER_ACCOUNT, SourceAppendOutcome,
     SourceCatalogEntry, SourceCatalogPage, SourceDocumentAppend, SourceHead, SourcePage,
-    SourceSelector, SourceStoreError, SourceUsageSnapshot,
+    SourcePruneProgress, SourceSelector, SourceStoreError, SourceUsageSnapshot,
 };
 pub use store_health::{
     CONTENT_STORAGE_FREE_RESERVE_BYTES, DEFAULT_CONTENT_STORAGE_BUDGET_BYTES, StorageBudgetStatus,

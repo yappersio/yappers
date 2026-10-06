@@ -1,6 +1,8 @@
-// Catalog of the notifications (plan slice T5): the Settings section, the mute controls (the
-// Space's menu in the switcher, the channel header's bell) and the wording of the system
+// Catalog of the notifications (plan slice T5): the Settings section, the Space's notification
+// level (its menu in the switcher, P-PRESENCE-SCALE section 4), the channel header's bell and the wording of the system
 // notifications themselves. The sounds have no words.
+
+import type { NotificationLevel } from "../../../app/notifications/notificationLevels";
 
 export const notificationsMessages = {
   section: "Notifications",
@@ -33,9 +35,18 @@ export const notificationsMessages = {
   doNotDisturbDescription:
     "Silences every notification and notification sound on this device. Interface sounds stay on. Unread counts and the badge on the app icon still update.",
   mutesNote:
-    "Mute a Space from its menu in your list of Spaces, and a channel with the bell in its header. A muted Space or channel makes no notifications or sounds and adds nothing to the badge.",
-  muteSpace: "Mute Space",
-  unmuteSpace: "Unmute Space",
+    "Choose what a Space notifies you of from its menu in your list of Spaces, and mute a channel with the bell in its header. A Space set to Nothing, or a muted channel, makes no notifications or sounds and adds nothing to the badge.",
+  spaceNotifications: "Notifications",
+  notificationLevel: (level: NotificationLevel): string => {
+    switch (level) {
+      case "all":
+        return "All messages";
+      case "mentions":
+        return "Only mentions";
+      case "nothing":
+        return "Nothing";
+    }
+  },
   muteChannel: "Mute channel",
   conversationGone: "That conversation is no longer available.",
   toast: {

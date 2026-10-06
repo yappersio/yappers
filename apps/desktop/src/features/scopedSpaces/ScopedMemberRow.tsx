@@ -7,6 +7,7 @@ import {
   LogOut,
   MessageCircle,
   MoreHorizontal,
+  Scissors,
   ShieldMinus,
   ShieldPlus,
   Tags,
@@ -386,6 +387,15 @@ export function memberMenuItems(
           tone: "danger",
           icon: <Ban aria-hidden="true" size={15} />,
           onSelect: () => onModerate({ kind: "ban", accountId }, view.name),
+        });
+        break;
+      case "cutUse":
+        items.push({
+          id: action,
+          label: text.cutUse,
+          tone: "danger",
+          icon: <Scissors aria-hidden="true" size={15} />,
+          onSelect: () => onModerate({ kind: "cutUse", accountId }, view.name),
         });
         break;
       case "appointAdmin":

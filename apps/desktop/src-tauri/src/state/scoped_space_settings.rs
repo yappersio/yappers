@@ -451,7 +451,7 @@ fn scoped_space_avatar_fetch_error_kind(error: &ScopedSpaceAvatarFetchError) -> 
     match error {
         E::ContentUnavailable => ScopedErrorKind::NetworkUnavailable,
         E::Room(inner) => scoped_room_error_kind(inner),
-        E::NoAvatar(_) => ScopedErrorKind::NotFound,
+        E::NoAvatar(_) | E::NoMemberPhoto { .. } => ScopedErrorKind::NotFound,
         E::AlreadyAvailable => ScopedErrorKind::Internal,
         E::NoConnectedPeer | E::EveryPeerRefused(_) | E::EveryTransferFailed(_) => {
             ScopedErrorKind::NetworkUnavailable
@@ -461,7 +461,7 @@ fn scoped_space_avatar_fetch_error_kind(error: &ScopedSpaceAvatarFetchError) -> 
     }
 }
 
-fn map_scoped_space_avatar_fetch_network_error(
+pub(super) fn map_scoped_space_avatar_fetch_network_error(
     error: DesktopScopedSpaceAvatarFetchNetworkError,
 ) -> DesktopStateError {
     use DesktopScopedSpaceAvatarFetchNetworkError as E;

@@ -25,7 +25,7 @@ use tokio::io::{AsyncRead, ReadBuf};
 use crate::{
     blob_gc::{BlobGcController, BlobGcControllerError},
     blob_protocol::{BlobProtocol, MAX_CONCURRENT_BLOB_CONNECTIONS, MAX_CONCURRENT_BLOB_STREAMS},
-    space_blob_request::{PreparedSpaceBlobGet, prepare_space_blob_get},
+    space_blob_request::{PreparedSpaceBlobGet, prepare_space_blob_get, split_space_blob_get},
 };
 
 const CONTENT_PIN_PREFIX: &[u8] = b"hub/content/";
@@ -38,6 +38,8 @@ const CONTENT_PIN_PREFIX: &[u8] = b"hub/content/";
 /// `PhysicalBlobTag`/`PhysicalBlobOwnerKind::ScopedAttachment` ledger.
 const SCOPED_ATTACHMENT_PIN_PREFIX: &[u8] = b"hub/scoped-attachment/";
 pub const SPACE_BLOB_GET_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// One BLAKE3 chunk, the unit a GET's ranges count in.
+const BLAKE3_CHUNK_BYTES: u64 = 1_024;
 
 #[derive(Clone, Debug)]
 pub struct FilesystemBlobStore {
@@ -323,6 +325,70 @@ impl FilesystemBlobStore {
         result?;
         self.verified_space_blob_download_owned(prepared.expected_hash, prepared.expected_bytes)
             .await
+    }
+
+    /// Plans one Space blob fetch as parts of `window_bytes` each
+    /// (P-ATTACHMENT-SWARM), so several holders can serve it at once, each
+    /// part under its own preflight intent and permit. A complete local
+    /// ciphertext is reported as [`SpaceBlobRangesPreparation::Local`], as
+    /// [`Self::prepare_space_blob_fetch`] does.
+    pub async fn prepare_space_blob_ranges(
+        &self,
+        expected_hash: CiphertextBlobHash,
+        expected_bytes: u64,
+        window_bytes: u64,
+    ) -> Result<SpaceBlobRangesPreparation, BlobStoreError> {
+        validate_space_blob_fetch(expected_hash, expected_bytes)?;
+        let _operation = self.operations.read().await;
+        let hash = Hash::from_bytes(expected_hash.into_bytes());
+        let local = self
+            .inner
+            .remote()
+            .local(HashAndFormat::raw(hash))
+            .await
+            .map_err(|error| BlobStoreError::upstream("plan Space attachment ranges", error))?;
+        if local.is_complete() {
+            return self
+                .verified_space_blob_download_owned(expected_hash, expected_bytes)
+                .await
+                .map(SpaceBlobRangesPreparation::Local);
+        }
+        let chunk = BLAKE3_CHUNK_BYTES;
+        let parts = split_space_blob_get(
+            local.missing(),
+            expected_bytes.div_ceil(chunk),
+            window_bytes.div_ceil(chunk),
+        )
+        .map_err(|error| BlobStoreError::upstream("split Space attachment download", error))?;
+        Ok(SpaceBlobRangesPreparation::Remote(
+            parts
+                .into_iter()
+                .map(|get| PreparedSpaceBlobRange { get })
+                .collect(),
+        ))
+    }
+
+    /// Executes exactly one part planned by [`Self::prepare_space_blob_ranges`].
+    /// Iroh verifies every chunk group against the blob's root hash as it
+    /// arrives; whether the whole blob is complete is checked once every part
+    /// is in, by planning again.
+    pub async fn execute_space_blob_range(
+        &self,
+        connection: Connection,
+        range: PreparedSpaceBlobRange,
+    ) -> Result<(), BlobStoreError> {
+        let _operation = self.operations.read().await;
+        let stalled_connection = connection.clone();
+        let progress = self
+            .inner
+            .remote()
+            .execute_get(connection, range.get.into_request())
+            .stream();
+        let result = await_space_blob_get(progress, SPACE_BLOB_GET_IDLE_TIMEOUT).await;
+        if result.is_err() {
+            stalled_connection.close(1_u8.into(), b"Space Blob GET failed");
+        }
+        result
     }
 
     /// Imports and pins one scoped ATTACHMENT channel object's ciphertext
@@ -1053,6 +1119,46 @@ impl PreparedSpaceBlobFetch {
 impl std::fmt::Debug for PreparedSpaceBlobFetch {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("PreparedSpaceBlobFetch([REDACTED])")
+    }
+}
+
+/// One part of a Space blob fetch (P-ATTACHMENT-SWARM). Its Iroh GET stays
+/// opaque, as [`PreparedSpaceBlobFetch`]'s does.
+pub struct PreparedSpaceBlobRange {
+    get: PreparedSpaceBlobGet,
+}
+
+impl PreparedSpaceBlobRange {
+    #[must_use]
+    pub const fn intent(&self) -> &hub_core::space_blob_get::SpaceBlobGetIntentV1 {
+        self.get.intent()
+    }
+}
+
+impl std::fmt::Debug for PreparedSpaceBlobRange {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("PreparedSpaceBlobRange([REDACTED])")
+    }
+}
+
+/// A complete local ciphertext, or the parts still to fetch.
+pub enum SpaceBlobRangesPreparation {
+    Local(VerifiedSpaceBlobDownload),
+    Remote(Vec<PreparedSpaceBlobRange>),
+}
+
+impl std::fmt::Debug for SpaceBlobRangesPreparation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Local(_) => formatter.write_str("SpaceBlobRangesPreparation::Local"),
+            Self::Remote(parts) => {
+                write!(
+                    formatter,
+                    "SpaceBlobRangesPreparation::Remote({})",
+                    parts.len()
+                )
+            }
+        }
     }
 }
 

@@ -2,10 +2,6 @@ use hub_core::{
     account_view::AccountViewCheckpoint,
     audio::{AudioAccept, AudioOffer, AudioReject, AudioStop},
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    content::{
-        CONTENT_OFFER_CONTENT_TYPE, CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE, ContentOffer,
-        ContentVerifiedReceipt,
-    },
     content_provider::{CONTENT_PROVIDER_CLAIM_CONTENT_TYPE, ContentProviderClaim},
     ids::{AccountId, DeliveryId, DeviceId, ManifestId, PacketId},
     packet::PacketEnvelope,
@@ -809,55 +805,6 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
-    pub fn receive_content_offer_with_prepared_authority<F>(
-        &self,
-        verified: &VerifiedPacket,
-        prepared_authority: &crate::PreparedAcceptedArtifactIngress,
-        plaintext: &[u8],
-        now_ms: u64,
-        build_receipt: F,
-    ) -> Result<InboxReceiveOutcome, InboxStoreError>
-    where
-        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
-    {
-        if !verified.matches_plaintext(plaintext) {
-            return Err(InboxStoreError::ContentOfferPlaintextMismatch);
-        }
-        let offer = decode_canonical_body::<ContentOffer>(plaintext)?;
-        let envelope = verified.envelope();
-        if envelope.kind != PacketKind::GENERIC
-            || envelope.content_type.as_str() != CONTENT_OFFER_CONTENT_TYPE
-            || envelope.schema_version != 1
-            || envelope.payload_class != PayloadClass::CONTENT_REF
-            || offer.recipient_account != envelope.to_account
-            || offer.recipient_manifest_id != envelope.recipient_manifest_id
-        {
-            return Err(InboxStoreError::InvalidContentOfferCarrier);
-        }
-        if offer
-            .descriptor
-            .binding
-            .expires_at_ms
-            .is_some_and(|expires_at_ms| expires_at_ms <= now_ms)
-        {
-            return Err(InboxStoreError::ContentOfferExpired);
-        }
-        self.receive_with_prepared_authority_hook(
-            verified,
-            prepared_authority,
-            build_receipt,
-            |write| {
-                crate::content_meta::insert_incoming_offer_in_write(
-                    write,
-                    &offer,
-                    envelope.from_account,
-                    now_ms,
-                )?;
-                Ok(())
-            },
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     pub fn receive_content_provider_claim_with_prepared_authority<F>(
@@ -923,45 +870,6 @@ impl<'store> InboxRepository<'store> {
                         prepared_claim,
                     )?;
                 }
-                Ok(())
-            },
-        )
-    }
-
-    pub fn receive_content_verified_receipt_with_prepared_authority<F>(
-        &self,
-        verified: &VerifiedPacket,
-        prepared_authority: &crate::PreparedAcceptedArtifactIngress,
-        plaintext: &[u8],
-        now_ms: u64,
-        build_receipt: F,
-    ) -> Result<InboxReceiveOutcome, InboxStoreError>
-    where
-        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
-    {
-        if !verified.matches_plaintext(plaintext) {
-            return Err(InboxStoreError::ContentVerifiedPlaintextMismatch);
-        }
-        let receipt = decode_canonical_body::<ContentVerifiedReceipt>(plaintext)?;
-        let envelope = verified.envelope();
-        if envelope.kind != PacketKind::GENERIC
-            || envelope.content_type.as_str() != CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE
-            || envelope.schema_version != 1
-            || envelope.payload_class != PayloadClass::INLINE
-        {
-            return Err(InboxStoreError::InvalidContentVerifiedCarrier);
-        }
-        self.receive_with_prepared_authority_hook(
-            verified,
-            prepared_authority,
-            build_receipt,
-            |write| {
-                crate::content_meta::record_peer_content_verified_in_write(
-                    write,
-                    &receipt,
-                    envelope.from_account,
-                    now_ms,
-                )?;
                 Ok(())
             },
         )
@@ -2003,6 +1911,10 @@ impl<'store> InboxRepository<'store> {
         if lease_until_ms <= now_ms {
             return Err(InboxStoreError::InvalidProcessingLease);
         }
+        // An idle pass reads, and commits nothing (A-4).
+        if !processing_work_due(self.store.database(), now_ms)? {
+            return Ok(Vec::new());
+        }
         let write = durable_write(self.store.database())?;
         let cursor = load_processing_cursor_in_write(&write)?;
         let (pending_candidates, expired_candidates) = {
@@ -2345,6 +2257,20 @@ impl<'store> InboxRepository<'store> {
         if !(1..=100).contains(&limit) {
             return Err(InboxStoreError::InvalidQueryLimit);
         }
+        // Nothing processed waits for compaction: an idle pass commits nothing (A-4).
+        if self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?
+            .open_table(schema::INBOX_COMPACTION)
+            .map_err(StoreError::from)?
+            .first()
+            .map_err(StoreError::from)?
+            .is_none()
+        {
+            return Ok(0);
+        }
         let write = durable_write(self.store.database())?;
         let indexed = {
             let index = write
@@ -2472,6 +2398,28 @@ impl<'store> InboxRepository<'store> {
     }
 }
 
+/// Whether a pending row or an expired claim waits for processing at `now_ms`. Read without a
+/// write transaction, so an idle pass commits nothing (A-4); the processing index orders by
+/// ready time, so the answer is its first row in range.
+fn processing_work_due(database: &redb::Database, now_ms: u64) -> Result<bool, InboxStoreError> {
+    let read = database.begin_read().map_err(StoreError::from)?;
+    let index = read
+        .open_table(schema::INBOX_PROCESSING)
+        .map_err(StoreError::from)?;
+    let upper = processing_index_through_key(now_ms);
+    let due: (std::ops::Bound<&[u8]>, std::ops::Bound<&[u8]>) = (
+        std::ops::Bound::Unbounded,
+        std::ops::Bound::Included(upper.as_slice()),
+    );
+    for entry in index.range::<&[u8]>(due).map_err(StoreError::from)? {
+        let (key, _) = entry.map_err(StoreError::from)?;
+        if !is_processing_cursor_key(key.value()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum InboxStoreError {
     #[error(transparent)]
@@ -2483,8 +2431,6 @@ pub enum InboxStoreError {
     #[error(transparent)]
     Relationship(#[from] crate::RelationshipStoreError),
 
-    #[error(transparent)]
-    ContentTransfer(#[from] crate::ContentTransferStoreError),
     #[error(transparent)]
     ContentProvider(#[from] crate::ContentProviderStoreError),
     #[error(transparent)]
@@ -2551,20 +2497,10 @@ pub enum InboxStoreError {
     PreparedAuthorityDelta(crate::PeerGovernanceDeltaApplyError),
     #[error("text message plaintext does not match verified packet")]
     TextMessagePlaintextMismatch,
-    #[error("content offer plaintext does not match verified packet")]
-    ContentOfferPlaintextMismatch,
-    #[error("content offer carrier does not match its signed packet")]
-    InvalidContentOfferCarrier,
-    #[error("content offer is expired")]
-    ContentOfferExpired,
     #[error("content provider claim plaintext does not match verified packet")]
     ContentProviderPlaintextMismatch,
     #[error("content provider claim carrier does not match its signed packet")]
     InvalidContentProviderCarrier,
-    #[error("content-verified receipt plaintext does not match verified packet")]
-    ContentVerifiedPlaintextMismatch,
-    #[error("content-verified receipt carrier does not match its signed packet")]
-    InvalidContentVerifiedCarrier,
     #[error("profile card plaintext does not match verified packet")]
     ProfileCardPlaintextMismatch,
     #[error("profile card carrier does not match its signed packet")]

@@ -1,5 +1,6 @@
-//! In-process tests for plan slice S47b: member display names
-//! (`super::member_profiles`) over real sessions on
+//! In-process tests for plan slice S47b and P-PRESENCE-SCALE section 3:
+//! member display names and photos (`super::member_profiles`) over real
+//! sessions on
 //! `hub_net::scoped_link::MemoryNetwork` with a paused clock, which also
 //! moves the presence clock the cards are issued at. [`fresh_join`] runs the
 //! real join exchange for a joiner that holds nothing of the Space; a
@@ -13,7 +14,7 @@
 //! `space_presence_tests.rs`'s own helpers, per the convention of copying
 //! rather than sharing across sibling test modules.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
@@ -26,18 +27,22 @@ use hub_core::{
     },
     manifest::{DirectAddresses, RelayUrls},
     message::MessageType,
-    room_member_profile_card::{RoomMemberProfileCard, RoomMemberProfileCardUnsigned},
+    room_member_profile_card::{
+        MemberCardExt, MemberPhoto, RoomMemberProfileCard, RoomMemberProfileCardUnsigned,
+    },
     room_scope::derive_room_scope_id,
     room_scoped_session::{
         ROOM_SCOPED_SESSION_ALPN, RoomScopedFrame, RoomScopedFrameKind,
-        RoomScopedMemberProfileCards, RoomScopedWantOpsList,
+        RoomScopedMemberProfileCards, RoomScopedWantOpsList, RoomScopedWantedCard,
+        RoomScopedWantedCards,
     },
     wire::{Ed25519PublicKey, Ed25519Signature, FriendSubmissionSecret, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::{
-    EndpointMode, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener, ScopedSendStream,
-    read_frame_generic, short_code_registry::MemoryShortCodeRegistry, write_frame_generic,
+    EndpointMode, FilesystemBlobStore, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener,
+    ScopedSendStream, read_frame_generic, short_code_registry::MemoryShortCodeRegistry,
+    write_frame_generic,
 };
 use hub_store::LocalIdentity;
 use tokio::sync::mpsc;
@@ -45,7 +50,8 @@ use tokio::sync::mpsc;
 use crate::{HubApp, InitialVaultProtector, ProfileAvatarUpdate, ProfileUpdate};
 
 use super::{
-    EstablishedScopedSession, ScopedInviteTicket, authoring, gossip, join, member_profiles,
+    EstablishedScopedSession, ScopedInviteTicket, ScopedMemberPhoto,
+    attachment_permit::ScopedAttachmentPermitOutcome, authoring, gossip, join, member_profiles,
     scoped_session_accept, scoped_session_initiate, sync, voice_presence,
 };
 
@@ -498,6 +504,17 @@ fn signed_card(
     revision: u64,
     name: &str,
 ) -> RoomMemberProfileCard {
+    signed_photo_card(account, room_id, revision, name, None)
+}
+
+/// [`signed_card`] naming `photo`.
+fn signed_photo_card(
+    account: &TestAccount,
+    room_id: RoomId,
+    revision: u64,
+    name: &str,
+    photo: Option<MemberPhoto>,
+) -> RoomMemberProfileCard {
     let authority = account
         .app
         .current_manifest_authority(account.account_id())
@@ -518,7 +535,10 @@ fn signed_card(
             display_name: ProfileDisplayName::new(name.to_owned()).expect("a name"),
             issued_at_ms: voice_presence::presence_now_ms().expect("the presence clock"),
             friend_code: None,
-            small_avatar: None,
+            ext: MemberCardExt {
+                photo,
+                ..MemberCardExt::default()
+            },
         })
         .expect("sign a card")
 }
@@ -549,10 +569,29 @@ fn stores_card_of(owner: &TestAccount, room_id: RoomId, member: AccountId) -> bo
     owner
         .app
         .store()
-        .room_scoped_member_profiles(room_id)
-        .expect("read the stored cards")
+        .room_scoped_member_names(room_id)
+        .expect("read the stored names")
         .iter()
-        .any(|card| card.unsigned.account_id == member)
+        .any(|name| name.account_id == member)
+}
+
+/// A `MemberCardsRequest` on `room_id`'s topic for `wanted`, each account
+/// with the profile revision held of it.
+fn cards_request(room_id: RoomId, mut wanted: Vec<(AccountId, u64)>) -> RoomScopedFrameKind {
+    wanted.sort_unstable();
+    RoomScopedFrameKind::MemberCardsRequest {
+        topic: space_topic(room_id),
+        wanted: RoomScopedWantedCards::new(
+            wanted
+                .into_iter()
+                .map(|(account_id, held_revision)| RoomScopedWantedCard {
+                    account_id,
+                    held_revision,
+                })
+                .collect(),
+        )
+        .expect("bounded wanted cards"),
+    }
 }
 
 /// Plan slice S47b: a device joining a Space and the Space's owner each show
@@ -715,7 +754,7 @@ async fn a_removed_member_s_card_is_dropped() {
 
 /// Plan slice S47b: a session greets a member with the owner's card; once
 /// the member is removed, the session sends it no card -- neither a renamed
-/// owner's announcement nor an answer to its request.
+/// owner's announcement nor an answer to its card request.
 #[tokio::test(start_paused = true)]
 async fn a_non_member_session_receives_no_card() {
     let owner = TestAccount::create("s47b-outsider-owner", "Owner").await;
@@ -757,9 +796,7 @@ async fn a_non_member_session_receives_no_card() {
     // The owner may have ended the session by now; either way it answers
     // nothing.
     let _ = peer
-        .try_write(RoomScopedFrameKind::MemberProfilesRequest {
-            topic: space_topic(room_id),
-        })
+        .try_write(cards_request(room_id, vec![(owner_id, 0)]))
         .await;
     let after = peer
         .next_frame(Duration::from_secs(30), |kind| {
@@ -771,14 +808,13 @@ async fn a_non_member_session_receives_no_card() {
     peer.stop().await;
 }
 
-/// SYNC-ROBUST: an answer of member cards the writer refused a frame of goes
-/// out again on the session's next round, so the peer does not go without
-/// names for the session. A stand-in session's writer queue is filled past
-/// its reply cap first, so the owner's answer to the member's request is
-/// refused; once the queue is written, the round's retry sends the owner's
-/// card.
+/// SYNC-ROBUST: a greeting the writer refused goes out again on the
+/// session's next round, so the peer does not go without the owner's name
+/// for the session. A stand-in session's writer queue is filled past its
+/// reply cap first, so the owner's greeting is refused; once the queue is
+/// written, the round's retry sends the owner's card.
 #[tokio::test(start_paused = true)]
-async fn a_refused_profile_answer_is_sent_again() {
+async fn a_refused_profile_greeting_is_sent_again() {
     let owner = TestAccount::create("sr-a2-profile-owner", "Owner").await;
     let member = TestAccount::create("sr-a2-profile-member", "Member").await;
     let room_id = space_with_members(&owner, &[&member], 1_000);
@@ -816,22 +852,6 @@ async fn a_refused_profile_answer_is_sent_again() {
             .expect("encode the WantOps")
         {}
     }
-    let card = RoomScopedFrame {
-        version: WireVersion::new(),
-        kind: member_profiles(
-            room_id,
-            vec![signed_card(
-                &owner,
-                room_id,
-                owner.profile_revision(),
-                "Owner",
-            )],
-        ),
-    };
-    assert!(
-        !queue.enqueue_live(card).expect("encode the card"),
-        "the full reply classes refuse a card frame"
-    );
     let mut held = Vec::new();
     while let Ok(queued) = frames.try_recv() {
         held.push(queued);
@@ -845,21 +865,130 @@ async fn a_refused_profile_answer_is_sent_again() {
         named
     };
 
-    profiles
-        .requested(space_topic(room_id), &queue)
-        .expect("answering never errors");
+    profiles.start(&queue);
     assert!(
         !owner_named(&mut frames),
-        "the full queue refused the answer"
+        "the full queue refused the greeting"
     );
     for queued in held {
         queue.written_for_test(queued);
     }
-    profiles.retry(&queue).expect("retrying never errors");
+    profiles.retry(&queue);
     assert!(
         owner_named(&mut frames),
         "the round's retry sends the owner's card"
     );
+    profiles.retry(&queue);
+    assert!(!owner_named(&mut frames), "a greeting goes once");
+}
+
+/// P-PRESENCE-SCALE section 3: a card request is answered with the cards
+/// held that are newer than the revision it names -- the answerer's own
+/// included -- and nothing of the rest.
+#[tokio::test(start_paused = true)]
+async fn card_request_returns_only_newer_cards() {
+    let owner = TestAccount::create("ps3-request-owner", "Owner").await;
+    let member = TestAccount::create("ps3-request-member", "Member").await;
+    let other = TestAccount::create("ps3-request-other", "Other").await;
+    let room_id = space_with_members(&owner, &[&member, &other], 1_000);
+    let (owner_id, other_id) = (owner.account_id(), other.account_id());
+
+    let network = MemoryNetwork::new();
+    let mut from_other = ManualPeer::connect(&network, &other, &owner, room_id, (86, 87)).await;
+    let other_card = signed_card(&other, room_id, 4, "Other");
+    from_other
+        .start(member_profiles(room_id, vec![other_card]))
+        .await;
+    let stored = || stores_card_of(&owner, room_id, other_id);
+    assert!(
+        eventually(LIVE_BOUND, stored).await,
+        "the other member's card was never stored"
+    );
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (88, 89)).await;
+    // Nothing newer than what the member holds of the other member.
+    peer.start(cards_request(room_id, vec![(other_id, 4)]))
+        .await;
+    let greeted = peer
+        .next_frame(LIVE_BOUND, |kind| carried_name(kind, owner_id))
+        .await;
+    assert_eq!(greeted.as_deref(), Some("Owner"), "the greeting");
+    let leaked = peer
+        .next_frame(Duration::from_secs(3), |kind| carried_name(kind, other_id))
+        .await;
+    assert_eq!(leaked, None, "a card no newer than the one held was sent");
+
+    peer.write(cards_request(room_id, vec![(owner_id, 0), (other_id, 3)]))
+        .await;
+    let answered = peer
+        .next_frame(LIVE_BOUND, |kind| match kind {
+            RoomScopedFrameKind::MemberProfiles { cards, .. } => Some(
+                cards
+                    .as_slice()
+                    .iter()
+                    .map(|card| card.unsigned.account_id)
+                    .collect::<BTreeSet<AccountId>>(),
+            ),
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        answered,
+        Some(BTreeSet::from([owner_id, other_id])),
+        "the newer cards held, the answerer's own included"
+    );
+
+    peer.stop().await;
+    from_other.stop().await;
+}
+
+/// P-PRESENCE-SCALE section 3: the member list asks the Space's sessions for
+/// the cards of the rows it shows, naming the revision held, and does not
+/// ask for the same account again within a minute.
+#[tokio::test(start_paused = true)]
+async fn the_rows_on_screen_ask_for_their_cards_once_a_minute() {
+    let owner = TestAccount::create("ps3-rows-owner", "Owner").await;
+    let member = TestAccount::create("ps3-rows-member", "Member").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+    let member_id = member.account_id();
+
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (90, 91)).await;
+    peer.start(cards_request(room_id, vec![(owner.account_id(), 0)]))
+        .await;
+    settle().await;
+    let asked = |kind: &RoomScopedFrameKind| match kind {
+        RoomScopedFrameKind::MemberCardsRequest { wanted, .. } => Some(wanted.as_slice().to_vec()),
+        _ => None,
+    };
+    let greeted = peer.next_frame(LIVE_BOUND, asked).await;
+    assert_eq!(
+        greeted,
+        Some(vec![RoomScopedWantedCard {
+            account_id: member_id,
+            held_revision: 0,
+        }]),
+        "the greeting asks for the peer's own card"
+    );
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .request_member_cards(room_id, &[member_id, owner.account_id()])
+        .expect("ask for the rows' cards");
+    let wanted = peer.next_frame(LIVE_BOUND, asked).await;
+    assert_eq!(
+        wanted,
+        Some(vec![RoomScopedWantedCard {
+            account_id: member_id,
+            held_revision: 0,
+        }]),
+        "the member's card, never the local account's own"
+    );
+    rooms
+        .request_member_cards(room_id, &[member_id])
+        .expect("ask again");
+    let again = peer.next_frame(Duration::from_secs(3), asked).await;
+    assert_eq!(again, None, "asked again within the minute");
+
+    peer.stop().await;
 }
 
 /// A friend invite of `account`, well formed but signed by no one: what the
@@ -955,98 +1084,100 @@ fn photo(marker: u8) -> ProfileSmallAvatar {
     ProfileSmallAvatar::new(encoded).expect("a small photo")
 }
 
-/// Test round 1, T9: a member that sets a profile photo announces its new
-/// card, and its peer holds the photo -- as `HubApp::profile_avatar` reads
-/// it for a Space member that is no friend -- beside its name; once the
-/// member removes the photo, the peer holds none. The peer's member list
-/// states each step without reading a photo: `has_avatar`, and the card's
-/// profile revision, which moves with every change; the member's own list
-/// states its own profile.
-#[tokio::test(start_paused = true)]
-async fn a_member_s_photo_reaches_its_peers_and_so_does_its_removal() {
-    let owner = TestAccount::create("t9-photo-owner", "Owner").await;
-    let joiner = TestAccount::create("t9-photo-joiner", "Joiner").await;
-    let (room_id, ticket) = space_inviting(&owner, &joiner);
-    let joiner_id = joiner.account_id();
-
-    let network = MemoryNetwork::new();
-    let (owner_session, joiner_session) =
-        fresh_join(&network, &owner, &joiner, room_id, &ticket, (84, 85)).await;
-    let named = || name_of(&owner, room_id, joiner_id).as_deref() == Some("Joiner");
-    assert!(
-        eventually(LIVE_BOUND, named).await,
-        "the owner never showed the joiner's name"
-    );
-    let held_photo = || {
-        owner
-            .app
-            .scoped_rooms()
-            .member_avatar(joiner_id)
-            .and_then(|(_, avatar)| avatar)
-    };
-    assert_eq!(held_photo(), None);
-    assert_eq!(owner.app.profile_avatar(joiner_id).expect("read"), None);
-    // The card that named the joiner carries no photo yet.
-    let (has_avatar, named_revision) =
-        photo_mark_of(&owner, room_id, joiner_id).expect("the owner lists the joiner");
-    assert!(!has_avatar);
-    let named_revision = named_revision.expect("the owner holds the joiner's card");
-
+/// P-PRESENCE-SCALE section 3: a member's card names its photo by hash, and
+/// a peer's member list states it without holding it. The member's own
+/// device keeps the photo and grants a permit for it to a current member
+/// alone; a peer that has not fetched it reads it as not downloaded, and
+/// the member reads its own.
+#[tokio::test]
+async fn a_member_s_photo_is_named_by_hash_and_served_to_members_only() {
+    let owner = TestAccount::create("ps3-photo-owner", "Owner").await;
+    let joiner = TestAccount::create("ps3-photo-joiner", "Joiner").await;
+    let room_id = space_with_members(&owner, &[&joiner], 1_000);
+    let (owner_id, joiner_id) = (owner.account_id(), joiner.account_id());
     joiner.set_profile("Joiner", ProfileAvatarUpdate::Set(photo(7)), 3_000);
     joiner
         .app
         .scoped_rooms()
         .announce_member_profile(&joiner.device);
-    assert!(
-        eventually(LIVE_BOUND, || held_photo() == Some(photo(7))).await,
-        "the owner never held the joiner's photo"
-    );
-    assert_eq!(
-        owner.app.profile_avatar(joiner_id).expect("read"),
-        Some(photo(7))
-    );
-    assert_eq!(
-        name_of(&owner, room_id, joiner_id).as_deref(),
-        Some("Joiner")
-    );
-    let photo_revision = joiner.profile_revision();
-    assert!(photo_revision > named_revision);
+    let revision = joiner.profile_revision();
+    let named = MemberPhoto::of(photo(7).as_slice()).expect("a small photo");
+    let card = signed_photo_card(&joiner, room_id, revision, "Joiner", Some(named));
+    owner
+        .app
+        .store()
+        .put_room_scoped_member_profile(&card)
+        .expect("store the joiner's card");
+
     assert_eq!(
         photo_mark_of(&owner, room_id, joiner_id),
-        Some((true, Some(photo_revision))),
-        "the owner's member list states the joiner's photo and its revision"
+        Some((true, Some(revision))),
+        "the owner's list states the photo"
     );
     assert_eq!(
         photo_mark_of(&joiner, room_id, joiner_id),
-        Some((true, Some(photo_revision))),
+        Some((true, Some(revision))),
         "the joiner's own row states its own profile"
     );
-
-    joiner.set_profile("Joiner", ProfileAvatarUpdate::Remove, 4_000);
-    joiner
+    let reference = owner
         .app
         .scoped_rooms()
-        .announce_member_profile(&joiner.device);
-    let removed = || {
-        owner
+        .member_photo_reference(room_id, joiner_id)
+        .expect("read the photo")
+        .expect("the card names a photo");
+    assert_eq!(reference.photo, named);
+    assert!(!reference.available);
+    let owner_blobs = FilesystemBlobStore::load(owner._dir.path().join("blobs"))
+        .await
+        .expect("load the owner's blob store");
+    let read = owner
+        .app
+        .scoped_rooms()
+        .member_photo(&owner_blobs, room_id, joiner_id)
+        .await
+        .expect("read the photo");
+    assert_eq!(read, ScopedMemberPhoto::NotDownloaded);
+
+    let joiner_blobs = FilesystemBlobStore::load(joiner._dir.path().join("blobs"))
+        .await
+        .expect("load the joiner's blob store");
+    member_profiles::custody_own_member_photo(&joiner.app, &joiner_blobs)
+        .await
+        .expect("keep the joiner's photo");
+    let permit = |peer: AccountId| {
+        joiner
             .app
             .scoped_rooms()
-            .member_avatar(joiner_id)
-            .is_some_and(|(_, avatar)| avatar.is_none())
+            .resolve_scoped_attachment_permit(room_id, peer, reference.origin_operation_id(), None)
+            .expect("decide a permit")
     };
     assert!(
-        eventually(LIVE_BOUND, removed).await,
-        "the owner still held the joiner's removed photo"
+        matches!(
+            permit(owner_id),
+            ScopedAttachmentPermitOutcome::Granted { content_id, .. }
+                if content_id == reference.content_id
+        ),
+        "a member is granted the photo"
     );
-    assert_eq!(owner.app.profile_avatar(joiner_id).expect("read"), None);
-    let removed_revision = joiner.profile_revision();
-    assert!(removed_revision > photo_revision);
-    assert_eq!(
-        photo_mark_of(&owner, room_id, joiner_id),
-        Some((false, Some(removed_revision))),
-        "the owner's member list states the removal at the newer revision"
+    let stranger = AccountId::from_bytes([0x77; 32]);
+    assert!(
+        matches!(permit(stranger), ScopedAttachmentPermitOutcome::Refused(_)),
+        "an account that is no member is refused"
     );
+    let own = joiner
+        .app
+        .scoped_rooms()
+        .member_photo(&joiner_blobs, room_id, joiner_id)
+        .await
+        .expect("read the joiner's own photo");
+    assert_eq!(own, ScopedMemberPhoto::Photo(photo(7)));
 
-    let _ = joiner_session.stop().await;
-    let _ = owner_session.stop().await;
+    owner_blobs
+        .shutdown()
+        .await
+        .expect("close the owner's blobs");
+    joiner_blobs
+        .shutdown()
+        .await
+        .expect("close the joiner's blobs");
 }

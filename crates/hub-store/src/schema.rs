@@ -59,6 +59,11 @@ pub(crate) const ROOM_SCOPED_ROOM_ORIGIN: TableDefinition<&[u8], &[u8]> =
 // member profile card, by room and account (schema 71).
 pub(crate) const ROOM_SCOPED_MEMBER_PROFILES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_member_profiles");
+// P-PRESENCE-SCALE section 3: what each stored card names -- profile
+// revision, display name and photo -- by room and account, kept beside the
+// card so a member list reads no signed card (schema 85).
+pub(crate) const ROOM_SCOPED_MEMBER_NAMES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_member_names");
 // Plan slice S47a: the profile card last queued for each accepted contact, by
 // contact account (schema 71).
 pub(crate) const PROFILE_CARD_PUBLICATIONS: TableDefinition<&[u8], &[u8]> =
@@ -93,6 +98,14 @@ pub(crate) const ROOM_SCOPED_KEY_GRANTS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::KEY_GRANTS;
 pub(crate) const ROOM_SCOPED_SEAL_RECIPIENTS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::SEAL_RECIPIENTS;
+pub(crate) const ROOM_SCOPED_KEY_HISTORY_GRANTS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::KEY_HISTORY_GRANTS;
+// P-KEY-BUNDLE (schema 89): this device's own parts of its key lines' bundles, by room, line
+// and epoch, and the whole bundles it holds as sealer or custodian (`room_scoped_key_bundle`).
+pub(crate) const ROOM_SCOPED_KEY_PARTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_key_parts");
+pub(crate) const ROOM_SCOPED_KEY_BUNDLES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_key_bundles");
 pub(crate) const ROOM_SCOPED_FINGERPRINTS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::FINGERPRINTS;
 pub(crate) const ROOM_SCOPED_SCOPE_REVISION: TableDefinition<&[u8], u64> =
@@ -127,6 +140,12 @@ pub(crate) const ROOM_SCOPED_ATTACHMENT_REFS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::ATTACHMENT_REFS;
 pub(crate) const ROOM_SCOPED_MESSAGE_PAYLOAD_REFS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::MESSAGE_PAYLOAD_REFS;
+// P2.1 (schema 88, ADR 0057 D10): the mentions this device's decrypt worker
+// found, and each local account's unread count per channel.
+pub(crate) const ROOM_SCOPED_MENTIONS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::MENTIONS;
+pub(crate) const ROOM_SCOPED_UNREAD_COUNTERS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::UNREAD_COUNTERS;
 // ADR 0055 plan slice S46g (schema 72): the publications this device stores
 // without their channel objects, by room, topic and creation time.
 pub(crate) const ROOM_SCOPED_OBJECTLESS: TableDefinition<&[u8], &[u8]> =
@@ -145,6 +164,10 @@ pub(crate) const ROOM_SCOPED_GOV_FRONTIERS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::GOV_FRONTIERS;
 pub(crate) const ROOM_SCOPED_GOV_CHAINS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::GOV_CHAINS;
+pub(crate) const ROOM_SCOPED_GOV_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::GOV_CHECKPOINTS;
+pub(crate) const ROOM_SCOPED_GOV_ATTESTATIONS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::GOV_ATTESTATIONS;
 
 pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 pub(crate) const LOCAL_SOURCE_LOG: TableDefinition<&[u8], &[u8]> =
@@ -153,6 +176,10 @@ pub(crate) const LOCAL_SOURCE_HEADS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("local_source_heads");
 pub(crate) const LOCAL_SOURCE_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("local_source_usage");
+// P-ACCOUNT-LOG AL5 (schema 86): per source selector, the account checkpoint its activity pruning
+// runs under and the next sequence the pruning reads.
+pub(crate) const LOCAL_SOURCE_PRUNE_CURSORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("local_source_prune_cursors");
 pub(crate) const GOVERNANCE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance");
 pub(crate) const GOVERNANCE_FRONTIER: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("governance_frontier");
@@ -182,6 +209,10 @@ pub(crate) const OUTBOX_ATTEMPTS: TableDefinition<&[u8], &[u8]> =
 // (the table's length) without reading the outbox.
 pub(crate) const OUTBOX_TERMINAL_INDEX: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("outbox_terminal_index");
+// A-9 (schema 87): one row per pending outbox delivery, keyed by sender account, recipient account
+// and delivery id and holding its next retry time, so a route's retry sweep reads its own rows.
+pub(crate) const OUTBOX_PENDING_ROUTES: TableDefinition<&[u8], u64> =
+    TableDefinition::new("outbox_pending_routes");
 pub(crate) const PACKET_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("packet_allocators");
 pub(crate) const PACKET_NONCES: TableDefinition<&[u8], &[u8]> =
@@ -294,11 +325,18 @@ pub(crate) const PEER_GOVERNANCE_ROOM_RECENCY: TableDefinition<&[u8], u64> =
     TableDefinition::new("peer_governance_room_recency");
 pub(crate) const HUB_CARD_CURRENT: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("hub_card_current");
-pub(crate) const CONTENT_TRANSFERS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("content_transfers");
 pub(crate) const CONTENT_PINS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("content_pins");
 pub(crate) const CONTENT_LEASES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_leases");
+// A-6 (schema 87): what the pin rows take together, so a pin write checks its quota without
+// reading the other rows; and the leases by content (`content id || token`) and by expiry
+// (`expires at || token`), empty rows, so a lease operation reads only the rows it concerns.
+pub(crate) const CONTENT_PIN_USAGE: TableDefinition<&str, u64> =
+    TableDefinition::new("content_pin_usage");
+pub(crate) const CONTENT_LEASE_CONTENTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("content_lease_contents");
+pub(crate) const CONTENT_LEASE_EXPIRIES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("content_lease_expiries");
 pub(crate) const CONTENT_QUARANTINES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_quarantines");
 pub(crate) const CONTENT_PROVIDER_BOOKS: TableDefinition<&[u8], &[u8]> =
@@ -397,7 +435,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 31] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 163] = [
+pub(crate) const TABLE_NAMES: [&str; 175] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -422,11 +460,13 @@ pub(crate) const TABLE_NAMES: [&str; 163] = [
     "room_scoped_last_seen",
     "room_scoped_room_origin",
     "room_scoped_member_profiles",
+    "room_scoped_member_names",
     "profile_card_publications",
     "meta",
     "local_source_log",
     "local_source_heads",
     "local_source_usage",
+    "local_source_prune_cursors",
     "governance",
     "governance_frontier",
     "governance_referenced",
@@ -442,6 +482,7 @@ pub(crate) const TABLE_NAMES: [&str; 163] = [
     "outbox_usage",
     "outbox_attempts",
     "outbox_terminal_index",
+    "outbox_pending_routes",
     "packet_allocators",
     "packet_nonces",
     "packet_sequences",
@@ -498,9 +539,11 @@ pub(crate) const TABLE_NAMES: [&str; 163] = [
     "peer_governance_directory_usage",
     "peer_governance_room_recency",
     "hub_card_current",
-    "content_transfers",
     "content_pins",
     "content_leases",
+    "content_pin_usage",
+    "content_lease_contents",
+    "content_lease_expiries",
     "content_quarantines",
     "content_provider_books",
     "content_resource_policy",
@@ -541,6 +584,9 @@ pub(crate) const TABLE_NAMES: [&str; 163] = [
     "room_scoped_epoch_content",
     "room_scoped_key_grants",
     "room_scoped_seal_recipients",
+    "room_scoped_key_history_grants",
+    "room_scoped_key_parts",
+    "room_scoped_key_bundles",
     "room_scoped_fingerprints",
     "room_scoped_scope_revision",
     "room_scoped_fallout",
@@ -561,6 +607,10 @@ pub(crate) const TABLE_NAMES: [&str; 163] = [
     "room_scoped_gov_frontiers",
     "room_scoped_gov_chains",
     "room_scoped_lane_anchors",
+    "room_scoped_mentions",
+    "room_scoped_unread_counters",
+    "room_scoped_gov_checkpoints",
+    "room_scoped_gov_attestations",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

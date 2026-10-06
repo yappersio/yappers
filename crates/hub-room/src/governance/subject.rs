@@ -192,7 +192,8 @@ impl SubjectId {
 /// Whether a kind is a loss or a channel's record of one, which gets a
 /// frontier when it becomes present. An ownership transfer is its author's
 /// loss of ownership (plan slice S38).
-pub(super) fn is_loss(action: &DecodedRoomScopedControlAction) -> bool {
+#[must_use]
+pub fn is_loss(action: &DecodedRoomScopedControlAction) -> bool {
     matches!(
         action,
         DecodedRoomScopedControlAction::Denial(_)
@@ -238,6 +239,7 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         Action::OwnershipTransferred(transfer) => {
             vec![transfer.new_owner_membership_operation_id]
         }
+        Action::GovernanceCheckpoint(checkpoint) => checkpoint.previous.into_iter().collect(),
         Action::SpaceCreated(_)
         | Action::ChannelCreated(_)
         | Action::TargetInviteCreated(_)
@@ -423,6 +425,7 @@ pub(crate) fn implied_subject_keys<'a>(
             channel_id: channel?,
             revision_operation_id: approval.revision_operation_id,
         }],
+        Action::GovernanceCheckpoint(_) => vec![checkpoint_subject(channel)],
         Action::Unknown(_) => return None,
     };
     Some(writes)
@@ -635,5 +638,17 @@ pub(super) fn conflict_class(action: &DecodedRoomScopedControlAction) -> u8 {
         | Action::RoleUpdated(_)
         | Action::OwnershipTransferred(_) => 1,
         _ => 0,
+    }
+}
+
+/// The subject a checkpoint writes in its scope (P-SPACE-CHECKPOINTS): the
+/// Space's checkpoint field, or its channel's.
+pub(super) fn checkpoint_subject(channel: Option<RoomChannelId>) -> SubjectKey {
+    match channel {
+        Some(channel_id) => SubjectKey::ChannelField {
+            channel_id,
+            field: ChannelField::Checkpoint,
+        },
+        None => SubjectKey::SpaceField(SpaceField::Checkpoint),
     }
 }

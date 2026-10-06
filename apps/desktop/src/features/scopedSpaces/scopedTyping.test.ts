@@ -321,7 +321,7 @@ describe("the typing line's sentence", () => {
     expect(typingSegments([], enCatalog.presence.typing)).toBeNull();
   });
 
-  it("names one typer, two typers, and no one for three or more", () => {
+  it("names one, two or three typers, and no one for more", () => {
     const words = enCatalog.presence.typing;
     expect(typingText(typingSegments([person("Mert")], words))).toBe("Mert is typing\u2026");
     expect(typingText(typingSegments([person("Mert"), person("Deniz")], words))).toBe(
@@ -329,6 +329,11 @@ describe("the typing line's sentence", () => {
     );
     expect(
       typingText(typingSegments([person("Mert"), person("Deniz"), person("Aiko")], words)),
+    ).toBe("Mert, Deniz and Aiko are typing\u2026");
+    expect(
+      typingText(
+        typingSegments([person("Mert"), person("Deniz"), person("Aiko"), person("Noah")], words),
+      ),
     ).toBe("Several people are typing\u2026");
     const crowd = Array.from({ length: 32 }, (_unused, index) => person(`person ${index}`));
     expect(typingText(typingSegments(crowd, words))).toBe("Several people are typing\u2026");
@@ -342,7 +347,7 @@ describe("the typing line's sentence", () => {
       { text: "Deniz", name: true },
       { text: " are typing\u2026", name: false },
     ]);
-    expect(typingSegments([person("a"), person("b"), person("c")], words)).toEqual([
+    expect(typingSegments([person("a"), person("b"), person("c"), person("d")], words)).toEqual([
       { text: "Several people are typing\u2026", name: false },
     ]);
   });
@@ -365,7 +370,9 @@ describe("the typing line's sentence", () => {
       "Mert ve Deniz yaz\u0131yor\u2026",
     );
     expect(
-      typingText(typingSegments([person("Mert"), person("Deniz"), person("Aiko")], words)),
+      typingText(
+        typingSegments([person("Mert"), person("Deniz"), person("Aiko"), person("Noah")], words),
+      ),
     ).toBe("Birka\u00e7 ki\u015fi yaz\u0131yor\u2026");
   });
 });

@@ -35,12 +35,39 @@ const NONE: ScopedSpaceCapabilities = {
   deleteSpace: false,
 };
 
+/**
+ * The permissions that write a Space's governance. While a Space holds governance this build cannot
+ * apply (`updateRequired`, P-FORWARD-COMPAT slice 4), the backend refuses them, so the UI offers none.
+ */
+const MANAGEMENT_PERMISSIONS: ReadonlySet<ScopedPermission> = new Set<ScopedPermission>([
+  "ban",
+  "invite",
+  "kick",
+  "manage_channels",
+  "manage_roles",
+  "manage_space",
+  "moderate_messages",
+  "unban",
+]);
+
+type CapabilitySource = {
+  isOwner: boolean;
+  permissions: readonly ScopedPermission[];
+  updateRequired?: boolean;
+};
+
+/** The permissions the UI acts on in `space`: none of the management ones while it needs an update. */
+export function usableScopedPermissions(space: CapabilitySource | null): readonly ScopedPermission[] {
+  if (space === null) return [];
+  if (space.updateRequired !== true) return space.permissions;
+  return space.permissions.filter((permission) => !MANAGEMENT_PERMISSIONS.has(permission));
+}
+
 /** The capabilities `space` (a Space summary) gives the local account; none while the Space is unknown. */
-export function scopedSpaceCapabilities(
-  space: { isOwner: boolean; permissions: readonly ScopedPermission[] } | null,
-): ScopedSpaceCapabilities {
+export function scopedSpaceCapabilities(space: CapabilitySource | null): ScopedSpaceCapabilities {
   if (space === null) return NONE;
-  const held = (permission: ScopedPermission) => space.permissions.includes(permission);
+  const permissions = usableScopedPermissions(space);
+  const held = (permission: ScopedPermission) => permissions.includes(permission);
   return {
     manageChannels: held("manage_channels"),
     manageSpace: held("manage_space"),
@@ -48,6 +75,6 @@ export function scopedSpaceCapabilities(
     manageRoles: held("manage_roles"),
     moderateMessages: held("moderate_messages"),
     moderationLog: (["delete_others_messages", "kick", "ban", "unban", "moderate_messages"] as const).some(held),
-    deleteSpace: space.isOwner,
+    deleteSpace: space.isOwner && space.updateRequired !== true,
   };
 }

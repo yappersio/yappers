@@ -47,7 +47,7 @@ export type JoinerPairingSnapshot = { session_id: string } & (
 );
 
 export type PairingFailure =
-  "timed_out" | "source_unavailable" | "interrupted" | "failed";
+  "timed_out" | "source_unavailable" | "device_limit" | "interrupted" | "failed";
 
 export interface ProfileSnapshot {
   displayName: string;

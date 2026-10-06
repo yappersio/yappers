@@ -100,6 +100,9 @@ export function orderedDevices(
   );
 }
 
+/** P-DEVICE-CAP: the most active devices an account pairs (`hub_core::limits::MAX_ACCOUNT_DEVICES`). */
+export const ACCOUNT_DEVICE_LIMIT = 5;
+
 export function deviceStateCounts(
   devices: readonly DeviceSnapshot[],
 ): Record<DeviceSnapshot["status"], number> {

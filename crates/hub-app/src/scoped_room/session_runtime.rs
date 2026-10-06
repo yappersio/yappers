@@ -40,6 +40,16 @@
 //!   whatever connected graph this bounded dialing produces -- gossip
 //!   carries an operation from session to session, and anti-entropy
 //!   repairs whatever gossip misses.
+//! - P-PRESENCE-SCALE section 5 (D5): the target holds for the Space the
+//!   desktop shows; every other joined Space keeps
+//!   [`super::viewing::OFF_SCREEN_OUTBOUND_TARGET`] (2) outbound sessions,
+//!   the newest beyond it ending as its Space leaves the screen, so a device
+//!   with many Spaces keeps few sessions while each stays live. A device
+//!   whose desktop never said what it shows keeps the full target
+//!   everywhere ([`super::viewing::ScopedViewing::outbound_target`]). The
+//!   Space on screen also keeps two sessions with other viewers of the
+//!   channel open there, dialed past the target when it must
+//!   ([`super::viewing::ScopedViewing::cover_dials`]).
 //! - Only a private channel's readers may relay it (ADR 0055 plan slice
 //!   M11f), so before that random fill each pass dials fellow readers of
 //!   every private channel this device reads until the channel holds two
@@ -620,9 +630,11 @@ pub(super) struct ScopedIntroductions {
 
 impl ScopedIntroductions {
     /// Queues `accounts`, whom one operation `local_account_id` committed in
-    /// `room_id` gave a private channel they could not read, for that
-    /// account's runtime to dial, and wakes it. A no-op for no accounts, or
-    /// when the account runs no runtime.
+    /// `room_id` gave a private channel they could not read -- or whom a
+    /// mention notice found no session with (P-PRESENCE-SCALE D4,
+    /// `super::mention_notice`) -- for that account's runtime to dial, and
+    /// wakes it. A no-op for no accounts, or when the account runs no
+    /// runtime.
     pub(super) fn request(
         &self,
         local_account_id: AccountId,
@@ -708,7 +720,7 @@ impl PrivateChannelCover {
         space: &GovernanceState,
     ) -> Result<Self, ScopedRoomError> {
         let mut channels = Vec::new();
-        for channel_id in super::projection::known_channel_ids(app.store(), room_id)? {
+        for channel_id in super::projection::known_channel_ids(app, room_id)? {
             if !space.is_private(channel_id)
                 || space.channel_access(local_account_id, channel_id).is_none()
             {
@@ -2025,6 +2037,10 @@ async fn run(
     let mut membership_closed = false;
     let mut authority_changes = app.scoped_room_runtime.authority_changes().subscribe();
     let mut authority_changes_closed = false;
+    // P-PRESENCE-SCALE section 5: what the desktop shows sets each Space's
+    // outbound target; a change of it takes a pass at once.
+    let mut on_screen = app.scoped_room_runtime.viewing().subscribe_on_screen();
+    let mut on_screen_closed = false;
     // Accounts whose authority changed since the last pass; `None` for
     // every account, after the broadcast lagged.
     let mut changed_authorities: Option<BTreeSet<AccountId>> = Some(BTreeSet::new());
@@ -2093,6 +2109,13 @@ async fn run(
                 &app,
                 local_account_id,
                 current_directory.as_deref(),
+                &mut sessions,
+            )
+            .await;
+            stop_off_screen_excess_sessions(
+                &app,
+                local_account_id,
+                fanout.outbound_target_per_room,
                 &mut sessions,
             )
             .await;
@@ -2268,6 +2291,14 @@ async fn run(
                         reconcile_needed = true;
                     }
                     Err(_) => membership_closed = true,
+                }
+            }
+            // P-PRESENCE-SCALE section 5: what is on screen changed -- each
+            // Space's outbound target with it.
+            changed = on_screen.changed(), if !on_screen_closed => {
+                match changed {
+                    Ok(()) => reconcile_needed = true,
+                    Err(_) => on_screen_closed = true,
                 }
             }
             // ADR 0055 plan slices S37c and S37d: the local account's
@@ -2960,6 +2991,53 @@ async fn stop_hidden_space_sessions(
     }
 }
 
+/// P-PRESENCE-SCALE section 5: ends, in every Space past its outbound target
+/// ([`super::viewing::ScopedViewing::outbound_target`]) -- one that left the
+/// screen -- the outbound member sessions beyond it, the newest first, so
+/// the longest-lived links stay. Sibling and inbound sessions never count.
+async fn stop_off_screen_excess_sessions(
+    app: &Arc<HubApp>,
+    local_account_id: AccountId,
+    full_target: usize,
+    sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
+) {
+    let viewing = app.scoped_room_runtime.viewing();
+    let rooms: BTreeSet<RoomId> = sessions.keys().map(|slot| slot.0).collect();
+    for room_id in rooms {
+        let target = viewing.outbound_target(room_id, full_target);
+        let mut outbound: Vec<(Instant, SessionSlot)> = sessions
+            .iter()
+            .filter(|(slot, entry)| {
+                slot.0 == room_id
+                    && entry.outbound
+                    && !slot.1.is_sibling()
+                    && !entry.handle.is_finished()
+            })
+            .map(|(slot, entry)| (entry.established, *slot))
+            .collect();
+        if outbound.len() <= target {
+            continue;
+        }
+        outbound.sort_by_key(|(established, _)| Reverse(*established));
+        let excess = outbound.len() - target;
+        for (_, slot) in outbound.into_iter().take(excess) {
+            if let Some(entry) = sessions.remove(&slot) {
+                tracing::info!(
+                    account = ?local_account_id,
+                    room = ?room_id,
+                    peer = ?slot.1,
+                    reason = "off_screen",
+                    "scoped session runtime: the Space left the screen; ending an outbound \
+                     session past its target"
+                );
+                #[cfg(test)]
+                super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
+                let _ = entry.handle.stop().await;
+            }
+        }
+    }
+}
+
 /// ADR 0055 plan slice S37c: whether `directory`, the local account's Space
 /// directory, hides `room_id` by this device's state
 /// (`space_directory::space_hidden`); a Space state this device cannot read
@@ -3599,7 +3677,15 @@ fn reconcile_targets(
         let peers: Vec<AccountId> = candidates.iter().filter_map(|key| key.1.member()).collect();
         let recent_at =
             |peer: AccountId| recent.get(&(room_id, SessionPeer::Member(peer))).copied();
-        let cover_dials = cover.dials(&connected, &peers, recent_at);
+        let mut cover_dials = cover.dials(&connected, &peers, recent_at);
+        // P-PRESENCE-SCALE D2: then the viewer cover of the channel on
+        // screen, past the target too.
+        let covered: BTreeSet<AccountId> = connected.iter().chain(&cover_dials).copied().collect();
+        cover_dials.extend(
+            app.scoped_room_runtime
+                .viewing()
+                .cover_dials(room_id, &covered, &peers),
+        );
         candidates.retain(|key| {
             key.1
                 .member()
@@ -3614,7 +3700,11 @@ fn reconcile_targets(
         let held_for_room = outbound_sessions.iter().filter(is_member_in_room).count()
             + in_flight.iter().filter(is_member_in_room).count()
             + cover_dials.len();
-        let remaining = outbound_target_per_room.saturating_sub(held_for_room);
+        let target = app
+            .scoped_room_runtime
+            .viewing()
+            .outbound_target(room_id, outbound_target_per_room);
+        let remaining = target.saturating_sub(held_for_room);
         if remaining == 0 {
             continue;
         }

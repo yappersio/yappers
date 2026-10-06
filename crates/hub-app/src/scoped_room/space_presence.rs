@@ -13,10 +13,16 @@
 //! signed by the device key the sessions run with, under a random
 //! incarnation drawn when the book first gets that key -- once per network
 //! run, since going offline and the session runtime's stop forget it -- one
-//! sequence above the last and created after it. It repeats the state every
-//! [`PRESENCE_HEARTBEAT_INTERVAL_MS`] (60 s) while the Space has a session,
-//! and greets every new session with its current state as soon as the
-//! session's peer reads the Space topic (see "Sessions").
+//! sequence above the last and created after it. It renews the state while
+//! the Space has a session, every [`PRESENCE_RENEWAL_MIN_MS`] (60 s) up to
+//! 100 members and in proportion above, at most every ten minutes
+//! (P-PRESENCE-SCALE D1, [`hub_core::presence_state::presence_renewal_ms`]);
+//! the state names its renewal, and a receiver expires it two and a half
+//! renewals after its creation. A new state of this device -- a renewal, or
+//! one authored as a session starts -- goes out once on the Space's presence
+//! gossip tree (see "Gossip"), and every new session is greeted with the
+//! current state as soon as its peer reads the Space topic (see
+//! "Sessions").
 //!
 //! Turning sharing off hides this device from the time it was turned off --
 //! never later than now -- which the caller keeps across restarts: each
@@ -30,19 +36,21 @@
 //! instead of missing them.
 //!
 //! Going offline ([`ScopedRoomUseCases::go_offline`]) sends one `OFFLINE`
-//! state and holds until the session runtime starts again: meanwhile no
-//! session, heartbeat or setting brings the key back or authors a state.
+//! state to every session at once and holds until the session runtime
+//! starts again: meanwhile no session, renewal or setting brings the key
+//! back or authors a state.
 //!
 //! ## The book
 //!
 //! Each Space's book holds one state per member device: the latest valid
 //! one, an `OFFLINE` one included until it expires. A state counts from its
 //! creation time clamped to its receipt, so a future-dated state never lives
-//! past [`PRESENCE_EXPIRY_MS`] (150 s) after receipt. An expired state leaves
-//! its device a supersession floor until nothing it superseded can be fresh
-//! any more ([`FLOOR_KEEP_MS`] after its creation), so no earlier state of
-//! the device is taken again. An account is online while one of its devices
-//! holds a state that is not `OFFLINE` and has not expired.
+//! past its expiry -- two and a half of its renewals -- after receipt. An
+//! expired state leaves its device a supersession floor until nothing it
+//! superseded can be fresh any more ([`FLOOR_KEEP_MS`] after its creation),
+//! so no earlier state of the device is taken again. An account is online
+//! while one of its devices holds a state that is not `OFFLINE` and has not
+//! expired.
 //!
 //! An account's last seen is the clamped creation time of its newest valid
 //! state. When that state is `HIDDEN` it is the account's tombstone instead:
@@ -62,9 +70,9 @@
 //! Space.
 //!
 //! One task per Space, started by the Space's first session, sweeps expired
-//! states and floors at the soonest deadline, authors this device's
-//! heartbeat when due, flushes the forwarding queue, publishes the book's
-//! changes, prunes, sweeps the Space's typing signals (`super::typing`) and,
+//! states and floors at the soonest deadline, authors this device's renewal
+//! when due, runs the gossip tree's timers, publishes the book's changes,
+//! prunes, sweeps the Space's typing signals (`super::typing`) and,
 //! whenever the Space admits a Space or channel-authority operation, drops
 //! every account that is no member any more, its last-seen row included.
 //! Everything runs on deadlines; nothing polls. The Space's presence and
@@ -86,42 +94,62 @@
 //! session before it holds the Space's state, and reads no peer a member
 //! until that session brought it. The greeting is this device's current
 //! state and -- only when the book was cold as the session started, with no
-//! session in the Space and no request sent for [`PRESENCE_EXPIRY_MS`] -- a
+//! session in the Space and no request sent for an expiry -- a
 //! `PresenceRequest` (frame 28), asking for last-seen evidence on the
 //! Space's first request since its book started (owner decision 78). A
-//! new state this device authors as a session starts goes to every
-//! session of every other peer that reads the Space topic at once. A
-//! request is answered at most once per
-//! [`PRESENCE_REQUEST_MIN_INTERVAL_MS`] per peer with at most
-//! [`PRESENCE_SNAPSHOT_MAX_STATES`] states: the held ones, this device's own
-//! while it shares or hides, and, when asked, the evidence and tombstones of
-//! every account that is offline.
+//! request's first page is answered at most once per
+//! [`PRESENCE_REQUEST_MIN_INTERVAL_MS`] per peer, each page with at most
+//! [`PRESENCE_SNAPSHOT_PAGE_STATES`] states by account -- the held ones,
+//! this device's own while it shares or hides, and, when asked, the evidence
+//! and tombstones of every account that is offline -- and a
+//! `PresenceRequestEnd` naming the account the next page starts after,
+//! which the asker asks for at once (P-PRESENCE-SCALE): no answer is cut
+//! short. A device asks only while its book is cold.
 //!
 //! A `PresenceState` (frame 27) on a topic other than the Space's, or from
 //! a peer that may not read it, is dropped whole (decision 37), and so is
 //! any state of this device itself. Every other state is validated before
-//! anything uses or forwards it, cheapest first: fresh -- at most
-//! [`hub_core::limits::PRESENCE_MAX_AGE_MS`] old or the allowed skew ahead,
-//! and not expired -- superseding the state or floor the book holds for its
-//! device and its account's tombstone, signed by an active device of the
-//! author's current manifest, and of a current member. A valid new state is
-//! held and queued for forwarding: every [`PRESENCE_FORWARD_BATCH_MS`] (1 s)
-//! the queue goes to every session of every peer that reads the Space
-//! topic, less the states that peer itself sent here (holder suppression).
-//! States a peer sends within [`ANSWER_WINDOW_MS`] of this device's request
-//! are its answer: held, not forwarded unless they go offline, and -- when
-//! the request asked for evidence -- a state too old to count as online is
-//! taken as last-seen evidence only, within the retention. A `HIDDEN` state
-//! too old to count as online is taken as its account's tombstone from any
-//! session, at any age within the retention, when it supersedes what the
-//! book holds for its device, and is not forwarded either.
-//! Every presence frame travels on the writer queue's droppable live class,
-//! never the gossip control class, so presence can never take a peer out of
-//! a gossip topic.
+//! anything uses or forwards it, cheapest first: fresh -- at most its
+//! expiry plus the allowed skew old or the skew ahead, and not expired --
+//! superseding the state or floor the book holds for its device and its
+//! account's tombstone, signed by an active device of the author's current
+//! manifest, and of a current member. A valid new state is held and, but
+//! for an answer's, goes on along the gossip tree (see "Gossip"). States a
+//! peer sends within [`ANSWER_WINDOW_MS`] of this device's request are its
+//! answer: held, never forwarded, and -- when the request asked for
+//! evidence -- a state too old to count as online is taken as last-seen
+//! evidence only, within the retention. A `HIDDEN` state too old to count as
+//! online is taken as its account's tombstone from any session, at any age
+//! within the retention, when it supersedes what the book holds for its
+//! device, and is not forwarded either. Every presence frame travels on the
+//! writer queue's droppable live class, never the gossip control class, so
+//! presence can never take a peer out of a gossip topic.
+//!
+//! A `PresenceQuery` (frame 41) asks which of up to 64 accounts are online
+//! and how many members are: a device that keeps no book of its own -- a
+//! phone, later -- asks its upstream desktop for the rows it shows. The
+//! answer (`PresenceQueryAnswer`, frame 42) comes from this book alone.
+//!
+//! ## Gossip
+//!
+//! P-PRESENCE-SCALE D1: each state crosses each device once. A Space's book
+//! drives its own PlumTree core (`hub_net::RoomGossipCore`) on the Space's
+//! governance topic, apart from the room's operation tree
+//! (`super::gossip`): its neighbours are the peers whose live sessions read
+//! the Space topic, its ids are the states' gossip ids
+//! ([`hub_core::presence_state::derive_presence_gossip_id`]), and its frames
+//! are `PresencePush` (36) with the states in full, `PresenceIHave` (37),
+//! `PresenceGraft` (38) and `PresencePrune` (39). A state this device
+//! authors starts a broadcast; one taken newly from a push, or sent unasked
+//! in a `PresenceState`, goes on as a push from its sender, never back to
+//! it, and a push of a state the book already holds prunes its sender. An
+//! announcement of a state the book holds is not grafted. A graft is
+//! answered from the book: the state it names, while it is still the one
+//! held for its device. The core's timers run on the Space's task.
 //!
 //! A change of who is online, or of an offline account's last seen,
 //! publishes `StateInvalidationScope::SpacePresence` for the Space, at most
-//! once per [`INVALIDATION_INTERVAL_MS`]; a heartbeat never publishes.
+//! once per [`INVALIDATION_INTERVAL_MS`]; a renewal never publishes.
 //!
 //! ## Links
 //!
@@ -141,22 +169,28 @@ use std::{
 };
 
 use hub_core::{
-    ids::{AccountId, DeviceId, RoomId, RoomScopeId},
+    ids::{AccountId, DeviceId, RoomId, RoomOperationId, RoomScopeId},
     limits::{
-        ALLOWED_CLOCK_SKEW_MS, LAST_SEEN_RETENTION_MS, PRESENCE_EXPIRY_MS,
-        PRESENCE_FORWARD_BATCH_MS, PRESENCE_HEARTBEAT_INTERVAL_MS, PRESENCE_MAX_AGE_MS,
-        PRESENCE_REQUEST_MIN_INTERVAL_MS, PRESENCE_SNAPSHOT_MAX_STATES,
+        ALLOWED_CLOCK_SKEW_MS, LAST_SEEN_RETENTION_MS, PRESENCE_RENEWAL_MAX_MS,
+        PRESENCE_RENEWAL_MIN_MS, PRESENCE_REQUEST_MIN_INTERVAL_MS, PRESENCE_SNAPSHOT_PAGE_STATES,
+        ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS, ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS,
         ROOM_SCOPED_SESSION_PRESENCE_STATES,
     },
     presence_state::{
-        PresenceFlags, PresenceIncarnation, PresenceStateUnsigned, SignedPresenceState,
+        PresenceFlags, PresenceIncarnation, PresenceStateExt, PresenceStateUnsigned,
+        SignedPresenceState, derive_presence_gossip_id, presence_renewal_ms,
     },
     room_scope::derive_room_scope_id,
-    room_scoped_session::{RoomScopedFrame, RoomScopedFrameKind, RoomScopedPresenceStates},
+    room_scoped_session::{
+        RoomScopedFrame, RoomScopedFrameKind, RoomScopedGossipAnnouncement,
+        RoomScopedGossipAnnouncements, RoomScopedPresencePushEntries, RoomScopedPresencePushEntry,
+        RoomScopedPresenceQueryAccounts, RoomScopedPresenceStates,
+    },
     typing_signal::SignedTypingSignal,
     wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
+use hub_net::{RoomGossipAction, RoomGossipAnnouncement, RoomGossipCore, RoomGossipTimer};
 use hub_room::GovernanceState;
 use hub_store::{MAX_ROOM_SCOPED_LAST_SEEN_PER_PUT, RoomScopedLastSeen};
 use tokio::sync::{Notify, broadcast};
@@ -182,8 +216,10 @@ pub(super) const INVALIDATION_INTERVAL_MS: u64 = 1_000;
 
 /// How long after its creation an expired state stays its device's
 /// supersession floor: past it, nothing the state superseded is fresh any
-/// more, even from an author whose clock ran the allowed skew ahead.
-const FLOOR_KEEP_MS: u64 = PRESENCE_MAX_AGE_MS + ALLOWED_CLOCK_SKEW_MS;
+/// more -- not one of the longest renewal, whose fresh age is two and a half
+/// renewals and the allowed skew -- even from an author whose clock ran the
+/// skew ahead.
+const FLOOR_KEEP_MS: u64 = PRESENCE_RENEWAL_MAX_MS * 5 / 2 + 2 * ALLOWED_CLOCK_SKEW_MS;
 
 /// How often a Space's book prunes the last seen past the retention.
 pub(super) const LAST_SEEN_PRUNE_INTERVAL_MS: u64 = 24 * 60 * 60 * 1_000;
@@ -256,14 +292,16 @@ impl LocalPresence {
             && unsigned.device_generation == self.device.generation()
     }
 
-    /// This device's state in `room_id` with `flags`, created at
-    /// `created_at_ms`, after `own`, its last one there: one sequence above
-    /// `own` within the current incarnation, else the incarnation's first.
+    /// This device's state in `room_id` with `flags`, renewed every
+    /// `renewal_ms`, created at `created_at_ms`, after `own`, its last one
+    /// there: one sequence above `own` within the current incarnation, else
+    /// the incarnation's first.
     fn sign(
         &self,
         room_id: RoomId,
         own: Option<&SignedPresenceState>,
         flags: PresenceFlags,
+        renewal_ms: u64,
         created_at_ms: u64,
     ) -> Result<SignedPresenceState, ScopedRoomError> {
         let last_sequence = own
@@ -285,23 +323,28 @@ impl LocalPresence {
             sequence,
             flags,
             created_at_ms,
+            ext: PresenceStateExt {
+                renewal_ms: (renewal_ms > PRESENCE_RENEWAL_MIN_MS).then_some(renewal_ms),
+                ..PresenceStateExt::default()
+            },
         })?)
     }
 
     /// This device's next state in `room_id` after `own`, its last one
-    /// there, with `flags` (see [`Self::sign`]), created at `now_ms` or just
-    /// after `own`, whichever is later.
+    /// there, with `flags`, renewed every `renewal_ms` (see [`Self::sign`]),
+    /// created at `now_ms` or just after `own`, whichever is later.
     fn next(
         &self,
         room_id: RoomId,
         own: Option<&SignedPresenceState>,
         flags: PresenceFlags,
+        renewal_ms: u64,
         now_ms: u64,
     ) -> Result<SignedPresenceState, ScopedRoomError> {
         let created_at_ms = own.map_or(now_ms, |own| {
             now_ms.max(own.unsigned.created_at_ms.saturating_add(1))
         });
-        self.sign(room_id, own, flags, created_at_ms)
+        self.sign(room_id, own, flags, renewal_ms, created_at_ms)
     }
 
     /// This device's hidden state in `room_id` while it hides since
@@ -313,6 +356,7 @@ impl LocalPresence {
         &self,
         room_id: RoomId,
         own: Option<&SignedPresenceState>,
+        renewal_ms: u64,
         since_ms: u64,
     ) -> Result<SignedPresenceState, ScopedRoomError> {
         if let Some(own) = own
@@ -320,7 +364,7 @@ impl LocalPresence {
             && own.unsigned.flags.contains(PresenceFlags::HIDDEN)
             && own.unsigned.created_at_ms >= since_ms
         {
-            return Ok(*own);
+            return Ok(own.clone());
         }
         let created_at_ms = own
             .filter(|own| self.is_current(own))
@@ -328,12 +372,12 @@ impl LocalPresence {
                 since_ms.max(own.unsigned.created_at_ms.saturating_add(1))
             });
         let flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
-        self.sign(room_id, own, flags, created_at_ms)
+        self.sign(room_id, own, flags, renewal_ms, created_at_ms)
     }
 }
 
 /// What the book shows of one account: whether it is online, and its last
-/// seen while it is not. A heartbeat never changes it.
+/// seen while it is not. A renewal never changes it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Shown {
     online: bool,
@@ -365,12 +409,17 @@ struct RoomBook {
     /// What the book showed of each account at its last change; an account
     /// shown offline without a last seen has no entry.
     shown: BTreeMap<AccountId, Shown>,
-    /// The held states still to forward, by device.
-    pending: BTreeSet<(AccountId, DeviceId)>,
-    /// When the forwarding queue is next flushed, while it holds anything.
-    flush_at_ms: Option<u64>,
-    /// This device's last state in the Space.
+    /// The device each held state's gossip id names.
+    ids: BTreeMap<RoomOperationId, (AccountId, DeviceId)>,
+    /// This device's last state in the Space, with its gossip id.
     own: Option<SignedPresenceState>,
+    own_id: Option<RoomOperationId>,
+    /// How often this device renews its state here (P-PRESENCE-SCALE D1),
+    /// by the Space's size as the task last read it; 0 before it did, which
+    /// counts as [`PRESENCE_RENEWAL_MIN_MS`].
+    renewal_ms: u64,
+    /// The Space's presence gossip tree, once this device holds a key.
+    gossip: Option<PresenceGossip>,
     /// The Space's sessions that started.
     started: usize,
     /// Until when the book stays warm without a session: set by the last
@@ -383,8 +432,11 @@ struct RoomBook {
     /// then does its being none retire the book
     /// ([`ScopedSpacePresence::note_local_membership`]).
     local_member: bool,
-    /// When this device last answered each peer's request.
+    /// When this device last answered each peer's first page.
     answered: BTreeMap<AccountId, u64>,
+    /// The account each peer's next page starts after, as this device's
+    /// last answer named it.
+    next_page: BTreeMap<AccountId, AccountId>,
     /// When the book last published an invalidation.
     published_at_ms: Option<u64>,
     /// Whether a change waits for [`INVALIDATION_INTERVAL_MS`] to pass
@@ -395,14 +447,53 @@ struct RoomBook {
     wake: Option<Arc<Notify>>,
 }
 
+/// One Space's presence gossip tree (see the module doc's "Gossip"): the
+/// account it runs as, the core, the neighbours it was told of, and the
+/// timers it asked for.
+struct PresenceGossip {
+    /// Kept so the Space's task still fires the tree's timers once this
+    /// device has no key any more (it went offline): a due timer left
+    /// unfired would wake the task again at once, without end.
+    me: AccountId,
+    core: RoomGossipCore,
+    neighbours: BTreeSet<AccountId>,
+    timers: Vec<(std::time::Instant, RoomGossipTimer)>,
+}
+
+/// What the gossip tree is handed (see the module doc's "Gossip").
+enum GossipInput {
+    /// States this device authored.
+    Broadcast(Vec<RoomOperationId>),
+    /// A push from `from` -- a `PresencePush`, or a state the peer sent
+    /// unasked -- the states taken newly, with their rounds, and those the
+    /// book already held.
+    Pushed {
+        from: AccountId,
+        taken: Vec<(RoomOperationId, u16)>,
+        held: Vec<RoomOperationId>,
+    },
+    /// Announcements from `from`.
+    IHave {
+        from: AccountId,
+        announcements: Vec<RoomScopedGossipAnnouncement>,
+    },
+    Graft {
+        from: AccountId,
+        state_id: Option<RoomOperationId>,
+        round: u16,
+    },
+    Prune {
+        from: AccountId,
+    },
+}
+
 /// One state the book holds.
 struct HeldPresence {
     state: SignedPresenceState,
     /// When this device received it.
     receipt_ms: u64,
-    /// The peers that sent this very state here, which the forwarding queue
-    /// leaves out.
-    holders: BTreeSet<AccountId>,
+    /// Its gossip id.
+    gossip_id: RoomOperationId,
 }
 
 impl HeldPresence {
@@ -412,7 +503,8 @@ impl HeldPresence {
     }
 
     fn expires_at_ms(&self) -> u64 {
-        self.clamped_ms().saturating_add(PRESENCE_EXPIRY_MS)
+        self.clamped_ms()
+            .saturating_add(self.state.unsigned.expiry_ms())
     }
 
     fn is_online(&self, now_ms: u64) -> bool {
@@ -423,7 +515,7 @@ impl HeldPresence {
 
 /// The last state of a device whose held state expired: a later state of
 /// the device must supersede it until `keep_until_ms`.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Floor {
     unsigned: PresenceStateUnsigned,
     keep_until_ms: u64,
@@ -453,11 +545,16 @@ struct RoomChange {
 }
 
 /// What one change to the book sends, stores and publishes, acted on once
-/// the book's lock is released. Its sessions' queues are held weakly, so a
-/// pending send never keeps a session's writer task alive.
+/// the book's lock is released.
 #[derive(Default)]
 struct Effects {
-    outgoing: Vec<(Vec<WeakWriterQueue>, Vec<RoomScopedFrame>)>,
+    /// Gossip frames, each to every session of its peer in its Space whose
+    /// peer reads the Space topic, those sessions read as the effects apply.
+    to_peers: Vec<(RoomId, AccountId, RoomScopedFrame)>,
+    /// The gossip ids of the states [`ScopedSpacePresence::admit`] took
+    /// newly, and of those it found already held, in the order handed.
+    taken: Vec<RoomOperationId>,
+    already_held: Vec<RoomOperationId>,
     /// This device's own states, each for every session of its Space whose
     /// peer reads the Space topic, those sessions read as the effects apply:
     /// a session that starts after the book's lock was released learns the
@@ -485,23 +582,32 @@ impl Effects {
     /// tombstones and prunes the store when asked, and publishes the Spaces'
     /// invalidations.
     fn apply(self, app: &HubApp) {
-        let announced = self.announce.iter().filter_map(|(room_id, state)| {
-            let topic = derive_room_scope_id(&authoring::space_scope(*room_id)).ok()?;
-            let queues: Vec<WeakWriterQueue> = weak_session_queues(app, *room_id, &topic)
+        let mut queues: BTreeMap<RoomId, Vec<(AccountId, WeakWriterQueue)>> = BTreeMap::new();
+        let mut room_queues = |room_id: RoomId| {
+            queues
+                .entry(room_id)
+                .or_insert_with(|| {
+                    derive_room_scope_id(&authoring::space_scope(room_id))
+                        .map(|topic| weak_session_queues(app, room_id, &topic))
+                        .unwrap_or_default()
+                })
+                .clone()
+        };
+        for (room_id, state) in &self.announce {
+            let Ok(topic) = derive_room_scope_id(&authoring::space_scope(*room_id)) else {
+                continue;
+            };
+            let frames = presence_frames(topic, std::slice::from_ref(state));
+            for (_, queue) in room_queues(*room_id) {
+                send_frames(&queue, &frames);
+            }
+        }
+        for (room_id, peer, frame) in &self.to_peers {
+            for (_, queue) in room_queues(*room_id)
                 .into_iter()
-                .map(|(_, queue)| queue)
-                .collect();
-            Some((queues, presence_frames(topic, &[*state])))
-        });
-        let outgoing: Vec<(Vec<WeakWriterQueue>, Vec<RoomScopedFrame>)> =
-            self.outgoing.into_iter().chain(announced).collect();
-        for (queues, frames) in &outgoing {
-            for queue in queues.iter().filter_map(WeakWriterQueue::upgrade) {
-                for frame in frames {
-                    if let Err(error) = queue.enqueue_live(frame.clone()) {
-                        tracing::debug!(?error, "scoped space presence: a frame did not encode");
-                    }
-                }
+                .filter(|(to, _)| to == peer)
+            {
+                send_frames(&queue, std::slice::from_ref(frame));
             }
         }
         for room_id in self.clear {
@@ -576,6 +682,44 @@ impl Effects {
 }
 
 impl RoomBook {
+    /// How often this device renews its state here (see the field).
+    fn renewal_ms(&self) -> u64 {
+        self.renewal_ms.max(PRESENCE_RENEWAL_MIN_MS)
+    }
+
+    /// How long a state of this device's renewal lives: two and a half
+    /// renewals.
+    fn expiry_ms(&self) -> u64 {
+        self.renewal_ms().saturating_mul(5) / 2
+    }
+
+    /// The state the gossip id `id` names: this device's own, or the one
+    /// held for its device.
+    fn state_by_id(&self, id: RoomOperationId) -> Option<&SignedPresenceState> {
+        if self.own_id == Some(id) {
+            return self.own.as_ref();
+        }
+        let key = self.ids.get(&id)?;
+        self.held
+            .get(key)
+            .filter(|held| held.gossip_id == id)
+            .map(|held| &held.state)
+    }
+
+    /// Whether the book holds the state the gossip id `id` names.
+    fn holds_id(&self, id: RoomOperationId) -> bool {
+        self.state_by_id(id).is_some()
+    }
+
+    /// Sets this device's state to `state`, noting its gossip id; returns
+    /// the id.
+    fn set_own(&mut self, state: SignedPresenceState) -> Option<RoomOperationId> {
+        let id = derive_presence_gossip_id(&state).ok();
+        self.own = Some(state);
+        self.own_id = id;
+        id
+    }
+
     /// Whether one of `account_id`'s devices holds a live state at `now_ms`.
     fn online(&self, account_id: AccountId, now_ms: u64) -> bool {
         self.held
@@ -624,7 +768,7 @@ impl RoomBook {
                 .last_seen
                 .get(&account_id)
                 .filter(|seen| !is_tombstone(seen));
-            change.persist.extend(evidence.copied());
+            change.persist.extend(evidence.cloned());
         }
         if shown == Shown::default() {
             self.shown.remove(&account_id);
@@ -656,45 +800,44 @@ impl RoomBook {
         over_held && over_tombstone
     }
 
-    /// Takes `state`, already validated, which `from` sent at `now_ms`:
-    /// held when it supersedes what the book holds for its device, and
-    /// queued for forwarding when `forward` or when it goes offline, which
-    /// no answer holds back. The very state the book holds only adds `from`
-    /// to its holders.
+    /// Takes `state`, already validated, at `now_ms`: held when it
+    /// supersedes what the book holds for its device. Returns its gossip id
+    /// and whether it was taken newly; `None` when the book refused it. The
+    /// very state the book holds counts as held already.
     fn admit(
         &mut self,
-        from: AccountId,
         state: SignedPresenceState,
         now_ms: u64,
-        forward: bool,
         change: &mut RoomChange,
-    ) {
-        let unsigned = state.unsigned;
+    ) -> Option<(RoomOperationId, bool)> {
+        let gossip_id = derive_presence_gossip_id(&state).ok()?;
+        let unsigned = &state.unsigned;
         let key = (unsigned.account_id, unsigned.device_id);
-        if let Some(held) = self.held.get_mut(&key)
-            && held.state == state
+        if self
+            .held
+            .get(&key)
+            .is_some_and(|held| held.gossip_id == gossip_id)
         {
-            held.holders.insert(from);
-            return;
+            return Some((gossip_id, false));
         }
-        if !self.supersedes_held(&unsigned) {
-            return;
+        if !self.supersedes_held(unsigned) {
+            return None;
         }
+        let account_id = unsigned.account_id;
         let held = HeldPresence {
-            state,
+            state: state.clone(),
             receipt_ms: now_ms,
-            holders: BTreeSet::from([from]),
+            gossip_id,
         };
         let clamped_ms = held.clamped_ms();
-        self.held.insert(key, held);
-        self.floors.remove(&key);
-        if forward || unsigned.flags.contains(PresenceFlags::OFFLINE) {
-            self.pending.insert(key);
-            self.flush_at_ms
-                .get_or_insert(now_ms.saturating_add(PRESENCE_FORWARD_BATCH_MS));
+        if let Some(replaced) = self.held.insert(key, held) {
+            self.ids.remove(&replaced.gossip_id);
         }
+        self.ids.insert(gossip_id, key);
+        self.floors.remove(&key);
         let seen_changed = self.note_seen(state, clamped_ms, change);
-        self.refresh(unsigned.account_id, now_ms, seen_changed, change);
+        self.refresh(account_id, now_ms, seen_changed, change);
+        Some((gossip_id, true))
     }
 
     /// Whether `unsigned`, seen at `seen_ms`, would replace the evidence or
@@ -721,15 +864,16 @@ impl RoomBook {
         if !self.outranks(&state.unsigned, seen_ms) {
             return false;
         }
+        let account_id = state.unsigned.account_id;
         let seen = RoomScopedLastSeen {
             last_seen_ms: seen_ms,
             state,
         };
-        self.last_seen.insert(state.unsigned.account_id, seen);
         if is_tombstone(&seen) {
-            change.persist.push(seen);
+            change.persist.push(seen.clone());
             self.sync_due = true;
         }
+        self.last_seen.insert(account_id, seen);
         true
     }
 
@@ -758,8 +902,9 @@ impl RoomBook {
             return;
         }
         let seen_ms = state.unsigned.created_at_ms.min(now_ms);
+        let account_id = state.unsigned.account_id;
         if self.note_seen(state, seen_ms, change) {
-            self.refresh(state.unsigned.account_id, now_ms, true, change);
+            self.refresh(account_id, now_ms, true, change);
         }
     }
 
@@ -777,6 +922,7 @@ impl RoomBook {
             expired.iter().map(|(account_id, _)| *account_id).collect();
         for key in &expired {
             if let Some(held) = self.held.remove(key) {
+                self.ids.remove(&held.gossip_id);
                 let unsigned = held.state.unsigned;
                 let keep_until_ms = unsigned.created_at_ms.saturating_add(FLOOR_KEEP_MS);
                 if now_ms < keep_until_ms {
@@ -789,7 +935,6 @@ impl RoomBook {
                     );
                 }
             }
-            self.pending.remove(key);
         }
         for account_id in accounts {
             self.refresh(account_id, now_ms, false, change);
@@ -827,14 +972,15 @@ impl RoomBook {
             .retain(|(account_id, _), _| !lost.contains(account_id));
         self.floors
             .retain(|(account_id, _), _| !lost.contains(account_id));
-        self.pending
-            .retain(|(account_id, _)| !lost.contains(account_id));
+        self.ids
+            .retain(|_, (account_id, _)| !lost.contains(account_id));
         for account_id in lost {
             if self.last_seen.remove(account_id).is_some() {
                 change.erase.push(*account_id);
             }
             change.changed |= self.shown.remove(account_id).is_some();
             self.answered.remove(account_id);
+            self.next_page.remove(account_id);
         }
     }
 
@@ -854,28 +1000,23 @@ impl RoomBook {
     }
 
     /// When this device's next state in the Space is due, if it announces
-    /// itself there: at once without a current one, else a heartbeat after
+    /// itself there: at once without a current one, else a renewal after
     /// its last.
-    fn heartbeat_due_ms(&self, sharing: Sharing, local: Option<&LocalPresence>) -> Option<u64> {
+    fn renewal_due_ms(&self, sharing: Sharing, local: Option<&LocalPresence>) -> Option<u64> {
         let local = local.filter(|_| sharing.is_on() && self.started > 0)?;
         match &self.own {
             Some(own)
                 if own.unsigned.incarnation == local.incarnation
                     && !own.unsigned.flags.contains(PresenceFlags::OFFLINE) =>
             {
-                Some(
-                    own.unsigned
-                        .created_at_ms
-                        .saturating_add(PRESENCE_HEARTBEAT_INTERVAL_MS),
-                )
+                Some(own.unsigned.created_at_ms.saturating_add(self.renewal_ms()))
             }
             _ => Some(0),
         }
     }
 
     /// Whether the book is cold at `now_ms`: no session started in the
-    /// Space, and none ended nor any request went out for
-    /// [`PRESENCE_EXPIRY_MS`].
+    /// Space, and none ended nor any request went out for an expiry.
     fn is_cold(&self, now_ms: u64) -> bool {
         self.started == 0 && self.warm_until_ms.is_none_or(|until| now_ms >= until)
     }
@@ -909,11 +1050,198 @@ impl RoomBook {
                 .filter(|(_, shown)| shown.online)
                 .filter_map(|(account_id, _)| self.last_seen.get(account_id))
                 .filter(|seen| !is_tombstone(seen));
-            effects.persist.extend(evidence.copied());
+            effects.persist.extend(evidence.cloned());
             effects.sync |= self.sync_due;
         }
         effects.publish.insert(room_id);
         self.wake();
+    }
+}
+
+impl RoomBook {
+    /// Brings the gossip tree's neighbours to `peers`, fires its due timers
+    /// and hands it `input`, as `me`'s, on the Space topic `topic`; the
+    /// frames it asks for go into `effects` (see the module doc's "Gossip").
+    /// An announcement of a state the book holds is left out, so the tree
+    /// never grafts it.
+    fn run_gossip(
+        &mut self,
+        room_id: RoomId,
+        topic: RoomScopeId,
+        me: AccountId,
+        peers: &BTreeSet<AccountId>,
+        input: Option<GossipInput>,
+        effects: &mut Effects,
+    ) {
+        let input = match input {
+            Some(GossipInput::IHave {
+                from,
+                announcements,
+            }) => {
+                let unknown: Vec<RoomScopedGossipAnnouncement> = announcements
+                    .into_iter()
+                    .filter(|announcement| !self.holds_id(announcement.operation_id))
+                    .collect();
+                (!unknown.is_empty()).then_some(GossipInput::IHave {
+                    from,
+                    announcements: unknown,
+                })
+            }
+            other => other,
+        };
+        let now = tokio::time::Instant::now().into_std();
+        let gossip = self.gossip.get_or_insert_with(|| PresenceGossip {
+            me,
+            core: RoomGossipCore::new(me, gossip_seed()),
+            neighbours: BTreeSet::new(),
+            timers: Vec::new(),
+        });
+        let mut actions = Vec::new();
+        let gone: Vec<AccountId> = gossip.neighbours.difference(peers).copied().collect();
+        for peer in gone {
+            gossip.neighbours.remove(&peer);
+            actions.extend(gossip.core.neighbour_down(topic, peer, now));
+        }
+        let new: Vec<AccountId> = peers.difference(&gossip.neighbours).copied().collect();
+        for peer in new {
+            gossip.neighbours.insert(peer);
+            actions.extend(gossip.core.neighbour_up(topic, peer, now));
+        }
+        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut gossip.timers)
+            .into_iter()
+            .partition(|(at, _)| *at <= now);
+        gossip.timers = later;
+        for (_, timer) in due {
+            actions.extend(gossip.core.timer_fired(timer, now));
+        }
+        match input {
+            Some(GossipInput::Broadcast(ids)) => {
+                for id in ids {
+                    actions.extend(gossip.core.broadcast(topic, id, now));
+                }
+            }
+            Some(GossipInput::Pushed { from, taken, held }) => {
+                for (id, round) in taken {
+                    actions.extend(gossip.core.admitted_push(topic, from, id, round, now));
+                }
+                for id in held {
+                    actions.extend(gossip.core.duplicate_push(topic, from, id, now));
+                }
+            }
+            Some(GossipInput::IHave {
+                from,
+                announcements,
+            }) => {
+                let announcements: Vec<RoomGossipAnnouncement> = announcements
+                    .into_iter()
+                    .map(|announcement| RoomGossipAnnouncement {
+                        operation: announcement.operation_id,
+                        round: announcement.round,
+                    })
+                    .collect();
+                actions.extend(gossip.core.ihave(topic, from, &announcements, now));
+            }
+            Some(GossipInput::Graft {
+                from,
+                state_id,
+                round,
+            }) => actions.extend(gossip.core.graft(topic, from, state_id, round, now)),
+            Some(GossipInput::Prune { from }) => {
+                actions.extend(gossip.core.prune(topic, from, now));
+            }
+            None => {}
+        }
+        let mut scheduled = false;
+        for action in &actions {
+            if let RoomGossipAction::ScheduleTimer { at, timer } = action {
+                gossip.timers.push((*at, *timer));
+                scheduled = true;
+            }
+        }
+        // The Space's task waits for the new timer too.
+        if scheduled {
+            self.wake();
+        }
+        self.gossip_frames(room_id, topic, actions, effects);
+    }
+
+    /// The frames the gossip tree's `actions` ask for, each to its peer: the
+    /// states a push names, while they are still the ones held, in pushes
+    /// of at most [`ROOM_SCOPED_SESSION_PRESENCE_STATES`] per peer.
+    fn gossip_frames(
+        &self,
+        room_id: RoomId,
+        topic: RoomScopeId,
+        actions: Vec<RoomGossipAction>,
+        effects: &mut Effects,
+    ) {
+        let mut pushes: BTreeMap<AccountId, Vec<RoomScopedPresencePushEntry>> = BTreeMap::new();
+        for action in actions {
+            match action {
+                RoomGossipAction::Push {
+                    to,
+                    operation,
+                    round,
+                    ..
+                } => {
+                    if let Some(state) = self.state_by_id(operation) {
+                        pushes
+                            .entry(to)
+                            .or_default()
+                            .push(RoomScopedPresencePushEntry {
+                                round,
+                                state: state.clone(),
+                            });
+                    }
+                }
+                RoomGossipAction::IHave {
+                    to, announcements, ..
+                } => {
+                    for chunk in announcements.chunks(ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS) {
+                        let announced = chunk
+                            .iter()
+                            .map(|announcement| RoomScopedGossipAnnouncement {
+                                operation_id: announcement.operation,
+                                round: announcement.round,
+                            })
+                            .collect();
+                        if let Ok(announcements) = RoomScopedGossipAnnouncements::new(announced) {
+                            let kind = RoomScopedFrameKind::PresenceIHave {
+                                topic,
+                                announcements,
+                            };
+                            effects.to_peers.push((room_id, to, presence_frame(kind)));
+                        }
+                    }
+                }
+                RoomGossipAction::Graft {
+                    to,
+                    operation,
+                    round,
+                    ..
+                } => {
+                    let kind = RoomScopedFrameKind::PresenceGraft {
+                        topic,
+                        state_id: operation,
+                        round,
+                    };
+                    effects.to_peers.push((room_id, to, presence_frame(kind)));
+                }
+                RoomGossipAction::Prune { to, .. } => {
+                    let kind = RoomScopedFrameKind::PresencePrune { topic };
+                    effects.to_peers.push((room_id, to, presence_frame(kind)));
+                }
+                RoomGossipAction::ScheduleTimer { .. } | RoomGossipAction::Delivered { .. } => {}
+            }
+        }
+        for (to, entries) in pushes {
+            for chunk in entries.chunks(ROOM_SCOPED_SESSION_PRESENCE_STATES) {
+                if let Ok(entries) = RoomScopedPresencePushEntries::new(chunk.to_vec()) {
+                    let kind = RoomScopedFrameKind::PresencePush { topic, entries };
+                    effects.to_peers.push((room_id, to, presence_frame(kind)));
+                }
+            }
+        }
     }
 }
 
@@ -922,8 +1250,8 @@ struct Started {
     /// What wakes the task of the book the session counts in: the session's
     /// end is counted in that book only.
     book: Option<Arc<Notify>>,
-    /// This device's new state, for every session.
-    authored: Option<SignedPresenceState>,
+    /// The gossip id of this device's new state, for the gossip tree.
+    authored: Option<RoomOperationId>,
     /// Whether the book was cold: the session's greeting asks for the
     /// peer's states.
     cold: bool,
@@ -1050,14 +1378,20 @@ impl ScopedSpacePresence {
             authored: None,
             cold,
         };
-        let due = room.heartbeat_due_ms(*sharing, local.as_ref());
+        let due = room.renewal_due_ms(*sharing, local.as_ref());
         if let (Some(due_ms), Some(local)) = (due, local.as_ref())
             && now_ms >= due_ms
         {
-            match local.next(room_id, room.own.as_ref(), PresenceFlags::NONE, now_ms) {
+            let renewal_ms = room.renewal_ms();
+            match local.next(
+                room_id,
+                room.own.as_ref(),
+                PresenceFlags::NONE,
+                renewal_ms,
+                now_ms,
+            ) {
                 Ok(next) => {
-                    room.own = Some(next);
-                    started.authored = Some(next);
+                    started.authored = room.set_own(next);
                 }
                 Err(error) => tracing::debug!(
                     room = ?room_id,
@@ -1068,8 +1402,10 @@ impl ScopedSpacePresence {
         }
         // While this device hides, every session's greeting tells it.
         if let (Sharing::Hidden { since_ms }, Some(local)) = (*sharing, local.as_ref()) {
-            match local.hidden(room_id, room.own.as_ref(), since_ms) {
-                Ok(hidden) => room.own = Some(hidden),
+            match local.hidden(room_id, room.own.as_ref(), room.renewal_ms(), since_ms) {
+                Ok(hidden) => {
+                    room.set_own(hidden);
+                }
                 Err(error) => tracing::debug!(
                     room = ?room_id,
                     ?error,
@@ -1100,20 +1436,23 @@ impl ScopedSpacePresence {
             return Greeting::default();
         };
         let state = local.as_ref().and_then(|local| {
-            room.own.filter(|own| {
-                let flags = own.unsigned.flags;
-                let shown = if sharing.is_on() {
-                    !flags.contains(PresenceFlags::OFFLINE)
-                } else {
-                    flags.contains(PresenceFlags::HIDDEN)
-                };
-                local.is_current(own) && shown
-            })
+            room.own
+                .as_ref()
+                .filter(|own| {
+                    let flags = own.unsigned.flags;
+                    let shown = if sharing.is_on() {
+                        !flags.contains(PresenceFlags::OFFLINE)
+                    } else {
+                        flags.contains(PresenceFlags::HIDDEN)
+                    };
+                    local.is_current(own) && shown
+                })
+                .cloned()
         });
         let request = cold.then(|| {
             let with_last_seen = !room.asked_last_seen;
             room.asked_last_seen = true;
-            room.warm_until_ms = Some(now_ms.saturating_add(PRESENCE_EXPIRY_MS));
+            room.warm_until_ms = Some(now_ms.saturating_add(room.expiry_ms()));
             with_last_seen
         });
         Greeting { state, request }
@@ -1139,7 +1478,7 @@ impl ScopedSpacePresence {
         }
         room.started = room.started.saturating_sub(1);
         if room.started == 0 {
-            room.warm_until_ms = Some(now_ms.saturating_add(PRESENCE_EXPIRY_MS));
+            room.warm_until_ms = Some(now_ms.saturating_add(room.expiry_ms()));
             // The local account's own row may turn offline.
             if room.note_change(now_ms) {
                 effects.publish.insert(room_id);
@@ -1169,23 +1508,27 @@ impl ScopedSpacePresence {
         }
     }
 
-    /// Takes `states` and `evidence`, each already validated, which `from`
-    /// sent in `room_id` at `now_ms`, forwarding the states when `forward`.
+    /// Takes `states` and `evidence`, each already validated, in `room_id`
+    /// at `now_ms`; the effects name the gossip ids of the states taken
+    /// newly and of those already held ([`Effects::taken`]), for the gossip
+    /// tree.
     fn admit(
         &self,
         room_id: RoomId,
-        from: AccountId,
         states: Vec<SignedPresenceState>,
         evidence: Vec<SignedPresenceState>,
         now_ms: u64,
-        forward: bool,
     ) -> Effects {
         let mut effects = Effects::default();
         let mut book = self.state();
         let room = book.rooms.entry(room_id).or_default();
         let mut change = RoomChange::default();
         for state in states {
-            room.admit(from, state, now_ms, forward, &mut change);
+            match room.admit(state, now_ms, &mut change) {
+                Some((gossip_id, true)) => effects.taken.push(gossip_id),
+                Some((gossip_id, false)) => effects.already_held.push(gossip_id),
+                None => {}
+            }
         }
         for state in evidence {
             room.take_evidence(state, now_ms, &mut change);
@@ -1198,40 +1541,56 @@ impl ScopedSpacePresence {
     }
 
     /// Answers `peer`'s request in `room_id` at `now_ms`, with last-seen
-    /// evidence and tombstones when `with_last_seen`: `None` when this
-    /// device answered the peer less than
-    /// [`PRESENCE_REQUEST_MIN_INTERVAL_MS`] ago.
+    /// evidence and tombstones when `with_last_seen`: one page of the
+    /// accounts after `after`, at most [`PRESENCE_SNAPSHOT_PAGE_STATES`]
+    /// states and never part of an account's, and the account the next page
+    /// starts after, if any remain. `None` for a first page when this device
+    /// answered the peer's first page less than
+    /// [`PRESENCE_REQUEST_MIN_INTERVAL_MS`] ago, and for a later page the
+    /// last answer did not name.
     fn answer(
         &self,
         room_id: RoomId,
         peer: AccountId,
         with_last_seen: bool,
+        after: Option<AccountId>,
         now_ms: u64,
-    ) -> Option<Vec<SignedPresenceState>> {
+    ) -> Option<(Vec<SignedPresenceState>, Option<AccountId>)> {
         let mut book = self.state();
         let sharing = book.sharing;
         let room = book.rooms.entry(room_id).or_default();
-        let answered_recently = room
-            .answered
-            .get(&peer)
-            .is_some_and(|at| now_ms < at.saturating_add(PRESENCE_REQUEST_MIN_INTERVAL_MS));
-        if answered_recently {
-            return None;
+        match after {
+            None => {
+                let answered_recently = room
+                    .answered
+                    .get(&peer)
+                    .is_some_and(|at| now_ms < at.saturating_add(PRESENCE_REQUEST_MIN_INTERVAL_MS));
+                if answered_recently {
+                    return None;
+                }
+                room.answered.insert(peer, now_ms);
+                room.answered
+                    .retain(|_, at| now_ms < at.saturating_add(PRESENCE_REQUEST_MIN_INTERVAL_MS));
+            }
+            Some(after) => {
+                if room.next_page.get(&peer) != Some(&after) {
+                    return None;
+                }
+            }
         }
-        room.answered.insert(peer, now_ms);
-        room.answered
-            .retain(|_, at| now_ms < at.saturating_add(PRESENCE_REQUEST_MIN_INTERVAL_MS));
         let mut states: Vec<SignedPresenceState> = room
             .held
             .values()
             .filter(|held| now_ms < held.expires_at_ms())
-            .map(|held| held.state)
+            .map(|held| held.state.clone())
             .collect();
         // This device's own: any while it shares, its hidden one while it
         // hides.
         let own = room
             .own
-            .filter(|own| sharing.is_on() || own.unsigned.flags.contains(PresenceFlags::HIDDEN));
+            .as_ref()
+            .filter(|own| sharing.is_on() || own.unsigned.flags.contains(PresenceFlags::HIDDEN))
+            .cloned();
         states.extend(own);
         if with_last_seen {
             let offline = room
@@ -1240,10 +1599,98 @@ impl ScopedSpacePresence {
                 .filter(|(account_id, seen)| {
                     !room.online(**account_id, now_ms) && is_retained(seen, now_ms)
                 })
-                .map(|(_, seen)| seen.state);
+                .map(|(_, seen)| seen.state.clone());
             states.extend(offline);
         }
-        Some(states)
+        states.retain(|state| after.is_none_or(|after| state.unsigned.account_id > after));
+        states.sort_by_key(|state| (state.unsigned.account_id, state.unsigned.device_id));
+        let (page, next) = page_of(states);
+        match next {
+            Some(next) => room.next_page.insert(peer, next),
+            None => room.next_page.remove(&peer),
+        };
+        Some((page, next))
+    }
+
+    /// P-PRESENCE-SCALE D1: the answer to a `PresenceQuery` in `room_id` at
+    /// `now_ms`: which of `accounts` are online, and how many accounts are
+    /// in all, `local_account_id`'s own row as [`Self::members_shown`]
+    /// shows it.
+    fn query(
+        &self,
+        room_id: RoomId,
+        accounts: &[AccountId],
+        local_account_id: AccountId,
+        now_ms: u64,
+    ) -> (u32, Vec<AccountId>) {
+        let book = self.state();
+        let Some(room) = book.rooms.get(&room_id) else {
+            return (0, Vec::new());
+        };
+        let local_online = (book.sharing.is_on() && !book.offline && room.started > 0)
+            || room.online(local_account_id, now_ms);
+        let online: Vec<AccountId> = accounts
+            .iter()
+            .copied()
+            .filter(|account_id| {
+                if *account_id == local_account_id {
+                    local_online
+                } else {
+                    room.online(*account_id, now_ms)
+                }
+            })
+            .collect();
+        // What the book shows may trail `now_ms` by one sweep; the count
+        // never names fewer than the answer does.
+        let online_count = (room
+            .shown
+            .iter()
+            .filter(|(account_id, shown)| shown.online && **account_id != local_account_id)
+            .count()
+            + usize::from(local_online))
+        .max(online.len());
+        (u32::try_from(online_count).unwrap_or(u32::MAX), online)
+    }
+
+    /// P-PRESENCE-SCALE D1: `room_id` has `members` members now, which sets
+    /// how often this device renews its state there.
+    fn note_members(&self, room_id: RoomId, members: usize) {
+        if let Some(room) = self.state().rooms.get_mut(&room_id) {
+            room.renewal_ms = presence_renewal_ms(members);
+        }
+    }
+
+    /// Hands `room_id`'s gossip tree `input`, its neighbours brought to
+    /// `peers` -- the peers whose live sessions read the Space topic
+    /// `topic` -- and its due timers fired, as `me`'s; what it sends goes
+    /// into the effects (see the module doc's "Gossip").
+    fn gossip(
+        &self,
+        room_id: RoomId,
+        topic: RoomScopeId,
+        me: AccountId,
+        peers: &BTreeSet<AccountId>,
+        input: Option<GossipInput>,
+    ) -> Effects {
+        let mut effects = Effects::default();
+        let mut book = self.state();
+        let room = book.rooms.entry(room_id).or_default();
+        room.run_gossip(room_id, topic, me, peers, input, &mut effects);
+        drop(book);
+        effects
+    }
+
+    /// When `room_id`'s gossip tree next has a timer due.
+    fn next_timer(&self, room_id: RoomId) -> Option<std::time::Instant> {
+        self.state()
+            .rooms
+            .get(&room_id)?
+            .gossip
+            .as_ref()?
+            .timers
+            .iter()
+            .map(|(at, _)| *at)
+            .min()
     }
 
     /// Whether `room_id`'s stored last seen is still to be read: `true` once
@@ -1344,8 +1791,8 @@ impl ScopedSpacePresence {
     }
 
     /// When `room_id`'s task next has work, in presence milliseconds: the
-    /// soonest expiry, floor, flush, publication, tombstone sync, prune or
-    /// heartbeat of its book.
+    /// soonest expiry, floor, publication, tombstone sync, prune or renewal
+    /// of its book; [`Self::next_timer`] names the gossip tree's.
     fn next_due_ms(&self, room_id: RoomId) -> Option<u64> {
         let book = self.state();
         let room = book.rooms.get(&room_id)?;
@@ -1357,22 +1804,21 @@ impl ScopedSpacePresence {
             .map(|at| at.saturating_add(INVALIDATION_INTERVAL_MS));
         expiries
             .chain(floors)
-            .chain(room.flush_at_ms)
             .chain(publish)
             .chain(room.sync_due_ms())
             .chain(room.prune_at_ms)
-            .chain(room.heartbeat_due_ms(book.sharing, book.local.as_ref()))
+            .chain(room.renewal_due_ms(book.sharing, book.local.as_ref()))
             .min()
     }
 
     /// `room_id`'s due work at `now_ms` (see the module doc's "The book"):
-    /// `queues` are the writer queues of the Space topic's readers, held
-    /// weakly.
+    /// `peers` are the peers whose live sessions read the Space topic
+    /// `topic`, the gossip tree's neighbours.
     fn tick(
         &self,
         room_id: RoomId,
         topic: RoomScopeId,
-        queues: &[(AccountId, WeakWriterQueue)],
+        peers: &BTreeSet<AccountId>,
         now_ms: u64,
     ) -> Effects {
         let mut effects = Effects::default();
@@ -1399,52 +1845,42 @@ impl ScopedSpacePresence {
             effects.prune_at_ms = Some(now_ms);
         }
 
-        let due = room.heartbeat_due_ms(*sharing, local.as_ref());
-        let heartbeat = match (due, local.as_ref()) {
-            (Some(due_ms), Some(signer)) if now_ms >= due_ms => {
-                Some(signer.next(room_id, room.own.as_ref(), PresenceFlags::NONE, now_ms))
-            }
+        let due = room.renewal_due_ms(*sharing, local.as_ref());
+        let renewal_ms = room.renewal_ms();
+        let renewal = match (due, local.as_ref()) {
+            (Some(due_ms), Some(signer)) if now_ms >= due_ms => Some(signer.next(
+                room_id,
+                room.own.as_ref(),
+                PresenceFlags::NONE,
+                renewal_ms,
+                now_ms,
+            )),
             _ => None,
         };
-        match heartbeat {
-            Some(Ok(next)) => {
-                room.own = Some(next);
-                effects.outgoing.push((
-                    queues.iter().map(|(_, queue)| queue.clone()).collect(),
-                    presence_frames(topic, &[next]),
-                ));
-            }
+        let mut broadcast = Vec::new();
+        match renewal {
+            Some(Ok(next)) => broadcast.extend(room.set_own(next)),
             Some(Err(error)) => {
                 tracing::debug!(
                     room = ?room_id,
                     ?error,
-                    "scoped space presence: this device's heartbeat did not sign; it stops \
+                    "scoped space presence: this device's renewal did not sign; it stops \
                      announcing itself until its network starts again"
                 );
                 *local = None;
             }
             None => {}
         }
-
-        if room.flush_at_ms.is_some_and(|at| now_ms >= at) {
-            room.flush_at_ms = None;
-            let pending = std::mem::take(&mut room.pending);
-            let held: Vec<&HeldPresence> = pending
-                .iter()
-                .filter_map(|key| room.held.get(key))
-                .collect();
-            for (peer, queue) in queues {
-                let states: Vec<SignedPresenceState> = held
-                    .iter()
-                    .filter(|held| !held.holders.contains(peer))
-                    .map(|held| held.state)
-                    .collect();
-                if !states.is_empty() {
-                    effects
-                        .outgoing
-                        .push((vec![queue.clone()], presence_frames(topic, &states)));
-                }
-            }
+        // The tree's neighbours, its due timers and this device's renewal; a
+        // tree that outlived this device's key -- it went offline, or a
+        // renewal did not sign -- still fires its timers.
+        let me = local
+            .as_ref()
+            .map(|local| local.account_id)
+            .or_else(|| room.gossip.as_ref().map(|gossip| gossip.me));
+        if let Some(me) = me {
+            let input = (!broadcast.is_empty()).then_some(GossipInput::Broadcast(broadcast));
+            room.run_gossip(room_id, topic, me, peers, input, &mut effects);
         }
 
         let publish_due = room.publish_due
@@ -1489,9 +1925,9 @@ impl ScopedSpacePresence {
             if let (Sharing::Hidden { since_ms }, Some(local)) = (sharing, local.as_ref())
                 && (room.own.is_some() || room.started > 0)
             {
-                match local.hidden(*room_id, room.own.as_ref(), since_ms) {
+                match local.hidden(*room_id, room.own.as_ref(), room.renewal_ms(), since_ms) {
                     Ok(hidden) => {
-                        room.own = Some(hidden);
+                        room.set_own(hidden.clone());
                         effects.announce.push((*room_id, hidden));
                     }
                     Err(error) => tracing::debug!(
@@ -1525,13 +1961,21 @@ impl ScopedSpacePresence {
         for (room_id, room) in rooms.iter_mut() {
             let announced = room
                 .own
+                .as_ref()
                 .is_some_and(|own| !own.unsigned.flags.contains(PresenceFlags::OFFLINE));
             if !announced {
                 continue;
             }
-            match signer.next(*room_id, room.own.as_ref(), PresenceFlags::OFFLINE, now_ms) {
+            let renewal_ms = room.renewal_ms();
+            match signer.next(
+                *room_id,
+                room.own.as_ref(),
+                PresenceFlags::OFFLINE,
+                renewal_ms,
+                now_ms,
+            ) {
                 Ok(next) => {
-                    room.own = Some(next);
+                    room.set_own(next.clone());
                     effects.announce.push((*room_id, next));
                 }
                 Err(error) => tracing::debug!(
@@ -1597,7 +2041,7 @@ impl ScopedSpacePresence {
             .get(&room_id)?
             .last_seen
             .get(&account_id)
-            .copied()
+            .cloned()
     }
 
     /// Test-only: what wakes `room_id`'s task, while one runs for its book.
@@ -1697,19 +2141,22 @@ impl SessionPresence {
         let started = presence.session_started(self.room_id, now_ms, &mut effects);
         let _ = self.book.set(started.book);
         self.cold.store(started.cold, Ordering::Release);
-        if let Some(authored) = started.authored {
-            // This session's peer gets it in the greeting.
-            let queues = weak_session_queues(&self.app, self.room_id, &self.topic)
-                .into_iter()
-                .filter(|(peer, _)| *peer != self.peer)
-                .map(|(_, queue)| queue)
-                .collect();
-            effects
-                .outgoing
-                .push((queues, presence_frames(self.topic, &[authored])));
-        }
         effects.apply(&self.app);
+        if let Some(authored) = started.authored {
+            self.gossip(GossipInput::Broadcast(vec![authored]));
+        }
         self.greet(queue);
+    }
+
+    /// Hands the Space's gossip tree `input`, its neighbours read now (see
+    /// the module doc's "Gossip").
+    fn gossip(&self, input: GossipInput) {
+        let peers = space_readers(&self.app, self.room_id, &self.topic);
+        self.app
+            .scoped_room_runtime
+            .space_presence()
+            .gossip(self.room_id, self.topic, self.local.0, &peers, Some(input))
+            .apply(&self.app);
     }
 
     /// Plan slice S44e: the peer may read `gained` now and could not before
@@ -1749,6 +2196,7 @@ impl SessionPresence {
             frames.push(presence_frame(RoomScopedFrameKind::PresenceRequest {
                 topic: self.topic,
                 with_last_seen,
+                after: None,
             }));
         }
         for frame in frames {
@@ -1759,10 +2207,11 @@ impl SessionPresence {
     }
 
     /// Takes the states of a `PresenceState` frame the peer sent on `topic`:
-    /// each validated before anything uses it, the valid new ones held and
-    /// queued for forwarding, or taken as last-seen evidence or tombstones
-    /// (see the module doc's "Sessions"). Nothing when `topic` is not the
-    /// Space's or the peer may not read it.
+    /// each validated before anything uses it, the valid new ones held and,
+    /// but for an answer's, passed on along the gossip tree as a push from
+    /// the peer, so it never comes back to it, or taken as last-seen
+    /// evidence or tombstones (see the module doc's "Sessions"). Nothing
+    /// when `topic` is not the Space's or the peer may not read it.
     pub(super) fn received(&self, topic: RoomScopeId, states: Vec<SignedPresenceState>) {
         if topic != self.topic || !self.readers.reads(self.peer, &topic) {
             return;
@@ -1772,18 +2221,130 @@ impl SessionPresence {
         };
         let answering = now_ms < self.answer_until_ms.load(Ordering::Acquire);
         let evidence_open = answering && self.asked_last_seen.load(Ordering::Acquire);
+        let (fresh, evidence) = self.validated(states, evidence_open, now_ms);
+        if fresh.is_empty() && evidence.is_empty() {
+            return;
+        }
+        let mut effects = self.app.scoped_room_runtime.space_presence().admit(
+            self.room_id,
+            fresh,
+            evidence,
+            now_ms,
+        );
+        let taken = std::mem::take(&mut effects.taken);
+        effects.apply(&self.app);
+        if !answering && !taken.is_empty() {
+            self.gossip(GossipInput::Pushed {
+                from: self.peer,
+                taken: taken.into_iter().map(|id| (id, 0)).collect(),
+                held: Vec::new(),
+            });
+        }
+    }
+
+    /// P-PRESENCE-SCALE D1: takes a `PresencePush` the peer sent on `topic`,
+    /// each state validated as [`Self::received`] does; the ones taken
+    /// newly go on along the tree, and a state the book already held prunes
+    /// the peer. Nothing when `topic` is not the Space's or the peer may not
+    /// read it.
+    pub(super) fn pushed(&self, topic: RoomScopeId, entries: Vec<RoomScopedPresencePushEntry>) {
+        if topic != self.topic || !self.readers.reads(self.peer, &topic) {
+            return;
+        }
+        let Some(now_ms) = presence_now_ms() else {
+            return;
+        };
+        let mut rounds = BTreeMap::new();
+        let mut states = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if let Ok(id) = derive_presence_gossip_id(&entry.state) {
+                rounds.insert(id, entry.round);
+                states.push(entry.state);
+            }
+        }
+        let (fresh, _) = self.validated(states, false, now_ms);
+        if fresh.is_empty() {
+            return;
+        }
+        let mut effects = self.app.scoped_room_runtime.space_presence().admit(
+            self.room_id,
+            fresh,
+            Vec::new(),
+            now_ms,
+        );
+        let taken = std::mem::take(&mut effects.taken)
+            .into_iter()
+            .map(|id| (id, rounds.get(&id).copied().unwrap_or(0)))
+            .collect();
+        let held = std::mem::take(&mut effects.already_held);
+        effects.apply(&self.app);
+        self.gossip(GossipInput::Pushed {
+            from: self.peer,
+            taken,
+            held,
+        });
+    }
+
+    /// P-PRESENCE-SCALE D1: the peer's `PresenceIHave` on `topic`.
+    pub(super) fn announced(
+        &self,
+        topic: RoomScopeId,
+        announcements: Vec<RoomScopedGossipAnnouncement>,
+    ) {
+        if topic == self.topic && self.readers.reads(self.peer, &topic) {
+            self.gossip(GossipInput::IHave {
+                from: self.peer,
+                announcements,
+            });
+        }
+    }
+
+    /// P-PRESENCE-SCALE D1: the peer's `PresenceGraft` on `topic`.
+    pub(super) fn grafted(
+        &self,
+        topic: RoomScopeId,
+        state_id: Option<RoomOperationId>,
+        round: u16,
+    ) {
+        if topic == self.topic && self.readers.reads(self.peer, &topic) {
+            self.gossip(GossipInput::Graft {
+                from: self.peer,
+                state_id,
+                round,
+            });
+        }
+    }
+
+    /// P-PRESENCE-SCALE D1: the peer's `PresencePrune` on `topic`.
+    pub(super) fn pruned(&self, topic: RoomScopeId) {
+        if topic == self.topic && self.readers.reads(self.peer, &topic) {
+            self.gossip(GossipInput::Prune { from: self.peer });
+        }
+    }
+
+    /// The states of `states` the book may take at `now_ms`, validated
+    /// before anything uses them, cheapest first (see the module doc's
+    /// "Sessions"): the fresh ones, and -- when `evidence_open`, or for a
+    /// `HIDDEN` state -- those too old to count as online, as last-seen
+    /// evidence within the retention.
+    fn validated(
+        &self,
+        states: Vec<SignedPresenceState>,
+        evidence_open: bool,
+        now_ms: u64,
+    ) -> (Vec<SignedPresenceState>, Vec<SignedPresenceState>) {
         let presence = self.app.scoped_room_runtime.space_presence();
         let mut space: Option<Option<Arc<GovernanceState>>> = None;
         let mut fresh = Vec::new();
         let mut evidence = Vec::new();
         for state in states {
-            let unsigned = state.unsigned;
+            let unsigned = &state.unsigned;
             if unsigned.room_id != self.room_id
                 || (unsigned.account_id, unsigned.device_id) == self.local
             {
                 continue;
             }
-            let counts = is_live_at(&unsigned, now_ms);
+            let counts = is_live_at(unsigned, now_ms);
             let hidden = unsigned.flags.contains(PresenceFlags::HIDDEN);
             let evidence_age = now_ms.saturating_sub(unsigned.created_at_ms);
             let as_evidence = !counts
@@ -1791,7 +2352,7 @@ impl SessionPresence {
                 && evidence_age <= LAST_SEEN_RETENTION_MS
                 && unsigned.created_at_ms.saturating_sub(now_ms) <= ALLOWED_CLOCK_SKEW_MS;
             if !(counts || as_evidence)
-                || !presence.wants(self.room_id, &unsigned, counts, now_ms)
+                || !presence.wants(self.room_id, unsigned, counts, now_ms)
                 || !signed_by_member_device(&self.app, &state)
             {
                 continue;
@@ -1810,22 +2371,19 @@ impl SessionPresence {
                 evidence.push(state);
             }
         }
-        if fresh.is_empty() && evidence.is_empty() {
-            return;
-        }
-        presence
-            .admit(self.room_id, self.peer, fresh, evidence, now_ms, !answering)
-            .apply(&self.app);
+        (fresh, evidence)
     }
 
-    /// Answers the peer's `PresenceRequest` on `topic` (see the module doc's
-    /// "Sessions"): nothing when `topic` is not the Space's, the peer may
-    /// not read it, or this device answered the peer less than
-    /// [`PRESENCE_REQUEST_MIN_INTERVAL_MS`] ago.
+    /// Answers the peer's `PresenceRequest` on `topic` with one page and its
+    /// end (see the module doc's "Sessions"): nothing when `topic` is not
+    /// the Space's, the peer may not read it, this device answered the
+    /// peer's first page less than [`PRESENCE_REQUEST_MIN_INTERVAL_MS`] ago,
+    /// or `after` names no page the last answer named.
     pub(super) fn requested(
         &self,
         topic: RoomScopeId,
         with_last_seen: bool,
+        after: Option<AccountId>,
         queue: &WriterQueue,
     ) -> Result<(), ScopedSyncError> {
         if topic != self.topic || !self.readers.reads(self.peer, &topic) {
@@ -1834,10 +2392,11 @@ impl SessionPresence {
         let Some(now_ms) = presence_now_ms() else {
             return Ok(());
         };
-        let Some(states) = self.app.scoped_room_runtime.space_presence().answer(
+        let Some((states, next)) = self.app.scoped_room_runtime.space_presence().answer(
             self.room_id,
             self.peer,
             with_last_seen,
+            after,
             now_ms,
         ) else {
             return Ok(());
@@ -1845,6 +2404,75 @@ impl SessionPresence {
         for frame in presence_frames(topic, &states) {
             queue.enqueue_live(frame)?;
         }
+        queue.enqueue_live(presence_frame(RoomScopedFrameKind::PresenceRequestEnd {
+            topic,
+            next,
+        }))?;
+        Ok(())
+    }
+
+    /// The end of one page answering this device's request on `topic`:
+    /// while the answer window is open, the next page, when one remains, is
+    /// asked for at once, and the window held open for it.
+    pub(super) fn request_ended(
+        &self,
+        topic: RoomScopeId,
+        next: Option<AccountId>,
+        queue: &WriterQueue,
+    ) -> Result<(), ScopedSyncError> {
+        let Some(next) = next.filter(|_| topic == self.topic) else {
+            return Ok(());
+        };
+        let Some(now_ms) = presence_now_ms() else {
+            return Ok(());
+        };
+        if now_ms >= self.answer_until_ms.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        self.answer_until_ms
+            .store(now_ms.saturating_add(ANSWER_WINDOW_MS), Ordering::Release);
+        queue.enqueue_live(presence_frame(RoomScopedFrameKind::PresenceRequest {
+            topic,
+            with_last_seen: self.asked_last_seen.load(Ordering::Acquire),
+            after: Some(next),
+        }))?;
+        Ok(())
+    }
+
+    /// P-PRESENCE-SCALE D1: answers the peer's `PresenceQuery` on `topic`
+    /// from this device's book: which of `accounts` are online, and how many
+    /// members are. Nothing when `topic` is not the Space's or the peer may
+    /// not read it.
+    pub(super) fn queried(
+        &self,
+        topic: RoomScopeId,
+        accounts: Vec<AccountId>,
+        queue: &WriterQueue,
+    ) -> Result<(), ScopedSyncError> {
+        if topic != self.topic || !self.readers.reads(self.peer, &topic) {
+            return Ok(());
+        }
+        let Some(now_ms) = presence_now_ms() else {
+            return Ok(());
+        };
+        let (online_count, online) = self.app.scoped_room_runtime.space_presence().query(
+            self.room_id,
+            &accounts,
+            self.local.0,
+            now_ms,
+        );
+        let online = RoomScopedPresenceQueryAccounts::new(
+            online
+                .into_iter()
+                .take(ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS)
+                .collect(),
+        )
+        .map_err(|_| ScopedSyncError::Protocol("presence answer exceeded its bound"))?;
+        queue.enqueue_live(presence_frame(RoomScopedFrameKind::PresenceQueryAnswer {
+            topic,
+            online_count,
+            online,
+        }))?;
         Ok(())
     }
 
@@ -2028,7 +2656,7 @@ async fn run_room(
             }
             let presence_due = runtime.space_presence().next_due_ms(room_id);
             let typing_due = runtime.typing().next_due_ms(room_id);
-            presence_due
+            let book_due = presence_due
                 .into_iter()
                 .chain(typing_due)
                 .min()
@@ -2036,7 +2664,12 @@ async fn run_room(
                 .map(|(due_ms, now_ms)| {
                     tokio::time::Instant::now()
                         + Duration::from_millis(due_ms.saturating_sub(now_ms))
-                })
+                });
+            let timer_due = runtime
+                .space_presence()
+                .next_timer(room_id)
+                .map(tokio::time::Instant::from_std);
+            book_due.into_iter().chain(timer_due).min()
         };
         let step = tokio::select! {
             biased;
@@ -2078,17 +2711,35 @@ async fn run_room(
     }
 }
 
-/// `room_id`'s due presence and typing work at `now_ms`.
+/// `room_id`'s due presence and typing work at `now_ms`: the renewal, and
+/// the authority cache's size (P2.1), follow the Space's size as it stands
+/// now.
 fn tick(app: &Arc<HubApp>, room_id: RoomId, now_ms: u64) {
     let runtime = &app.scoped_room_runtime;
+    if let Ok(state) = governance::state(app, room_id) {
+        let members = state.members().count();
+        runtime.space_presence().note_members(room_id, members);
+        runtime.authority_cache().note_members(room_id, members);
+    }
     if let Ok(topic) = derive_room_scope_id(&authoring::space_scope(room_id)) {
-        let queues = weak_session_queues(app, room_id, &topic);
+        let peers = space_readers(app, room_id, &topic);
         runtime
             .space_presence()
-            .tick(room_id, topic, &queues, now_ms)
+            .tick(room_id, topic, &peers, now_ms)
             .apply(app);
     }
     typing::tick(app, room_id, now_ms);
+}
+
+/// The peers whose live sessions in `room_id` read `topic`: the gossip
+/// tree's neighbours.
+fn space_readers(app: &HubApp, room_id: RoomId, topic: &RoomScopeId) -> BTreeSet<AccountId> {
+    app.scoped_room_runtime
+        .voice_presence()
+        .session_queues(room_id, topic, None)
+        .into_iter()
+        .map(|(peer, _)| peer)
+        .collect()
 }
 
 /// The writer queue of every live session in `room_id` of every peer that
@@ -2189,7 +2840,7 @@ fn drop_lost(app: &Arc<HubApp>, room_id: RoomId) {
 /// and not expired by its creation time clamped to `now_ms`.
 fn is_live_at(unsigned: &PresenceStateUnsigned, now_ms: u64) -> bool {
     let clamped_ms = unsigned.created_at_ms.min(now_ms);
-    unsigned.is_fresh_at(now_ms) && now_ms < clamped_ms.saturating_add(PRESENCE_EXPIRY_MS)
+    unsigned.is_fresh_at(now_ms) && now_ms < clamped_ms.saturating_add(unsigned.expiry_ms())
 }
 
 /// Whether `state` carries its author device's signature, by the device's
@@ -2217,6 +2868,52 @@ fn signed_by_member_device(app: &Arc<HubApp>, state: &SignedPresenceState) -> bo
         })
 }
 
+/// A fresh random seed for a Space's gossip tree.
+fn gossip_seed() -> u64 {
+    let mut bytes = [0_u8; 8];
+    if let Err(error) = OsEntropy.fill(&mut bytes) {
+        tracing::debug!(
+            ?error,
+            "scoped space presence: no entropy for the gossip seed"
+        );
+    }
+    u64::from_le_bytes(bytes)
+}
+
+/// `states`, sorted by account and device, cut to one page: at most
+/// [`PRESENCE_SNAPSHOT_PAGE_STATES`] states and never part of an account's,
+/// unless one account alone has more; and the account the next page starts
+/// after, when any remain.
+fn page_of(states: Vec<SignedPresenceState>) -> (Vec<SignedPresenceState>, Option<AccountId>) {
+    if states.len() <= PRESENCE_SNAPSHOT_PAGE_STATES {
+        return (states, None);
+    }
+    let mut cut = PRESENCE_SNAPSHOT_PAGE_STATES;
+    let boundary = states[cut].unsigned.account_id;
+    while cut > 0 && states[cut - 1].unsigned.account_id == boundary {
+        cut -= 1;
+    }
+    if cut == 0 {
+        cut = PRESENCE_SNAPSHOT_PAGE_STATES;
+    }
+    let mut page = states;
+    page.truncate(cut);
+    let next = page.last().map(|state| state.unsigned.account_id);
+    (page, next)
+}
+
+/// Queues `frames` on `queue` on the live class, while its session runs.
+fn send_frames(queue: &WeakWriterQueue, frames: &[RoomScopedFrame]) {
+    let Some(queue) = queue.upgrade() else {
+        return;
+    };
+    for frame in frames {
+        if let Err(error) = queue.enqueue_live(frame.clone()) {
+            tracing::debug!(?error, "scoped space presence: a frame did not encode");
+        }
+    }
+}
+
 /// A fresh random incarnation, never all zero.
 fn fresh_incarnation() -> Result<PresenceIncarnation, ScopedRoomError> {
     let mut bytes = [0_u8; 16];
@@ -2234,7 +2931,7 @@ fn device_range(account_id: AccountId) -> RangeInclusive<(AccountId, DeviceId)> 
 }
 
 /// `states` as `PresenceState` frames on `topic`: in account and device
-/// order, one state per device, at most [`PRESENCE_SNAPSHOT_MAX_STATES`] in
+/// order, one state per device, at most [`PRESENCE_SNAPSHOT_PAGE_STATES`] in
 /// all and [`ROOM_SCOPED_SESSION_PRESENCE_STATES`] per frame.
 pub(super) fn presence_frames(
     topic: RoomScopeId,
@@ -2243,7 +2940,7 @@ pub(super) fn presence_frames(
     let mut states = states.to_vec();
     states.sort_by_key(|state| (state.unsigned.account_id, state.unsigned.device_id));
     states.dedup_by_key(|state| (state.unsigned.account_id, state.unsigned.device_id));
-    states.truncate(PRESENCE_SNAPSHOT_MAX_STATES);
+    states.truncate(PRESENCE_SNAPSHOT_PAGE_STATES);
     states
         .chunks(ROOM_SCOPED_SESSION_PRESENCE_STATES)
         .filter_map(|chunk| RoomScopedPresenceStates::new(chunk.to_vec()).ok())
@@ -2326,7 +3023,7 @@ impl ScopedRoomUseCases {
                     .filter(|last| is_retained(last, now_ms))
                 {
                     evidence.push(ContactPresenceEvidence {
-                        state: last.state,
+                        state: last.state.clone(),
                         last_seen_ms: (!is_tombstone(last)).then_some(last.last_seen_ms),
                         online: false,
                     });
@@ -2334,7 +3031,7 @@ impl ScopedRoomUseCases {
                 for (_, held) in room.held.range(device_range(peer)) {
                     if now_ms < held.expires_at_ms() {
                         evidence.push(ContactPresenceEvidence {
-                            state: held.state,
+                            state: held.state.clone(),
                             last_seen_ms: None,
                             online: held.is_online(now_ms),
                         });
@@ -2367,7 +3064,7 @@ impl ScopedRoomUseCases {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct ContactPresenceEvidence {
     state: SignedPresenceState,
     last_seen_ms: Option<u64>,
@@ -2479,17 +3176,18 @@ fn contact_visibility_row(
 #[cfg(test)]
 mod tests {
     //! The book on its own, fed states that passed validation (plan slice
-    //! S44e): what it holds, shows, stores, forwards, answers and publishes,
-    //! by the times it is handed. `space_presence_tests` drives it over real
-    //! sessions.
+    //! S44e, P-PRESENCE-SCALE D1): what it holds, shows, stores, answers,
+    //! hands its gossip tree and publishes, by the times it is handed.
+    //! `space_presence_tests` drives it over real sessions.
 
     use hub_core::wire::Ed25519Signature;
-    use tokio::sync::mpsc;
 
     use super::*;
-    use crate::scoped_room::sync::QueuedFrame;
 
     const NOW: u64 = 1_800_000_000_000;
+
+    /// How long a state of the shortest renewal lives.
+    const EXPIRY_MS: u64 = PRESENCE_RENEWAL_MIN_MS * 5 / 2;
 
     fn account(byte: u8) -> AccountId {
         AccountId::from_bytes([byte; AccountId::BYTE_LEN])
@@ -2504,7 +3202,8 @@ mod tests {
     }
 
     /// A state of account `account_byte`'s device `device`, as validation
-    /// passed it: the book never checks a signature itself.
+    /// passed it: the book never checks a signature itself. It renews every
+    /// minute, the shortest renewal.
     fn state(
         account_byte: u8,
         device: u8,
@@ -2525,6 +3224,7 @@ mod tests {
                 sequence,
                 flags,
                 created_at_ms,
+                ext: PresenceStateExt::default(),
             },
             device_signature: Ed25519Signature::from_bytes([1; 64]),
         }
@@ -2541,29 +3241,19 @@ mod tests {
         (rows[0].1, rows[0].2)
     }
 
-    /// Hands `effects`' frames to their queues, as `Effects::apply` does.
-    fn send(effects: &Effects) {
-        for (queues, frames) in &effects.outgoing {
-            for queue in queues.iter().filter_map(WeakWriterQueue::upgrade) {
-                for frame in frames {
-                    queue.enqueue_live(frame.clone()).expect("a frame encodes");
-                }
-            }
-        }
+    /// The peers no live session reads the Space topic of.
+    fn nobody() -> BTreeSet<AccountId> {
+        BTreeSet::new()
     }
 
-    /// The states of every `PresenceState` frame waiting on `frames`, each
-    /// frame's apart.
-    fn sent_states(
-        frames: &mut mpsc::UnboundedReceiver<QueuedFrame>,
-    ) -> Vec<Vec<SignedPresenceState>> {
-        let mut sent = Vec::new();
-        while let Ok(queued) = frames.try_recv() {
-            if let RoomScopedFrameKind::PresenceState { states, .. } = queued.frame.kind {
-                sent.push(states.into_inner());
-            }
-        }
-        sent
+    /// The gossip frames `effects` sends to `peer`.
+    fn frames_to(effects: &Effects, peer: AccountId) -> Vec<RoomScopedFrameKind> {
+        effects
+            .to_peers
+            .iter()
+            .filter(|(room_id, to, _)| *room_id == room() && *to == peer)
+            .map(|(_, _, frame)| frame.kind.clone())
+            .collect()
     }
 
     /// Plan slice S44e: an account is online while one of its devices is;
@@ -2578,7 +3268,7 @@ mod tests {
             state(1, 1, 1, 1, PresenceFlags::NONE, NOW),
             state(1, 2, 2, 1, PresenceFlags::NONE, NOW + 10_000),
         ];
-        let effects = presence.admit(room(), account(7), both, Vec::new(), NOW + 10_000, true);
+        let effects = presence.admit(room(), both, Vec::new(), NOW + 10_000);
         assert!(
             effects.publish.contains(&room()),
             "the account turned online"
@@ -2589,14 +3279,7 @@ mod tests {
         );
 
         let offline = state(1, 1, 1, 2, PresenceFlags::OFFLINE, NOW + 20_000);
-        let effects = presence.admit(
-            room(),
-            account(7),
-            vec![offline],
-            Vec::new(),
-            NOW + 20_000,
-            true,
-        );
+        let effects = presence.admit(room(), vec![offline], Vec::new(), NOW + 20_000);
         assert!(
             effects.persist.is_empty(),
             "still online through its other device"
@@ -2606,16 +3289,53 @@ mod tests {
             (true, Some(NOW + 20_000))
         );
 
-        let expiry = NOW + 10_000 + PRESENCE_EXPIRY_MS;
-        let effects = presence.tick(room(), topic(), &[], expiry - 1);
+        let expiry = NOW + 10_000 + EXPIRY_MS;
+        let effects = presence.tick(room(), topic(), &nobody(), expiry - 1);
         assert!(effects.persist.is_empty());
-        let effects = presence.tick(room(), topic(), &[], expiry);
+        let effects = presence.tick(room(), topic(), &nobody(), expiry);
         assert_eq!(shown(&presence, alice, expiry), (false, Some(NOW + 20_000)));
         let stored: Vec<u64> = effects.persist.iter().map(|row| row.last_seen_ms).collect();
         assert_eq!(stored, vec![NOW + 20_000]);
         assert!(
             effects.publish.contains(&room()),
             "the account turned offline"
+        );
+    }
+
+    /// P-PRESENCE-SCALE D1: a state lives two and a half of the renewals
+    /// its sender names, so a member of a large Space renewing every ten
+    /// minutes stays online between renewals.
+    #[test]
+    fn a_state_lives_for_its_sender_s_renewal() {
+        let presence = ScopedSpacePresence::default();
+        let mut slow = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
+        slow.unsigned.ext.renewal_ms = Some(PRESENCE_RENEWAL_MAX_MS);
+        presence.admit(room(), vec![slow], Vec::new(), NOW);
+        let expiry = NOW + PRESENCE_RENEWAL_MAX_MS * 5 / 2;
+        presence.tick(room(), topic(), &nobody(), expiry - 1);
+        assert!(shown(&presence, account(1), expiry - 1).0);
+        presence.tick(room(), topic(), &nobody(), expiry);
+        assert!(!shown(&presence, account(1), expiry).0);
+    }
+
+    /// P-PRESENCE-SCALE D1: this device renews its state once a minute up to
+    /// a hundred members, and less often as its Space grows, up to every ten
+    /// minutes.
+    #[test]
+    fn renewal_follows_the_space_size() {
+        let presence = ScopedSpacePresence::default();
+        let renewal = |members: usize| {
+            presence.note_members(room(), members);
+            presence.state().rooms[&room()].renewal_ms()
+        };
+        presence.admit(room(), Vec::new(), Vec::new(), NOW);
+        assert_eq!(renewal(1), PRESENCE_RENEWAL_MIN_MS);
+        assert_eq!(renewal(100), PRESENCE_RENEWAL_MIN_MS);
+        assert_eq!(renewal(500), 300_000);
+        assert_eq!(renewal(5_000), PRESENCE_RENEWAL_MAX_MS);
+        assert_eq!(
+            presence.state().rooms[&room()].expiry_ms(),
+            PRESENCE_RENEWAL_MAX_MS * 5 / 2
         );
     }
 
@@ -2626,29 +3346,15 @@ mod tests {
     fn an_account_turning_online_is_named_for_a_prompt_retry() {
         let presence = ScopedSpacePresence::default();
         let first = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
-        let effects = presence.admit(room(), account(7), vec![first], Vec::new(), NOW, true);
+        let effects = presence.admit(room(), vec![first], Vec::new(), NOW);
         assert_eq!(effects.came_online, BTreeSet::from([account(1)]));
 
         let second = state(1, 2, 2, 1, PresenceFlags::NONE, NOW + 1_000);
-        let effects = presence.admit(
-            room(),
-            account(7),
-            vec![second],
-            Vec::new(),
-            NOW + 1_000,
-            true,
-        );
+        let effects = presence.admit(room(), vec![second], Vec::new(), NOW + 1_000);
         assert!(effects.came_online.is_empty(), "already online");
 
         let offline = state(1, 1, 1, 2, PresenceFlags::OFFLINE, NOW + 2_000);
-        let effects = presence.admit(
-            room(),
-            account(7),
-            vec![offline],
-            Vec::new(),
-            NOW + 2_000,
-            true,
-        );
+        let effects = presence.admit(room(), vec![offline], Vec::new(), NOW + 2_000);
         assert!(effects.came_online.is_empty(), "going offline");
     }
 
@@ -2659,16 +3365,11 @@ mod tests {
     fn a_future_dated_state_counts_from_its_receipt() {
         let presence = ScopedSpacePresence::default();
         let ahead = state(1, 1, 1, 1, PresenceFlags::NONE, NOW + 60_000);
-        presence.admit(room(), account(7), vec![ahead], Vec::new(), NOW, true);
+        presence.admit(room(), vec![ahead], Vec::new(), NOW);
+        assert_eq!(presence.next_due_ms(room()), Some(NOW + EXPIRY_MS));
+        presence.tick(room(), topic(), &nobody(), NOW + EXPIRY_MS);
         assert_eq!(
-            presence.next_due_ms(room()),
-            Some(NOW + PRESENCE_FORWARD_BATCH_MS)
-        );
-        presence.tick(room(), topic(), &[], NOW + PRESENCE_FORWARD_BATCH_MS);
-        assert_eq!(presence.next_due_ms(room()), Some(NOW + PRESENCE_EXPIRY_MS));
-        presence.tick(room(), topic(), &[], NOW + PRESENCE_EXPIRY_MS);
-        assert_eq!(
-            shown(&presence, account(1), NOW + PRESENCE_EXPIRY_MS),
+            shown(&presence, account(1), NOW + EXPIRY_MS),
             (false, Some(NOW))
         );
     }
@@ -2681,16 +3382,9 @@ mod tests {
         let presence = ScopedSpacePresence::default();
         let alice = account(1);
         let online = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
-        presence.admit(room(), account(7), vec![online], Vec::new(), NOW, true);
+        presence.admit(room(), vec![online], Vec::new(), NOW);
         let offline = state(1, 1, 1, 2, PresenceFlags::OFFLINE, NOW + 5_000);
-        let effects = presence.admit(
-            room(),
-            account(7),
-            vec![offline],
-            Vec::new(),
-            NOW + 5_000,
-            true,
-        );
+        let effects = presence.admit(room(), vec![offline.clone()], Vec::new(), NOW + 5_000);
         assert_eq!(
             shown(&presence, alice, NOW + 5_000),
             (false, Some(NOW + 5_000))
@@ -2701,20 +3395,13 @@ mod tests {
 
         let flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
         let hidden = state(1, 1, 1, 3, flags, NOW + 6_000);
-        let effects = presence.admit(
-            room(),
-            account(7),
-            vec![hidden],
-            Vec::new(),
-            NOW + 6_000,
-            true,
-        );
+        let effects = presence.admit(room(), vec![hidden.clone()], Vec::new(), NOW + 6_000);
         let tombstone = RoomScopedLastSeen {
             last_seen_ms: NOW + 6_000,
             state: hidden,
         };
         assert!(effects.erase.is_empty(), "hiding erases nothing");
-        assert_eq!(effects.persist, vec![tombstone]);
+        assert_eq!(effects.persist, vec![tombstone.clone()]);
         assert_eq!(shown(&presence, alice, NOW + 6_000), (false, None));
         assert_eq!(presence.last_seen_of(room(), alice), Some(tombstone));
     }
@@ -2730,12 +3417,11 @@ mod tests {
         let online = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
         let flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
         let hidden = state(1, 1, 1, 2, flags, NOW + 1_000);
-        let both = vec![online, hidden];
-        presence.admit(room(), account(7), both, Vec::new(), NOW + 1_000, true);
+        let both = vec![online.clone(), hidden.clone()];
+        presence.admit(room(), both, Vec::new(), NOW + 1_000);
         let old = state(1, 2, 3, 1, PresenceFlags::OFFLINE, NOW - 3_600_000);
         assert!(!presence.wants(room(), &old.unsigned, false, NOW + 2_000));
-        let evidence = vec![old];
-        presence.admit(room(), account(8), Vec::new(), evidence, NOW + 2_000, false);
+        presence.admit(room(), Vec::new(), vec![old.clone()], NOW + 2_000);
         assert_eq!(shown(&presence, alice, NOW + 2_000), (false, None));
 
         let restarted = ScopedSpacePresence::default();
@@ -2752,7 +3438,7 @@ mod tests {
         assert_eq!(shown(&restarted, alice, NOW + 2_000), (false, None));
 
         let other = vec![state(1, 2, 4, 1, PresenceFlags::OFFLINE, NOW + 3_000)];
-        restarted.admit(room(), account(8), other, Vec::new(), NOW + 3_000, true);
+        restarted.admit(room(), other, Vec::new(), NOW + 3_000);
         assert_eq!(
             shown(&restarted, alice, NOW + 3_000),
             (false, Some(NOW + 3_000))
@@ -2770,9 +3456,9 @@ mod tests {
         let flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
         let hidden = state(1, 1, 1, 1, flags, NOW + 1_000);
         let offline = state(1, 2, 2, 1, PresenceFlags::OFFLINE, NOW + 2_000);
-        let batch = vec![hidden, offline];
+        let batch = vec![hidden, offline.clone()];
         presence
-            .admit(room(), account(7), batch, Vec::new(), NOW + 2_000, true)
+            .admit(room(), batch, Vec::new(), NOW + 2_000)
             .apply(&app);
         let newer = RoomScopedLastSeen {
             last_seen_ms: NOW + 2_000,
@@ -2790,37 +3476,27 @@ mod tests {
     }
 
     /// Plan slice S44e: a state of an older incarnation never replaces a
-    /// newer one's, whatever its sequence; the very state held again only
-    /// adds its sender to the holders.
+    /// newer one's, whatever its sequence; the very state held again is
+    /// named as held already, for the gossip tree.
     #[test]
     fn an_older_incarnation_does_not_supersede() {
         let presence = ScopedSpacePresence::default();
         let newer = state(1, 1, 2, 1, PresenceFlags::NONE, NOW + 5_000);
-        presence.admit(
-            room(),
-            account(7),
-            vec![newer],
-            Vec::new(),
-            NOW + 5_000,
-            true,
-        );
+        let effects = presence.admit(room(), vec![newer.clone()], Vec::new(), NOW + 5_000);
+        let newer_id = derive_presence_gossip_id(&newer).expect("the state's gossip id");
+        assert_eq!(effects.taken, vec![newer_id]);
         let older = state(1, 1, 1, 9, PresenceFlags::OFFLINE, NOW);
         let later = NOW + 5_100;
-        let effects = presence.admit(room(), account(8), vec![older], Vec::new(), later, true);
+        let effects = presence.admit(room(), vec![older], Vec::new(), later);
         assert!(effects.publish.is_empty() && effects.persist.is_empty());
+        assert!(effects.taken.is_empty() && effects.already_held.is_empty());
         assert!(shown(&presence, account(1), NOW + 5_100).0);
-        presence.admit(
-            room(),
-            account(8),
-            vec![newer],
-            Vec::new(),
-            NOW + 5_200,
-            true,
-        );
+        let effects = presence.admit(room(), vec![newer.clone()], Vec::new(), NOW + 5_200);
+        assert!(effects.taken.is_empty());
+        assert_eq!(effects.already_held, vec![newer_id]);
         let book = presence.state();
         let held = &book.rooms[&room()].held[&(account(1), newer.unsigned.device_id)];
         assert_eq!(held.state, newer);
-        assert_eq!(held.holders, BTreeSet::from([account(7), account(8)]));
     }
 
     /// Review finding P-4: an expired state leaves its device a floor until
@@ -2832,154 +3508,261 @@ mod tests {
         let presence = ScopedSpacePresence::default();
         let ahead_ms = NOW + 250_000;
         let online = state(1, 1, 1, 1, PresenceFlags::NONE, ahead_ms);
-        presence.admit(room(), account(7), vec![online], Vec::new(), NOW, true);
+        presence.admit(room(), vec![online.clone()], Vec::new(), NOW);
         let offline = vec![state(1, 1, 1, 2, PresenceFlags::OFFLINE, ahead_ms + 1)];
         let receipt_ms = NOW + 1_000;
-        presence.admit(room(), account(7), offline, Vec::new(), receipt_ms, true);
-        let expiry = receipt_ms + PRESENCE_EXPIRY_MS;
-        presence.tick(room(), topic(), &[], expiry);
+        presence.admit(room(), offline, Vec::new(), receipt_ms);
+        let expiry = receipt_ms + EXPIRY_MS;
+        presence.tick(room(), topic(), &nobody(), expiry);
         assert!(!presence.holds_state_of(room(), account(1)));
 
         let replay_ms = expiry + 1;
         assert!(!presence.wants(room(), &online.unsigned, true, replay_ms));
-        let replay = vec![online];
-        presence.admit(room(), account(8), replay, Vec::new(), replay_ms, true);
+        presence.admit(room(), vec![online.clone()], Vec::new(), replay_ms);
         assert!(!presence.holds_state_of(room(), account(1)));
         assert!(!shown(&presence, account(1), replay_ms).0);
 
         let kept_ms = ahead_ms + 1 + FLOOR_KEEP_MS;
-        presence.tick(room(), topic(), &[], kept_ms - 1);
+        presence.tick(room(), topic(), &nobody(), kept_ms - 1);
         assert!(!presence.wants(room(), &online.unsigned, true, kept_ms - 1));
-        presence.tick(room(), topic(), &[], kept_ms);
+        presence.tick(room(), topic(), &nobody(), kept_ms);
         assert!(
             presence.wants(room(), &online.unsigned, true, kept_ms),
             "the floor goes with its keep"
         );
     }
 
-    /// Plan slice S44e: new states wait a second and go out batched, each
-    /// peer's frame leaving out the states that peer sent here.
+    /// P-PRESENCE-SCALE D1: a state taken newly goes down the Space's
+    /// presence tree to every eager neighbour once, and a second copy of it
+    /// prunes its sender instead of going anywhere.
     #[test]
-    fn forwarding_waits_a_second_and_skips_holders() {
+    fn a_state_goes_down_the_tree_once_and_a_second_copy_prunes_its_sender() {
         let presence = ScopedSpacePresence::default();
-        let first = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
-        let second = state(2, 1, 1, 1, PresenceFlags::NONE, NOW);
-        presence.admit(room(), account(7), vec![first], Vec::new(), NOW, true);
-        presence.admit(
-            room(),
-            account(8),
-            vec![second],
-            Vec::new(),
-            NOW + 200,
-            true,
-        );
-        presence.admit(room(), account(8), vec![first], Vec::new(), NOW + 300, true);
-        assert_eq!(
-            presence.next_due_ms(room()),
-            Some(NOW + PRESENCE_FORWARD_BATCH_MS)
-        );
+        let me = account(0xEE);
+        let peers = BTreeSet::from([account(7), account(8)]);
+        let alice = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
+        let effects = presence.admit(room(), vec![alice.clone()], Vec::new(), NOW);
+        let input = GossipInput::Broadcast(effects.taken);
+        let effects = presence.gossip(room(), topic(), me, &peers, Some(input));
+        for peer in [account(7), account(8)] {
+            let pushes: Vec<Vec<SignedPresenceState>> = frames_to(&effects, peer)
+                .into_iter()
+                .filter_map(|kind| match kind {
+                    RoomScopedFrameKind::PresencePush { entries, .. } => Some(
+                        entries
+                            .into_inner()
+                            .into_iter()
+                            .map(|entry| entry.state)
+                            .collect(),
+                    ),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(pushes, vec![vec![alice.clone()]], "pushed to {peer:?} once");
+        }
 
-        let (to_seven, mut seven) = WriterQueue::new_for_test();
-        let (to_eight, mut eight) = WriterQueue::new_for_test();
-        let (to_nine, mut nine) = WriterQueue::new_for_test();
-        // The test holds the strong queues, as their sessions would.
-        let queues = vec![
-            (account(7), to_seven.downgrade()),
-            (account(8), to_eight.downgrade()),
-            (account(9), to_nine.downgrade()),
-        ];
-        let before = NOW + PRESENCE_FORWARD_BATCH_MS - 1;
-        let early = presence.tick(room(), topic(), &queues, before);
+        let again = presence.admit(room(), vec![alice.clone()], Vec::new(), NOW + 10);
+        assert!(again.taken.is_empty());
+        let input = GossipInput::Pushed {
+            from: account(7),
+            taken: Vec::new(),
+            held: again.already_held,
+        };
+        let effects = presence.gossip(room(), topic(), me, &peers, Some(input));
         assert!(
-            early.outgoing.is_empty(),
-            "nothing goes out before the second passes"
+            frames_to(&effects, account(7))
+                .iter()
+                .any(|kind| matches!(kind, RoomScopedFrameKind::PresencePrune { .. })),
+            "the second copy prunes its sender"
         );
-        send(&presence.tick(room(), topic(), &queues, NOW + PRESENCE_FORWARD_BATCH_MS));
-        assert_eq!(sent_states(&mut seven), vec![vec![second]]);
-        assert!(sent_states(&mut eight).is_empty(), "the peer holds both");
-        assert_eq!(sent_states(&mut nine), vec![vec![first, second]]);
-        send(&presence.tick(
-            room(),
-            topic(),
-            &queues,
-            NOW + 2 * PRESENCE_FORWARD_BATCH_MS,
-        ));
         assert!(
-            sent_states(&mut nine).is_empty(),
-            "each state is forwarded once"
+            effects.to_peers.iter().all(|(_, _, frame)| !matches!(
+                frame.kind,
+                RoomScopedFrameKind::PresencePush { .. }
+            )),
+            "nothing goes on"
+        );
+    }
+
+    /// P-PRESENCE-SCALE D1: an announcement of a state the book holds is
+    /// never grafted.
+    #[test]
+    fn an_announcement_of_a_held_state_is_not_grafted() {
+        let presence = ScopedSpacePresence::default();
+        let me = account(0xEE);
+        let peers = BTreeSet::from([account(7)]);
+        let alice = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
+        let alice_id = derive_presence_gossip_id(&alice).expect("the state's gossip id");
+        presence.admit(room(), vec![alice], Vec::new(), NOW);
+        let input = GossipInput::IHave {
+            from: account(7),
+            announcements: vec![RoomScopedGossipAnnouncement {
+                operation_id: alice_id,
+                round: 1,
+            }],
+        };
+        let effects = presence.gossip(room(), topic(), me, &peers, Some(input));
+        assert!(
+            frames_to(&effects, account(7))
+                .iter()
+                .all(|kind| !matches!(kind, RoomScopedFrameKind::PresenceGraft { .. })),
+            "a held state is never asked for"
+        );
+    }
+
+    /// A tree that outlived this device's key -- it went offline -- still
+    /// fires its due timers on the Space's task, which otherwise found the
+    /// same timer due at once, again and again, and never let time pass.
+    #[tokio::test(start_paused = true)]
+    async fn a_tree_without_a_key_still_fires_its_due_timers() {
+        let presence = ScopedSpacePresence::default();
+        let me = account(0xEE);
+        let peers = BTreeSet::from([account(7), account(8)]);
+        let alice = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
+        let effects = presence.admit(room(), vec![alice], Vec::new(), NOW);
+        let input = GossipInput::Broadcast(effects.taken);
+        presence.gossip(room(), topic(), me, &peers, Some(input));
+        let due = presence
+            .next_timer(room())
+            .expect("the tree asks for a timer");
+        let wait = due.saturating_duration_since(tokio::time::Instant::now().into_std());
+        tokio::time::advance(wait + Duration::from_millis(1)).await;
+
+        // The book holds no key, as after going offline.
+        presence.tick(room(), topic(), &peers, NOW + 1_000);
+        let now = tokio::time::Instant::now().into_std();
+        assert!(
+            presence.next_timer(room()).is_none_or(|next| next > now),
+            "a due timer was left unfired"
         );
     }
 
     /// Plan slice S44e: what the book shows is published at most once a
-    /// second; a heartbeat changes nothing and publishes nothing.
+    /// second; a renewal changes nothing and publishes nothing.
     #[test]
     fn invalidations_are_published_at_most_once_a_second() {
         let presence = ScopedSpacePresence::default();
         let alice = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
-        let effects = presence.admit(room(), account(7), vec![alice], Vec::new(), NOW, false);
+        let effects = presence.admit(room(), vec![alice], Vec::new(), NOW);
         assert!(effects.publish.contains(&room()));
         let bob = state(2, 1, 1, 1, PresenceFlags::NONE, NOW + 100);
-        let effects = presence.admit(room(), account(7), vec![bob], Vec::new(), NOW + 100, false);
+        let effects = presence.admit(room(), vec![bob], Vec::new(), NOW + 100);
         assert!(effects.publish.is_empty(), "the second change waits");
         assert_eq!(
             presence.next_due_ms(room()),
             Some(NOW + INVALIDATION_INTERVAL_MS)
         );
-        let effects = presence.tick(room(), topic(), &[], NOW + INVALIDATION_INTERVAL_MS);
+        let effects = presence.tick(room(), topic(), &nobody(), NOW + INVALIDATION_INTERVAL_MS);
         assert!(effects.publish.contains(&room()));
 
-        let heartbeat = state(1, 1, 1, 2, PresenceFlags::NONE, NOW + 60_000);
-        let effects = presence.admit(
-            room(),
-            account(7),
-            vec![heartbeat],
-            Vec::new(),
-            NOW + 60_000,
-            false,
-        );
-        assert!(effects.publish.is_empty(), "a heartbeat never publishes");
-        let effects = presence.tick(room(), topic(), &[], NOW + 61_000);
+        let renewal = state(1, 1, 1, 2, PresenceFlags::NONE, NOW + 60_000);
+        let effects = presence.admit(room(), vec![renewal], Vec::new(), NOW + 60_000);
+        assert!(effects.publish.is_empty(), "a renewal never publishes");
+        let effects = presence.tick(room(), topic(), &nobody(), NOW + 61_000);
         assert!(effects.publish.is_empty());
     }
 
-    /// Plan slice S44e: a request is answered once a minute per peer, with
-    /// the evidence of offline accounts only when it asks for it; evidence
-    /// is never forwarded nor shown online.
+    /// Plan slice S44e: a first page is answered once a minute per peer,
+    /// with the evidence of offline accounts only when it asks for it;
+    /// evidence never goes to the gossip tree nor shows online.
     #[test]
     fn requests_are_answered_once_a_minute_and_evidence_stays_here() {
         let presence = ScopedSpacePresence::default();
         let online = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
         let old = state(2, 1, 1, 1, PresenceFlags::NONE, NOW - 3_600_000);
-        let effects = presence.admit(room(), account(7), vec![online], vec![old], NOW, true);
+        let effects = presence.admit(room(), vec![online.clone()], vec![old.clone()], NOW);
         let stored: Vec<u64> = effects.persist.iter().map(|row| row.last_seen_ms).collect();
         assert_eq!(
             stored,
             vec![NOW - 3_600_000],
             "evidence of an offline account is stored"
         );
+        assert_eq!(effects.taken.len(), 1, "evidence never goes to the tree");
         assert_eq!(
             shown(&presence, account(2), NOW),
             (false, Some(NOW - 3_600_000))
         );
 
-        let (to_nine, mut nine) = WriterQueue::new_for_test();
-        let queues = vec![(account(9), to_nine.downgrade())];
-        send(&presence.tick(room(), topic(), &queues, NOW + PRESENCE_FORWARD_BATCH_MS));
-        assert_eq!(
-            sent_states(&mut nine),
-            vec![vec![online]],
-            "evidence is never forwarded"
-        );
-
-        let answer = presence.answer(room(), account(9), false, NOW + 2_000);
-        assert_eq!(answer, Some(vec![online]));
+        let answer = presence.answer(room(), account(9), false, None, NOW + 2_000);
+        assert_eq!(answer, Some((vec![online.clone()], None)));
         let again = NOW + 2_000 + PRESENCE_REQUEST_MIN_INTERVAL_MS - 1;
-        assert_eq!(presence.answer(room(), account(9), true, again), None);
+        assert_eq!(presence.answer(room(), account(9), true, None, again), None);
         let later = NOW + 2_000 + PRESENCE_REQUEST_MIN_INTERVAL_MS;
         assert_eq!(
-            presence.answer(room(), account(9), true, later),
-            Some(vec![online, old])
+            presence.answer(room(), account(9), true, None, later),
+            Some((vec![online, old], None))
         );
+    }
+
+    /// P-PRESENCE-SCALE D1: a large Space's states are answered page by
+    /// page, never splitting an account, each later page only after the one
+    /// before named it.
+    #[test]
+    fn a_request_is_answered_in_pages_that_never_split_an_account() {
+        let presence = ScopedSpacePresence::default();
+        let states: Vec<SignedPresenceState> = (0..600_u16)
+            .flat_map(|index| {
+                let [high, low] = index.to_be_bytes();
+                let mut first = state(0, 1, 1, 1, PresenceFlags::NONE, NOW);
+                let mut bytes = [0_u8; AccountId::BYTE_LEN];
+                bytes[0] = high;
+                bytes[1] = low;
+                bytes[31] = 1;
+                first.unsigned.account_id = AccountId::from_bytes(bytes);
+                let mut second = first.clone();
+                second.unsigned.device_id = DeviceId::from_bytes([2; DeviceId::BYTE_LEN]);
+                [first, second]
+            })
+            .collect();
+        presence.admit(room(), states, Vec::new(), NOW);
+
+        let peer = account(9);
+        let (first, next) = presence
+            .answer(room(), peer, false, None, NOW + 1)
+            .expect("the first page");
+        assert_eq!(first.len(), PRESENCE_SNAPSHOT_PAGE_STATES);
+        let next = next.expect("a second page");
+        assert_eq!(
+            first.last().map(|state| state.unsigned.account_id),
+            Some(next)
+        );
+        let stranger = AccountId::from_bytes([0xAB; AccountId::BYTE_LEN]);
+        assert_eq!(
+            presence.answer(room(), peer, false, Some(stranger), NOW + 2),
+            None,
+            "a page the last answer did not name"
+        );
+        let (second, end) = presence
+            .answer(room(), peer, false, Some(next), NOW + 2)
+            .expect("the second page");
+        assert_eq!(first.len() + second.len(), 1_200);
+        assert_eq!(end, None);
+        assert!(
+            second.iter().all(|state| state.unsigned.account_id > next),
+            "no account is split"
+        );
+    }
+
+    /// P-PRESENCE-SCALE D1 (replaces the old full-snapshot answer for a
+    /// phone): a `PresenceQuery` answer names only the asked accounts that
+    /// are online, and how many members are online in all.
+    #[test]
+    fn presence_query_answers_only_the_asked_accounts_and_the_count() {
+        let presence = ScopedSpacePresence::default();
+        let online: Vec<SignedPresenceState> = (1..=5)
+            .map(|byte| state(byte, 1, 1, 1, PresenceFlags::NONE, NOW))
+            .collect();
+        let offline = state(6, 1, 1, 1, PresenceFlags::OFFLINE, NOW);
+        let mut admitted = online;
+        admitted.push(offline);
+        presence.admit(room(), admitted, Vec::new(), NOW);
+
+        let asked = [account(2), account(4), account(6), account(7)];
+        let (count, online) = presence.query(room(), &asked, account(0xEE), NOW + 1);
+        assert_eq!(online, vec![account(2), account(4)]);
+        assert_eq!(count, 5, "every online member is counted, asked or not");
+        let (count, online) = presence.query(room(), &[], account(0xEE), NOW + 1);
+        assert_eq!((count, online), (5, Vec::new()));
     }
 
     /// Review finding P-5: last seen past the 30-day retention is neither
@@ -2993,7 +3776,7 @@ mod tests {
             state: state(1, 1, 1, 1, PresenceFlags::OFFLINE, NOW),
         };
         let loaded_ms = NOW + LAST_SEEN_RETENTION_MS - 3_600_000;
-        presence.load(room(), vec![seen], loaded_ms);
+        presence.load(room(), vec![seen.clone()], loaded_ms);
         assert_eq!(shown(&presence, account(1), loaded_ms), (false, Some(NOW)));
         let prune_ms = loaded_ms + LAST_SEEN_PRUNE_INTERVAL_MS;
         assert_eq!(presence.next_due_ms(room()), Some(prune_ms));
@@ -3001,12 +3784,12 @@ mod tests {
         let past_ms = NOW + LAST_SEEN_RETENTION_MS + 1;
         assert_eq!(shown(&presence, account(1), past_ms), (false, None));
         assert_eq!(
-            presence.answer(room(), account(9), true, past_ms),
-            Some(Vec::new())
+            presence.answer(room(), account(9), true, None, past_ms),
+            Some((Vec::new(), None))
         );
         assert_eq!(presence.last_seen_of(room(), account(1)), Some(seen));
 
-        let effects = presence.tick(room(), topic(), &[], prune_ms);
+        let effects = presence.tick(room(), topic(), &nobody(), prune_ms);
         assert_eq!(effects.prune_at_ms, Some(prune_ms));
         assert_eq!(presence.last_seen_of(room(), account(1)), None);
         assert_eq!(
@@ -3030,10 +3813,10 @@ mod tests {
         assert_eq!(asks(NOW + 1), None);
         presence.session_ended(room(), None, NOW + 10);
         presence.session_ended(room(), None, NOW + 10);
-        let warm = NOW + 10 + PRESENCE_EXPIRY_MS - 1;
+        let warm = NOW + 10 + EXPIRY_MS - 1;
         assert_eq!(asks(warm), None);
         presence.session_ended(room(), None, warm);
-        let cold = warm + PRESENCE_EXPIRY_MS;
+        let cold = warm + EXPIRY_MS;
         assert_eq!(asks(cold), Some(false));
     }
 
@@ -3058,7 +3841,7 @@ mod tests {
     fn a_removed_member_is_dropped_with_its_last_seen() {
         let presence = ScopedSpacePresence::default();
         let offline = state(1, 1, 1, 1, PresenceFlags::OFFLINE, NOW);
-        presence.admit(room(), account(7), vec![offline], Vec::new(), NOW, true);
+        presence.admit(room(), vec![offline], Vec::new(), NOW);
         assert_eq!(presence.accounts(room()), BTreeSet::from([account(1)]));
         let lost = BTreeSet::from([account(1)]);
         let effects = presence.drop_accounts(room(), &lost, NOW + 2_000);
@@ -3075,7 +3858,7 @@ mod tests {
     fn a_stopped_network_retires_every_book() {
         let presence = ScopedSpacePresence::default();
         let online = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
-        presence.admit(room(), account(7), vec![online], Vec::new(), NOW, true);
+        presence.admit(room(), vec![online.clone()], Vec::new(), NOW);
         let wake = Arc::new(Notify::new());
         let mut book = presence.state();
         let room_book = book.rooms.get_mut(&room()).expect("the Space's book");
@@ -3098,40 +3881,45 @@ mod tests {
     }
 
     /// Review finding R2-1: with the hider's clock 120 s ahead, its
-    /// heartbeat from before it hid outruns the tombstone's receipt time, and
+    /// renewal from before it hid outruns the tombstone's receipt time, and
     /// still never replaces the tombstone -- neither as evidence answered to
     /// a restarted book nor in a book that took it before the tombstone
     /// loaded: the device's own order decides.
     #[test]
     fn a_tombstone_outlasts_an_earlier_state_from_a_clock_ahead() {
         let presence = ScopedSpacePresence::default();
-        let heartbeat = state(1, 1, 1, 1, PresenceFlags::NONE, NOW + 120_000);
-        presence.admit(room(), account(7), vec![heartbeat], Vec::new(), NOW, true);
+        let renewal = state(1, 1, 1, 1, PresenceFlags::NONE, NOW + 120_000);
+        presence.admit(room(), vec![renewal.clone()], Vec::new(), NOW);
         let flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
         let hidden = state(1, 1, 1, 2, flags, NOW + 150_000);
         let receipt_ms = NOW + 30_000;
-        let hides = vec![hidden];
-        presence.admit(room(), account(7), hides, Vec::new(), receipt_ms, true);
+        presence.admit(room(), vec![hidden.clone()], Vec::new(), receipt_ms);
         let tombstone = RoomScopedLastSeen {
             last_seen_ms: receipt_ms,
             state: hidden,
         };
-        assert_eq!(presence.last_seen_of(room(), account(1)), Some(tombstone));
+        assert_eq!(
+            presence.last_seen_of(room(), account(1)),
+            Some(tombstone.clone())
+        );
 
         // Too old to count as online, answered to a restarted book.
         let answer_ms = NOW + 300_000;
-        let answer = || vec![heartbeat];
+        let answer = || vec![renewal.clone()];
         let restarted = ScopedSpacePresence::default();
-        restarted.load(room(), vec![tombstone], answer_ms);
-        assert!(!restarted.wants(room(), &heartbeat.unsigned, false, answer_ms));
-        restarted.admit(room(), account(8), Vec::new(), answer(), answer_ms, false);
-        assert_eq!(restarted.last_seen_of(room(), account(1)), Some(tombstone));
+        restarted.load(room(), vec![tombstone.clone()], answer_ms);
+        assert!(!restarted.wants(room(), &renewal.unsigned, false, answer_ms));
+        restarted.admit(room(), Vec::new(), answer(), answer_ms);
+        assert_eq!(
+            restarted.last_seen_of(room(), account(1)),
+            Some(tombstone.clone())
+        );
         assert_eq!(shown(&restarted, account(1), answer_ms), (false, None));
 
         // Taken before the stored tombstone loaded: the tombstone wins.
         let raced = ScopedSpacePresence::default();
-        raced.admit(room(), account(8), Vec::new(), answer(), answer_ms, false);
-        raced.load(room(), vec![tombstone], answer_ms);
+        raced.admit(room(), Vec::new(), answer(), answer_ms);
+        raced.load(room(), vec![tombstone.clone()], answer_ms);
         assert_eq!(raced.last_seen_of(room(), account(1)), Some(tombstone));
     }
 
@@ -3147,7 +3935,7 @@ mod tests {
         let mut stored = 0;
         for sequence in 1..=100 {
             let flood = vec![hidden(sequence)];
-            let effects = presence.admit(room(), account(7), Vec::new(), flood, NOW, false);
+            let effects = presence.admit(room(), Vec::new(), flood, NOW);
             assert!(!effects.sync, "a session never waits for the disk");
             stored += effects.persist.len();
         }
@@ -3155,13 +3943,20 @@ mod tests {
         assert!(!presence.wants(room(), &hidden(50).unsigned, false, NOW));
 
         assert_eq!(presence.next_due_ms(room()), Some(0));
-        assert!(presence.tick(room(), topic(), &[], NOW).sync);
-        let more = vec![hidden(101)];
-        presence.admit(room(), account(7), Vec::new(), more, NOW + 10, false);
+        assert!(presence.tick(room(), topic(), &nobody(), NOW).sync);
+        presence.admit(room(), Vec::new(), vec![hidden(101)], NOW + 10);
         let second_ms = NOW + TOMBSTONE_SYNC_INTERVAL_MS;
-        assert!(!presence.tick(room(), topic(), &[], second_ms - 1).sync);
-        assert!(presence.tick(room(), topic(), &[], second_ms).sync);
-        assert!(!presence.tick(room(), topic(), &[], second_ms + 1).sync);
+        assert!(
+            !presence
+                .tick(room(), topic(), &nobody(), second_ms - 1)
+                .sync
+        );
+        assert!(presence.tick(room(), topic(), &nobody(), second_ms).sync);
+        assert!(
+            !presence
+                .tick(room(), topic(), &nobody(), second_ms + 1)
+                .sync
+        );
     }
 
     /// Review finding R2-6: a session's end counts only in the book it
@@ -3195,7 +3990,7 @@ mod tests {
     fn leaving_a_space_clears_its_last_seen() {
         let presence = ScopedSpacePresence::default();
         let online = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
-        presence.admit(room(), account(7), vec![online], Vec::new(), NOW, true);
+        presence.admit(room(), vec![online], Vec::new(), NOW);
         assert!(presence.note_local_membership(room(), true).is_none());
         let effects = presence
             .note_local_membership(room(), false)
@@ -3214,7 +4009,7 @@ mod tests {
     fn a_book_stays_until_it_saw_the_local_account_a_member() {
         let presence = ScopedSpacePresence::default();
         let online = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
-        presence.admit(room(), account(7), vec![online], Vec::new(), NOW, true);
+        presence.admit(room(), vec![online], Vec::new(), NOW);
         assert!(presence.note_local_membership(room(), false).is_none());
         assert!(presence.holds_state_of(room(), account(1)));
         assert!(presence.note_local_membership(room(), true).is_none());
@@ -3276,8 +4071,9 @@ mod contact_visibility_tests {
             sequence: 2,
             flags: PresenceFlags::OFFLINE | PresenceFlags::HIDDEN,
             created_at_ms: 1000,
+            ext: PresenceStateExt::default(),
         };
-        let mut visible = hidden;
+        let mut visible = hidden.clone();
         visible.room_id = RoomId::from_bytes([5; 32]);
         visible.flags = PresenceFlags::NONE;
         visible.sequence = 900;

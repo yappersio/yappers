@@ -462,6 +462,18 @@ impl AccountSyncUseCases {
             self.app
                 .notify_legacy_account_state_changed(identity.account_id());
         }
+        // P-ACCOUNT-LOG AL5: a sibling may have brought activity to cover, or the checkpoint
+        // that lets this store prune its own; a failure leaves it for the next pass.
+        if let Err(error) = self
+            .app
+            .account_checkpoints()
+            .maintain(node.signing_device(), observed_now_ms()?)
+        {
+            tracing::warn!(
+                ?error,
+                "account sync: account checkpoint maintenance failed"
+            );
+        }
         let manifest_id = authority.manifest().manifest_id;
         if let Some(detail) = peer_refresh_failure {
             return Err(AccountSyncError::PeerGovernanceRefreshFailed { detail });
@@ -1213,8 +1225,16 @@ fn catalog_document_delta(
     local: &[hub_core::account_view::AccountDocumentFrontier],
     remote: &[CatalogEntry],
 ) -> Result<bool, AccountSyncError> {
+    // Activity documents are not synced (P-ACCOUNT-LOG AL5): a store compares the rest.
     let local = local
         .iter()
+        .filter(|entry| {
+            entry
+                .descriptor
+                .account
+                .as_ref()
+                .is_none_or(|body| body.document_kind != DocumentKind::ACTIVITY)
+        })
         .map(|entry| (entry.document_id, (&entry.descriptor, &entry.heads)))
         .collect::<BTreeMap<_, _>>();
     let remote = remote

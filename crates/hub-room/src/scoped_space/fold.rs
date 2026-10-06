@@ -545,8 +545,8 @@ use hub_core::{
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
     room_scoped_writer::{
         RoomScopedWriterActionKind, decode_room_scoped_writer_anchored,
-        decode_room_scoped_writer_keys_sealed, decode_room_scoped_writer_opened,
-        room_scoped_writer_action_kind,
+        decode_room_scoped_writer_keys_sealed, decode_room_scoped_writer_keys_sealed_v2,
+        decode_room_scoped_writer_opened, room_scoped_writer_action_kind,
     },
 };
 
@@ -3391,6 +3391,12 @@ fn authorize_governance(
         ),
         DecodedRoomScopedControlAction::MessageApproved(_) => {
             authorize_message_approved(state, operation)
+        }
+        // P-SPACE-CHECKPOINTS: this fold, the subject model's oracle, does
+        // not recompute checkpoints; it keeps one without effect, as a build
+        // from before them does.
+        DecodedRoomScopedControlAction::GovernanceCheckpoint(_) => {
+            ScopedAuthorization::NoEffect(ScopedRejectReason::UnknownToThisBuild)
         }
         // P-FORWARD-COMPAT slice 4: kept without effect, as the subject
         // model keeps it.
@@ -6769,21 +6775,29 @@ fn lane_standing(
 }
 
 /// `chain`'s anchors as the content index reads them (P-SPACE-AUTHZ): its
-/// admitted `ANCHORED` operations, each anchor holding a loss reaching the
-/// lane when the loss is one of its heads or lies in a head's causal past.
+/// admitted `OPENED` and `ANCHORED` operations naming one, each anchor
+/// holding a loss reaching the lane when the loss is one of its heads or lies
+/// in a head's causal past.
 fn chain_anchors(state: &ScopedSpaceState, chain: &LaneChainId) -> ChainAnchors {
     let mut anchored: Vec<(u64, Vec<RoomOperationId>)> = state
         .admitted
         .values()
         .filter_map(|operation| {
-            let body = &operation.unsigned.id_body;
-            let in_chain = LaneChainId::of(operation) == Some(*chain);
-            let action = in_chain
-                .then(|| decode_room_scoped_writer_anchored(operation).ok())
-                .flatten()?;
-            let mut heads = action.anchor.space.into_inner();
-            heads.extend(action.anchor.channel.into_inner());
-            Some((body.author_seq, heads))
+            if LaneChainId::of(operation) != Some(*chain) {
+                return None;
+            }
+            let anchor = match decode_room_scoped_writer_anchored(operation) {
+                Ok(action) => action.anchor,
+                Err(_) => {
+                    decode_room_scoped_writer_opened(operation)
+                        .ok()?
+                        .ext
+                        .anchor?
+                }
+            };
+            let mut heads = anchor.space.into_inner();
+            heads.extend(anchor.channel.into_inner());
+            Some((operation.unsigned.id_body.author_seq, heads))
         })
         .collect();
     anchored.sort_by_key(|(author_seq, _)| *author_seq);
@@ -6945,7 +6959,10 @@ fn authorize_writer_lane_control(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> ScopedAuthorization {
-    if room_scoped_writer_action_kind(operation) == Ok(RoomScopedWriterActionKind::KEYS_SEALED) {
+    let kind = room_scoped_writer_action_kind(operation);
+    if kind == Ok(RoomScopedWriterActionKind::KEYS_SEALED)
+        || kind == Ok(RoomScopedWriterActionKind::KEYS_SEALED_V2)
+    {
         return authorize_keys_sealed(state, operation);
     }
     // P-SPACE-AUTHZ: an `ANCHORED` needs lane standing alone, as an `OPENED`
@@ -6977,10 +6994,17 @@ fn authorize_keys_sealed(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> ScopedAuthorization {
-    let Ok(action) = decode_room_scoped_writer_keys_sealed(operation) else {
-        return ScopedAuthorization::Reject(
-            ScopedRejectReason::InvalidChannelKeyEpochSealedContext,
-        );
+    // P-KEY-BUNDLE D4: a `KEYS_SEALED_V2` is judged exactly as a `KEYS_SEALED`.
+    let epoch_id = match decode_room_scoped_writer_keys_sealed(operation) {
+        Ok(action) => action.epoch_id,
+        Err(_) => match decode_room_scoped_writer_keys_sealed_v2(operation) {
+            Ok(action) => action.epoch_id,
+            Err(_) => {
+                return ScopedAuthorization::Reject(
+                    ScopedRejectReason::InvalidChannelKeyEpochSealedContext,
+                );
+            }
+        },
     };
     let standing = match content_standing(state, operation) {
         Ok(standing) => standing,
@@ -6989,7 +7013,7 @@ fn authorize_keys_sealed(
     let Some(channel_id) = operation.unsigned.id_body.scope.channel_id else {
         return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
     };
-    if let Err(verdict) = channel_key_epoch_standing(state, channel_id, action.epoch_id) {
+    if let Err(verdict) = channel_key_epoch_standing(state, channel_id, epoch_id) {
         return verdict;
     }
     standing
@@ -8044,6 +8068,7 @@ fn apply_admitted_governance(
         DecodedRoomScopedControlAction::WordFilterSet(_)
         | DecodedRoomScopedControlAction::WordFilterEntriesSet(_)
         | DecodedRoomScopedControlAction::MessageApproved(_)
+        | DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
         | DecodedRoomScopedControlAction::Unknown(_) => {}
     }
 }

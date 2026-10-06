@@ -7,7 +7,7 @@ import type { CommandGroup, CommandIntent, CommandRecent, CommandResult } from "
 
 function space(spaceId: string, overrides: Partial<ScopedSpaceSummary> = {}): ScopedSpaceSummary {
   return { spaceId, name: spaceId, ownerAccountId: null, isOwner: false, isMember: true,
-    permissions: [], isAdmin: false, channelCount: 0, avatar: null, archived: false, ...overrides };
+    permissions: [], isAdmin: false, channelCount: 0, avatar: null, archived: false, updateRequired: false, ...overrides };
 }
 function dashboard(spaceId: string, lastActivityMs: number | null): ScopedSpaceDashboard {
   return { spaceId, lastActivityMs, memberCount: 1, onlineCount: null, unreadCount: 0,
@@ -41,7 +41,7 @@ describe("empty command suggestions", () => {
 
   it("cannot resurrect archived, nonmember or dashboard-only identities, and retains partial facts", () => {
     const partial = { ...dashboard("partial", 30), mentionsPartial: true };
-    expect(commandSpaceSuggestionOrder([space("archived", { archived: true }), space("left", { isMember: false }),
+    expect(commandSpaceSuggestionOrder([space("archived", { archived: true, updateRequired: false }), space("left", { isMember: false }),
       space("missing"), space("partial")], [dashboard("archived", 100), dashboard("left", 90),
       dashboard("dashboard-only", 80), partial], [], "en-US")).toEqual(["partial", "missing"]);
     expect(ids(emptyCommandGroups([spaceResult("missing")], ["dashboard-only", "partial", "missing"], [])))

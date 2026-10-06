@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { getContactPresence } from "../../bridge/contactPresenceBridge";
+import { listenForInvalidations, type AppInvalidatedEvent } from "../../bridge/stateEvents";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { currentSessions, useCurrentSession, type CurrentSession } from "../../state/session/currentSession";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -19,16 +20,24 @@ function entryFor(session: CurrentSession) {
       return () => { account(); identity(); };
     },
   });
-  let users = 0, timer: ReturnType<typeof setInterval> | null = null;
-  const visible = () => {
-    if (timer !== null) clearInterval(timer); timer = null;
-    if (document.visibilityState !== "hidden") { void query.refresh(); timer = setInterval(() => void query.refresh(), 5_000); }
+  // P-PRESENCE-SCALE: read again on each presence change the backend publishes (a `spacePresence`
+  // invalidation of any Space, a full one) and when the window shows again; nothing polls.
+  let users = 0, unlisten: Promise<() => void> | null = null;
+  const visible = () => { if (document.visibilityState !== "hidden") void query.refresh(); };
+  const changed = (event: AppInvalidatedEvent) => {
+    if (event.accountId !== session.accountId) return;
+    if (event.full || event.scopes.some((scope) => scope.kind === "spacePresence")) visible();
   };
   return { query, unused: () => users === 0, hold() {
-    if (++users === 1) { query.start(); visible(); document.addEventListener("visibilitychange", visible); }
+    if (++users === 1) {
+      query.start(); visible(); document.addEventListener("visibilitychange", visible);
+      unlisten = listenForInvalidations(changed);
+      // Without the event channel (a test, a preview) presence is read as the lane starts.
+      void unlisten.catch(() => undefined);
+    }
     return () => { if (--users === 0) {
-      if (timer !== null) clearInterval(timer); timer = null;
       document.removeEventListener("visibilitychange", visible); query.stop();
+      void unlisten?.then((stop) => stop(), () => undefined); unlisten = null;
     } };
   } };
 }

@@ -21,4 +21,6 @@ pub(crate) use repository::{
 };
 
 #[cfg(test)]
+mod idle_tests;
+#[cfg(test)]
 mod replay_tests;

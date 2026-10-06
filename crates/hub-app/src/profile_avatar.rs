@@ -1,16 +1,14 @@
 //! Test round 1, T9: the small profile photo (`hub_core::profile_avatar`) of
-//! any account this device knows, from what it already holds -- nothing is
-//! fetched:
+//! the local account and its accepted contacts, from what this device
+//! already holds -- nothing is fetched:
 //!
 //! - the local account's, from its own profile;
 //! - an accepted contact's, from the profile card it sent
-//!   (`crate::profile_publication`);
-//! - a fellow member's of a Space, from its member card
-//!   (`crate::scoped_room`'s member profiles).
+//!   (`crate::profile_publication`).
 //!
-//! A contact that shares a Space is known by both cards; the newer profile
-//! revision wins, so a photo removed reads as removed wherever the removal
-//! arrived first. Bytes that are no small avatar read as none.
+//! A fellow member's photo in a Space is read per Space, from the content
+//! store (`crate::ScopedRoomUseCases::member_photo`, P-PRESENCE-SCALE
+//! section 3). Bytes that are no small avatar read as none.
 
 use std::sync::Arc;
 
@@ -44,24 +42,14 @@ impl HubApp {
         let accepted = view.contacts.as_slice().iter().any(|contact| {
             contact.peer_account == account_id && contact.state == ContactState::ACCEPTED
         });
-        // The newest profile revision known, with its photo or none.
-        let mut newest: Option<(u64, Option<ProfileSmallAvatar>)> = None;
-        if accepted
-            && let Some(snapshot) = self
-                .store()
-                .profile_cache()
-                .get(local_account, account_id)?
-        {
-            let card = &snapshot.card().unsigned;
-            newest = Some((card.profile_revision, card.small_avatar.clone()));
+        if !accepted {
+            return Ok(None);
         }
-        if let Some((revision, avatar)) = self.scoped_rooms().member_avatar(account_id)
-            && newest.as_ref().is_none_or(|(known, _)| revision > *known)
-        {
-            newest = Some((revision, avatar));
-        }
-        Ok(newest
-            .and_then(|(_, avatar)| avatar)
+        Ok(self
+            .store()
+            .profile_cache()
+            .get(local_account, account_id)?
+            .and_then(|snapshot| snapshot.card().unsigned.small_avatar.clone())
             .filter(is_small_avatar))
     }
 }

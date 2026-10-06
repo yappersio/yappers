@@ -171,6 +171,8 @@ export const onboardingMessages = {
         return "Pairing timed out";
       case "source_unavailable":
         return "Other device not found";
+      case "device_limit":
+        return "Your account has its most devices";
       case "interrupted":
         return "Pairing was interrupted";
       case "failed":
@@ -183,6 +185,8 @@ export const onboardingMessages = {
         return "Try again with a new code.";
       case "source_unavailable":
         return "Keep a device with your account online and try again.";
+      case "device_limit":
+        return "Remove a device on one of your other devices, then try again.";
       case "interrupted":
         return "The connection was lost. You can start again safely.";
       case "failed":

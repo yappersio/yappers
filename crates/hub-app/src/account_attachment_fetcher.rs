@@ -23,7 +23,7 @@ use crate::dm_attachments::{
 use crate::scoped_attachment_fetch::{
     ScopedAttachmentFetchError, ScopedAttachmentFetchGuards, ScopedAttachmentFetchOutcome,
     ScopedSpaceAvatarFetchError, ScopedSpaceAvatarFetchOutcome, fetch_scoped_attachment_ciphertext,
-    fetch_scoped_space_avatar_ciphertext,
+    fetch_scoped_member_photo_ciphertext, fetch_scoped_space_avatar_ciphertext,
 };
 use crate::scoped_room::ScopedRoomSessionClient;
 use crate::{AttachmentFetchIntent, HubApp};
@@ -121,6 +121,31 @@ impl AccountAttachmentFetcher {
             &self.sessions,
             &self.guards,
             room_id,
+        )
+        .await
+    }
+
+    /// P-PRESENCE-SCALE section 3: downloads the photo the member
+    /// `account_id` shows in `room_id`, so
+    /// [`crate::ScopedRoomUseCases::member_photo`] reads it. Needs no
+    /// signing device: the photo's hash comes from the member's card.
+    pub async fn fetch_scoped_member_photo(
+        &self,
+        room_id: RoomId,
+        account_id: AccountId,
+    ) -> Result<(), ScopedSpaceAvatarFetchError> {
+        let blobs = self
+            .blobs
+            .as_ref()
+            .ok_or(ScopedSpaceAvatarFetchError::ContentUnavailable)?;
+        fetch_scoped_member_photo_ciphertext(
+            Arc::clone(&self.app),
+            &self.endpoint,
+            blobs,
+            &self.sessions,
+            &self.guards,
+            room_id,
+            account_id,
         )
         .await
     }

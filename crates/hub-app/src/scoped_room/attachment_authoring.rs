@@ -108,6 +108,7 @@ use hub_core::{
 };
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::FilesystemBlobStore;
+use hub_room::LaneChainId;
 use hub_store::{
     ContentSourceFile, PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind,
     RoomScopedAdmissionObject,
@@ -498,6 +499,19 @@ impl ScopedRoomUseCases {
                 channel_id,
             });
         }
+        self.anchor_lane(
+            device,
+            &local_authority,
+            &context_state,
+            LaneChainId {
+                channel_id,
+                account_id,
+                membership,
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+            },
+            now_ms,
+        )?;
         let epoch_key = self
             .resolve_channel_epoch_key(room_id, channel_id, device, epoch_id)?
             .ok_or(ScopedRoomError::ChannelEpochKeyUnavailable {

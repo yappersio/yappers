@@ -70,7 +70,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 163] = [
+const EXPECTED_TABLES: [&str; 175] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -95,11 +95,13 @@ const EXPECTED_TABLES: [&str; 163] = [
     "room_scoped_last_seen",
     "room_scoped_room_origin",
     "room_scoped_member_profiles",
+    "room_scoped_member_names",
     "profile_card_publications",
     "meta",
     "local_source_log",
     "local_source_heads",
     "local_source_usage",
+    "local_source_prune_cursors",
     "governance",
     "governance_frontier",
     "governance_referenced",
@@ -115,6 +117,7 @@ const EXPECTED_TABLES: [&str; 163] = [
     "outbox_usage",
     "outbox_attempts",
     "outbox_terminal_index",
+    "outbox_pending_routes",
     "packet_allocators",
     "packet_nonces",
     "packet_sequences",
@@ -171,9 +174,11 @@ const EXPECTED_TABLES: [&str; 163] = [
     "peer_governance_directory_usage",
     "peer_governance_room_recency",
     "hub_card_current",
-    "content_transfers",
     "content_pins",
     "content_leases",
+    "content_pin_usage",
+    "content_lease_contents",
+    "content_lease_expiries",
     "content_quarantines",
     "content_provider_books",
     "content_resource_policy",
@@ -214,6 +219,9 @@ const EXPECTED_TABLES: [&str; 163] = [
     "room_scoped_epoch_content",
     "room_scoped_key_grants",
     "room_scoped_seal_recipients",
+    "room_scoped_key_history_grants",
+    "room_scoped_key_parts",
+    "room_scoped_key_bundles",
     "room_scoped_fingerprints",
     "room_scoped_scope_revision",
     "room_scoped_fallout",
@@ -234,11 +242,15 @@ const EXPECTED_TABLES: [&str; 163] = [
     "room_scoped_gov_frontiers",
     "room_scoped_gov_chains",
     "room_scoped_lane_anchors",
+    "room_scoped_mentions",
+    "room_scoped_unread_counters",
+    "room_scoped_gov_checkpoints",
+    "room_scoped_gov_attestations",
 ];
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 84);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 91);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);

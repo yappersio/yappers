@@ -48,7 +48,9 @@ mod tests {
     use hub_core::{
         domains::SignatureDomain,
         ids::{AccountId, DeviceId, RoomId},
-        presence_state::{PresenceFlags, PresenceIncarnation, PresenceStateUnsigned},
+        presence_state::{
+            PresenceFlags, PresenceIncarnation, PresenceStateExt, PresenceStateUnsigned,
+        },
         wire::WireVersion,
     };
     use zeroize::Zeroizing;
@@ -82,6 +84,7 @@ mod tests {
             sequence: 7,
             flags: PresenceFlags::NONE,
             created_at_ms: 1_790_000_000_000,
+            ext: PresenceStateExt::default(),
         }
     }
 
@@ -92,42 +95,49 @@ mod tests {
         let public_key = author.signing_key().public_key();
         verify_presence_state_signature(public_key, &signed).unwrap();
 
-        let base = signed.unsigned;
+        let base = signed.unsigned.clone();
         for unsigned in [
             PresenceStateUnsigned {
                 room_id: RoomId::from_bytes([0x31; 32]),
-                ..base
+                ..base.clone()
             },
             PresenceStateUnsigned {
                 account_id: AccountId::from_bytes([0x33; 32]),
-                ..base
+                ..base.clone()
             },
             PresenceStateUnsigned {
                 device_id: DeviceId::from_bytes([0x34; 32]),
-                ..base
+                ..base.clone()
             },
             PresenceStateUnsigned {
                 device_generation: 2,
-                ..base
+                ..base.clone()
             },
             PresenceStateUnsigned {
                 incarnation: PresenceIncarnation::from_bytes([0x35; 16]),
-                ..base
+                ..base.clone()
             },
             PresenceStateUnsigned {
                 sequence: 8,
-                ..base
+                ..base.clone()
             },
             PresenceStateUnsigned {
                 flags: PresenceFlags::OFFLINE,
-                ..base
+                ..base.clone()
             },
             PresenceStateUnsigned {
                 created_at_ms: base.created_at_ms + 1,
-                ..base
+                ..base.clone()
+            },
+            PresenceStateUnsigned {
+                ext: PresenceStateExt {
+                    renewal_ms: Some(120_000),
+                    ..PresenceStateExt::default()
+                },
+                ..base.clone()
             },
         ] {
-            let mut changed = signed;
+            let mut changed = signed.clone();
             changed.unsigned = unsigned;
             assert!(matches!(
                 verify_presence_state_signature(public_key, &changed),

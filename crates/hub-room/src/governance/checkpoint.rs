@@ -1,0 +1,385 @@
+//! A governance checkpoint recomputed (P-SPACE-CHECKPOINTS section 2): what
+//! a checkpoint written at a set of heads commits to, from the records of
+//! its scope in their causal past alone.
+//!
+//! - **Covered**: the heads' causal past in the scope. Each chain's records
+//!   there run from its first, so the covered frontier is every chain with
+//!   its highest covered sequence, and "is R covered" is `R.seq <=
+//!   covered[R.chain]`.
+//! - **State**: the current-state rows of the governance those records make
+//!   alone, judged with no record future-dated, so every device holding them
+//!   computes the same rows whatever else it holds or when.
+//! - **Stubs**: of the covered records, those a device may prune (D4): a
+//!   setting, a role update or a mailbox route some other covered record of
+//!   each subject it writes had seen. Each stub keeps its id, chain and
+//!   sequence and the newest losses in its causal past, which answer "is a
+//!   loss in this pruned head's past" once it is gone (section 5).
+//!
+//! The recomputation builds an evaluator of the covered records: O(covered
+//! records), once per checkpoint, kept with its record ([`super::graph`]).
+//! The checkpoints it holds are judged without recomputing their own.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use hub_core::{
+    governance_checkpoint::{CheckpointEntry, CheckpointList, checkpoint_pages, checkpoint_root},
+    ids::RoomOperationId,
+    limits::{GOVERNANCE_CHECKPOINT_DUE_BYTES, GOVERNANCE_CHECKPOINT_DUE_RECORDS},
+    room_scope::RoomScopeIdBody,
+    room_scoped_control::{
+        DecodedRoomScopedControlAction as Action, RoomGovernanceCheckpointAction,
+    },
+    room_scoped_governance::{SpaceField, SubjectKey},
+};
+
+use super::{
+    GovernanceEvaluator, GovernanceInput,
+    graph::{Frontier, Graph, NodeId, Watch},
+    rules::Ctx,
+    subject::{SubjectId, is_loss},
+};
+
+/// The tags of the covered and stub entries.
+const COVERED_CHAIN: u8 = 1;
+const STUB: u8 = 1;
+
+/// What a checkpoint at one position commits to, recomputed, and how much
+/// it covers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckpointDigest {
+    /// How many covered records, and how many bytes of their bodies: what
+    /// says whether a checkpoint is due.
+    pub covered_records: u64,
+    pub covered_bytes: u64,
+    pub covered_chains: u32,
+    pub covered_root: [u8; 32],
+    pub state_rows: u32,
+    pub state_root: [u8; 32],
+    pub stub_count: u32,
+    pub stub_root: [u8; 32],
+}
+
+/// A digest's stored length: two counters, then three commitments.
+const DIGEST_BYTES: usize = 8 + 8 + 3 * (4 + 32);
+
+impl CheckpointDigest {
+    /// The digest as the governance checkpoints table stores it.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(DIGEST_BYTES);
+        bytes.extend_from_slice(&self.covered_records.to_be_bytes());
+        bytes.extend_from_slice(&self.covered_bytes.to_be_bytes());
+        for (count, root) in [
+            (self.covered_chains, &self.covered_root),
+            (self.state_rows, &self.state_root),
+            (self.stub_count, &self.stub_root),
+        ] {
+            bytes.extend_from_slice(&count.to_be_bytes());
+            bytes.extend_from_slice(root);
+        }
+        bytes
+    }
+
+    /// A stored digest; `None` for bytes that are not one.
+    #[must_use]
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != DIGEST_BYTES {
+            return None;
+        }
+        let u64_at = |at: usize| Some(u64::from_be_bytes(bytes.get(at..at + 8)?.try_into().ok()?));
+        let u32_at = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+        let root_at = |at: usize| -> Option<[u8; 32]> { bytes.get(at..at + 32)?.try_into().ok() };
+        Some(Self {
+            covered_records: u64_at(0)?,
+            covered_bytes: u64_at(8)?,
+            covered_chains: u32_at(16)?,
+            covered_root: root_at(20)?,
+            state_rows: u32_at(52)?,
+            state_root: root_at(56)?,
+            stub_count: u32_at(88)?,
+            stub_root: root_at(92)?,
+        })
+    }
+
+    /// Whether `checkpoint` commits to exactly this.
+    #[must_use]
+    pub fn matches(&self, checkpoint: &RoomGovernanceCheckpointAction) -> bool {
+        checkpoint.covered_chains == self.covered_chains
+            && checkpoint.covered_root == self.covered_root
+            && checkpoint.state_rows == self.state_rows
+            && checkpoint.state_root == self.state_root
+            && checkpoint.stub_count == self.stub_count
+            && checkpoint.stub_root == self.stub_root
+    }
+}
+
+/// Every record of `scope` in the causal past of `roots`, `roots` included
+/// when `with_roots`.
+fn covered(graph: &Graph, roots: &[NodeId], with_roots: bool) -> BTreeSet<NodeId> {
+    let mut covered = BTreeSet::new();
+    let mut stack: Vec<NodeId> = if with_roots {
+        roots.to_vec()
+    } else {
+        roots
+            .iter()
+            .flat_map(|root| graph.walk_edges(*root))
+            .collect()
+    };
+    while let Some(node) = stack.pop() {
+        if covered.insert(node) {
+            stack.extend(graph.walk_edges(node));
+        }
+    }
+    covered
+}
+
+/// The checkpoint record `node`'s digest: its causal past in its scope.
+pub(super) fn of_record(graph: &Graph, node: NodeId) -> &CheckpointDigest {
+    graph.nodes[node].digest.get_or_init(|| {
+        let record = &graph.nodes[node];
+        let covered = covered(graph, &[node], false);
+        digest(graph, record.body().scope, &covered)
+    })
+}
+
+/// The digest of a checkpoint written in `scope` with `heads`, the stored
+/// records it would name as parents: what an author commits to.
+fn at_heads(graph: &Graph, scope: RoomScopeIdBody, heads: &[NodeId]) -> CheckpointDigest {
+    let roots: Vec<NodeId> = heads
+        .iter()
+        .copied()
+        .filter(|head| graph.nodes[*head].body().scope == scope)
+        .collect();
+    let covered = covered(graph, &roots, true);
+    digest(graph, scope, &covered)
+}
+
+fn digest(graph: &Graph, scope: RoomScopeIdBody, covered: &BTreeSet<NodeId>) -> CheckpointDigest {
+    let mut tops: BTreeMap<usize, u64> = BTreeMap::new();
+    let mut covered_bytes = 0_u64;
+    for node in covered {
+        let record = &graph.nodes[*node];
+        let top = tops.entry(record.chain).or_default();
+        *top = (*top).max(record.seq());
+        let length = record.body().operation_body.as_slice().len();
+        covered_bytes = covered_bytes.saturating_add(u64::try_from(length).unwrap_or(u64::MAX));
+    }
+    let covered_entries: Vec<Vec<u8>> = tops
+        .iter()
+        .map(|(chain, top)| {
+            CheckpointEntry::new(COVERED_CHAIN)
+                .id(graph.chains[*chain].chain_ref.as_bytes())
+                .u64(*top)
+                .into_bytes()
+        })
+        .collect();
+
+    let mut evaluator = GovernanceEvaluator::new(scope.room_id, u64::MAX);
+    evaluator.graph.nested = true;
+    evaluator.insert(
+        covered
+            .iter()
+            .map(|node| GovernanceInput {
+                operation: Arc::clone(&graph.nodes[*node].operation),
+                header: graph.nodes[*node].header.clone(),
+            })
+            .collect(),
+    );
+    let state_entries = evaluator.state().checkpoint_entries();
+    let stub_entries = stubs(&evaluator.graph, &evaluator);
+
+    let (covered_chains, covered_root) = commit(CheckpointList::Covered, covered_entries);
+    let (state_rows, state_root) = commit(CheckpointList::State, state_entries);
+    let (stub_count, stub_root) = commit(CheckpointList::Stubs, stub_entries);
+    CheckpointDigest {
+        covered_records: u64::try_from(covered.len()).unwrap_or(u64::MAX),
+        covered_bytes,
+        covered_chains,
+        covered_root,
+        state_rows,
+        state_root,
+        stub_count,
+        stub_root,
+    }
+}
+
+/// A list's entry count and root.
+fn commit(list: CheckpointList, entries: Vec<Vec<u8>>) -> (u32, [u8; 32]) {
+    let count = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+    (count, checkpoint_root(list, &checkpoint_pages(entries)))
+}
+
+/// Whether a covered record is one a device may prune once superseded: a
+/// setting, a role update or a mailbox route. Everything a verdict on kept
+/// content may still need -- incarnations, denials, losses and their
+/// statements, grants, roles' definitions, invites, the genesis and the
+/// chain of ownership -- is kept whole.
+fn replaceable(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::SpaceUpdated(_)
+            | Action::SpaceAvatarSet(_)
+            | Action::SpaceJoinPolicySet(_)
+            | Action::SpaceHistoryPolicySet(_)
+            | Action::CategoryUpdated(_)
+            | Action::ChannelUpdated(_)
+            | Action::ChannelPlacementSet(_)
+            | Action::WordFilterSet(_)
+            | Action::WordFilterEntriesSet(_)
+            | Action::RoleUpdated(_)
+            | Action::SpaceMailboxRoute(_)
+    )
+}
+
+/// The stubs of the records of `graph`, the covered set, that a device may
+/// prune: replaceable and, in every subject it writes, seen by another
+/// record of that subject. Each keeps its id, chain, sequence and the
+/// newest losses in its causal past.
+fn stubs(graph: &Graph, evaluator: &GovernanceEvaluator) -> Vec<Vec<u8>> {
+    let ctx = Ctx::new(graph, &evaluator.cuts, u64::MAX);
+    let losses = newest_losses(graph);
+    let mut entries = Vec::new();
+    for (node, record) in graph.nodes.iter().enumerate() {
+        if record.removed || !replaceable(&record.action) {
+            continue;
+        }
+        let superseded = record.header.writes.as_slice().iter().all(|write| {
+            let subject = SubjectId::of(&write.subject);
+            ctx.subject(subject)
+                .iter()
+                .any(|other| ctx.dominates(*other, subject, node))
+        });
+        if !superseded {
+            continue;
+        }
+        let newest: Vec<RoomOperationId> = losses
+            .get(&node)
+            .into_iter()
+            .flatten()
+            .map(|loss| graph.nodes[*loss].id())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        entries.push(
+            CheckpointEntry::new(STUB)
+                .id(record.id().as_bytes())
+                .id(graph.chains[record.chain].chain_ref.as_bytes())
+                .u64(record.seq())
+                .ids(newest.iter())
+                .into_bytes(),
+        );
+    }
+    entries
+}
+
+/// Each record's newest losses seen (P-SPACE-CHECKPOINTS section 1): the
+/// losses of its scope in its causal past, itself included if it is one,
+/// that no other of them has in its own past. Built in dependency order,
+/// each from its parents'.
+fn newest_losses(graph: &Graph) -> BTreeMap<NodeId, Vec<NodeId>> {
+    let mut order: Vec<NodeId> = (0..graph.nodes.len())
+        .filter(|node| !graph.nodes[*node].removed)
+        .collect();
+    order.sort_by_key(|node| (graph.nodes[*node].depth, *node));
+    let mut newest: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+    for node in order {
+        let mut seen: BTreeSet<NodeId> = graph
+            .walk_edges(node)
+            .flat_map(|parent| newest.get(&parent).cloned().unwrap_or_default())
+            .collect();
+        if is_loss(&graph.nodes[node].action) {
+            seen.insert(node);
+        }
+        let candidates: Vec<NodeId> = seen.iter().copied().collect();
+        let maximal: Vec<NodeId> = candidates
+            .iter()
+            .copied()
+            .filter(|loss| {
+                !candidates
+                    .iter()
+                    .any(|other| other != loss && graph.in_past(*other, *loss))
+            })
+            .collect();
+        newest.insert(node, maximal);
+    }
+    newest
+}
+
+impl GovernanceEvaluator {
+    /// What a checkpoint written now in `scope`, naming `heads` -- the scope's
+    /// current heads -- as its parents, commits to (P-SPACE-CHECKPOINTS
+    /// section 3): `None` when a head is not stored here.
+    #[must_use]
+    pub fn checkpoint_digest_at(
+        &self,
+        scope: RoomScopeIdBody,
+        heads: &[RoomOperationId],
+    ) -> Option<CheckpointDigest> {
+        let nodes: Vec<NodeId> = heads
+            .iter()
+            .map(|head| self.graph.get(*head))
+            .collect::<Option<_>>()?;
+        Some(at_heads(&self.graph, scope, &nodes))
+    }
+
+    /// The previous checkpoint a Space checkpoint written now names, when one
+    /// is due (P-SPACE-CHECKPOINTS section 3): `Some(None)` for the Space's
+    /// first, `None` while fewer than `GOVERNANCE_CHECKPOINT_DUE_RECORDS`
+    /// records and `GOVERNANCE_CHECKPOINT_DUE_BYTES` lie above the newest
+    /// effective one. O(1) but for the Space's checkpoints, never a scan of
+    /// its records.
+    #[must_use]
+    pub fn checkpoint_due(&self) -> Option<Option<RoomOperationId>> {
+        let (records, bytes) = self.graph.totals.get(&None).copied().unwrap_or_default();
+        let newest = self.newest_checkpoint();
+        let (base_records, base_bytes) = newest
+            .map(|(_, digest)| (digest.covered_records, digest.covered_bytes))
+            .unwrap_or_default();
+        let due = records.saturating_sub(base_records) >= GOVERNANCE_CHECKPOINT_DUE_RECORDS
+            || bytes.saturating_sub(base_bytes) >= GOVERNANCE_CHECKPOINT_DUE_BYTES;
+        due.then(|| newest.map(|(operation_id, _)| operation_id))
+    }
+
+    /// The Space's newest effective checkpoint and its digest: of those with
+    /// effect, the one covering the most, then the greatest id -- a later
+    /// checkpoint covers all an earlier one does and more.
+    #[must_use]
+    pub fn newest_checkpoint(&self) -> Option<(RoomOperationId, &CheckpointDigest)> {
+        let subject = SubjectId::of(&SubjectKey::SpaceField(SpaceField::Checkpoint));
+        self.graph
+            .bucket(Watch::Subject(subject))
+            .iter()
+            .filter(|node| self.graph.nodes[**node].verdict.is_effective())
+            .filter_map(|node| {
+                let record = &self.graph.nodes[*node];
+                Some((record.id(), record.digest.get()?))
+            })
+            .max_by_key(|(operation_id, digest)| (digest.covered_records, *operation_id))
+    }
+
+    /// The stored checkpoint `operation_id`'s digest, once its judgment
+    /// recomputed it or a load handed it in ([`Self::seed`]): what the
+    /// governance checkpoints table keeps.
+    #[must_use]
+    pub fn checkpoint_digest(&self, operation_id: RoomOperationId) -> Option<&CheckpointDigest> {
+        let node = self.graph.get(operation_id)?;
+        self.graph.nodes[node].digest.get()
+    }
+
+    /// Hands in what this device derived and verified before
+    /// (P-SPACE-CHECKPOINTS slice SC2) -- loss frontiers and checkpoint
+    /// digests, from the governance tables -- so the records inserted next
+    /// take them instead of walking their causal pasts again. A frontier
+    /// that does not resolve against the stored records is derived anew.
+    pub fn seed(
+        &mut self,
+        frontiers: BTreeMap<RoomOperationId, Frontier>,
+        digests: BTreeMap<RoomOperationId, CheckpointDigest>,
+    ) {
+        self.graph.seeded_frontiers.extend(frontiers);
+        self.graph.seeded_digests.extend(digests);
+    }
+}

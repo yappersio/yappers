@@ -4,14 +4,19 @@
 //! a friend request in one click, and since test round 1, T9 its small
 //! profile photo, as on Discord (owner decision, 2026-09-28).
 //!
+//! P-PRESENCE-SCALE section 3: the photo left the card. Its extension region
+//! ([`MemberCardExt`]) names the photo ([`MemberPhoto`]): the BLAKE3 hash of
+//! the small avatar's bytes, which is the blob's own hash, and their length.
+//! A member who shows the photo fetches it as a blob from a member that holds
+//! it, under [`derive_member_photo_content_id`].
+//!
 //! A [`RoomMemberProfileCard`] travels only in
 //! `RoomScopedFrameKind::MemberProfiles` frames on its Space's governance
 //! topic, to peers that read that topic. Its signed `room_id` is a privacy
 //! audience and replay boundary: a card issued for one Space is invalid in
 //! every other one. It never carries the account profile's about or status,
-//! which stay with accepted contacts (`crate::profile_card`). Its avatar is
-//! the account profile's own, and must be a small avatar
-//! (`crate::profile_avatar`).
+//! which stay with accepted contacts (`crate::profile_card`). Its photo is
+//! the account profile's own small avatar (`crate::profile_avatar`).
 //!
 //! A receiver keeps a card only after checking its device signature against
 //! the exact accepted manifest it names
@@ -23,17 +28,79 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    codec::{CanonicalBody, CanonicalShapeError, CanonicalWireError, private},
-    domain::{ProfileDisplayName, ProfileSmallAvatar},
-    ids::{AccountId, DeviceId, ManifestId, RoomId, RoomScopeId},
-    limits::{ROOM_MEMBER_PROFILE_CARD_BYTES, ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES},
-    profile_avatar::inspect_small_avatar,
+    codec::{
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, extensions,
+        private,
+    },
+    domain::ProfileDisplayName,
+    ids::{AccountId, CiphertextBlobHash, ContentId, DeviceId, ManifestId, RoomId, RoomScopeId},
+    limits::{
+        MAX_EXTENSION_ENTRIES, PROFILE_SMALL_AVATAR_BYTES, ROOM_MEMBER_PROFILE_CARD_BYTES,
+        ROOM_MEMBER_PROFILE_CARD_EXTENSION_BYTES, ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES,
+    },
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
 };
 
+/// The BLAKE3 derive-key context of a member photo's content id.
+const MEMBER_PHOTO_CONTENT_ID_CONTEXT: &str = "hub.member-photo-content-id.v1";
+
+/// P-PRESENCE-SCALE section 3: a member's photo as its card names it. The
+/// photo travels as a blob of the small avatar's own bytes, unencrypted and
+/// only to members, so `hash` is the blob's hash: the BLAKE3 hash of those
+/// bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct MemberPhoto {
+    pub hash: CiphertextBlobHash,
+    /// The length of the photo's bytes, 1 to `PROFILE_SMALL_AVATAR_BYTES`.
+    pub bytes: u32,
+}
+
+impl MemberPhoto {
+    /// The photo `encoded` makes: its BLAKE3 hash and length. `None` when it
+    /// is empty or longer than a small avatar.
+    #[must_use]
+    pub fn of(encoded: &[u8]) -> Option<Self> {
+        if encoded.is_empty() || encoded.len() > PROFILE_SMALL_AVATAR_BYTES {
+            return None;
+        }
+        Some(Self {
+            hash: CiphertextBlobHash::from_bytes(*blake3::hash(encoded).as_bytes()),
+            bytes: u32::try_from(encoded.len()).ok()?,
+        })
+    }
+
+    fn is_valid(&self) -> bool {
+        !all_zero(self.hash.as_bytes())
+            && self.bytes != 0
+            && usize::try_from(self.bytes).is_ok_and(|bytes| bytes <= PROFILE_SMALL_AVATAR_BYTES)
+    }
+}
+
+/// P-PRESENCE-SCALE section 3: the content id `account_id`'s photo `photo` is
+/// kept and served under, whatever Space shows it.
+#[must_use]
+pub fn derive_member_photo_content_id(account_id: AccountId, photo: &MemberPhoto) -> ContentId {
+    let mut transcript = [0_u8; 64];
+    transcript[..32].copy_from_slice(account_id.as_bytes());
+    transcript[32..].copy_from_slice(photo.hash.as_bytes());
+    ContentId::from_bytes(blake3::derive_key(
+        MEMBER_PHOTO_CONTENT_ID_CONTEXT,
+        &transcript,
+    ))
+}
+
+extensions! {
+    /// A member card's extension region (P-PRESENCE-SCALE section 3). Every field is ignorable.
+    pub struct MemberCardExt {
+        /// The member's small profile photo, when it shows one.
+        2 => photo: MemberPhoto,
+    }
+}
+
 /// What a member's device signs: who it is, in which Space, under which
-/// manifest, and the display name and photo of which profile revision.
+/// manifest, the display name of which profile revision, and last its
+/// extension region, which names the photo.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomMemberProfileCardUnsigned {
     pub version: WireVersion,
@@ -52,9 +119,7 @@ pub struct RoomMemberProfileCardUnsigned {
     /// Plan slice FF1: the member's personal short friend code, when it has
     /// one: the code other members resolve to send it a friend request.
     pub friend_code: Option<MemberFriendCode>,
-    /// Test round 1, T9: the profile revision's small avatar, when it has
-    /// one.
-    pub small_avatar: Option<ProfileSmallAvatar>,
+    pub ext: MemberCardExt,
 }
 
 /// Plan slice FF1: a personal short friend code as a member card carries
@@ -117,12 +182,15 @@ impl RoomMemberProfileCardUnsigned {
         if self.friend_code.is_some_and(|code| !code.is_valid()) {
             return Err(RoomMemberProfileCardShapeError::InvalidFriendCode);
         }
-        if self
-            .small_avatar
-            .as_ref()
-            .is_some_and(|avatar| inspect_small_avatar(avatar.as_slice()).is_err())
+        if self.ext.photo.is_some_and(|photo| !photo.is_valid()) {
+            return Err(RoomMemberProfileCardShapeError::InvalidPhoto);
+        }
+        // Checked here too, so a card inside a signed one or a frame keeps
+        // the bound its own body has.
+        if self.ext.encoded_len() > ROOM_MEMBER_PROFILE_CARD_EXTENSION_BYTES
+            || self.ext.entries() > MAX_EXTENSION_ENTRIES
         {
-            return Err(RoomMemberProfileCardShapeError::InvalidAvatar);
+            return Err(RoomMemberProfileCardShapeError::ExtensionTooLarge);
         }
         Ok(())
     }
@@ -171,6 +239,11 @@ impl private::Sealed for RoomMemberProfileCardUnsigned {}
 impl CanonicalBody for RoomMemberProfileCardUnsigned {
     const BODY_NAME: &'static str = "room-member-profile-card-unsigned-v1";
     const MAX_BODY_BYTES: usize = ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES;
+    const MAX_EXTENSION_BYTES: usize = ROOM_MEMBER_PROFILE_CARD_EXTENSION_BYTES;
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         RoomMemberProfileCardUnsigned::validate_shape(self)
@@ -210,9 +283,11 @@ pub enum RoomMemberProfileCardShapeError {
     /// Plan slice FF1.
     #[error("room member profile card friend code must be ten code characters")]
     InvalidFriendCode,
-    /// Test round 1, T9.
-    #[error("room member profile card avatar must be a small avatar")]
-    InvalidAvatar,
+    /// P-PRESENCE-SCALE section 3.
+    #[error("room member profile card photo must name a nonzero hash and 1 to 55,138 bytes")]
+    InvalidPhoto,
+    #[error("room member profile card extension region is over its caps")]
+    ExtensionTooLarge,
     #[error("room member profile card device signature must not be zero")]
     ZeroSignature,
 }

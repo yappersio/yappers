@@ -166,6 +166,8 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
         return "Eşleştirme zaman aşımına uğradı";
       case "source_unavailable":
         return "Diğer cihaz bulunamadı";
+      case "device_limit":
+        return "Hesabın en fazla cihaza ulaştı";
       case "interrupted":
         return "Eşleştirme kesintiye uğradı";
       case "failed":
@@ -178,6 +180,8 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
         return "Yeni bir kodla tekrar dene.";
       case "source_unavailable":
         return "Hesabının açık olduğu bir cihazı çevrimiçi tut ve tekrar dene.";
+      case "device_limit":
+        return "Diğer cihazlarından birinde bir cihazı kaldır, sonra tekrar dene.";
       case "interrupted":
         return "Bağlantı kesildi. Güvenle yeniden başlayabilirsin.";
       case "failed":

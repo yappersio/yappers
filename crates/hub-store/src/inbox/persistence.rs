@@ -29,9 +29,22 @@ use super::{
     },
 };
 
+#[cfg(test)]
+thread_local! {
+    static DURABLE_WRITES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Test-only: how many durable inbox write transactions this thread began.
+#[cfg(test)]
+pub(super) fn durable_writes_for_test() -> u64 {
+    DURABLE_WRITES.get()
+}
+
 pub(super) fn durable_write(
     database: &redb::Database,
 ) -> Result<redb::WriteTransaction, InboxStoreError> {
+    #[cfg(test)]
+    DURABLE_WRITES.set(DURABLE_WRITES.get() + 1);
     let mut write = database.begin_write().map_err(StoreError::from)?;
     write
         .set_durability(redb::Durability::Immediate)

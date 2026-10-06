@@ -1,5 +1,7 @@
 //! Versioned account-domain operation bodies carried by signed device operations.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -8,12 +10,15 @@ use crate::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
         decode_canonical_body, private,
     },
-    ids::{AccountId, FriendRequestId, IrohEndpointId, OperationId, RoomId, RoomOperationId},
+    ids::{
+        AccountId, DeviceId, FriendRequestId, IrohEndpointId, OperationId, RoomId, RoomOperationId,
+    },
     limits::{
-        ABOUT_STATUS_BYTES, ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS,
-        DISPLAY_NAME_BYTES, PROFILE_BANNER_KEY_BYTES, PROFILE_EXTENSION_BYTES,
-        PROFILE_SMALL_AVATAR_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES, SMALL_EXTENSION_BYTES,
-        SPACE_DIRECTORY_BOOTSTRAP_HINTS, SPACE_DIRECTORY_JOINED_BYTES, SPACE_DIRECTORY_LEFT_BYTES,
+        ABOUT_STATUS_BYTES, ACCOUNT_CHECKPOINT_BYTES, ACCOUNT_CHECKPOINT_COVERED_HEADS,
+        ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS, DISPLAY_NAME_BYTES,
+        PROFILE_BANNER_KEY_BYTES, PROFILE_EXTENSION_BYTES, PROFILE_SMALL_AVATAR_BYTES,
+        SIGNED_OP_DOMAIN_PAYLOAD_BYTES, SMALL_EXTENSION_BYTES, SPACE_DIRECTORY_BOOTSTRAP_HINTS,
+        SPACE_DIRECTORY_JOINED_BYTES, SPACE_DIRECTORY_LEFT_BYTES,
     },
     wire::{AccountOperationKind, SpaceDirectoryLeftReason, WireVersion},
 };
@@ -23,6 +28,9 @@ pub type AccountOperationBody = BoundedBytes<ACCOUNT_OPERATION_BODY_BYTES>;
 pub type ProfileDisplayName = BoundedString<DISPLAY_NAME_BYTES>;
 pub type ProfileText = BoundedString<ABOUT_STATUS_BYTES>;
 pub type ProfileSmallAvatar = BoundedBytes<PROFILE_SMALL_AVATAR_BYTES>;
+/// The source selectors one account checkpoint covers, strictly sorted by selector.
+pub type AccountCheckpointCoveredHeads =
+    BoundedVec<AccountCheckpointCoveredHead, ACCOUNT_CHECKPOINT_COVERED_HEADS>;
 
 /// C25: the built-in backdrop a profile shows as its banner, by its catalog key: 1 to
 /// [`PROFILE_BANNER_KEY_BYTES`] bytes of lowercase ASCII letters, digits and hyphens. It names a
@@ -202,6 +210,65 @@ pub struct SpaceDirectoryLeft {
     pub ext: OpaqueExtensions,
 }
 
+/// The head through which an account checkpoint folds one source selector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountCheckpointCoveredHead {
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    pub source_seq: u64,
+    pub operation_id: OperationId,
+}
+
+/// P-ACCOUNT-LOG AL4: a signed fold of the owning account's operations through `covered`.
+///
+/// Every operation at or below a covered head is superseded unless it is one of the current
+/// operations: the ones that still decide state, counted by `current_count` and hashed by
+/// [`derive_account_checkpoint_current_digest`]. A selector `covered` does not list is not
+/// covered. `previous` names the checkpoint this one supersedes; the first has none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountCheckpoint {
+    pub version: WireVersion,
+    pub previous: Option<OperationId>,
+    pub covered: AccountCheckpointCoveredHeads,
+    pub current_count: u64,
+    pub current_digest: [u8; 32],
+    pub ext: OpaqueExtensions,
+}
+
+impl AccountCheckpoint {
+    /// The covered head of `(device_id, device_generation)`, if this checkpoint covers it.
+    #[must_use]
+    pub fn covered_head(
+        &self,
+        device_id: DeviceId,
+        device_generation: u32,
+    ) -> Option<&AccountCheckpointCoveredHead> {
+        self.covered
+            .as_slice()
+            .binary_search_by_key(&(device_id, device_generation), |head| {
+                (head.device_id, head.device_generation)
+            })
+            .ok()
+            .map(|index| &self.covered.as_slice()[index])
+    }
+}
+
+/// The digest an account checkpoint pins its current operations by: BLAKE3 over their ids in
+/// ascending order, then their count.
+#[must_use]
+pub fn derive_account_checkpoint_current_digest(current: &BTreeSet<OperationId>) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.account-checkpoint-current-set.v1");
+    for operation_id in current {
+        hasher.update(operation_id.as_bytes());
+    }
+    hasher.update(
+        &u64::try_from(current.len())
+            .unwrap_or(u64::MAX)
+            .to_be_bytes(),
+    );
+    *hasher.finalize().as_bytes()
+}
+
 impl AccountOperationPayload {
     /// The body must decode as its kind's. A kind this build does not know, or a body it does not
     /// know, leaves the payload unknown.
@@ -229,6 +296,8 @@ impl AccountOperationPayload {
             decode_canonical_body::<SpaceDirectoryJoined>(bytes).map(|_| ())
         } else if self.operation_kind == AccountOperationKind::SPACE_DIRECTORY_LEFT {
             decode_canonical_body::<SpaceDirectoryLeft>(bytes).map(|_| ())
+        } else if self.operation_kind == AccountOperationKind::ACCOUNT_CHECKPOINT {
+            decode_canonical_body::<AccountCheckpoint>(bytes).map(|_| ())
         } else {
             return Err(CanonicalShapeError::unknown(self.operation_kind.code()));
         };
@@ -357,6 +426,43 @@ impl CanonicalBody for SpaceDirectoryLeft {
         if !space_directory_selectors_are_valid(self.room_id, self.membership_operation_id) {
             return Err(CanonicalShapeError::new(
                 "space directory selectors must be nonzero",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl private::Sealed for AccountCheckpoint {}
+impl CanonicalBody for AccountCheckpoint {
+    const BODY_NAME: &'static str = "account-checkpoint-v1";
+    const MAX_BODY_BYTES: usize = ACCOUNT_CHECKPOINT_BYTES + SMALL_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        let covered = self.covered.as_slice();
+        if covered.is_empty() {
+            return Err(CanonicalShapeError::new(
+                "an account checkpoint covers at least one selector",
+            ));
+        }
+        if !covered.windows(2).all(|pair| {
+            (pair[0].device_id, pair[0].device_generation)
+                < (pair[1].device_id, pair[1].device_generation)
+        }) {
+            return Err(CanonicalShapeError::new(
+                "covered heads must be strictly sorted and unique by selector",
+            ));
+        }
+        if covered
+            .iter()
+            .any(|head| head.device_generation == 0 || head.source_seq == 0)
+        {
+            return Err(CanonicalShapeError::new(
+                "covered head generation and sequence must be nonzero",
             ));
         }
         Ok(())

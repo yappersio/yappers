@@ -197,7 +197,7 @@ impl ScopedRoomUseCases {
             StateInvalidationScope::SpaceList,
             StateInvalidationScope::Space { room_id },
         ];
-        for channel_id in projection::known_channel_ids(self.app.store(), room_id)? {
+        for channel_id in projection::known_channel_ids(&self.app, room_id)? {
             invalidations.push(StateInvalidationScope::SpaceChannel {
                 room_id,
                 channel_id,

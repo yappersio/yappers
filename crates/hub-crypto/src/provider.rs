@@ -230,6 +230,85 @@ pub(crate) fn unwrap_content_key(
     )
 }
 
+/// P-KEY-BUNDLE: wraps `first` and, when given, `second` to one recipient in
+/// one HPKE context: `first` as its first message (sequence 0), `second` as
+/// its second (sequence 1), both under `aad`, so the second key costs no
+/// second encapsulation.
+pub(crate) fn wrap_two_keys_with_info(
+    recipient_public_key: X25519PublicKey,
+    first: &[u8; 32],
+    second: Option<&[u8; 32]>,
+    info: &[u8],
+    aad: &[u8],
+    entropy: &mut impl EntropySource,
+) -> Result<([u8; 32], [u8; 48], Option<[u8; 48]>), CryptoError> {
+    let public_key =
+        <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(recipient_public_key.as_bytes())
+            .map_err(|_| CryptoError::KeyWrapFailed)?;
+    let mut rng_seed = Zeroizing::new([0_u8; 32]);
+    entropy.fill(&mut rng_seed[..])?;
+    let mut rng = PreseededHpkeRng::new(rng_seed);
+    let (encapsulated_key, mut sender) = hpke::setup_sender_with_rng::<
+        HpkeChaCha20Poly1305,
+        HkdfSha256,
+        X25519HkdfSha256,
+    >(&OpModeS::Base, &public_key, info, &mut rng)
+    .map_err(|_| CryptoError::KeyWrapFailed)?;
+    if rng.cursor != rng.bytes.len() {
+        return Err(CryptoError::KeyWrapFailed);
+    }
+    let mut seal = |key: &[u8; 32]| -> Result<[u8; 48], CryptoError> {
+        sender
+            .seal(key, aad)
+            .map_err(|_| CryptoError::KeyWrapFailed)?
+            .try_into()
+            .map_err(|_| CryptoError::KeyWrapFailed)
+    };
+    let wrapped_first = seal(first)?;
+    let wrapped_second = second.map(&mut seal).transpose()?;
+    let mut encapsulated_bytes = [0_u8; 32];
+    encapsulated_key.write_exact(&mut encapsulated_bytes);
+    Ok((encapsulated_bytes, wrapped_first, wrapped_second))
+}
+
+/// Opens what [`wrap_two_keys_with_info`] wrapped: the first key, and the
+/// second when `wrapped_second` is given.
+pub(crate) fn unwrap_two_keys_with_info(
+    recipient_secret: &HpkeRecipientSecret,
+    encapsulated_key: &[u8; 32],
+    wrapped_first: &[u8; 48],
+    wrapped_second: Option<&[u8; 48]>,
+    info: &[u8],
+    aad: &[u8],
+) -> Result<(Zeroizing<[u8; 32]>, Option<Zeroizing<[u8; 32]>>), CryptoError> {
+    let secret_key = recipient_secret.secret_key()?;
+    let encapsulated_key = <X25519HkdfSha256 as Kem>::EncappedKey::from_bytes(encapsulated_key)
+        .map_err(|_| CryptoError::KeyUnwrapFailed)?;
+    let mut receiver = hpke::setup_receiver::<HpkeChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(
+        &OpModeR::Base,
+        &secret_key,
+        &encapsulated_key,
+        info,
+    )
+    .map_err(|_| CryptoError::KeyUnwrapFailed)?;
+    let mut open = |wrapped: &[u8; 48]| -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+        let plaintext = Zeroizing::new(
+            receiver
+                .open(wrapped, aad)
+                .map_err(|_| CryptoError::KeyUnwrapFailed)?,
+        );
+        let mut key = Zeroizing::new([0_u8; 32]);
+        if plaintext.len() != key.len() {
+            return Err(CryptoError::KeyUnwrapFailed);
+        }
+        key.copy_from_slice(&plaintext);
+        Ok(key)
+    };
+    let first = open(wrapped_first)?;
+    let second = wrapped_second.map(&mut open).transpose()?;
+    Ok((first, second))
+}
+
 pub(crate) fn unwrap_key_with_info(
     recipient_secret: &HpkeRecipientSecret,
     encapsulated_key: &[u8; 32],

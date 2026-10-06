@@ -1314,6 +1314,30 @@ impl Store {
         Ok(scopes)
     }
 
+    /// The scope `scope_id` of `room_id`, when this store's registry has
+    /// recorded it: one point read (P2.1).
+    pub fn room_scoped_known_scope(
+        &self,
+        room_id: RoomId,
+        scope_id: RoomScopeId,
+    ) -> Result<Option<RoomScopeIdBody>, RoomScopedAdmissionError> {
+        let mut key = [0_u8; 64];
+        key[..32].copy_from_slice(room_id.as_bytes());
+        key[32..].copy_from_slice(scope_id.as_bytes());
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let table = read
+            .open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)
+            .map_err(StoreError::from)?;
+        let Some(value) = table.get(key.as_slice()).map_err(StoreError::from)? else {
+            return Ok(None);
+        };
+        let scope: RoomScopeIdBody = decode_canonical_body(value.value()).map_err(|_| corrupt())?;
+        if scope.room_id != room_id {
+            return Err(corrupt().into());
+        }
+        Ok(Some(scope))
+    }
+
     /// A bounded, exclusive page of the existing room-scope registry. This
     /// diagnostic read neither reconstructs an index nor writes a cursor.
     pub fn room_scoped_known_scopes_page(

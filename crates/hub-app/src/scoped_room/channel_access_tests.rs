@@ -569,13 +569,13 @@ fn a_grant_to_everyone_gives_a_joiner_the_channel_without_a_member_grant() {
 }
 
 /// Revoking a member's grant (`CHANNEL_ACCESS_REVOKED`, ADR 0055 owner
-/// decisions 32 and 33) records, in the same batch, the loss for that member
-/// in the channel -- keeping what it wrote before -- and rotates the key to
-/// the remaining readers: the revoked member's device learns the new epoch
-/// but holds no key for it and reads the channel no more, while the others
-/// read what came before and after.
+/// decisions 32 and 33) is one statement-free record (P-SPACE-AUTHZ): what
+/// the member wrote before is kept by its anchor, and the key rotates to the
+/// remaining readers: the revoked member's device learns the new epoch but
+/// holds no key for it and reads the channel no more, while the others read
+/// what came before and after.
 #[test]
-fn revoking_a_member_grant_records_the_loss_and_rotates_the_key() {
+fn revoking_a_member_grant_states_nothing_and_rotates_the_key() {
     let owner = TestAccount::create("s34d-revoke-owner");
     let bob = TestAccount::create("s34d-revoke-bob");
     let carol = TestAccount::create("s34d-revoke-carol");
@@ -601,9 +601,6 @@ fn revoking_a_member_grant_records_the_loss_and_rotates_the_key() {
     send(&bob, room_id, staff, "bob before", 2_100);
     import_lane(&bob, &owner, room_id, staff);
     import_lane(&bob, &carol, room_id, staff);
-    let bob_membership = space_state(&owner, room_id)
-        .membership(bob_account)
-        .expect("bob is a member");
     let replaced = current_epoch(&owner, room_id, staff);
     let bob_grant = space_state(&owner, room_id)
         .live_access_grants(staff)
@@ -617,19 +614,11 @@ fn revoking_a_member_grant_records_the_loss_and_rotates_the_key() {
         .expect("revoke bob's grant");
     let owner_staff = space_state(&owner, room_id);
     assert_eq!(owner_staff.channel_access(bob_account, staff), None);
-    let record = owner_staff
-        .revocation_record(revocation, staff, bob_account)
-        .cloned()
-        .expect("the revoke's batch records bob's loss");
-    let bob_device = bob.device();
-    assert_eq!(
-        record.cutoffs.cutoff(
-            Some(bob_membership),
-            bob_device.device_id(),
-            bob_device.generation()
-        ),
-        2,
-        "bob's lane is cut after its OPENED and his message"
+    assert!(
+        owner_staff
+            .revocation_record(revocation, staff, bob_account)
+            .is_none(),
+        "the revocation states nothing in the channel"
     );
     assert!(unrecorded_losses(&owner, room_id, staff).is_empty());
     let rotated = current_epoch(&owner, room_id, staff);
@@ -660,7 +649,7 @@ fn revoking_a_member_grant_records_the_loss_and_rotates_the_key() {
     let bob_key = bob
         .app
         .scoped_rooms()
-        .resolve_channel_epoch_key(room_id, staff, bob_device, rotated)
+        .resolve_channel_epoch_key(room_id, staff, bob.device(), rotated)
         .expect("resolve bob's key for the new epoch");
     assert!(bob_key.is_none(), "no key of the new epoch reached bob");
 }

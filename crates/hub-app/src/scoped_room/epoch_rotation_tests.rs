@@ -526,11 +526,13 @@ fn remaining_members_read_messages_from_before_and_after_a_rotation() {
     let owner_after = send(&owner, room_id, channel_id, "owner after", 3_010);
 
     // Carol receives the owner's lane before the kick and its rotation: the
-    // message written after it is stored held on its epoch.
+    // message written after it rests on a lane anchor naming the kick
+    // (P-SPACE-AUTHZ rule 1), so it waits for the kick, then is stored held
+    // on its epoch until the rotation arrives.
     let owner_lane = writer_lane(&owner, room_id, channel_id, &owner);
     let report = import_scope(&owner, &carol, room_id, owner_lane);
     assert!(report.admitted.contains(&owner_before), "{report:?}");
-    assert!(report.admitted.contains(&owner_after), "{report:?}");
+    assert!(!report.admitted.contains(&owner_after), "{report:?}");
     import_scope(&owner, &carol, room_id, authoring::space_scope(room_id));
     let channel = authoring::channel_scope(room_id, channel_id);
     import_scope(&owner, &carol, room_id, channel);

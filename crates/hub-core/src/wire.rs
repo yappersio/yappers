@@ -212,6 +212,12 @@ fixed_wire_bytes!(
     ContentKeyCiphertext,
     48
 );
+fixed_wire_bytes!(
+    /// P-SPACE-SCALE R-SPACE-1 C: one channel epoch's history link, the previous epoch's key and
+    /// history key sealed under this epoch's history key, with its tag.
+    ChannelKeyHistoryLink,
+    80
+);
 secret_wire_bytes!(
     /// Write-only friend-request submission capability secret.
     FriendSubmissionSecret,
@@ -761,8 +767,9 @@ open_u16_registry!(
     /// codes 12-14, the retired legacy room-membership navigation records
     /// (ADR 0055 plan slice S37a, owner decision 61), are reserved and never
     /// reused. Stored operations of a retired kind decode as unknown and the
-    /// fold ignores them. An operation from a newer device of the account may
-    /// name a kind this build does not know.
+    /// fold ignores them. `ACCOUNT_CHECKPOINT` (P-ACCOUNT-LOG AL4) folds the
+    /// account's operations through its covered heads. An operation from a
+    /// newer device of the account may name a kind this build does not know.
     AccountOperationKind {
         PROFILE_SET = 1,
         CONTACT_REQUESTED = 2,
@@ -775,6 +782,7 @@ open_u16_registry!(
         CONTACT_REMOVED = 9,
         SPACE_DIRECTORY_JOINED = 15,
         SPACE_DIRECTORY_LEFT = 16,
+        ACCOUNT_CHECKPOINT = 17,
     }
 );
 closed_u16_registry!(

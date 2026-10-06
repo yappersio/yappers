@@ -225,6 +225,7 @@ fn draft_writes(
             channel_id: in_channel()?,
             revision_operation_id: approval.revision_operation_id,
         }],
+        Action::GovernanceCheckpoint(_) => vec![super::subject::checkpoint_subject(channel)],
         // A build never authors what it does not know.
         Action::Unknown(_) => return Err(GovernanceDraftError::Underivable),
     };

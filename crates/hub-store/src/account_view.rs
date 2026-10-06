@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use hub_core::{
     account_view::AccountViewCheckpoint,
@@ -21,7 +21,7 @@ use hub_core::{
 };
 use hub_viewbase::{
     AccountDocumentDescriptor, DocumentLimits, ManifestCatalog, ValidatedAccountViewCheckpoint,
-    extract_saved_account_document, reduce_source_generation, validate_complete_governance,
+    extract_saved_account_document, reduce_account_sources, validate_complete_governance,
 };
 use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
 
@@ -461,18 +461,19 @@ fn derive_revoke_target_head(
         )
         .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
 
-    let mut operations = Vec::new();
+    // Every chain of the account, so the account's checkpoint links the target over its pruned
+    // activity operations (P-ACCOUNT-LOG AL5).
+    let mut chains = BTreeMap::<(DeviceId, u32), Vec<SignedOp>>::new();
     let mut canonical = HashSet::new();
-    for source in evidence
-        .sources()
-        .iter()
-        .filter(|source| source.selector == selector)
-    {
+    for source in evidence.sources() {
         for operation in &source.operations {
             let bytes = encode_canonical_body(operation)
                 .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
             if canonical.insert(bytes) {
-                operations.push(operation.clone());
+                chains
+                    .entry((source.selector.device_id, source.selector.device_generation))
+                    .or_default()
+                    .push(operation.clone());
             }
         }
     }
@@ -495,27 +496,34 @@ fn derive_revoke_target_head(
         if heads != document.heads {
             return Err(AccountViewEvidenceStoreError::InvalidCrossEvidence);
         }
-        for operation in extracted.operations.into_iter().filter(|operation| {
-            let body = &operation.unsigned.id_body;
-            body.author_device_id == selector.device_id
-                && body.author_device_generation == selector.device_generation
-        }) {
+        for operation in extracted.operations {
             let bytes = encode_canonical_body(&operation)
                 .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
             if canonical.insert(bytes) {
-                operations.push(operation);
+                let body = &operation.unsigned.id_body;
+                chains
+                    .entry((body.author_device_id, body.author_device_generation))
+                    .or_default()
+                    .push(operation);
             }
         }
     }
-    let reduction = reduce_source_generation(
-        selector.account_id,
-        selector.device_id,
-        selector.device_generation,
-        &governance,
-        &operations,
-        &manifests,
-    )
-    .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+    chains
+        .entry((selector.device_id, selector.device_generation))
+        .or_default();
+    let mut reductions =
+        reduce_account_sources(selector.account_id, &governance, &chains, &manifests)
+            .into_parts()
+            .1;
+    let reduction = reductions
+        .remove(&(selector.device_id, selector.device_generation))
+        .ok_or(AccountViewEvidenceStoreError::InvalidCrossEvidence)?
+        .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+    // A covered head stands for the pruned activity operations up to it.
+    let covered = reduction.covered().map(|head| SourceHead {
+        source_seq: head.source_seq,
+        operation_id: head.operation_id,
+    });
     Ok(reduction
         .accepted()
         .iter()
@@ -526,6 +534,7 @@ fn derive_revoke_target_head(
                 operation_id: operation.unsigned.operation_id,
             }
         })
+        .chain(covered)
         .max_by_key(|head| (head.source_seq, head.operation_id)))
 }
 
@@ -2057,6 +2066,18 @@ pub enum AccountViewCheckpointStoreError {
     PeerGovernance,
 }
 
+impl From<crate::PairingCatchUpStoreError> for AccountViewCheckpointStoreError {
+    fn from(error: crate::PairingCatchUpStoreError) -> Self {
+        Self::PairingCatchUp(Box::new(error))
+    }
+}
+
+impl From<crate::peer_governance::PeerGovernanceStoreError> for AccountViewCheckpointStoreError {
+    fn from(_: crate::peer_governance::PeerGovernanceStoreError) -> Self {
+        Self::PeerGovernance
+    }
+}
+
 #[cfg(test)]
 mod audit_tests {
     use super::*;
@@ -2209,11 +2230,5 @@ mod audit_tests {
                 .unwrap()
                 .is_none()
         );
-    }
-}
-
-impl From<crate::PairingCatchUpStoreError> for AccountViewCheckpointStoreError {
-    fn from(error: crate::PairingCatchUpStoreError) -> Self {
-        Self::PairingCatchUp(Box::new(error))
     }
 }

@@ -8,7 +8,7 @@ import {
   scopedUnbanMember,
 } from "../../bridge/scopedModerationBridge";
 import { scopedAppointAdmin, scopedRemoveAdmin } from "../../bridge/scopedRolesBridge";
-import { scopedListSpaces, scopedSpaceMembers } from "../../bridge/scopedSpacesBridge";
+import { scopedListSpaces, scopedSpaceMembersPage } from "../../bridge/scopedSpacesBridge";
 
 import {
   banScopedMemberAction,
@@ -48,7 +48,7 @@ vi.mock("../../bridge/scopedSpacesBridge", () => ({
   scopedCreateSpace: vi.fn(),
   scopedSpaceChannels: vi.fn(),
   scopedCreateChannel: vi.fn(),
-  scopedSpaceMembers: vi.fn(),
+  scopedSpaceMembersPage: vi.fn(),
 }));
 
 const SPACE_ID = "a".repeat(64);
@@ -80,7 +80,7 @@ beforeEach(() => {
   vi.mocked(scopedLeaveSpace).mockReset();
   vi.mocked(scopedSpaceModeration).mockReset();
   vi.mocked(scopedListSpaces).mockReset();
-  vi.mocked(scopedSpaceMembers).mockReset();
+  vi.mocked(scopedSpaceMembersPage).mockReset();
   vi.mocked(scopedAppointAdmin).mockReset();
   vi.mocked(scopedRemoveAdmin).mockReset();
 });
@@ -88,13 +88,13 @@ beforeEach(() => {
 describe("kickScopedMemberAction", () => {
   it("kicks through the bridge, then refetches the member list only", async () => {
     vi.mocked(scopedKickMember).mockResolvedValue({ operationId: OPERATION_ID });
-    vi.mocked(scopedSpaceMembers).mockResolvedValue({ members: [OWNER] });
+    vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [OWNER], next: null, total: 1 });
     const store = createScopedSpaceQueryStore();
 
     const result = await kickScopedMemberAction(store, SPACE_ID, MEMBER_ACCOUNT_ID);
 
     expect(scopedKickMember).toHaveBeenCalledWith(SPACE_ID, MEMBER_ACCOUNT_ID);
-    expect(scopedSpaceMembers).toHaveBeenCalledWith(SPACE_ID);
+    expect(scopedSpaceMembersPage).toHaveBeenCalledWith(SPACE_ID, null, 500);
     expect(scopedSpaceModeration).not.toHaveBeenCalled();
     expect(result).toEqual({ ok: true });
     expect(store.getState().entries[scopedMembersKey(SPACE_ID)]).toMatchObject({
@@ -111,7 +111,7 @@ describe("kickScopedMemberAction", () => {
     const result = await kickScopedMemberAction(store, SPACE_ID, MEMBER_ACCOUNT_ID);
 
     expect(result).toEqual({ ok: false, errorCode: "scoped_rejected" });
-    expect(scopedSpaceMembers).not.toHaveBeenCalled();
+    expect(scopedSpaceMembersPage).not.toHaveBeenCalled();
     expect(store.getState().entries).toEqual({});
   });
 });
@@ -123,7 +123,7 @@ describe("banScopedMemberAction", () => {
       bans: [{ accountId: MEMBER_ACCOUNT_ID, banOperationIds: [OPERATION_ID] }],
     };
     vi.mocked(scopedBanMember).mockResolvedValue({ operationId: OPERATION_ID });
-    vi.mocked(scopedSpaceMembers).mockResolvedValue({ members: [OWNER] });
+    vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [OWNER], next: null, total: 1 });
     vi.mocked(scopedSpaceModeration).mockResolvedValue(banned);
     const store = createScopedSpaceQueryStore();
 
@@ -153,7 +153,7 @@ describe("unbanScopedMemberAction", () => {
 
     expect(scopedUnbanMember).toHaveBeenCalledWith(SPACE_ID, MEMBER_ACCOUNT_ID);
     expect(scopedSpaceModeration).toHaveBeenCalledWith(SPACE_ID);
-    expect(scopedSpaceMembers).not.toHaveBeenCalled();
+    expect(scopedSpaceMembersPage).not.toHaveBeenCalled();
     expect(result).toEqual({ ok: true });
   });
 
@@ -183,7 +183,7 @@ describe("leaveScopedSpaceAction", () => {
       status: "ready",
       spaces: [],
     });
-    expect(scopedSpaceMembers).not.toHaveBeenCalled();
+    expect(scopedSpaceMembersPage).not.toHaveBeenCalled();
     expect(scopedSpaceModeration).not.toHaveBeenCalled();
   });
 
@@ -242,6 +242,7 @@ describe("moderationTargetListed", () => {
     channelCount: 0,
     avatar: null,
     archived: false,
+    updateRequired: false,
   };
 
   function seed(status: "ready" | "refreshing" = "ready", withMember = true, withSpace = true) {
@@ -296,7 +297,7 @@ describe("runScopedModerationAction", () => {
     vi.mocked(scopedKickMember).mockResolvedValue({ operationId: OPERATION_ID });
     vi.mocked(scopedBanMember).mockResolvedValue({ operationId: OPERATION_ID });
     vi.mocked(scopedLeaveSpace).mockResolvedValue({ operationId: OPERATION_ID });
-    vi.mocked(scopedSpaceMembers).mockResolvedValue({ members: [OWNER] });
+    vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [OWNER], next: null, total: 1 });
     vi.mocked(scopedSpaceModeration).mockResolvedValue(OWNER_STANDING);
     vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [], syncing: [] });
     const store = createScopedSpaceQueryStore();
@@ -322,7 +323,7 @@ describe("runScopedModerationAction", () => {
   it("runs the owner's confirmed Admin appointment and removal", async () => {
     vi.mocked(scopedAppointAdmin).mockResolvedValue({ operationId: OPERATION_ID });
     vi.mocked(scopedRemoveAdmin).mockResolvedValue({ operationIds: [OPERATION_ID] });
-    vi.mocked(scopedSpaceMembers).mockResolvedValue({ members: [OWNER] });
+    vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [OWNER], next: null, total: 1 });
     const store = createScopedSpaceQueryStore();
 
     await expect(
@@ -340,7 +341,7 @@ describe("runScopedModerationAction", () => {
       }),
     ).resolves.toEqual({ ok: true });
     expect(scopedRemoveAdmin).toHaveBeenCalledWith(SPACE_ID, MEMBER_ACCOUNT_ID);
-    expect(scopedSpaceMembers).toHaveBeenCalledTimes(2);
+    expect(scopedSpaceMembersPage).toHaveBeenCalledTimes(2);
     expect(scopedKickMember).not.toHaveBeenCalled();
   });
 });

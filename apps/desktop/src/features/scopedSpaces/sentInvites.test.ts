@@ -150,6 +150,7 @@ function fixture(permissions: ScopedPermission[] = ["invite"]) {
         channelCount: 1,
         avatar: null,
         archived: false,
+        updateRequired: false,
       },
     ],
   });

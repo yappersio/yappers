@@ -788,8 +788,8 @@ async fn unban_and_a_fresh_invite_found_a_new_membership_the_old_cutoffs_leave_a
     );
 }
 
-/// A leave ends the leaver's membership with its own cutoff record: its
-/// device refuses every further write, the Space leaves its list, the owner
+/// A leave ends the leaver's membership and states nothing in channels
+/// (P-SPACE-AUTHZ decision D3): its device refuses every further write, the Space leaves its list, the owner
 /// admits the leave and still shows what the leaver wrote -- and, a leave
 /// being no ban, may invite it again.
 #[tokio::test]
@@ -856,14 +856,11 @@ async fn leave_ends_the_membership_and_keeps_what_the_leaver_wrote() {
         owner_space.denial(leave_id).map(|leave| leave.kind),
         Some(RoomScopedDenialKind::MEMBER_LEFT)
     );
-    let record = space_state(&owner, room_id)
-        .revocation_record(leave_id, channel_id, bob_account)
-        .cloned()
-        .expect("the leaver recorded its own lane");
-    assert_eq!(
-        chain_cutoff(&record.cutoffs, Some(bob_membership), &bob.device),
-        2,
-        "the leaver keeps its writer lane's OPENED and its message"
+    assert!(
+        space_state(&owner, room_id)
+            .revocation_record(leave_id, channel_id, bob_account)
+            .is_none(),
+        "a leave states nothing in channels"
     );
     assert_eq!(member_ids(&owner, room_id), vec![owner.account_id()]);
     let shown = channel_messages(&owner, room_id, channel_id);

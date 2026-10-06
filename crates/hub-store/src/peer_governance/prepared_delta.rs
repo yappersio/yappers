@@ -93,6 +93,21 @@ impl PartialEq for PreparedPeerGovernanceDelta {
 impl Eq for PreparedPeerGovernanceDelta {}
 
 impl PreparedPeerGovernanceDelta {
+    /// Whether applying this stores nothing new: no operation, no refresh, the frontier, the
+    /// manifest and the usage rows as they stand. Only the room-budget recency moves.
+    fn changes_no_evidence(&self) -> bool {
+        !self.refresh
+            && self.operations.is_empty()
+            && matches!(
+                &self.expected,
+                PreparedPeerGovernanceExpected::Current(frontier)
+                    if *frontier == self.proposed_frontier
+            )
+            && self.prepared_manifest.changes_nothing()
+            && self.account_usage.expected == self.account_usage.proposed
+            && self.directory_usage.expected == self.directory_usage.proposed
+    }
+
     #[must_use]
     pub const fn local_account(&self) -> AccountId {
         self.local_account
@@ -549,11 +564,19 @@ impl PeerGovernanceRepository<'_> {
             .database()
             .begin_write()
             .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        if prepared.changes_no_evidence() {
+            // A handshake that brings nothing new rewrites equal rows and the room-budget
+            // recency, a cache: it rides the next durable commit instead of its own (A-16).
+            write
+                .set_durability(redb::Durability::None)
+                .map_err(StoreError::from)?;
+        } else {
+            write
+                .set_durability(redb::Durability::Immediate)
+                .map_err(StoreError::from)?;
+            write.set_two_phase_commit(true);
+            write.set_quick_repair(true);
+        }
         let outcome = apply_prepared_in_write(&write, prepared)?;
         // R-SYNC-6: a peer without a relationship is room-budget cache: its use is recorded,
         // and a write that grew the room budget past its bound evicts the least recently used.

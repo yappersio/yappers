@@ -1243,12 +1243,18 @@ fn validated_account_view_checkpoint_releases_publication_gate_and_survives_rest
     drop(checkpoints);
     write.commit().unwrap();
     drop(database);
-    assert!(
-        Store::open(Some(temp.path()))
-            .unwrap()
-            .run_deferred_audits()
-            .iter()
-            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+    // The stored checkpoint is derived: the deferred audit drops the corrupt one, and the next read
+    // rebuilds the view.
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    assert!(reopened.run_deferred_audits().iter().any(|finding| {
+        finding.table == "account_views" && finding.state == hub_store::StoreTableState::Repaired
+    }));
+    assert_eq!(
+        reopened
+            .account_views()
+            .load_current_checkpoint(fixture.peer)
+            .unwrap(),
+        None
     );
 }
 

@@ -1,47 +1,31 @@
-//! Plan slice S47b (ADR 0039): the display name each member of a Space shows
-//! the others, as a redacted room member profile card
-//! (`hub_core::room_member_profile_card`) its own device signed for that
-//! Space. About and status stay with accepted contacts
-//! (`crate::profile_publication`); a card carries the name, the friend code
-//! (plan slice FF1) and, since test round 1, T9, the small profile photo.
+//! Plan slice S47b (ADR 0039) and P-PRESENCE-SCALE section 3: the display
+//! name and photo each member of a Space shows the others, as a redacted
+//! room member profile card (`hub_core::room_member_profile_card`) its own
+//! device signed for that Space. About and status stay with accepted
+//! contacts (`crate::profile_publication`); a card carries the name, the
+//! friend code (plan slice FF1) and, in its extension region, the photo's
+//! hash and length -- never the photo itself.
 //!
 //! ## This device's card
 //!
 //! Signed when it is sent, never stored: the local account's current
-//! profile name, photo and revision, under the manifest of the account authority
-//! the Space's sessions present (`ScopedRoomUseCases::local_account_authority`),
-//! by the device key the sessions run with, created at the presence clock's
-//! now. An account without a profile sends none.
+//! profile name, photo and revision, under the manifest of the account
+//! authority the Space's sessions present
+//! (`ScopedRoomUseCases::local_account_authority`), by the device key the
+//! sessions run with, created at the presence clock's now. An account
+//! without a profile sends none.
 //!
 //! ## Sessions
 //!
 //! Every session greets its peer once the peer reads the Space topic -- as
 //! the session starts, or as soon as the peer's topics grow to it
 //! (`gossip::PeerTopicsWatch`), as presence does -- with this device's card
-//! and, when due, a `MemberProfilesRequest` (frame 32). A request is due
-//! once per Space after the app starts, and after that only when some other
-//! current member's card is missing here that was not missing at the last
-//! request, or whose back-off ran out: an account that stays missing after
-//! a request is not asked for again for [`MISSING_CARD_BACKOFF`], doubling
-//! up to [`MISSING_CARD_BACKOFF_CAP`], on the monotonic clock (plan
-//! P-SPACE-SCALE R-SPACE-10, an interim until a request can say what the
-//! asker holds). A member without a profile therefore never makes every
-//! session rotation fetch the whole Space's cards; a Space whose state
-//! cannot be read asks nothing.
-//!
-//! A session answers one request, the first, with the stored
-//! card of every current member but the asker, and this device's own, at
-//! most [`MEMBER_PROFILES_SNAPSHOT_MAX_CARDS`], in frames of eight. A peer
-//! that does not read the Space topic -- no member, or a removed one -- is
-//! neither greeted nor answered, and its frames are dropped whole. A
-//! greeting counts as sent only once the writer queued every frame of it,
-//! an answer once it queued a card of every account; one it refused a frame
-//! of goes on on the session's next anti-entropy round
-//! (`SessionMemberProfiles::retry`) -- a greeting again, an answer with the
-//! accounts it did not queue yet -- so a peer behind at the wrong moment does
-//! not go without names for the session. Cards carry photos (up to 55,138
-//! bytes each, test round 1, T9), so a large Space's answer may take more
-//! than the writer's reply classes hold at once; it goes out over rounds.
+//! and a `MemberCardsRequest` for the peer's own card newer than the one
+//! held: the peer's greeting may have come before this device could check
+//! it (a joiner holds the Space's state only after its peer admitted it), and
+//! the answer is the one card it dropped, or nothing. Nothing asks for a
+//! Space's cards wholesale. A greeting the writer refused goes out again on
+//! the session's next anti-entropy round (`SessionMemberProfiles::retry`).
 //!
 //! A `MemberProfiles` card (frame 31) is taken only when it names this
 //! Space, is not this account's own, names a current member, verifies
@@ -49,18 +33,38 @@
 //! (`hub_crypto::verify_room_member_profile_card`) and carries a higher
 //! profile revision than the stored one, or the same revision with another
 //! friend code, issued later
-//! (`hub_store::Store::put_room_scoped_member_profile`). A card taken goes
-//! at once to every session of every other peer that reads the Space
-//! topic, so a rename crosses the Space session by session; the Space's
-//! member list is invalidated.
+//! (`hub_store::Store::put_room_scoped_member_profile`). A card taken
+//! unasked -- a greeting, or one forwarded -- goes at once to every session
+//! of every other peer that reads the Space topic, so a rename crosses the
+//! Space session by session, once per revision; one this device asked for
+//! is kept, not forwarded. The Space's member list is invalidated.
 //!
-//! A new profile of this device reaches every Space it holds a session in
-//! through [`ScopedRoomUseCases::announce_member_profile`], which
-//! `crate::profile_publication`'s runtime calls when the profile revision
-//! moves, and the account network when the personal friend code is created
-//! or rotated. Every frame travels on the repair class
-//! (`sync::WriterQueue::enqueue_live`): a card the writer refuses comes again
-//! with the next session's greeting.
+//! ## Cards for the rows on screen
+//!
+//! The member list asks for the cards of the rows it shows
+//! ([`ScopedRoomUseCases::request_member_cards`], at most
+//! [`ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED`] accounts), naming the profile
+//! revision it holds of each (`MemberCardsRequest`, frame 46), of up to
+//! [`CARD_REQUEST_PEERS`] sessions of the Space. An account asked for less
+//! than [`CARD_REQUEST_INTERVAL`] ago is not asked again. A peer answers
+//! with the cards it holds that are newer than the revision named -- its
+//! own included -- in `MemberProfiles` frames, never truncated, and leaves
+//! out the rest. Cards travel on the repair class
+//! (`sync::WriterQueue::enqueue_live`).
+//!
+//! ## Photos
+//!
+//! A card names its photo by hash ([`MemberPhoto`]): the BLAKE3 hash of the
+//! small avatar's bytes, which is its blob's hash in the content store. A
+//! member's own device keeps its photo there under the content id
+//! [`derive_member_photo_content_id`] names
+//! ([`custody_own_member_photo`]), and serves it as a Space avatar is
+//! served: through an attachment permit whose origin is the photo's hash,
+//! granted only to a current member, for a photo a current member's card
+//! in the Space names, and only while this device holds it
+//! ([`member_photo_permit`]). A device fetching a photo keeps the copy it
+//! verified, which it serves in turn
+//! (`crate::AccountAttachmentFetcher::fetch_scoped_member_photo`).
 //!
 //! ## The friend code
 //!
@@ -81,20 +85,17 @@
 //!
 //! ## Reads
 //!
-//! Test round 1, T9: a card with its photo is up to 55 KB, so member lists
-//! never decode every card of a Space. This app keeps, per Space, what the
-//! stored cards say of each account but the photo bytes
-//! ([`ScopedMemberProfiles::held`]), read once and dropped whenever this
-//! module, the table's only writer, changes the Space's cards; a photo is
-//! one point read of its card ([`ScopedRoomUseCases::member_avatar`]). A
-//! member list states each member's photo by its [`PhotoMark`] -- whether
-//! the card has one, and the card's profile revision -- taken from that
-//! kept summary, so a list reads no photo.
+//! Member lists never decode a card. This app keeps, per Space, the names
+//! rows of its stored cards (`hub_store::RoomScopedMemberName`: name,
+//! profile revision and photo), read once from the store and then updated
+//! in place by every card this module stores or drops
+//! ([`ScopedMemberProfiles`]), so a new card costs one row, never a reload.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet},
+    io::Write,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -102,21 +103,29 @@ use std::{
 
 use hub_core::{
     domain::ProfileSmallAvatar,
-    ids::{AccountId, RoomId, RoomScopeId},
-    limits::{MEMBER_PROFILES_SNAPSHOT_MAX_CARDS, ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS},
+    ids::{AccountId, CiphertextBlobHash, ContentId, RoomId, RoomOperationId, RoomScopeId},
+    limits::{ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED, ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS},
     profile_avatar::inspect_small_avatar,
     room_member_profile_card::{
-        MemberFriendCode, RoomMemberProfileCard, RoomMemberProfileCardUnsigned,
+        MemberCardExt, MemberFriendCode, MemberPhoto, RoomMemberProfileCard,
+        RoomMemberProfileCardUnsigned, derive_member_photo_content_id,
     },
     room_scope::derive_room_scope_id,
-    room_scoped_session::{RoomScopedFrame, RoomScopedFrameKind, RoomScopedMemberProfileCards},
+    room_scoped_session::{
+        RoomScopedFrame, RoomScopedFrameKind, RoomScopedMemberProfileCards, RoomScopedWantedCard,
+        RoomScopedWantedCards,
+    },
     view::ProfileView,
     wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, ShortCode, verify_room_member_profile_card};
+use hub_net::FilesystemBlobStore;
 use hub_room::GovernanceState;
-use hub_store::RoomScopedMemberProfilePut;
-use tokio::time::Instant;
+use hub_store::{
+    MAX_PHYSICAL_BLOB_OWNERS, PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind,
+    RoomScopedMemberName, RoomScopedMemberProfilePut,
+};
+use tokio::{io::AsyncReadExt, time::Instant};
 
 use crate::{HubApp, StateInvalidationScope};
 
@@ -126,48 +135,24 @@ use super::{
     voice_presence::presence_now_ms,
 };
 
-/// How long an account whose card stayed missing after a request is not
-/// asked for again, at first (see the module doc's "Sessions").
-const MISSING_CARD_BACKOFF: Duration = Duration::from_secs(6 * 60 * 60);
-/// The longest [`MISSING_CARD_BACKOFF`] grows to by doubling.
-const MISSING_CARD_BACKOFF_CAP: Duration = Duration::from_secs(24 * 60 * 60);
+/// How many sessions of a Space one card request goes to (see the module
+/// doc's "Cards for the rows on screen").
+const CARD_REQUEST_PEERS: usize = 3;
 
-/// When an account missing at a request may be asked for again, and the
-/// back-off that set it.
-#[derive(Clone, Copy, Debug)]
-struct MissingBackoff {
-    due: Instant,
-    interval: Duration,
-}
+/// How long an account asked for is not asked for again, and its card,
+/// arriving meanwhile, counts as an answer that is not forwarded.
+const CARD_REQUEST_INTERVAL: Duration = Duration::from_secs(60);
 
-impl MissingBackoff {
-    fn first(now: Instant) -> Self {
-        Self {
-            due: now + MISSING_CARD_BACKOFF,
-            interval: MISSING_CARD_BACKOFF,
-        }
-    }
-
-    fn next(self, now: Instant) -> Self {
-        let interval = (self.interval * 2).min(MISSING_CARD_BACKOFF_CAP);
-        Self {
-            due: now + interval,
-            interval,
-        }
-    }
-}
-
-/// This app's member profile exchange (see the module doc): per Space it
-/// asked a peer for cards in since it started, the accounts missing at its
-/// requests with their back-off, what each Space's stored cards say, and the
-/// local account's profile its cards and member lists name it by.
+/// This app's member profile exchange (see the module doc): per Space the
+/// names rows of its stored cards and the accounts recently asked for, and
+/// the local account's profile its cards and member lists name it by.
 #[derive(Default)]
 pub(super) struct ScopedMemberProfiles {
-    requested: Mutex<BTreeMap<RoomId, BTreeMap<AccountId, MissingBackoff>>>,
-    /// Per Space, what its stored cards say of each account (see the module
-    /// doc's "Reads"): read from the store once, dropped by
-    /// [`Self::forget_held`] after every write of the Space's cards.
-    held: Mutex<BTreeMap<RoomId, Arc<BTreeMap<AccountId, HeldCard>>>>,
+    /// Per Space, its stored cards' names rows (see the module doc's
+    /// "Reads"): read from the store once, then updated in place.
+    held: Mutex<BTreeMap<RoomId, HeldNames>>,
+    /// Per Space, the accounts asked for and when.
+    asked: Mutex<BTreeMap<RoomId, BTreeMap<AccountId, Instant>>>,
     /// The local account's profile, read from its account view once and kept
     /// until [`ScopedRoomUseCases::announce_member_profile`] -- which the
     /// profile publication runtime calls whenever the profile revision
@@ -175,6 +160,40 @@ pub(super) struct ScopedMemberProfiles {
     /// answers and member lists never read the account view, whose rebuild
     /// every Space handshake would otherwise force.
     local_profile: Mutex<Option<ProfileView>>,
+}
+
+/// One Space's names rows, by account and by photo.
+#[derive(Default)]
+struct HeldNames {
+    by_account: BTreeMap<AccountId, RoomScopedMemberName>,
+    by_photo: BTreeMap<CiphertextBlobHash, BTreeSet<AccountId>>,
+}
+
+impl HeldNames {
+    fn insert(&mut self, name: RoomScopedMemberName) {
+        self.remove(name.account_id);
+        if let Some(photo) = name.photo {
+            self.by_photo
+                .entry(photo.hash)
+                .or_default()
+                .insert(name.account_id);
+        }
+        self.by_account.insert(name.account_id, name);
+    }
+
+    fn remove(&mut self, account_id: AccountId) {
+        let Some(old) = self.by_account.remove(&account_id) else {
+            return;
+        };
+        if let Some(photo) = old.photo
+            && let Some(accounts) = self.by_photo.get_mut(&photo.hash)
+        {
+            accounts.remove(&account_id);
+            if accounts.is_empty() {
+                self.by_photo.remove(&photo.hash);
+            }
+        }
+    }
 }
 
 impl ScopedMemberProfiles {
@@ -202,38 +221,57 @@ impl ScopedMemberProfiles {
         kept.clone()
     }
 
-    /// What `room_id`'s stored cards say of each account (see the module
-    /// doc's "Reads"): the kept map, else the store's, kept. The lock is held
-    /// through the read, so a write's [`Self::forget_held`] waits for it and
-    /// never leaves an older map kept. A failed read is not kept.
-    fn held(&self, app: &HubApp, room_id: RoomId) -> Arc<BTreeMap<AccountId, HeldCard>> {
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(cards) = held.get(&room_id) {
-            return Arc::clone(cards);
+    /// Runs `read` over `room_id`'s names rows (see the module doc's
+    /// "Reads"): the kept ones, else the store's, kept. A failed read is
+    /// not kept, and reads as no rows.
+    fn with_held<T>(&self, app: &HubApp, room_id: RoomId, read: impl FnOnce(&HeldNames) -> T) -> T {
+        let mut held = self.held();
+        if let Some(names) = held.get(&room_id) {
+            return read(names);
         }
-        let cards = match app.store().room_scoped_member_profiles(room_id) {
-            Ok(cards) => cards,
+        match app.store().room_scoped_member_names(room_id) {
+            Ok(rows) => {
+                let mut names = HeldNames::default();
+                for row in rows {
+                    names.insert(row);
+                }
+                read(held.entry(room_id).or_insert(names))
+            }
             Err(error) => {
                 tracing::debug!(
                     ?error,
-                    "scoped member profiles: reading the stored cards failed"
+                    "scoped member profiles: reading the names rows failed"
                 );
-                return Arc::default();
+                read(&HeldNames::default())
             }
-        };
-        let cards: Arc<BTreeMap<AccountId, HeldCard>> = Arc::new(
-            cards
-                .iter()
-                .map(|card| (card.unsigned.account_id, HeldCard::of(card)))
-                .collect(),
-        );
-        held.insert(room_id, Arc::clone(&cards));
-        cards
+        }
     }
 
-    /// Drops what [`Self::held`] kept of `room_id`: its cards changed.
-    fn forget_held(&self, room_id: RoomId) {
-        self.held
+    fn held(&self) -> MutexGuard<'_, BTreeMap<RoomId, HeldNames>> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Notes `card`, just stored, in its Space's kept names rows; nothing
+    /// when they are not kept yet, as the store read will name it.
+    fn note_stored(&self, card: &RoomMemberProfileCardUnsigned) {
+        if let Some(names) = self.held().get_mut(&card.room_id) {
+            names.insert(RoomScopedMemberName::of(card));
+        }
+    }
+
+    /// Drops `accounts` from `room_id`'s kept names rows.
+    fn note_dropped(&self, room_id: RoomId, accounts: &[AccountId]) {
+        if let Some(names) = self.held().get_mut(&room_id) {
+            for account_id in accounts {
+                names.remove(*account_id);
+            }
+        }
+    }
+
+    /// Drops what [`Self::with_held`] kept of `room_id`.
+    fn forget_room(&self, room_id: RoomId) {
+        self.held().remove(&room_id);
+        self.asked
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&room_id);
@@ -247,64 +285,33 @@ impl ScopedMemberProfiles {
             .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
-    /// Whether a greeting in `room_id` asks for cards at `now`, `missing`
-    /// being the other current members whose cards this device lacks (see
-    /// the module doc's "Sessions"): the Space's first request since the app
-    /// started, else only for an account newly missing or whose back-off ran
-    /// out. Notes what it asks for.
-    fn should_request(&self, room_id: RoomId, missing: &BTreeSet<AccountId>, now: Instant) -> bool {
-        let mut requested = self
-            .requested
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let asked = match requested.entry(room_id) {
-            Entry::Vacant(vacant) => {
-                vacant.insert(
-                    missing
-                        .iter()
-                        .map(|account_id| (*account_id, MissingBackoff::first(now)))
-                        .collect(),
-                );
-                return true;
-            }
-            Entry::Occupied(occupied) => occupied.into_mut(),
-        };
-        asked.retain(|account_id, _| missing.contains(account_id));
-        let mut due = false;
-        for account_id in missing {
-            match asked.entry(*account_id) {
-                Entry::Vacant(vacant) => {
-                    vacant.insert(MissingBackoff::first(now));
-                    due = true;
+    /// Of `accounts`, those of `room_id` not asked for in the last
+    /// [`CARD_REQUEST_INTERVAL`] at `now`, noted as asked now.
+    fn to_ask(&self, room_id: RoomId, accounts: Vec<AccountId>, now: Instant) -> Vec<AccountId> {
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        let room = asked.entry(room_id).or_default();
+        room.retain(|_, at| now.saturating_duration_since(*at) < CARD_REQUEST_INTERVAL);
+        accounts
+            .into_iter()
+            .filter(|account_id| {
+                if room.contains_key(account_id) {
+                    return false;
                 }
-                Entry::Occupied(mut occupied) if occupied.get().due <= now => {
-                    let backoff = occupied.get().next(now);
-                    occupied.insert(backoff);
-                    due = true;
-                }
-                Entry::Occupied(_) => {}
-            }
-        }
-        due
+                room.insert(*account_id, now);
+                true
+            })
+            .collect()
     }
-}
 
-/// What one stored card says of its member, but its photo's bytes (see the
-/// module doc's "Reads").
-#[derive(Clone, Debug)]
-struct HeldCard {
-    display_name: String,
-    profile_revision: u64,
-    has_avatar: bool,
-}
-
-impl HeldCard {
-    fn of(card: &RoomMemberProfileCard) -> Self {
-        Self {
-            display_name: card.unsigned.display_name.as_str().to_owned(),
-            profile_revision: card.unsigned.profile_revision,
-            has_avatar: card.unsigned.small_avatar.is_some(),
-        }
+    /// Whether `account_id`'s card in `room_id` was asked for in the last
+    /// [`CARD_REQUEST_INTERVAL`] at `now`.
+    fn was_asked(&self, room_id: RoomId, account_id: AccountId, now: Instant) -> bool {
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&room_id)
+            .and_then(|room| room.get(&account_id))
+            .is_some_and(|at| now.saturating_duration_since(*at) < CARD_REQUEST_INTERVAL)
     }
 }
 
@@ -321,17 +328,6 @@ pub(super) struct SessionMemberProfiles {
     device: Arc<DeviceKeyBundle>,
     /// Whether the session greeted its peer, every frame of it queued.
     greeted: AtomicBool,
-    /// Whether the greeting carries a request: once the Space's request book
-    /// granted one, a greeting the writer refused a frame of asks again.
-    requesting: AtomicBool,
-    /// Whether the peer asked for cards.
-    asked: AtomicBool,
-    /// Whether the session answered its peer's request, a card of every
-    /// account queued.
-    answered: AtomicBool,
-    /// The accounts whose cards the answer queued so far (see the module
-    /// doc's "Sessions").
-    answered_accounts: Mutex<BTreeSet<AccountId>>,
 }
 
 impl SessionMemberProfiles {
@@ -355,10 +351,6 @@ impl SessionMemberProfiles {
             local_account_id,
             device: Arc::clone(device),
             greeted: AtomicBool::new(false),
-            requesting: AtomicBool::new(false),
-            asked: AtomicBool::new(false),
-            answered: AtomicBool::new(false),
-            answered_accounts: Mutex::default(),
         })
     }
 
@@ -377,35 +369,44 @@ impl SessionMemberProfiles {
     }
 
     /// SYNC-ROBUST: sends again, on the session's anti-entropy round, a
-    /// greeting or an answer the writer refused a frame of (see the module
-    /// doc's "Sessions").
-    pub(super) fn retry(&self, queue: &WriterQueue) -> Result<(), ScopedSyncError> {
+    /// greeting the writer refused a frame of (see the module doc's
+    /// "Sessions").
+    pub(super) fn retry(&self, queue: &WriterQueue) {
         self.greet(queue);
-        self.answer(queue)
     }
 
-    /// This device's card and, when due, a request (see the module doc's
-    /// "Sessions"); nothing while the peer does not read the Space topic,
-    /// and nothing more once every frame of a greeting was queued.
+    /// This device's card, and a request for the peer's own card newer than
+    /// the one held (see the module doc's "Sessions"); nothing while the
+    /// peer does not read the Space topic, and nothing more once it was
+    /// queued.
     fn greet(&self, queue: &WriterQueue) {
         if self.greeted.load(Ordering::Acquire) || !self.readers.reads(self.peer, &self.topic) {
             return;
         }
-        let mut frames = local_card(&self.app, self.room_id, &self.device)
-            .map(|card| card_frames(self.topic, vec![card]))
-            .unwrap_or_default();
-        let request = self.requesting.load(Ordering::Acquire)
-            || self.missing_cards().is_some_and(|missing| {
-                self.app
-                    .scoped_room_runtime
-                    .member_profiles()
-                    .should_request(self.room_id, &missing, Instant::now())
+        let mut frames = card_frames(
+            self.topic,
+            local_card(&self.app, self.room_id, &self.device)
+                .into_iter()
+                .collect(),
+        );
+        if self.peer != self.local_account_id {
+            let profiles = self.app.scoped_room_runtime.member_profiles();
+            let held_revision = profiles.with_held(&self.app, self.room_id, |names| {
+                names
+                    .by_account
+                    .get(&self.peer)
+                    .map_or(0, |name| name.profile_revision)
             });
-        if request {
-            self.requesting.store(true, Ordering::Release);
-            frames.push(profile_frame(RoomScopedFrameKind::MemberProfilesRequest {
-                topic: self.topic,
-            }));
+            let wanted = RoomScopedWantedCards::new(vec![RoomScopedWantedCard {
+                account_id: self.peer,
+                held_revision,
+            }]);
+            if let Ok(wanted) = wanted {
+                frames.push(profile_frame(RoomScopedFrameKind::MemberCardsRequest {
+                    topic: self.topic,
+                    wanted,
+                }));
+            }
         }
         let mut queued = true;
         for frame in frames {
@@ -422,35 +423,22 @@ impl SessionMemberProfiles {
         }
     }
 
-    /// The current members but itself whose stored card this device lacks;
-    /// `None` when it cannot tell.
-    fn missing_cards(&self) -> Option<BTreeSet<AccountId>> {
-        let state = governance::state(&self.app, self.room_id).ok()?;
-        let held = held(&self.app, self.room_id);
-        Some(
-            state
-                .members()
-                .map(|(account_id, _)| account_id)
-                .filter(|account_id| {
-                    *account_id != self.local_account_id && !held.contains_key(account_id)
-                })
-                .collect(),
-        )
-    }
-
     /// Takes the cards of a `MemberProfiles` frame the peer sent on `topic`
     /// (see the module doc's "Sessions"): each checked before it is stored,
-    /// the stored ones forwarded. Nothing when `topic` is not the Space's or
-    /// the peer may not read it.
+    /// the stored ones forwarded unless this device asked for them. Nothing
+    /// when `topic` is not the Space's or the peer may not read it.
     ///
     /// Unsolicited card pushes are bounded as presence frames are: by the
-    /// session's live-queue budget, which drops what a busy peer cannot take.
+    /// session's queue budget, which drops what a busy peer cannot take.
     pub(super) fn received(&self, topic: RoomScopeId, cards: Vec<RoomMemberProfileCard>) {
         if topic != self.topic || !self.readers.reads(self.peer, &topic) {
             return;
         }
+        let profiles = self.app.scoped_room_runtime.member_profiles();
+        let now = Instant::now();
         let mut space: Option<Option<Arc<GovernanceState>>> = None;
-        let mut taken = Vec::new();
+        let mut stored = false;
+        let mut forward = Vec::new();
         for card in cards {
             let unsigned = &card.unsigned;
             if unsigned.room_id != self.room_id || unsigned.account_id == self.local_account_id {
@@ -466,85 +454,126 @@ impl SessionMemberProfiles {
                 continue;
             }
             match self.app.store().put_room_scoped_member_profile(&card) {
-                Ok(RoomScopedMemberProfilePut::Stored) => taken.push(card),
+                Ok(RoomScopedMemberProfilePut::Stored) => {
+                    stored = true;
+                    profiles.note_stored(unsigned);
+                    if !profiles.was_asked(self.room_id, unsigned.account_id, now) {
+                        forward.push(card);
+                    }
+                }
                 Ok(RoomScopedMemberProfilePut::Unchanged) => {}
                 Err(error) => {
                     tracing::debug!(?error, "scoped member profiles: a card was not stored");
                 }
             }
         }
-        if taken.is_empty() {
+        if !stored {
             return;
         }
-        self.app
-            .scoped_room_runtime
-            .member_profiles()
-            .forget_held(self.room_id);
         let _ = self.app.publish_state_invalidation(
             self.local_account_id,
             [StateInvalidationScope::Space {
                 room_id: self.room_id,
             }],
         );
+        if forward.is_empty() {
+            return;
+        }
         let queues = self
             .app
             .scoped_room_runtime
             .voice_presence()
             .session_queues(self.room_id, &self.topic, Some(self.peer));
         for (_, queue) in queues {
-            send_frames(&queue, card_frames(self.topic, taken.clone()));
+            send_frames(&queue, card_frames(self.topic, forward.clone()));
         }
     }
 
-    /// Answers the peer's first `MemberProfilesRequest` on `topic` (see the
-    /// module doc's "Sessions"); nothing when `topic` is not the Space's, the
-    /// peer may not read it or the session answered before.
-    pub(super) fn requested(
+    /// Answers the peer's `MemberCardsRequest` on `topic` (see the module
+    /// doc's "Cards for the rows on screen"): the cards this device holds
+    /// of `wanted`'s current members newer than the revision named, its own
+    /// included. Nothing when `topic` is not the Space's or the peer may
+    /// not read it.
+    pub(super) fn cards_requested(
         &self,
         topic: RoomScopeId,
+        wanted: Vec<RoomScopedWantedCard>,
         queue: &WriterQueue,
     ) -> Result<(), ScopedSyncError> {
         if topic != self.topic || !self.readers.reads(self.peer, &topic) {
             return Ok(());
         }
-        self.asked.store(true, Ordering::Release);
-        self.answer(queue)
-    }
-
-    /// The answer to the peer's request, while it asked and no answer had a
-    /// card of every account queued: the stored card of every current member
-    /// but the peer, and this device's own, but those of accounts an earlier
-    /// round queued. Stops at the first frame the writer refuses; the next
-    /// round goes on from there (see the module doc's "Sessions").
-    fn answer(&self, queue: &WriterQueue) -> Result<(), ScopedSyncError> {
-        if !self.asked.load(Ordering::Acquire) || self.answered.load(Ordering::Acquire) {
-            return Ok(());
-        }
         let Ok(state) = governance::state(&self.app, self.room_id) else {
             return Ok(());
         };
-        let mut sent = self
-            .answered_accounts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let mut cards: Vec<RoomMemberProfileCard> = stored_cards(&self.app, self.room_id)
-            .into_iter()
-            .filter(|card| {
-                let account_id = card.unsigned.account_id;
-                account_id != self.peer && state.is_member(account_id)
-            })
-            .collect();
-        cards.extend(local_card(&self.app, self.room_id, &self.device));
-        cards.retain(|card| !sent.contains(&card.unsigned.account_id));
-        for frame in card_frames(self.topic, cards) {
-            let accounts = frame_accounts(&frame);
-            if !queue.enqueue_live(frame)? {
-                return Ok(());
-            }
-            sent.extend(accounts);
+        let profiles = self.app.scoped_room_runtime.member_profiles();
+        let mut cards = Vec::new();
+        let stored: Vec<AccountId> = profiles.with_held(&self.app, self.room_id, |names| {
+            wanted
+                .iter()
+                .filter(|wanted| {
+                    wanted.account_id != self.peer
+                        && wanted.account_id != self.local_account_id
+                        && state.is_member(wanted.account_id)
+                        && names
+                            .by_account
+                            .get(&wanted.account_id)
+                            .is_some_and(|name| name.profile_revision > wanted.held_revision)
+                })
+                .map(|wanted| wanted.account_id)
+                .collect()
+        });
+        if !stored.is_empty() {
+            cards.extend(
+                self.app
+                    .store()
+                    .room_scoped_member_cards(self.room_id, &stored)
+                    .map_err(ScopedRoomError::from)?,
+            );
         }
-        self.answered.store(true, Ordering::Release);
+        let own_wanted = wanted
+            .iter()
+            .find(|wanted| wanted.account_id == self.local_account_id);
+        if let Some(own_wanted) = own_wanted
+            && let Some(card) = local_card(&self.app, self.room_id, &self.device)
+            && card.unsigned.profile_revision > own_wanted.held_revision
+        {
+            cards.push(card);
+        }
+        for frame in card_frames(self.topic, cards) {
+            queue.enqueue_live(frame)?;
+        }
         Ok(())
+    }
+}
+
+/// P-PRESENCE-SCALE section 3: what this device holds of the photo a
+/// member shows in a Space ([`ScopedRoomUseCases::member_photo`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScopedMemberPhoto {
+    /// The member shows no photo there, or this device holds no card of it.
+    None,
+    /// Its card names a photo this device has not fetched yet
+    /// (`crate::AccountAttachmentFetcher::fetch_scoped_member_photo`).
+    NotDownloaded,
+    /// The photo's bytes, checked against the hash its card names.
+    Photo(ProfileSmallAvatar),
+}
+
+/// The photo `room_id`'s names rows say `account_id` shows, and whether
+/// this device holds its blob under the photo's content id; the local
+/// account's own from its profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ScopedMemberPhotoReference {
+    pub(crate) photo: MemberPhoto,
+    pub(crate) content_id: ContentId,
+    pub(crate) available: bool,
+}
+
+impl ScopedMemberPhotoReference {
+    /// The origin a permit for the photo names: the photo's hash.
+    pub(crate) fn origin_operation_id(&self) -> RoomOperationId {
+        RoomOperationId::from_bytes(*self.photo.hash.as_bytes())
     }
 }
 
@@ -561,60 +590,156 @@ impl ScopedRoomUseCases {
         if !state.is_member(account_id) {
             return Ok(None);
         }
-        Ok(stored_card(&self.app, room_id, account_id)
+        let cards = self
+            .app
+            .store()
+            .room_scoped_member_cards(room_id, &[account_id])?;
+        Ok(cards
+            .into_iter()
+            .next()
             .and_then(|card| card.unsigned.friend_code)
             .and_then(|code| ShortCode::parse(code.as_str()).ok()))
     }
 
-    /// Test round 1, T9: the newest card this device holds of `account_id`
-    /// in any Space the local account and it are both current members of:
-    /// its profile revision and its small avatar, if it carries one (see the
-    /// module doc's "Reads"). `None` when no such card is held.
-    pub fn member_avatar(
+    /// P-PRESENCE-SCALE section 3: asks the Space's sessions for the cards
+    /// of `accounts` -- the rows the member list shows -- newer than those
+    /// this device holds (see `member_profiles`' module doc). The local
+    /// account, accounts that are no current members, repeats and accounts
+    /// asked for in the last minute are left out, and at most
+    /// [`ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED`] asked. Cards arrive
+    /// later; the member list is invalidated as they are stored.
+    pub fn request_member_cards(
         &self,
-        account_id: AccountId,
-    ) -> Option<(u64, Option<ProfileSmallAvatar>)> {
-        let local_account_id = self
+        room_id: RoomId,
+        accounts: &[AccountId],
+    ) -> Result<(), ScopedRoomError> {
+        let local_account_id = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        authoring::require_space_member(&state, room_id, local_account_id)?;
+        let candidates: BTreeSet<AccountId> = accounts
+            .iter()
+            .copied()
+            .filter(|account_id| *account_id != local_account_id && state.is_member(*account_id))
+            .collect();
+        let profiles = self.app.scoped_room_runtime.member_profiles();
+        let asked = profiles.to_ask(
+            room_id,
+            candidates
+                .into_iter()
+                .take(ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED)
+                .collect(),
+            Instant::now(),
+        );
+        if asked.is_empty() {
+            return Ok(());
+        }
+        let wanted: Vec<RoomScopedWantedCard> = profiles.with_held(&self.app, room_id, |names| {
+            asked
+                .iter()
+                .map(|account_id| RoomScopedWantedCard {
+                    account_id: *account_id,
+                    held_revision: names
+                        .by_account
+                        .get(account_id)
+                        .map_or(0, |name| name.profile_revision),
+                })
+                .collect()
+        });
+        let topic = derive_room_scope_id(&authoring::space_scope(room_id))?;
+        let frame = profile_frame(RoomScopedFrameKind::MemberCardsRequest {
+            topic,
+            wanted: RoomScopedWantedCards::new(wanted)?,
+        });
+        let queues = self
             .app
             .scoped_room_runtime
-            .local_account_id(self.app.store())
-            .ok()?;
-        let rooms = match self.app.store().room_scoped_known_rooms() {
-            Ok(rooms) => rooms,
-            Err(error) => {
-                tracing::debug!(?error, "scoped member profiles: listing the Spaces failed");
-                return None;
-            }
+            .voice_presence()
+            .session_queues(room_id, &topic, None);
+        for (_, queue) in queues.into_iter().take(CARD_REQUEST_PEERS) {
+            send_frames(&queue, vec![frame.clone()]);
+        }
+        Ok(())
+    }
+
+    /// P-PRESENCE-SCALE section 3: the photo `account_id`, a current member
+    /// of `room_id`, shows there, read from this device's content store and
+    /// checked against the hash its card names: the local account's own
+    /// from its profile. Refused with [`ScopedRoomError::NotSpaceMember`]
+    /// when the local account is no member of the Space.
+    pub async fn member_photo(
+        &self,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+        account_id: AccountId,
+    ) -> Result<ScopedMemberPhoto, ScopedRoomError> {
+        let local_account_id = self.local_account_id()?;
+        if account_id == local_account_id {
+            let state = governance::state(&self.app, room_id)?;
+            authoring::require_space_member(&state, room_id, local_account_id)?;
+            return Ok(local_photo(&self.app, local_account_id)
+                .map_or(ScopedMemberPhoto::None, |(avatar, _)| {
+                    ScopedMemberPhoto::Photo(avatar)
+                }));
+        }
+        let Some(reference) = self.member_photo_reference(room_id, account_id)? else {
+            return Ok(ScopedMemberPhoto::None);
         };
-        // The newest card first, by its profile revision; a card of a Space
-        // either account left does not count. Membership is checked first
-        // (plan P-SPACE-SCALE R-SPACE-5), so a left Space never loads its
-        // cards.
-        let mut newest: Option<(RoomId, HeldCard)> = None;
-        for room_id in rooms {
-            let members = governance::state(&self.app, room_id).is_ok_and(|state| {
-                state.is_member(local_account_id) && state.is_member(account_id)
-            });
-            if !members {
-                continue;
-            }
-            let Some(card) = held(&self.app, room_id).get(&account_id).cloned() else {
-                continue;
-            };
-            if newest
-                .as_ref()
-                .is_some_and(|(_, best)| best.profile_revision >= card.profile_revision)
-            {
-                continue;
-            }
-            newest = Some((room_id, card));
+        if !reference.available {
+            return Ok(ScopedMemberPhoto::NotDownloaded);
         }
-        let (room_id, card) = newest?;
-        if !card.has_avatar {
-            return Some((card.profile_revision, None));
+        let photo = reference.photo;
+        let (stored, reader) = blobs.open_verified_ciphertext(photo.hash).await?;
+        let bytes = u64::from(photo.bytes);
+        if stored.hash != photo.hash || stored.ciphertext_size != bytes {
+            return Ok(ScopedMemberPhoto::NotDownloaded);
         }
-        let card = stored_card(&self.app, room_id, account_id)?.unsigned;
-        Some((card.profile_revision, card.small_avatar))
+        let mut encoded = Vec::with_capacity(usize::try_from(photo.bytes).unwrap_or(0));
+        reader.take(bytes + 1).read_to_end(&mut encoded).await?;
+        if encoded.len() as u64 != bytes || inspect_small_avatar(&encoded).is_err() {
+            return Ok(ScopedMemberPhoto::None);
+        }
+        Ok(ProfileSmallAvatar::new(encoded)
+            .map_or(ScopedMemberPhoto::None, ScopedMemberPhoto::Photo))
+    }
+
+    /// The photo the current member `account_id` of `room_id` shows there
+    /// (see `member_profiles`' module doc's "Photos"), for a fetch: `None`
+    /// when its card names none, or this device holds no card of it.
+    /// Refused with [`ScopedRoomError::NotSpaceMember`] when the local
+    /// account is no member of the Space.
+    pub(crate) fn member_photo_reference(
+        &self,
+        room_id: RoomId,
+        account_id: AccountId,
+    ) -> Result<Option<ScopedMemberPhotoReference>, ScopedRoomError> {
+        let local_account_id = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        authoring::require_space_member(&state, room_id, local_account_id)?;
+        if !state.is_member(account_id) {
+            return Ok(None);
+        }
+        let photo = if account_id == local_account_id {
+            local_photo(&self.app, local_account_id).map(|(_, photo)| photo)
+        } else {
+            self.app
+                .scoped_room_runtime
+                .member_profiles()
+                .with_held(&self.app, room_id, |names| {
+                    names
+                        .by_account
+                        .get(&account_id)
+                        .and_then(|name| name.photo)
+                })
+        };
+        let Some(photo) = photo else {
+            return Ok(None);
+        };
+        let content_id = derive_member_photo_content_id(account_id, &photo);
+        Ok(Some(ScopedMemberPhotoReference {
+            photo,
+            content_id,
+            available: custodies(&self.app, photo.hash, content_id)?,
+        }))
     }
 
     /// Plan slice S47b: sends this device's current card, signed by
@@ -656,6 +781,111 @@ impl ScopedRoomUseCases {
     }
 }
 
+/// P-PRESENCE-SCALE section 3: keeps the local account's current photo in
+/// `blobs` under its content id, so this device serves it (see the module
+/// doc's "Photos"); nothing without a photo, or when it is kept already.
+pub(crate) async fn custody_own_member_photo(
+    app: &Arc<HubApp>,
+    blobs: &FilesystemBlobStore,
+) -> Result<(), ScopedRoomError> {
+    let account_id = app.scoped_room_runtime.local_account_id(app.store())?;
+    let Some((avatar, photo)) = local_photo(app, account_id) else {
+        return Ok(());
+    };
+    let content_id = derive_member_photo_content_id(account_id, &photo);
+    if custodies(app, photo.hash, content_id)? {
+        return Ok(());
+    }
+    let now_ms = presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?;
+    let mut staging = tempfile::NamedTempFile::new_in(app.data_dir())?;
+    staging.write_all(avatar.as_slice())?;
+    staging.flush()?;
+    let bytes = u64::from(photo.bytes);
+    blobs
+        .import_pinned_scoped_attachment_ciphertext(staging.path(), content_id, photo.hash, bytes)
+        .await?;
+    app.store().physical_blobs().add_owner(
+        PhysicalBlobKey::from_bytes(*photo.hash.as_bytes()),
+        bytes,
+        PhysicalBlobOwner {
+            kind: PhysicalBlobOwnerKind::ScopedAttachment(content_id),
+        },
+        now_ms,
+    )?;
+    Ok(())
+}
+
+/// P-PRESENCE-SCALE section 3: the photo whose hash `origin_operation_id`
+/// carries, for a permit `peer_account_id` asks of in `room_id` (see the
+/// module doc's "Photos"): its content id, hash and length when the peer
+/// and the photo's member are current members, the member's card in the
+/// Space -- or the local account's profile -- names it, and this device
+/// holds it; `None` otherwise.
+pub(super) fn member_photo_permit(
+    app: &HubApp,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    origin_operation_id: RoomOperationId,
+    state: &GovernanceState,
+) -> Result<Option<(ContentId, MemberPhoto)>, ScopedRoomError> {
+    if !state.is_member(peer_account_id) {
+        return Ok(None);
+    }
+    let hash = CiphertextBlobHash::from_bytes(*origin_operation_id.as_bytes());
+    let mut owners: Vec<(AccountId, MemberPhoto)> = app
+        .scoped_room_runtime
+        .member_profiles()
+        .with_held(app, room_id, |names| {
+            names
+                .by_photo
+                .get(&hash)
+                .into_iter()
+                .flatten()
+                .filter_map(|account_id| {
+                    let photo = names.by_account.get(account_id)?.photo?;
+                    Some((*account_id, photo))
+                })
+                .collect()
+        });
+    if let Ok(local_account_id) = app.scoped_room_runtime.local_account_id(app.store())
+        && let Some((_, photo)) = local_photo(app, local_account_id)
+        && photo.hash == hash
+    {
+        owners.push((local_account_id, photo));
+    }
+    for (account_id, photo) in owners {
+        if !state.is_member(account_id) {
+            continue;
+        }
+        let content_id = derive_member_photo_content_id(account_id, &photo);
+        if custodies(app, photo.hash, content_id)? {
+            return Ok(Some((content_id, photo)));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether this device holds the blob `hash` under `content_id`, as its own
+/// or a fetched copy.
+fn custodies(
+    app: &HubApp,
+    hash: CiphertextBlobHash,
+    content_id: ContentId,
+) -> Result<bool, ScopedRoomError> {
+    let owners = app.store().physical_blobs().owners(
+        PhysicalBlobKey::from_bytes(*hash.as_bytes()),
+        MAX_PHYSICAL_BLOB_OWNERS,
+    )?;
+    Ok(owners.into_iter().any(|owner| {
+        matches!(
+            owner.kind,
+            PhysicalBlobOwnerKind::ScopedAttachment(owned)
+                | PhysicalBlobOwnerKind::ScopedAttachmentCopy(owned)
+                if owned == content_id
+        )
+    }))
+}
+
 /// Plan slice S47b: the display name of every current member of `room_id`
 /// this device knows -- the local account's from its own profile, every
 /// other member's from its stored card -- for the member list, voice
@@ -666,11 +896,16 @@ pub(super) fn member_display_names(
     state: &GovernanceState,
     local_account_id: AccountId,
 ) -> BTreeMap<AccountId, String> {
-    let mut names: BTreeMap<AccountId, String> = held(app, room_id)
-        .iter()
-        .filter(|(account_id, _)| state.is_member(**account_id))
-        .map(|(account_id, card)| (*account_id, card.display_name.clone()))
-        .collect();
+    let mut names: BTreeMap<AccountId, String> = app
+        .scoped_room_runtime
+        .member_profiles()
+        .with_held(app, room_id, |held| {
+            held.by_account
+                .values()
+                .filter(|name| state.is_member(name.account_id))
+                .map(|name| (name.account_id, name.display_name.clone()))
+                .collect()
+        });
     if let Some(profile) = local_profile(app, local_account_id) {
         names.insert(local_account_id, profile.display_name.as_str().to_owned());
     }
@@ -679,78 +914,78 @@ pub(super) fn member_display_names(
 
 /// What a member list says of a member's profile photo without reading it
 /// (test round 1, T9): the profile revision of the card this device holds of
-/// it, and whether that card carries a photo. A view keys its read of the
-/// photo (`ScopedRoomUseCases::member_avatar`) by the revision, so a list of
-/// hundreds of members costs no read per row.
+/// it, and whether that card names a photo. A view keys its read of the
+/// photo (`ScopedRoomUseCases::member_photo`) by the revision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PhotoMark {
     pub(super) profile_revision: u64,
     pub(super) has_avatar: bool,
 }
 
-/// Test round 1, T9: the [`PhotoMark`] of every current member of `room_id`
-/// this device holds a card of -- the local account's from its own profile,
-/// every other member's from its stored card -- from the cards
-/// [`member_display_names`] reads, so it adds no store read.
-pub(super) fn member_photo_marks(
+/// What a member list shows of the current member `account_id` of
+/// `room_id`: its display name and [`PhotoMark`] -- the local account's from
+/// its own profile, another member's from its names row -- `None` while
+/// this device holds no card of it.
+pub(super) fn member_name(
     app: &HubApp,
     room_id: RoomId,
-    state: &GovernanceState,
+    account_id: AccountId,
     local_account_id: AccountId,
-) -> BTreeMap<AccountId, PhotoMark> {
-    let mut marks: BTreeMap<AccountId, PhotoMark> = held(app, room_id)
-        .iter()
-        .filter(|(account_id, _)| state.is_member(**account_id))
-        .map(|(account_id, card)| {
-            (
-                *account_id,
-                PhotoMark {
-                    profile_revision: card.profile_revision,
-                    has_avatar: card.has_avatar,
-                },
-            )
-        })
-        .collect();
-    if let Some(profile) = local_profile(app, local_account_id) {
-        // A photo that is no small avatar is left out of this device's card.
-        let has_avatar = profile
-            .small_avatar
-            .as_ref()
-            .is_some_and(|avatar| inspect_small_avatar(avatar.as_slice()).is_ok());
-        marks.insert(
-            local_account_id,
+) -> Option<(String, PhotoMark)> {
+    if account_id == local_account_id {
+        let profile = local_profile(app, local_account_id)?;
+        let has_avatar = local_photo(app, local_account_id).is_some();
+        return Some((
+            profile.display_name.as_str().to_owned(),
             PhotoMark {
                 profile_revision: profile.revision,
                 has_avatar,
             },
-        );
+        ));
     }
-    marks
+    app.scoped_room_runtime
+        .member_profiles()
+        .with_held(app, room_id, |names| {
+            names.by_account.get(&account_id).map(|name| {
+                (
+                    name.display_name.clone(),
+                    PhotoMark {
+                        profile_revision: name.profile_revision,
+                        has_avatar: name.photo.is_some(),
+                    },
+                )
+            })
+        })
 }
 
 /// Drops the stored cards of `room_id`'s accounts that are no members of
 /// `state` any more (see the module doc's "Removal").
 pub(super) fn drop_lost(app: &HubApp, room_id: RoomId, state: &GovernanceState) {
-    let lost: Vec<AccountId> = held(app, room_id)
-        .keys()
-        .filter(|account_id| !state.is_member(**account_id))
-        .copied()
-        .collect();
+    let profiles = app.scoped_room_runtime.member_profiles();
+    let lost: Vec<AccountId> = profiles.with_held(app, room_id, |names| {
+        names
+            .by_account
+            .keys()
+            .filter(|account_id| !state.is_member(**account_id))
+            .copied()
+            .collect()
+    });
     if lost.is_empty() {
         return;
     }
-    if let Err(error) = app
+    match app
         .store()
         .delete_room_scoped_member_profiles(room_id, &lost)
     {
-        tracing::debug!(
-            ?error,
-            "scoped member profiles: dropping removed members failed"
-        );
+        Ok(_) => profiles.note_dropped(room_id, &lost),
+        Err(error) => {
+            tracing::debug!(
+                ?error,
+                "scoped member profiles: dropping removed members failed"
+            );
+            profiles.forget_room(room_id);
+        }
     }
-    app.scoped_room_runtime
-        .member_profiles()
-        .forget_held(room_id);
 }
 
 /// Drops every stored card of `room_id`, which the local account left or was
@@ -764,7 +999,7 @@ pub(super) fn clear(app: &HubApp, room_id: RoomId) {
     }
     app.scoped_room_runtime
         .member_profiles()
-        .forget_held(room_id);
+        .forget_room(room_id);
 }
 
 /// This device's card for `room_id` (see the module doc's "This device's
@@ -779,6 +1014,7 @@ fn local_card(
     let now_ms = presence_now_ms()?;
     let account_id = app.scoped_room_runtime.local_account_id(app.store()).ok()?;
     let profile = local_profile(app, account_id)?;
+    let photo = local_photo(app, account_id).map(|(_, photo)| photo);
     let authority = app.scoped_rooms().local_account_authority(room_id).ok()?;
     let manifest = authority.current_manifest();
     let signed = device.sign_room_member_profile_card(RoomMemberProfileCardUnsigned {
@@ -794,9 +1030,10 @@ fn local_card(
         display_name: profile.display_name,
         issued_at_ms: now_ms,
         friend_code: local_friend_code(app),
-        small_avatar: profile
-            .small_avatar
-            .filter(|avatar| inspect_small_avatar(avatar.as_slice()).is_ok()),
+        ext: MemberCardExt {
+            photo,
+            ..MemberCardExt::default()
+        },
     });
     match signed {
         Ok(card) => Some(card),
@@ -808,6 +1045,16 @@ fn local_card(
             None
         }
     }
+}
+
+/// The local account `account_id`'s photo, when its profile shows one that
+/// is a small avatar: its bytes and what a card names of it.
+fn local_photo(app: &HubApp, account_id: AccountId) -> Option<(ProfileSmallAvatar, MemberPhoto)> {
+    let avatar = local_profile(app, account_id)?
+        .small_avatar
+        .filter(|avatar| inspect_small_avatar(avatar.as_slice()).is_ok())?;
+    let photo = MemberPhoto::of(avatar.as_slice())?;
+    Some((avatar, photo))
 }
 
 /// Plan slice FF1: the personal friend code this device keeps, as a card
@@ -836,68 +1083,19 @@ fn signed_by_member(app: &Arc<HubApp>, card: &RoomMemberProfileCard) -> bool {
         })
 }
 
-/// What `room_id`'s stored cards say (see [`ScopedMemberProfiles::held`]).
-fn held(app: &HubApp, room_id: RoomId) -> Arc<BTreeMap<AccountId, HeldCard>> {
-    app.scoped_room_runtime.member_profiles().held(app, room_id)
-}
-
-/// `account_id`'s stored card in `room_id`; none when the read fails.
-fn stored_card(
-    app: &HubApp,
-    room_id: RoomId,
-    account_id: AccountId,
-) -> Option<RoomMemberProfileCard> {
-    app.store()
-        .room_scoped_member_profile(room_id, account_id)
-        .unwrap_or_else(|error| {
-            tracing::debug!(
-                ?error,
-                "scoped member profiles: reading a stored card failed"
-            );
-            None
-        })
-}
-
-/// `room_id`'s stored cards; none when the read fails.
-fn stored_cards(app: &HubApp, room_id: RoomId) -> Vec<RoomMemberProfileCard> {
-    app.store()
-        .room_scoped_member_profiles(room_id)
-        .unwrap_or_else(|error| {
-            tracing::debug!(
-                ?error,
-                "scoped member profiles: reading the stored cards failed"
-            );
-            Vec::new()
-        })
-}
-
 /// `cards` as `MemberProfiles` frames on `topic`: in account order, one card
-/// per account, at most [`MEMBER_PROFILES_SNAPSHOT_MAX_CARDS`] in all and
-/// [`ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS`] per frame.
+/// per account, [`ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS`] per frame.
 pub(super) fn card_frames(
     topic: RoomScopeId,
     mut cards: Vec<RoomMemberProfileCard>,
 ) -> Vec<RoomScopedFrame> {
     cards.sort_by_key(|card| card.unsigned.account_id);
     cards.dedup_by_key(|card| card.unsigned.account_id);
-    cards.truncate(MEMBER_PROFILES_SNAPSHOT_MAX_CARDS);
     cards
         .chunks(ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS)
         .filter_map(|chunk| RoomScopedMemberProfileCards::new(chunk.to_vec()).ok())
         .map(|cards| profile_frame(RoomScopedFrameKind::MemberProfiles { topic, cards }))
         .collect()
-}
-
-/// The accounts whose cards `frame`, a `MemberProfiles` frame, carries.
-fn frame_accounts(frame: &RoomScopedFrame) -> Vec<AccountId> {
-    match &frame.kind {
-        RoomScopedFrameKind::MemberProfiles { cards, .. } => cards
-            .as_slice()
-            .iter()
-            .map(|card| card.unsigned.account_id)
-            .collect(),
-        _ => Vec::new(),
-    }
 }
 
 fn profile_frame(kind: RoomScopedFrameKind) -> RoomScopedFrame {
@@ -917,8 +1115,8 @@ fn send_frames(queue: &WriterQueue, frames: Vec<RoomScopedFrame>) {
 
 #[cfg(test)]
 mod tests {
-    //! The request book on its own (plan P-SPACE-SCALE R-SPACE-10): when a
-    //! greeting asks for cards, on a hand-moved monotonic clock.
+    //! The request book on its own: which accounts a card request asks for,
+    //! on a hand-moved monotonic clock.
 
     use super::*;
 
@@ -928,77 +1126,50 @@ mod tests {
         AccountId::from_bytes([byte; 32])
     }
 
-    fn missing(accounts: &[AccountId]) -> BTreeSet<AccountId> {
-        accounts.iter().copied().collect()
-    }
-
     #[test]
-    fn a_member_who_never_has_a_card_is_asked_for_once() {
+    fn an_account_asked_for_is_not_asked_again_within_the_interval() {
         let profiles = ScopedMemberProfiles::default();
         let now = Instant::now();
-        let without_card = missing(&[account(1)]);
-        assert!(profiles.should_request(ROOM, &without_card, now));
-        for rotation in 1..=100_u64 {
-            let at = now + Duration::from_secs(75 * rotation);
-            assert!(
-                !profiles.should_request(ROOM, &without_card, at),
-                "session rotation {rotation} asked again"
-            );
-        }
-    }
-
-    #[test]
-    fn the_first_request_after_start_asks_with_nothing_missing() {
-        let profiles = ScopedMemberProfiles::default();
-        let now = Instant::now();
-        assert!(profiles.should_request(ROOM, &BTreeSet::new(), now));
-        assert!(!profiles.should_request(ROOM, &BTreeSet::new(), now));
+        assert_eq!(
+            profiles.to_ask(ROOM, vec![account(1), account(2)], now),
+            vec![account(1), account(2)]
+        );
+        let later = now + CARD_REQUEST_INTERVAL - Duration::from_secs(1);
+        assert_eq!(
+            profiles.to_ask(ROOM, vec![account(1), account(3)], later),
+            vec![account(3)]
+        );
+        assert!(profiles.was_asked(ROOM, account(1), later));
+        let after = now + CARD_REQUEST_INTERVAL;
+        assert!(!profiles.was_asked(ROOM, account(1), after));
+        assert_eq!(
+            profiles.to_ask(ROOM, vec![account(1)], after),
+            vec![account(1)]
+        );
         let other_room = RoomId::from_bytes([4; 32]);
-        assert!(profiles.should_request(other_room, &BTreeSet::new(), now));
+        assert_eq!(
+            profiles.to_ask(other_room, vec![account(1)], after),
+            vec![account(1)]
+        );
     }
 
     #[test]
-    fn a_newly_missing_member_asks_once_more() {
-        let profiles = ScopedMemberProfiles::default();
-        let now = Instant::now();
-        assert!(profiles.should_request(ROOM, &missing(&[account(1)]), now));
-        let joined = missing(&[account(1), account(2)]);
-        let later = now + Duration::from_secs(60);
-        assert!(profiles.should_request(ROOM, &joined, later));
-        assert!(!profiles.should_request(ROOM, &joined, later + Duration::from_secs(60)));
-    }
-
-    #[test]
-    fn a_member_missing_again_after_its_card_came_is_asked_for() {
-        let profiles = ScopedMemberProfiles::default();
-        let now = Instant::now();
-        assert!(profiles.should_request(ROOM, &missing(&[account(1)]), now));
-        assert!(!profiles.should_request(ROOM, &BTreeSet::new(), now));
-        assert!(profiles.should_request(ROOM, &missing(&[account(1)]), now));
-    }
-
-    #[test]
-    fn the_back_off_runs_out_doubling_up_to_its_cap() {
-        let profiles = ScopedMemberProfiles::default();
-        let start = Instant::now();
-        let without_card = missing(&[account(1)]);
-        assert!(profiles.should_request(ROOM, &without_card, start));
-
-        let hour = Duration::from_secs(60 * 60);
-        let first_due = start + 6 * hour;
-        assert!(!profiles.should_request(ROOM, &without_card, first_due - hour));
-        assert!(profiles.should_request(ROOM, &without_card, first_due));
-
-        let second_due = first_due + 12 * hour;
-        assert!(!profiles.should_request(ROOM, &without_card, second_due - hour));
-        assert!(profiles.should_request(ROOM, &without_card, second_due));
-
-        let third_due = second_due + 24 * hour;
-        assert!(!profiles.should_request(ROOM, &without_card, third_due - hour));
-        assert!(profiles.should_request(ROOM, &without_card, third_due));
-
-        let capped_due = third_due + 24 * hour;
-        assert!(!profiles.should_request(ROOM, &without_card, capped_due - hour));
-        assert!(profiles.should_request(ROOM, &without_card, capped_due));
+    fn held_names_index_photos_by_hash_and_follow_replacements() {
+        let mut names = HeldNames::default();
+        let photo = MemberPhoto::of(b"photo").unwrap();
+        let row = |account_id, photo| RoomScopedMemberName {
+            account_id,
+            profile_revision: 1,
+            display_name: "name".to_owned(),
+            photo,
+        };
+        names.insert(row(account(1), Some(photo)));
+        names.insert(row(account(2), Some(photo)));
+        assert_eq!(names.by_photo[&photo.hash].len(), 2);
+        names.insert(row(account(1), None));
+        assert_eq!(names.by_photo[&photo.hash], BTreeSet::from([account(2)]));
+        names.remove(account(2));
+        assert!(names.by_photo.is_empty());
+        assert_eq!(names.by_account.len(), 1);
     }
 }

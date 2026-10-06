@@ -589,6 +589,24 @@ pub enum ScopedRejectReason {
     /// without effect.
     #[error("the record is of a kind this build does not know")]
     UnknownToThisBuild,
+    /// P-SPACE-AUTHZ rule 4: content encrypted under an epoch whose
+    /// announcement's anchor its own does not hold.
+    #[error("the content's anchor does not hold the anchor of its epoch's announcement")]
+    AnchorBehindEpoch,
+    /// P-SPACE-CHECKPOINTS section 3: fewer than
+    /// `GOVERNANCE_CHECKPOINT_DUE_RECORDS` records and
+    /// `GOVERNANCE_CHECKPOINT_DUE_BYTES` lie above the previous checkpoint,
+    /// or the previous one has no effect.
+    #[error("the governance checkpoint is not due")]
+    CheckpointNotDue,
+    /// P-SPACE-CHECKPOINTS section 2: a committed count or root differs from
+    /// this device's recomputation at the checkpoint's causal frontier.
+    #[error("the governance checkpoint differs from the governance it covers")]
+    CheckpointMismatch,
+    /// The previous checkpoint it names is no checkpoint of its scope in its
+    /// causal past.
+    #[error("the governance checkpoint does not follow the checkpoint it names")]
+    InvalidCheckpoint,
 }
 
 impl ScopedRejectReason {

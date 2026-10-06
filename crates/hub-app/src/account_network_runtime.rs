@@ -476,6 +476,7 @@ impl AccountNetworkRuntime {
             mode,
             &config,
             &mut degradations,
+            content.as_ref().map(|content| content.blobs.clone()),
         )
         .await
         {
@@ -632,6 +633,7 @@ impl AccountNetworkRuntime {
         mode: EndpointMode,
         config: &AccountNetworkRuntimeConfig,
         degradations: &mut Degradations,
+        blobs: Option<FilesystemBlobStore>,
     ) -> Result<AccountNetworkBackgrounds, AccountNetworkRuntimeError> {
         let identity = server.identity();
         let device = server.signing_device();
@@ -646,6 +648,18 @@ impl AccountNetworkRuntime {
             });
         }
         publish_known_peers(&app, &routes.known_endpoints);
+        // P-ACCOUNT-LOG AL5: checkpoint and prune the retired activity; a failure leaves it in
+        // place for the next start or account sync.
+        match now_ms() {
+            Ok(now) => {
+                if let Err(error) =
+                    crate::run_store_work(|| app.account_checkpoints().maintain(&device, now))
+                {
+                    tracing::warn!(?error, "account checkpoint maintenance failed");
+                }
+            }
+            Err(error) => tracing::warn!(?error, "account checkpoint maintenance has no clock"),
+        }
         let delivery_peers = routes.delivery_peers.clone();
         let manifest_routes = routes.manifest_refresh.clone();
         let endpoint = server.endpoint().clone();
@@ -697,11 +711,13 @@ impl AccountNetworkRuntime {
         );
         backgrounds.scoped_room_sessions = Some(scoped_room_sessions);
         // Plan slice S47a: the local profile goes to every accepted contact
-        // and, when it changes, to the Space sessions.
+        // and, when it changes, to the Space sessions, its photo kept in the
+        // content store for them.
         backgrounds.profile_publication = Some(ProfilePublicationRuntime::spawn(
             Arc::clone(&app),
             identity.account_id(),
             Arc::clone(&device),
+            blobs,
         ));
         // R-NET-4: mailbox polling is optional and retried.
         let polled = start_mailbox_poll(

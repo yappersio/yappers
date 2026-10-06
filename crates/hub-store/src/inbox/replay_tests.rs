@@ -1229,7 +1229,9 @@ fn startup_repairs_corrupt_derived_inbox_usage_and_keeps_processing_usable() {
     write.commit().unwrap();
     drop(database);
 
+    // R-STORE-3 phase 2: the deferred audit after the open rebuilds the derived rows.
     let store = Store::open(Some(temp.path())).unwrap();
+    store.run_deferred_audits();
     let read = store.database().begin_read().unwrap();
     let usage = read.open_table(schema::INBOX_USAGE).unwrap();
     assert_eq!(usage.len().unwrap(), 1);
@@ -1337,7 +1339,9 @@ fn startup_repairs_processing_index_and_preserves_claim_order() {
     write.commit().unwrap();
     drop(database);
 
+    // R-STORE-3 phase 2: the deferred audit after the open rebuilds the derived rows.
     let store = Store::open(Some(temp.path())).unwrap();
+    store.run_deferred_audits();
     let read = store.database().begin_read().unwrap();
     let index = read.open_table(schema::INBOX_PROCESSING).unwrap();
     assert_eq!(index.len().unwrap(), 3);
@@ -2336,6 +2340,7 @@ fn replay_usage_restart_repairs_stray_and_corrupt_singleton_rows() {
         drop(database);
 
         let reopened = Store::open(Some(temp.path())).unwrap();
+        reopened.run_deferred_audits();
         let read = reopened.database().begin_read().unwrap();
         let usage = load_replay_usage_in_read(&read).unwrap();
         assert_eq!(usage.sender_rows, 1);

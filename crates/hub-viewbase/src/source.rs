@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     codec::encode_canonical_body,
+    domain::AccountCheckpointCoveredHead,
     governance::SignedOp,
     ids::{AccountId, DeviceId, GovernanceOpId, ManifestId, OperationId},
     manifest::DeviceManifest,
@@ -74,6 +75,9 @@ pub struct SourceReduction {
     device_id: DeviceId,
     device_generation: u32,
     governance_manifest_id: Option<ManifestId>,
+    /// The head through which an account checkpoint folded this selector (P-ACCOUNT-LOG AL5):
+    /// below it, a predecessor may be missing because it was a pruned activity operation.
+    covered: Option<AccountCheckpointCoveredHead>,
     accepted: Vec<AcceptedSourceOperation>,
     buffered: Vec<BufferedSourceOperation>,
     rejected: Vec<RejectedSourceOperation>,
@@ -98,6 +102,11 @@ impl SourceReduction {
     #[must_use]
     pub fn governance_manifest_id(&self) -> Option<ManifestId> {
         self.governance_manifest_id
+    }
+
+    #[must_use]
+    pub fn covered(&self) -> Option<&AccountCheckpointCoveredHead> {
+        self.covered.as_ref()
     }
 
     #[must_use]
@@ -128,6 +137,7 @@ impl SourceReduction {
             device_id,
             device_generation: 1,
             governance_manifest_id: Some(governance_manifest_id),
+            covered: None,
             accepted: accepted
                 .into_iter()
                 .map(AcceptedSourceOperation::new)
@@ -214,6 +224,27 @@ pub fn reduce_source_generation(
     operations: &[SignedOp],
     manifests: &ManifestCatalog,
 ) -> Result<SourceReduction, SourceReduceError> {
+    reduce_covered_source_generation(
+        account_id,
+        device_id,
+        device_generation,
+        governance,
+        operations,
+        manifests,
+        None,
+    )
+}
+
+/// [`reduce_source_generation`] under an account checkpoint's covered head for this selector.
+pub(crate) fn reduce_covered_source_generation(
+    account_id: AccountId,
+    device_id: DeviceId,
+    device_generation: u32,
+    governance: &crate::governance::CompleteGovernance,
+    operations: &[SignedOp],
+    manifests: &ManifestCatalog,
+    covered: Option<AccountCheckpointCoveredHead>,
+) -> Result<SourceReduction, SourceReduceError> {
     let governance = governance.reduction();
     if governance.account_id != account_id {
         return Err(SourceReduceError::GovernanceAccountMismatch);
@@ -239,18 +270,22 @@ pub fn reduce_source_generation(
         .iter()
         .map(|node| node.governance_op_id)
         .collect();
-    let mut reduction = reduce_source_generation_with_lookup(
+    let mut reduction = reduce_covered_with_lookup_and_limits(
         account_id,
         device_id,
         generation,
         operations,
         manifests,
         Some(&accepted_governance),
+        SourceLimits::PRODUCTION,
+        covered,
     )?;
     reduction.governance_manifest_id = Some(governance_manifest_id);
     Ok(reduction)
 }
 
+// Path-local integration fixtures reduce through this entry point without governance.
+#[allow(dead_code)]
 pub(crate) fn reduce_source_generation_with_lookup(
     account_id: AccountId,
     device_id: DeviceId,
@@ -279,6 +314,32 @@ pub(crate) fn reduce_source_generation_with_lookup_and_limits(
     accepted_governance: Option<&BTreeSet<GovernanceOpId>>,
     limits: SourceLimits,
 ) -> Result<SourceReduction, SourceReduceError> {
+    reduce_covered_with_lookup_and_limits(
+        account_id,
+        device_id,
+        generation,
+        operations,
+        manifests,
+        accepted_governance,
+        limits,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reduce_covered_with_lookup_and_limits(
+    account_id: AccountId,
+    device_id: DeviceId,
+    generation: &DeviceGenerationState,
+    operations: &[SignedOp],
+    manifests: &impl ManifestLookup,
+    accepted_governance: Option<&BTreeSet<GovernanceOpId>>,
+    limits: SourceLimits,
+    covered: Option<AccountCheckpointCoveredHead>,
+) -> Result<SourceReduction, SourceReduceError> {
+    let covered = covered.filter(|head| {
+        head.device_id == device_id && head.device_generation == generation.device_generation
+    });
     enforce_input_limits_with_limits(
         operations,
         limits.max_operations,
@@ -293,18 +354,24 @@ pub(crate) fn reduce_source_generation_with_lookup_and_limits(
         manifests,
         accepted_governance,
     );
-    validate_links(&mut statuses);
+    validate_links(&mut statuses, covered.as_ref());
 
     if generation.freezes.is_empty() {
         apply_unfrozen_fork_rule(&mut statuses);
     } else {
-        apply_freezes(&mut statuses, generation, limits.max_traversal_steps)?;
+        apply_freezes(
+            &mut statuses,
+            generation,
+            limits.max_traversal_steps,
+            covered.as_ref(),
+        )?;
     }
 
     Ok(collect_reduction(
         account_id,
         device_id,
         generation.device_generation,
+        covered,
         statuses,
     ))
 }
@@ -463,7 +530,42 @@ fn validate_operation(
         .map_err(|_| Status::Rejected(SourceRejectionReason::InvalidSignature))
 }
 
-fn validate_links(statuses: &mut BTreeMap<OperationId, Status>) {
+/// Whether `covered` vouches for a missing predecessor of the operation at `source_seq`: at or
+/// below the covered head every missing operation was a pruned activity operation, and the
+/// operation right above the head links to the head itself.
+fn covered_gap(
+    covered: Option<&AccountCheckpointCoveredHead>,
+    source_seq: u64,
+    predecessor: OperationId,
+) -> bool {
+    covered.is_some_and(|head| {
+        source_seq <= head.source_seq
+            || (source_seq == head.source_seq.saturating_add(1) && predecessor == head.operation_id)
+    })
+}
+
+/// The chain-valid operation with the highest sequence below `source_seq`: where a covered
+/// selector's chain continues over pruned activity operations.
+fn nearest_valid_below(
+    statuses: &BTreeMap<OperationId, Status>,
+    source_seq: u64,
+) -> Option<OperationId> {
+    statuses
+        .iter()
+        .filter_map(|(id, status)| match status {
+            Status::Valid(operation) if operation.unsigned.id_body.source_seq < source_seq => {
+                Some((operation.unsigned.id_body.source_seq, *id))
+            }
+            _ => None,
+        })
+        .max()
+        .map(|(_, id)| id)
+}
+
+fn validate_links(
+    statuses: &mut BTreeMap<OperationId, Status>,
+    covered: Option<&AccountCheckpointCoveredHead>,
+) {
     let mut ordered: Vec<_> = statuses
         .iter()
         .filter_map(|(id, status)| match status {
@@ -483,6 +585,7 @@ fn validate_links(statuses: &mut BTreeMap<OperationId, Status>) {
         };
         let expected = body.source_seq - 1;
         let status = match statuses.get(&predecessor) {
+            None if covered_gap(covered, body.source_seq, predecessor) => None,
             None => Some(Status::Buffered(SourceBufferReason::MissingPredecessor {
                 predecessor,
             })),
@@ -537,6 +640,7 @@ fn apply_freezes(
     statuses: &mut BTreeMap<OperationId, Status>,
     generation: &DeviceGenerationState,
     max_traversal_steps: usize,
+    covered: Option<&AccountCheckpointCoveredHead>,
 ) -> Result<(), SourceReduceError> {
     let mut paths = Vec::new();
     let mut steps = 0_usize;
@@ -557,6 +661,17 @@ fn apply_freezes(
                 return Ok(());
             }
             (frozen_seq, Some(frozen_head)) => match statuses.get(&frozen_head) {
+                // A frozen head that was a pruned activity operation freezes the chain at the
+                // kept operations up to its sequence.
+                None if covered.is_some_and(|head| frozen_seq <= head.source_seq) => {
+                    let path = match nearest_valid_below(statuses, frozen_seq.saturating_add(1)) {
+                        Some(start) => {
+                            path_to_genesis(statuses, start, &mut steps, max_traversal_steps)?
+                        }
+                        None => Vec::new(),
+                    };
+                    paths.push(path);
+                }
                 None => {
                     pending.get_or_insert(SourceBufferReason::MissingFrozenHead { frozen_head });
                 }
@@ -628,8 +743,15 @@ fn path_to_genesis(
             unreachable!("freeze path starts from a chain-valid operation");
         };
         reversed.push(current);
-        match operation.unsigned.id_body.previous_operation_id {
-            Some(previous) => current = previous,
+        let body = &operation.unsigned.id_body;
+        match body.previous_operation_id {
+            Some(previous) if statuses.contains_key(&previous) => current = previous,
+            // A predecessor a covered gap let go missing: the chain continues at the nearest kept
+            // operation below.
+            Some(_) => match nearest_valid_below(statuses, body.source_seq) {
+                Some(previous) => current = previous,
+                None => break,
+            },
             None => break,
         }
     }
@@ -675,6 +797,7 @@ fn collect_reduction(
     account_id: AccountId,
     device_id: DeviceId,
     device_generation: u32,
+    covered: Option<AccountCheckpointCoveredHead>,
     statuses: BTreeMap<OperationId, Status>,
 ) -> SourceReduction {
     let mut accepted = Vec::new();
@@ -704,6 +827,7 @@ fn collect_reduction(
         device_id,
         device_generation,
         governance_manifest_id: None,
+        covered,
         accepted,
         buffered,
         rejected,

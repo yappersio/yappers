@@ -6,10 +6,12 @@
 export const presenceMessages = {
   /**
    * The typing line is assembled around the names, which it draws bold:
-   * `<name>` + `one`, or `<name>` + `and` + `<name>` + `two`; three or more typers are not named.
+   * `<name>` + `one`, `<name>` + `and` + `<name>` + `two`, or `<name>` + `comma` + `<name>` + `and` +
+   * `<name>` + `two`; more than three typers are not named.
    */
   typing: {
     one: " is typing…",
+    comma: ", ",
     and: " and ",
     two: " are typing…",
     several: "Several people are typing…",

@@ -15,7 +15,7 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy, VaultPassword, VaultRecordKind};
 use hub_room::AcceptedRoomAccountAuthority;
-use hub_store::{LocalIdentity, ManifestPutOutcome, VaultKey};
+use hub_store::{LocalIdentity, ManifestPutOutcome, RoomAccountAuthorityStamp, VaultKey};
 
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
@@ -277,54 +277,103 @@ fn persisting_a_peer_authority_drops_its_cached_entries() {
     assert_eq!(cache.builds(), builds + 1);
 }
 
-/// Past its bound, the cache evicts the least recently used entry, a hit
-/// counting as a use.
-#[test]
-fn authority_cache_evicts_the_least_recently_used_entry_past_its_bound() {
-    let owner = TestAccount::create("p3-authority-6");
-    let account_id = owner.account_id();
-    let rooms = [
-        RoomId::from_bytes([1; 32]),
-        RoomId::from_bytes([2; 32]),
-        RoomId::from_bytes([3; 32]),
-    ];
-    let authority = owner
+/// Each account's own authority for `room_id`, and the stamp it was built
+/// under.
+fn authority_of(
+    account: &TestAccount,
+    room_id: RoomId,
+) -> (Arc<AcceptedRoomAccountAuthority>, RoomAccountAuthorityStamp) {
+    let authority = account
         .app
         .scoped_rooms()
-        .local_account_authority(rooms[0])
+        .local_account_authority(room_id)
         .unwrap();
-    let stamp = owner
+    let stamp = account
         .app
         .store()
-        .local_account_authority_stamp(account_id)
+        .local_account_authority_stamp(account.account_id())
         .unwrap();
+    (authority, stamp)
+}
+
+/// Resolves `account_id`'s authority for `room_id` through `cache`,
+/// building a copy of `authority`.
+fn resolve_through(
+    cache: &AuthorityCache,
+    room_id: RoomId,
+    authority: &AcceptedRoomAccountAuthority,
+    stamp: &RoomAccountAuthorityStamp,
+) {
+    let account_id = authority.account_id();
+    cache
+        .resolve(room_id, account_id, stamp.clone(), || {
+            Ok(Some(AcceptedRoomAccountAuthority::new(
+                room_id,
+                account_id,
+                authority.commitment().clone(),
+                authority.governance_envelopes().to_vec(),
+                authority.historical_manifests().to_vec(),
+            )?))
+        })
+        .unwrap()
+        .expect("an authority is built");
+}
+
+/// P2.1 (A-3): the cache is keyed by account: one account's authorities of
+/// several rooms take one place, and past its bound it evicts the least
+/// recently used account, a hit counting as a use.
+#[test]
+fn authority_cache_evicts_the_least_recently_used_account_past_its_bound() {
+    let accounts = [
+        TestAccount::create("p3-authority-6a"),
+        TestAccount::create("p3-authority-6b"),
+        TestAccount::create("p3-authority-6c"),
+    ];
+    let rooms = [RoomId::from_bytes([1; 32]), RoomId::from_bytes([2; 32])];
+    let built: Vec<_> = accounts
+        .iter()
+        .map(|account| authority_of(account, rooms[0]))
+        .collect();
     let cache = AuthorityCache::with_capacity(2);
-    let resolve = |room_id: RoomId| {
-        cache
-            .resolve(room_id, account_id, stamp.clone(), || {
-                Ok(Some(AcceptedRoomAccountAuthority::new(
-                    room_id,
-                    account_id,
-                    authority.commitment().clone(),
-                    authority.governance_envelopes().to_vec(),
-                    authority.historical_manifests().to_vec(),
-                )?))
-            })
-            .unwrap()
-            .expect("an authority is built")
-    };
 
-    resolve(rooms[0]);
-    resolve(rooms[1]);
-    resolve(rooms[0]);
-    assert_eq!(cache.builds(), 2, "a resolve of a cached room is a hit");
+    for room_id in rooms {
+        resolve_through(&cache, room_id, &built[0].0, &built[0].1);
+    }
+    resolve_through(&cache, rooms[0], &built[1].0, &built[1].1);
+    resolve_through(&cache, rooms[0], &built[0].0, &built[0].1);
+    assert_eq!(cache.builds(), 3, "a resolve of a cached room is a hit");
 
-    resolve(rooms[2]);
-    assert_eq!(cache.builds(), 3);
-    assert!(cache.holds(rooms[0], account_id));
+    resolve_through(&cache, rooms[0], &built[2].0, &built[2].1);
+    assert_eq!(cache.builds(), 4);
+    let ids: Vec<AccountId> = accounts.iter().map(TestAccount::account_id).collect();
+    assert!(cache.holds(rooms[0], ids[0]) && cache.holds(rooms[1], ids[0]));
     assert!(
-        !cache.holds(rooms[1], account_id),
-        "the least recently used entry is evicted"
+        !cache.holds(rooms[0], ids[1]),
+        "the least recently used account is evicted"
     );
-    assert!(cache.holds(rooms[2], account_id));
+    assert!(cache.holds(rooms[0], ids[2]));
+}
+
+/// P2.1 (A-3): the cache holds as many accounts as the noted Spaces have
+/// members, past its least bound.
+#[test]
+fn authority_cache_grows_with_the_members_of_the_spaces_held() {
+    let accounts = [
+        TestAccount::create("p21-authority-a"),
+        TestAccount::create("p21-authority-b"),
+        TestAccount::create("p21-authority-c"),
+    ];
+    let room_id = RoomId::from_bytes([4; 32]);
+    let cache = AuthorityCache::with_capacity(2);
+    cache.note_members(room_id, 3);
+    for account in &accounts {
+        let (authority, stamp) = authority_of(account, room_id);
+        resolve_through(&cache, room_id, &authority, &stamp);
+    }
+    for account in &accounts {
+        assert!(
+            cache.holds(room_id, account.account_id()),
+            "every member of the Space stays cached"
+        );
+    }
 }

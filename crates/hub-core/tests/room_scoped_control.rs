@@ -12,14 +12,14 @@ use hub_core::{
         ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES, ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES,
         ROOM_CHANNEL_ARCHIVED_ACTION_BYTES, ROOM_CHANNEL_CREATED_ACTION_BYTES,
         ROOM_CHANNEL_NAME_BYTES, ROOM_CHANNEL_TOPIC_BYTES, ROOM_CHANNEL_UPDATED_ACTION_BYTES,
-        ROOM_DEVICE_REVOKED_ACTION_BYTES, ROOM_ICON_ID_BYTES, ROOM_MESSAGE_APPROVED_ACTION_BYTES,
-        ROOM_MESSAGE_PINNED_ACTION_BYTES, ROOM_MESSAGE_UNPINNED_ACTION_BYTES, ROOM_NAME_BYTES,
-        ROOM_OBSERVED_UNBAN_ACTION_BYTES, ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES,
-        ROOM_REVOCATION_CUTOFF_ACTION_BYTES, ROOM_ROLE_ASSIGNED_ACTION_BYTES,
-        ROOM_ROLE_DEFINED_ACTION_BYTES, ROOM_ROLE_DELETED_ACTION_BYTES,
-        ROOM_ROLE_UNASSIGNED_ACTION_BYTES, ROOM_ROLE_UPDATED_ACTION_BYTES,
-        ROOM_SCOPED_CHAIN_CUTOFF_BYTES, ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_CONTROL_BODY_BYTES,
-        ROOM_SCOPED_DENIAL_ACTION_BYTES, ROOM_SCOPED_OBSERVED_BANS,
+        ROOM_DEVICE_REVOKED_ACTION_BYTES, ROOM_GOVERNANCE_CHECKPOINT_ACTION_BYTES,
+        ROOM_ICON_ID_BYTES, ROOM_MESSAGE_APPROVED_ACTION_BYTES, ROOM_MESSAGE_PINNED_ACTION_BYTES,
+        ROOM_MESSAGE_UNPINNED_ACTION_BYTES, ROOM_NAME_BYTES, ROOM_OBSERVED_UNBAN_ACTION_BYTES,
+        ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES, ROOM_REVOCATION_CUTOFF_ACTION_BYTES,
+        ROOM_ROLE_ASSIGNED_ACTION_BYTES, ROOM_ROLE_DEFINED_ACTION_BYTES,
+        ROOM_ROLE_DELETED_ACTION_BYTES, ROOM_ROLE_UNASSIGNED_ACTION_BYTES,
+        ROOM_ROLE_UPDATED_ACTION_BYTES, ROOM_SCOPED_CHAIN_CUTOFF_BYTES, ROOM_SCOPED_CHAIN_CUTOFFS,
+        ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_DENIAL_ACTION_BYTES, ROOM_SCOPED_OBSERVED_BANS,
         ROOM_SPACE_ARCHIVED_ACTION_BYTES, ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
         ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES, ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
         ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES, ROOM_SPACE_UPDATED_ACTION_BYTES,
@@ -3958,4 +3958,69 @@ fn bodies_from_before_their_appended_fields_decode_with_them_empty() {
         decode_canonical_body::<RoomRoleUpdatedAction>(&bytes[..bytes.len() - 3]).unwrap(),
         updated
     );
+}
+
+fn governance_checkpoint() -> RoomGovernanceCheckpointAction {
+    RoomGovernanceCheckpointAction {
+        version: WireVersion::new(),
+        previous: Some(RoomOperationId::from_bytes([0x41; 32])),
+        covered_chains: u32::MAX,
+        covered_root: [0x42; 32],
+        state_rows: u32::MAX,
+        state_root: [0x43; 32],
+        stub_count: u32::MAX,
+        stub_root: [0x44; 32],
+        ext: Default::default(),
+    }
+}
+
+/// P-SPACE-CHECKPOINTS section 2: a checkpoint is kind 40, an even code an
+/// older build ignores; its body is fixed-size whatever the Space's size, it
+/// decodes in the Space scope alone, and one naming a zero previous
+/// checkpoint, no chain or no row is malformed.
+#[test]
+fn governance_checkpoint_is_kind_forty_fixed_size_and_space_scoped() {
+    assert_eq!(RoomScopedControlKind::GOVERNANCE_CHECKPOINT.code(), 40);
+    assert_eq!(
+        RoomScopedControlKind::from_code(40).unwrap(),
+        RoomScopedControlKind::GOVERNANCE_CHECKPOINT
+    );
+    let body = governance_checkpoint();
+    body.validate_shape().unwrap();
+    assert_eq!(
+        encode_canonical_body(&body).unwrap().len(),
+        ROOM_GOVERNANCE_CHECKPOINT_ACTION_BYTES
+    );
+    let action = RoomScopedControlAction::governance_checkpoint(&body).unwrap();
+    assert_eq!(
+        decode_room_scoped_control_action(&envelope(&action, false)).unwrap(),
+        DecodedRoomScopedControlAction::GovernanceCheckpoint(body.clone())
+    );
+    assert!(matches!(
+        decode_room_scoped_control_action(&envelope(&action, true)),
+        Err(RoomScopedControlDecodeError::WrongScope)
+    ));
+    for malformed in [
+        RoomGovernanceCheckpointAction {
+            previous: Some(RoomOperationId::from_bytes([0; 32])),
+            ..body.clone()
+        },
+        RoomGovernanceCheckpointAction {
+            covered_chains: 0,
+            ..body.clone()
+        },
+        RoomGovernanceCheckpointAction {
+            state_rows: 0,
+            ..body.clone()
+        },
+    ] {
+        assert!(malformed.validate_shape().is_err());
+        assert!(encode_canonical_body(&malformed).is_err());
+    }
+    let first = RoomGovernanceCheckpointAction {
+        previous: None,
+        stub_count: 0,
+        ..body
+    };
+    first.validate_shape().unwrap();
 }

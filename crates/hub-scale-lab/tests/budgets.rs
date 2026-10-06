@@ -45,16 +45,12 @@ fn a_message_applied_stays_flat_from_50_to_500_members() {
 }
 
 #[test]
-#[ignore = "A-11: applying a join loads the Space scope's governance closure, so its time grows \
-           with members (7.3 ms at 500 against 1.6 ms at 50); P2.2 state tables fix it"]
 fn a_join_applied_stays_flat_from_50_to_500_members() {
     let [small, large] = by_members(scenarios::join);
     judge(scenarios::JOIN, &small, &large, &[&small, &large]);
 }
 
 #[test]
-#[ignore = "A-11: applying a role change loads the Space scope's governance closure, so its time \
-           grows with members (7.0 ms at 500 against 1.3 ms at 50); P2.2 state tables fix it"]
 fn a_role_change_applied_stays_flat_from_50_to_500_members() {
     let [small, large] = by_members(scenarios::role_change);
     judge(scenarios::ROLE_CHANGE, &small, &large, &[&small, &large]);
@@ -109,8 +105,6 @@ fn a_message_sent_stays_flat_from_50_to_500_members() {
 }
 
 #[test]
-#[ignore = "A-7: every incoming message recomputes the whole channel list, its unread \
-            badges as deep as the history; enable when fixed"]
 fn the_channel_list_per_message_stays_flat_from_1x_to_10x_history() {
     let small = measured(scenarios::channel_list_per_message(1));
     let large = measured(scenarios::channel_list_per_message(10));

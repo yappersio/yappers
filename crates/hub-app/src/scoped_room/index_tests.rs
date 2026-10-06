@@ -32,7 +32,7 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, OsEntropy, VaultPassword};
-use hub_room::ScopedRejectReason;
+use hub_room::{ScopedChannelHistory, ScopedRejectReason};
 use hub_store::{LocalIdentity, RoomScopedAdmissionObject, RoomScopedIndexTable};
 
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
@@ -1320,22 +1320,30 @@ fn held_content_stays_off_gossip_until_its_hold_clears() {
 /// PERF1's cost guard: the rows a plain text message's admission hands its
 /// commit, on a chain the device holds already -- the operation, its
 /// object, and the content index's chain position, content, chain state,
-/// message, timeline, message-id and epoch rows. The store adds its heads,
-/// chain tip, revision and admission-log rows, for the design's about 13
-/// writes.
-const PLAIN_MESSAGE_ROWS: usize = 9;
+/// message, timeline, message-id and epoch rows -- and, since P2.1, the
+/// channel's unread counter and one decrypt queue row, which has the worker
+/// look once for a mention of the local account in another account's
+/// message. The store adds its heads, chain tip, revision and admission-log
+/// rows.
+const PLAIN_MESSAGE_ROWS: usize = 11;
 
-/// PERF1: admitting a plain text message writes at most
-/// [`PLAIN_MESSAGE_ROWS`] rows, none of them a decrypt queue, objectless,
-/// late-unread or governance row, and leaves the decrypt worker nothing to
-/// derive: its transaction writes nothing.
+/// PERF1 and P2.1: admitting another account's plain text message writes at
+/// most [`PLAIN_MESSAGE_ROWS`] rows, none of them an objectless, late-unread
+/// or governance row, and one decrypt queue row, which one worker
+/// transaction derives.
 #[test]
-fn a_plain_message_admission_writes_few_rows_and_queues_nothing() {
+fn a_plain_message_admission_writes_few_rows_and_queues_one_mention_check() {
     let owner = TestAccount::create("perf1-cost-owner");
     let member = TestAccount::create("perf1-cost-member");
     let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
     send(&owner, room_id, channel_id, "first", 1_100);
     import_lanes_of(&owner, &member, room_id, channel_id, owner.account_id());
+    // The first message's mention check, done.
+    member
+        .app
+        .scoped_rooms()
+        .run_decrypt_chunk(member.device(), room_id)
+        .expect("run a worker transaction");
     let second = send(&owner, room_id, channel_id, "second", 1_110);
     let operation = lane_operations_of(&owner, room_id, channel_id, owner.account_id())
         .into_iter()
@@ -1350,8 +1358,17 @@ fn a_plain_message_admission_writes_few_rows_and_queues_nothing() {
         .take_admission_rows()
         .expect("the admission committed");
     assert_eq!((rows.operations, rows.objects), (1, 1), "{rows:?}");
+    assert_eq!(
+        rows.index.get(&RoomScopedIndexTable::DecryptQueue),
+        Some(&1),
+        "{rows:?}"
+    );
+    assert_eq!(
+        rows.index.get(&RoomScopedIndexTable::UnreadCounters),
+        Some(&1),
+        "{rows:?}"
+    );
     for table in [
-        RoomScopedIndexTable::DecryptQueue,
         RoomScopedIndexTable::Objectless,
         RoomScopedIndexTable::LateUnread,
         RoomScopedIndexTable::Fallout,
@@ -1361,15 +1378,17 @@ fn a_plain_message_admission_writes_few_rows_and_queues_nothing() {
         RoomScopedIndexTable::GovDependents,
         RoomScopedIndexTable::GovFrontiers,
         RoomScopedIndexTable::GovChains,
+        RoomScopedIndexTable::GovCheckpoints,
     ] {
         assert!(!rows.index.contains_key(&table), "{table:?}: {rows:?}");
     }
     assert!(rows.total() <= PLAIN_MESSAGE_ROWS, "{rows:?}");
 
-    assert!(
+    assert_eq!(
         derived::queue_rows(member.app.store(), room_id)
             .expect("read the decrypt queue")
-            .is_empty()
+            .len(),
+        1
     );
     let _ = knobs.take_derives();
     let chunk = member
@@ -1377,8 +1396,8 @@ fn a_plain_message_admission_writes_few_rows_and_queues_nothing() {
         .scoped_rooms()
         .run_decrypt_chunk(member.device(), room_id)
         .expect("run a worker transaction");
-    assert!(chunk.emptied && chunk.channels.is_empty(), "{chunk:?}");
-    assert_eq!(knobs.take_derives(), (0, 0), "the worker derives nothing");
+    assert!(chunk.emptied, "{chunk:?}");
+    assert_eq!(knobs.take_derives(), (1, 1), "the worker opens it once");
 }
 
 // ---------------------------------------------------------------------------
@@ -1392,7 +1411,7 @@ fn commit_seal(
     author: &TestAccount,
     room_id: RoomId,
     channel_id: RoomChannelId,
-    grants: Vec<hub_core::channel_epoch_key_grant::ChannelEpochKeyGrant>,
+    grants: Vec<authoring::SealedEpochKey>,
     now_ms: u64,
 ) -> SignedRoomScopedOperation {
     let rooms = author.app.scoped_rooms();
@@ -1555,7 +1574,7 @@ fn two_stores_count_the_same_grants_whatever_order_their_seals_arrive_in() {
     );
     assert!(
         a.iter()
-            .any(|grant| grant.grant.unsigned.aad.grantor_account_id == member.account_id()),
+            .any(|grant| grant.grant.grantor_account_id() == member.account_id()),
         "the member's seal counts"
     );
     let sealed_rows = |store: &TestAccount| {
@@ -1626,7 +1645,7 @@ fn a_seal_by_a_removed_member_counts_for_nobody() {
     assert!(
         counted
             .iter()
-            .all(|grant| grant.grant.unsigned.aad.grantor_account_id != member.account_id()),
+            .all(|grant| grant.grant.grantor_account_id() != member.account_id()),
         "{counted:?}"
     );
     assert_index_rebuilds(&owner, room_id, "after the removed member's seal");
@@ -1997,4 +2016,126 @@ fn unknown_lane_operations_are_stored_so_the_lane_stays_whole() {
         );
     }
     assert_index_rebuilds(&owner, room_id, "unknown lane operations");
+}
+
+// ---------------------------------------------------------------------------
+// P2.1 (ADR 0057 D10): unread counters and mentions as rows.
+// ---------------------------------------------------------------------------
+
+/// `holder`'s history of `channel_id`, as its badge counts within.
+fn history_of(
+    holder: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> ScopedChannelHistory {
+    governance::state(&holder.app, room_id)
+        .expect("read the Space's state")
+        .channel_history(holder.account_id(), channel_id)
+        .expect("the holder reads the channel")
+}
+
+/// P2.1: an admission writes the channel's unread counter, which the badge
+/// reads; a read marker moved past it has the badge count from the
+/// timeline, and the next admission counts on from the new marker.
+#[test]
+fn an_unread_badge_reads_its_counter_row_and_recounts_past_a_new_marker() {
+    let owner = TestAccount::create("p21-counter-owner");
+    let member = TestAccount::create("p21-counter-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    let member_id = member.account_id();
+    let sent: Vec<Message> = (0..3_u64)
+        .map(|index| send(&owner, room_id, channel_id, "hello", 1_100 + index))
+        .collect();
+    import_lanes_of(&owner, &member, room_id, channel_id, owner.account_id());
+    let history = history_of(&member, room_id, channel_id);
+    let badge = || {
+        member
+            .app
+            .scoped_rooms()
+            .unread_badge(room_id, channel_id, member_id, history)
+            .expect("read the badge")
+    };
+    assert_eq!(badge(), 3);
+    let topic = index::channel_topic(room_id, channel_id).expect("the channel's topic");
+    let counter = member
+        .app
+        .store()
+        .room_scoped_index_get(
+            RoomScopedIndexTable::UnreadCounters,
+            &hub_store::unread_counters_key(member_id, topic),
+        )
+        .expect("read the counter");
+    assert!(
+        counter.is_some(),
+        "the admission wrote the channel's counter"
+    );
+
+    member
+        .app
+        .store()
+        .advance_room_scoped_read_marker(
+            member_id,
+            room_id,
+            channel_id,
+            hub_store::RoomScopedReadMarkerPosition::new(1_101, sent[1].create_operation_id),
+        )
+        .expect("move the read marker");
+    assert_eq!(badge(), 1, "counted from the timeline past the new marker");
+
+    send(&owner, room_id, channel_id, "again", 1_200);
+    import_lanes_of(&owner, &member, room_id, channel_id, owner.account_id());
+    assert_eq!(badge(), 2);
+}
+
+/// P2.1: the decrypt worker finds once that another account's reply to the
+/// local account's message mentions it; the unread mention count reads that
+/// row, and says it may fall short while the worker has not looked yet. A
+/// message naming nobody adds none.
+#[test]
+fn a_reply_to_the_local_account_is_one_unread_mention_found_once() {
+    let owner = TestAccount::create("p21-mention-owner");
+    let member = TestAccount::create("p21-mention-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    let member_id = member.account_id();
+    let question = send(&member, room_id, channel_id, "a question", 1_100);
+    import_lanes_of(&member, &owner, room_id, channel_id, member_id);
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_105)
+        .expect("open the owner's writer lane");
+    rooms
+        .send_reply(
+            owner.device(),
+            room_id,
+            channel_id,
+            "an answer",
+            question.create_operation_id,
+            1_110,
+        )
+        .expect("answer the question");
+    import_lanes_of(&owner, &member, room_id, channel_id, owner.account_id());
+    let history = history_of(&member, room_id, channel_id);
+    let mentions = || {
+        member
+            .app
+            .scoped_rooms()
+            .unread_mentions(room_id, channel_id, member_id, history)
+            .expect("count the mentions")
+    };
+    assert_eq!(mentions(), (0, true), "the worker has not looked yet");
+    member
+        .app
+        .scoped_rooms()
+        .run_decrypt_chunk(member.device(), room_id)
+        .expect("run a worker transaction");
+    assert_eq!(mentions(), (1, false));
+
+    send(&owner, room_id, channel_id, "no names here", 1_120);
+    import_lanes_of(&owner, &member, room_id, channel_id, owner.account_id());
+    member
+        .app
+        .scoped_rooms()
+        .run_decrypt_chunk(member.device(), room_id)
+        .expect("run a worker transaction");
+    assert_eq!(mentions(), (1, false));
 }

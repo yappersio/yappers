@@ -129,13 +129,6 @@ const OPEN_CHECKS: &[StoreCheck] = &[
             .map(drop)
             .map_err(reason)
     }),
-    // A cache of other people's signed cards: rows an older version stored in a shape this one
-    // no longer reads are dropped before anything reads them.
-    degraded("room_scoped_member_profiles", |store| {
-        crate::room_scoped_member_profile::drop_undecodable(store.database())
-            .map(drop)
-            .map_err(reason)
-    }),
     // Bounded by the staging quota; holds a write transaction, so it never runs beside the app.
     degraded("room_support_staging", |store| {
         crate::room_support_staging::audit(store.database()).map_err(reason)
@@ -148,12 +141,18 @@ const OPEN_CHECKS: &[StoreCheck] = &[
 
 /// Run once after the open. The peer-authority tables come last.
 const DEFERRED_AUDITS: &[StoreCheck] = &[
-    degraded("content_transfers", |store| {
-        crate::content_meta::audit(store.database()).map_err(reason)
-    }),
     degraded("content_pins", |store| {
         crate::pins::persistence::audit(store.database()).map_err(reason)
     }),
+    // The pin rows' byte total and the lease indexes are derived from the rows and rebuilt from
+    // them when they disagree.
+    StoreCheck {
+        table: "content_pin_usage",
+        check: |store| {
+            crate::pins::persistence::audit_derived_rows(store.database()).map_err(reason)
+        },
+        repair: Some(crate::pins::persistence::rebuild_derived_rows),
+    },
     degraded("physical_blob_records", |store| {
         crate::physical_blobs::gc::audit(store.database()).map_err(reason)
     }),
@@ -215,7 +214,9 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
         repair: Some(|store| {
             clear_tables(store, |write| {
                 write.delete_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;
+                write.delete_table(schema::ROOM_SCOPED_MEMBER_NAMES)?;
                 write.open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;
+                write.open_table(schema::ROOM_SCOPED_MEMBER_NAMES)?;
                 Ok(())
             })
         }),
@@ -232,9 +233,38 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
         check: |store| crate::outbox::audit_terminal_index(store.database()).map_err(reason),
         repair: Some(crate::outbox::rebuild_terminal_index),
     },
-    degraded("inbox", |store| {
-        crate::inbox::audit_inbox(store.database()).map_err(reason)
-    }),
+    StoreCheck {
+        table: "outbox_pending_routes",
+        check: |store| crate::outbox::audit_pending_index(store.database()).map_err(reason),
+        repair: Some(crate::outbox::rebuild_pending_index),
+    },
+    // The records are authoritative; the usage rows and the processing and compaction indexes are
+    // derived from them, checked here instead of rebuilt at every open, and rebuilt when they
+    // disagree (R-STORE-3 phase 2). A record that does not decode fails the rebuild, and the
+    // table stays Degraded.
+    StoreCheck {
+        table: "inbox",
+        check: |store| crate::inbox::audit_inbox(store.database()).map_err(reason),
+        repair: Some(|store| {
+            let mut write = store.database().begin_write()?;
+            write.set_durability(redb::Durability::Immediate)?;
+            crate::schema_init::rebuild_inbox_derived_rows_in_write(&write, false)?;
+            write.commit()?;
+            Ok(())
+        }),
+    },
+    // Derived from the source log and its heads: the usage rows are rebuilt from them. A chain
+    // that does not check out fails the rebuild, and the table stays Degraded.
+    StoreCheck {
+        table: "local_source_usage",
+        check: |store| crate::source_log::audit_local_usage(store.database()).map_err(reason),
+        repair: Some(|store| {
+            crate::source_log::rebuild_local_usage(store.database()).map_err(|error| match error {
+                crate::SourceStoreError::Store(error) => error,
+                _ => StoreError::Corrupt("source usage rebuild failed"),
+            })
+        }),
+    },
     // Local and derived: the count rows are rebuilt from the rows, a row that does not decode
     // is dropped (P-ACCOUNT-LOG AL2).
     StoreCheck {

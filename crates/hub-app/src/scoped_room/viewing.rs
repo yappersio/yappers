@@ -1,0 +1,607 @@
+//! P-PRESENCE-SCALE D2 and section 5: what this device has on screen, the
+//! channel each session's peer views, and the viewers of a channel this
+//! device learns of. Everything here is ephemeral: it lives in this app's
+//! memory ([`ScopedViewing`], held by the registry), and nothing of it is
+//! stored or forwarded.
+//!
+//! ## On screen
+//!
+//! The desktop tells this device which Space it shows and which channel of
+//! it is open ([`ScopedRoomUseCases::set_on_screen`]). The session runtime
+//! keeps its full outbound target -- five -- in the Space on screen and
+//! [`OFF_SCREEN_OUTBOUND_TARGET`] in every other joined Space
+//! ([`ScopedViewing::outbound_target`]), so every Space stays live while a
+//! device with many of them keeps few sessions; a change of what is on
+//! screen has it reconcile at once ([`ScopedViewing::subscribe_on_screen`]).
+//! A device whose desktop never said what it shows -- one with no screen --
+//! keeps every Space at the full target.
+//!
+//! ## Viewing notices
+//!
+//! A device tells each session peer of the Space on screen which channel it
+//! views (`Viewing`, frame 43, on the Space's governance topic): as the
+//! session's peer comes to read the Space topic, whenever the open channel
+//! changes -- the Space left showing `None` -- and again every
+//! [`VIEWING_RENEWAL_MS`] on the session's anti-entropy round while it stays
+//! open. A notice is unsigned and never forwarded: it speaks for the
+//! session's own peer alone, and a receiver forgets it
+//! [`VIEWING_EXPIRY_MS`] after it came unless a newer one replaced it. The
+//! session's end forgets it too.
+//!
+//! Typing (`super::typing`) goes only to the sessions whose peer views the
+//! signal's channel and may read it: a device that views nothing in a Space
+//! receives no typing from it.
+//!
+//! ## Viewer cover
+//!
+//! A device viewing a channel keeps two sessions with other viewers of it,
+//! as the private-channel cover keeps two with fellow readers. It asks the
+//! Space's sessions once, as the channel opens, which accounts they know to
+//! view it (`ViewersQuery`, frame 44, answered with `Viewers`, frame 45, at
+//! most [`ROOM_SCOPED_SESSION_VIEWERS`] accounts from the answerer's own
+//! notices), and the session runtime dials those it holds no session with
+//! while fewer than [`VIEWER_COVER`] of its sessions view the channel
+//! ([`ScopedViewing::cover_dials`]).
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+use hub_core::{
+    ids::{AccountId, RoomChannelId, RoomId, RoomScopeId},
+    limits::{ROOM_SCOPED_SESSION_VIEWERS, VIEWING_EXPIRY_MS, VIEWING_RENEWAL_MS},
+    room_scope::derive_room_scope_id,
+    room_scoped_session::{RoomScopedFrame, RoomScopedFrameKind, RoomScopedViewers},
+    wire::WireVersion,
+};
+use tokio::sync::watch;
+
+use crate::HubApp;
+
+use super::{
+    ScopedRoomError, ScopedRoomUseCases, authoring, gossip,
+    sync::{ScopedSyncError, WeakWriterQueue, WriterQueue},
+    voice_presence::presence_now_ms,
+};
+
+/// P-PRESENCE-SCALE section 5 (D5): the outbound sessions a joined Space not
+/// on screen keeps. Random graphs where every device keeps two outbound
+/// links are connected with high probability, so every joined Space stays
+/// live.
+pub(super) const OFF_SCREEN_OUTBOUND_TARGET: usize = 2;
+
+/// P-PRESENCE-SCALE D2: how many live sessions with other viewers of the
+/// channel it views a device keeps -- or all of its other viewers, when it
+/// knows fewer.
+pub(super) const VIEWER_COVER: usize = 2;
+
+/// Tells apart the sessions of one room in the viewing book.
+static NEXT_VIEWING_SESSION: AtomicU64 = AtomicU64::new(0);
+
+/// What this device shows: a Space, and the channel of it that is open, if
+/// any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OnScreen {
+    room_id: RoomId,
+    channel_id: Option<RoomChannelId>,
+}
+
+/// This app's viewing book (see the module doc).
+pub(super) struct ScopedViewing {
+    state: Mutex<ViewingBook>,
+    /// Moves at every change of what is on screen.
+    on_screen_changes: watch::Sender<u64>,
+}
+
+impl Default for ScopedViewing {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(ViewingBook::default()),
+            on_screen_changes: watch::channel(0).0,
+        }
+    }
+}
+
+#[derive(Default)]
+struct ViewingBook {
+    /// Whether the desktop ever said what it shows.
+    told: bool,
+    on_screen: Option<OnScreen>,
+    /// Per room, each live session by its number.
+    sessions: BTreeMap<RoomId, BTreeMap<u64, ViewingSession>>,
+    /// The accounts a session peer told this device view the channel on
+    /// screen, with when it told.
+    known: BTreeMap<AccountId, u64>,
+}
+
+/// One session as the viewing book holds it.
+struct ViewingSession {
+    peer: AccountId,
+    queue: WeakWriterQueue,
+    readers: gossip::GossipReaders,
+    /// The channel the peer views, until when its notice holds.
+    viewing: Option<(RoomChannelId, u64)>,
+    /// What this device last told the peer, and when.
+    told: Option<(Option<RoomChannelId>, u64)>,
+}
+
+impl ViewingSession {
+    /// The channel the peer views at `now_ms`, if its notice still holds.
+    fn views(&self, now_ms: u64) -> Option<RoomChannelId> {
+        self.viewing
+            .filter(|(_, until_ms)| now_ms < *until_ms)
+            .map(|(channel_id, _)| channel_id)
+    }
+}
+
+impl ScopedViewing {
+    fn state(&self) -> MutexGuard<'_, ViewingBook> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// P-PRESENCE-SCALE section 5: how many outbound sessions the session
+    /// runtime keeps in `room_id`, `full` being its target: `full` for the
+    /// Space on screen, and for every Space until the desktop first says
+    /// what it shows; else at most [`OFF_SCREEN_OUTBOUND_TARGET`].
+    pub(super) fn outbound_target(&self, room_id: RoomId, full: usize) -> usize {
+        let book = self.state();
+        let shown = book
+            .on_screen
+            .is_some_and(|on_screen| on_screen.room_id == room_id);
+        if !book.told || shown {
+            full
+        } else {
+            full.min(OFF_SCREEN_OUTBOUND_TARGET)
+        }
+    }
+
+    /// Follows every change of what is on screen: the value moves at each.
+    pub(super) fn subscribe_on_screen(&self) -> watch::Receiver<u64> {
+        self.on_screen_changes.subscribe()
+    }
+
+    /// The writer queues of `room_id`'s sessions whose peer, not `except`,
+    /// views `channel_id` and may read its topic `topic`.
+    pub(super) fn viewer_queues(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        topic: &RoomScopeId,
+        except: Option<AccountId>,
+    ) -> Vec<WriterQueue> {
+        let Some(now_ms) = presence_now_ms() else {
+            return Vec::new();
+        };
+        self.state()
+            .sessions
+            .get(&room_id)
+            .map(|sessions| {
+                sessions
+                    .values()
+                    .filter(|session| {
+                        Some(session.peer) != except
+                            && session.views(now_ms) == Some(channel_id)
+                            && session.readers.reads(session.peer, topic)
+                    })
+                    .filter_map(|session| session.queue.upgrade())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The writer queues of `room_id`'s live sessions with `peer`.
+    pub(super) fn peer_queues(&self, room_id: RoomId, peer: AccountId) -> Vec<WriterQueue> {
+        self.state()
+            .sessions
+            .get(&room_id)
+            .map(|sessions| {
+                sessions
+                    .values()
+                    .filter(|session| session.peer == peer)
+                    .filter_map(|session| session.queue.upgrade())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// P-PRESENCE-SCALE D2: whom the session runtime dials for the viewer
+    /// cover of `room_id` (see the module doc): when a channel of it is on
+    /// screen and fewer than [`VIEWER_COVER`] of its sessions view it, the
+    /// known viewers of `candidates` -- the members it may dial now -- up to
+    /// the shortfall, those not in `connected` only.
+    pub(super) fn cover_dials(
+        &self,
+        room_id: RoomId,
+        connected: &BTreeSet<AccountId>,
+        candidates: &[AccountId],
+    ) -> Vec<AccountId> {
+        let Some(now_ms) = presence_now_ms() else {
+            return Vec::new();
+        };
+        let book = self.state();
+        let Some(OnScreen {
+            channel_id: Some(channel_id),
+            ..
+        }) = book
+            .on_screen
+            .filter(|on_screen| on_screen.room_id == room_id)
+        else {
+            return Vec::new();
+        };
+        let viewing: BTreeSet<AccountId> = book
+            .sessions
+            .get(&room_id)
+            .into_iter()
+            .flat_map(BTreeMap::values)
+            .filter(|session| session.views(now_ms) == Some(channel_id))
+            .map(|session| session.peer)
+            .collect();
+        let short = VIEWER_COVER.saturating_sub(viewing.len());
+        candidates
+            .iter()
+            .copied()
+            .filter(|peer| {
+                !connected.contains(peer)
+                    && book
+                        .known
+                        .get(peer)
+                        .is_some_and(|told_ms| now_ms < told_ms.saturating_add(VIEWING_EXPIRY_MS))
+            })
+            .take(short)
+            .collect()
+    }
+
+    /// Sets what is on screen to `on_screen` at `now_ms`; returns the
+    /// notices and questions it sends once the lock is released: `None` to
+    /// every session of the Space no longer shown, the open channel to every
+    /// session of the one shown, and a `ViewersQuery` for a channel newly
+    /// opened. Nothing when nothing changed.
+    fn set_on_screen(
+        &self,
+        on_screen: Option<OnScreen>,
+        now_ms: u64,
+    ) -> Vec<(WeakWriterQueue, RoomScopedFrame)> {
+        let mut book = self.state();
+        if book.told && book.on_screen == on_screen {
+            return Vec::new();
+        }
+        book.told = true;
+        let before = std::mem::replace(&mut book.on_screen, on_screen);
+        book.known.clear();
+        let mut frames = Vec::new();
+        if let Some(before) = before
+            .filter(|before| on_screen.is_none_or(|on_screen| on_screen.room_id != before.room_id))
+        {
+            frames.extend(tell_room(&mut book, before.room_id, None, now_ms));
+        }
+        if let Some(on_screen) = on_screen {
+            frames.extend(tell_room(
+                &mut book,
+                on_screen.room_id,
+                on_screen.channel_id,
+                now_ms,
+            ));
+            let newly_open = on_screen.channel_id.filter(|channel_id| {
+                before.is_none_or(|before| before.channel_id != Some(*channel_id))
+            });
+            if let Some(channel_id) = newly_open
+                && let Ok(topic) =
+                    derive_room_scope_id(&authoring::channel_scope(on_screen.room_id, channel_id))
+            {
+                let question = viewing_frame(RoomScopedFrameKind::ViewersQuery { topic });
+                frames.extend(
+                    book.sessions
+                        .get(&on_screen.room_id)
+                        .into_iter()
+                        .flat_map(BTreeMap::values)
+                        .filter(|session| session.readers.reads(session.peer, &topic))
+                        .map(|session| (session.queue.clone(), question.clone())),
+                );
+            }
+        }
+        drop(book);
+        self.on_screen_changes
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+        frames
+    }
+}
+
+/// The notices that tell every session of `room_id` whose peer reads the
+/// Space topic that this device views `channel_id`, noted as told at
+/// `now_ms`.
+fn tell_room(
+    book: &mut ViewingBook,
+    room_id: RoomId,
+    channel_id: Option<RoomChannelId>,
+    now_ms: u64,
+) -> Vec<(WeakWriterQueue, RoomScopedFrame)> {
+    let Ok(topic) = derive_room_scope_id(&authoring::space_scope(room_id)) else {
+        return Vec::new();
+    };
+    let frame = viewing_frame(RoomScopedFrameKind::Viewing {
+        topic,
+        channel: channel_id,
+    });
+    book.sessions
+        .get_mut(&room_id)
+        .into_iter()
+        .flat_map(BTreeMap::values_mut)
+        .filter(|session| session.readers.reads(session.peer, &topic))
+        .map(|session| {
+            session.told = Some((channel_id, now_ms));
+            (session.queue.clone(), frame.clone())
+        })
+        .collect()
+}
+
+/// One session's part in the viewing book (see the module doc's "Viewing
+/// notices"): registered for the session's lifetime.
+pub(super) struct SessionViewing {
+    app: Arc<HubApp>,
+    room_id: RoomId,
+    peer: AccountId,
+    /// The Space's governance topic, which notices travel on.
+    topic: RoomScopeId,
+    readers: gossip::GossipReaders,
+    number: u64,
+}
+
+impl Drop for SessionViewing {
+    fn drop(&mut self) {
+        let viewing = self.app.scoped_room_runtime.viewing();
+        let mut book = viewing.state();
+        if let Some(sessions) = book.sessions.get_mut(&self.room_id) {
+            sessions.remove(&self.number);
+            if sessions.is_empty() {
+                book.sessions.remove(&self.room_id);
+            }
+        }
+    }
+}
+
+impl SessionViewing {
+    /// Registers a session with `peer` in `room_id`, whose topic neighbours
+    /// `gossip` knows and which writes to `queue`.
+    pub(super) fn join(
+        app: &Arc<HubApp>,
+        room_id: RoomId,
+        peer: AccountId,
+        gossip: &gossip::SessionGossip,
+        queue: &WriterQueue,
+    ) -> Result<Self, ScopedSyncError> {
+        let topic = derive_room_scope_id(&authoring::space_scope(room_id))?;
+        let number = NEXT_VIEWING_SESSION.fetch_add(1, Ordering::Relaxed);
+        let readers = gossip.readers();
+        app.scoped_room_runtime
+            .viewing()
+            .state()
+            .sessions
+            .entry(room_id)
+            .or_default()
+            .insert(
+                number,
+                ViewingSession {
+                    peer,
+                    queue: queue.downgrade(),
+                    readers: readers.clone(),
+                    viewing: None,
+                    told: None,
+                },
+            );
+        Ok(Self {
+            app: Arc::clone(app),
+            room_id,
+            peer,
+            topic,
+            readers,
+            number,
+        })
+    }
+
+    /// Tells the peer the channel this device views, when its Space is on
+    /// screen with a channel open and the peer reads the Space topic, unless
+    /// it was told so less than [`VIEWING_RENEWAL_MS`] ago: as the session
+    /// starts, as the peer comes to read the topic, and on every
+    /// anti-entropy round, which renews the notice.
+    pub(super) fn tell(&self, queue: &WriterQueue) {
+        if !self.readers.reads(self.peer, &self.topic) {
+            return;
+        }
+        let Some(now_ms) = presence_now_ms() else {
+            return;
+        };
+        let viewing = self.app.scoped_room_runtime.viewing();
+        let channel_id = {
+            let mut book = viewing.state();
+            let Some(channel_id) = book
+                .on_screen
+                .filter(|on_screen| on_screen.room_id == self.room_id)
+                .and_then(|on_screen| on_screen.channel_id)
+            else {
+                return;
+            };
+            let Some(session) = book
+                .sessions
+                .get_mut(&self.room_id)
+                .and_then(|sessions| sessions.get_mut(&self.number))
+            else {
+                return;
+            };
+            let fresh = session.told.is_some_and(|(told, at_ms)| {
+                told == Some(channel_id) && now_ms < at_ms.saturating_add(VIEWING_RENEWAL_MS)
+            });
+            if fresh {
+                return;
+            }
+            session.told = Some((Some(channel_id), now_ms));
+            channel_id
+        };
+        let frame = viewing_frame(RoomScopedFrameKind::Viewing {
+            topic: self.topic,
+            channel: Some(channel_id),
+        });
+        if let Err(error) = queue.enqueue_live(frame) {
+            tracing::debug!(?error, "scoped viewing: a notice did not encode");
+        }
+    }
+
+    /// Takes the peer's `Viewing` notice on `topic`: nothing when `topic` is
+    /// not the Space's or the peer may not read it.
+    pub(super) fn received(&self, topic: RoomScopeId, channel_id: Option<RoomChannelId>) {
+        if topic != self.topic || !self.readers.reads(self.peer, &topic) {
+            return;
+        }
+        let Some(now_ms) = presence_now_ms() else {
+            return;
+        };
+        let viewing = self.app.scoped_room_runtime.viewing();
+        let mut book = viewing.state();
+        if let Some(session) = book
+            .sessions
+            .get_mut(&self.room_id)
+            .and_then(|sessions| sessions.get_mut(&self.number))
+        {
+            session.viewing =
+                channel_id.map(|channel_id| (channel_id, now_ms.saturating_add(VIEWING_EXPIRY_MS)));
+        }
+    }
+
+    /// Answers the peer's `ViewersQuery` on `topic`, a channel topic of the
+    /// Space the peer may read, with the other accounts this device's
+    /// sessions know to view that channel, at most
+    /// [`ROOM_SCOPED_SESSION_VIEWERS`].
+    pub(super) fn queried(
+        &self,
+        topic: RoomScopeId,
+        queue: &WriterQueue,
+    ) -> Result<(), ScopedSyncError> {
+        if !self.readers.reads(self.peer, &topic) {
+            return Ok(());
+        }
+        let Some(now_ms) = presence_now_ms() else {
+            return Ok(());
+        };
+        let Some(channel_id) = channel_of(&self.app, self.room_id, &topic) else {
+            return Ok(());
+        };
+        let viewers: BTreeSet<AccountId> = {
+            let viewing = self.app.scoped_room_runtime.viewing();
+            let book = viewing.state();
+            book.sessions
+                .get(&self.room_id)
+                .into_iter()
+                .flat_map(BTreeMap::values)
+                .filter(|session| {
+                    session.peer != self.peer && session.views(now_ms) == Some(channel_id)
+                })
+                .map(|session| session.peer)
+                .collect()
+        };
+        let viewers = RoomScopedViewers::new(
+            viewers
+                .into_iter()
+                .take(ROOM_SCOPED_SESSION_VIEWERS)
+                .collect(),
+        )
+        .map_err(|_| ScopedSyncError::Protocol("viewer answer exceeded its bound"))?;
+        queue.enqueue_live(viewing_frame(RoomScopedFrameKind::Viewers {
+            topic,
+            viewers,
+        }))?;
+        Ok(())
+    }
+
+    /// Takes the peer's `Viewers` answer on `topic`: the accounts it names
+    /// are known to view the channel when that is the channel on screen.
+    pub(super) fn answered(&self, topic: RoomScopeId, viewers: Vec<AccountId>) {
+        let Some(now_ms) = presence_now_ms() else {
+            return;
+        };
+        let local = self
+            .app
+            .scoped_room_runtime
+            .local_account_id(self.app.store())
+            .ok();
+        let viewing = self.app.scoped_room_runtime.viewing();
+        let mut book = viewing.state();
+        let Some(OnScreen {
+            room_id,
+            channel_id: Some(channel_id),
+        }) = book.on_screen
+        else {
+            return;
+        };
+        let on_topic = derive_room_scope_id(&authoring::channel_scope(room_id, channel_id))
+            .is_ok_and(|on_screen| on_screen == topic);
+        if room_id != self.room_id || !on_topic {
+            return;
+        }
+        for viewer in viewers {
+            if Some(viewer) != local {
+                book.known.insert(viewer, now_ms);
+            }
+        }
+    }
+}
+
+impl ScopedRoomUseCases {
+    /// P-PRESENCE-SCALE section 5 and D2: what the desktop shows now -- the
+    /// Space `room_id` with `channel_id` open, or nothing (see `viewing`'s
+    /// module doc). The Space on screen keeps five outbound sessions and
+    /// every other joined Space two, the session runtime reconciling at
+    /// once; the Space's sessions are told the open channel, the Space no
+    /// longer shown is told none, and a channel newly opened asks the
+    /// Space's sessions for its viewers.
+    pub fn set_on_screen(
+        &self,
+        room_id: Option<RoomId>,
+        channel_id: Option<RoomChannelId>,
+    ) -> Result<(), ScopedRoomError> {
+        let now_ms = presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?;
+        let on_screen = room_id.map(|room_id| OnScreen {
+            room_id,
+            channel_id,
+        });
+        let frames = self
+            .app
+            .scoped_room_runtime
+            .viewing()
+            .set_on_screen(on_screen, now_ms);
+        for (queue, frame) in frames {
+            if let Some(queue) = queue.upgrade()
+                && let Err(error) = queue.enqueue_live(frame)
+            {
+                tracing::debug!(?error, "scoped viewing: a frame did not encode");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The channel of `room_id` whose authority topic `topic` is, by the
+/// Space's state; none when no channel of it has that topic.
+pub(super) fn channel_of(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    topic: &RoomScopeId,
+) -> Option<RoomChannelId> {
+    let state = super::governance::state(app, room_id).ok()?;
+    state
+        .channels()
+        .map(|(channel_id, _)| channel_id)
+        .find(|channel_id| {
+            derive_room_scope_id(&authoring::channel_scope(room_id, *channel_id))
+                .is_ok_and(|channel_topic| channel_topic == *topic)
+        })
+}
+
+fn viewing_frame(kind: RoomScopedFrameKind) -> RoomScopedFrame {
+    RoomScopedFrame {
+        version: WireVersion::new(),
+        kind,
+    }
+}

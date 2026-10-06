@@ -18,30 +18,41 @@ use hub_core::{
         RoomOperationId, RoomScopeId,
     },
     limits::{
+        PRESENCE_STATE_EXTENSION_BYTES, ROOM_MEMBER_PROFILE_CARD_EXTENSION_BYTES,
         ROOM_SCOPED_JOIN_LINK_NOTE_BYTES, ROOM_SCOPED_JOIN_LINK_NOTE_CHARS,
         ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS, ROOM_SCOPED_SESSION_FRAME_BYTES,
         ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS, ROOM_SCOPED_SESSION_GOSSIP_GRAFT_FRAME_BYTES,
         ROOM_SCOPED_SESSION_GOSSIP_IHAVE_FRAME_BYTES, ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND,
         ROOM_SCOPED_SESSION_GOSSIP_PRUNE_FRAME_BYTES, ROOM_SCOPED_SESSION_GOSSIP_PUSH_BYTES,
-        ROOM_SCOPED_SESSION_HEADS_DIGEST_FRAME_BYTES, ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS,
+        ROOM_SCOPED_SESSION_HEADS_DIGEST_FRAME_BYTES,
+        ROOM_SCOPED_SESSION_MEMBER_CARDS_REQUEST_FRAME_BYTES,
+        ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED, ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS,
         ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES,
-        ROOM_SCOPED_SESSION_MEMBER_PROFILES_REQUEST_FRAME_BYTES,
+        ROOM_SCOPED_SESSION_MENTION_NOTICE_FRAME_BYTES,
         ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
         ROOM_SCOPED_SESSION_OPS_ADMITTED_FRAME_BYTES, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
+        ROOM_SCOPED_SESSION_PRESENCE_PUSH_FRAME_BYTES, ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS,
+        ROOM_SCOPED_SESSION_PRESENCE_QUERY_ANSWER_FRAME_BYTES,
+        ROOM_SCOPED_SESSION_PRESENCE_QUERY_FRAME_BYTES,
+        ROOM_SCOPED_SESSION_PRESENCE_REQUEST_END_FRAME_BYTES,
         ROOM_SCOPED_SESSION_PRESENCE_REQUEST_FRAME_BYTES,
         ROOM_SCOPED_SESSION_PRESENCE_STATE_FRAME_BYTES, ROOM_SCOPED_SESSION_PRESENCE_STATES,
         ROOM_SCOPED_SESSION_TOPIC_PULL_END_FRAME_BYTES, ROOM_SCOPED_SESSION_TOPIC_PULL_FRAME_BYTES,
         ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS, ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW,
-        ROOM_SCOPED_SESSION_TYPING_FRAME_BYTES, ROOM_SCOPED_SESSION_VOICE_STATE_FRAME_BYTES,
+        ROOM_SCOPED_SESSION_TYPING_FRAME_BYTES, ROOM_SCOPED_SESSION_VIEWERS,
+        ROOM_SCOPED_SESSION_VIEWERS_FRAME_BYTES, ROOM_SCOPED_SESSION_VIEWERS_QUERY_FRAME_BYTES,
+        ROOM_SCOPED_SESSION_VIEWING_FRAME_BYTES, ROOM_SCOPED_SESSION_VOICE_STATE_FRAME_BYTES,
         ROOM_SCOPED_SESSION_VOICE_STATE_REQUEST_FRAME_BYTES, ROOM_SCOPED_SESSION_VOICE_STATES,
         VOICE_STATE_EXTENSION_BYTES,
     },
     manifest_authority::ManifestAuthorityCommitment,
     presence_state::{
-        PresenceFlags, PresenceIncarnation, PresenceStateUnsigned, SignedPresenceState,
+        PresenceFlags, PresenceIncarnation, PresenceStateExt, PresenceStateUnsigned,
+        SignedPresenceState,
     },
     room_member_profile_card::{
-        MemberFriendCode, RoomMemberProfileCard, RoomMemberProfileCardUnsigned,
+        MemberCardExt, MemberFriendCode, MemberPhoto, RoomMemberProfileCard,
+        RoomMemberProfileCardUnsigned,
     },
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
@@ -795,6 +806,7 @@ fn presence_state_unsigned(account: u8, device: u8) -> PresenceStateUnsigned {
         sequence: 1,
         flags: PresenceFlags::NONE,
         created_at_ms: 1_790_000_000_000,
+        ext: PresenceStateExt::default(),
     }
 }
 
@@ -825,7 +837,150 @@ fn presence_request_kind(with_last_seen: bool) -> RoomScopedFrameKind {
     RoomScopedFrameKind::PresenceRequest {
         topic: space_topic(),
         with_last_seen,
+        after: None,
     }
+}
+
+// ---- P-PRESENCE-SCALE fixtures. ----
+
+fn scale_vector(name: &str) -> Vec<u8> {
+    bytes(
+        include_str!("../../../testdata/wire-v1/presence-scale-session-vectors.txt"),
+        name,
+    )
+}
+
+fn account(byte: u8) -> AccountId {
+    AccountId::from_bytes([byte; 32])
+}
+
+fn presence_push_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::PresencePush {
+        topic: space_topic(),
+        entries: RoomScopedPresencePushEntries::new(vec![RoomScopedPresencePushEntry {
+            round: 3,
+            state: decode_canonical_body(&presence_vector("state.signed")).unwrap(),
+        }])
+        .unwrap(),
+    }
+}
+
+fn presence_ihave_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::PresenceIHave {
+        topic: space_topic(),
+        announcements: RoomScopedGossipAnnouncements::new(vec![RoomScopedGossipAnnouncement {
+            operation_id: RoomOperationId::from_bytes([0x11; 32]),
+            round: 2,
+        }])
+        .unwrap(),
+    }
+}
+
+fn presence_graft_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::PresenceGraft {
+        topic: space_topic(),
+        state_id: Some(RoomOperationId::from_bytes([0x11; 32])),
+        round: 2,
+    }
+}
+
+fn presence_prune_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::PresencePrune {
+        topic: space_topic(),
+    }
+}
+
+fn presence_request_end_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::PresenceRequestEnd {
+        topic: space_topic(),
+        next: Some(account(4)),
+    }
+}
+
+fn presence_query_kind(accounts: Vec<AccountId>) -> RoomScopedFrameKind {
+    RoomScopedFrameKind::PresenceQuery {
+        topic: space_topic(),
+        accounts: RoomScopedPresenceQueryAccounts::new(accounts).unwrap(),
+    }
+}
+
+fn presence_query_answer_kind(online_count: u32, online: Vec<AccountId>) -> RoomScopedFrameKind {
+    RoomScopedFrameKind::PresenceQueryAnswer {
+        topic: space_topic(),
+        online_count,
+        online: RoomScopedPresenceQueryAccounts::new(online).unwrap(),
+    }
+}
+
+fn viewing_kind(channel: Option<RoomChannelId>) -> RoomScopedFrameKind {
+    RoomScopedFrameKind::Viewing {
+        topic: space_topic(),
+        channel,
+    }
+}
+
+fn viewers_kind(viewers: Vec<AccountId>) -> RoomScopedFrameKind {
+    RoomScopedFrameKind::Viewers {
+        topic: channel_topic(),
+        viewers: RoomScopedViewers::new(viewers).unwrap(),
+    }
+}
+
+fn wanted_card(account_byte: u8, held_revision: u64) -> RoomScopedWantedCard {
+    RoomScopedWantedCard {
+        account_id: account(account_byte),
+        held_revision,
+    }
+}
+
+fn member_cards_request_kind(wanted: Vec<RoomScopedWantedCard>) -> RoomScopedFrameKind {
+    RoomScopedFrameKind::MemberCardsRequest {
+        topic: space_topic(),
+        wanted: RoomScopedWantedCards::new(wanted).unwrap(),
+    }
+}
+
+fn mention_notice_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::MentionNotice {
+        topic: channel_topic(),
+        operation_id: RoomOperationId::from_bytes([0x0f; 32]),
+    }
+}
+
+/// Every P-PRESENCE-SCALE frame kind with its vector's name.
+fn presence_scale_kinds() -> Vec<(RoomScopedFrameKind, &'static str)> {
+    vec![
+        (presence_push_kind(), "presence_push"),
+        (presence_ihave_kind(), "presence_ihave"),
+        (presence_graft_kind(), "presence_graft"),
+        (presence_prune_kind(), "presence_prune"),
+        (presence_request_end_kind(), "presence_request_end"),
+        (
+            presence_query_kind(vec![account(3), account(4)]),
+            "presence_query",
+        ),
+        (
+            presence_query_answer_kind(1_000, vec![account(3)]),
+            "presence_query_answer",
+        ),
+        (
+            viewing_kind(Some(RoomChannelId::from_bytes([2; 32]))),
+            "viewing",
+        ),
+        (viewing_kind(None), "viewing_none"),
+        (
+            RoomScopedFrameKind::ViewersQuery {
+                topic: channel_topic(),
+            },
+            "viewers_query",
+        ),
+        (viewers_kind(vec![account(3), account(4)]), "viewers"),
+        (
+            member_cards_request_kind(vec![wanted_card(3, 0), wanted_card(4, 7)]),
+            "member_cards_request",
+        ),
+        (mention_notice_kind(), "mention_notice"),
+    ]
 }
 
 /// A well-formed signal of `account`'s device [5; 32] in channel [2; 32] of
@@ -885,30 +1040,9 @@ fn member_profile_unsigned(account: u8) -> RoomMemberProfileCardUnsigned {
         display_name: ProfileDisplayName::new("Ada".to_owned()).unwrap(),
         issued_at_ms: 1_790_000_000_000,
         friend_code: None,
-        small_avatar: None,
+        ext: MemberCardExt::default(),
     }
 }
-
-/// Test round 1, T9: a small avatar of the most bytes one may have -- a
-/// 16x16 PNG container whose `IDAT` is filler, as a small avatar's checks
-/// read no pixel and no CRC.
-fn maximal_member_profile_avatar() -> hub_core::domain::ProfileSmallAvatar {
-    let total = hub_core::limits::PROFILE_SMALL_AVATAR_BYTES;
-    let mut encoded = PNG_SIGNATURE.to_vec();
-    for (kind, data) in [
-        (b"IHDR", [0, 0, 0, 16, 0, 0, 0, 16, 8, 6, 0, 0, 0].to_vec()),
-        (b"IDAT", vec![0x78; total - 57]),
-        (b"IEND", Vec::new()),
-    ] {
-        encoded.extend_from_slice(&u32::try_from(data.len()).unwrap().to_be_bytes());
-        encoded.extend_from_slice(kind);
-        encoded.extend_from_slice(&data);
-        encoded.extend_from_slice(&[0; 4]);
-    }
-    hub_core::domain::ProfileSmallAvatar::new(encoded).unwrap()
-}
-
-const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
 fn member_profile_card_of(unsigned: RoomMemberProfileCardUnsigned) -> RoomMemberProfileCard {
     RoomMemberProfileCard {
@@ -937,12 +1071,6 @@ fn member_profiles_kind() -> RoomScopedFrameKind {
         space_topic(),
         vec![member_profile_card(3), member_profile_card(4)],
     )
-}
-
-fn member_profiles_request_kind() -> RoomScopedFrameKind {
-    RoomScopedFrameKind::MemberProfilesRequest {
-        topic: space_topic(),
-    }
 }
 
 /// `count` distinct, nonzero, ascending operation ids.
@@ -1075,13 +1203,15 @@ fn frame_round_trips_every_tag() {
         typing_kind(),
         RoomScopedFrameKind::JoinAlreadyMember,
         member_profiles_kind(),
-        member_profiles_request_kind(),
         topic_pull_kind(),
         RoomScopedFrameKind::TopicPull(topic_pull_continuation()),
         RoomScopedFrameKind::TopicPull(topic_pull_objects()),
         topic_pull_end_kind(),
         RoomScopedFrameKind::Unsupported { kind: 99 },
     ];
+    let kinds = kinds
+        .into_iter()
+        .chain(presence_scale_kinds().into_iter().map(|(kind, _)| kind));
     for kind in kinds {
         let value = frame(kind);
         value.validate_shape().unwrap();
@@ -2572,16 +2702,22 @@ fn presence_and_typing_frames_meet_their_exact_bounds() {
     let count = u8::try_from(ROOM_SCOPED_SESSION_PRESENCE_STATES).unwrap();
     let full: Vec<_> = (1..=count).map(maximal).collect();
     let mut encoded = encode_canonical_body(&frame(presence_states_kind(full.clone()))).unwrap();
+    // Every core varint at its widest fills the frame but for each state's
+    // region: one zero length byte of the 256 its bound allows.
     assert_eq!(
         encoded.len(),
         ROOM_SCOPED_SESSION_PRESENCE_STATE_FRAME_BYTES
+            - ROOM_SCOPED_SESSION_PRESENCE_STATES * (PRESENCE_STATE_EXTENSION_BYTES - 1)
     );
-    assert_eq!(ROOM_SCOPED_SESSION_PRESENCE_STATE_FRAME_BYTES, 6_563);
+    assert_eq!(ROOM_SCOPED_SESSION_PRESENCE_STATE_FRAME_BYTES, 14_755);
     for with_last_seen in [false, true] {
+        let request = RoomScopedFrameKind::PresenceRequest {
+            topic: space_topic(),
+            with_last_seen,
+            after: Some(account(0xff)),
+        };
         assert_eq!(
-            encode_canonical_body(&frame(presence_request_kind(with_last_seen)))
-                .unwrap()
-                .len(),
+            encode_canonical_body(&frame(request)).unwrap().len(),
             ROOM_SCOPED_SESSION_PRESENCE_REQUEST_FRAME_BYTES
         );
     }
@@ -2753,6 +2889,7 @@ fn presence_and_typing_frames_reject_zero_topics() {
     let request = RoomScopedFrameKind::PresenceRequest {
         topic: zero_topic,
         with_last_seen: true,
+        after: None,
     };
     let typing = typing_kind_of(zero_topic, typing_signal_unsigned(3));
     for kind in [states, request, typing] {
@@ -2777,39 +2914,32 @@ fn member_profile_frames_match_independent_vectors() {
         decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap(),
         cards
     );
-    let request = frame(member_profiles_request_kind());
-    let encoded = encode_canonical_body(&request).unwrap();
-    assert_eq!(encoded, member_profile_vector("request_frame"));
-    assert_eq!(
-        decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap(),
-        request
-    );
 }
 
 #[test]
-fn member_profile_frame_tags_are_thirty_one_and_thirty_two() {
-    for (kind, tag) in [member_profiles_kind(), member_profiles_request_kind()]
-        .into_iter()
-        .zip(31_u8..)
-    {
-        let encoded = encode_canonical_body(&frame(kind)).unwrap();
-        // `version` is the first byte; the frame-kind tag is the next one.
-        assert_eq!(encoded[1], tag);
-        let mut unknown = encoded;
-        unknown[1] = 99;
-        assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
-    }
+fn member_profile_frame_tag_is_thirty_one_and_thirty_two_stays_unknown() {
+    let encoded = encode_canonical_body(&frame(member_profiles_kind())).unwrap();
+    // `version` is the first byte; the frame-kind tag is the next one.
+    assert_eq!(encoded[1], 31);
+    let mut unknown = encoded;
+    unknown[1] = 99;
+    assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
 
-    // The request carries nothing after its topic.
-    let mut trailing = member_profile_vector("request_frame");
-    trailing.push(0);
-    assert!(decode_canonical_body::<RoomScopedFrame>(&trailing).is_err());
+    // 32 named the whole-Space card request, gone with P-PRESENCE-SCALE: a
+    // frame of it is unknown, as any tag this build does not know.
+    let mut retired = scale_vector("presence_prune");
+    retired[1] = 32;
+    assert!(matches!(
+        decode_canonical_body::<RoomScopedFrame>(&retired),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(32)))
+    ));
 }
 
 #[test]
 fn member_profile_frames_meet_their_exact_bounds() {
-    // Eight cards with every varint, the name and the avatar at their widest
-    // fill the frame exactly.
+    // Eight cards with every varint and the name at their widest, each
+    // naming the largest photo, fill the frame but for each card's region:
+    // 38 of the 256 bytes its bound allows.
     let maximal = |account: u8| {
         member_profile_card_of(RoomMemberProfileCardUnsigned {
             manifest_generation: u32::MAX,
@@ -2818,7 +2948,13 @@ fn member_profile_frames_meet_their_exact_bounds() {
             display_name: ProfileDisplayName::new("a".repeat(128)).unwrap(),
             issued_at_ms: u64::MAX,
             friend_code: MemberFriendCode::new(*b"7K2P9QXMAB"),
-            small_avatar: Some(maximal_member_profile_avatar()),
+            ext: MemberCardExt {
+                photo: Some(MemberPhoto {
+                    hash: CiphertextBlobHash::from_bytes([0x70; 32]),
+                    bytes: u32::try_from(hub_core::limits::PROFILE_SMALL_AVATAR_BYTES).unwrap(),
+                }),
+                ..MemberCardExt::default()
+            },
             ..member_profile_unsigned(account)
         })
     };
@@ -2830,15 +2966,10 @@ fn member_profile_frames_meet_their_exact_bounds() {
     assert_eq!(
         encoded.len(),
         ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES
+            - ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS
+                * (ROOM_MEMBER_PROFILE_CARD_EXTENSION_BYTES - 38)
     );
-    assert_eq!(ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES, 444_347);
-    assert_eq!(
-        encode_canonical_body(&frame(member_profiles_request_kind()))
-            .unwrap()
-            .len(),
-        ROOM_SCOPED_SESSION_MEMBER_PROFILES_REQUEST_FRAME_BYTES
-    );
-    assert_eq!(ROOM_SCOPED_SESSION_MEMBER_PROFILES_REQUEST_FRAME_BYTES, 34);
+    assert_eq!(ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES, 5_259);
 
     // One card more fails at construction, and at decode: the length prefix
     // 8 becomes 9, followed by one more maximal card.
@@ -2914,12 +3045,276 @@ fn member_profiles_frame_orders_cards_by_account() {
 fn member_profile_frames_reject_zero_topics() {
     let zero_topic = RoomScopeId::from_bytes([0; 32]);
     let cards = member_profiles_kind_of(zero_topic, vec![member_profile_card(3)]);
-    let request = RoomScopedFrameKind::MemberProfilesRequest { topic: zero_topic };
+    let request = RoomScopedFrameKind::MemberCardsRequest {
+        topic: zero_topic,
+        wanted: RoomScopedWantedCards::new(vec![wanted_card(3, 0)]).unwrap(),
+    };
     for kind in [cards, request] {
         assert!(matches!(
             kind.validate_shape(),
             Err(RoomScopedSessionShapeError::InvalidGossipTopic)
         ));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// P-PRESENCE-SCALE: presence gossip, paged and named presence, viewing, card
+// and mention frames.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn presence_scale_frames_match_independent_vectors() {
+    for (kind, name) in presence_scale_kinds() {
+        let value = frame(kind);
+        let encoded = encode_canonical_body(&value).unwrap();
+        assert_eq!(encoded, scale_vector(name), "{name}");
+        assert_eq!(
+            decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap(),
+            value,
+            "{name}"
+        );
+        // A byte past the frame is refused.
+        let mut trailing = encoded;
+        trailing.push(0);
+        assert!(
+            decode_canonical_body::<RoomScopedFrame>(&trailing).is_err(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn presence_scale_frame_tags_are_thirty_six_to_forty_seven() {
+    let tags: Vec<u8> = presence_scale_kinds()
+        .into_iter()
+        .map(|(kind, _)| encode_canonical_body(&frame(kind)).unwrap()[1])
+        .collect();
+    assert_eq!(
+        tags,
+        vec![36, 37, 38, 39, 40, 41, 42, 43, 43, 44, 45, 46, 47]
+    );
+}
+
+#[test]
+fn presence_scale_frames_meet_their_exact_bounds() {
+    let widest_state = |account: u8| {
+        signed_presence_state(PresenceStateUnsigned {
+            device_generation: u32::MAX,
+            sequence: u64::MAX,
+            created_at_ms: u64::MAX,
+            ..presence_state_unsigned(account, 5)
+        })
+    };
+    let count = u8::try_from(ROOM_SCOPED_SESSION_PRESENCE_STATES).unwrap();
+    let push = RoomScopedFrameKind::PresencePush {
+        topic: space_topic(),
+        entries: RoomScopedPresencePushEntries::new(
+            (1..=count)
+                .map(|account| RoomScopedPresencePushEntry {
+                    round: ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND,
+                    state: widest_state(account),
+                })
+                .collect(),
+        )
+        .unwrap(),
+    };
+    assert_eq!(
+        encode_canonical_body(&frame(push)).unwrap().len(),
+        ROOM_SCOPED_SESSION_PRESENCE_PUSH_FRAME_BYTES
+            - ROOM_SCOPED_SESSION_PRESENCE_STATES * (PRESENCE_STATE_EXTENSION_BYTES - 1)
+    );
+    assert_eq!(ROOM_SCOPED_SESSION_PRESENCE_PUSH_FRAME_BYTES, 14_819);
+
+    let accounts = |count: usize| -> Vec<AccountId> {
+        (1..=count)
+            .map(|byte| account(u8::try_from(byte).unwrap()))
+            .collect()
+    };
+    let full = accounts(ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS);
+    for (kind, bound) in [
+        (
+            presence_request_end_kind(),
+            ROOM_SCOPED_SESSION_PRESENCE_REQUEST_END_FRAME_BYTES,
+        ),
+        (
+            presence_query_kind(full.clone()),
+            ROOM_SCOPED_SESSION_PRESENCE_QUERY_FRAME_BYTES,
+        ),
+        (
+            presence_query_answer_kind(u32::MAX, full),
+            ROOM_SCOPED_SESSION_PRESENCE_QUERY_ANSWER_FRAME_BYTES,
+        ),
+        (
+            viewing_kind(Some(RoomChannelId::from_bytes([2; 32]))),
+            ROOM_SCOPED_SESSION_VIEWING_FRAME_BYTES,
+        ),
+        (
+            RoomScopedFrameKind::ViewersQuery {
+                topic: channel_topic(),
+            },
+            ROOM_SCOPED_SESSION_VIEWERS_QUERY_FRAME_BYTES,
+        ),
+        (
+            viewers_kind(accounts(ROOM_SCOPED_SESSION_VIEWERS)),
+            ROOM_SCOPED_SESSION_VIEWERS_FRAME_BYTES,
+        ),
+        (
+            member_cards_request_kind(
+                (1..=ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED)
+                    .map(|byte| wanted_card(u8::try_from(byte).unwrap(), u64::MAX))
+                    .collect(),
+            ),
+            ROOM_SCOPED_SESSION_MEMBER_CARDS_REQUEST_FRAME_BYTES,
+        ),
+        (
+            mention_notice_kind(),
+            ROOM_SCOPED_SESSION_MENTION_NOTICE_FRAME_BYTES,
+        ),
+    ] {
+        assert_eq!(encode_canonical_body(&frame(kind)).unwrap().len(), bound);
+    }
+
+    // One account more fails at construction.
+    assert!(
+        RoomScopedPresenceQueryAccounts::new(accounts(
+            ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS + 1
+        ))
+        .is_err()
+    );
+    assert!(RoomScopedViewers::new(accounts(ROOM_SCOPED_SESSION_VIEWERS + 1)).is_err());
+}
+
+#[test]
+fn presence_scale_frames_need_sorted_unique_nonzero_selectors() {
+    for kind in [
+        presence_query_kind(Vec::new()),
+        member_cards_request_kind(Vec::new()),
+    ] {
+        assert!(matches!(
+            kind.validate_shape(),
+            Err(RoomScopedSessionShapeError::EmptySelector)
+        ));
+    }
+    for kind in [
+        presence_query_kind(vec![account(4), account(3)]),
+        presence_query_kind(vec![account(3), account(3)]),
+        presence_query_kind(vec![account(0)]),
+        presence_query_answer_kind(2, vec![account(4), account(3)]),
+        viewers_kind(vec![account(3), account(3)]),
+        member_cards_request_kind(vec![wanted_card(4, 0), wanted_card(3, 0)]),
+        member_cards_request_kind(vec![wanted_card(3, 0), wanted_card(3, 1)]),
+        RoomScopedFrameKind::PresenceGraft {
+            topic: space_topic(),
+            state_id: Some(RoomOperationId::from_bytes([0; 32])),
+            round: 0,
+        },
+        RoomScopedFrameKind::PresenceRequestEnd {
+            topic: space_topic(),
+            next: Some(account(0)),
+        },
+        RoomScopedFrameKind::PresenceRequest {
+            topic: space_topic(),
+            with_last_seen: false,
+            after: Some(account(0)),
+        },
+        RoomScopedFrameKind::MentionNotice {
+            topic: channel_topic(),
+            operation_id: RoomOperationId::from_bytes([0; 32]),
+        },
+    ] {
+        assert!(matches!(
+            kind.validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidSelector)
+        ));
+    }
+    // An answer counts at least the online accounts it names, and no
+    // viewer list or answer needs any.
+    assert!(matches!(
+        presence_query_answer_kind(0, vec![account(3)]).validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidPresenceQueryAnswer)
+    ));
+    presence_query_answer_kind(0, Vec::new())
+        .validate_shape()
+        .unwrap();
+    viewers_kind(Vec::new()).validate_shape().unwrap();
+    assert!(matches!(
+        viewing_kind(Some(RoomChannelId::from_bytes([0; 32]))).validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidViewingChannel)
+    ));
+}
+
+#[test]
+fn presence_push_carries_only_valid_states_of_its_topic_at_bounded_rounds() {
+    let push = |round: u16, state: SignedPresenceState, topic: RoomScopeId| {
+        RoomScopedFrameKind::PresencePush {
+            topic,
+            entries: RoomScopedPresencePushEntries::new(vec![RoomScopedPresencePushEntry {
+                round,
+                state,
+            }])
+            .unwrap(),
+        }
+    };
+    presence_push_kind().validate_shape().unwrap();
+    assert!(matches!(
+        RoomScopedFrameKind::PresencePush {
+            topic: space_topic(),
+            entries: RoomScopedPresencePushEntries::new(Vec::new()).unwrap(),
+        }
+        .validate_shape(),
+        Err(RoomScopedSessionShapeError::EmptyPresenceStates)
+    ));
+    assert!(matches!(
+        push(
+            ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND + 1,
+            presence_state(3, 5),
+            space_topic()
+        )
+        .validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidGossipRound)
+    ));
+    assert!(matches!(
+        push(1, presence_state(3, 5), channel_topic()).validate_shape(),
+        Err(RoomScopedSessionShapeError::PresenceStateTopicMismatch)
+    ));
+    let mut unsigned_state = presence_state(3, 5);
+    unsigned_state.device_signature = Ed25519Signature::from_bytes([0; 64]);
+    assert!(matches!(
+        push(1, unsigned_state, space_topic()).validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidPresenceState)
+    ));
+    for kind in [
+        presence_ihave_kind(),
+        presence_graft_kind(),
+        presence_prune_kind(),
+    ] {
+        assert!(matches!(
+            with_topic_bytes(kind, RoomScopeId::from_bytes([0; 32])).validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidGossipTopic)
+        ));
+    }
+}
+
+/// `kind`, one of the presence gossip control frames, on `topic`.
+fn with_topic_bytes(kind: RoomScopedFrameKind, new_topic: RoomScopeId) -> RoomScopedFrameKind {
+    match kind {
+        RoomScopedFrameKind::PresenceIHave { announcements, .. } => {
+            RoomScopedFrameKind::PresenceIHave {
+                topic: new_topic,
+                announcements,
+            }
+        }
+        RoomScopedFrameKind::PresenceGraft {
+            state_id, round, ..
+        } => RoomScopedFrameKind::PresenceGraft {
+            topic: new_topic,
+            state_id,
+            round,
+        },
+        RoomScopedFrameKind::PresencePrune { .. } => {
+            RoomScopedFrameKind::PresencePrune { topic: new_topic }
+        }
+        other => other,
     }
 }
 
@@ -3240,4 +3635,75 @@ fn topic_pull_part_codes_are_closed() {
     assert_eq!(encoded[34], 2);
     encoded[34] = 5;
     assert!(decode_canonical_body::<RoomScopedFrame>(&encoded).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// P-ATTACHMENT-SWARM: the holder notice.
+// ---------------------------------------------------------------------------
+
+fn object_have_kind(objects: Vec<ContentId>) -> RoomScopedFrameKind {
+    RoomScopedFrameKind::ObjectHave {
+        topic: channel_topic(),
+        objects: hub_core::room_scoped_session::RoomScopedObjectHaves::new(objects).unwrap(),
+    }
+}
+
+fn content(byte: u8) -> ContentId {
+    ContentId::from_bytes([byte; 32])
+}
+
+#[test]
+fn object_have_matches_its_independent_vector_under_tag_forty_eight() {
+    let value = frame(object_have_kind(vec![content(0x0c), content(0x0d)]));
+    value.validate_shape().unwrap();
+    let encoded = encode_canonical_body(&value).unwrap();
+    assert_eq!(
+        encoded,
+        bytes(
+            include_str!("../../../testdata/wire-v1/object-have-session-vectors.txt"),
+            "object_have",
+        )
+    );
+    assert_eq!(encoded[1], 48);
+    assert_eq!(
+        decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap(),
+        value
+    );
+    let mut trailing = encoded;
+    trailing.push(0);
+    assert!(decode_canonical_body::<RoomScopedFrame>(&trailing).is_err());
+}
+
+#[test]
+fn object_have_meets_its_exact_bound_and_needs_sorted_nonzero_ids() {
+    use hub_core::limits::{
+        ROOM_SCOPED_SESSION_OBJECT_HAVE_FRAME_BYTES, ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS,
+    };
+    let count = u8::try_from(ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS).unwrap();
+    let full = object_have_kind((1..=count).map(content).collect());
+    full.validate_shape().unwrap();
+    assert_eq!(
+        encode_canonical_body(&frame(full)).unwrap().len(),
+        ROOM_SCOPED_SESSION_OBJECT_HAVE_FRAME_BYTES
+    );
+    assert!(
+        hub_core::room_scoped_session::RoomScopedObjectHaves::new(
+            (0..=count).map(content).collect()
+        )
+        .is_err()
+    );
+    assert!(matches!(
+        object_have_kind(Vec::new()).validate_shape(),
+        Err(RoomScopedSessionShapeError::EmptySelector)
+    ));
+    for objects in [
+        vec![content(4), content(3)],
+        vec![content(3), content(3)],
+        vec![content(0)],
+    ] {
+        assert!(matches!(
+            object_have_kind(objects).validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidSelector)
+        ));
+    }
 }

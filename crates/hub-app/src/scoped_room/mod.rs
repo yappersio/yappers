@@ -34,6 +34,8 @@ mod admission;
 // already its own sibling rather than living in `projection` or `mod.rs`.
 mod attachment_authoring;
 mod attachment_export;
+// P-ATTACHMENT-SWARM: the `ObjectHave` notices of who holds which attachment.
+mod attachment_holders;
 // ADR 0055 plan slice S23c1: the provider-side scoped attachment permit
 // decision (grant conditions, reservation, serve-time revalidation) -- kept
 // as its own sibling for the same reason `attachment_authoring`/
@@ -71,6 +73,9 @@ mod channel_members;
 mod channel_settings;
 #[cfg(test)]
 mod channel_settings_tests;
+// P-SPACE-CHECKPOINTS slice SC4: the Space checkpoints this device writes
+// when due, and the attestations it signs, keeps and sends.
+mod checkpoint;
 // ADR 0055 plan slice S42c's fix: every writer-lane operation judged by its
 // channel's whole content, and one channel's fold ceiling contained to it.
 #[cfg(test)]
@@ -149,6 +154,9 @@ mod join_tests;
 mod member_profiles;
 #[cfg(test)]
 mod member_profiles_tests;
+// P-PRESENCE-SCALE D4: the notices that tell a mentioned member's devices
+// of a message naming them, and the fetch they start.
+mod mention_notice;
 // ADR 0055 plan slice B1a: test-only phase timers the measurement reads.
 #[cfg(test)]
 mod metrics;
@@ -277,6 +285,9 @@ mod tests;
 mod typing;
 #[cfg(test)]
 mod typing_tests;
+// P-PRESENCE-SCALE D2 and section 5: what this device has on screen, the
+// channel each session peer views, and the viewers of a channel.
+mod viewing;
 // Plan milestone M12, slice V5b (ADR 0055 owner decisions 43, 48 and 50):
 // this device's voice links to the other participants of its voice channel,
 // and the voice session its attached media runs over them.
@@ -323,6 +334,8 @@ pub(crate) use join_preview::{ScopedJoinPreviewCache, attach_join_preview_server
 pub use join_request::{
     ScopedJoinRequestError, ScopedJoinRequestRecorded, ScopedJoinRequestSummary,
 };
+pub use member_profiles::ScopedMemberPhoto;
+pub(crate) use member_profiles::{ScopedMemberPhotoReference, custody_own_member_photo};
 pub use moderation::{ScopedSpaceBan, ScopedSpaceModeration};
 pub use moderation_log::{
     ScopedModerationLogCursor, ScopedModerationLogPage, ScopedModerationLogRow,
@@ -335,8 +348,8 @@ pub use projection::{
     ScopedMessageDelivery, ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageReply,
     ScopedMessageView, ScopedPeerLink, ScopedProjectionError, ScopedReactionSummary,
     ScopedReplyState, ScopedRoleSummary, ScopedSpaceAvatarSummary, ScopedSpaceMember,
-    ScopedSpaceSummary, ScopedSyncingSpace, ScopedSyncingState, ScopedVoiceLinkRetry,
-    ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceParticipant,
+    ScopedSpaceMemberPage, ScopedSpaceSummary, ScopedSyncingSpace, ScopedSyncingState,
+    ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceParticipant,
 };
 pub use reactions::{MAX_SCOPED_MESSAGE_REACTORS, MAX_SCOPED_REACTION_CHIPS};
 pub use read_marker::ScopedReadMarkerError;
@@ -364,7 +377,9 @@ pub(crate) use space_avatar::ScopedSpaceAvatarReference;
 // starts/stops it the same way it already does for every other background
 // runtime; it is not part of this crate's own public API, the same
 // visibility every other such runtime already has.
-pub(crate) use session_runtime::{ScopedRoomSessionClient, ScopedRoomSessionRuntime};
+pub(crate) use session_runtime::{
+    ScopedAttachmentProvider, ScopedRoomSessionClient, ScopedRoomSessionRuntime,
+};
 // `pub(crate)`: account sync (`crate::sync::network`, outside this module)
 // holds only a `&HubApp` and compares the Space directory around a sync.
 pub(crate) use space_directory::local_space_directory;
@@ -992,6 +1007,12 @@ pub enum ScopedRoomError {
     /// [`hub_store::Store::raise_room_scoped_delivery_watermarks`]).
     #[error(transparent)]
     Delivery(#[from] hub_store::RoomScopedDeliveryError),
+    /// P-PRESENCE-SCALE section 3: the member profile tables
+    /// ([`hub_store::Store::room_scoped_member_cards`]).
+    #[error(transparent)]
+    MemberProfile(#[from] hub_store::RoomScopedMemberProfileError),
+    #[error(transparent)]
+    KeyBundle(#[from] hub_store::RoomScopedKeyBundleError),
     #[error(transparent)]
     Governance(#[from] hub_store::GovernanceStoreError),
     #[error(transparent)]
@@ -1728,7 +1749,9 @@ impl ScopedRoomUseCases {
             grant_operation_id,
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::channel_access_revoked(&action)?;
+        // P-SPACE-AUTHZ: the revocation states nothing in the channel; what
+        // its subjects write there later anchors past it.
+        let control = RoomScopedControlAction::channel_access_revoked(&action)?.statement_free();
         let revocation = governance::sign(
             &self.app,
             device,
@@ -1795,7 +1818,7 @@ impl ScopedRoomUseCases {
         // What one channel's seals change touches no other channel.
         let state = governance::state(&self.app, room_id)?;
         let mut operations: Vec<SignedRoomScopedOperation> = Vec::new();
-        for channel_id in projection::known_channel_ids(self.app.store(), room_id)? {
+        for channel_id in projection::known_channel_ids(&self.app, room_id)? {
             let readable = state.channel_access(account_id, channel_id).is_some();
             let deleted = state.is_archived() || state.is_channel_archived(channel_id);
             if state.is_private(channel_id) || !readable || deleted {
@@ -2645,12 +2668,15 @@ impl ScopedRoomUseCases {
             device_generation: device.generation(),
         };
         if index::lane_open(store, room_id, lane)? {
-            return Ok(());
+            return self.anchor_lane(device, &local_authority, &context_state, lane, now_ms);
         }
 
+        // P-SPACE-AUTHZ: the lane's operations are written under this
+        // device's governance from its first one on.
+        let anchor = authoring::current_anchor(store, &context_state, room_id, Some(channel_id))?;
         let step = authoring::next_step_after(store, writer, account_id, device, &[])?;
-        let signed = authoring::sign_writer_opened(device, &local_authority, writer, step, now_ms)?;
-
+        let signed =
+            authoring::sign_writer_opened(device, &local_authority, writer, step, anchor, now_ms)?;
         index::require_content(&self.app, room_id, &signed)?;
 
         let mut authorities = BTreeMap::new();
@@ -2664,6 +2690,55 @@ impl ScopedRoomUseCases {
         // effect (a message) exists.
         self.commit_one(room_id, signed, Vec::new(), &authorities, Vec::new())?;
         Ok(())
+    }
+
+    /// Anchors `lane`, this device's open writer lane, at the governance it
+    /// holds now in `state` (P-SPACE-AUTHZ section 1): one `ANCHORED`
+    /// operation, committed alone, when the lane's last anchor misses a loss
+    /// reaching the lane or the anchor of its channel's current key epoch,
+    /// so what it writes next is judged by every loss it has admitted and
+    /// rests on the epoch it encrypts under. Any other governance change
+    /// costs the lane nothing. The caller holds the room lock.
+    pub(super) fn anchor_lane(
+        &self,
+        device: &DeviceKeyBundle,
+        author: &Arc<AcceptedRoomAccountAuthority>,
+        state: &GovernanceState,
+        lane: LaneChainId,
+        now_ms: u64,
+    ) -> Result<(), ScopedRoomError> {
+        let room_id = author.room_id();
+        let store = self.app.store();
+        if let Some(current) = index::lane_anchor(store, room_id, lane)? {
+            let heads = index::anchor_heads(&current);
+            let mut stale = false;
+            for loss in hub_room::lane_losses(state, &lane) {
+                if !governance::anchor_holds(&self.app, room_id, &heads, loss)? {
+                    stale = true;
+                    break;
+                }
+            }
+            if !stale
+                && let Some(epoch) = state.channel_key_epoch(lane.channel_id)
+                && let Some(required) =
+                    governance::record_anchor_heads(&self.app, room_id, epoch.operation_id)?
+            {
+                stale = !governance::anchor_covers(&self.app, room_id, &heads, &required)?;
+            }
+            if !stale {
+                return Ok(());
+            }
+        }
+        let anchor = authoring::current_anchor(store, state, room_id, Some(lane.channel_id))?;
+        let writer =
+            authoring::writer_scope(room_id, lane.channel_id, lane.account_id, lane.membership);
+        let step = authoring::next_step_after(store, writer, lane.account_id, device, &[])?;
+        let anchored =
+            authoring::sign_writer_anchored(device, author, writer, step, anchor, now_ms)?;
+        index::require_content(&self.app, room_id, &anchored)?;
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, lane.account_id), Arc::clone(author));
+        self.commit_one(room_id, anchored, Vec::new(), &authorities, Vec::new())
     }
 
     /// Frames `text` as a [`ChannelMessagePayload`] (ADR 0055 plan slice
@@ -2766,6 +2841,19 @@ impl ScopedRoomUseCases {
         require_text_channel(&context_state, channel_id)?;
         let membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
+        self.anchor_lane(
+            device,
+            &local_authority,
+            &context_state,
+            LaneChainId {
+                channel_id,
+                account_id,
+                membership,
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+            },
+            now_ms,
+        )?;
         // Test round 1, T34: an honest sender refuses what the word filter
         // blocks, before anything is signed.
         self.refuse_blocked_text(&context_state, text, now_ms)?;
@@ -2963,6 +3051,19 @@ impl ScopedRoomUseCases {
         require_text_channel(&context_state, channel_id)?;
         let membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
+        self.anchor_lane(
+            device,
+            &local_authority,
+            &context_state,
+            LaneChainId {
+                channel_id,
+                account_id,
+                membership,
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+            },
+            now_ms,
+        )?;
         // Test round 1, T34: an edit is refused as a new message would be.
         self.refuse_blocked_text(&context_state, text, now_ms)?;
         let epoch = context_state.channel_key_epoch(channel_id).ok_or(
@@ -3294,8 +3395,9 @@ impl ScopedRoomUseCases {
                 device_id: device.device_id(),
                 device_generation: device.generation(),
             };
-            // Read without the lane's anchors; the content index, which
-            // reads them, has the last word (`index::require_content`).
+            // The lane was anchored at this device's governance just now
+            // (`Self::ensure_writer_lane`), so only statements decide here;
+            // the content index has the last word (`index::require_content`).
             let standing = hub_room::lane_standing_at(
                 &*state,
                 &hub_room::ChainAnchors::default(),

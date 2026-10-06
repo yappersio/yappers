@@ -193,6 +193,18 @@ fn activity_partition_is_canonical_yyyymm() {
         .documents()
         .compare_and_replace(&persisted, None, &[], b"activity")
         .unwrap();
+    // Device sync no longer carries them (P-ACCOUNT-LOG AL5).
+    assert!(
+        store
+            .documents()
+            .catalog_entries(account_id)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store.documents().activity_descriptors(account_id).unwrap(),
+        vec![persisted.id_body]
+    );
 }
 
 #[test]

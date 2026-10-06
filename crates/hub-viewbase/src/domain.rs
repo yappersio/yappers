@@ -1,14 +1,14 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     codec::decode_canonical_body,
     domain::{
-        AccountContactBlocked, AccountContactUnblocked, AccountOperationPayload,
+        AccountCheckpoint, AccountContactBlocked, AccountContactUnblocked, AccountOperationPayload,
         AccountRequestExpired, AccountRequestIgnored, ContactAccepted, ContactRemoved,
         ContactRequested, ProfileSet, RequestWithdrawn, SpaceDirectoryJoined, SpaceDirectoryLeft,
     },
     governance::{DocumentIdBody, ScopeIdBody, derive_document_id, derive_scope_id},
-    ids::{AccountId, DocumentId, OperationId},
+    ids::{AccountId, DeviceId, DocumentId, OperationId},
     wire::{AccountOperationKind, DeviceOperationKind, DocumentKind},
 };
 
@@ -95,11 +95,15 @@ pub enum DecodedDomainBody {
     ContactRemoved(ContactRemoved),
     SpaceDirectoryJoined(SpaceDirectoryJoined),
     SpaceDirectoryLeft(SpaceDirectoryLeft),
+    AccountCheckpoint(AccountCheckpoint),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecodedDomainOperation {
     operation: hub_core::governance::SignedOp,
+    /// The operation's chain predecessor among the accepted operations of its selector: its
+    /// signed predecessor, or, over pruned activity operations, the nearest kept one below.
+    chain_previous: Option<OperationId>,
     payload: AccountOperationPayload,
     document_descriptor: DocumentIdBody,
     body: DecodedDomainBody,
@@ -119,7 +123,7 @@ impl CausalDomainNode {
         Self {
             operation_id: signed.unsigned.operation_id,
             account_id: signed.unsigned.id_body.account_id,
-            previous_operation_id: signed.unsigned.id_body.previous_operation_id,
+            previous_operation_id: operation.chain_previous,
             causal_parents: operation
                 .payload()
                 .causal_parents
@@ -160,6 +164,13 @@ impl DecodedDomainOperation {
     #[must_use]
     pub fn operation(&self) -> &hub_core::governance::SignedOp {
         &self.operation
+    }
+
+    /// The chain predecessor the folds walk: the signed predecessor, or over pruned activity
+    /// operations the nearest kept operation of the selector below.
+    #[must_use]
+    pub fn chain_previous(&self) -> Option<OperationId> {
+        self.chain_previous
     }
 
     #[must_use]
@@ -216,12 +227,15 @@ pub(crate) fn decode_domain_operation_iter<'a>(
     accepted: impl IntoIterator<Item = &'a AcceptedSourceOperation>,
     documents: &DocumentCatalog,
 ) -> DomainDecodeResult {
+    let accepted: Vec<_> = accepted.into_iter().collect();
+    let chains = AcceptedChains::new(&accepted);
     let mut causal_nodes = Vec::new();
     let mut decoded = Vec::new();
     let mut rejected = Vec::new();
     for accepted in accepted {
         let operation = accepted.operation();
-        causal_nodes.push(causal_node(operation));
+        let chain_previous = chains.chain_previous(operation);
+        causal_nodes.push(causal_node(operation, chain_previous));
         let operation_id = operation.unsigned.operation_id;
         let id_body = &operation.unsigned.id_body;
         let outcome = if id_body.account_id != account_id || documents.account_id != account_id {
@@ -231,7 +245,7 @@ pub(crate) fn decode_domain_operation_iter<'a>(
         {
             Err(DomainOperationRejectionReason::WrongCarrier)
         } else {
-            decode_one(operation, documents.account_id)
+            decode_one(operation, chain_previous, documents.account_id)
         };
         match outcome {
             Ok(operation) => decoded.push(operation),
@@ -252,7 +266,52 @@ pub(crate) fn decode_domain_operation_iter<'a>(
     }
 }
 
-fn causal_node(operation: &hub_core::governance::SignedOp) -> CausalDomainNode {
+/// The accepted operations of each source selector by sequence, to link an operation over the
+/// pruned activity operations a checkpoint let go missing.
+struct AcceptedChains {
+    ids: BTreeSet<OperationId>,
+    by_selector: BTreeMap<(DeviceId, u32), BTreeMap<u64, OperationId>>,
+}
+
+impl AcceptedChains {
+    fn new(accepted: &[&AcceptedSourceOperation]) -> Self {
+        let mut ids = BTreeSet::new();
+        let mut by_selector = BTreeMap::<_, BTreeMap<u64, OperationId>>::new();
+        for accepted in accepted {
+            let unsigned = &accepted.operation().unsigned;
+            let body = &unsigned.id_body;
+            ids.insert(unsigned.operation_id);
+            by_selector
+                .entry((body.author_device_id, body.author_device_generation))
+                .or_default()
+                .insert(body.source_seq, unsigned.operation_id);
+        }
+        Self { ids, by_selector }
+    }
+
+    /// The signed predecessor when it is accepted, else the accepted operation of the same
+    /// selector with the highest sequence below. Source reduction accepts a missing predecessor
+    /// only inside a checkpoint's covered gap, where every missing operation was a pruned
+    /// activity operation that carried no state and no causal parent, so the folds see the same
+    /// ancestry with and without those operations.
+    fn chain_previous(&self, operation: &hub_core::governance::SignedOp) -> Option<OperationId> {
+        let body = &operation.unsigned.id_body;
+        let previous = body.previous_operation_id?;
+        if self.ids.contains(&previous) {
+            return Some(previous);
+        }
+        self.by_selector
+            .get(&(body.author_device_id, body.author_device_generation))?
+            .range(..body.source_seq)
+            .next_back()
+            .map(|(_, operation_id)| *operation_id)
+    }
+}
+
+fn causal_node(
+    operation: &hub_core::governance::SignedOp,
+    chain_previous: Option<OperationId>,
+) -> CausalDomainNode {
     let id_body = &operation.unsigned.id_body;
     let causal_parents = if id_body.carrier_kind == DeviceOperationKind::DOMAIN_OPERATION
         && id_body.schema_version == 1
@@ -273,13 +332,14 @@ fn causal_node(operation: &hub_core::governance::SignedOp) -> CausalDomainNode {
     CausalDomainNode {
         operation_id: operation.unsigned.operation_id,
         account_id: id_body.account_id,
-        previous_operation_id: id_body.previous_operation_id,
+        previous_operation_id: chain_previous,
         causal_parents,
     }
 }
 
 fn decode_one(
     operation: &hub_core::governance::SignedOp,
+    chain_previous: Option<OperationId>,
     account_id: AccountId,
 ) -> Result<DecodedDomainOperation, DomainOperationRejectionReason> {
     let id_body = &operation.unsigned.id_body;
@@ -316,11 +376,14 @@ fn decode_one(
         DecodedDomainBody::SpaceDirectoryJoined(decode_selected(bytes)?)
     } else if payload.operation_kind == AccountOperationKind::SPACE_DIRECTORY_LEFT {
         DecodedDomainBody::SpaceDirectoryLeft(decode_selected(bytes)?)
+    } else if payload.operation_kind == AccountOperationKind::ACCOUNT_CHECKPOINT {
+        DecodedDomainBody::AccountCheckpoint(decode_selected(bytes)?)
     } else {
         return Err(DomainOperationRejectionReason::InvalidPayload);
     };
     Ok(DecodedDomainOperation {
         operation: operation.clone(),
+        chain_previous,
         payload,
         document_descriptor,
         body,

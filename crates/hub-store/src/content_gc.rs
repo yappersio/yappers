@@ -11,9 +11,9 @@ use crate::{
 };
 
 use crate::pins::persistence::{
-    active_lease_count_in_write, arm_eligibility_with_floor, decode_content_key, decode_lease,
-    decode_lease_key, decode_pin, has_live_reference, next_revision, remove_lease, remove_pin,
-    require_monotonic_time, write_pin,
+    active_lease_count_in_write, arm_eligibility_with_floor, content_leases, decode_content_key,
+    decode_pin, has_live_reference, next_revision, remove_lease, remove_pin,
+    require_monotonic_time, unexpired_leases, write_pin,
 };
 use crate::pins::remove_physical_content_owner;
 
@@ -195,23 +195,12 @@ fn active_content_in_write(
     write: &redb::WriteTransaction,
     now_ms: u64,
 ) -> Result<BTreeSet<ContentId>, ContentPinStoreError> {
-    let table = write.open_table(schema::CONTENT_LEASES)?;
-    active_content_from_table(&table, now_ms)
-}
-
-fn active_content_from_table(
-    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
-    now_ms: u64,
-) -> Result<BTreeSet<ContentId>, ContentPinStoreError> {
-    let mut active = BTreeSet::new();
-    for row in table.iter()? {
-        let (key, value) = row?;
-        let lease = decode_lease(decode_lease_key(key.value())?, value.value())?;
-        if lease.expires_at_ms > now_ms {
-            active.insert(lease.content_id);
-        }
-    }
-    Ok(active)
+    let leases = unexpired_leases(
+        &write.open_table(schema::CONTENT_LEASES)?,
+        &write.open_table(schema::CONTENT_LEASE_EXPIRIES)?,
+        now_ms,
+    )?;
+    Ok(leases.into_iter().map(|lease| lease.content_id).collect())
 }
 
 fn remove_stale_leases_or_reject_active(
@@ -222,19 +211,13 @@ fn remove_stale_leases_or_reject_active(
     if active_lease_count_in_write(write, content_id, now_ms)? != 0 {
         return Err(ContentPinStoreError::GcNotEligible);
     }
-    let table = write.open_table(schema::CONTENT_LEASES)?;
-    let mut stale = Vec::new();
-    for row in table.iter()? {
-        let (key, value) = row?;
-        let token = decode_lease_key(key.value())?;
-        let lease = decode_lease(token, value.value())?;
-        if lease.content_id == content_id {
-            stale.push(token);
-        }
-    }
-    drop(table);
-    for token in stale {
-        remove_lease(write, token)?;
+    let stale = content_leases(
+        &write.open_table(schema::CONTENT_LEASES)?,
+        &write.open_table(schema::CONTENT_LEASE_CONTENTS)?,
+        content_id,
+    )?;
+    for lease in stale {
+        remove_lease(write, lease.token)?;
     }
     Ok(())
 }

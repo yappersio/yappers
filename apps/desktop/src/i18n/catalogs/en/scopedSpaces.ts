@@ -219,6 +219,11 @@ export const scopedSpacesMessages = {
   removeAdminDetail:
     "They keep only the permissions their roles and this Space's defaults give them.",
   removingAdmin: "Removing…",
+  // P-SPACE-AUTHZ section 4: a role manager cuts what a member still does with what a change took.
+  cutUse: "Cut use of the last role change",
+  cutUseTitle: (name: string) => `Cut ${name}'s use of the last role change?`,
+  cutUseDetail: "What that change took away stops working for them in every channel now.",
+  cutUseConfirm: "Cut use",
   // A member's person actions, for every reader.
   memberMessage: "Message",
   memberAddFriend: "Add friend",
@@ -373,6 +378,7 @@ export const scopedSpacesMessages = {
   // Join policy, join link and requests (S7b2c, brief item 3, owner decision 23).
   spaceSettings: "Space settings",
   settingsPanelTitle: "Space settings",
+  updateToManage: "Update to manage this Space",
   joinPolicyHeading: "Who can join",
   joinPolicyLoading: "Loading join policy…",
   joinPolicyLabel: (policy: "invite_only" | "approval" | "open"): string => {
@@ -576,6 +582,10 @@ export const scopedSpacesMessages = {
         return "This Space's word filter blocks that message. Change the words and send it again.";
       case "scoped_change_too_large":
         return "This change affects too many members for now. It will be possible after an update.";
+      case "nothing_to_cut":
+        return "Nothing to cut.";
+      case "scoped_update_required":
+        return "Update Yappers to manage this Space.";
       case "scoped_voice_call_full":
         return "This call is full (75 people).";
       case "scoped_voice_call_full_capacity":

@@ -2,13 +2,17 @@ import { createMemberPersonPresenceProjection } from "./memberPersonPresence";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { ChevronDown, RefreshCw, Search, ShieldCheck, TriangleAlert, UserPlus, Zap } from "lucide-react";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
-import { useCallback, useId, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
 
 import { useSpacePresence } from "../../app/shell/spacePresence";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
-import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
+import {
+  SCOPED_MEMBER_CARDS_PER_REQUEST,
+  scopedRequestMemberCards,
+  type ScopedSpaceMember,
+} from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { useDecor } from "../../shared/theme/decorSlots";
@@ -46,7 +50,7 @@ import {
 import { PEER_MAP_SELF_NODE } from "./peerLinkMap";
 import type { ScopedLocalStanding } from "./scopedRoleModel";
 import { scopedSpaceCapabilities } from "./scopedSpaceCapabilities";
-import { fetchScopedSpaceMembers } from "./scopedSpaceQueries";
+import { fetchScopedSpaceMembers, loadMoreScopedSpaceMembers } from "./scopedSpaceQueries";
 import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
@@ -145,6 +149,26 @@ export function ScopedMemberPanel({
   const spaceName = spaces?.find((space) => space.spaceId === spaceId)?.name ?? "";
   const moderate = useScopedModeration(spaceId);
   const transfer = useScopedOwnershipTransfer(spaceId, spaceName);
+  // P-PRESENCE-SCALE section 3: the rows on screen ask for their members' newer cards, once each
+  // while the panel shows this Space, and the list's end loads the next page of members.
+  const askedCards = useRef(new Set<string>());
+  useEffect(() => {
+    askedCards.current = new Set();
+  }, [spaceId]);
+  const onShown = useCallback(
+    (accountIds: string[], nearEnd: boolean) => {
+      const wanted = accountIds.filter((id) => id !== accountId && !askedCards.current.has(id));
+      for (let at = 0; at < wanted.length; at += SCOPED_MEMBER_CARDS_PER_REQUEST) {
+        const chunk = wanted.slice(at, at + SCOPED_MEMBER_CARDS_PER_REQUEST);
+        for (const id of chunk) askedCards.current.add(id);
+        void scopedRequestMemberCards(spaceId, chunk).catch(() => {
+          for (const id of chunk) askedCards.current.delete(id);
+        });
+      }
+      if (nearEnd) void loadMoreScopedSpaceMembers(scopedSpaceQueryStore, spaceId);
+    },
+    [accountId, spaceId],
+  );
   const [expanded, setExpanded] = useState(false);
   const [meshOpen, setMeshOpen] = useState(false);
   const [finding, setFinding] = useState(false);
@@ -154,7 +178,21 @@ export function ScopedMemberPanel({
   const members = data?.members ?? NO_MEMBERS;
   const phase = scopedListPhase(entry, members.length);
   const moderationData = moderationEntry?.kind === "moderation" ? moderationEntry : null;
-  const moderation = moderationData?.moderation ?? null;
+  // The standing the backend reports, held to the permissions this view acts on: a Space that
+  // needs an update offers none of its management (`usableScopedPermissions`).
+  const reported = moderationData?.moderation ?? null;
+  const moderation = useMemo(
+    () =>
+      reported === null
+        ? null
+        : {
+            ...reported,
+            canKick: reported.canKick && permissions.includes("kick"),
+            canBan: reported.canBan && permissions.includes("ban"),
+            canUnban: reported.canUnban && permissions.includes("unban"),
+          },
+    [permissions, reported],
+  );
   const roles = useMemo(() => (rolesEntry?.kind === "roles" ? rolesEntry.roles : []), [rolesEntry]);
   const friends = contacts.length > 0 ? contacts : NO_CONTACTS;
   const memberNames = useMemo(() => scopedMemberNames(members), [members]);
@@ -383,6 +421,7 @@ export function ScopedMemberPanel({
           label={title}
           headLabel={(head) => <SectionHead experience={experience} head={head} />}
           context={context}
+          onShown={onShown}
           after={
             <>
               {finding && items.length === 0 && (

@@ -81,6 +81,9 @@ pub(crate) enum ScopedErrorKind {
     VoiceCallFull,
     VoiceCallFullCapacity,
     VoiceCallNeedsUpdate,
+    /// The Space holds governance this build cannot apply, so it refuses
+    /// every management write until an update (P-FORWARD-COMPAT slice 4).
+    UpdateRequired,
     Internal,
 }
 
@@ -108,6 +111,7 @@ impl ScopedErrorKind {
             Self::VoiceCallFull => "scoped_voice_call_full",
             Self::VoiceCallFullCapacity => "scoped_voice_call_full_capacity",
             Self::VoiceCallNeedsUpdate => "scoped_voice_call_needs_update",
+            Self::UpdateRequired => "scoped_update_required",
             Self::Internal => "scoped_internal",
         }
     }
@@ -344,10 +348,10 @@ struct ScopedCategorySummaryDto {
 /// (test round 1, T9) state the member's profile photo without reading it:
 /// whether the card this device holds of it carries one, and that card's
 /// profile revision (`null` while no card is held). The photo itself is one
-/// `profile_avatar` read, which a view keys by the revision.
+/// `scoped_member_photo` read, which a view keys by the revision.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ScopedSpaceMemberDto {
+pub(super) struct ScopedSpaceMemberDto {
     account_id: String,
     is_owner: bool,
     is_local: bool,
@@ -560,7 +564,7 @@ fn scoped_category_summary_dto(summary: ScopedCategorySummary) -> ScopedCategory
     }
 }
 
-fn scoped_space_member_dto(member: ScopedSpaceMember) -> ScopedSpaceMemberDto {
+pub(super) fn scoped_space_member_dto(member: ScopedSpaceMember) -> ScopedSpaceMemberDto {
     ScopedSpaceMemberDto {
         account_id: encode_id(member.account_id.as_bytes()),
         is_owner: member.is_owner,
@@ -862,6 +866,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::Durable(_)
         | E::ReadMarker(_)
         | E::Delivery(_)
+        | E::MemberProfile(_)
         | E::Governance(_)
         | E::RoomAccountAuthority(_)
         | E::BlobStore(_)
@@ -874,9 +879,10 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::ReplyTargetOutsideChannel { .. } => ScopedErrorKind::ReplyTargetOutsideChannel,
         E::WordFilterBlocked { .. } => ScopedErrorKind::WordFilterBlocked,
         E::VoiceCallFull { reason, .. } => voice_call_full_kind(*reason),
+        E::KeyBundle(_) => ScopedErrorKind::Internal,
         // The Space holds a record this build cannot apply; the summary carries
         // `updateRequired` for the banner, and authoring is refused meanwhile.
-        E::UpdateRequired { .. } => ScopedErrorKind::Rejected,
+        E::UpdateRequired { .. } => ScopedErrorKind::UpdateRequired,
         E::LossBatchTooLarge { .. } => ScopedErrorKind::ChangeTooLarge,
         E::Limit(_)
         | E::ControlShape(_)
@@ -1344,13 +1350,14 @@ impl DesktopState {
 
     /// Ensures the writer lane first (ADR 0055 plan slice S7b1a), and ends
     /// this device's typing in the channel once sent (plan slice S45c).
+    #[cfg(test)]
     pub async fn scoped_send_message(
         &self,
         space_id: String,
         channel_id: String,
         text: String,
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
-        self.scoped_send_text(space_id, channel_id, text, None)
+        self.scoped_send_text(space_id, channel_id, text, None, Vec::new())
             .await
     }
 
@@ -1358,6 +1365,7 @@ impl DesktopState {
     /// operation `reply_to` creates in the same channel (test round 1, T20):
     /// `scoped_reply_target_outside_channel` for a target this device holds
     /// in another channel.
+    #[cfg(test)]
     pub async fn scoped_send_reply(
         &self,
         space_id: String,
@@ -1365,16 +1373,21 @@ impl DesktopState {
         text: String,
         reply_to: String,
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
-        self.scoped_send_text(space_id, channel_id, text, Some(reply_to))
+        self.scoped_send_text(space_id, channel_id, text, Some(reply_to), Vec::new())
             .await
     }
 
-    async fn scoped_send_text(
+    /// [`Self::scoped_send_message`], a reply when `reply_to` names one, whose
+    /// `mentions` -- the accounts the mention picker picked -- are each told
+    /// of the message, best effort (P-PRESENCE-SCALE D4,
+    /// `ScopedRoomUseCases::notify_mentions`).
+    pub async fn scoped_send_text(
         &self,
         space_id: String,
         channel_id: String,
         text: String,
         reply_to: Option<String>,
+        mentions: Vec<String>,
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
         let mut trace = CommandTrace::start("send_message");
         let room_id = parse_scoped_room_id(&space_id)?;
@@ -1383,6 +1396,10 @@ impl DesktopState {
             .as_deref()
             .map(parse_scoped_operation_id)
             .transpose()?;
+        let mentions = mentions
+            .iter()
+            .map(|account_id| parse_scoped_account_id(account_id))
+            .collect::<Result<Vec<AccountId>, _>>()?;
         let now = now_ms()?;
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
@@ -1412,6 +1429,16 @@ impl DesktopState {
             .app
             .scoped_rooms()
             .set_typing(room_id, channel_id, false);
+        if !mentions.is_empty()
+            && let Err(error) = self.app.scoped_rooms().notify_mentions(
+                room_id,
+                channel_id,
+                sent.operation_id,
+                &mentions,
+            )
+        {
+            tracing::debug!(?error, "scoped send: the mention notices did not go out");
+        }
         Ok(ScopedMessageSentResponse {
             message_id: encode_id(sent.message_id.as_bytes()),
             operation_id: encode_id(sent.operation_id.as_bytes()),

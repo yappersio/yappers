@@ -2,12 +2,15 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body},
     domain::{
-        AccountContactBlocked, AccountContactUnblocked, AccountOperationBody,
-        AccountOperationPayload, AccountRequestExpired, AccountRequestIgnored, ContactAccepted,
-        ContactRemoved, ContactRequested, ProfileBannerKey, ProfileSet, RequestWithdrawn,
-        SpaceDirectoryJoined, SpaceDirectoryLeft,
+        AccountCheckpoint, AccountCheckpointCoveredHead, AccountContactBlocked,
+        AccountContactUnblocked, AccountOperationBody, AccountOperationPayload,
+        AccountRequestExpired, AccountRequestIgnored, ContactAccepted, ContactRemoved,
+        ContactRequested, ProfileBannerKey, ProfileSet, RequestWithdrawn, SpaceDirectoryJoined,
+        SpaceDirectoryLeft,
     },
-    ids::{AccountId, FriendRequestId, IrohEndpointId, OperationId, RoomId, RoomOperationId},
+    ids::{
+        AccountId, DeviceId, FriendRequestId, IrohEndpointId, OperationId, RoomId, RoomOperationId,
+    },
     limits::{
         ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS, PROFILE_BANNER_KEY_BYTES,
         PROFILE_EXTENSION_BYTES, PROFILE_SMALL_AVATAR_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
@@ -68,6 +71,7 @@ fn account_operation_and_activity_codes_are_exact_and_closed() {
         (AccountOperationKind::CONTACT_REMOVED, 9),
         (AccountOperationKind::SPACE_DIRECTORY_JOINED, 15),
         (AccountOperationKind::SPACE_DIRECTORY_LEFT, 16),
+        (AccountOperationKind::ACCOUNT_CHECKPOINT, 17),
     ];
     for (kind, code) in operation_codes {
         assert_eq!(kind.code(), code);
@@ -81,7 +85,7 @@ fn account_operation_and_activity_codes_are_exact_and_closed() {
     // checkpoint, 12-14 the retired legacy room-membership records, all
     // reserved. The registry is open: an unknown code decodes, and is not
     // known.
-    for code in [0_u8, 10, 11, 12, 13, 14, 17] {
+    for code in [0_u8, 10, 11, 12, 13, 14, 18] {
         assert!(
             !postcard::from_bytes::<AccountOperationKind>(&[code])
                 .unwrap()
@@ -224,6 +228,23 @@ fn every_kind_accepts_its_selected_canonical_body() {
             room_id: RoomId::from_bytes([16; 32]),
             membership_operation_id: RoomOperationId::from_bytes([17; 32]),
             reason: SpaceDirectoryLeftReason::REMOVED,
+            ext: Default::default(),
+        },
+    );
+    assert_carrier_roundtrip(
+        AccountOperationKind::ACCOUNT_CHECKPOINT,
+        AccountCheckpoint {
+            version: WireVersion::new(),
+            previous: Some(reference),
+            covered: BoundedVec::new(vec![AccountCheckpointCoveredHead {
+                device_id: DeviceId::from_bytes([18; 32]),
+                device_generation: 1,
+                source_seq: 4,
+                operation_id: operation_id(19),
+            }])
+            .unwrap(),
+            current_count: 2,
+            current_digest: [20; 32],
             ext: Default::default(),
         },
     );

@@ -1906,8 +1906,7 @@ fn own_devices(account_id: AccountId) -> SweepTarget {
 /// channel's having found it holding every head. Returns whether it
 /// committed anything.
 fn catch_up(device: &Device, room_id: RoomId, now_ms: u64) -> bool {
-    let channels =
-        projection::known_channel_ids(device.app.store(), room_id).expect("list the channels");
+    let channels = projection::known_channel_ids(&device.app, room_id).expect("list the channels");
     let mut scopes = vec![authoring::space_scope(room_id)];
     for channel_id in channels {
         scopes.push(authoring::channel_scope(room_id, channel_id));

@@ -107,7 +107,9 @@ macro_rules! open_field {
 /// `SPACE_HISTORY_POLICY_SET` writes `HistoryPolicy`. Since plan slice S38
 /// `OWNERSHIP_TRANSFERRED` writes `Owner`, the Space's owner after its
 /// genesis, which a role assignment may read. Since test round 1, T34
-/// `WORD_FILTER_SET` writes `WordFilter`, the word filter's settings.
+/// `WORD_FILTER_SET` writes `WordFilter`, the word filter's settings, and
+/// since P-SPACE-CHECKPOINTS a Space-scope `GOVERNANCE_CHECKPOINT` writes
+/// `Checkpoint`, an even code an older build ignores.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpaceField {
     Name,
@@ -116,6 +118,7 @@ pub enum SpaceField {
     HistoryPolicy,
     Owner,
     WordFilter,
+    Checkpoint,
     /// A field this build does not know, by its code.
     Unknown(u16),
 }
@@ -128,23 +131,33 @@ open_field!(
     HistoryPolicy = 3,
     Owner = 4,
     WordFilter = 5,
+    Checkpoint = 6,
 );
 
 /// The channel setting a [`SubjectKey::ChannelField`] subject names (ADR
 /// 0055 plan slice S46j): `CHANNEL_UPDATED` writes `Name`, `Topic` and/or
 /// `Icon` (test round 1, T10), and `CHANNEL_PLACEMENT_SET` writes
-/// `Placement`.
+/// `Placement`. A channel-scope `GOVERNANCE_CHECKPOINT` writes `Checkpoint`
+/// (P-SPACE-CHECKPOINTS slice SC5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChannelField {
     Name,
     Topic,
     Placement,
     Icon,
+    Checkpoint,
     /// A field this build does not know, by its code.
     Unknown(u16),
 }
 
-open_field!(ChannelField, Name = 0, Topic = 1, Placement = 2, Icon = 3);
+open_field!(
+    ChannelField,
+    Name = 0,
+    Topic = 1,
+    Placement = 2,
+    Icon = 3,
+    Checkpoint = 4,
+);
 
 /// The body of a subject this build does not know, kept byte for byte so a
 /// record naming it re-encodes as signed: at most

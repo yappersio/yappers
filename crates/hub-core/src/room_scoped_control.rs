@@ -21,22 +21,23 @@ use crate::{
     fractional_index::OrderKey,
     ids::{
         AccountId, ChannelKeyEpochId, CiphertextBlobHash, DeviceId, IrohEndpointId, MailboxInboxId,
-        ManifestId, RoomCategoryId, RoomId, RoomOperationId,
+        ManifestId, RoomCategoryId, RoomChannelId, RoomId, RoomOperationId,
     },
     limits::{
-        CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, ROOM_ADMIN_APPOINTED_ACTION_BYTES,
-        ROOM_ADMIN_REMOVED_ACTION_BYTES, ROOM_CATEGORY_ARCHIVED_ACTION_BYTES,
-        ROOM_CATEGORY_CREATED_ACTION_BYTES, ROOM_CATEGORY_UPDATED_ACTION_BYTES,
-        ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES, ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES,
-        ROOM_CHANNEL_ARCHIVED_ACTION_BYTES, ROOM_CHANNEL_CREATED_ACTION_BYTES,
-        ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES, ROOM_CHANNEL_UPDATED_ACTION_BYTES,
-        ROOM_DEVICE_REVOKED_ACTION_BYTES, ROOM_ICON_ID_BYTES, ROOM_MESSAGE_APPROVED_ACTION_BYTES,
-        ROOM_MESSAGE_PINNED_ACTION_BYTES, ROOM_MESSAGE_UNPINNED_ACTION_BYTES,
-        ROOM_OBSERVED_UNBAN_ACTION_BYTES, ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES,
-        ROOM_REVOCATION_CUTOFF_ACTION_BYTES, ROOM_ROLE_ASSIGNED_ACTION_BYTES,
-        ROOM_ROLE_DEFINED_ACTION_BYTES, ROOM_ROLE_DELETED_ACTION_BYTES,
-        ROOM_ROLE_UNASSIGNED_ACTION_BYTES, ROOM_ROLE_UPDATED_ACTION_BYTES,
-        ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_CONTROL_BODY_BYTES,
+        CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, MAX_KEY_BUNDLE_CHUNKS,
+        ROOM_ADMIN_APPOINTED_ACTION_BYTES, ROOM_ADMIN_REMOVED_ACTION_BYTES,
+        ROOM_CATEGORY_ARCHIVED_ACTION_BYTES, ROOM_CATEGORY_CREATED_ACTION_BYTES,
+        ROOM_CATEGORY_UPDATED_ACTION_BYTES, ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES,
+        ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES, ROOM_CHANNEL_ARCHIVED_ACTION_BYTES,
+        ROOM_CHANNEL_CREATED_ACTION_BYTES, ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES,
+        ROOM_CHANNEL_UPDATED_ACTION_BYTES, ROOM_DEVICE_REVOKED_ACTION_BYTES,
+        ROOM_GOVERNANCE_CHECKPOINT_ACTION_BYTES, ROOM_ICON_ID_BYTES,
+        ROOM_MESSAGE_APPROVED_ACTION_BYTES, ROOM_MESSAGE_PINNED_ACTION_BYTES,
+        ROOM_MESSAGE_UNPINNED_ACTION_BYTES, ROOM_OBSERVED_UNBAN_ACTION_BYTES,
+        ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES, ROOM_REVOCATION_CUTOFF_ACTION_BYTES,
+        ROOM_ROLE_ASSIGNED_ACTION_BYTES, ROOM_ROLE_DEFINED_ACTION_BYTES,
+        ROOM_ROLE_DELETED_ACTION_BYTES, ROOM_ROLE_UNASSIGNED_ACTION_BYTES,
+        ROOM_ROLE_UPDATED_ACTION_BYTES, ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_CONTROL_BODY_BYTES,
         ROOM_SCOPED_CONTROL_EXTENSION_BYTES, ROOM_SCOPED_DENIAL_ACTION_BYTES,
         ROOM_SCOPED_GENESIS_ID_BODY_BYTES, ROOM_SCOPED_OBSERVED_BANS,
         ROOM_SPACE_ARCHIVED_ACTION_BYTES, ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
@@ -60,7 +61,7 @@ use crate::{
     room_scoped_governance::UnknownGovernancePart,
     room_scoped_operation::{RoomScopedAnchor, RoomScopedGrantKind, SignedRoomScopedOperation},
     room_target_join::SignedRoomTargetJoinRequest,
-    wire::{SpaceMailboxIntakeSecret, WireVersion},
+    wire::{ChannelKeyHistoryLink, SpaceMailboxIntakeSecret, WireVersion},
 };
 
 // P-FORWARD-COMPAT D3: every kind and value code here is open. Any code decodes, and the shape
@@ -186,7 +187,11 @@ open_kind!(
     // message's own CHANNEL_AUTHORITY scope beside its pins.
     WORD_FILTER_SET = 36,
     WORD_FILTER_ENTRIES_SET = 37,
-    MESSAGE_APPROVED = 38
+    MESSAGE_APPROVED = 38,
+    // P-SPACE-CHECKPOINTS section 2: a semantic checkpoint of the Space's
+    // governance, in SPACE_GOVERNANCE. An even code: an older build stores
+    // it without effect and keeps its full history.
+    GOVERNANCE_CHECKPOINT = 40
 );
 // Test round 1, T34: how a word-filter entry matches -- a whole word, or a
 // word's start, for suffixed forms -- and what a match does: masks the
@@ -846,6 +851,12 @@ impl RoomChannelPlacementSetAction {
 /// reader keeps a sealed key only when it matches. Its context checker binds
 /// it to the exact issuer and, when a previous epoch is named, checks that
 /// the named epoch strictly increases.
+///
+/// P-KEY-BUNDLE: an epoch of a Space's everyone-readable channels names the
+/// Space's key line ([`derive_space_key_line_id`]) where an epoch of one
+/// channel names that channel, and its region may commit to the epoch's
+/// history key and the key bundle its readers fetch their keys from
+/// ([`ChannelKeyEpochExtensions`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelKeyEpochAnnouncementAction {
     pub version: WireVersion,
@@ -853,7 +864,50 @@ pub struct ChannelKeyEpochAnnouncementAction {
     pub reason: ChannelKeyEpochReasonKind,
     pub previous_epoch_id: Option<ChannelKeyEpochId>,
     pub key_commitment: [u8; 32],
-    pub ext: OpaqueExtensions,
+    pub ext: ChannelKeyEpochExtensions,
+}
+
+/// One epoch's history (P-SPACE-SCALE R-SPACE-1 C): a commitment to the
+/// epoch's history key, and the link that key opens to the previous epoch's
+/// key and history key, absent when the announcer held neither.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelKeyHistory {
+    pub key_commitment: [u8; 32],
+    pub link: Option<ChannelKeyHistoryLink>,
+}
+
+/// What a key bundle announcement commits to (P-KEY-BUNDLE section 2): the
+/// hash of the bundle's header, which names every chunk's hash, the bundle's
+/// whole length in bytes and its chunk count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelKeyBundleCommitment {
+    pub hash: [u8; 32],
+    pub bytes: u32,
+    pub chunks: u16,
+}
+
+extensions! {
+    /// A channel key epoch announcement's extension region (P-KEY-BUNDLE).
+    /// Both fields are ignorable: a reader that skips them holds no key of
+    /// the epoch, so it can neither read nor write under it, and fails
+    /// closed.
+    pub struct ChannelKeyEpochExtensions {
+        /// The epoch's history key commitment and link.
+        2 => history: ChannelKeyHistory,
+        /// The key bundle the epoch's readers fetch their keys from.
+        4 => key_bundle: ChannelKeyBundleCommitment,
+    }
+}
+
+/// The reserved line id of `room_id`'s everyone-readable channels
+/// (P-KEY-BUNDLE section 1), named by their epochs in place of a channel:
+/// BLAKE3 derive-key `hub.space-key-line.v1` over the room id.
+#[must_use]
+pub fn derive_space_key_line_id(room_id: RoomId) -> RoomChannelId {
+    RoomChannelId::from_bytes(blake3::derive_key(
+        IdentifierDomain::SpaceKeyLine.as_str(),
+        room_id.as_bytes(),
+    ))
 }
 
 impl ChannelKeyEpochAnnouncementAction {
@@ -864,6 +918,20 @@ impl ChannelKeyEpochAnnouncementAction {
             .map_err(|_| RoomScopedControlShapeError::InvalidChannelKeyEpoch)?;
         if self.key_commitment == [0; 32] {
             return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        if let Some(history) = &self.ext.history
+            && (history.key_commitment == [0; 32]
+                || history.link.is_some_and(|link| link.as_bytes() == &[0; 80]))
+        {
+            return Err(RoomScopedControlShapeError::InvalidChannelKeyEpoch);
+        }
+        if let Some(bundle) = &self.ext.key_bundle
+            && (bundle.hash == [0; 32]
+                || bundle.bytes == 0
+                || bundle.chunks == 0
+                || usize::from(bundle.chunks) > MAX_KEY_BUNDLE_CHUNKS)
+        {
+            return Err(RoomScopedControlShapeError::InvalidChannelKeyEpoch);
         }
         match (self.reason, self.previous_epoch_id) {
             (ChannelKeyEpochReasonKind::INITIAL, None) => {}
@@ -1259,6 +1327,45 @@ impl RoomWordFilterEntriesSetAction {
         }
         for entry in self.entries.as_slice() {
             entry.validate_shape()?;
+        }
+        Ok(())
+    }
+}
+
+/// A semantic checkpoint of the governance scope it is written in
+/// (P-SPACE-CHECKPOINTS section 2): its record's causal past there is the
+/// covered set, and it commits to the covered frontier -- every chain with
+/// its highest covered sequence --, the current-state rows as the fold
+/// computes them at that frontier, and the stubs of the covered records a
+/// device may prune, each by its count and its
+/// [`crate::governance_checkpoint`] root. `previous` names the checkpoint it
+/// follows. Its size is fixed whatever the scope's size: the lists travel
+/// as pages.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomGovernanceCheckpointAction {
+    pub version: WireVersion,
+    pub previous: Option<RoomOperationId>,
+    pub covered_chains: u32,
+    pub covered_root: [u8; 32],
+    pub state_rows: u32,
+    pub state_root: [u8; 32],
+    pub stub_count: u32,
+    pub stub_root: [u8; 32],
+    pub ext: OpaqueExtensions,
+}
+
+impl RoomGovernanceCheckpointAction {
+    /// The previous checkpoint is nonzero, and a checkpoint covers a chain
+    /// and holds a row: the scope's genesis at least.
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self
+            .previous
+            .is_some_and(|previous| previous.as_bytes() == &[0; 32])
+        {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        if self.covered_chains == 0 || self.state_rows == 0 {
+            return Err(RoomScopedControlShapeError::EmptyCheckpoint);
         }
         Ok(())
     }
@@ -1666,6 +1773,7 @@ pub enum DecodedRoomScopedControlAction {
     WordFilterSet(RoomWordFilterSetAction),
     WordFilterEntriesSet(RoomWordFilterEntriesSetAction),
     MessageApproved(RoomMessageApprovedAction),
+    GovernanceCheckpoint(RoomGovernanceCheckpointAction),
     /// A record this build cannot apply (P-FORWARD-COMPAT slice 4): only
     /// [`decode_room_scoped_control_action`] reports it, through
     /// [`crate::room_scoped_governance::GovernanceRecord::decode_action`],
@@ -1932,6 +2040,11 @@ impl RoomScopedControlAction {
     pub fn message_approved(body: &RoomMessageApprovedAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::MESSAGE_APPROVED, body)
     }
+    pub fn governance_checkpoint(
+        body: &RoomGovernanceCheckpointAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::GOVERNANCE_CHECKPOINT, body)
+    }
 
     fn encode<T: CanonicalBody>(
         kind: RoomScopedControlKind,
@@ -2076,6 +2189,10 @@ impl RoomScopedControlAction {
             }
             RoomScopedControlKind::MESSAGE_APPROVED => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::MessageApproved),
+            RoomScopedControlKind::GOVERNANCE_CHECKPOINT => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::GovernanceCheckpoint)
+            }
             kind => Err(CanonicalWireError::Unknown(UnknownPart::Kind(kind.code()))),
         }
     }
@@ -2189,6 +2306,9 @@ pub fn decode_room_scoped_control_action(
         DecodedRoomScopedControlAction::WordFilterSet(_)
         | DecodedRoomScopedControlAction::WordFilterEntriesSet(_) => public,
         DecodedRoomScopedControlAction::MessageApproved(_) => channel,
+        // P-SPACE-CHECKPOINTS: a checkpoint covers the scope it is written
+        // in, the Space's.
+        DecodedRoomScopedControlAction::GovernanceCheckpoint(_) => public,
         // P-FORWARD-COMPAT slice 4: which scope an unknown kind belongs in is
         // the newer build's to say; any governance scope stores it.
         DecodedRoomScopedControlAction::Unknown(_) => public || channel_scope,
@@ -2864,6 +2984,11 @@ canonical!(
     ROOM_MESSAGE_APPROVED_ACTION_BYTES
 );
 canonical!(
+    RoomGovernanceCheckpointAction,
+    "room-governance-checkpoint-action-v1",
+    ROOM_GOVERNANCE_CHECKPOINT_ACTION_BYTES
+);
+canonical!(
     RoomRoleDefinedAction,
     "room-role-defined-action-v1",
     ROOM_ROLE_DEFINED_ACTION_BYTES,
@@ -3018,6 +3143,8 @@ pub enum RoomScopedControlShapeError {
     InvalidCiphertextSize,
     #[error("channel update names no new name, topic or icon")]
     EmptyChannelUpdate,
+    #[error("governance checkpoint covers no chain or holds no state row")]
+    EmptyCheckpoint,
     #[error("channel topic is padded or holds a control character other than a line feed")]
     InvalidChannelTopic,
     #[error("role colour is past 0xFFFFFF")]

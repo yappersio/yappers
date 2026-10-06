@@ -560,7 +560,13 @@ export function ScopedComposer({
     const answered = reply;
     if (selection === null) {
       // Queued and cleared at once: the next message can follow while this one sends.
-      scopedSendQueue.enqueue({ spaceId, channelId, ...(answered === null ? {} : { replyTo: answered }) }, trimmed);
+      const mentions = mention.picked(trimmed);
+      scopedSendQueue.enqueue({
+        spaceId,
+        channelId,
+        ...(answered === null ? {} : { replyTo: answered }),
+        ...(mentions.length === 0 ? {} : { mentions }),
+      }, trimmed);
       if (answered !== null) composerReplies.clear(replyKey);
       setValue("");
       typing.stop();

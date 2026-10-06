@@ -72,6 +72,18 @@
 //! what a statement of that loss states later (`super::denial`), and the
 //! only statements a sweep may author (`super::sweep`).
 //!
+//! # Unread counters
+//!
+//! P2.1 (ADR 0057 D10): each local account's unread count of a channel is a
+//! row ([`hub_store::unread_counters_key`]) beside the read marker and history
+//! floor it counts from ([`UnreadCounter`]), so a channel list reads one row
+//! per channel however long its history. A batch that only stores new creates
+//! in a channel adds those that count; any other change of what a channel
+//! shows -- a standing re-judged, a profile that holds or releases positions --
+//! drops the row, and the next stored create counts it again from the
+//! timeline, at most the badge's scan. A read whose marker or history no
+//! longer matches the row counts from the timeline too.
+//!
 //! # Derived views
 //!
 //! What this device derives from content it decrypts -- reaction chips and
@@ -88,6 +100,7 @@ use std::{
 };
 
 use hub_core::{
+    channel_epoch_key_grant::{CompactKeyGrantDevice, CompactKeyGrantGroup, KeyGrantor},
     channel_object::{RoomScopedMessageIdBody, derive_room_scoped_message_id},
     channel_publication::{
         ChannelPublicationError, ChannelPublicationKind, decode_scoped_channel_publication,
@@ -109,8 +122,8 @@ use hub_core::{
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_writer::{
         RoomScopedWriterActionKind, RoomScopedWriterShapeError, decode_room_scoped_writer_anchored,
-        decode_room_scoped_writer_keys_sealed, decode_room_scoped_writer_opened,
-        room_scoped_writer_action_kind,
+        decode_room_scoped_writer_keys_sealed, decode_room_scoped_writer_keys_sealed_v2,
+        decode_room_scoped_writer_opened, keys_sealed_v2_grantor, room_scoped_writer_action_kind,
     },
 };
 use hub_room::{
@@ -123,8 +136,9 @@ use hub_store::{
     LANE_CHAIN_KEY_BYTES, RoomScopedIndexDelta, RoomScopedIndexTable, RoomScopedReadMarkerPosition,
     Store, chain_positions_key, chain_touches_key, content_key, epoch_content_key, fallout_key,
     fingerprints_key, held_chains_key, index_meta_key, key_grants_key, lane_chain_key, lanes_key,
-    late_unread_key, late_unread_range, loss_snapshots_key, message_ids_key, messages_key,
-    refusals_key, seal_recipients_key, timeline_key, touches_key,
+    late_unread_key, late_unread_range, loss_snapshots_key, mentions_key, message_ids_key,
+    messages_key, refusals_key, seal_recipients_key, timeline_key, touches_key,
+    unread_counters_key,
 };
 
 use super::{
@@ -310,7 +324,7 @@ impl<'a> RowReader<'a> {
 /// The reasons a stored row or a profile verdict can carry, by code: what
 /// the content judge, an epoch and a fork give. Any other reason, which none
 /// of them gives, encodes as code 0 and reads back as `InvalidPayload`.
-const REASONS: [ScopedRejectReason; 13] = [
+const REASONS: [ScopedRejectReason; 14] = [
     ScopedRejectReason::IneffectiveReference,
     ScopedRejectReason::AfterDenialCutoff,
     ScopedRejectReason::PermissionRevoked,
@@ -324,6 +338,7 @@ const REASONS: [ScopedRejectReason; 13] = [
     ScopedRejectReason::DeviceRevoked,
     ScopedRejectReason::ChannelKeyEpochMismatch,
     ScopedRejectReason::Equivocation,
+    ScopedRejectReason::AnchorBehindEpoch,
 ];
 
 fn reason_code(reason: ScopedRejectReason) -> u8 {
@@ -1156,6 +1171,7 @@ impl ParsedContent {
                     Err(_) => None,
                 };
                 let sealed = action_kind == Some(RoomScopedWriterActionKind::KEYS_SEALED);
+                let sealed_v2 = action_kind == Some(RoomScopedWriterActionKind::KEYS_SEALED_V2);
                 let anchored = action_kind == Some(RoomScopedWriterActionKind::ANCHORED);
                 let (kind, epoch) = if anchored {
                     match decode_room_scoped_writer_anchored(operation) {
@@ -1166,6 +1182,16 @@ impl ParsedContent {
                     (ContentKind::Anchored, None)
                 } else if sealed {
                     let action = match decode_room_scoped_writer_keys_sealed(operation) {
+                        Ok(action) => action,
+                        Err(RoomScopedWriterShapeError::Unknown(_)) => return Ok(Self::UNKNOWN),
+                        Err(_) => {
+                            return Err(ScopedRejectReason::InvalidChannelKeyEpochSealedContext);
+                        }
+                    };
+                    (ContentKind::KeysSealed, Some(action.epoch_id))
+                } else if sealed_v2 {
+                    // P-KEY-BUNDLE D4: judged and indexed exactly as a `KEYS_SEALED`.
+                    let action = match decode_room_scoped_writer_keys_sealed_v2(operation) {
                         Ok(action) => action,
                         Err(RoomScopedWriterShapeError::Unknown(_)) => return Ok(Self::UNKNOWN),
                         Err(_) => {
@@ -1413,6 +1439,7 @@ fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
             | DecodedRoomScopedControlAction::WordFilterSet(_)
             | DecodedRoomScopedControlAction::WordFilterEntriesSet(_)
             | DecodedRoomScopedControlAction::MessageApproved(_)
+            | DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
             | DecodedRoomScopedControlAction::Unknown(_))
     )
 }
@@ -1496,6 +1523,111 @@ pub(super) struct IndexBatch<'a> {
     /// read once per batch.
     read_markers: BTreeMap<RoomChannelId, Option<RoomScopedReadMarkerPosition>>,
     own_read_candidates: BTreeSet<RoomOperationId>,
+    /// P2.1: what this batch did to each channel's unread counters (see the
+    /// module doc's "Unread counters"), settled before it commits.
+    counters: BTreeMap<RoomChannelId, CounterChange>,
+}
+
+/// What one batch did to a channel's unread counters.
+enum CounterChange {
+    /// It stored these creates and changed nothing else the channel shows.
+    Appended(Vec<RoomOperationId>),
+    /// It changed what the channel shows otherwise: its counters go.
+    Stale,
+}
+
+/// What an unread counter counts from: the read marker it was counted past,
+/// and the history floor it was counted within.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CounterBasis {
+    marker: Option<(u64, RoomOperationId)>,
+    history_floor: u64,
+}
+
+impl CounterBasis {
+    fn of(marker: Option<RoomScopedReadMarkerPosition>, history: ScopedChannelHistory) -> Self {
+        Self {
+            marker: marker.map(|marker| (marker.created_at_ms, marker.operation_id)),
+            history_floor: match history {
+                ScopedChannelHistory::AllRetained => 0,
+                ScopedChannelHistory::FromAnchor(anchor) => anchor.created_at_ms,
+            },
+        }
+    }
+
+    /// The least timeline key of `topic` that counts: past the marker and
+    /// within the history.
+    fn floor_key(&self, topic: RoomScopeId) -> Vec<u8> {
+        let marker_floor = match self.marker {
+            Some((created_at_ms, operation_id)) => {
+                after(&timeline_key(topic, created_at_ms, operation_id))
+            }
+            None => timeline_key(topic, 0, RoomOperationId::from_bytes(ZERO_ID)).to_vec(),
+        };
+        let history_floor = timeline_key(
+            topic,
+            self.history_floor,
+            RoomOperationId::from_bytes(ZERO_ID),
+        )
+        .to_vec();
+        marker_floor.max(history_floor)
+    }
+}
+
+/// One unread counter row: its basis and the count, at most the badge's cap
+/// (the cap reads as "at least").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct UnreadCounter {
+    basis: CounterBasis,
+    count: u32,
+}
+
+/// The counter row's format.
+const UNREAD_COUNTER_VERSION: u8 = 1;
+
+impl UnreadCounter {
+    fn encode(&self) -> Vec<u8> {
+        let mut out = RowWriter::default();
+        out.u8(UNREAD_COUNTER_VERSION);
+        out.optional_u64(self.basis.marker.map(|(created_at_ms, _)| created_at_ms));
+        out.optional_id(
+            self.basis
+                .marker
+                .as_ref()
+                .map(|(_, operation_id)| operation_id.as_bytes()),
+        );
+        out.u64(self.basis.history_floor);
+        out.u32(self.count);
+        out.finish()
+    }
+
+    /// The row `raw` holds; `None` for one this build does not read, which
+    /// counts as no row.
+    fn decode(raw: &[u8]) -> Option<Self> {
+        let mut input = RowReader(raw);
+        if input.u8().ok()? != UNREAD_COUNTER_VERSION {
+            return None;
+        }
+        let created_at_ms = input.optional_u64().ok()?;
+        let operation_id = input.optional_id().ok()?;
+        let history_floor = input.u64().ok()?;
+        let count = input.u32().ok()?;
+        input.finish().ok()?;
+        let marker = match (created_at_ms, operation_id) {
+            (Some(created_at_ms), Some(operation_id)) => {
+                Some((created_at_ms, RoomOperationId::from_bytes(operation_id)))
+            }
+            (None, None) => None,
+            _ => return None,
+        };
+        Some(Self {
+            basis: CounterBasis {
+                marker,
+                history_floor,
+            },
+            count,
+        })
+    }
 }
 
 impl<'a> IndexBatch<'a> {
@@ -1511,6 +1643,7 @@ impl<'a> IndexBatch<'a> {
             stored: BTreeMap::new(),
             read_markers: BTreeMap::new(),
             own_read_candidates: BTreeSet::new(),
+            counters: BTreeMap::new(),
         }
     }
 
@@ -1754,6 +1887,14 @@ impl<'a> IndexBatch<'a> {
         chain: IndexChain,
         chain_state: ChainState,
     ) -> Result<(), ScopedRoomError> {
+        // A profile that moved holds or releases positions of the channel.
+        if self
+            .chains
+            .get(&chain)
+            .is_some_and(|old| old.profile != chain_state.profile)
+        {
+            self.counter_stale(chain.lane.channel_id);
+        }
         self.rows
             .put(Table::Chains, &chain.key(), chain_state.encode(&chain));
         let topic = channel_topic(self.room_id, chain.lane.channel_id)?;
@@ -1834,6 +1975,13 @@ impl<'a> IndexBatch<'a> {
                     return Ok(ContentStanding::NoEffect(reason));
                 }
             }
+            if kind != ContentKind::KeysSealed
+                && !self.rests_on_epoch(state, &chain, seq, epoch_id)?
+            {
+                return Ok(ContentStanding::NoEffect(
+                    ScopedRejectReason::AnchorBehindEpoch,
+                ));
+            }
         }
         if chain_state.fork_floor.is_some()
             && let Some(reason) = self.forks(chain, chain_state)?.verdict(operation_id, seq)
@@ -1841,6 +1989,40 @@ impl<'a> IndexBatch<'a> {
             return Ok(ContentStanding::NoEffect(reason));
         }
         Ok(ContentStanding::Effective)
+    }
+
+    /// P-SPACE-AUTHZ rule 4: whether content of `chain` at `seq`, encrypted
+    /// under `epoch_id`, rests on the epoch's announcement -- the anchor in
+    /// force there holds every Space head the announcement's anchor names,
+    /// so it holds every loss the announcer had admitted when it rotated. An
+    /// announcement naming no anchor asks nothing; a position no anchor
+    /// covers rests on none.
+    fn rests_on_epoch(
+        &self,
+        state: &GovernanceState,
+        chain: &IndexChain,
+        seq: u64,
+        epoch_id: ChannelKeyEpochId,
+    ) -> Result<bool, ScopedRoomError> {
+        let Some(epoch) = state.channel_key_epoch_by_id(chain.lane.channel_id, epoch_id) else {
+            return Ok(true);
+        };
+        let Some(required) =
+            governance::record_anchor_heads(&self.app, self.room_id, epoch.operation_id)?
+        else {
+            return Ok(true);
+        };
+        let (start, end) = chain.positions(0, seq);
+        let in_force = self
+            .rows
+            .range(Table::LaneAnchors, &start, &end, usize::MAX)?
+            .into_iter()
+            .last();
+        let Some((_, value)) = in_force else {
+            return Ok(false);
+        };
+        let anchor = decode_canonical_body::<RoomScopedAnchor>(&value)?;
+        governance::anchor_covers(&self.app, self.room_id, &anchor_heads(&anchor), &required)
     }
 
     /// Whether `operation`'s previous operation and causal parents are
@@ -2116,7 +2298,7 @@ impl<'a> IndexBatch<'a> {
         );
         self.rows
             .put(Table::Content, &content_key(operation_id), row.encode());
-        let anchored = row.kind == ContentKind::Anchored
+        let anchored = matches!(row.kind, ContentKind::Anchored | ContentKind::Opened)
             && row.standing == ContentStanding::Effective
             && self.store_anchor(operation, &chain, row.seq)?;
 
@@ -2235,6 +2417,13 @@ impl<'a> IndexBatch<'a> {
             self.forks.remove(&chain);
             self.enqueue_chain(&chain, fork_floor, u64::MAX, ALL_NEEDS)?;
         }
+        // A governance change that holds or releases positions changes what
+        // the channel counts unread. `write_chain` sees that only for a chain
+        // this batch read through `chain_state`; a chain planned straight
+        // from its row is compared here, against the state it had.
+        if old.profile != recomputed.profile {
+            self.counter_stale(chain.lane.channel_id);
+        }
         if recomputed.store_floor != old.store_floor {
             let marker = refusals_key(
                 chain.lane_scope,
@@ -2277,6 +2466,7 @@ impl<'a> IndexBatch<'a> {
                 &timeline_key(topic, row.created_at_ms, operation_id),
                 timeline_value(row),
             );
+            self.counter_appended(row.chain.lane.channel_id, operation_id);
         }
         if let Some(message_id) = row.message_id {
             self.rows.put(
@@ -2364,19 +2554,7 @@ impl<'a> IndexBatch<'a> {
         if row.chain.lane.account_id == local_account_id {
             return Ok(());
         }
-        let marker = match self.read_markers.get(&channel_id) {
-            Some(marker) => *marker,
-            None => {
-                let marker = self.app.store().room_scoped_read_marker(
-                    local_account_id,
-                    self.room_id,
-                    channel_id,
-                )?;
-                self.read_markers.insert(channel_id, marker);
-                marker
-            }
-        };
-        let Some(marker) = marker else {
+        let Some(marker) = self.read_marker(local_account_id, channel_id)? else {
             return Ok(());
         };
         if (row.created_at_ms, operation_id) >= (marker.created_at_ms, marker.operation_id) {
@@ -2583,7 +2761,7 @@ impl<'a> IndexBatch<'a> {
         // leave until the new winner's are derived.
         if derived_before {
             let topic = channel_topic(self.room_id, create.chain.lane.channel_id)?;
-            derived::forget_references(&mut self.rows, topic, target)?;
+            derived::forget_references(&mut self.rows, topic, target, create.created_at_ms)?;
             let revision = message.edit.map_or(target, |(_, edit)| edit);
             self.derive(revision)?;
         }
@@ -2623,6 +2801,7 @@ impl<'a> IndexBatch<'a> {
             .put(Table::Content, &content_key(operation_id), row.encode());
         match row.kind {
             ContentKind::Create => {
+                self.counter_stale(row.chain.lane.channel_id);
                 let mut message = self.message(operation_id, &row)?;
                 let derived_before = derives(message.standing, message.tombstones);
                 message.standing = standing;
@@ -2661,42 +2840,44 @@ impl<'a> IndexBatch<'a> {
     }
 
     /// Writes the key-grant and seal-recipient rows of `operation`, a
-    /// `KEYS_SEALED` stored as `row` (ADR 0055 plan slice S46a, see the
-    /// module doc's "Sealed keys"): two rows per grant, the key-grant row
-    /// recording whether the seal has effect. A seal with effect releases
-    /// its epoch for this device's decrypt worker, which tries the grants
-    /// sealed to it once more.
+    /// `KEYS_SEALED` or `KEYS_SEALED_V2` stored as `row` (ADR 0055 plan slice
+    /// S46a, see the module doc's "Sealed keys"): two rows per grant, the
+    /// key-grant row recording whether the seal has effect, and a history row
+    /// for a grant that carries its epoch's history key (P-SPACE-SCALE
+    /// R-SPACE-1 C). A seal with effect releases its epoch for this device's
+    /// decrypt worker, which tries the grants sealed to it once more.
     fn write_seal(
         &mut self,
         operation: &SignedRoomScopedOperation,
         row: &ContentRow,
     ) -> Result<(), ScopedRoomError> {
-        let action = decode_room_scoped_writer_keys_sealed(operation).map_err(|_| corrupt())?;
+        let (epoch_id, grants) = sealed_grants(operation)?;
+        // P-SPACE-SCALE SS5: whatever was found complete in the room is checked again.
+        self.app.scoped_room_runtime.note_seal_written(self.room_id);
         let operation_id = operation.unsigned.operation_id;
         let effective = row.standing == ContentStanding::Effective;
-        for (index, grant) in action.grants.as_slice().iter().enumerate() {
-            let aad = &grant.unsigned.aad;
+        for (index, grant) in grants.iter().enumerate() {
             let index = u16::try_from(index).map_err(|_| corrupt())?;
             let value = KeyGrantValue {
                 lane_scope: row.chain.lane_scope,
-                recipient: aad.recipient_membership_operation_id,
-                target_account_id: aad.target_account_id,
-                target_device_generation: aad.target_device_generation,
+                recipient: grant.recipient,
+                target_account_id: grant.target_account_id,
+                target_device_generation: grant.target_device_generation,
                 seal_effective: effective,
             };
-            self.rows.put(
-                Table::KeyGrants,
-                &key_grants_key(action.epoch_id, aad.target_device_id, operation_id, index),
-                value.encode(),
-            );
+            let key = key_grants_key(epoch_id, grant.target_device_id, operation_id, index);
+            self.rows.put(Table::KeyGrants, &key, value.encode());
+            if grant.history {
+                self.rows.put(Table::KeyHistoryGrants, &key, Vec::new());
+            }
             self.rows.put(
                 Table::SealRecipients,
-                &seal_recipients_key(aad.recipient_membership_operation_id, operation_id),
+                &seal_recipients_key(grant.recipient, operation_id),
                 Vec::new(),
             );
         }
         if effective {
-            derived::release(&mut self.rows, self.room_id, action.epoch_id)?;
+            derived::release(&mut self.rows, self.room_id, epoch_id)?;
         }
         Ok(())
     }
@@ -2864,10 +3045,7 @@ impl<'a> IndexBatch<'a> {
             .iter()
             .any(|operation| operation.unsigned.id_body.scope.channel_id.is_none())
         {
-            channels.extend(projection::known_channel_ids(
-                self.app.store(),
-                self.room_id,
-            )?);
+            channels.extend(self.state()?.channels().map(|(channel_id, _)| channel_id));
         }
         channels.extend(
             planned
@@ -2977,7 +3155,11 @@ impl<'a> IndexBatch<'a> {
         if losses.is_empty() {
             return Ok(());
         }
-        let known = projection::known_channel_ids(self.app.store(), self.room_id)?;
+        let known: Vec<RoomChannelId> = self
+            .state()?
+            .channels()
+            .map(|(channel_id, _)| channel_id)
+            .collect();
         for (loss_id, own_channel) in losses {
             let channels: Vec<RoomChannelId> = match own_channel {
                 Some(channel_id) => vec![channel_id],
@@ -3223,6 +3405,7 @@ impl<'a> IndexBatch<'a> {
     pub(super) fn finish(mut self) -> Result<IndexFinish, ScopedRoomError> {
         let budget = first_chunk_rows(self.app);
         let fallout_left = !self.run_fallout(budget)?;
+        self.settle_counters()?;
         Ok(IndexFinish {
             rows: self.rows.into_delta(),
             fallout_left,
@@ -3324,8 +3507,9 @@ impl<'a> IndexBatch<'a> {
 
     /// Everything this batch writes, with no fallout applied: a worker
     /// transaction's.
-    pub(super) fn into_delta(self) -> RoomScopedIndexDelta {
-        self.rows.into_delta()
+    pub(super) fn into_delta(mut self) -> Result<RoomScopedIndexDelta, ScopedRoomError> {
+        self.settle_counters()?;
+        Ok(self.rows.into_delta())
     }
 
     /// Queues `operation_id` for the worker again: stored content whose
@@ -3353,9 +3537,16 @@ impl<'a> IndexBatch<'a> {
         let Some(epoch) = row.epoch else {
             return Ok(());
         };
-        // PERF1: a revision too short to name an attachment derives no
-        // references (`derived::may_reference_attachments`).
+        let local_account_id = self
+            .app
+            .scoped_room_runtime
+            .local_account_id(self.app.store())?;
+        // PERF1: a revision of the local account's too short to name an
+        // attachment derives no references (`derived::may_reference_attachments`)
+        // and mentions nobody it reads; another account's is opened for the
+        // mentions of the local account it may hold (P2.1).
         if matches!(row.kind, ContentKind::Create | ContentKind::Edit)
+            && row.chain.lane.account_id == local_account_id
             && self
                 .operation(row.chain.lane_scope, operation_id)?
                 .is_some_and(|operation| !derived::may_reference_attachments(&operation))
@@ -3364,10 +3555,6 @@ impl<'a> IndexBatch<'a> {
         }
         let channel_id = row.chain.lane.channel_id;
         let state = self.state()?;
-        let local_account_id = self
-            .app
-            .scoped_room_runtime
-            .local_account_id(self.app.store())?;
         if state
             .channel_history(local_account_id, channel_id)
             .is_some_and(|history| !history.shows(row.created_at_ms))
@@ -3399,7 +3586,7 @@ impl<'a> IndexBatch<'a> {
         }
         if !now {
             let topic = channel_topic(self.room_id, create.chain.lane.channel_id)?;
-            return derived::forget_message(&mut self.rows, topic, target);
+            return derived::forget_message(&mut self.rows, topic, target, create.created_at_ms);
         }
         self.derive(message.edit.map_or(target, |(_, edit)| edit))?;
         let reaction = ContentKind::Reaction.code();
@@ -3455,6 +3642,175 @@ impl<'a> IndexBatch<'a> {
             self.derive(operation_id)?;
         }
         Ok(())
+    }
+
+    /// The local account `account_id`'s read marker of `channel_id`, read
+    /// once per batch.
+    fn read_marker(
+        &mut self,
+        account_id: AccountId,
+        channel_id: RoomChannelId,
+    ) -> Result<Option<RoomScopedReadMarkerPosition>, ScopedRoomError> {
+        if let Some(marker) = self.read_markers.get(&channel_id) {
+            return Ok(*marker);
+        }
+        let marker =
+            self.app
+                .store()
+                .room_scoped_read_marker(account_id, self.room_id, channel_id)?;
+        self.read_markers.insert(channel_id, marker);
+        Ok(marker)
+    }
+
+    /// Notes `operation_id`, a create this batch lists in `channel_id`.
+    fn counter_appended(&mut self, channel_id: RoomChannelId, operation_id: RoomOperationId) {
+        if let CounterChange::Appended(creates) = self
+            .counters
+            .entry(channel_id)
+            .or_insert_with(|| CounterChange::Appended(Vec::new()))
+        {
+            creates.push(operation_id);
+        }
+    }
+
+    /// Notes that this batch changed what `channel_id` shows otherwise.
+    fn counter_stale(&mut self, channel_id: RoomChannelId) {
+        self.counters.insert(channel_id, CounterChange::Stale);
+    }
+
+    /// Whether the listed create `operation_id` counts as unread for
+    /// `account_id`: another account's, and shown.
+    fn counts_unread(
+        &mut self,
+        operation_id: RoomOperationId,
+        account_id: AccountId,
+    ) -> Result<bool, ScopedRoomError> {
+        let Some(row) = self.content(operation_id)? else {
+            return Ok(false);
+        };
+        Ok(row.chain.lane.account_id != account_id && self.listing(operation_id, &row)?.shown)
+    }
+
+    /// `account_id`'s unread creates of the channel `topic` names from
+    /// `basis`, counted from the timeline: at most
+    /// [`projection::MAX_SCOPED_CHANNEL_UNREAD_COUNT`] counted among at most
+    /// [`UNREAD_BADGE_SCAN_ROWS`] rows.
+    fn count_unread(
+        &mut self,
+        topic: RoomScopeId,
+        account_id: AccountId,
+        basis: &CounterBasis,
+    ) -> Result<u32, ScopedRoomError> {
+        let floor = basis.floor_key(topic);
+        let ceiling = timeline_key(topic, u64::MAX, RoomOperationId::from_bytes(MAX_ID));
+        let rows = self
+            .rows
+            .range(Table::Timeline, &floor, &ceiling, UNREAD_BADGE_SCAN_ROWS)?;
+        let cap = projection::MAX_SCOPED_CHANNEL_UNREAD_COUNT;
+        let mut counted: u32 = 0;
+        for (key, _) in &rows {
+            if counted >= cap {
+                break;
+            }
+            let (_, operation_id) = timeline_position(key)?;
+            if self.counts_unread(operation_id, account_id)? {
+                counted += 1;
+            }
+        }
+        Ok(counted)
+    }
+
+    /// `account_id`'s counter of the channel `topic` names, when it counts
+    /// from `basis`.
+    fn held_counter(
+        &self,
+        account_id: AccountId,
+        topic: RoomScopeId,
+        basis: &CounterBasis,
+    ) -> Result<Option<u32>, ScopedRoomError> {
+        Ok(self
+            .rows
+            .get(
+                Table::UnreadCounters,
+                &unread_counters_key(account_id, topic),
+            )?
+            .and_then(|raw| UnreadCounter::decode(&raw))
+            .filter(|counter| counter.basis == *basis)
+            .map(|counter| counter.count))
+    }
+
+    /// Writes the local account's counters of every channel this batch
+    /// touched (see the module doc's "Unread counters"): a stale one goes,
+    /// and one of a channel it only added creates to counts them on top of
+    /// its row, or counts from the timeline when the row does not count
+    /// from the marker and history of now.
+    fn settle_counters(&mut self) -> Result<(), ScopedRoomError> {
+        if self.counters.is_empty() {
+            return Ok(());
+        }
+        let changes = std::mem::take(&mut self.counters);
+        let Ok(account_id) = self
+            .app
+            .scoped_room_runtime
+            .local_account_id(self.app.store())
+        else {
+            return Ok(());
+        };
+        let state = self.state()?;
+        let cap = projection::MAX_SCOPED_CHANNEL_UNREAD_COUNT;
+        for (channel_id, change) in changes {
+            let topic = channel_topic(self.room_id, channel_id)?;
+            let key = unread_counters_key(account_id, topic);
+            let history = state.channel_history(account_id, channel_id);
+            let (CounterChange::Appended(creates), Some(history)) = (change, history) else {
+                if self.rows.get(Table::UnreadCounters, &key)?.is_some() {
+                    self.rows.delete(Table::UnreadCounters, &key);
+                }
+                continue;
+            };
+            let marker = self.read_marker(account_id, channel_id)?;
+            let basis = CounterBasis::of(marker, history);
+            let count = match self.held_counter(account_id, topic, &basis)? {
+                Some(mut count) => {
+                    let floor = basis.floor_key(topic);
+                    for operation_id in creates {
+                        if count >= cap {
+                            break;
+                        }
+                        let Some(row) = self.content(operation_id)? else {
+                            continue;
+                        };
+                        let position = timeline_key(topic, row.created_at_ms, operation_id);
+                        if position.as_slice() >= floor.as_slice()
+                            && self.counts_unread(operation_id, account_id)?
+                        {
+                            count += 1;
+                        }
+                    }
+                    count
+                }
+                None => self.count_unread(topic, account_id, &basis)?,
+            };
+            self.rows.put(
+                Table::UnreadCounters,
+                &key,
+                UnreadCounter { basis, count }.encode(),
+            );
+        }
+        Ok(())
+    }
+
+    /// The create `operation_id`'s creation time and author, while it is
+    /// stored: what the worker files a mention under, and reads a reply's
+    /// target by.
+    pub(super) fn create_of(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Result<Option<(u64, AccountId)>, ScopedRoomError> {
+        Ok(self
+            .content(operation_id)?
+            .filter(|row| row.kind == ContentKind::Create)
+            .map(|row| (row.created_at_ms, row.chain.lane.account_id)))
     }
 
     /// Whether `row`'s position is held for what it needs: its chain's
@@ -3594,16 +3950,19 @@ fn position_of(key: &[u8]) -> Result<(u64, RoomOperationId), ScopedRoomError> {
     Ok((seq, operation_id))
 }
 
-/// The anchor an `ANCHORED` writer-lane operation names, `None` for any
-/// other.
+/// The anchor an `ANCHORED` or `OPENED` writer-lane operation names, `None`
+/// for any other.
 fn anchor_of(operation: &SignedRoomScopedOperation) -> Option<RoomScopedAnchor> {
-    decode_room_scoped_writer_anchored(operation)
-        .ok()
-        .map(|action| action.anchor)
+    match decode_room_scoped_writer_anchored(operation) {
+        Ok(action) => Some(action.anchor),
+        Err(_) => decode_room_scoped_writer_opened(operation)
+            .ok()
+            .and_then(|action| action.ext.anchor),
+    }
 }
 
 /// Every head `anchor` names, its Space's then its channel's.
-fn anchor_heads(anchor: &RoomScopedAnchor) -> Vec<RoomOperationId> {
+pub(super) fn anchor_heads(anchor: &RoomScopedAnchor) -> Vec<RoomOperationId> {
     let mut heads = anchor.space.as_slice().to_vec();
     heads.extend(anchor.channel.as_slice());
     heads
@@ -3709,6 +4068,86 @@ impl KeyGrantValue {
     }
 }
 
+/// One grant of a seal as the index rows name it: its recipient incarnation
+/// and target, and whether it carries its epoch's history key.
+struct SealedGrantRow {
+    recipient: RoomOperationId,
+    target_account_id: AccountId,
+    target_device_id: DeviceId,
+    target_device_generation: u32,
+    history: bool,
+}
+
+/// The epoch `operation`, a `KEYS_SEALED` or `KEYS_SEALED_V2`, seals and its
+/// grants in their place order.
+fn sealed_grants(
+    operation: &SignedRoomScopedOperation,
+) -> Result<(ChannelKeyEpochId, Vec<SealedGrantRow>), ScopedRoomError> {
+    if room_scoped_writer_action_kind(operation) == Ok(RoomScopedWriterActionKind::KEYS_SEALED_V2) {
+        let action = decode_room_scoped_writer_keys_sealed_v2(operation).map_err(|_| corrupt())?;
+        let grants = action
+            .groups
+            .as_slice()
+            .iter()
+            .flat_map(|group| {
+                group
+                    .devices
+                    .as_slice()
+                    .iter()
+                    .map(|device| SealedGrantRow {
+                        recipient: group.recipient_membership_operation_id,
+                        target_account_id: group.target_account_id,
+                        target_device_id: device.device_id,
+                        target_device_generation: device.device_generation,
+                        history: device.wrapped_history_key.is_some(),
+                    })
+            })
+            .collect();
+        return Ok((action.epoch_id, grants));
+    }
+    let action = decode_room_scoped_writer_keys_sealed(operation).map_err(|_| corrupt())?;
+    let grants = action
+        .grants
+        .as_slice()
+        .iter()
+        .map(|grant| {
+            let aad = &grant.unsigned.aad;
+            SealedGrantRow {
+                recipient: aad.recipient_membership_operation_id,
+                target_account_id: aad.target_account_id,
+                target_device_id: aad.target_device_id,
+                target_device_generation: aad.target_device_generation,
+                history: false,
+            }
+        })
+        .collect();
+    Ok((action.epoch_id, grants))
+}
+
+/// One sealed key as its seal carries it: a signed `KEYS_SEALED` grant, or a
+/// compact `KEYS_SEALED_V2` grant with its group and grantor (P-KEY-BUNDLE).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum SealedKeyGrant {
+    V1(hub_core::channel_epoch_key_grant::ChannelEpochKeyGrant),
+    V2 {
+        epoch_id: ChannelKeyEpochId,
+        grantor: KeyGrantor,
+        group: CompactKeyGrantGroup,
+        device: CompactKeyGrantDevice,
+    },
+}
+
+impl SealedKeyGrant {
+    /// The account that sealed the key.
+    #[cfg(test)]
+    pub(super) fn grantor_account_id(&self) -> AccountId {
+        match self {
+            Self::V1(grant) => grant.unsigned.aad.grantor_account_id,
+            Self::V2 { grantor, .. } => grantor.account_id,
+        }
+    }
+}
+
 /// One sealed epoch key grant that counts (ADR 0055 plan slice S46a): its
 /// key-grant row's key, which names it, the account and device it is sealed
 /// to, and the grant itself.
@@ -3718,7 +4157,7 @@ pub(super) struct CountedKeyGrant {
     pub(super) target_account_id: AccountId,
     pub(super) target_device_id: DeviceId,
     pub(super) target_device_generation: u32,
-    pub(super) grant: hub_core::channel_epoch_key_grant::ChannelEpochKeyGrant,
+    pub(super) grant: SealedKeyGrant,
 }
 
 /// One key-grant row that counts (see [`counted_key_rows`]): its key, the
@@ -3828,18 +4267,47 @@ pub(super) fn counted_key_grants(
         let operation = store
             .room_scoped_durable_operation(row.lane_scope, row.seal)?
             .ok_or_else(corrupt)?;
-        let action = decode_room_scoped_writer_keys_sealed(&operation).map_err(|_| corrupt())?;
-        let grant = action
-            .grants
-            .as_slice()
-            .get(row.index)
-            .ok_or_else(corrupt)?;
+        let grant = if room_scoped_writer_action_kind(&operation)
+            == Ok(RoomScopedWriterActionKind::KEYS_SEALED_V2)
+        {
+            let action =
+                decode_room_scoped_writer_keys_sealed_v2(&operation).map_err(|_| corrupt())?;
+            // A grant's place counts the devices across the groups in order.
+            let (group, device) = action
+                .groups
+                .as_slice()
+                .iter()
+                .flat_map(|group| {
+                    group
+                        .devices
+                        .as_slice()
+                        .iter()
+                        .map(move |device| (group, device))
+                })
+                .nth(row.index)
+                .ok_or_else(corrupt)?;
+            SealedKeyGrant::V2 {
+                epoch_id: action.epoch_id,
+                grantor: keys_sealed_v2_grantor(&operation),
+                group: group.clone(),
+                device: device.clone(),
+            }
+        } else {
+            let action =
+                decode_room_scoped_writer_keys_sealed(&operation).map_err(|_| corrupt())?;
+            let grant = action
+                .grants
+                .as_slice()
+                .get(row.index)
+                .ok_or_else(corrupt)?;
+            SealedKeyGrant::V1(grant.clone())
+        };
         counted.push(CountedKeyGrant {
             key: row.key,
             target_account_id: row.target_account_id,
             target_device_id: row.target_device_id,
             target_device_generation: row.target_device_generation,
-            grant: grant.clone(),
+            grant,
         });
     }
     Ok(counted)
@@ -3902,6 +4370,7 @@ pub(super) fn drain(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoomError
         }
         let mut batch = IndexBatch::new(app, room_id);
         let emptied = batch.run_fallout(drain_chunk_rows(app))?;
+        batch.settle_counters()?;
         own_read_candidates.extend(batch.own_read_candidates);
         let delta = batch.rows.into_delta();
         #[cfg(test)]
@@ -3976,6 +4445,24 @@ pub(super) fn require_content(
 }
 
 /// Whether `lane`'s chain holds an `OPENED` (design section 3.6): one point read.
+/// The anchor `lane`'s operations are written under from its last recorded
+/// `ANCHORED` on (P-SPACE-AUTHZ), `None` before its first.
+pub(super) fn lane_anchor(
+    store: &Store,
+    room_id: RoomId,
+    lane: LaneChainId,
+) -> Result<Option<RoomScopedAnchor>, ScopedRoomError> {
+    let chain = IndexChain::of(room_id, lane)?;
+    let (start, end) = chain.positions(0, u64::MAX);
+    let last = store
+        .room_scoped_index_range(Table::LaneAnchors, &start, &end, usize::MAX)?
+        .into_iter()
+        .last();
+    Ok(last
+        .map(|(_, value)| decode_canonical_body::<RoomScopedAnchor>(&value))
+        .transpose()?)
+}
+
 pub(super) fn lane_open(
     store: &Store,
     room_id: RoomId,
@@ -4339,6 +4826,11 @@ pub(super) fn snapshot_caught_up(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ContentPlace {
     pub(super) lane_scope: RoomScopeId,
+    /// The lane's channel, account and incarnation, which its scope body
+    /// names.
+    pub(super) channel_id: RoomChannelId,
+    pub(super) account_id: AccountId,
+    pub(super) membership: RoomOperationId,
     pub(super) device_id: DeviceId,
     pub(super) device_generation: u32,
     pub(super) seq: u64,
@@ -4364,6 +4856,9 @@ pub(super) fn content_place(
     let row = ContentRow::decode(&raw)?;
     Ok(Some(ContentPlace {
         lane_scope: row.chain.lane_scope,
+        channel_id: row.chain.lane.channel_id,
+        account_id: row.chain.lane.account_id,
+        membership: row.chain.lane.membership,
         device_id: row.chain.lane.device_id,
         device_generation: row.chain.lane.device_generation,
         seq: row.seq,
@@ -4734,6 +5229,14 @@ fn rebuild_content_index(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoom
         }
     }
     batch.run_fallout(usize::MAX)?;
+    // The rebuilt rows count afresh: every counter of the room goes.
+    if let Ok(account) = app.scoped_room_runtime.local_account_id(store) {
+        let state = batch.state()?;
+        for (channel_id, _) in state.channels() {
+            let key = unread_counters_key(account, channel_topic(room_id, channel_id)?);
+            batch.rows.delete(Table::UnreadCounters, &key);
+        }
+    }
 
     let fallout_seqno = read_index_meta(store, room_id).map_or(0, |meta| meta.fallout_seqno);
     batch.rows.put(
@@ -4880,22 +5383,14 @@ impl ScopedRoomUseCases {
         rows.iter().map(|(key, _)| timeline_position(key)).collect()
     }
 
-    /// Design section 7 ("Unread badge") and 3.7 (M8): `local_account_id`'s unread count for
-    /// `channel_id` -- shown creates (design section 7: effective and not currently held, the
-    /// same [`IndexBatch::listing`] a page itself reads; an `EpochUnknown` row never counts here,
-    /// even though a page still lists it as pending) newer than its local read marker and within
-    /// `history` (design section 3.7's floor is the later of the two: a pre-anchor create this
-    /// account's history does not even show can never be unread), stopping at
-    /// [`super::projection::MAX_SCOPED_CHANNEL_UNREAD_COUNT`] counted or
-    /// [`UNREAD_BADGE_SCAN_ROWS`] scanned -- plus every late arrival this device recorded for the
-    /// channel that still shows the same way (design section 3.7: each sorts at or before the
-    /// marker by construction, so the two counts never overlap;
-    /// [`IndexBatch::note_late_arrival_if_needed`] applies this same history floor when it
-    /// records one), saturating at the same cap. No read
-    /// marker at all counts every shown, in-history create as unread, still bounded by the same
-    /// two scan limits, never a fold of the channel's whole history. The old floor by author
-    /// clock or local revision is gone: only position relative to the marker, history
-    /// entitlement, and the late list, decide.
+    /// Design section 7 ("Unread badge") and 3.7 (M8), P2.1: `local_account_id`'s unread count
+    /// for `channel_id` -- shown creates of other accounts newer than its local read marker and
+    /// within `history` -- read off the channel's counter row while it counts from that marker
+    /// and history (see `index`'s module doc's "Unread counters"), else counted from the
+    /// timeline, at most [`super::projection::MAX_SCOPED_CHANNEL_UNREAD_COUNT`] counted among
+    /// [`UNREAD_BADGE_SCAN_ROWS`] rows; plus every late arrival this device recorded for the
+    /// channel that still shows (design section 3.7: each sorts at or before the marker, so the
+    /// two never overlap), saturating at the same cap.
     pub(super) fn unread_badge(
         &self,
         room_id: RoomId,
@@ -4906,50 +5401,12 @@ impl ScopedRoomUseCases {
         let store = self.app.store();
         let marker = store.room_scoped_read_marker(local_account_id, room_id, channel_id)?;
         let topic = channel_topic(room_id, channel_id)?;
-        let marker_floor = match marker {
-            Some(marker) => after(&timeline_key(
-                topic,
-                marker.created_at_ms,
-                marker.operation_id,
-            )),
-            None => timeline_key(topic, 0, RoomOperationId::from_bytes(ZERO_ID)).to_vec(),
-        };
-        let history_floor = match history {
-            ScopedChannelHistory::AllRetained => {
-                timeline_key(topic, 0, RoomOperationId::from_bytes(ZERO_ID)).to_vec()
-            }
-            ScopedChannelHistory::FromAnchor(anchor) => timeline_key(
-                topic,
-                anchor.created_at_ms,
-                RoomOperationId::from_bytes(ZERO_ID),
-            )
-            .to_vec(),
-        };
-        let floor = marker_floor.max(history_floor);
-        let ceiling = timeline_key(topic, u64::MAX, RoomOperationId::from_bytes(MAX_ID));
-        let rows = store.room_scoped_index_range_reverse(
-            Table::Timeline,
-            &floor,
-            &ceiling,
-            UNREAD_BADGE_SCAN_ROWS,
-        )?;
-        let cap = projection::MAX_SCOPED_CHANNEL_UNREAD_COUNT;
+        let basis = CounterBasis::of(marker, history);
         let mut batch = IndexBatch::new(&self.app, room_id);
-        let mut counted: u32 = 0;
-        for (key, _) in &rows {
-            if counted >= cap {
-                break;
-            }
-            let (_, operation_id) = timeline_position(key)?;
-            let Some(create_row) = batch.content(operation_id)? else {
-                continue;
-            };
-            if create_row.chain.lane.account_id != local_account_id
-                && batch.listing(operation_id, &create_row)?.shown
-            {
-                counted = counted.saturating_add(1);
-            }
-        }
+        let counted = match batch.held_counter(local_account_id, topic, &basis)? {
+            Some(count) => count,
+            None => batch.count_unread(topic, local_account_id, &basis)?,
+        };
         let late = late_unread_count(
             &mut batch,
             store,
@@ -4958,64 +5415,43 @@ impl ScopedRoomUseCases {
             channel_id,
             history,
         )?;
+        let cap = projection::MAX_SCOPED_CHANNEL_UNREAD_COUNT;
         Ok(counted.saturating_add(late).min(cap))
     }
 
-    /// The same unread entitlement/late-arrival window as the badge, for local dashboard
-    /// mention resolution. At most 1,024 timeline rows and the existing bounded late list
-    /// are examined; at most the badge cap's creates are opened. No history fold or new row.
-    pub(super) fn dashboard_unread_creates(
+    /// P2.1 (ADR 0057 D10): how many of `channel_id`'s unread messages mention
+    /// `local_account_id`, as this device's decrypt worker found them once
+    /// (`super::derived`): those newer than the read marker and within
+    /// `history`, and the late arrivals, that still show undeleted, at most
+    /// [`super::projection::MAX_SCOPED_CHANNEL_UNREAD_COUNT`]; and whether the
+    /// count may fall short -- it reached the cap, or content of the room
+    /// still waits for the worker.
+    pub(super) fn unread_mentions(
         &self,
         room_id: RoomId,
         channel_id: RoomChannelId,
         local_account_id: AccountId,
         history: ScopedChannelHistory,
-    ) -> Result<(Vec<RoomOperationId>, bool), ScopedRoomError> {
+    ) -> Result<(u32, bool), ScopedRoomError> {
         let store = self.app.store();
-        let topic = channel_topic(room_id, channel_id)?;
         let marker = store.room_scoped_read_marker(local_account_id, room_id, channel_id)?;
-        let marker_floor = marker.map_or_else(
-            || timeline_key(topic, 0, RoomOperationId::from_bytes(ZERO_ID)).to_vec(),
-            |marker| {
-                after(&timeline_key(
-                    topic,
-                    marker.created_at_ms,
-                    marker.operation_id,
-                ))
-            },
-        );
-        let history_floor = match history {
-            ScopedChannelHistory::AllRetained => {
-                timeline_key(topic, 0, RoomOperationId::from_bytes(ZERO_ID)).to_vec()
-            }
-            ScopedChannelHistory::FromAnchor(anchor) => timeline_key(
-                topic,
-                anchor.created_at_ms,
-                RoomOperationId::from_bytes(ZERO_ID),
-            )
-            .to_vec(),
-        };
-        let rows = store.room_scoped_index_range_reverse(
-            Table::Timeline,
-            &marker_floor.max(history_floor),
+        let topic = channel_topic(room_id, channel_id)?;
+        let basis = CounterBasis::of(marker, history);
+        let cap = projection::MAX_SCOPED_CHANNEL_UNREAD_COUNT;
+        let limit = cap as usize;
+        // A mention's key has a timeline key's layout.
+        let rows = store.room_scoped_index_range(
+            Table::Mentions,
+            &basis.floor_key(topic),
             &timeline_key(topic, u64::MAX, RoomOperationId::from_bytes(MAX_ID)),
-            UNREAD_BADGE_SCAN_ROWS,
+            limit,
         )?;
-        let cap = projection::MAX_SCOPED_CHANNEL_UNREAD_COUNT as usize;
-        let scanned_to_limit = rows.len() == UNREAD_BADGE_SCAN_ROWS;
-        let mut creates = Vec::with_capacity(cap);
         let mut batch = IndexBatch::new(&self.app, room_id);
-        for (key, _) in rows {
-            if creates.len() == cap {
-                break;
-            }
-            let (_, operation_id) = timeline_position(&key)?;
-            let Some(row) = batch.content(operation_id)? else {
-                continue;
-            };
-            let shown = batch.listing(operation_id, &row)?;
-            if row.chain.lane.account_id != local_account_id && shown.shown && !shown.deleted {
-                creates.push(operation_id);
+        let mut counted: u32 = 0;
+        for (key, _) in &rows {
+            let (_, operation_id) = timeline_position(key)?;
+            if batch.shows_undeleted(operation_id)? {
+                counted += 1;
             }
         }
         let (start, end) = late_unread_range(local_account_id, room_id, channel_id);
@@ -5025,28 +5461,38 @@ impl ScopedRoomUseCases {
             &end,
             MAX_LATE_UNREAD_PER_CHANNEL,
         )?;
-        let late_to_limit = late_rows.len() == MAX_LATE_UNREAD_PER_CHANNEL;
-        for (_, value) in late_rows {
-            if creates.len() == cap {
-                break;
-            }
+        for (_, value) in &late_rows {
             let bytes: [u8; 32] = value.as_slice().try_into().map_err(|_| corrupt())?;
             let operation_id = RoomOperationId::from_bytes(bytes);
             let Some(row) = batch.content(operation_id)? else {
                 continue;
             };
-            let shown = batch.listing(operation_id, &row)?;
+            let mention = mentions_key(topic, row.created_at_ms, operation_id);
             if history.shows(row.created_at_ms)
-                && row.chain.lane.account_id != local_account_id
-                && shown.shown
-                && !shown.deleted
-                && !creates.contains(&operation_id)
+                && store
+                    .room_scoped_index_get(Table::Mentions, &mention)?
+                    .is_some()
+                && batch.shows_undeleted(operation_id)?
             {
-                creates.push(operation_id);
+                counted += 1;
             }
         }
-        let partial = scanned_to_limit || late_to_limit || creates.len() == cap;
-        Ok((creates, partial))
+        let partial = rows.len() == limit
+            || late_rows.len() == MAX_LATE_UNREAD_PER_CHANNEL
+            || counted >= cap
+            || derived::waits(store, room_id)?;
+        Ok((counted.min(cap), partial))
+    }
+}
+
+impl IndexBatch<'_> {
+    /// Whether the create `operation_id` shows undeleted.
+    fn shows_undeleted(&mut self, operation_id: RoomOperationId) -> Result<bool, ScopedRoomError> {
+        let Some(row) = self.content(operation_id)? else {
+            return Ok(false);
+        };
+        let listed = self.listing(operation_id, &row)?;
+        Ok(listed.shown && !listed.deleted)
     }
 }
 
@@ -5338,7 +5784,7 @@ pub(super) fn force_stale_for_test(store: &Store, room_id: RoomId) -> Result<(),
 /// content table, not the fallout queue, the index meta or this device's
 /// own snapshots and refusals.
 #[cfg(test)]
-pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 15] = [
+pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 16] = [
     Table::ChainPositions,
     Table::LaneAnchors,
     Table::Content,
@@ -5353,6 +5799,7 @@ pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 15] = [
     Table::EpochContent,
     Table::KeyGrants,
     Table::SealRecipients,
+    Table::KeyHistoryGrants,
     Table::Fingerprints,
 ];
 

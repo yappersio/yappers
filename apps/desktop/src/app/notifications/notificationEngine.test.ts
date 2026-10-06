@@ -424,7 +424,7 @@ describe("what the Space channel watcher leaves alone", () => {
   });
 
   it("does not notify of a Space the account left or that was deleted", async () => {
-    const harness = createHarness({ spaces: [spaceSummary({ archived: true })] });
+    const harness = createHarness({ spaces: [spaceSummary({ archived: true, updateRequired: false })] });
     await harness.start();
     unfocused(harness);
     await arrive(harness, [fresh()]);

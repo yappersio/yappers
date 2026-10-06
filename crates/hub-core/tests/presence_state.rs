@@ -3,8 +3,8 @@ use hub_core::{
     domains::{SignatureDomain, signature_preimage},
     ids::{AccountId, DeviceId, RoomChannelId, RoomId},
     limits::{
-        ALLOWED_CLOCK_SKEW_MS, PRESENCE_EXPIRY_MS, PRESENCE_HEARTBEAT_INTERVAL_MS,
-        PRESENCE_MAX_AGE_MS, PRESENCE_STATE_UNSIGNED_BYTES, SIGNED_PRESENCE_STATE_BYTES,
+        ALLOWED_CLOCK_SKEW_MS, PRESENCE_RENEWAL_MAX_MS, PRESENCE_RENEWAL_MIN_MS,
+        PRESENCE_STATE_UNSIGNED_BYTES, SIGNED_PRESENCE_STATE_BYTES,
     },
     message::MessageType,
     presence_state::*,
@@ -57,6 +57,18 @@ fn unsigned() -> PresenceStateUnsigned {
         sequence: 300,
         flags: PresenceFlags::NONE,
         created_at_ms: CREATED_AT_MS,
+        ext: PresenceStateExt::default(),
+    }
+}
+
+/// The vector's state of a large Space: `state` renewed every ten minutes.
+fn slow() -> PresenceStateUnsigned {
+    PresenceStateUnsigned {
+        ext: PresenceStateExt {
+            renewal_ms: Some(PRESENCE_RENEWAL_MAX_MS),
+            ..PresenceStateExt::default()
+        },
+        ..unsigned()
     }
 }
 
@@ -81,7 +93,11 @@ fn signed(unsigned: PresenceStateUnsigned) -> SignedPresenceState {
 
 #[test]
 fn presence_state_matches_independent_vectors() {
-    for (name, expected) in [("state", unsigned()), ("hidden", hidden())] {
+    for (name, expected) in [
+        ("state", unsigned()),
+        ("hidden", hidden()),
+        ("slow", slow()),
+    ] {
         let encoded = encode_canonical_body(&expected).unwrap();
         assert_eq!(encoded, vector(&format!("{name}.unsigned")), "{name}");
         assert_eq!(
@@ -135,22 +151,32 @@ fn presence_state_signs_under_its_own_domain() {
 
 #[test]
 fn presence_state_meets_its_exact_bounds() {
-    let maximal = PresenceStateUnsigned {
+    // Every fixed field at its widest takes 139 bytes. An empty region is
+    // left off a bare body and takes its one length byte inside a signed
+    // state; the region's cap leaves 255 bytes for fields.
+    let widest = PresenceStateUnsigned {
         device_generation: u32::MAX,
         sequence: u64::MAX,
         created_at_ms: u64::MAX,
         ..unsigned()
     };
+    assert_eq!(encode_canonical_body(&widest).unwrap().len(), 139);
     assert_eq!(
-        encode_canonical_body(&maximal).unwrap().len(),
-        PRESENCE_STATE_UNSIGNED_BYTES
+        encode_canonical_body(&signed(widest.clone()))
+            .unwrap()
+            .len(),
+        1 + 140 + 64
     );
-    assert_eq!(
-        encode_canonical_body(&signed(maximal)).unwrap().len(),
-        SIGNED_PRESENCE_STATE_BYTES
-    );
-    assert_eq!(PRESENCE_STATE_UNSIGNED_BYTES, 139);
-    assert_eq!(SIGNED_PRESENCE_STATE_BYTES, 204);
+    assert_eq!(PRESENCE_STATE_UNSIGNED_BYTES, 395);
+    assert_eq!(SIGNED_PRESENCE_STATE_BYTES, 460);
+    let renewed = PresenceStateUnsigned {
+        ext: PresenceStateExt {
+            renewal_ms: Some(PRESENCE_RENEWAL_MAX_MS),
+            ..PresenceStateExt::default()
+        },
+        ..widest
+    };
+    assert!(encode_canonical_body(&renewed).unwrap().len() <= PRESENCE_STATE_UNSIGNED_BYTES);
 
     // Trailing bytes and a later wire version do not decode.
     let mut trailing = vector("state.signed");
@@ -222,7 +248,7 @@ fn presence_state_rejects_zero_ids_generation_incarnation_sequence_and_time() {
     for (invalid, expected) in cases {
         assert_eq!(invalid.validate_shape(), Err(expected));
         assert!(encode_canonical_body(&invalid).is_err());
-        assert_eq!(signed(invalid).validate_shape(), Err(expected));
+        assert_eq!(signed(invalid.clone()).validate_shape(), Err(expected));
         assert!(encode_canonical_body(&signed(invalid)).is_err());
     }
 
@@ -308,26 +334,32 @@ fn signed_presence_state_rejects_a_zero_signature() {
 }
 
 #[test]
-fn presence_state_is_fresh_for_three_minutes_and_the_clock_skew_ahead() {
-    let state = unsigned();
-    for now_ms in [
-        CREATED_AT_MS,
-        CREATED_AT_MS + PRESENCE_MAX_AGE_MS,
-        CREATED_AT_MS - ALLOWED_CLOCK_SKEW_MS,
-    ] {
-        assert!(state.is_fresh_at(now_ms), "{now_ms}");
+fn presence_state_is_fresh_for_its_expiry_and_the_clock_skew() {
+    for state in [unsigned(), slow()] {
+        let max_age_ms = state.expiry_ms() + ALLOWED_CLOCK_SKEW_MS;
+        assert_eq!(state.max_age_ms(), max_age_ms);
+        for now_ms in [
+            CREATED_AT_MS,
+            CREATED_AT_MS + max_age_ms,
+            CREATED_AT_MS - ALLOWED_CLOCK_SKEW_MS,
+        ] {
+            assert!(state.is_fresh_at(now_ms), "{now_ms}");
+        }
+        for now_ms in [
+            CREATED_AT_MS + max_age_ms + 1,
+            CREATED_AT_MS - ALLOWED_CLOCK_SKEW_MS - 1,
+            0,
+            u64::MAX,
+        ] {
+            assert!(!state.is_fresh_at(now_ms), "{now_ms}");
+        }
     }
-    for now_ms in [
-        CREATED_AT_MS + PRESENCE_MAX_AGE_MS + 1,
-        CREATED_AT_MS - ALLOWED_CLOCK_SKEW_MS - 1,
-        0,
-        u64::MAX,
-    ] {
-        assert!(!state.is_fresh_at(now_ms), "{now_ms}");
-    }
-    assert_eq!(PRESENCE_HEARTBEAT_INTERVAL_MS, 60_000);
-    assert_eq!(PRESENCE_EXPIRY_MS, 150_000);
-    assert_eq!(PRESENCE_MAX_AGE_MS, 180_000);
+    // Two and a half renewals: a minute's state expires after 150 seconds,
+    // ten minutes' after 25 minutes.
+    assert_eq!(unsigned().renewal_ms(), PRESENCE_RENEWAL_MIN_MS);
+    assert_eq!(unsigned().expiry_ms(), 150_000);
+    assert_eq!(slow().renewal_ms(), PRESENCE_RENEWAL_MAX_MS);
+    assert_eq!(slow().expiry_ms(), 1_500_000);
 
     // The extremes of the clock neither overflow nor count as fresh.
     let earliest = PresenceStateUnsigned {
@@ -359,7 +391,7 @@ fn a_later_state_of_the_same_incarnation_supersedes() {
     // Within an incarnation the sequence decides, whatever the clock says.
     let backdated = PresenceStateUnsigned {
         created_at_ms: CREATED_AT_MS - 1,
-        ..next
+        ..next.clone()
     };
     assert!(backdated.supersedes(&held));
 
@@ -389,7 +421,7 @@ fn a_newer_incarnation_supersedes_by_creation_time_then_incarnation() {
     let older = PresenceStateUnsigned {
         sequence: u64::MAX,
         created_at_ms: CREATED_AT_MS - 1,
-        ..restarted
+        ..restarted.clone()
     };
     assert!(!older.supersedes(&held));
     assert!(held.supersedes(&older));
@@ -398,12 +430,12 @@ fn a_newer_incarnation_supersedes_by_creation_time_then_incarnation() {
     let greater = PresenceStateUnsigned {
         incarnation: PresenceIncarnation::from_bytes([0xf0; 16]),
         created_at_ms: CREATED_AT_MS,
-        ..restarted
+        ..restarted.clone()
     };
     let lesser = PresenceStateUnsigned {
         incarnation: PresenceIncarnation::from_bytes([0x01; 16]),
         created_at_ms: CREATED_AT_MS,
-        ..restarted
+        ..restarted.clone()
     };
     assert!(greater.supersedes(&held));
     assert!(held.supersedes(&lesser));
@@ -438,13 +470,62 @@ fn states_of_another_space_account_or_device_never_supersede() {
             sequence: 301,
             created_at_ms: CREATED_AT_MS + 1,
             incarnation: PresenceIncarnation::from_bytes([0xf0; 16]),
-            ..other
+            ..other.clone()
         };
         for candidate in [other, later] {
             assert!(!candidate.supersedes(&held));
             assert!(!held.supersedes(&candidate));
         }
     }
+}
+
+/// P-PRESENCE-SCALE D1: the renewal grows with the Space past 100 members,
+/// from one minute to at most ten; a region naming one minute or less, or
+/// more than ten, makes no state.
+#[test]
+fn renewal_interval_scales_with_members() {
+    for (members, renewal_ms) in [
+        (0, 60_000),
+        (2, 60_000),
+        (100, 60_000),
+        (101, 60_600),
+        (500, 300_000),
+        (1_000, 600_000),
+        (5_000, 600_000),
+        (20_000, 600_000),
+        (usize::MAX, 600_000),
+    ] {
+        assert_eq!(presence_renewal_ms(members), renewal_ms, "{members}");
+    }
+    for renewal_ms in [1, PRESENCE_RENEWAL_MIN_MS, PRESENCE_RENEWAL_MAX_MS + 1] {
+        let invalid = PresenceStateUnsigned {
+            ext: PresenceStateExt {
+                renewal_ms: Some(renewal_ms),
+                ..PresenceStateExt::default()
+            },
+            ..unsigned()
+        };
+        assert_eq!(
+            invalid.validate_shape(),
+            Err(PresenceStateShapeError::InvalidRenewal)
+        );
+        assert!(encode_canonical_body(&invalid).is_err());
+    }
+    slow().validate_shape().unwrap();
+}
+
+/// P-PRESENCE-SCALE D1: a state's gossip id names its signed bytes: two
+/// states never share one, and a field this build does not know changes it.
+#[test]
+fn presence_gossip_id_names_the_signed_state() {
+    let state = signed(unsigned());
+    let id = derive_presence_gossip_id(&state).unwrap();
+    assert_eq!(id, derive_presence_gossip_id(&state.clone()).unwrap());
+    assert_ne!(id, derive_presence_gossip_id(&signed(hidden())).unwrap());
+    assert_ne!(id, derive_presence_gossip_id(&signed(slow())).unwrap());
+    let mut resigned = state;
+    resigned.device_signature = Ed25519Signature::from_bytes([10; 64]);
+    assert_ne!(id, derive_presence_gossip_id(&resigned).unwrap());
 }
 
 #[test]

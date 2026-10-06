@@ -32,7 +32,7 @@ use hub_core::{
         ContentFormatError, ContentKind,
     },
     ids::{ChannelKeyEpochId, CiphertextBlobHash},
-    wire::{KeyWrapSuite, WireVersion},
+    wire::{ChannelKeyHistoryLink, KeyWrapSuite, WireVersion},
 };
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -43,10 +43,13 @@ use crate::{
         open_channel_object,
     },
     content::{decrypt_content_container_to_staging, encrypt_content_container_with_key},
+    provider::{open_payload, seal_payload},
 };
 
 const CHANNEL_MESSAGE_KEY_DOMAIN: &str = "hub.channel-message-key.v1";
 const CHANNEL_EPOCH_KEY_COMMITMENT_DOMAIN: &str = "hub.channel-epoch-key-commitment.v1";
+const CHANNEL_HISTORY_KEY_COMMITMENT_DOMAIN: &str = "hub.channel-history-key-commitment.v1";
+const CHANNEL_HISTORY_LINK_DOMAIN: &str = "hub.channel-history-link.v1";
 
 /// A channel's current-epoch symmetric key. Sealed once per currently
 /// authorized device by [`crate::seal_channel_epoch_key_grant`]; every
@@ -82,6 +85,125 @@ impl fmt::Debug for ChannelEpochKey {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("ChannelEpochKey([REDACTED])")
     }
+}
+
+/// An epoch's history key (P-SPACE-SCALE R-SPACE-1 C): sealed, beside the
+/// epoch key, only to readers of the channel's whole history, it opens the
+/// epoch's link to the previous epoch's key and history key
+/// ([`open_channel_history_link`]), and so every earlier epoch of the chain.
+#[derive(PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct ChannelHistoryKey([u8; 32]);
+
+impl ChannelHistoryKey {
+    pub fn try_from_bytes(bytes: [u8; 32]) -> Result<Self, CryptoError> {
+        if bytes.iter().all(|byte| *byte == 0) {
+            return Err(CryptoError::InvalidProtocolBody);
+        }
+        Ok(Self(bytes))
+    }
+
+    /// Generates a fresh history key, one per new epoch.
+    pub fn generate(entropy: &mut impl EntropySource) -> Result<Self, CryptoError> {
+        let mut bytes = Zeroizing::new([0_u8; 32]);
+        entropy.fill(&mut bytes[..])?;
+        Self::try_from_bytes(*bytes)
+    }
+
+    pub(crate) const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for ChannelHistoryKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("ChannelHistoryKey([REDACTED])")
+    }
+}
+
+/// The commitment an epoch's announcement carries to its history key: BLAKE3
+/// derive-key `hub.channel-history-key-commitment.v1` over the epoch id and
+/// the key. It reveals nothing of the key.
+#[must_use]
+pub fn derive_channel_history_key_commitment(
+    epoch_id: ChannelKeyEpochId,
+    history_key: &ChannelHistoryKey,
+) -> [u8; 32] {
+    let mut material = Zeroizing::new([0_u8; 64]);
+    material[..32].copy_from_slice(epoch_id.as_bytes());
+    material[32..].copy_from_slice(history_key.as_bytes());
+    blake3::derive_key(CHANNEL_HISTORY_KEY_COMMITMENT_DOMAIN, &material[..])
+}
+
+/// The key of epoch `epoch_id`'s history link: BLAKE3 derive-key
+/// `hub.channel-history-link.v1` over the epoch's history key and id.
+fn history_link_key(
+    epoch_id: ChannelKeyEpochId,
+    history_key: &ChannelHistoryKey,
+) -> Zeroizing<[u8; 32]> {
+    let mut material = Zeroizing::new([0_u8; 64]);
+    material[..32].copy_from_slice(history_key.as_bytes());
+    material[32..].copy_from_slice(epoch_id.as_bytes());
+    Zeroizing::new(blake3::derive_key(
+        CHANNEL_HISTORY_LINK_DOMAIN,
+        &material[..],
+    ))
+}
+
+/// Seals epoch `epoch_id`'s history link (P-SPACE-SCALE R-SPACE-1 C): the
+/// previous epoch's key and history key -- zero when the previous epoch has
+/// none, as the first epoch of a chain after older ones -- under a key only
+/// `history_key` derives. Each link key seals one link, so its nonce is fixed;
+/// the epoch id is the AAD.
+pub fn seal_channel_history_link(
+    epoch_id: ChannelKeyEpochId,
+    history_key: &ChannelHistoryKey,
+    previous_key: &ChannelEpochKey,
+    previous_history_key: Option<&ChannelHistoryKey>,
+) -> Result<ChannelKeyHistoryLink, CryptoError> {
+    let mut plaintext = Zeroizing::new([0_u8; 64]);
+    plaintext[..32].copy_from_slice(previous_key.as_bytes());
+    if let Some(previous_history_key) = previous_history_key {
+        plaintext[32..].copy_from_slice(previous_history_key.as_bytes());
+    }
+    let key = history_link_key(epoch_id, history_key);
+    let sealed = seal_payload(&key, &[0; 24], &plaintext[..], epoch_id.as_bytes())?;
+    let sealed: [u8; ChannelKeyHistoryLink::BYTE_LEN] = sealed
+        .try_into()
+        .map_err(|_| CryptoError::PayloadEncryptionFailed)?;
+    Ok(ChannelKeyHistoryLink::from_bytes(sealed))
+}
+
+/// Opens epoch `epoch_id`'s history link with its `history_key`: the previous
+/// epoch's key, and its history key unless the link names none. The caller
+/// checks both against the previous epoch's announced commitments.
+pub fn open_channel_history_link(
+    epoch_id: ChannelKeyEpochId,
+    history_key: &ChannelHistoryKey,
+    link: &ChannelKeyHistoryLink,
+) -> Result<(ChannelEpochKey, Option<ChannelHistoryKey>), CryptoError> {
+    let key = history_link_key(epoch_id, history_key);
+    let opened = Zeroizing::new(open_payload(
+        &key,
+        &[0; 24],
+        link.as_bytes(),
+        epoch_id.as_bytes(),
+    )?);
+    if opened.len() != 64 {
+        return Err(CryptoError::PayloadDecryptionFailed);
+    }
+    let mut previous_key = [0_u8; 32];
+    previous_key.copy_from_slice(&opened[..32]);
+    let mut previous_history_key = [0_u8; 32];
+    previous_history_key.copy_from_slice(&opened[32..]);
+    let previous_history_key = if previous_history_key == [0; 32] {
+        None
+    } else {
+        Some(ChannelHistoryKey::try_from_bytes(previous_history_key)?)
+    };
+    Ok((
+        ChannelEpochKey::try_from_bytes(previous_key)?,
+        previous_history_key,
+    ))
 }
 
 /// Derives one message's content key from its channel's current epoch key
@@ -365,9 +487,7 @@ fn hash_written_ciphertext(
 /// `writer` as they stream past the identity prefix, before the container's
 /// own trailing authentication and this function's own checks can complete.
 /// Every caller decrypts into hidden staging and publishes only after this
-/// call returns `Ok`, the same staging-then-publish discipline
-/// `hub_store::ContentStagingFile` already gives every other streamed
-/// plaintext in this codebase.
+/// call returns `Ok`.
 pub fn open_channel_attachment_with_epoch(
     epoch_key: &ChannelEpochKey,
     commitment: &ChannelObjectCommitment,

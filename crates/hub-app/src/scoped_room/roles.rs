@@ -212,7 +212,7 @@ impl ScopedRoomUseCases {
             hoist: look.hoist,
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::role_updated(&action)?;
+        let control = RoomScopedControlAction::role_updated(&action)?.statement_free();
         if permissions.contains(role.permissions) {
             self.author_role_operation(device, author, &control, now_ms)
         } else {
@@ -242,7 +242,7 @@ impl ScopedRoomUseCases {
             role_id,
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::role_deleted(&action)?;
+        let control = RoomScopedControlAction::role_deleted(&action)?.statement_free();
         self.author_role_revocation(device, author, &state, &control, now_ms)
     }
 
@@ -337,7 +337,7 @@ impl ScopedRoomUseCases {
                 assignment_operation_id,
                 ext: Default::default(),
             };
-            controls.push(RoomScopedControlAction::role_unassigned(&action)?);
+            controls.push(RoomScopedControlAction::role_unassigned(&action)?.statement_free());
         }
         self.author_role_removals(device, author, &controls, rotate, now_ms)
     }
@@ -434,7 +434,7 @@ impl ScopedRoomUseCases {
                 appointment_operation_id,
                 ext: Default::default(),
             };
-            controls.push(RoomScopedControlAction::admin_removed(&action)?);
+            controls.push(RoomScopedControlAction::admin_removed(&action)?.statement_free());
         }
         let rotate = manages_channels(&state, author.account_id());
         self.author_role_removals(device, author, &controls, rotate, now_ms)
@@ -479,12 +479,12 @@ impl ScopedRoomUseCases {
             new_owner_membership_operation_id: membership,
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::ownership_transferred(&action)?;
+        let control = RoomScopedControlAction::ownership_transferred(&action)?.statement_free();
 
         // The keys first, while the author still reads every channel as the
         // owner; the transfer then signs after them.
         let recipients = [(new_owner_account_id, membership)];
-        let channel_ids = projection::known_channel_ids(self.app.store(), room_id)?;
+        let channel_ids = projection::known_channel_ids(&self.app, room_id)?;
         let mut batch: Vec<SignedRoomScopedOperation> = Vec::new();
         for channel_id in &channel_ids {
             let sealable = !state.is_archived()
@@ -603,7 +603,7 @@ impl ScopedRoomUseCases {
         let granted = governance::state(&self.app, room_id)?;
         let mut operations = vec![grant];
         let mut introduce = false;
-        for channel_id in projection::known_channel_ids(self.app.store(), room_id)? {
+        for channel_id in projection::known_channel_ids(&self.app, room_id)? {
             introduce = introduce
                 || gains_private_channel(before, &granted, subject_account_id, channel_id);
             let sealed = self.seal_granted_channel(

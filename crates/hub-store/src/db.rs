@@ -236,11 +236,6 @@ impl Store {
     }
 
     #[must_use]
-    pub fn content_transfers(&self) -> crate::ContentTransferRepository<'_> {
-        crate::ContentTransferRepository::new(self)
-    }
-
-    #[must_use]
     pub fn content_pins(&self) -> crate::ContentPinRepository<'_> {
         crate::ContentPinRepository::new(self)
     }

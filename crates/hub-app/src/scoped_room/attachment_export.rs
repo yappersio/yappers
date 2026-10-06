@@ -9,36 +9,15 @@
 //! scope, exactly as authoring never transfers to another device either
 //! (ADR 0055 plan slice S23c).
 //!
-//! # Staging shape, and why not `hub_store::ContentStagingFile`
+//! # Staging shape
 //!
-//! `crate::space_attachment_open`'s own decrypt/verify/publish phases
-//! (`export_authorized_space_attachment_inner`, around lines 444-601) never
-//! write a destination file directly either: they decrypt into a hidden
-//! [`hub_store::ContentStagingFile`] first and only expose it at its final
-//! name through that type's own no-replace hard-link publish, so a failure
-//! partway through decryption never leaves a partial or corrupt file
-//! visible under the destination's own name. This module reuses that exact
-//! *shape* -- hidden same-directory staging, then one atomic no-replace
-//! hard link -- but not that exact *type*: `ContentStagingFile::publish`
-//! independently re-verifies the staged file's own BLAKE3 hash against a
-//! [`hub_crypto::VerifiedContent`], which describes a content container's
-//! complete, *unstripped* authenticated plaintext (content ID, byte count
-//! and hash of identity prefix plus file together). This module's own
-//! [`hub_crypto::open_channel_attachment_with_epoch`] already strips that
-//! prefix while streaming, so what lands in the staging file is the file's
-//! own bytes alone -- there is no `VerifiedContent` describing that shorter
-//! byte string to hand it (that type has no public constructor; only the
-//! container's own generic decrypt produces one), and staging the
-//! unstripped container plaintext just to satisfy that check would mean
-//! either exposing the identity prefix at the destination or a second,
-//! separate copy-and-strip pass over the file. Using
-//! [`tempfile::NamedTempFile`] plus its no-replace `persist_noclobber` gets the
-//! same hidden-staging/no-replace-publish shape without that mismatch:
-//! [`hub_crypto::open_channel_attachment_with_epoch`] already provides its
-//! own complete authentication (AEAD plus the identity-prefix check) before
-//! this module ever links the staged file into place, so nothing here
-//! forgoes verification -- it is simply provided by a different, already
-//! textually-verified function instead of `ContentStagingFile`'s own.
+//! The export decrypts into a hidden [`tempfile::NamedTempFile`] in the
+//! destination's own directory and exposes it at its final name only through
+//! that file's no-replace `persist_noclobber`, so a failure partway through
+//! decryption never leaves a partial or corrupt file visible under the
+//! destination's name. [`hub_crypto::open_channel_attachment_with_epoch`]
+//! completes its own authentication (AEAD plus the identity-prefix check)
+//! before the staged file is linked into place.
 //!
 //! # Previewing reads the same plaintext into memory
 //!

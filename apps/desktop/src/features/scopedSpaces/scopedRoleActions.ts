@@ -23,6 +23,7 @@
 import {
   scopedAppointAdmin,
   scopedAssignRole,
+  scopedCutMemberUse,
   scopedDefineRole,
   scopedDeleteRole,
   scopedRemoveAdmin,
@@ -142,6 +143,25 @@ export async function removeScopedAdminAction(
 ): Promise<ScopedActionResult> {
   try {
     await scopedRemoveAdmin(spaceId, accountId);
+    await fetchScopedSpaceMembers(store, spaceId);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}
+
+/** The refusal a cut that found nothing to cut reports: no change took anything of the member. */
+export const NOTHING_TO_CUT = "nothing_to_cut";
+
+/** Cuts the member's use of the last role change (`scopedCutMemberUse`); nothing found is `NOTHING_TO_CUT`. */
+export async function cutScopedMemberUseAction(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  accountId: string,
+): Promise<ScopedActionResult> {
+  try {
+    const { operationIds } = await scopedCutMemberUse(spaceId, accountId);
+    if (operationIds.length === 0) return { ok: false, errorCode: NOTHING_TO_CUT };
     await fetchScopedSpaceMembers(store, spaceId);
     return { ok: true };
   } catch (error) {

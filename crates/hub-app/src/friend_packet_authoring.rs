@@ -466,8 +466,6 @@ pub enum FriendPacketAuthoringError {
     ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
     ContentSource(#[from] hub_crypto::SealedContentSourceError),
-    #[error(transparent)]
-    ContentTransfer(#[from] hub_store::ContentTransferStoreError),
 }
 
 impl From<crate::supported_friend_content::UnsupportedFriendPacketContent>

@@ -49,8 +49,9 @@ pub use blobs::providers::{
 pub use blobs::{
     BlobStoreError, CiphertextBlobLease, CiphertextBlobReader, CiphertextBlobStatus,
     CiphertextGcGuard, ContentPin, FilesystemBlobStore, PhysicalBlobHash, PhysicalBlobPin,
-    PreparedSpaceBlobFetch, ScopedAttachmentPin, SpaceAttachmentPinInstall,
-    SpaceBlobFetchPreparation, StoredCiphertextBlob, VerifiedSpaceBlobDownload,
+    PreparedSpaceBlobFetch, PreparedSpaceBlobRange, ScopedAttachmentPin, SpaceAttachmentPinInstall,
+    SpaceBlobFetchPreparation, SpaceBlobRangesPreparation, StoredCiphertextBlob,
+    VerifiedSpaceBlobDownload,
 };
 pub use connection_observer::{
     ConnectedEndpointObservation, EndpointConnectionSnapshot, endpoint_connection_snapshot,

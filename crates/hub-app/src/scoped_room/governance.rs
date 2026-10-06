@@ -6,8 +6,9 @@
 //! (`room_scoped_gov_records`, one pass). It holds the stored records and
 //! the records still waiting to be judged, never one it rejected: nothing
 //! unstored ever decides another record's verdict. Every governance read
-//! goes through the [`GovernanceState`] it builds, shared behind an `Arc`
-//! until the next change ([`state`]); nothing folds a scope.
+//! goes through the [`GovernanceState`] it keeps, shared behind an `Arc`
+//! until the next change ([`state`]) and brought up to date by the parts a
+//! change reached (P-SPACE-CHECKPOINTS slice SC1); nothing folds a scope.
 //!
 //! **Uncommitted changes.** A writer -- an admission or a use case, holding
 //! the room's lock ([`RoomOwner`]) -- changes the evaluator before its
@@ -66,14 +67,16 @@ use hub_core::{
     bounded::BoundedBytes,
     channel_key_epoch::derive_channel_key_epoch_id,
     codec::encode_canonical_body,
-    ids::{AccountId, ChannelKeyEpochId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
-    room_operation::RoomOperationKind,
+    ids::{
+        AccountId, ChainRef, ChannelKeyEpochId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId,
+    },
+    room_operation::{RoomOperationCausalParents, RoomOperationKind},
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{
-        DecodedRoomScopedControlAction, RoomScopedControlAction, RoomScopedControlKind,
-        RoomScopedDenialKind, decode_room_scoped_control_action,
+        DecodedRoomScopedControlAction, RoomGovernanceCheckpointAction, RoomScopedControlAction,
+        RoomScopedControlKind, RoomScopedDenialKind, decode_room_scoped_control_action,
     },
-    room_scoped_governance::GovernanceRecord,
+    room_scoped_governance::{GovernanceHeader, GovernanceRecord},
     room_scoped_operation::{
         RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
         derive_room_scoped_operation_id,
@@ -82,12 +85,14 @@ use hub_core::{
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_room::{
-    AcceptedRoomAccountAuthority, FUTURE_DATED_MS, GovernanceDraft, GovernanceEvaluator,
-    GovernanceInput, GovernanceReference, GovernanceRefusal, GovernanceRejectReason,
-    GovernanceState, GovernanceVerdict, GovernanceWait, ScopedRejectReason, governance_chain_ref,
+    AcceptedRoomAccountAuthority, CheckpointDigest, FUTURE_DATED_MS, Frontier, GovernanceDraft,
+    GovernanceEvaluator, GovernanceInput, GovernanceReference, GovernanceRefusal,
+    GovernanceRejectReason, GovernanceState, GovernanceVerdict, GovernanceWait, ScopedRejectReason,
+    governance_chain_ref, has_frontier,
 };
 use hub_store::{
-    RoomScopedIndexDelta, RoomScopedIndexTable as Table, gov_positions_key, gov_records_key,
+    RoomScopedIndexDelta, RoomScopedIndexTable as Table, gov_checkpoints_key, gov_frontiers_key,
+    gov_positions_key, gov_records_key,
 };
 
 use super::{ScopedRoomError, authoring};
@@ -99,15 +104,12 @@ pub(super) struct RoomGovernance {
     /// The clock the evaluator judges future dates against, which only
     /// ever moves forward.
     now_ms: u64,
-    /// The room's governance revision: moves exactly when a record admitted
-    /// or authored here, or the clock, changes a verdict.
-    revision: u64,
-    /// The state readers share, with the revision it was built at: built
-    /// once per revision, never for content.
-    state: Option<(u64, Arc<GovernanceState>)>,
-    /// Test-only: how many states this app built, across reloads.
+    /// Test-only: how many states this app built, across reloads, and the
+    /// last one handed out.
     #[cfg(test)]
     builds: Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(test)]
+    last_state: Option<Arc<GovernanceState>>,
     /// The writer whose changes have not landed yet, if any.
     uncommitted: Option<Uncommitted>,
     /// The records this device authored and inserted but has not committed
@@ -128,19 +130,25 @@ struct Uncommitted {
 }
 
 impl RoomGovernance {
-    /// The state at the current revision: the one built at it, else built
-    /// now, once (O(stored records)).
+    /// The state now, kept by the evaluator one change at a time
+    /// (P-SPACE-CHECKPOINTS slice SC1): the same `Arc` while nothing changed.
+    /// A test build checks every new state against one built from nothing.
     fn state(&mut self) -> Arc<GovernanceState> {
-        if let Some((revision, state)) = &self.state
-            && *revision == self.revision
-        {
-            return Arc::clone(state);
-        }
+        let state = self.evaluator.current_state();
         #[cfg(test)]
-        self.builds
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let state = Arc::new(self.evaluator.state());
-        self.state = Some((self.revision, Arc::clone(&state)));
+        if self
+            .last_state
+            .as_ref()
+            .is_none_or(|last| !Arc::ptr_eq(last, &state))
+        {
+            self.builds
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let full = self.evaluator.state();
+            if let Some(part) = state.first_difference(&full) {
+                panic!("the kept governance state differs from a full build in {part}");
+            }
+            self.last_state = Some(Arc::clone(&state));
+        }
         state
     }
 
@@ -182,11 +190,6 @@ impl RoomGovernance {
         self.authored_changed.clear();
     }
 
-    /// Records that verdicts changed: the next read builds a new state.
-    fn changed(&mut self) {
-        self.revision = self.revision.wrapping_add(1);
-    }
-
     /// Moves the evaluator's clock to `now_ms` if that is later, returning
     /// every record whose verdict that changed.
     fn advance(&mut self, now_ms: u64) -> BTreeSet<RoomOperationId> {
@@ -194,11 +197,7 @@ impl RoomGovernance {
             return BTreeSet::new();
         }
         self.now_ms = now_ms;
-        let changed = self.evaluator.set_now(now_ms);
-        if !changed.is_empty() {
-            self.changed();
-        }
-        changed
+        self.evaluator.set_now(now_ms)
     }
 }
 
@@ -485,8 +484,62 @@ pub(super) fn frontiers(
     })
 }
 
+/// The frontier the governance frontiers table holds of the stored loss or
+/// channel record `operation_id`: `None` when it holds none, or a row that
+/// does not read, which the evaluator then derives anew.
+fn stored_frontier(
+    app: &HubApp,
+    operation_id: RoomOperationId,
+) -> Result<Option<Frontier>, ScopedRoomError> {
+    let rows = app.store().room_scoped_index_range(
+        Table::GovFrontiers,
+        &gov_frontiers_key(operation_id, ChainRef::from_bytes([0; 32])),
+        &gov_frontiers_key(operation_id, ChainRef::from_bytes([u8::MAX; 32])),
+        usize::MAX,
+    )?;
+    let mut chains = Vec::with_capacity(rows.len());
+    for (key, value) in rows {
+        let Some(chain) = id_at(&key, 32) else {
+            return Ok(None);
+        };
+        let maxima = value.get(8..).unwrap_or_default();
+        if maxima.is_empty() || maxima.len() % 32 != 0 {
+            return Ok(None);
+        }
+        let operations = maxima
+            .chunks_exact(32)
+            .filter_map(|bytes| bytes.try_into().ok().map(RoomOperationId::from_bytes))
+            .collect();
+        chains.push((ChainRef::from_bytes(chain), operations));
+    }
+    Ok((!chains.is_empty()).then(|| Frontier::from_chains(chains)))
+}
+
+/// Every checkpoint digest the governance checkpoints table holds of
+/// `room_id`, verified when its checkpoint was stored.
+fn stored_digests(
+    app: &HubApp,
+    room_id: RoomId,
+) -> Result<BTreeMap<RoomOperationId, CheckpointDigest>, ScopedRoomError> {
+    let rows = app.store().room_scoped_index_range(
+        Table::GovCheckpoints,
+        &gov_checkpoints_key(room_id, RoomOperationId::from_bytes([0; 32])),
+        &gov_checkpoints_key(room_id, RoomOperationId::from_bytes([u8::MAX; 32])),
+        usize::MAX,
+    )?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let operation_id = RoomOperationId::from_bytes(id_at(&key, 32)?);
+            Some((operation_id, CheckpointDigest::from_bytes(&value)?))
+        })
+        .collect())
+}
+
 /// `room_id`'s evaluator rebuilt from its stored governance records in one
-/// insert. A stored record that no longer reads is left out, logged.
+/// insert, taking the frontiers and checkpoint digests the governance tables
+/// keep instead of deriving them again (P-SPACE-CHECKPOINTS slice SC2). A
+/// stored record that no longer reads is left out, logged.
 fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError> {
     #[cfg(test)]
     app.scoped_room_runtime
@@ -501,6 +554,7 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
         usize::MAX,
     )?;
     let mut inputs = Vec::with_capacity(rows.len());
+    let mut frontiers = BTreeMap::new();
     for (key, value) in rows {
         let (Some(operation_id), Some(scope_id)) = (id_at(&key, 32), id_at(&value, 0)) else {
             tracing::warn!(
@@ -519,6 +573,11 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
             );
             continue;
         };
+        let derives_frontier =
+            decode_room_scoped_control_action(&operation).is_ok_and(|action| has_frontier(&action));
+        if derives_frontier && let Some(frontier) = stored_frontier(app, operation_id)? {
+            frontiers.insert(operation_id, frontier);
+        }
         match GovernanceInput::from_operation(Arc::new(operation)) {
             Ok(input) => inputs.push(input),
             Err(refusal) => tracing::warn!(
@@ -531,14 +590,15 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
     }
     let now_ms = admission_now_ms(app)?;
     let mut evaluator = GovernanceEvaluator::new(room_id, now_ms);
+    evaluator.seed(frontiers, stored_digests(app, room_id)?);
     evaluator.insert(inputs);
     Ok(RoomGovernance {
         evaluator,
         now_ms,
-        revision: 0,
-        state: None,
         #[cfg(test)]
         builds: Arc::clone(&app.scoped_room_runtime.governances().builds),
+        #[cfg(test)]
+        last_state: None,
         uncommitted: None,
         authored: BTreeMap::new(),
         authored_changed: BTreeSet::new(),
@@ -588,7 +648,7 @@ pub(super) fn reload(app: &HubApp, room_id: RoomId) {
 }
 
 /// `room_id`'s governance as every read sees it now (see the module
-/// documentation): built once per change, shared.
+/// documentation): updated once per change, shared.
 pub(super) fn state(
     app: &HubApp,
     room_id: RoomId,
@@ -610,6 +670,19 @@ pub(super) fn anchor_holds(
     })
 }
 
+/// The Space heads the stored channel-scope record `operation_id`'s anchor
+/// names in `room_id`'s governance (P-SPACE-AUTHZ), `None` for a record
+/// without one.
+pub(super) fn record_anchor_heads(
+    app: &HubApp,
+    room_id: RoomId,
+    operation_id: RoomOperationId,
+) -> Result<Option<Vec<RoomOperationId>>, ScopedRoomError> {
+    with(app, room_id, |governance| {
+        Ok(governance.evaluator.record_anchor_heads(operation_id))
+    })
+}
+
 /// Whether an anchor naming `heads` holds one naming `earlier`, in
 /// `room_id`'s governance (P-SPACE-AUTHZ).
 pub(super) fn anchor_covers(
@@ -620,6 +693,49 @@ pub(super) fn anchor_covers(
 ) -> Result<bool, ScopedRoomError> {
     with(app, room_id, |governance| {
         Ok(governance.evaluator.anchor_covers(heads, earlier))
+    })
+}
+
+/// The previous checkpoint a Space checkpoint written now in `room_id`
+/// names, once one is due (P-SPACE-CHECKPOINTS section 3): `Some(None)` for
+/// the Space's first.
+pub(super) fn checkpoint_due(
+    app: &HubApp,
+    room_id: RoomId,
+) -> Result<Option<Option<RoomOperationId>>, ScopedRoomError> {
+    with(app, room_id, |governance| {
+        Ok(governance.evaluator.checkpoint_due())
+    })
+}
+
+/// `room_id`'s newest effective checkpoint and the state root this device
+/// recomputed for it.
+pub(super) fn newest_checkpoint(
+    app: &HubApp,
+    room_id: RoomId,
+) -> Result<Option<(RoomOperationId, [u8; 32])>, ScopedRoomError> {
+    with(app, room_id, |governance| {
+        Ok(governance
+            .evaluator
+            .newest_checkpoint()
+            .map(|(operation_id, digest)| (operation_id, digest.state_root)))
+    })
+}
+
+/// The state root this device recomputed for `checkpoint`, a checkpoint of
+/// `room_id` with effect here; `None` for any other record.
+pub(super) fn verified_checkpoint(
+    app: &HubApp,
+    room_id: RoomId,
+    checkpoint: RoomOperationId,
+) -> Result<Option<[u8; 32]>, ScopedRoomError> {
+    with(app, room_id, |governance| {
+        let evaluator = &governance.evaluator;
+        let effective = evaluator.verdict(checkpoint) == Some(&GovernanceVerdict::Effective);
+        Ok(evaluator
+            .checkpoint_digest(checkpoint)
+            .filter(|_| effective)
+            .map(|digest| digest.state_root))
     })
 }
 
@@ -699,6 +815,18 @@ pub(super) fn sign(
 ) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
     let room_id = scope.room_id;
     let account_id = author.account_id();
+    // P-SPACE-AUTHZ section 1: a channel-scope record names the Space
+    // governance it was written under, whose losses take from it.
+    let anchored;
+    let control = match scope.channel_id {
+        Some(_) => {
+            let held = state(app, room_id)?;
+            let anchor = authoring::current_anchor(app.store(), &held, room_id, None)?;
+            anchored = control.clone().anchored(anchor);
+            &anchored
+        }
+        None => control,
+    };
     let (author_seq, previous, causal_parents) =
         authoring::next_step_after(app.store(), scope, account_id, device, batch)?;
     let envelope = match scope.channel_id {
@@ -745,9 +873,16 @@ pub(super) fn sign(
         action: &action,
     };
     let header = governance.evaluator.draft_header(&draft)?;
+    let control = match &action {
+        DecodedRoomScopedControlAction::GovernanceCheckpoint(placeholder) => {
+            let parents = &causal_parents;
+            committed_checkpoint(governance, scope, placeholder, &header, previous, parents)?
+        }
+        _ => control.clone(),
+    };
     let record = GovernanceRecord {
         header,
-        action: control.clone(),
+        action: control,
     };
     let id_body = RoomScopedOperationIdBody {
         version: WireVersion::new(),
@@ -773,18 +908,58 @@ pub(super) fn sign(
     let input = GovernanceInput::from_operation(Arc::new(signed.clone()))
         .map_err(|_| ScopedRoomError::Rejected(ScopedRejectReason::InvalidPayload))?;
     let report = governance.evaluator.insert(vec![input.clone()]);
-    governance.changed();
     let verdict = governance.evaluator.verdict(operation_id);
     if !report.refused.is_empty() || verdict != Some(&GovernanceVerdict::Effective) {
         let refusal = authored_refusal(verdict);
         // Nothing names a record just signed, so it leaves alone.
         governance.evaluator.remove(&[operation_id]);
-        governance.changed();
         return Err(refusal);
     }
     governance.authored.insert(operation_id, input);
     governance.authored_changed.extend(report.changed);
     Ok(signed)
+}
+
+/// The checkpoint `placeholder` names, with the commitments of the causal
+/// past its record will have (P-SPACE-CHECKPOINTS section 2): its previous
+/// operation, its causal parents and the records its header names, as every
+/// device recomputes it.
+fn committed_checkpoint(
+    governance: &RoomGovernance,
+    scope: RoomScopeIdBody,
+    placeholder: &RoomGovernanceCheckpointAction,
+    header: &GovernanceHeader,
+    previous: Option<RoomOperationId>,
+    causal_parents: &RoomOperationCausalParents,
+) -> Result<RoomScopedControlAction, ScopedRoomError> {
+    let mut roots: Vec<RoomOperationId> = causal_parents.as_slice().to_vec();
+    roots.extend(previous);
+    for write in header.writes.as_slice() {
+        roots.extend(write.supersedes.as_slice().iter().copied());
+    }
+    for read in header.reads.as_slice() {
+        roots.extend(read.seen.as_slice().iter().copied());
+    }
+    roots.extend(header.authority.as_slice().iter().copied());
+    roots.sort_unstable();
+    roots.dedup();
+    let digest = governance
+        .evaluator
+        .checkpoint_digest_at(scope, &roots)
+        .ok_or(ScopedRoomError::Pending { missing: 0 })?;
+    Ok(RoomScopedControlAction::governance_checkpoint(
+        &RoomGovernanceCheckpointAction {
+            version: WireVersion::new(),
+            previous: placeholder.previous,
+            covered_chains: digest.covered_chains,
+            covered_root: digest.covered_root,
+            state_rows: digest.state_rows,
+            state_root: digest.state_root,
+            stub_count: digest.stub_count,
+            stub_root: digest.stub_root,
+            ext: Default::default(),
+        },
+    )?)
 }
 
 /// What the governance of a batch this device authored needs at its
@@ -1076,7 +1251,6 @@ pub(super) fn admit(
     // one, so the rounds end.
     let mut rejected: BTreeMap<RoomOperationId, GovernanceRejectReason> = BTreeMap::new();
     let mut refused: BTreeMap<RoomOperationId, GovernanceRefusal> = BTreeMap::new();
-    let mut moved = false;
     let (mut missing, mut plan) = {
         let Some(governance) = guard.as_mut() else {
             return Err(ScopedRoomError::SpaceNotFound { room_id });
@@ -1111,7 +1285,6 @@ pub(super) fn admit(
             .collect();
         let report = governance.evaluator.insert(ready);
         refused.extend(report.refused.iter().copied());
-        moved |= !report.changed.is_empty();
         changed.extend(report.changed.iter().copied());
         let evicted: Vec<(RoomOperationId, GovernanceRejectReason)> = report
             .changed
@@ -1163,9 +1336,6 @@ pub(super) fn admit(
     let Some(governance) = guard.as_mut() else {
         return Err(ScopedRoomError::SpaceNotFound { room_id });
     };
-    if moved {
-        governance.changed();
-    }
     changed.retain(|operation_id| governance.evaluator.verdict(*operation_id).is_some());
     let candidate_ids: BTreeSet<RoomOperationId> = outcomes
         .iter()
@@ -1390,8 +1560,11 @@ fn asked_scope(input: &GovernanceInput, reference: GovernanceReference) -> RoomS
 
 /// The governance tables' rows (the design's section 3.3) of `stored`, the
 /// records one commit stores in this order -- their records and positions
-/// rows -- and the records rows of every other stored record whose standing
-/// `changed` names, at the room revision `revision` that commit reaches.
+/// rows, and for a loss or a channel's record of one its derived frontier
+/// -- and the records rows of every other stored record whose standing
+/// `changed` names, at the room revision `revision` that commit reaches. A
+/// checkpoint among them whose recomputation is done keeps it too
+/// (P-SPACE-CHECKPOINTS slice SC2), so a restart never recomputes it.
 pub(super) fn rows(
     app: &HubApp,
     room_id: RoomId,
@@ -1454,7 +1627,26 @@ fn table_rows(
             &gov_records_key(room_id, operation_id),
             &record,
         );
+        if let Some(digest) = evaluator.checkpoint_digest(operation_id) {
+            delta.put(
+                Table::GovCheckpoints,
+                &gov_checkpoints_key(room_id, operation_id),
+                &digest.to_bytes(),
+            );
+        }
         if let Some(position) = stored.iter().position(|id| *id == operation_id) {
+            for (chain, highest, maxima) in evaluator.frontier_rows(operation_id) {
+                let mut value = Vec::with_capacity(8 + 32 * maxima.len());
+                value.extend_from_slice(&highest.to_be_bytes());
+                for maximal in &maxima {
+                    value.extend_from_slice(maximal.as_bytes());
+                }
+                delta.put(
+                    Table::GovFrontiers,
+                    &gov_frontiers_key(operation_id, chain),
+                    &value,
+                );
+            }
             let mut value = Vec::with_capacity(48);
             value.extend_from_slice(&revision.to_be_bytes());
             value.extend_from_slice(&u32::try_from(position).unwrap_or(u32::MAX).to_be_bytes());

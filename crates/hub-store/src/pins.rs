@@ -291,7 +291,7 @@ impl<'store> ContentPinRepository<'store> {
         now_ms: u64,
     ) -> Result<Option<ContentPinRecord>, ContentPinStoreError> {
         let write = self.store.database().begin_write()?;
-        let removal = remove_reference_in_write(
+        let record = remove_reference_in_write(
             &write,
             content_id,
             reference,
@@ -299,7 +299,7 @@ impl<'store> ContentPinRepository<'store> {
             self.store.content_lease_now_ms(),
         )?;
         write.commit()?;
-        Ok(removal.record)
+        Ok(record)
     }
 
     /// Caller must hold shared admission access from the process content-operation barrier.
@@ -490,15 +490,12 @@ impl<'store> ContentPinRepository<'store> {
     ) -> Result<Vec<ContentLease>, ContentPinStoreError> {
         let lease_now_ms = self.store.content_lease_now_ms();
         let read = self.store.database().begin_read()?;
-        let table = read.open_table(schema::CONTENT_LEASES)?;
-        let mut leases = Vec::new();
-        for row in table.iter()? {
-            let (key, value) = row?;
-            let lease = decode_lease(decode_lease_key(key.value())?, value.value())?;
-            if lease.content_id == content_id && lease.expires_at_ms > lease_now_ms {
-                leases.push(lease);
-            }
-        }
+        let mut leases = content_leases(
+            &read.open_table(schema::CONTENT_LEASES)?,
+            &read.open_table(schema::CONTENT_LEASE_CONTENTS)?,
+            content_id,
+        )?;
+        leases.retain(|lease| lease.expires_at_ms > lease_now_ms);
         if leases.len() > MAX_CONTENT_LEASES_PER_CONTENT {
             return Err(ContentPinStoreError::LeaseQuota);
         }
@@ -512,18 +509,12 @@ impl<'store> ContentPinRepository<'store> {
     ) -> Result<usize, ContentPinStoreError> {
         let lease_now_ms = self.store.content_lease_now_ms();
         let read = self.store.database().begin_read()?;
-        let table = read.open_table(schema::CONTENT_LEASES)?;
-        let mut count = 0_usize;
-        for row in table.iter()? {
-            let (key, value) = row?;
-            let lease = decode_lease(decode_lease_key(key.value())?, value.value())?;
-            if lease.kind == kind && lease.expires_at_ms > lease_now_ms {
-                count = count
-                    .checked_add(1)
-                    .ok_or(ContentPinStoreError::LeaseQuota)?;
-            }
-        }
-        Ok(count)
+        let leases = unexpired_leases(
+            &read.open_table(schema::CONTENT_LEASES)?,
+            &read.open_table(schema::CONTENT_LEASE_EXPIRIES)?,
+            lease_now_ms,
+        )?;
+        Ok(leases.iter().filter(|lease| lease.kind == kind).count())
     }
 }
 
@@ -612,24 +603,16 @@ pub(crate) fn add_reference_in_write(
     Ok(record)
 }
 
-pub(crate) struct ContentPinReferenceRemoval {
-    pub record: Option<ContentPinRecord>,
-    pub removed: bool,
-}
-
 pub(crate) fn remove_reference_in_write(
     write: &redb::WriteTransaction,
     content_id: ContentId,
     reference: &ContentPinReference,
     now_ms: u64,
     lease_now_ms: u64,
-) -> Result<ContentPinReferenceRemoval, ContentPinStoreError> {
+) -> Result<Option<ContentPinRecord>, ContentPinStoreError> {
     validate_reference(reference)?;
     let Some(mut record) = read_pin_in_write(write, content_id)? else {
-        return Ok(ContentPinReferenceRemoval {
-            record: None,
-            removed: false,
-        });
+        return Ok(None);
     };
     require_monotonic_time(&record, now_ms)?;
     if physical_claim_exists_in_write(write, record.hash)? {
@@ -640,10 +623,7 @@ pub(crate) fn remove_reference_in_write(
         .iter()
         .position(|existing| existing.owner_id == reference.owner_id)
     else {
-        return Ok(ContentPinReferenceRemoval {
-            record: Some(record),
-            removed: false,
-        });
+        return Ok(Some(record));
     };
     if &record.references[position] != reference {
         return Err(ContentPinStoreError::ReferenceConflict);
@@ -670,10 +650,7 @@ pub(crate) fn remove_reference_in_write(
         arm_eligibility_with_floor(&mut record, now_ms, retained_until_ms)?;
     }
     write_pin(write, &record)?;
-    Ok(ContentPinReferenceRemoval {
-        record: Some(record),
-        removed: true,
-    })
+    Ok(Some(record))
 }
 
 pub(crate) fn physical_key(hash: CiphertextBlobHash) -> PhysicalBlobKey {

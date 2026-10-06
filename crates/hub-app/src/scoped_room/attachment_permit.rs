@@ -80,7 +80,9 @@ use hub_net::{
 };
 use hub_store::{MAX_PHYSICAL_BLOB_OWNERS, PhysicalBlobKey, PhysicalBlobOwnerKind};
 
-use super::{ScopedRoomError, ScopedRoomUseCases, authoring, governance, index, sync};
+use super::{
+    ScopedRoomError, ScopedRoomUseCases, authoring, governance, index, member_profiles, sync,
+};
 
 /// One resolved permit decision (see this module's own doc for the four
 /// conditions behind it). Never itself a wire type: both callers translate
@@ -253,6 +255,12 @@ impl ScopedRoomUseCases {
     ///   `hub_store::PhysicalBlobOwnerKind::ScopedAttachment` owner for the
     ///   avatar's own derived content id, exactly the attachment path's own
     ///   step 3.
+    ///
+    /// P-PRESENCE-SCALE section 3: an origin that names no avatar operation
+    /// may name a member photo by its hash, served the same way
+    /// (`member_profiles::member_photo_permit`): to a current member, for a
+    /// photo a current member shows in the Space, while this device holds
+    /// it.
     fn resolve_scoped_space_avatar_permit(
         &self,
         room_id: RoomId,
@@ -265,6 +273,21 @@ impl ScopedRoomUseCases {
             .space_avatar()
             .filter(|current| current.operation_id == origin_operation_id)
         else {
+            // P-PRESENCE-SCALE section 3: a member photo, named by its hash.
+            if let Some((content_id, photo)) = member_profiles::member_photo_permit(
+                &self.app,
+                room_id,
+                peer_account_id,
+                origin_operation_id,
+                state,
+            )? {
+                return Ok(ScopedAttachmentPermitOutcome::Granted {
+                    channel_id: None,
+                    content_id,
+                    ciphertext_blob_hash: photo.hash,
+                    ciphertext_bytes: u64::from(photo.bytes),
+                });
+            }
             let stored = authoring::find_scope_operation(
                 self.app.store(),
                 space_scope,

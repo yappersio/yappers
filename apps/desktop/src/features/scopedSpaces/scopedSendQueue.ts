@@ -33,6 +33,8 @@ export interface ScopedSendTarget {
   channelId: string;
   /** The message this one answers (test round 1, T20): its pending row quotes it until confirmed. */
   replyTo?: ComposerReply;
+  /** The people the mention picker picked (P-PRESENCE-SCALE D4). */
+  mentions?: readonly string[];
 }
 
 export type ScopedPendingSend = PendingSend<ScopedSendTarget>;
@@ -60,7 +62,13 @@ export function scopedSendDependencies(
 
 /** Sends one queued message, as an answer when its target carries the message it answers. */
 export function sendScoped(target: ScopedSendTarget, text: string): Promise<ScopedMessageSentResponse> {
-  return scopedSendMessage(target.spaceId, target.channelId, text, target.replyTo?.targetId ?? null);
+  return scopedSendMessage(
+    target.spaceId,
+    target.channelId,
+    text,
+    target.replyTo?.targetId ?? null,
+    target.mentions ?? [],
+  );
 }
 
 export const scopedSendQueue: SendQueue<ScopedSendTarget> = createSendQueue(

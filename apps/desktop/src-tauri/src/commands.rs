@@ -75,6 +75,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::PairingCodeTooLong => "pairing_code_too_long",
             DesktopStateError::PairingUnavailable => "pairing_unavailable",
             DesktopStateError::PairingApproval => "pairing_approval_failed",
+            DesktopStateError::PairingDeviceLimit => "pairing_device_limit",
             DesktopStateError::PairingInProgress => "pairing_in_progress",
             DesktopStateError::PairingNotActive => "pairing_not_active",
             DesktopStateError::PairingStart => "pairing_start_failed",
@@ -1732,6 +1733,7 @@ mod tests {
             ScopedErrorKind::VoiceCallFull.code(),
             ScopedErrorKind::VoiceCallFullCapacity.code(),
             ScopedErrorKind::VoiceCallNeedsUpdate.code(),
+            ScopedErrorKind::UpdateRequired.code(),
             ScopedErrorKind::Internal.code(),
         ];
         for code in codes {

@@ -130,8 +130,8 @@ describe("the Notifications settings section", () => {
     expect(html).toContain("Interface sounds stay on");
   });
 
-  it("explains where a Space or a channel is muted", () => {
-    expect(render(preferences())).toContain("Mute a Space from its menu in your list of Spaces");
+  it("explains where a Space's notifications are chosen and a channel is muted", () => {
+    expect(render(preferences())).toContain("Choose what a Space notifies you of from its menu");
   });
 
   it("speaks Turkish, with none of the English left", () => {

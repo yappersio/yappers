@@ -50,6 +50,8 @@ export const PREVIEW_SCENARIOS = {
   "voice-reconnecting": "Like voice-connected, but Aiko's link is retrying",
   "voice-ptt-transmitting": "Like voice-connected, with push-to-talk on and this device transmitting",
   "voice-storm": "Like voice-connected, with 24 other people in the Lounge for P3's and P5's storm checks",
+  "space-update-required":
+    "Like default, but Tokyo Crew holds governance this build cannot apply: no management, a banner",
   "voice-forwarded":
     "Like voice-storm, the call on forwarders (P-VOICE-FORWARDERS) and this device's connection struggling",
   empty: "A new account: no Spaces, no friends, no messages",
@@ -98,7 +100,7 @@ const NETWORK_COLD_START_MS = 5_000;
 const SCOPED_READ_FAILURES = {
   scoped_space_channels: "scoped_storage_unavailable",
   scoped_channel_messages: "scoped_internal",
-  scoped_space_members: "scoped_not_member",
+  scoped_space_members_page: "scoped_not_member",
   scoped_space_roles: "scoped_rejected",
   scoped_space_moderation: "scoped_rejected",
   scoped_pending_join_requests: "scoped_rejected",
@@ -392,12 +394,17 @@ export function buildPreviewWorld(scenario, options = {}) {
     const chatChannel = activeSpace?.channels.find((channel) => channel.channelId === chatChannelId);
     if (chatChannel !== undefined) chatChannel.olderUnloaded = true;
   }
+  if (scenario === "space-update-required") {
+    const tokyo = spaces.find((space) => space.spaceId === spaceId("tokyo"));
+    if (tokyo !== undefined) tokyo.updateRequired = true;
+  }
   const defaultRoutes = {
     "voice-connected": spacesRoute("tokyo", "general"),
     "voice-reconnecting": spacesRoute("tokyo", "general"),
     "voice-ptt-transmitting": spacesRoute("tokyo", "general"),
     "voice-storm": spacesRoute("tokyo", "general"),
     "voice-forwarded": spacesRoute("tokyo", "general"),
+    "space-update-required": spacesRoute("tokyo", "general"),
     "screen-share-away": spacesRoute("tokyo", "general"),
     "screen-share-voice": spacesRoute("tokyo", "lounge"),
     "screen-share-privacy": spacesRoute("tokyo", "lounge"),

@@ -170,6 +170,7 @@ export function spaceHandlers(context) {
         avatar: null,
         avatarImage: null,
         archived: false,
+        updateRequired: false,
         joinPolicy: "invite_only",
         historyPolicy: "all_retained",
         defaultPermissions: [...DEFAULT_PERMISSIONS],
@@ -291,12 +292,41 @@ export function spaceHandlers(context) {
       context.invalidate(scope.spaceList(), scope.space(space.spaceId));
       return null;
     },
-    scoped_space_members(args) {
+    // P-PRESENCE-SCALE section 3: members by account, a page at a time.
+    scoped_space_members_page(args) {
       const space = context.memberSpace(args.spaceId);
       const local = context.localAccountId();
+      if (!Number.isInteger(args.limit) || args.limit < 0) refuse("scoped_invalid_input");
+      const limit = Math.min(args.limit, 500);
+      const sorted = [...space.members].sort((left, right) => (left.accountId < right.accountId ? -1 : 1));
+      const after = sorted.filter((member) => args.after === undefined || member.accountId > args.after);
+      const page = after.slice(0, limit);
       return {
-        members: space.members.map((member) => memberView(space, member, local, context.world.photos)),
+        members: page.map((member) => memberView(space, member, local, context.world.photos)),
+        next: after.length > page.length && page.length > 0 ? page[page.length - 1].accountId : null,
+        total: sorted.length,
       };
+    },
+    scoped_request_member_cards(args) {
+      context.memberSpace(args.spaceId);
+      if (!Array.isArray(args.accountIds) || args.accountIds.length === 0 || args.accountIds.length > 64) {
+        refuse("scoped_invalid_input");
+      }
+      return null;
+    },
+    // The photo a member shows in a Space: the world's profile photo, raw; empty for none.
+    scoped_member_photo(args) {
+      const space = context.memberSpace(args.spaceId);
+      if (findMember(space, args.accountId) === null) refuse("scoped_not_found");
+      const photo = context.world.photos[args.accountId];
+      if (photo === undefined) return new ArrayBuffer(0);
+      const binary = atob(photo.base64);
+      return Uint8Array.from(binary, (character) => character.charCodeAt(0)).buffer;
+    },
+    scoped_set_on_screen(args) {
+      if (args.spaceId === undefined && args.channelId !== undefined) refuse("scoped_invalid_input");
+      state.onScreen = args.spaceId === undefined ? null : { spaceId: args.spaceId, channelId: args.channelId ?? null };
+      return null;
     },
     scoped_create_category(args) {
       const space = context.memberSpace(args.spaceId);

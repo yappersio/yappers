@@ -2,6 +2,7 @@
 
 pub mod account;
 pub mod account_document;
+pub mod checkpoint;
 pub mod contacts;
 pub mod domain;
 pub mod error;
@@ -38,6 +39,11 @@ pub use account_document::{
     RejectedDocumentOperation, RejectedDocumentOperationReason, account_document_operation_key,
     ensure_no_account_document_schema_rejections, extract_account_document_history,
     extract_saved_account_document, parse_account_document_operation_key,
+};
+pub use checkpoint::{
+    AccountSourceReductions, AppliedAccountCheckpoint, SourceSelectorKey,
+    is_prunable_activity_operation, prepare_account_checkpoint, reduce_account_sources,
+    uncovered_activity_operations,
 };
 pub use contacts::{
     AcceptedContactEvidence, BufferedContactEvidence, ContactBufferReason, ContactEvidenceKind,

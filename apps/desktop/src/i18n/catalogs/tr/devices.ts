@@ -32,6 +32,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
   connectedRtt: (ms: number) => `En kısa gidiş dönüş: ${ms < 1 ? "<1" : ms} ms`,
   ledgerTitle: "Cihazların",
   ledgerDescription: "Önce bu cihaz, sonra diğer cihazların.",
+  deviceCap: (active: number, limit: number) => `${limit} cihazdan ${active}`,
   securityNotesTitle: "Güvenlik notları",
   rootSeedNote:
     "Kurtarma kelimelerin hesabını denetler. Eşleştirdiğin hiçbir cihaza gönderilmez.",
@@ -156,6 +157,8 @@ export const deviceMessages: MessageCatalog["devices"] = {
         return "Bağlantı eşleştirme için hazır değil.";
       case "pairing_approval_failed":
         return "Cihaz yetkilendirilemedi.";
+      case "pairing_device_limit":
+        return "Bu hesap en fazla cihaza ulaştı. Önce birini kaldır.";
       case "device_admin_required":
         return "Bunun için yönetici erişimi olan bir cihaz gerekiyor. Önce yöneticiliği etkinleştir.";
       case "device_admin_unavailable":

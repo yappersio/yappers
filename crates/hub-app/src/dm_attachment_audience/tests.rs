@@ -760,8 +760,7 @@ fn archived_dm_keeps_its_file_pin_past_the_old_retention() {
 }
 
 #[tokio::test]
-async fn retained_legacy_transfer_and_provider_book_survive_startup_without_legacy_network_grants()
-{
+async fn retained_legacy_provider_book_survives_startup_without_legacy_network_grants() {
     let fixture = Fixture::new();
     let local = fixture.local.root.account_id();
     let peer = fixture.peer.root.account_id();
@@ -776,53 +775,6 @@ async fn retained_legacy_transfer_and_provider_book_survive_startup_without_lega
     )
     .unwrap();
     let hash = CiphertextBlobHash::from_bytes(*blake3::hash(ciphertext.get_ref()).as_bytes());
-    let provider_hint = fixture
-        .peer
-        .device
-        .sign_device_route(hub_core::manifest::DeviceRouteUnsigned {
-            version: WireVersion::new(),
-            account_id: peer,
-            device_id: fixture.peer.device.device_id(),
-            device_generation: fixture.peer.device.generation(),
-            route_generation: 1,
-            issued_at_ms: now,
-            expires_at_ms: now + 60_000,
-            hint_mode: hub_core::manifest::DeviceRouteHintMode::ENDPOINT_ONLY,
-            direct_addresses: hub_core::manifest::DeviceRouteDirectAddresses::new(Vec::new())
-                .unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
-    let offer = hub_crypto::seal_content_offer(
-        &encrypted,
-        hub_crypto::ContentOfferParameters {
-            ciphertext_blob_hash: hash,
-            revision: 1,
-            expires_at_ms: None,
-            provider_hints: hub_core::content::ContentProviderHints::new(vec![provider_hint])
-                .unwrap(),
-            file_name: ContentFileName::new("retained.bin".to_owned()).unwrap(),
-            media_type: None,
-        },
-        current.manifest(),
-        &mut OsEntropy,
-    )
-    .unwrap();
-    fixture
-        .local
-        .app
-        .store()
-        .content_transfers()
-        .install_incoming_offer(offer.clone(), peer, now)
-        .unwrap();
-    let transfer = fixture
-        .local
-        .app
-        .store()
-        .content_transfers()
-        .get(encrypted.content_id())
-        .unwrap()
-        .unwrap();
     fixture
         .local
         .app
@@ -990,17 +942,6 @@ async fn retained_legacy_transfer_and_provider_book_survive_startup_without_lega
     .unwrap();
     runtime.wait_startup().await.unwrap();
     runtime.shutdown().await.unwrap();
-    assert_eq!(
-        fixture
-            .local
-            .app
-            .store()
-            .content_transfers()
-            .get(encrypted.content_id())
-            .unwrap()
-            .unwrap(),
-        transfer
-    );
     assert_same_provider_book(
         &fixture
             .local
@@ -1032,15 +973,6 @@ async fn retained_legacy_transfer_and_provider_book_survive_startup_without_lega
     drop(peer);
     drop(other);
     let reopened = HubApp::open(Some(_directory.path())).unwrap();
-    assert_eq!(
-        reopened
-            .store()
-            .content_transfers()
-            .get(encrypted.content_id())
-            .unwrap()
-            .unwrap(),
-        transfer
-    );
     assert_same_provider_book(
         &reopened
             .store()

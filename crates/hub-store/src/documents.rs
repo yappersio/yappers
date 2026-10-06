@@ -777,6 +777,40 @@ impl<'store> DocumentRepository<'store> {
             .collect())
     }
 
+    /// The account's activity documents, which device sync no longer carries: they hold only
+    /// retired activity operations (P-ACCOUNT-LOG AL5).
+    pub fn activity_descriptors(
+        &self,
+        account_id: AccountId,
+    ) -> Result<Vec<DocumentIdBody>, DocumentStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let documents = read
+            .open_table(schema::DOCUMENTS)
+            .map_err(StoreError::from)?;
+        let start = document_key(account_id, DocumentId::from_bytes([0; 32]));
+        let end = document_key(account_id, DocumentId::from_bytes([0xff; 32]));
+        let mut activity = Vec::new();
+        for entry in documents
+            .range(start.as_slice()..=end.as_slice())
+            .map_err(StoreError::from)?
+        {
+            let (key, value) = entry.map_err(StoreError::from)?;
+            let (_, document_id) = decode_document_key(key.value())?;
+            let metadata = decode_stored_document_metadata(account_id, document_id, value.value())?;
+            if let Some(body) = metadata.descriptor.account
+                && body.document_kind == DocumentKind::ACTIVITY
+            {
+                activity.push(body);
+            }
+        }
+        Ok(activity)
+    }
+
+    /// The account's synced documents: all but its activity documents.
     pub fn catalog_entries(
         &self,
         account_id: AccountId,
@@ -804,6 +838,9 @@ impl<'store> DocumentRepository<'store> {
                 ));
             }
             let metadata = decode_stored_document_metadata(account_id, document_id, value.value())?;
+            if !is_synced(&metadata.descriptor) {
+                continue;
+            }
             entries.push(DocumentCatalogEntry {
                 document_id,
                 descriptor: sync_document_descriptor(metadata.descriptor)?,
@@ -817,6 +854,7 @@ impl<'store> DocumentRepository<'store> {
         Ok(entries)
     }
 
+    /// One page of [`Self::catalog_entries`].
     pub fn catalog_page(
         &self,
         account_id: AccountId,
@@ -840,7 +878,10 @@ impl<'store> DocumentRepository<'store> {
                 .get(key.as_slice())
                 .map_err(StoreError::from)?
                 .ok_or(DocumentStoreError::InvalidPageCursor)?;
-            decode_stored_document_metadata(account_id, cursor, value.value())?;
+            let cursor = decode_stored_document_metadata(account_id, cursor, value.value())?;
+            if !is_synced(&cursor.descriptor) {
+                return Err(DocumentStoreError::InvalidPageCursor);
+            }
         }
 
         let start = document_key(
@@ -865,6 +906,9 @@ impl<'store> DocumentRepository<'store> {
                 continue;
             }
             let metadata = decode_stored_document_metadata(account_id, document_id, value.value())?;
+            if !is_synced(&metadata.descriptor) {
+                continue;
+            }
             if entries.len() == max_records {
                 has_more = true;
                 break;
@@ -1702,6 +1746,16 @@ fn validate_id_body(id_body: &DocumentIdBody) -> Result<(), DocumentStoreError> 
         }
     }
     Ok(())
+}
+
+/// Whether device sync carries the document. Activity documents hold only retired activity
+/// operations (P-ACCOUNT-LOG AL2), which an account checkpoint lets every store prune, so they
+/// are no longer synced; a store keeps its own until its checkpoint covers them.
+fn is_synced(descriptor: &PersistedDocumentDescriptor) -> bool {
+    descriptor
+        .account
+        .as_ref()
+        .is_none_or(|body| body.document_kind != DocumentKind::ACTIVITY)
 }
 
 fn validate_heads(heads: &[DocumentHead]) -> Result<(), DocumentStoreError> {

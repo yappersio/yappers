@@ -274,6 +274,12 @@ fn collect_sources(
             let candidate = (body.source_seq, operation.unsigned.operation_id);
             head = Some(head.map_or(candidate, |current| current.max(candidate)));
         }
+        // A covered head stands for the pruned activity operations up to it, so a store with and
+        // without them holds the same heads.
+        if let Some(covered) = source.covered() {
+            let candidate = (covered.source_seq, covered.operation_id);
+            head = Some(head.map_or(candidate, |current| current.max(candidate)));
+        }
         if let Some((source_seq, operation_id)) = head {
             heads.push(TrustedSourceHead {
                 device_id: source.device_id(),

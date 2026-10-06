@@ -23,6 +23,7 @@ function space(spaceId: string, name: string, isOwner = false): ScopedSpaceSumma
     channelCount: 0,
     avatar: null,
     archived: false,
+    updateRequired: false,
   };
 }
 

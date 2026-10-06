@@ -113,6 +113,7 @@ pub enum SignatureDomain {
     VoiceLinkResponderProof,
     PresenceState,
     TypingSignal,
+    CheckpointAttestation,
     VideoFrame,
     VoiceFrame,
 }
@@ -218,6 +219,7 @@ impl SignatureDomain {
             Self::VoiceLinkResponderProof => b"hub.voice-link-responder-proof-signature.v1",
             Self::PresenceState => b"hub.presence-state-signature.v1",
             Self::TypingSignal => b"hub.typing-signal-signature.v1",
+            Self::CheckpointAttestation => b"hub.checkpoint-attestation-signature.v1",
             Self::VideoFrame => b"hub.video-frame-signature.v1",
             Self::VoiceFrame => b"hub.voice-frame-signature.v1",
         }
@@ -268,7 +270,8 @@ impl SignatureDomain {
             | Self::RoomScopedSessionResponderProof
             | Self::VoiceState
             | Self::PresenceState
-            | Self::TypingSignal => MessageType::RoomScoped,
+            | Self::TypingSignal
+            | Self::CheckpointAttestation => MessageType::RoomScoped,
             Self::RoomJoinRequesterSessionProof
             | Self::RoomJoinProviderSessionProof
             | Self::RoomJoinRequesterSubmitProof => MessageType::RoomJoin,
@@ -314,6 +317,8 @@ pub enum AadDomain {
     SpaceAttachmentKeyGrant,
     MediaKeyGrant,
     MediaFrame,
+    /// P-KEY-BUNDLE: a compact sealed channel key, inline or in a key bundle.
+    ChannelKeyGrantV2,
 }
 
 /// BLAKE3 derive-key contexts for V1 protocol identifiers.
@@ -333,6 +338,12 @@ pub enum IdentifierDomain {
     ChannelObject,
     ChannelObjectCommitment,
     ChannelKeyEpochId,
+    /// P-KEY-BUNDLE: the reserved line id of a Space's everyone-readable channels.
+    SpaceKeyLine,
+    /// P-KEY-BUNDLE: a key bundle's address, the hash of its header.
+    KeyBundle,
+    /// P-KEY-BUNDLE: one key bundle chunk's hash.
+    KeyBundleChunk,
     FriendRequestAttempt,
     Manifest,
     EncryptionKey,
@@ -409,6 +420,9 @@ impl IdentifierDomain {
             Self::ChannelObject => "hub.channel-object-id.v1",
             Self::ChannelObjectCommitment => "hub.channel-object-commitment.v1",
             Self::ChannelKeyEpochId => "hub.channel-key-epoch-id.v1",
+            Self::SpaceKeyLine => "hub.space-key-line.v1",
+            Self::KeyBundle => "hub.key-bundle.v1",
+            Self::KeyBundleChunk => "hub.key-bundle-chunk.v1",
             Self::FriendRequestAttempt => "hub.friend-request-attempt-id.v1",
             Self::Manifest => "hub.manifest-id.v1",
             Self::EncryptionKey => "hub.encryption-key-id.v1",
@@ -492,6 +506,7 @@ impl AadDomain {
             Self::ChannelEpochKeyGrant => b"hub.channel-epoch-key-grant-aad.v1",
             Self::MediaKeyGrant => b"hub.media-key-grant-aad.v1",
             Self::MediaFrame => b"hub.media-frame-aad.v1",
+            Self::ChannelKeyGrantV2 => b"hub.channel-key-grant-v2-aad.v1",
         }
     }
 
@@ -506,7 +521,8 @@ impl AadDomain {
             | Self::ContentKeySlot => MessageType::Content,
             Self::SpaceAttachmentKeyGrant
             | Self::ChannelObjectKeyGrant
-            | Self::ChannelEpochKeyGrant => MessageType::RoomSync,
+            | Self::ChannelEpochKeyGrant
+            | Self::ChannelKeyGrantV2 => MessageType::RoomSync,
             Self::MediaKeyGrant | Self::MediaFrame => MessageType::LiveAudio,
         }
     }

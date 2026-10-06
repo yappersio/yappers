@@ -122,9 +122,10 @@ use std::{
 };
 
 use hub_core::{
-    channel_epoch_key_grant::{ChannelEpochKeyGrant, ChannelEpochKeyGrantAad},
+    channel_epoch_key_grant::{CompactKeyGrantAad, KeyGrantor},
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
     ids::{AccountId, ChannelKeyEpochId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
+    key_bundle::KeyBundleEntry,
     room_permissions::RoomPermissions,
     room_scoped_control::{
         ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind, RoomScopedControlAction,
@@ -138,7 +139,11 @@ use hub_crypto::{
 use hub_room::{AcceptedRoomAccountAuthority, GovernanceState, ScopedChannelHistory};
 use hub_store::Store;
 
-use super::{ScopedRoomError, ScopedRoomUseCases, authoring, governance, index};
+use super::{
+    ScopedRoomError, ScopedRoomUseCases,
+    authoring::{self, SealedEpochKey},
+    governance, index,
+};
 
 /// What a channel's current epoch needs before this device encrypts
 /// anything new under it (ADR 0055 plan slice S32; see the module doc).
@@ -236,6 +241,65 @@ pub(super) fn reads_whole_history(
     state.channel_history(account_id, channel_id) == Some(ScopedChannelHistory::AllRetained)
 }
 
+/// Whether some reader of `channel_id`'s whole history among `recipients`
+/// holds no key that counts in `state` of some admitted epoch of it: the
+/// history reseal's work ([`ScopedRoomUseCases::seal_retained_epochs`]),
+/// found from the key-grant rows alone. A channel that never rotated has
+/// none, since its one epoch is the current one's reseal.
+pub(super) fn history_lacking(
+    store: &Store,
+    state: &GovernanceState,
+    channel_id: RoomChannelId,
+    recipients: &[(AccountId, RoomOperationId)],
+) -> Result<bool, ScopedRoomError> {
+    if recipients.is_empty() || state.channel_key_epochs(channel_id).nth(1).is_none() {
+        return Ok(false);
+    }
+    for epoch in state.channel_key_epochs(channel_id) {
+        let holders = epoch_holders(store, state, epoch.epoch_id)?;
+        if recipients
+            .iter()
+            .any(|(account_id, _)| !holders.contains(account_id))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// ADR 0055 plan slice S37e: every epoch of `channel_id` in `state` the
+/// active devices of `recipient`'s account lack and are owed (see the module
+/// doc's "Devices"), by the grants in `holders`; empty when the account does
+/// not read the channel or lacks nothing. Reads no key.
+pub(super) fn account_devices_lacking(
+    state: &GovernanceState,
+    channel_id: RoomChannelId,
+    recipient: &AcceptedRoomAccountAuthority,
+    own: bool,
+    holders: &EpochDeviceHolders,
+) -> Vec<ChannelKeyEpochId> {
+    let account_id = recipient.account_id();
+    if state.channel_lane_basis(channel_id, account_id).is_none() {
+        return Vec::new();
+    }
+    let Some(current) = state.channel_key_epoch(channel_id) else {
+        return Vec::new();
+    };
+    let devices = AccountDevices::of(recipient);
+    let whole_history = reads_whole_history(state, account_id, channel_id);
+    state
+        .channel_key_epochs(channel_id)
+        .filter(|epoch| {
+            let holding = holders.devices(epoch.epoch_id, account_id);
+            !devices.active.iter().all(|key| holding.contains(key))
+                && (own
+                    || epoch.epoch_id == current.epoch_id
+                    || (whole_history && devices.active.iter().all(|key| !holding.contains(key))))
+        })
+        .map(|epoch| epoch.epoch_id)
+        .collect()
+}
+
 /// Every account a sealed key of `epoch_id` that counts in `state` targets
 /// (ADR 0055 plan slice S46a), from the epoch's key-grant rows alone
 /// ([`index::counted_key_holders`]).
@@ -268,8 +332,10 @@ fn readers_without_key(
 }
 
 /// ADR 0055 plan slice S37e: one account's devices by the authority this
-/// device holds for it -- the active ones of its current manifest, and every
-/// one its governance knows but holds inactive, a revoked device above all.
+/// device holds for it -- the active ones of its current manifest a peer
+/// serves (P-DEVICE-CAP: at most five, its most recently authorized), and
+/// every one its governance knows but holds inactive, a revoked device above
+/// all.
 pub(super) struct AccountDevices {
     pub(super) active: BTreeSet<(DeviceId, u32)>,
     pub(super) inactive: BTreeSet<(DeviceId, u32)>,
@@ -277,11 +343,7 @@ pub(super) struct AccountDevices {
 
 impl AccountDevices {
     pub(super) fn of(authority: &AcceptedRoomAccountAuthority) -> Self {
-        let active: BTreeSet<(DeviceId, u32)> = authority
-            .current_manifest()
-            .id_body
-            .active_devices
-            .as_slice()
+        let active: BTreeSet<(DeviceId, u32)> = served_devices(authority)
             .iter()
             .map(|entry| (entry.device_id, entry.device_generation))
             .collect();
@@ -530,18 +592,32 @@ impl ScopedRoomUseCases {
                 "scoped epoch refresh: the channel's loss records could not be written"
             ),
         }
+        // P-SPACE-SCALE SS5: a channel found complete under this governance and these seals
+        // costs nothing more.
+        let runtime = &self.app.scoped_room_runtime;
+        if runtime.channel_keys_complete(room_id, channel_id, &state) {
+            return Ok(());
+        }
+        let seal_generation = runtime.seal_generation(room_id);
+        let mut fresh = true;
         match epoch_refresh(self.app.store(), &state, channel_id)? {
             EpochRefresh::Fresh => {}
             EpochRefresh::Rotate => {
+                fresh = false;
                 self.rotate_channel_epoch(device, &state, channel_id, now_ms)?;
                 state = governance::state(&self.app, room_id)?;
             }
             EpochRefresh::Reseal(recipients) => {
+                fresh = false;
                 self.reseal_channel_epoch(device, &state, channel_id, recipients, now_ms)?;
                 state = governance::state(&self.app, room_id)?;
             }
         }
-        self.reseal_channel_history(device, &state, channel_id, now_ms)
+        let history_complete = self.reseal_channel_history(device, &state, channel_id, now_ms)?;
+        if fresh && history_complete {
+            runtime.note_channel_keys_complete(room_id, channel_id, &state, seal_generation);
+        }
+        Ok(())
     }
 
     /// [`Self::refresh_channel_epoch`]'s history reseal (ADR 0055 plan slice
@@ -551,31 +627,18 @@ impl ScopedRoomUseCases {
     /// an epoch a join's issuer could not open -- and committed in its own
     /// batch. A channel that never rotated, whose one epoch the refresh
     /// itself reseals, costs nothing more, and one every such reader already
-    /// holds every epoch of costs no authority and seals nothing.
+    /// holds every epoch of costs no authority and seals nothing. Returns
+    /// whether every such reader held every epoch already.
     fn reseal_channel_history(
         &self,
         device: &DeviceKeyBundle,
         state: &GovernanceState,
         channel_id: RoomChannelId,
         now_ms: u64,
-    ) -> Result<(), ScopedRoomError> {
-        if state.channel_key_epochs(channel_id).nth(1).is_none() {
-            return Ok(());
-        }
+    ) -> Result<bool, ScopedRoomError> {
         let recipients = history_readers(state, channel_id);
-        let mut lacking = false;
-        for epoch in state.channel_key_epochs(channel_id) {
-            let holders = epoch_holders(self.app.store(), state, epoch.epoch_id)?;
-            if recipients
-                .iter()
-                .any(|(account_id, _)| !holders.contains(account_id))
-            {
-                lacking = true;
-                break;
-            }
-        }
-        if !lacking {
-            return Ok(());
+        if !history_lacking(self.app.store(), state, channel_id, &recipients)? {
+            return Ok(true);
         }
         let room_id = state.room_id();
         let author = self.local_account_authority(room_id)?;
@@ -593,7 +656,8 @@ impl ScopedRoomUseCases {
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, author.account_id()), author);
         // Like a reseal, a key sealed to a member shows nowhere by itself.
-        self.commit_operations(room_id, sealed, Vec::new(), &authorities, Vec::new())
+        self.commit_operations(room_id, sealed, Vec::new(), &authorities, Vec::new())?;
+        Ok(false)
     }
 
     /// [`Self::refresh_channel_epoch`]'s and the sweep's rotation: authors
@@ -675,7 +739,7 @@ impl ScopedRoomUseCases {
         state: &GovernanceState,
         channel_id: RoomChannelId,
         recipients: &[(AccountId, RoomOperationId)],
-    ) -> Result<Vec<ChannelEpochKeyGrant>, ScopedRoomError> {
+    ) -> Result<Vec<SealedEpochKey>, ScopedRoomError> {
         let room_id = state.room_id();
         let Some(current) = state.channel_key_epoch(channel_id) else {
             return Ok(Vec::new());
@@ -723,7 +787,7 @@ impl ScopedRoomUseCases {
         state: &GovernanceState,
         channel_id: RoomChannelId,
         recipients: &[(AccountId, RoomOperationId)],
-    ) -> Result<Vec<ChannelEpochKeyGrant>, ScopedRoomError> {
+    ) -> Result<Vec<SealedEpochKey>, ScopedRoomError> {
         let room_id = state.room_id();
         // Resolved only once some epoch lacks a recipient, and once each: a
         // channel whose history already reached everyone costs no authority.
@@ -790,43 +854,28 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         recipient: &AcceptedRoomAccountAuthority,
         holders: &EpochDeviceHolders,
-    ) -> Result<Vec<ChannelEpochKeyGrant>, ScopedRoomError> {
+    ) -> Result<Vec<SealedEpochKey>, ScopedRoomError> {
         let room_id = state.room_id();
         let account_id = recipient.account_id();
         let Some(membership) = state.channel_lane_basis(channel_id, account_id) else {
             return Ok(Vec::new());
         };
-        let Some(current) = state.channel_key_epoch(channel_id) else {
-            return Ok(Vec::new());
-        };
-        let devices = AccountDevices::of(recipient);
         let own = account_id == author.account_id();
-        let whole_history = reads_whole_history(state, account_id, channel_id);
         let mut grants = Vec::new();
-        for epoch in state.channel_key_epochs(channel_id) {
-            let holding = holders.devices(epoch.epoch_id, account_id);
-            if devices.active.iter().all(|key| holding.contains(key)) {
-                continue;
-            }
-            let wanted = own
-                || epoch.epoch_id == current.epoch_id
-                || (whole_history && devices.active.iter().all(|key| !holding.contains(key)));
-            if !wanted {
-                continue;
-            }
+        for epoch_id in account_devices_lacking(state, channel_id, recipient, own, holders) {
             let Some(epoch_key) =
-                self.resolve_channel_epoch_key(room_id, channel_id, device, epoch.epoch_id)?
+                self.resolve_channel_epoch_key(room_id, channel_id, device, epoch_id)?
             else {
                 continue;
             };
             grants.extend(seal_epoch_to_devices(
                 device,
                 author,
-                epoch.epoch_id,
+                epoch_id,
                 &epoch_key,
                 recipient,
                 membership,
-                holding,
+                holders.devices(epoch_id, account_id),
             )?);
         }
         Ok(grants)
@@ -872,11 +921,23 @@ impl ScopedRoomUseCases {
     }
 }
 
-/// `epoch_key` sealed as `grantor`'s `device` to every current device of
+/// The devices of `recipient`'s current manifest a peer seals to
+/// (P-DEVICE-CAP, `hub_viewbase::served_devices`): at most five, its most
+/// recently authorized.
+fn served_devices(
+    recipient: &AcceptedRoomAccountAuthority,
+) -> Vec<hub_core::manifest::ActiveDeviceEntry> {
+    hub_viewbase::served_devices(
+        recipient.current_manifest(),
+        recipient.governance_envelopes(),
+    )
+}
+
+/// `epoch_key` sealed as `grantor`'s `device` to every served device of
 /// `recipient`, under its membership incarnation
 /// `recipient_membership_operation_id` (ADR 0055 owner decisions 20, 26 and
-/// 31): one [`ChannelEpochKeyGrant`] per device, for
-/// [`authoring::author_keys_sealed_operations`] to carry.
+/// 31): one compact grant per device (P-KEY-BUNDLE), for
+/// [`authoring::author_keys_sealed_operations`] to carry as `KEYS_SEALED_V2`.
 pub(super) fn seal_epoch_to_account(
     device: &DeviceKeyBundle,
     grantor: &AcceptedRoomAccountAuthority,
@@ -884,7 +945,7 @@ pub(super) fn seal_epoch_to_account(
     epoch_key: &ChannelEpochKey,
     recipient: &AcceptedRoomAccountAuthority,
     recipient_membership_operation_id: RoomOperationId,
-) -> Result<Vec<ChannelEpochKeyGrant>, ScopedRoomError> {
+) -> Result<Vec<SealedEpochKey>, ScopedRoomError> {
     seal_epoch_to_devices(
         device,
         grantor,
@@ -896,8 +957,10 @@ pub(super) fn seal_epoch_to_account(
     )
 }
 
-/// [`seal_epoch_to_account`] to every current device of `recipient` but those
-/// in `holding`, which hold the epoch already (ADR 0055 plan slice S37e).
+/// [`seal_epoch_to_account`] to every served device of `recipient` but those
+/// in `holding`, which hold the epoch already (ADR 0055 plan slice S37e). The
+/// grantor is the `KEYS_SEALED_V2` operation's own author: `grantor`'s
+/// account and current manifest, and `device`.
 pub(super) fn seal_epoch_to_devices(
     device: &DeviceKeyBundle,
     grantor: &AcceptedRoomAccountAuthority,
@@ -906,41 +969,50 @@ pub(super) fn seal_epoch_to_devices(
     recipient: &AcceptedRoomAccountAuthority,
     recipient_membership_operation_id: RoomOperationId,
     holding: &BTreeSet<(DeviceId, u32)>,
-) -> Result<Vec<ChannelEpochKeyGrant>, ScopedRoomError> {
+) -> Result<Vec<SealedEpochKey>, ScopedRoomError> {
     let mut entropy = OsEntropy;
-    let manifest = recipient.current_manifest();
-    let mut grants = Vec::new();
-    for entry in manifest.id_body.active_devices.as_slice() {
+    let sealer = KeyGrantor {
+        account_id: grantor.account_id(),
+        device_id: device.device_id(),
+        device_generation: device.generation(),
+        manifest_id: grantor.current_manifest().manifest_id,
+    };
+    let manifest_id = recipient.current_manifest().manifest_id;
+    let mut keys = Vec::new();
+    for entry in served_devices(recipient) {
         if holding.contains(&(entry.device_id, entry.device_generation)) {
             continue;
         }
-        let aad = ChannelEpochKeyGrantAad {
+        let aad = CompactKeyGrantAad {
             version: WireVersion::new(),
             epoch_id,
-            grantor_account_id: grantor.account_id(),
-            grantor_device_id: device.device_id(),
-            grantor_device_generation: device.generation(),
-            grantor_manifest_id: grantor.current_manifest().manifest_id,
+            grantor_account_id: sealer.account_id,
+            grantor_device_id: sealer.device_id,
+            grantor_device_generation: sealer.device_generation,
+            grantor_manifest_id: sealer.manifest_id,
             target_account_id: recipient.account_id(),
             target_device_id: entry.device_id,
             target_device_generation: entry.device_generation,
-            target_manifest_id: manifest.manifest_id,
+            target_manifest_id: manifest_id,
             target_encryption_key_id: derive_encryption_key_id(&entry.encryption_public_key),
             recipient_membership_operation_id,
-            // ADR 0055 plan slice S27b2: the enclosing `KEYS_SEALED`
-            // operation is itself deduplicated and causally ordered, so this
-            // per-(grantor, target) sequence no longer orders anything -- see
-            // `ChannelEpochKeyGrantAad::validate_shape`, which only requires
-            // it nonzero.
-            grant_sequence: 1,
         };
-        grants.push(hub_crypto::seal_channel_epoch_key_grant(
-            device,
+        let sealed = hub_crypto::seal_compact_key_grant(
             entry.encryption_public_key,
-            aad,
+            &aad,
             epoch_key,
+            None,
             &mut entropy,
-        )?);
+        )?;
+        keys.push(SealedEpochKey {
+            epoch_id,
+            entry: KeyBundleEntry {
+                target_account_id: recipient.account_id(),
+                recipient_membership_operation_id,
+                target_manifest_id: manifest_id,
+                device: sealed,
+            },
+        });
     }
-    Ok(grants)
+    Ok(keys)
 }

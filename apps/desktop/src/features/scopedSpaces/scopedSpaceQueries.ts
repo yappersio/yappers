@@ -21,11 +21,13 @@ import { scopedSpaceRoles } from "../../bridge/scopedRolesBridge";
 import {
   scopedListSpaces,
   scopedSpaceChannels,
-  scopedSpaceMembers,
+  scopedSpaceMembersPage,
+  type ScopedSpaceMember,
 } from "../../bridge/scopedSpacesBridge";
 import { marksOfMembers, publishPhotoMarks } from "../../state/photos/personPhotos";
 
 import { liveScopedSpaces } from "./scopedDeletedSpaces";
+import { scopedMemberPaging, setScopedMemberPaging } from "./scopedMemberPaging";
 import {
   coalesceLoad,
   isLatestGeneration,
@@ -130,6 +132,13 @@ async function fetchChannelsOnce(store: ScopedSpaceQueryStore, spaceId: string):
   }
 }
 
+/** Members asked for at once: the bridge's most (`SCOPED_MEMBER_PAGE_MAX`). */
+const MEMBER_PAGE = 500;
+
+/**
+ * The Space's members, page by page (P-PRESENCE-SCALE section 3): the first page, and again as many
+ * pages as were loaded before, so a refresh keeps the rows the list showed.
+ */
 export async function fetchScopedSpaceMembers(
   store: ScopedSpaceQueryStore,
   spaceId: string,
@@ -147,15 +156,24 @@ export async function fetchScopedSpaceMembers(
     errorCode: null,
   });
   try {
-    const response = await scopedSpaceMembers(spaceId);
-    if (!isLatestGeneration(store, key, generation)) return;
+    const loaded: ScopedSpaceMember[] = [];
+    let after: string | null = null;
+    let total = 0;
+    do {
+      const page = await scopedSpaceMembersPage(spaceId, after, MEMBER_PAGE);
+      if (!isLatestGeneration(store, key, generation)) return;
+      loaded.push(...page.members);
+      after = page.next;
+      total = page.total;
+    } while (after !== null && loaded.length < members.length);
     // Every avatar of these people learns whether, and at which revision, a photo is held.
-    publishPhotoMarks(marksOfMembers(response.members));
+    publishPhotoMarks(marksOfMembers(spaceId, loaded));
+    setScopedMemberPaging(spaceId, { next: after, total });
     store.getState().replace(key, {
       kind: "members",
       spaceId,
       status: "ready",
-      members: response.members,
+      members: loaded,
       requestGeneration: generation,
       errorCode: null,
     });
@@ -169,6 +187,35 @@ export async function fetchScopedSpaceMembers(
       requestGeneration: generation,
       errorCode: commandErrorCode(error),
     });
+  }
+}
+
+const loadingMoreMembers = new Set<string>();
+
+/** Appends the Space's next page of members, when one remains and none is loading already. */
+export async function loadMoreScopedSpaceMembers(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+): Promise<void> {
+  const after = scopedMemberPaging.getState().pages[spaceId]?.next ?? null;
+  if (after === null || loadingMoreMembers.has(spaceId)) return;
+  loadingMoreMembers.add(spaceId);
+  const key = scopedMembersKey(spaceId);
+  const before = store.getState().entries[key];
+  try {
+    const page = await scopedSpaceMembersPage(spaceId, after, MEMBER_PAGE);
+    const current = store.getState().entries[key];
+    // A refresh or another account's store took the entry meanwhile: its own load decides.
+    if (current !== before || current?.kind !== "members" || current.status !== "ready") return;
+    const known = new Set(current.members.map((member) => member.accountId));
+    const fresh = page.members.filter((member) => !known.has(member.accountId));
+    publishPhotoMarks(marksOfMembers(spaceId, fresh));
+    setScopedMemberPaging(spaceId, { next: page.next, total: page.total });
+    store.getState().replace(key, { ...current, members: [...current.members, ...fresh] });
+  } catch {
+    // The next time the last rows come on screen asks again.
+  } finally {
+    loadingMoreMembers.delete(spaceId);
   }
 }
 

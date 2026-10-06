@@ -19,21 +19,61 @@
 //! [`PresenceStateUnsigned::supersedes`] against the state it already holds.
 //! These carriers check shape only: a decoded state proves nothing about its
 //! signature, the author's authority or membership, or its freshness.
+//!
+//! P-PRESENCE-SCALE D1: a state ends in an extension region
+//! ([`PresenceStateExt`]) that says how often its device renews it, which
+//! grows with the Space's size ([`presence_renewal_ms`]). A receiver expires a
+//! state two and a half renewals after its creation, clamped to its receipt
+//! ([`PresenceStateUnsigned::expiry_ms`]), and takes it as fresh for that
+//! long plus the allowed clock skew ([`PresenceStateUnsigned::max_age_ms`]).
+//! A state travels on its Space's presence gossip tree named by its
+//! [`derive_presence_gossip_id`].
 
 use std::ops::BitOr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::{
-    codec::{CanonicalBody, CanonicalShapeError, CanonicalWireError, private},
-    ids::{AccountId, DeviceId, RoomId, RoomScopeId},
+    codec::{
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion,
+        encode_canonical_body, extensions, private,
+    },
+    ids::{AccountId, DeviceId, RoomId, RoomOperationId, RoomScopeId},
     limits::{
-        ALLOWED_CLOCK_SKEW_MS, PRESENCE_MAX_AGE_MS, PRESENCE_STATE_UNSIGNED_BYTES,
-        SIGNED_PRESENCE_STATE_BYTES,
+        ALLOWED_CLOCK_SKEW_MS, MAX_EXTENSION_ENTRIES, PRESENCE_RENEWAL_MAX_MS,
+        PRESENCE_RENEWAL_MEMBERS, PRESENCE_RENEWAL_MIN_MS, PRESENCE_STATE_EXTENSION_BYTES,
+        PRESENCE_STATE_UNSIGNED_BYTES, SIGNED_PRESENCE_STATE_BYTES,
     },
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     wire::{Ed25519Signature, WireVersion},
 };
+
+/// The BLAKE3 derive-key context of a presence state's gossip id.
+const PRESENCE_GOSSIP_ID_CONTEXT: &str = "hub.presence-gossip-id.v1";
+
+/// P-PRESENCE-SCALE D1: the interval at which a device renews its presence
+/// state in a Space of `members` members: [`PRESENCE_RENEWAL_MIN_MS`] up to
+/// [`PRESENCE_RENEWAL_MEMBERS`] members, then in proportion to the members,
+/// at most [`PRESENCE_RENEWAL_MAX_MS`].
+#[must_use]
+pub fn presence_renewal_ms(members: usize) -> u64 {
+    let members = u64::try_from(members).unwrap_or(u64::MAX);
+    (PRESENCE_RENEWAL_MIN_MS.saturating_mul(members) / PRESENCE_RENEWAL_MEMBERS)
+        .clamp(PRESENCE_RENEWAL_MIN_MS, PRESENCE_RENEWAL_MAX_MS)
+}
+
+/// P-PRESENCE-SCALE D1: the id a state carries on its Space's presence gossip
+/// tree, in place of an operation id: the BLAKE3 derive-key hash of the
+/// canonical signed state. Two devices name one state alike, and two states
+/// never share an id.
+pub fn derive_presence_gossip_id(
+    state: &SignedPresenceState,
+) -> Result<RoomOperationId, CanonicalWireError> {
+    Ok(RoomOperationId::from_bytes(blake3::derive_key(
+        PRESENCE_GOSSIP_ID_CONTEXT,
+        &encode_canonical_body(state)?,
+    )))
+}
 
 /// A random 16-byte presence incarnation: one device's one network run, from
 /// its start to its stop or expiry.
@@ -106,9 +146,19 @@ impl<'de> Deserialize<'de> for PresenceFlags {
     }
 }
 
+extensions! {
+    /// A presence state's extension region (P-PRESENCE-SCALE D1). Every field is ignorable.
+    pub struct PresenceStateExt {
+        /// How often the device renews this state, in milliseconds, from just above
+        /// [`PRESENCE_RENEWAL_MIN_MS`] to [`PRESENCE_RENEWAL_MAX_MS`]; absent means the
+        /// shortest renewal.
+        2 => renewal_ms: u64,
+    }
+}
+
 /// What a member's device signs: who it is, in which Space, which
-/// incarnation and which state of it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// incarnation and which state of it, and last its extension region.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PresenceStateUnsigned {
     pub version: WireVersion,
     pub room_id: RoomId,
@@ -121,6 +171,7 @@ pub struct PresenceStateUnsigned {
     pub flags: PresenceFlags,
     /// The signing device's clock when it made this state.
     pub created_at_ms: u64,
+    pub ext: PresenceStateExt,
 }
 
 impl PresenceStateUnsigned {
@@ -154,7 +205,41 @@ impl PresenceStateUnsigned {
         if self.created_at_ms == 0 {
             return Err(PresenceStateShapeError::ZeroCreatedAt);
         }
+        if self.ext.renewal_ms.is_some_and(|renewal| {
+            renewal <= PRESENCE_RENEWAL_MIN_MS || renewal > PRESENCE_RENEWAL_MAX_MS
+        }) {
+            return Err(PresenceStateShapeError::InvalidRenewal);
+        }
+        // Checked here too, so a state inside a signed one or a frame keeps
+        // the bound its own body has.
+        if self.ext.encoded_len() > PRESENCE_STATE_EXTENSION_BYTES
+            || self.ext.entries() > MAX_EXTENSION_ENTRIES
+        {
+            return Err(PresenceStateShapeError::ExtensionTooLarge);
+        }
         Ok(())
+    }
+
+    /// How often the device renews this state: its region's renewal, else
+    /// [`PRESENCE_RENEWAL_MIN_MS`].
+    #[must_use]
+    pub fn renewal_ms(&self) -> u64 {
+        self.ext.renewal_ms.unwrap_or(PRESENCE_RENEWAL_MIN_MS)
+    }
+
+    /// How long after its creation, clamped to its receipt, a receiver
+    /// expires this state: two and a half renewals.
+    #[must_use]
+    pub fn expiry_ms(&self) -> u64 {
+        self.renewal_ms().saturating_mul(5) / 2
+    }
+
+    /// The oldest this state may be and still count as fresh: its expiry
+    /// plus [`ALLOWED_CLOCK_SKEW_MS`]. An older state is a replay or a stale
+    /// copy; it is taken only as last-seen evidence and never forwarded.
+    #[must_use]
+    pub fn max_age_ms(&self) -> u64 {
+        self.expiry_ms().saturating_add(ALLOWED_CLOCK_SKEW_MS)
     }
 
     /// The gossip topic this state travels on (ADR 0055 owner decision 37):
@@ -171,11 +256,11 @@ impl PresenceStateUnsigned {
     }
 
     /// Whether this state is fresh at the receiver's `now_ms`: at most
-    /// [`PRESENCE_MAX_AGE_MS`] old and at most [`ALLOWED_CLOCK_SKEW_MS`]
-    /// ahead of `now_ms`, both bounds inclusive.
+    /// [`Self::max_age_ms`] old and at most [`ALLOWED_CLOCK_SKEW_MS`] ahead of
+    /// `now_ms`, both bounds inclusive.
     #[must_use]
     pub fn is_fresh_at(&self, now_ms: u64) -> bool {
-        now_ms.saturating_sub(self.created_at_ms) <= PRESENCE_MAX_AGE_MS
+        now_ms.saturating_sub(self.created_at_ms) <= self.max_age_ms()
             && self.created_at_ms.saturating_sub(now_ms) <= ALLOWED_CLOCK_SKEW_MS
     }
 
@@ -203,8 +288,10 @@ impl PresenceStateUnsigned {
 }
 
 /// A presence state with its author device's Ed25519 signature under
-/// `SignatureDomain::PresenceState`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// `SignatureDomain::PresenceState`. The signature follows the state, so the
+/// state's extension region sits inside this body with its length prefix: one
+/// zero byte when it is empty.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedPresenceState {
     pub version: WireVersion,
     pub unsigned: PresenceStateUnsigned,
@@ -232,6 +319,11 @@ impl private::Sealed for PresenceStateUnsigned {}
 impl CanonicalBody for PresenceStateUnsigned {
     const BODY_NAME: &'static str = "presence-state-unsigned-v1";
     const MAX_BODY_BYTES: usize = PRESENCE_STATE_UNSIGNED_BYTES;
+    const MAX_EXTENSION_BYTES: usize = PRESENCE_STATE_EXTENSION_BYTES;
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         PresenceStateUnsigned::validate_shape(self)
@@ -272,6 +364,11 @@ pub enum PresenceStateShapeError {
     HiddenWithoutOffline,
     #[error("presence state creation time must be nonzero")]
     ZeroCreatedAt,
+    /// P-PRESENCE-SCALE D1.
+    #[error("presence state renewal must be above one minute and at most ten")]
+    InvalidRenewal,
+    #[error("presence state extension region is over its caps")]
+    ExtensionTooLarge,
     #[error("presence state device signature must not be zero")]
     ZeroSignature,
 }

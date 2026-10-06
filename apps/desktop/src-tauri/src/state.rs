@@ -139,6 +139,8 @@ mod scoped_dashboard;
 mod scoped_moderation;
 mod scoped_moderation_log;
 pub use scoped_moderation_log::ScopedModerationLogResponse;
+mod scoped_presence_scale;
+pub use scoped_presence_scale::ScopedSpaceMembersPageResponse;
 mod scoped_roles;
 mod scoped_space_settings;
 mod scoped_spaces;
@@ -638,6 +640,9 @@ pub enum DesktopStateError {
     PairingCodeTooLong,
     PairingUnavailable,
     PairingApproval,
+    /// P-DEVICE-CAP: the account already has its most devices; the joiner
+    /// was told so and stops.
+    PairingDeviceLimit,
     PairingInProgress,
     PairingNotActive,
     PairingStart,
@@ -2564,6 +2569,17 @@ impl DesktopState {
                 DesktopPairingNetworkError::Approval(AccountPairingApprovalError::RootUnlock(
                     error,
                 )) => device::map_root_unlock_error(error),
+                DesktopPairingNetworkError::Approval(AccountPairingApprovalError::Approval(
+                    error,
+                )) if matches!(
+                    *error,
+                    hub_app::PairingApprovalError::Authorization(
+                        hub_app::PairingRootAuthorizationError::DeviceLimitReached { .. }
+                    )
+                ) =>
+                {
+                    DesktopStateError::PairingDeviceLimit
+                }
                 _ => DesktopStateError::PairingApproval,
             }
         })?;

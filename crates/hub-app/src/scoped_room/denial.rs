@@ -302,6 +302,105 @@ impl ScopedRoomUseCases {
         )
     }
 
+    /// Cuts `subject_account_id`'s use of its latest statement-free loss
+    /// (P-SPACE-AUTHZ section 4, "cut [member]'s use of the change"): one
+    /// ordinary `REVOCATION_CUTOFF` of that loss in every channel this device
+    /// reads where the subject writes a lane the loss takes from and no
+    /// record of it is held yet, each stating the subject's lanes there as
+    /// this device's snapshot of the loss holds them. Where it lands, the
+    /// record decides whatever the subject's anchors say, so a modified
+    /// client citing governance from before the loss loses what the loss
+    /// took. Committed as one batch; returns the records, none when the
+    /// account has no such loss or nothing is left to cut. Each is judged as
+    /// it is signed ([`governance::sign`]): refused records are left out.
+    pub fn cut_member_use(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        subject_account_id: AccountId,
+        now_ms: u64,
+    ) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let author = self.local_account_authority(room_id)?;
+        let account_id = author.account_id();
+        let store = self.app.store();
+        let state = governance::state(&self.app, room_id)?;
+        authoring::require_space_member(&state, room_id, account_id)?;
+        let Some(loss_id) = state
+            .statement_free_losses_of(subject_account_id)
+            .into_iter()
+            .max_by_key(|loss_id| (state.created_at(*loss_id).unwrap_or(0), *loss_id))
+        else {
+            return Ok(Vec::new());
+        };
+        let taken = state.loss_incarnations(loss_id, subject_account_id);
+        let mut records: Vec<SignedRoomScopedOperation> = Vec::new();
+        let mut channels = Vec::new();
+        for channel_id in projection::known_channel_ids(&self.app, room_id)? {
+            if state.channel_lane_basis(channel_id, account_id).is_none()
+                || state
+                    .revocation_record(loss_id, channel_id, subject_account_id)
+                    .is_some()
+            {
+                continue;
+            }
+            let writes = index::channel_lanes(store, room_id, channel_id)?
+                .iter()
+                .any(|(account, membership)| {
+                    *account == subject_account_id && taken.contains(membership)
+                });
+            if !writes {
+                continue;
+            }
+            let action = RoomRevocationCutoffAction {
+                version: WireVersion::new(),
+                revocation_id: loss_id,
+                subject_account_id,
+                cutoffs: loss_cutoffs(
+                    store,
+                    &state,
+                    &records,
+                    channel_id,
+                    loss_id,
+                    subject_account_id,
+                )?,
+                ext: Default::default(),
+            };
+            let control = RoomScopedControlAction::revocation_cutoff(&action)?;
+            let channel = authoring::channel_scope(room_id, channel_id);
+            match governance::sign(
+                &self.app, device, channel, &author, &control, &records, now_ms,
+            ) {
+                Ok(record) => {
+                    records.push(record);
+                    channels.push(channel_id);
+                }
+                Err(ScopedRoomError::Rejected(_) | ScopedRoomError::Pending { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if records.is_empty() {
+            return Ok(Vec::new());
+        }
+        let cut: Vec<RoomOperationId> = records
+            .iter()
+            .map(|record| record.unsigned.operation_id)
+            .collect();
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, account_id), author);
+        let mut invalidations = vec![StateInvalidationScope::Space { room_id }];
+        invalidations.extend(channels.into_iter().map(|channel_id| {
+            StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id,
+            }
+        }));
+        self.commit_operations(room_id, records, Vec::new(), &authorities, invalidations)?;
+        Ok(cut)
+    }
+
     /// Lifts every effective ban of `subject_account_id` this device has
     /// admitted (`OBSERVED_UNBAN`, naming them in ascending id order). Needs
     /// `unban`; refused with [`ScopedRoomError::NotBanned`] when no ban of
@@ -321,7 +420,6 @@ impl ScopedRoomUseCases {
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
-        let store = self.app.store();
 
         let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
@@ -364,7 +462,7 @@ impl ScopedRoomUseCases {
         // channel is woken -- as for an unban admitted from elsewhere
         // (`admission`'s own invalidations).
         let mut invalidations = vec![StateInvalidationScope::Space { room_id }];
-        for channel_id in projection::known_channel_ids(store, room_id)? {
+        for channel_id in projection::known_channel_ids(&self.app, room_id)? {
             invalidations.push(StateInvalidationScope::SpaceChannel {
                 room_id,
                 channel_id,
@@ -413,7 +511,12 @@ impl ScopedRoomUseCases {
             cutoffs: BoundedVec::new(Vec::new())?,
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::denial(&action)?;
+        let mut control = RoomScopedControlAction::denial(&action)?;
+        // P-SPACE-AUTHZ decision D3: a leave states nothing in channels; the
+        // leaver's later operations anchor past it and lose everything.
+        if kind == RoomScopedDenialKind::MEMBER_LEFT {
+            control = control.statement_free();
+        }
         let denial = governance::sign(
             &self.app,
             device,
@@ -638,7 +741,7 @@ impl ScopedRoomUseCases {
         }
         let runtime = &self.app.scoped_room_runtime;
         let mut recorded = false;
-        for channel_id in projection::known_channel_ids(self.app.store(), room_id)? {
+        for channel_id in projection::known_channel_ids(&self.app, room_id)? {
             let channel = authoring::channel_scope(room_id, channel_id);
             if !runtime.caught_up(room_id, derive_room_scope_id(&channel)?) {
                 continue;
@@ -684,7 +787,6 @@ impl ScopedRoomUseCases {
     ) -> Result<(), ScopedRoomError> {
         let room_id = author.room_id();
         let account_id = author.account_id();
-        let store = self.app.store();
         let revocation_ids: BTreeSet<RoomOperationId> = revocations
             .iter()
             .map(|revocation| revocation.unsigned.operation_id)
@@ -694,7 +796,7 @@ impl ScopedRoomUseCases {
             .and_then(|revocation| revocation.unsigned.id_body.scope.channel_id)
         {
             Some(channel_id) => vec![channel_id],
-            None => projection::known_channel_ids(store, room_id)?,
+            None => projection::known_channel_ids(&self.app, room_id)?,
         };
         let before = governance::state_before_authored(&self.app, room_id)?;
         // ADR 0055 plan slice S41c: a deleted channel, and every channel of a

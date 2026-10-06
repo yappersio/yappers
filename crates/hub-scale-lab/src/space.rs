@@ -11,7 +11,7 @@
 //! imports everything the owner holds.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -22,8 +22,10 @@ use hub_core::{
     channel_publication::decode_scoped_channel_publication,
     ids::{RoomChannelId, RoomId, RoomOperationId},
     room_operation::RoomOperationKind,
-    room_scope::{derive_room_scope_generation_id, derive_room_scope_id},
+    room_scope::{RoomScopeKind, derive_room_scope_generation_id, derive_room_scope_id},
+    room_scoped_governance::decode_governance_record,
     room_scoped_operation::SignedRoomScopedOperation,
+    room_scoped_writer::{decode_room_scoped_writer_anchored, decode_room_scoped_writer_opened},
 };
 use hub_room::AcceptedRoomAccountAuthority;
 use hub_store::RoomScopedAdmissionObject;
@@ -322,21 +324,42 @@ fn published_object(
         .lab("read a channel object")
 }
 
-/// Admits `carried` into `app`, [`IMPORT_CHUNK`] at a time, in the order
-/// given; every operation must be admitted.
+/// Admits `carried` into `app` in the order given, [`IMPORT_CHUNK`] at a
+/// time and never two scope tiers in one import: an operation's anchor
+/// (P-SPACE-AUTHZ rule 1) names Space-scope heads the device must already
+/// hold, so a Space-scope record and the channel or lane operation anchored
+/// on it never share a batch. Every operation must be admitted.
 pub fn import(app: &Arc<HubApp>, room_id: RoomId, carried: Vec<Carried>) -> LabResult<()> {
+    let rooms = app.scoped_rooms();
     let mut carried = carried.into_iter().peekable();
-    while carried.peek().is_some() {
+    let mut pending = false;
+    while let Some((first, _)) = carried.peek() {
+        let tier = scope_tier(first);
         let mut operations = Vec::with_capacity(IMPORT_CHUNK);
         let mut objects = Vec::new();
-        for (operation, object) in carried.by_ref().take(IMPORT_CHUNK) {
+        while operations.len() < IMPORT_CHUNK
+            && let Some((operation, object)) =
+                carried.next_if(|(operation, _)| scope_tier(operation) == tier)
+        {
             operations.push(operation);
             objects.extend(object);
         }
-        let report = app
-            .scoped_rooms()
+        let report = rooms
             .import_operations(room_id, operations, objects)
             .lab("import operations")?;
+        if !report.rejected.is_empty() {
+            return Err(LabError::new(format!(
+                "an import rejected operations: {report:?}"
+            )));
+        }
+        pending = !report.pending.is_empty();
+    }
+    if pending {
+        // What an earlier batch left waiting is retried by every later
+        // import, an empty one included; nothing may still wait after it.
+        let report = rooms
+            .import_operations(room_id, Vec::new(), Vec::new())
+            .lab("retry pending operations")?;
         if !report.rejected.is_empty() || !report.pending.is_empty() {
             return Err(LabError::new(format!(
                 "an import did not admit everything: {report:?}"
@@ -346,8 +369,49 @@ pub fn import(app: &Arc<HubApp>, room_id: RoomId, carried: Vec<Carried>) -> LabR
     Ok(())
 }
 
+/// The order scope tiers are admitted in: the Space scope, then channel
+/// authority scopes, then writer lanes.
+fn scope_tier(operation: &SignedRoomScopedOperation) -> u8 {
+    let kind = operation.unsigned.id_body.scope.kind;
+    if kind == RoomScopeKind::SPACE_GOVERNANCE {
+        0
+    } else if kind == RoomScopeKind::CHANNEL_AUTHORITY {
+        1
+    } else {
+        2
+    }
+}
+
+/// The heads `operation`'s anchor names (P-SPACE-AUTHZ): an `OPENED` or
+/// `ANCHORED` writer-lane operation's, or a governance record's. Empty for
+/// any other operation.
+fn anchor_heads(operation: &SignedRoomScopedOperation) -> Vec<RoomOperationId> {
+    let kind = operation.unsigned.id_body.operation_kind;
+    let anchor = if kind == RoomOperationKind::WRITER_LANE_CONTROL {
+        match decode_room_scoped_writer_anchored(operation) {
+            Ok(action) => Some(action.anchor),
+            Err(_) => decode_room_scoped_writer_opened(operation)
+                .ok()
+                .and_then(|action| action.ext.anchor),
+        }
+    } else if kind == RoomOperationKind::GOVERNANCE {
+        decode_governance_record(operation)
+            .ok()
+            .and_then(|record| record.action.anchor().cloned())
+    } else {
+        None
+    };
+    anchor.map_or_else(Vec::new, |anchor| {
+        let mut heads = anchor.space.as_slice().to_vec();
+        heads.extend(anchor.channel.as_slice());
+        heads
+    })
+}
+
 /// `carried` ordered so each operation comes after every operation of the
-/// set it names as its predecessor or a causal parent.
+/// set it names as its predecessor, a causal parent or an anchor head, and,
+/// among those free to go, Space-scope operations first, then channel
+/// authority scopes, then writer lanes ([`scope_tier`]).
 #[must_use]
 pub fn causal_order(carried: Vec<Carried>) -> Vec<Carried> {
     let ids: BTreeSet<RoomOperationId> = carried
@@ -366,7 +430,8 @@ pub fn causal_order(carried: Vec<Carried>) -> Vec<Carried> {
             .iter()
             .copied()
             .chain(body.previous_operation_id)
-            .filter(|dependency| ids.contains(dependency))
+            .chain(anchor_heads(&item.0))
+            .filter(|dependency| *dependency != id && ids.contains(dependency))
             .collect();
         for dependency in &dependencies {
             dependents.entry(*dependency).or_default().push(id);
@@ -374,18 +439,23 @@ pub fn causal_order(carried: Vec<Carried>) -> Vec<Carried> {
         waiting.insert(id, dependencies.len());
         by_id.insert(id, item);
     }
-    let mut ready: VecDeque<RoomOperationId> = waiting
+    let tier = |id: &RoomOperationId, by_id: &BTreeMap<RoomOperationId, Carried>| {
+        by_id
+            .get(id)
+            .map_or(u8::MAX, |(operation, _)| scope_tier(operation))
+    };
+    let mut ready: BTreeSet<(u8, RoomOperationId)> = waiting
         .iter()
         .filter(|(_, count)| **count == 0)
-        .map(|(id, _)| *id)
+        .map(|(id, _)| (tier(id, &by_id), *id))
         .collect();
     let mut ordered = Vec::with_capacity(by_id.len());
-    while let Some(id) = ready.pop_front() {
+    while let Some((_, id)) = ready.pop_first() {
         for dependent in dependents.remove(&id).unwrap_or_default() {
             if let Some(count) = waiting.get_mut(&dependent) {
                 *count -= 1;
                 if *count == 0 {
-                    ready.push_back(dependent);
+                    ready.insert((tier(&dependent, &by_id), dependent));
                 }
             }
         }

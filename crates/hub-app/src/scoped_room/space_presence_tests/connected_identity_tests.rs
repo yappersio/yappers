@@ -80,7 +80,7 @@ async fn connected_identity_survives_presence_expiry_and_sharing_off_then_ends_w
     assert_eq!(identity.account_id, member.account_id());
     assert_eq!(identity.device_id, member.device.device_id());
     assert_eq!(identity.device_generation, member.device.generation());
-    tokio::time::sleep(Duration::from_millis(PRESENCE_EXPIRY_MS + 10)).await;
+    tokio::time::sleep(Duration::from_millis(EXPIRY_MS + 10)).await;
     assert!(!presence_of(&owner, room, member.account_id()).online);
     assert_eq!(
         identities().identities.len(),

@@ -202,16 +202,7 @@ fn a_store_past_the_old_count_caps_opens_and_evicts_only_the_cache() {
             eligible_after_ms: None,
             last_used_at_ms: 1,
         };
-        write
-            .open_table(schema::CONTENT_PINS)
-            .unwrap()
-            .insert(
-                content_id.as_bytes().as_slice(),
-                crate::pins::persistence::encode_pin(&record)
-                    .unwrap()
-                    .as_slice(),
-            )
-            .unwrap();
+        crate::pins::persistence::write_pin(&write, &record).unwrap();
         budget::seed_held_in_write(
             &write,
             PhysicalBlobKey::from_bytes(*hash.as_bytes()),

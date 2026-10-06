@@ -7792,15 +7792,18 @@ fn denials_and_records_bind_their_subject_membership_and_causal_past() {
             missing: vec![(space_scope(world.room), unarrived)],
         }
     );
-    let below_past = deny_third(
+    // P-SPACE-AUTHZ slice AZ0: a denial lists none of its subject's Space
+    // chains; each is cut at its top in the denial's causal past, so one
+    // stating nothing still keeps the join it follows.
+    let unlisted = deny_third(
         RoomScopedDenialKind::GRANT_REVOKED,
         Some(third_join_id),
         vec![],
         vec![third_join_id],
     );
     assert_eq!(
-        authorize_scoped_operation(&state, &below_past),
-        ScopedAuthorization::Reject(ScopedRejectReason::DenialCutoffBelowCausalPast)
+        authorize_scoped_operation(&state, &unlisted),
+        ScopedAuthorization::Admit
     );
     let foreign_leave = deny_third(
         RoomScopedDenialKind::MEMBER_LEFT,
@@ -14129,7 +14132,9 @@ fn device_losses_and_their_records_bind_their_account_device_and_causal_past() {
         );
     }
 
-    // The loss follows an invite of the device it cuts at 0.
+    // The loss follows an invite of the device and lists none of its chains:
+    // P-SPACE-AUTHZ slice AZ0 cuts the device's Space chain at its top in the
+    // loss's causal past, so the invite is kept and the loss admitted.
     let invite = invite_operation_by(
         &revoked,
         OWNER,
@@ -14143,7 +14148,7 @@ fn device_losses_and_their_records_bind_their_account_device_and_causal_past() {
         1_090,
     );
     let with_invite = reduce_scoped_space(world.room, &world.with(&[&invite])).unwrap();
-    let below = device_loss_operation(
+    let unlisted = device_loss_operation(
         &world.owner_key,
         OWNER,
         OWNER_MANIFEST,
@@ -14155,10 +14160,7 @@ fn device_losses_and_their_records_bind_their_account_device_and_causal_past() {
         vec![invite.unsigned.operation_id],
         1_100,
     );
-    assert_eq!(
-        judge(&with_invite, &below),
-        ScopedAuthorization::Reject(ScopedRejectReason::DenialCutoffBelowCausalPast)
-    );
+    assert_eq!(judge(&with_invite, &unlisted), ScopedAuthorization::Admit);
 
     // An account that never joined, and a member that holds no bit beyond
     // the default mask.

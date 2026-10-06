@@ -31,7 +31,7 @@ use hub_core::{
         derive_room_scoped_operation_id,
     },
     room_scoped_session::RoomScopedFrameKind,
-    room_scoped_writer::decode_room_scoped_writer_keys_sealed,
+    room_scoped_writer::decode_room_scoped_writer_keys_sealed_v2,
     wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy, VaultPassword};
@@ -2636,7 +2636,7 @@ fn keys_sealed_before_what_it_rests_on_is_pending() {
     let sealed_op = authoring::fetch_scope_operations(owner.app.store(), writer)
         .expect("read the owner's writer lane")
         .into_iter()
-        .find(|operation| decode_room_scoped_writer_keys_sealed(operation).is_ok())
+        .find(|operation| decode_room_scoped_writer_keys_sealed_v2(operation).is_ok())
         .expect("create_channel seals the owner's own epoch key in its lane");
     let sealed_operation_id = sealed_op.unsigned.operation_id;
 
@@ -2901,11 +2901,23 @@ fn channel_creation_announces_first_epoch_and_seals_it() {
         .first()
         .expect("the owner's own device must already hold a self-sealed epoch key grant")
         .grant;
-    assert_eq!(grant.unsigned.aad.epoch_id, epoch_id);
-    assert_eq!(
-        grant.unsigned.aad.target_device_id,
-        owner.device().device_id()
-    );
+    match grant {
+        index::SealedKeyGrant::V1(grant) => {
+            assert_eq!(grant.unsigned.aad.epoch_id, epoch_id);
+            assert_eq!(
+                grant.unsigned.aad.target_device_id,
+                owner.device().device_id()
+            );
+        }
+        index::SealedKeyGrant::V2 {
+            epoch_id: sealed_epoch,
+            device: sealed_device,
+            ..
+        } => {
+            assert_eq!(*sealed_epoch, epoch_id);
+            assert_eq!(sealed_device.device_id, owner.device().device_id());
+        }
+    }
 }
 
 #[test]
@@ -3412,11 +3424,11 @@ fn grant_channel_access_seals_the_members_device_in_the_same_batch() {
         .filter(|operation| !lane_before.contains(&operation.unsigned.operation_id))
         .collect();
     assert_eq!(sealed.len(), 1, "the grant's batch seals once: {sealed:?}");
-    let action = decode_room_scoped_writer_keys_sealed(sealed[0])
-        .expect("grant_channel_access seals a KEYS_SEALED for the new grant");
-    assert!(action.grants.as_slice().iter().any(|grant| {
-        grant.unsigned.aad.target_account_id == member_account
-            && grant.unsigned.aad.recipient_membership_operation_id == member_incarnation
+    let action = decode_room_scoped_writer_keys_sealed_v2(sealed[0])
+        .expect("grant_channel_access seals a KEYS_SEALED_V2 for the new grant");
+    assert!(action.groups.as_slice().iter().any(|group| {
+        group.target_account_id == member_account
+            && group.recipient_membership_operation_id == member_incarnation
     }));
     assert!(
         channel_ops(&owner.app, room_id, channel_id)

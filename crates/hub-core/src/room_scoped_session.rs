@@ -44,6 +44,15 @@
 //! holds. A decoded frame proves that its cards are well formed and belong
 //! to the topic, never that they are signed or from a member.
 //!
+//! P-PRESENCE-SCALE adds, on a Space's governance topic: presence states on
+//! the Space's own presence gossip tree (a push, an announcement, a graft and
+//! a prune, apart from the operation tree of the same topic), a paged
+//! presence request and its end, a presence query for named accounts and its
+//! answer, the channel a device views, and a request for the cards of named
+//! accounts newer than the asker holds; on a channel's topic, a request for
+//! its viewers and their answer, and a notice that an operation mentions the
+//! receiver. A decoded frame proves its shape alone.
+//!
 //! ADR 0055 plan slice S46g (the S46 design's section 6.1) adds the streaming
 //! topic pull: a request for one window of a topic's operations above the
 //! requester's chain tips -- its authority part, its writer lanes, both, or
@@ -69,24 +78,28 @@ use crate::{
     },
     content::{CONTENT_CONTAINER_PREFIX_BYTES, CONTENT_MAX_CIPHERTEXT_BYTES},
     governance::RootGovernanceEnvelope,
+    governance_checkpoint::SignedCheckpointAttestation,
     ids::{
-        AccountId, CiphertextBlobHash, ContentId, DeviceId, ManifestId, RoomId, RoomOperationId,
-        RoomScopeId,
+        AccountId, CiphertextBlobHash, ContentId, DeviceId, ManifestId, RoomChannelId, RoomId,
+        RoomOperationId, RoomScopeId,
     },
     limits::{
-        ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES, ROOM_SCOPED_JOIN_LINK_NOTE_BYTES,
-        ROOM_SCOPED_JOIN_LINK_NOTE_CHARS, ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS,
-        ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES, ROOM_SCOPED_SESSION_CONTROL_TTL_MS,
-        ROOM_SCOPED_SESSION_FRAME_BYTES, ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES,
-        ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS, ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND,
-        ROOM_SCOPED_SESSION_HEADS_PER_PAGE, ROOM_SCOPED_SESSION_HELLO_BYTES,
+        CHECKPOINT_ATTESTATIONS_KEPT, ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES,
+        ROOM_SCOPED_JOIN_LINK_NOTE_BYTES, ROOM_SCOPED_JOIN_LINK_NOTE_CHARS,
+        ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS, ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES,
+        ROOM_SCOPED_SESSION_CONTROL_TTL_MS, ROOM_SCOPED_SESSION_FRAME_BYTES,
+        ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES, ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS,
+        ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND, ROOM_SCOPED_SESSION_HEADS_PER_PAGE,
+        ROOM_SCOPED_SESSION_HELLO_BYTES, ROOM_SCOPED_SESSION_KEY_BUNDLE_FETCH_PARTS,
+        ROOM_SCOPED_SESSION_KEY_BUNDLE_PART_BYTES, ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED,
         ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES,
-        ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
-        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_PRESENCE_STATES,
+        ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS, ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS,
+        ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
+        ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS, ROOM_SCOPED_SESSION_PRESENCE_STATES,
         ROOM_SCOPED_SESSION_PROOF_BYTES, ROOM_SCOPED_SESSION_REQUESTED_SCOPES,
         ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS, ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW,
-        ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES, ROOM_SCOPED_SESSION_VOICE_STATES,
-        ROOM_SCOPED_SESSION_WANT_OPERATIONS,
+        ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES, ROOM_SCOPED_SESSION_VIEWERS,
+        ROOM_SCOPED_SESSION_VOICE_STATES, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     },
     manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
@@ -125,6 +138,15 @@ pub type RoomScopedWantOpsList = BoundedVec<RoomOperationId, ROOM_SCOPED_SESSION
 pub type RoomScopedAdmittedOpsList =
     BoundedVec<RoomOperationId, ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS>;
 pub type RoomScopedObjectFetchList = BoundedVec<ContentId, ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS>;
+/// P-KEY-BUNDLE: the part indexes one [`RoomScopedFrameKind::KeyBundleFetch`] asks for.
+pub type RoomScopedKeyBundleParts = BoundedVec<u16, ROOM_SCOPED_SESSION_KEY_BUNDLE_FETCH_PARTS>;
+/// P-KEY-BUNDLE: one key bundle part's bytes, as [`RoomScopedFrameKind::KeyBundlePart`] carries
+/// them.
+pub type RoomScopedKeyBundlePartBytes = BoundedBytes<ROOM_SCOPED_SESSION_KEY_BUNDLE_PART_BYTES>;
+/// P-SPACE-CHECKPOINTS section 6: the attestations one
+/// [`RoomScopedFrameKind::CheckpointAttestations`] carries.
+pub type RoomScopedCheckpointAttestations =
+    BoundedVec<SignedCheckpointAttestation, CHECKPOINT_ATTESTATIONS_KEPT>;
 /// One bounded page of the G11 peer account-authority exchange (see
 /// `AuthorityPage` on [`RoomScopedFrameKind`]).
 pub type RoomScopedAuthorityEnvelopes =
@@ -576,6 +598,50 @@ fn validate_presence_states(
     });
     if !ascending {
         return Err(RoomScopedSessionShapeError::InvalidPresenceStateOrder);
+    }
+    Ok(())
+}
+
+/// P-PRESENCE-SCALE D1: every pushed presence state must be well formed and
+/// belong to `topic`, its Space's governance topic, at a bounded round.
+fn validate_presence_push_entries(
+    topic: &RoomScopeId,
+    entries: &[RoomScopedPresencePushEntry],
+) -> Result<(), RoomScopedSessionShapeError> {
+    if entries.is_empty() {
+        return Err(RoomScopedSessionShapeError::EmptyPresenceStates);
+    }
+    for entry in entries {
+        validate_gossip_round(entry.round)?;
+        entry
+            .state
+            .validate_shape()
+            .map_err(|_| RoomScopedSessionShapeError::InvalidPresenceState)?;
+        let state_topic = entry
+            .state
+            .unsigned
+            .topic()
+            .map_err(|_| RoomScopedSessionShapeError::InvalidPresenceState)?;
+        if state_topic != *topic {
+            return Err(RoomScopedSessionShapeError::PresenceStateTopicMismatch);
+        }
+    }
+    Ok(())
+}
+
+/// P-PRESENCE-SCALE: a list of accounts runs strictly ascending, without a
+/// zero id, and is empty only when `allow_empty`.
+fn validate_account_list(
+    accounts: &[AccountId],
+    allow_empty: bool,
+) -> Result<(), RoomScopedSessionShapeError> {
+    if accounts.is_empty() && !allow_empty {
+        return Err(RoomScopedSessionShapeError::EmptySelector);
+    }
+    if accounts.iter().any(|account| all_zero(account.as_bytes()))
+        || accounts.windows(2).any(|pair| pair[0] >= pair[1])
+    {
+        return Err(RoomScopedSessionShapeError::InvalidSelector);
     }
     Ok(())
 }
@@ -1055,6 +1121,44 @@ pub type RoomScopedPresenceStates =
 pub type RoomScopedMemberProfileCards =
     BoundedVec<RoomMemberProfileCard, ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS>;
 
+/// P-PRESENCE-SCALE D1: one eagerly pushed presence state and the delivery
+/// round its sender pushes it at, one entry of a
+/// [`RoomScopedFrameKind::PresencePush`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedPresencePushEntry {
+    pub round: u16,
+    pub state: SignedPresenceState,
+}
+
+/// P-PRESENCE-SCALE D1: the states one [`RoomScopedFrameKind::PresencePush`]
+/// carries.
+pub type RoomScopedPresencePushEntries =
+    BoundedVec<RoomScopedPresencePushEntry, ROOM_SCOPED_SESSION_PRESENCE_STATES>;
+/// P-PRESENCE-SCALE D1: the accounts one [`RoomScopedFrameKind::PresenceQuery`]
+/// names, or its answer shows online.
+pub type RoomScopedPresenceQueryAccounts =
+    BoundedVec<AccountId, ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS>;
+/// P-PRESENCE-SCALE D2: the accounts one [`RoomScopedFrameKind::Viewers`]
+/// names.
+pub type RoomScopedViewers = BoundedVec<AccountId, ROOM_SCOPED_SESSION_VIEWERS>;
+/// P-ATTACHMENT-SWARM: the attachment content ids one
+/// [`RoomScopedFrameKind::ObjectHave`] names.
+pub type RoomScopedObjectHaves = BoundedVec<ContentId, ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS>;
+
+/// P-PRESENCE-SCALE section 3: one account whose card a
+/// [`RoomScopedFrameKind::MemberCardsRequest`] asks for, and the profile
+/// revision of the card the asker holds, 0 for none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RoomScopedWantedCard {
+    pub account_id: AccountId,
+    pub held_revision: u64,
+}
+
+/// P-PRESENCE-SCALE section 3: the cards one
+/// [`RoomScopedFrameKind::MemberCardsRequest`] asks for.
+pub type RoomScopedWantedCards =
+    BoundedVec<RoomScopedWantedCard, ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED>;
+
 /// ADR 0055 plan slice M11b: what a [`RoomScopedFrameKind::HeadsDigest`]
 /// carries; see [`derive_room_scoped_heads_digest`] for what it covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1477,10 +1581,13 @@ pub enum RoomScopedFrameKind {
     },
     /// Asks the receiver for the presence states it currently holds for the
     /// Space `topic` names, and with `with_last_seen` also for its last-seen
-    /// evidence, as a device whose presence book is cold does.
+    /// evidence, as a device whose presence book is cold does: one page of
+    /// them, of the accounts after `after` (P-PRESENCE-SCALE). The answer's
+    /// states come in `PresenceState` frames, then a `PresenceRequestEnd`.
     PresenceRequest {
         topic: RoomScopeId,
         with_last_seen: bool,
+        after: Option<AccountId>,
     },
     /// Plan slice S44a (ADR 0055 owner decision 82): one device-signed typing
     /// signal on its text channel's topic. A device sends it only to peers
@@ -1506,11 +1613,8 @@ pub enum RoomScopedFrameKind {
         topic: RoomScopeId,
         cards: RoomScopedMemberProfileCards,
     },
-    /// Asks the receiver for the member profile cards it holds for the Space
-    /// `topic` names, as a device missing some of them does.
-    MemberProfilesRequest {
-        topic: RoomScopeId,
-    },
+    // 32 named the whole-Space card request, gone with P-PRESENCE-SCALE;
+    // never reuse it.
     /// ADR 0055 plan slice S46g (the S46 design's section 6.1): asks for one
     /// window of the topic the pull names -- see [`RoomScopedTopicPull`].
     /// The operations answering it travel in `OpsPush` frames, then one
@@ -1528,6 +1632,125 @@ pub enum RoomScopedFrameKind {
     /// responder does not know, as HTTP answers 501. The session goes on.
     Unsupported {
         kind: u16,
+    },
+    /// P-PRESENCE-SCALE D1: an eager push along the Space's presence gossip
+    /// tree, apart from its operation tree: 1 to 32 device-signed presence
+    /// states of the Space `topic` names, each with its delivery round. A
+    /// device forwards a state only after verifying and admitting it;
+    /// nothing here shows either.
+    PresencePush {
+        topic: RoomScopeId,
+        entries: RoomScopedPresencePushEntries,
+    },
+    /// A lazy push along the presence tree: 1 to 256 strictly ascending
+    /// presence gossip ids (`presence_state::derive_presence_gossip_id`),
+    /// each with the round its announcer would push it at.
+    PresenceIHave {
+        topic: RoomScopeId,
+        announcements: RoomScopedGossipAnnouncements,
+    },
+    /// Asks the receiver to push the presence tree eagerly to the sender
+    /// from now on and, naming a state, to push that one.
+    PresenceGraft {
+        topic: RoomScopeId,
+        state_id: Option<RoomOperationId>,
+        round: u16,
+    },
+    /// Asks the receiver to only announce the presence tree to the sender
+    /// from now on.
+    PresencePrune {
+        topic: RoomScopeId,
+    },
+    /// Ends the answer to one `PresenceRequest`: `next` names the account
+    /// the next page starts after, `None` when nothing remains.
+    PresenceRequestEnd {
+        topic: RoomScopeId,
+        next: Option<AccountId>,
+    },
+    /// P-PRESENCE-SCALE D1: asks the receiver, a device that holds the
+    /// Space's presence book, which of 1 to 64 strictly ascending accounts
+    /// are online, and how many members are.
+    PresenceQuery {
+        topic: RoomScopeId,
+        accounts: RoomScopedPresenceQueryAccounts,
+    },
+    /// The answer to one `PresenceQuery`: the asked accounts that are
+    /// online, strictly ascending, and how many members are online in all,
+    /// at least as many. Unsigned: only the session's own peer is believed.
+    PresenceQueryAnswer {
+        topic: RoomScopeId,
+        online_count: u32,
+        online: RoomScopedPresenceQueryAccounts,
+    },
+    /// P-PRESENCE-SCALE D2: the channel of the Space `topic` names that the
+    /// sender's device views now, `None` for none. Unsigned and never
+    /// forwarded: it speaks for the session's own peer alone.
+    Viewing {
+        topic: RoomScopeId,
+        channel: Option<RoomChannelId>,
+    },
+    /// Asks the receiver which accounts it knows to view the channel `topic`
+    /// names.
+    ViewersQuery {
+        topic: RoomScopeId,
+    },
+    /// The answer to one `ViewersQuery`: 0 to 16 strictly ascending
+    /// accounts the receiver knows to view the channel.
+    Viewers {
+        topic: RoomScopeId,
+        viewers: RoomScopedViewers,
+    },
+    /// P-PRESENCE-SCALE section 3: asks the receiver for the cards of 1 to
+    /// 64 strictly ascending accounts of the Space `topic` names, each newer
+    /// than the profile revision the asker holds. The answer comes in
+    /// `MemberProfiles` frames, and leaves out what it holds no newer card
+    /// of.
+    MemberCardsRequest {
+        topic: RoomScopeId,
+        wanted: RoomScopedWantedCards,
+    },
+    /// P-PRESENCE-SCALE D4: the operation `operation_id`, in the channel
+    /// `topic` names, mentions the receiver's account. A notice: the
+    /// receiver notifies only once it holds the operation and the mention
+    /// holds there.
+    MentionNotice {
+        topic: RoomScopeId,
+        operation_id: RoomOperationId,
+    },
+    /// P-ATTACHMENT-SWARM: the sender's device holds the ciphertext of the
+    /// attachments `objects` names -- 1 to 16 strictly ascending nonzero
+    /// content ids -- in the channel `topic` names, and may serve them. A
+    /// notice, sent only to peers that read the channel and never forwarded:
+    /// it speaks for the session's own peer alone, and a permit request still
+    /// decides whether that peer serves.
+    ObjectHave {
+        topic: RoomScopeId,
+        objects: RoomScopedObjectHaves,
+    },
+    /// P-KEY-BUNDLE: asks for parts of the key bundle `hash` names -- 0 its
+    /// header, `i + 1` its chunk `i` -- from a peer that holds it as its
+    /// sealer or a custodian. Any member may be served: every part is
+    /// ciphertext to its devices, checked against the epoch's announcement.
+    KeyBundleFetch {
+        hash: [u8; 32],
+        parts: RoomScopedKeyBundleParts,
+    },
+    /// P-KEY-BUNDLE: one part of the key bundle `hash` names, as held, in
+    /// answer to a [`Self::KeyBundleFetch`]; a part not held is not sent.
+    KeyBundlePart {
+        hash: [u8; 32],
+        index: u16,
+        bytes: RoomScopedKeyBundlePartBytes,
+    },
+    /// P-SPACE-CHECKPOINTS section 6: 1 to 8 device-signed attestations of
+    /// governance checkpoints of the Space `topic` names, strictly ascending
+    /// by (checkpoint, account, device). A notice, sent by the devices first
+    /// in rank to their session peers; a receiver keeps one only after
+    /// checking its signature, its author's standing and the checkpoint's
+    /// verdict.
+    CheckpointAttestations {
+        topic: RoomScopeId,
+        attestations: RoomScopedCheckpointAttestations,
     },
     /// A tag this build does not know. Only decoding produces it, and the
     /// codec reports such a frame as `CanonicalWireError::Unknown` without
@@ -1799,7 +2022,14 @@ impl RoomScopedFrameKind {
             Self::PresenceRequest {
                 topic,
                 with_last_seen: _,
-            } => validate_gossip_topic(topic),
+                after,
+            } => {
+                validate_gossip_topic(topic)?;
+                if after.is_some_and(|after| all_zero(after.as_bytes())) {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                Ok(())
+            }
             Self::Typing { topic, signal } => {
                 validate_gossip_topic(topic)?;
                 validate_typing_signal(topic, signal)
@@ -1809,7 +2039,6 @@ impl RoomScopedFrameKind {
                 validate_gossip_topic(topic)?;
                 validate_member_profile_cards(topic, cards.as_slice())
             }
-            Self::MemberProfilesRequest { topic } => validate_gossip_topic(topic),
             Self::TopicPull(pull) => pull.validate_shape(),
             Self::TopicPullEnd {
                 topic,
@@ -1825,6 +2054,141 @@ impl RoomScopedFrameKind {
             Self::Unsupported { kind } => {
                 if *kind == 0 {
                     return Err(RoomScopedSessionShapeError::InvalidUnsupportedKind);
+                }
+                Ok(())
+            }
+            Self::PresencePush { topic, entries } => {
+                validate_gossip_topic(topic)?;
+                validate_presence_push_entries(topic, entries.as_slice())
+            }
+            Self::PresenceIHave {
+                topic,
+                announcements,
+            } => {
+                validate_gossip_topic(topic)?;
+                validate_gossip_announcements(announcements.as_slice())
+            }
+            Self::PresenceGraft {
+                topic,
+                state_id,
+                round,
+            } => {
+                validate_gossip_topic(topic)?;
+                if state_id.is_some_and(|id| all_zero(id.as_bytes())) {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                validate_gossip_round(*round)
+            }
+            Self::PresencePrune { topic } | Self::ViewersQuery { topic } => {
+                validate_gossip_topic(topic)
+            }
+            Self::PresenceRequestEnd { topic, next } => {
+                validate_gossip_topic(topic)?;
+                if next.is_some_and(|next| all_zero(next.as_bytes())) {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                Ok(())
+            }
+            Self::PresenceQuery { topic, accounts } => {
+                validate_gossip_topic(topic)?;
+                validate_account_list(accounts.as_slice(), false)
+            }
+            Self::PresenceQueryAnswer {
+                topic,
+                online_count,
+                online,
+            } => {
+                validate_gossip_topic(topic)?;
+                validate_account_list(online.as_slice(), true)?;
+                if usize::try_from(*online_count).is_ok_and(|count| count < online.len()) {
+                    return Err(RoomScopedSessionShapeError::InvalidPresenceQueryAnswer);
+                }
+                Ok(())
+            }
+            Self::Viewing { topic, channel } => {
+                validate_gossip_topic(topic)?;
+                if channel.is_some_and(|channel| all_zero(channel.as_bytes())) {
+                    return Err(RoomScopedSessionShapeError::InvalidViewingChannel);
+                }
+                Ok(())
+            }
+            Self::Viewers { topic, viewers } => {
+                validate_gossip_topic(topic)?;
+                validate_account_list(viewers.as_slice(), true)
+            }
+            Self::MemberCardsRequest { topic, wanted } => {
+                validate_gossip_topic(topic)?;
+                let accounts: Vec<AccountId> = wanted
+                    .as_slice()
+                    .iter()
+                    .map(|wanted| wanted.account_id)
+                    .collect();
+                validate_account_list(&accounts, false)
+            }
+            Self::MentionNotice {
+                topic,
+                operation_id,
+            } => {
+                validate_gossip_topic(topic)?;
+                if all_zero(operation_id.as_bytes()) {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                Ok(())
+            }
+            Self::ObjectHave { topic, objects } => {
+                validate_gossip_topic(topic)?;
+                let objects = objects.as_slice();
+                if objects.is_empty() {
+                    return Err(RoomScopedSessionShapeError::EmptySelector);
+                }
+                if objects.iter().any(|object| all_zero(object.as_bytes()))
+                    || objects.windows(2).any(|pair| pair[0] >= pair[1])
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                Ok(())
+            }
+            Self::KeyBundleFetch { hash, parts } => {
+                let parts = parts.as_slice();
+                if all_zero(hash) || parts.is_empty() {
+                    return Err(RoomScopedSessionShapeError::EmptySelector);
+                }
+                if parts.windows(2).any(|pair| pair[0] >= pair[1]) {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                Ok(())
+            }
+            Self::KeyBundlePart { hash, bytes, .. } => {
+                if all_zero(hash) || bytes.is_empty() {
+                    return Err(RoomScopedSessionShapeError::EmptySelector);
+                }
+                Ok(())
+            }
+            Self::CheckpointAttestations {
+                topic,
+                attestations,
+            } => {
+                validate_gossip_topic(topic)?;
+                let attestations = attestations.as_slice();
+                if attestations.is_empty() {
+                    return Err(RoomScopedSessionShapeError::EmptySelector);
+                }
+                let order = |attestation: &SignedCheckpointAttestation| {
+                    let unsigned = attestation.unsigned;
+                    (
+                        unsigned.checkpoint_operation_id,
+                        unsigned.account_id,
+                        unsigned.device_id,
+                    )
+                };
+                if attestations
+                    .iter()
+                    .any(|attestation| attestation.validate_shape().is_err())
+                    || attestations
+                        .windows(2)
+                        .any(|pair| order(&pair[0]) >= order(&pair[1]))
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
                 }
                 Ok(())
             }
@@ -2084,11 +2448,12 @@ impl Serialize for RoomScopedFrameKind {
             Self::PresenceRequest {
                 topic,
                 with_last_seen,
+                after,
             } => {
                 tuple.serialize_element(&28_u16)?;
                 tuple.serialize_element(topic)?;
                 tuple.serialize_element(with_last_seen)?;
-                tuple.serialize_element(&())?;
+                tuple.serialize_element(after)?;
                 tuple.serialize_element(&())?;
             }
             Self::Typing { topic, signal } => {
@@ -2109,13 +2474,6 @@ impl Serialize for RoomScopedFrameKind {
                 tuple.serialize_element(&31_u16)?;
                 tuple.serialize_element(topic)?;
                 tuple.serialize_element(cards)?;
-                tuple.serialize_element(&())?;
-                tuple.serialize_element(&())?;
-            }
-            Self::MemberProfilesRequest { topic } => {
-                tuple.serialize_element(&32_u16)?;
-                tuple.serialize_element(topic)?;
-                tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
             }
@@ -2141,6 +2499,135 @@ impl Serialize for RoomScopedFrameKind {
                 tuple.serialize_element(&35_u16)?;
                 tuple.serialize_element(kind)?;
                 tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::PresencePush { topic, entries } => {
+                tuple.serialize_element(&36_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(entries)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::PresenceIHave {
+                topic,
+                announcements,
+            } => {
+                tuple.serialize_element(&37_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(announcements)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::PresenceGraft {
+                topic,
+                state_id,
+                round,
+            } => {
+                tuple.serialize_element(&38_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(state_id)?;
+                tuple.serialize_element(round)?;
+                tuple.serialize_element(&())?;
+            }
+            Self::PresencePrune { topic } => {
+                tuple.serialize_element(&39_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::PresenceRequestEnd { topic, next } => {
+                tuple.serialize_element(&40_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(next)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::PresenceQuery { topic, accounts } => {
+                tuple.serialize_element(&41_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(accounts)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::PresenceQueryAnswer {
+                topic,
+                online_count,
+                online,
+            } => {
+                tuple.serialize_element(&42_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(online_count)?;
+                tuple.serialize_element(online)?;
+                tuple.serialize_element(&())?;
+            }
+            Self::Viewing { topic, channel } => {
+                tuple.serialize_element(&43_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(channel)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::ViewersQuery { topic } => {
+                tuple.serialize_element(&44_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::Viewers { topic, viewers } => {
+                tuple.serialize_element(&45_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(viewers)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::MemberCardsRequest { topic, wanted } => {
+                tuple.serialize_element(&46_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(wanted)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::MentionNotice {
+                topic,
+                operation_id,
+            } => {
+                tuple.serialize_element(&47_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(operation_id)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::ObjectHave { topic, objects } => {
+                tuple.serialize_element(&48_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(objects)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::KeyBundleFetch { hash, parts } => {
+                tuple.serialize_element(&49_u16)?;
+                tuple.serialize_element(hash)?;
+                tuple.serialize_element(parts)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::KeyBundlePart { hash, index, bytes } => {
+                tuple.serialize_element(&50_u16)?;
+                tuple.serialize_element(hash)?;
+                tuple.serialize_element(index)?;
+                tuple.serialize_element(bytes)?;
+                tuple.serialize_element(&())?;
+            }
+            Self::CheckpointAttestations {
+                topic,
+                attestations,
+            } => {
+                tuple.serialize_element(&51_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(attestations)?;
                 tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
             }
@@ -2629,8 +3116,8 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                         let with_last_seen = sequence
                             .next_element()?
                             .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        sequence
-                            .next_element::<()>()?
+                        let after = sequence
+                            .next_element()?
                             .ok_or_else(|| de::Error::invalid_length(3, &self))?;
                         sequence
                             .next_element::<()>()?
@@ -2638,6 +3125,7 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                         RoomScopedFrameKind::PresenceRequest {
                             topic,
                             with_last_seen,
+                            after,
                         }
                     }
                     29 => {
@@ -2677,17 +3165,6 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                             .next_element::<()>()?
                             .ok_or_else(|| de::Error::invalid_length(4, &self))?;
                         RoomScopedFrameKind::MemberProfiles { topic, cards }
-                    }
-                    32 => {
-                        let topic = sequence
-                            .next_element()?
-                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                        for index in 2..=4 {
-                            sequence
-                                .next_element::<()>()?
-                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
-                        }
-                        RoomScopedFrameKind::MemberProfilesRequest { topic }
                     }
                     33 => {
                         let pull = sequence
@@ -2729,6 +3206,244 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                                 .ok_or_else(|| de::Error::invalid_length(index, &self))?;
                         }
                         RoomScopedFrameKind::Unsupported { kind }
+                    }
+                    36 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let entries = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        for index in 3..=4 {
+                            sequence
+                                .next_element::<()>()?
+                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                        }
+                        RoomScopedFrameKind::PresencePush { topic, entries }
+                    }
+                    37 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let announcements = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        for index in 3..=4 {
+                            sequence
+                                .next_element::<()>()?
+                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                        }
+                        RoomScopedFrameKind::PresenceIHave {
+                            topic,
+                            announcements,
+                        }
+                    }
+                    38 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let state_id = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        let round = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::PresenceGraft {
+                            topic,
+                            state_id,
+                            round,
+                        }
+                    }
+                    39 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        for index in 2..=4 {
+                            sequence
+                                .next_element::<()>()?
+                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                        }
+                        RoomScopedFrameKind::PresencePrune { topic }
+                    }
+                    40 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let next = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        for index in 3..=4 {
+                            sequence
+                                .next_element::<()>()?
+                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                        }
+                        RoomScopedFrameKind::PresenceRequestEnd { topic, next }
+                    }
+                    41 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let accounts = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        for index in 3..=4 {
+                            sequence
+                                .next_element::<()>()?
+                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                        }
+                        RoomScopedFrameKind::PresenceQuery { topic, accounts }
+                    }
+                    42 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let online_count = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        let online = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::PresenceQueryAnswer {
+                            topic,
+                            online_count,
+                            online,
+                        }
+                    }
+                    43 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let channel = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        for index in 3..=4 {
+                            sequence
+                                .next_element::<()>()?
+                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                        }
+                        RoomScopedFrameKind::Viewing { topic, channel }
+                    }
+                    44 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        for index in 2..=4 {
+                            sequence
+                                .next_element::<()>()?
+                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                        }
+                        RoomScopedFrameKind::ViewersQuery { topic }
+                    }
+                    45 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let viewers = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        for index in 3..=4 {
+                            sequence
+                                .next_element::<()>()?
+                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                        }
+                        RoomScopedFrameKind::Viewers { topic, viewers }
+                    }
+                    46 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let wanted = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        for index in 3..=4 {
+                            sequence
+                                .next_element::<()>()?
+                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                        }
+                        RoomScopedFrameKind::MemberCardsRequest { topic, wanted }
+                    }
+                    47 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let operation_id = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        for index in 3..=4 {
+                            sequence
+                                .next_element::<()>()?
+                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                        }
+                        RoomScopedFrameKind::MentionNotice {
+                            topic,
+                            operation_id,
+                        }
+                    }
+                    48 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let objects = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        for index in 3..=4 {
+                            sequence
+                                .next_element::<()>()?
+                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                        }
+                        RoomScopedFrameKind::ObjectHave { topic, objects }
+                    }
+                    49 => {
+                        let hash = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let parts = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        for index in 3..=4 {
+                            sequence
+                                .next_element::<()>()?
+                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                        }
+                        RoomScopedFrameKind::KeyBundleFetch { hash, parts }
+                    }
+                    50 => {
+                        let hash = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let index = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        let bytes = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::KeyBundlePart { hash, index, bytes }
+                    }
+                    51 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let attestations = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        for index in 3..=4 {
+                            sequence
+                                .next_element::<()>()?
+                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                        }
+                        RoomScopedFrameKind::CheckpointAttestations {
+                            topic,
+                            attestations,
+                        }
                     }
                     // Not this build's to read past: the frame stops here,
                     // and the codec reports it unknown.
@@ -2971,6 +3686,10 @@ pub enum RoomScopedSessionShapeError {
     MemberProfileCardTopicMismatch,
     #[error("room scoped member profile cards must be strictly ascending by account")]
     InvalidMemberProfileCardOrder,
+    #[error("room scoped presence query answer counts fewer online members than it names")]
+    InvalidPresenceQueryAnswer,
+    #[error("room scoped viewing notice names a zero channel")]
+    InvalidViewingChannel,
     #[error("room scoped topic pull part code is unknown")]
     UnknownTopicPullPart,
     #[error("room scoped topic pull window must be 1 to 256 operations")]

@@ -36,7 +36,7 @@ vi.mock("../../bridge/scopedSpacesBridge", () => ({
   scopedCreateSpace: vi.fn(),
   scopedSpaceChannels: vi.fn(),
   scopedCreateChannel: vi.fn(),
-  scopedSpaceMembers: vi.fn(),
+  scopedSpaceMembersPage: vi.fn(),
 }));
 
 const SPACE_ID = "a".repeat(64);
@@ -178,6 +178,7 @@ describe("createScopedSpaceAction", () => {
           channelCount: 0,
           avatar: null,
           archived: false,
+          updateRequired: false,
         },
       ],
       syncing: [],

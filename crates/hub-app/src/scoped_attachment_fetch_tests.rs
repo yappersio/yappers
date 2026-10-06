@@ -953,6 +953,512 @@ async fn member_fetches_reseeded_attachment_from_non_friend_after_author_goes_of
     with_timeout(relay.mailbox_endpoint.close()).await;
 }
 
+/// P-ATTACHMENT-SWARM, the announced-first variant of the targeted-dial
+/// test: B fetches the author A's attachment and, resharing, announces its
+/// copy to C over their session; C, connected to both, takes the attachment
+/// from B rather than from its author.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn member_fetches_from_a_peer_that_announced_the_attachment_before_its_author() {
+    let author = with_timeout(spawn_real_iroh_owner(0xF7)).await;
+    let relay = with_timeout(spawn_real_iroh_owner(0xF8)).await;
+    let fetcher = with_timeout(spawn_real_iroh_member_with_fanout(
+        "announced-c",
+        accept_only_fanout(),
+    ))
+    .await;
+    let relay_sessions = spawn_owner_scoped_runtime(&relay, accept_only_fanout());
+    // All authored offsets must precede wall time: serving leases use real
+    // time and rightly reject a future local ledger timestamp.
+    let base_ms = test_now_ms().saturating_sub(1_000);
+    let room_id = author
+        .app
+        .scoped_rooms()
+        .create_space(&author.device, "Announced", base_ms)
+        .unwrap()
+        .room_id;
+    let channel_id = author
+        .app
+        .scoped_rooms()
+        .create_channel(&author.device, room_id, "files", base_ms + 10)
+        .unwrap();
+    let relay_join = bootstrap_member_account(
+        &author,
+        &relay.app,
+        &relay.device,
+        relay.account_id,
+        room_id,
+        base_ms + 20,
+    );
+    relay.app.scoped_rooms().register_account_authority(
+        fetcher
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    fetcher.app.scoped_rooms().register_account_authority(
+        relay
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    let fetcher_join = bootstrap_mutual_membership(&author, &fetcher, room_id, base_ms + 100);
+    for (account_id, membership_operation_id, now_ms) in [
+        (
+            relay.account_id,
+            relay_join.unsigned.operation_id,
+            base_ms + 200,
+        ),
+        (
+            fetcher.account_id,
+            fetcher_join.unsigned.operation_id,
+            base_ms + 210,
+        ),
+    ] {
+        author
+            .app
+            .scoped_rooms()
+            .grant_channel_access(
+                &author.device,
+                room_id,
+                channel_id,
+                RoomChannelAccessGrantee::Member {
+                    account_id,
+                    membership_operation_id,
+                },
+                RoomChannelAccessMode::READ_WRITE,
+                now_ms,
+            )
+            .unwrap();
+    }
+    author
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(&author.device, room_id, channel_id, base_ms + 220)
+        .unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let bytes: Vec<_> = (0..9_000_u32).map(|index| (index % 251) as u8).collect();
+    let sent = with_timeout(author.app.scoped_rooms().send_with_attachments(
+        &author.device,
+        &author.blobs,
+        room_id,
+        channel_id,
+        "reseed this file",
+        vec![outgoing_attachment(
+            source.path(),
+            "reseed.bin",
+            "application/octet-stream",
+            &bytes,
+        )],
+        author.staging_dir.path(),
+        base_ms + 230,
+    ))
+    .await
+    .unwrap();
+    let reference = message_attachment(
+        &author.app,
+        &author.device,
+        room_id,
+        channel_id,
+        sent.operation_id,
+    )
+    .unwrap();
+    let dialer = IrohScopedDialer::new(author.server.endpoint().clone());
+    let link = with_timeout(dialer.dial(relay.server.endpoint().addr(), ALPN_ROOM_SCOPED_SESSION))
+        .await
+        .unwrap();
+    let session = with_timeout(scoped_session_initiate(
+        &author.app,
+        link.clone(),
+        room_id,
+        &author.device,
+        test_now_ms(),
+    ))
+    .await
+    .unwrap();
+    let author_relay = with_timeout(establish_and_join_scoped_session(
+        Arc::clone(&author.app),
+        link,
+        session,
+        Arc::clone(&author.device),
+        None,
+        test_now_ms(),
+    ))
+    .await
+    .unwrap();
+    with_timeout(wait_for_connected_peer(
+        &relay_sessions,
+        room_id,
+        author.account_id,
+    ))
+    .await;
+    let author_fetcher =
+        establish_real_scoped_session(&author, &fetcher, room_id, test_now_ms()).await;
+    with_timeout(wait_for(|| {
+        [&relay.app, &fetcher.app]
+            .into_iter()
+            .zip([&relay.device, &fetcher.device])
+            .all(|(app, device)| {
+                message_attachment(app, device, room_id, channel_id, sent.operation_id).is_some_and(
+                    |reference| reference.state == ScopedAttachmentState::NotDownloaded,
+                )
+            })
+    }))
+    .await;
+    let current = relay.app.store().content_resource_policy().get().unwrap();
+    let mut policy = current.policy;
+    policy.enabled = true;
+    policy.paused = false;
+    crate::replace_content_resource_policy(&relay.app, current.revision, policy).unwrap();
+    let relay_fetcher =
+        establish_real_scoped_session(&relay, &fetcher, room_id, test_now_ms()).await;
+    let relay_guards = ScopedAttachmentFetchGuards::default();
+    let downloaded = with_timeout(fetch_scoped_attachment_ciphertext(
+        Arc::clone(&relay.app),
+        relay.server.endpoint(),
+        &relay.blobs,
+        &relay_sessions,
+        &relay_guards,
+        &relay.device,
+        room_id,
+        channel_id,
+        sent.operation_id,
+        reference.origin_operation_id,
+        &crate::AttachmentFetchIntent::manual(crate::AttachmentFetchMetadata::from(&reference)),
+    ))
+    .await
+    .expect("B fetches the author's ciphertext");
+    assert_eq!(downloaded.provider_account_id, Some(author.account_id));
+    let owners = relay
+        .app
+        .store()
+        .physical_blobs()
+        .owners(
+            hub_store::PhysicalBlobKey::from_bytes(*reference.ciphertext_blob_hash.as_bytes()),
+            hub_store::MAX_PHYSICAL_BLOB_OWNERS,
+        )
+        .unwrap();
+    assert!(owners.iter().any(|owner| matches!(owner.kind, hub_store::PhysicalBlobOwnerKind::ScopedAttachmentCopy(id) if id == reference.content_id)));
+    // B's notice reaches C within its batch: C now asks B first, although
+    // the author is connected too.
+    with_timeout(wait_for(|| {
+        fetcher
+            .app
+            .scoped_rooms()
+            .announced_attachment_holders(room_id, reference.content_id)
+            .contains(&relay.account_id)
+    }))
+    .await;
+    let fetched = with_timeout(fetch_scoped_attachment_ciphertext(
+        Arc::clone(&fetcher.app),
+        &fetcher.endpoint,
+        &fetcher.blobs,
+        &fetcher.sessions,
+        &ScopedAttachmentFetchGuards::default(),
+        &fetcher.device,
+        room_id,
+        channel_id,
+        sent.operation_id,
+        reference.origin_operation_id,
+        &crate::AttachmentFetchIntent::manual(crate::AttachmentFetchMetadata::from(&reference)),
+    ))
+    .await
+    .expect("C fetches the copy B announced");
+    assert_eq!(fetched.provider_account_id, Some(relay.account_id));
+    let export = tempfile::tempdir().unwrap();
+    let destination = export.path().join("announced.bin");
+    with_timeout(fetcher.app.scoped_rooms().export_scoped_attachment(
+        &fetcher.device,
+        &fetcher.blobs,
+        room_id,
+        channel_id,
+        reference.origin_operation_id,
+        &destination,
+    ))
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read(destination).unwrap(), bytes);
+    let _ = relay_fetcher.stop().await;
+    let _ = author_relay.stop().await;
+    let _ = author_fetcher.stop().await;
+    author.content_runtime.shutdown().await;
+    with_timeout(author.server.shutdown()).await.unwrap();
+    let _ = relay_sessions.shutdown().await;
+    let _ = fetcher.sessions.shutdown().await;
+    relay.content_runtime.shutdown().await;
+    with_timeout(relay.server.shutdown()).await.unwrap();
+    with_timeout(fetcher.endpoint.close()).await;
+    with_timeout(author.mailbox_endpoint.close()).await;
+    with_timeout(relay.mailbox_endpoint.close()).await;
+}
+
+/// P-ATTACHMENT-SWARM: an attachment of several 256 KiB ranges, held by its
+/// author A and by B, who fetched a copy and reshares it, reaches C from both
+/// at once over real Iroh, and its bytes come out exact.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn member_fetches_a_large_attachment_in_ranges_from_two_holders() {
+    let author = with_timeout(spawn_real_iroh_owner(0xE7)).await;
+    let relay = with_timeout(spawn_real_iroh_owner(0xE8)).await;
+    let fetcher = with_timeout(spawn_real_iroh_member_with_fanout(
+        "swarm-c",
+        accept_only_fanout(),
+    ))
+    .await;
+    let relay_sessions = spawn_owner_scoped_runtime(&relay, accept_only_fanout());
+    // All authored offsets must precede wall time: serving leases use real
+    // time and rightly reject a future local ledger timestamp.
+    let base_ms = test_now_ms().saturating_sub(1_000);
+    let room_id = author
+        .app
+        .scoped_rooms()
+        .create_space(&author.device, "Swarm", base_ms)
+        .unwrap()
+        .room_id;
+    let channel_id = author
+        .app
+        .scoped_rooms()
+        .create_channel(&author.device, room_id, "files", base_ms + 10)
+        .unwrap();
+    let relay_join = bootstrap_member_account(
+        &author,
+        &relay.app,
+        &relay.device,
+        relay.account_id,
+        room_id,
+        base_ms + 20,
+    );
+    relay.app.scoped_rooms().register_account_authority(
+        fetcher
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    fetcher.app.scoped_rooms().register_account_authority(
+        relay
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    let fetcher_join = bootstrap_mutual_membership(&author, &fetcher, room_id, base_ms + 100);
+    for (account_id, membership_operation_id, now_ms) in [
+        (
+            relay.account_id,
+            relay_join.unsigned.operation_id,
+            base_ms + 200,
+        ),
+        (
+            fetcher.account_id,
+            fetcher_join.unsigned.operation_id,
+            base_ms + 210,
+        ),
+    ] {
+        author
+            .app
+            .scoped_rooms()
+            .grant_channel_access(
+                &author.device,
+                room_id,
+                channel_id,
+                RoomChannelAccessGrantee::Member {
+                    account_id,
+                    membership_operation_id,
+                },
+                RoomChannelAccessMode::READ_WRITE,
+                now_ms,
+            )
+            .unwrap();
+    }
+    author
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(&author.device, room_id, channel_id, base_ms + 220)
+        .unwrap();
+    let source = tempfile::tempdir().unwrap();
+    // Four ranges and a little more: holders serve it in parallel.
+    let bytes: Vec<_> = (0..(4 * 262_144 + 300_u32))
+        .map(|index| (index % 251) as u8)
+        .collect();
+    let sent = with_timeout(author.app.scoped_rooms().send_with_attachments(
+        &author.device,
+        &author.blobs,
+        room_id,
+        channel_id,
+        "a file in ranges",
+        vec![outgoing_attachment(
+            source.path(),
+            "ranges.bin",
+            "application/octet-stream",
+            &bytes,
+        )],
+        author.staging_dir.path(),
+        base_ms + 230,
+    ))
+    .await
+    .unwrap();
+    let reference = message_attachment(
+        &author.app,
+        &author.device,
+        room_id,
+        channel_id,
+        sent.operation_id,
+    )
+    .unwrap();
+    let dialer = IrohScopedDialer::new(author.server.endpoint().clone());
+    let link = with_timeout(dialer.dial(relay.server.endpoint().addr(), ALPN_ROOM_SCOPED_SESSION))
+        .await
+        .unwrap();
+    let session = with_timeout(scoped_session_initiate(
+        &author.app,
+        link.clone(),
+        room_id,
+        &author.device,
+        test_now_ms(),
+    ))
+    .await
+    .unwrap();
+    let author_relay = with_timeout(establish_and_join_scoped_session(
+        Arc::clone(&author.app),
+        link,
+        session,
+        Arc::clone(&author.device),
+        None,
+        test_now_ms(),
+    ))
+    .await
+    .unwrap();
+    with_timeout(wait_for_connected_peer(
+        &relay_sessions,
+        room_id,
+        author.account_id,
+    ))
+    .await;
+    let author_fetcher =
+        establish_real_scoped_session(&author, &fetcher, room_id, test_now_ms()).await;
+    with_timeout(wait_for(|| {
+        [&relay.app, &fetcher.app]
+            .into_iter()
+            .zip([&relay.device, &fetcher.device])
+            .all(|(app, device)| {
+                message_attachment(app, device, room_id, channel_id, sent.operation_id).is_some_and(
+                    |reference| reference.state == ScopedAttachmentState::NotDownloaded,
+                )
+            })
+    }))
+    .await;
+    let relay_guards = ScopedAttachmentFetchGuards::default();
+    let downloaded = with_timeout(fetch_scoped_attachment_ciphertext(
+        Arc::clone(&relay.app),
+        relay.server.endpoint(),
+        &relay.blobs,
+        &relay_sessions,
+        &relay_guards,
+        &relay.device,
+        room_id,
+        channel_id,
+        sent.operation_id,
+        reference.origin_operation_id,
+        &crate::AttachmentFetchIntent::manual(crate::AttachmentFetchMetadata::from(&reference)),
+    ))
+    .await
+    .expect("B fetches the author's ciphertext in ranges");
+    assert_eq!(downloaded.provider_account_id, Some(author.account_id));
+    let owners = relay
+        .app
+        .store()
+        .physical_blobs()
+        .owners(
+            hub_store::PhysicalBlobKey::from_bytes(*reference.ciphertext_blob_hash.as_bytes()),
+            hub_store::MAX_PHYSICAL_BLOB_OWNERS,
+        )
+        .unwrap();
+    assert!(owners.iter().any(|owner| matches!(owner.kind, hub_store::PhysicalBlobOwnerKind::ScopedAttachmentCopy(id) if id == reference.content_id)));
+    let current = relay.app.store().content_resource_policy().get().unwrap();
+    let mut policy = current.policy;
+    policy.enabled = true;
+    policy.paused = false;
+    crate::replace_content_resource_policy(&relay.app, current.revision, policy).unwrap();
+    let relay_fetcher =
+        establish_real_scoped_session(&relay, &fetcher, room_id, test_now_ms()).await;
+    assert!(
+        relay
+            .app
+            .project_account(relay.account_id, test_now_ms())
+            .unwrap()
+            .contacts
+            .is_empty()
+    );
+    assert!(
+        fetcher
+            .app
+            .project_account(fetcher.account_id, test_now_ms())
+            .unwrap()
+            .contacts
+            .is_empty()
+    );
+    let deadline = tokio::time::Instant::now() + OPERATION_TIMEOUT;
+    loop {
+        let mut peers = fetcher.sessions.connected_peers(room_id).await;
+        peers.sort();
+        let mut both = vec![author.account_id, relay.account_id];
+        both.sort();
+        if peers == both {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "C must hold sessions to A and B, got {peers:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let fetched = with_timeout(fetch_scoped_attachment_ciphertext(
+        Arc::clone(&fetcher.app),
+        &fetcher.endpoint,
+        &fetcher.blobs,
+        &fetcher.sessions,
+        &ScopedAttachmentFetchGuards::default(),
+        &fetcher.device,
+        room_id,
+        channel_id,
+        sent.operation_id,
+        reference.origin_operation_id,
+        &crate::AttachmentFetchIntent::manual(crate::AttachmentFetchMetadata::from(&reference)),
+    ))
+    .await
+    .expect("C fetches the ciphertext from A and B");
+    // Both serve at once: either may deliver the first range.
+    assert!(
+        [Some(author.account_id), Some(relay.account_id)].contains(&fetched.provider_account_id)
+    );
+    let export = tempfile::tempdir().unwrap();
+    let destination = export.path().join("ranges.bin");
+    with_timeout(fetcher.app.scoped_rooms().export_scoped_attachment(
+        &fetcher.device,
+        &fetcher.blobs,
+        room_id,
+        channel_id,
+        reference.origin_operation_id,
+        &destination,
+    ))
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read(destination).unwrap(), bytes);
+    let _ = relay_fetcher.stop().await;
+    let _ = author_relay.stop().await;
+    let _ = author_fetcher.stop().await;
+    author.content_runtime.shutdown().await;
+    with_timeout(author.server.shutdown()).await.unwrap();
+    let _ = relay_sessions.shutdown().await;
+    let _ = fetcher.sessions.shutdown().await;
+    relay.content_runtime.shutdown().await;
+    with_timeout(relay.server.shutdown()).await.unwrap();
+    with_timeout(fetcher.endpoint.close()).await;
+    with_timeout(author.mailbox_endpoint.close()).await;
+    with_timeout(relay.mailbox_endpoint.close()).await;
+}
+
 /// ADR 0055 plan slice S23c2b. See this module's own doc for the full shape
 /// and exactly what this does and does not cover. This whole file is
 /// already gated `#[cfg(all(test, windows))]` at its own `mod` declaration

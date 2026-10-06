@@ -91,6 +91,28 @@
 //! canonical order admits), and each sealed its own epoch to every reader it
 //! saw; a key sealed twice to one device counts once.
 //!
+//! # Who acts (P-SPACE-SCALE SS6)
+//!
+//! Correct is not cheap: a hundred readers online would each seal the same
+//! gap. So the rotation, the reseal, the history and the seals of other
+//! accounts' devices (steps 2 to 5; the ranked steps) are ranked. Every
+//! device ranks the devices eligible for a step the same way
+//! ([`sweep_rank`]): the current epoch's holders by the sealed keys that
+//! count, only the `manage_channels` holders among them for a rotation,
+//! ordered by `BLAKE3("hub.sweep-rank.v1" || trigger || channel || device)`,
+//! where the trigger is the smallest id among the operations that asked for
+//! the sweep. Rank 0 acts in the sweep itself; rank r defers the step by
+//! `min(r, 40) x 15 s` ([`RANK_STEP`], [`MAX_RANK_WAIT`]) and then acts only
+//! once it had an equal digest exchange on the channel with another account
+//! since it deferred ([`super::registry::ScopedRoomRuntime::equal_exchanges`]),
+//! from the state it reads then: a gap an earlier rank filled authors
+//! nothing. Fifteen seconds is far more than a seal takes to arrive, so the
+//! first online device in rank order acts alone; one whose view of the
+//! eligible devices differs costs a duplicate, never a missed seal, since
+//! every eligible device acts by rank 40. Ranks read ids only, delays the
+//! monotonic clock. The records (step 1) and the local account's own devices
+//! are not ranked, and the send path never waits.
+//!
 //! # The watcher
 //!
 //! The session runtime watches every room it holds or dials a session in
@@ -139,8 +161,7 @@ use std::{
 };
 
 use hub_core::{
-    channel_epoch_key_grant::ChannelEpochKeyGrant,
-    ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
+    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
     room_scope::{RoomScopeIdBody, derive_room_scope_id},
@@ -159,7 +180,8 @@ use tokio_util::sync::CancellationToken;
 use crate::HubApp;
 
 use super::{
-    SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, ScopedRoomError, ScopedRoomUseCases, authoring,
+    SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, ScopedRoomError, ScopedRoomUseCases,
+    authoring::{self, SealedEpochKey},
     epoch_rotation::{self, EpochRefresh},
     governance, index, projection,
     registry::{ScopedAdmissionPath, ScopedLiveAdmission},
@@ -179,6 +201,181 @@ const OTHER_DEVICES_SWEEP_DELAY: Duration = Duration::from_secs(30);
 /// How far past [`OTHER_DEVICES_SWEEP_DELAY`] that wait spreads, in
 /// milliseconds.
 const OTHER_DEVICES_SWEEP_SPAN_MS: u64 = 270_000;
+/// P-SPACE-SCALE SS6: how much longer each rank waits than the one before
+/// it (see the module doc's "Who acts").
+const RANK_STEP: Duration = Duration::from_secs(15);
+/// The highest rank that waits longer than the one before it: every
+/// eligible device acts by then.
+const MAX_RANK_WAIT: u32 = 40;
+/// The context of [`sweep_rank`]'s hash.
+const SWEEP_RANK_CONTEXT: &str = "hub.sweep-rank.v1";
+
+/// The ranked steps of one channel (see the module doc's "Who acts").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct RankedSteps(u8);
+
+impl RankedSteps {
+    /// Step 2, and step 5's rotation away from a revoked device.
+    pub(super) const ROTATE: Self = Self(1);
+    /// Step 3.
+    pub(super) const RESEAL: Self = Self(2);
+    /// Step 4.
+    pub(super) const HISTORY: Self = Self(4);
+    /// Step 5's seals of other accounts' devices.
+    pub(super) const DEVICES: Self = Self(8);
+
+    pub(super) const fn contains(self, step: Self) -> bool {
+        self.0 & step.0 == step.0
+    }
+
+    const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+/// How one pass of a sweep treats the ranked steps (see the module doc's
+/// "Who acts").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SweepPass {
+    /// Every step acts whatever this device's rank.
+    #[cfg(test)]
+    Every,
+    /// A trigger's sweep: a ranked step acts at rank 0 and is deferred at
+    /// any other; `trigger` is the smallest id among the operations that
+    /// asked for it.
+    First { trigger: [u8; 32] },
+    /// A deferred pass: the ranked steps in `steps` act whatever the rank;
+    /// nothing else runs.
+    Deferred { steps: RankedSteps },
+}
+
+/// Ranked steps of one channel a [`SweepPass::First`] deferred, by this
+/// device's rank for them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DeferredSteps {
+    pub(super) channel_id: RoomChannelId,
+    pub(super) steps: RankedSteps,
+    pub(super) rank: u32,
+}
+
+/// How long a step deferred at `rank` waits after the sweep that deferred it:
+/// [`RANK_STEP`] per rank, up to rank [`MAX_RANK_WAIT`].
+pub(super) fn rank_wait(rank: u32) -> Duration {
+    RANK_STEP * rank.min(MAX_RANK_WAIT)
+}
+
+/// `device_id`'s rank among `eligible` for one sweep step of `channel_id`
+/// asked for by `trigger` (see the module doc's "Who acts"): how many of
+/// them hash lower. Every device computes the same rank for a device from
+/// the same ids, its own presence in `eligible` or not.
+pub(super) fn sweep_rank(
+    trigger: &[u8; 32],
+    channel_id: RoomChannelId,
+    device_id: DeviceId,
+    eligible: impl IntoIterator<Item = DeviceId>,
+) -> u32 {
+    let own = rank_hash(trigger, channel_id, device_id);
+    let lower = eligible
+        .into_iter()
+        .collect::<BTreeSet<DeviceId>>()
+        .into_iter()
+        .filter(|other| *other != device_id && rank_hash(trigger, channel_id, *other) < own)
+        .count();
+    u32::try_from(lower).unwrap_or(u32::MAX)
+}
+
+fn rank_hash(trigger: &[u8; 32], channel_id: RoomChannelId, device_id: DeviceId) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key(SWEEP_RANK_CONTEXT);
+    hasher.update(trigger);
+    hasher.update(channel_id.as_bytes());
+    hasher.update(device_id.as_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+/// One channel's ranked steps during a sweep pass: which act now, and which
+/// a first pass defers by rank.
+struct StepGate {
+    pass: SweepPass,
+    channel_id: RoomChannelId,
+    device_id: DeviceId,
+    deferred: BTreeMap<u32, RankedSteps>,
+}
+
+impl StepGate {
+    fn new(pass: SweepPass, channel_id: RoomChannelId, device_id: DeviceId) -> Self {
+        Self {
+            pass,
+            channel_id,
+            device_id,
+            deferred: BTreeMap::new(),
+        }
+    }
+
+    /// Whether the unranked steps -- the records and the local account's own
+    /// devices -- run in this pass.
+    fn unranked(&self) -> bool {
+        !matches!(self.pass, SweepPass::Deferred { .. })
+    }
+
+    /// Whether `step`, which has work to do, acts now; a first pass ranks
+    /// this device among `eligible` and defers it at any rank but 0.
+    fn acts(
+        &mut self,
+        step: RankedSteps,
+        eligible: impl FnOnce() -> Result<Vec<DeviceId>, ScopedRoomError>,
+    ) -> Result<bool, ScopedRoomError> {
+        match self.pass {
+            #[cfg(test)]
+            SweepPass::Every => Ok(true),
+            SweepPass::Deferred { steps } => Ok(steps.contains(step)),
+            SweepPass::First { trigger } => {
+                let rank = sweep_rank(&trigger, self.channel_id, self.device_id, eligible()?);
+                if rank == 0 {
+                    return Ok(true);
+                }
+                let waits = self.deferred.entry(rank).or_default();
+                *waits = waits.union(step);
+                Ok(false)
+            }
+        }
+    }
+
+    fn into_deferred(self) -> impl Iterator<Item = DeferredSteps> {
+        let channel_id = self.channel_id;
+        self.deferred
+            .into_iter()
+            .map(move |(rank, steps)| DeferredSteps {
+                channel_id,
+                steps,
+                rank,
+            })
+    }
+}
+
+/// The devices eligible for a ranked step of `channel_id` (see the module
+/// doc's "Who acts"): every device the current epoch's keys that count
+/// reach, only those of `manage_channels` holders for a rotation. None for a
+/// channel with no epoch.
+fn eligible_devices(
+    store: &Store,
+    state: &GovernanceState,
+    channel_id: RoomChannelId,
+    managers_only: bool,
+) -> Result<Vec<DeviceId>, ScopedRoomError> {
+    let Some(current) = state.channel_key_epoch(channel_id) else {
+        return Ok(Vec::new());
+    };
+    Ok(index::counted_key_holders(store, state, current.epoch_id)?
+        .into_iter()
+        .filter(|(account_id, _, _)| {
+            !managers_only
+                || state
+                    .permission_of(*account_id)
+                    .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
+        })
+        .map(|(_, device_id, _)| device_id)
+        .collect())
+}
 
 /// The channels of one room a sweep visits.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -261,8 +458,9 @@ fn union_of<T: Ord>(ours: Option<BTreeSet<T>>, theirs: Option<BTreeSet<T>>) -> O
 
 /// What `admission`, a batch this device just admitted, asks it to sweep,
 /// with the greatest `created_at_ms` among the operations that ask it -- the
-/// floor of every operation the sweep authors, which follows them -- or
-/// `None` when it asks nothing (see the module doc). Only an operation that
+/// floor of every operation the sweep authors, which follows them -- and the
+/// smallest of their ids, the trigger its ranks hash (see the module doc's
+/// "Who acts"), or `None` when it asks nothing (see the module doc). Only an operation that
 /// arrived from elsewhere asks: a Space-scope denial, role assignment,
 /// unassignment, update or deletion, Admin appointment or removal, device
 /// loss (ADR 0055 plan slice S37g) or ownership transfer (plan slice S38)
@@ -270,10 +468,13 @@ fn union_of<T: Ord>(ours: Option<BTreeSet<T>>, theirs: Option<BTreeSet<T>>) -> O
 /// channel; each of them that is a loss -- a denial, an unassignment, an
 /// update, a deletion, an Admin removal, a device loss, a transfer, a
 /// revoke -- also names its loss.
-pub(super) fn sweep_trigger(admission: &ScopedLiveAdmission) -> Option<(SweepTarget, u64)> {
+pub(super) fn sweep_trigger(
+    admission: &ScopedLiveAdmission,
+) -> Option<(SweepTarget, u64, [u8; 32])> {
     let mut swept: Option<SweptChannels> = None;
     let mut losses = BTreeSet::new();
     let mut floor_ms = 0;
+    let mut trigger: Option<RoomOperationId> = None;
     for live in &admission.operations {
         let body = &live.operation.unsigned.id_body;
         if live.path == ScopedAdmissionPath::Broadcast
@@ -312,10 +513,12 @@ pub(super) fn sweep_trigger(admission: &ScopedLiveAdmission) -> Option<(SweepTar
             Some(earlier) => earlier.union(channels),
             None => channels,
         });
+        let operation_id = live.operation.unsigned.operation_id;
         if loss {
-            losses.insert(live.operation.unsigned.operation_id);
+            losses.insert(operation_id);
         }
         floor_ms = floor_ms.max(body.created_at_ms);
+        trigger = Some(trigger.map_or(operation_id, |earlier| earlier.min(operation_id)));
     }
     let target = SweepTarget {
         channels: swept?,
@@ -323,48 +526,109 @@ pub(super) fn sweep_trigger(admission: &ScopedLiveAdmission) -> Option<(SweepTar
         accounts: Some(BTreeSet::new()),
         seal_others: true,
     };
-    Some((target, floor_ms))
+    Some((target, floor_ms, trigger?.into_bytes()))
 }
 
-/// One room's sweep waiting to run: when, what, and the floor of the
-/// `created_at_ms` it authors at (see [`sweep_trigger`]).
+/// One room's sweep waiting to run: when, what, the floor of the
+/// `created_at_ms` it authors at, and the trigger its ranks hash (see
+/// [`sweep_trigger`]).
 struct DueSweep {
     at: Instant,
     target: SweepTarget,
     floor_ms: u64,
+    trigger: [u8; 32],
 }
 
 impl DueSweep {
     /// A sweep of `target` due [`SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`] plus a
     /// jitter from now (see the module doc's "When").
-    fn new(target: SweepTarget, floor_ms: u64) -> Self {
+    fn new(target: SweepTarget, floor_ms: u64, trigger: [u8; 32]) -> Self {
         Self {
             at: Instant::now() + SCOPED_SYNC_ANTI_ENTROPY_INTERVAL + sweep_jitter(),
             target,
             floor_ms,
+            trigger,
         }
     }
 
     /// ADR 0055 plan slice S37e: a sweep of `target`, other accounts'
     /// devices, due much later (see the module doc's "Who seals a changed
     /// account's devices").
-    fn deferred(target: SweepTarget) -> Self {
+    fn deferred(target: SweepTarget, trigger: [u8; 32]) -> Self {
         let spread = Duration::from_millis(random_below(OTHER_DEVICES_SWEEP_SPAN_MS));
         let wait = SCOPED_SYNC_ANTI_ENTROPY_INTERVAL + OTHER_DEVICES_SWEEP_DELAY + spread;
         Self {
             at: Instant::now() + wait,
             target,
             floor_ms: 0,
+            trigger,
         }
     }
 
     /// This sweep, still due when it was, joined by a later trigger's
-    /// `target` and `floor_ms`.
-    fn joined(self, target: SweepTarget, floor_ms: u64) -> Self {
+    /// `target`, `floor_ms` and `trigger`: it keeps the smaller trigger.
+    fn joined(self, target: SweepTarget, floor_ms: u64, trigger: [u8; 32]) -> Self {
         Self {
             at: self.at,
             target: self.target.union(target),
             floor_ms: self.floor_ms.max(floor_ms),
+            trigger: self.trigger.min(trigger),
+        }
+    }
+}
+
+/// `due`, a watcher's slot, joined by `target`, or a new sweep of it.
+fn join_due(
+    due: Option<DueSweep>,
+    target: SweepTarget,
+    floor_ms: u64,
+    trigger: [u8; 32],
+) -> DueSweep {
+    match due {
+        Some(earlier) => earlier.joined(target, floor_ms, trigger),
+        None => DueSweep::new(target, floor_ms, trigger),
+    }
+}
+
+/// P-SPACE-SCALE SS6: one channel's ranked steps a sweep deferred (see the
+/// module doc's "Who acts"): when they are due, which, for which accounts'
+/// devices, and the channel's equal-exchange count when they were deferred.
+pub(super) struct RankedSweep {
+    pub(super) at: Instant,
+    steps: RankedSteps,
+    accounts: Option<BTreeSet<AccountId>>,
+    floor_ms: u64,
+    exchanges: u64,
+}
+
+impl RankedSweep {
+    /// `steps` deferred by their rank from now, with `accounts`' devices for
+    /// step 5, `exchanges` equal exchanges on the channel so far.
+    pub(super) fn new(
+        steps: &DeferredSteps,
+        accounts: Option<BTreeSet<AccountId>>,
+        floor_ms: u64,
+        exchanges: u64,
+    ) -> Self {
+        Self {
+            at: Instant::now() + rank_wait(steps.rank),
+            steps: steps.steps,
+            accounts,
+            floor_ms,
+            exchanges,
+        }
+    }
+
+    /// This deferral joined by a later one of the same channel: the earlier
+    /// due time, every step and account, and the later exchange count, so
+    /// it still waits for a digest the later deferral did not see.
+    fn joined(self, other: Self) -> Self {
+        Self {
+            at: self.at.min(other.at),
+            steps: self.steps.union(other.steps),
+            accounts: union_of(self.accounts, other.accounts),
+            floor_ms: self.floor_ms.max(other.floor_ms),
+            exchanges: self.exchanges.max(other.exchanges),
         }
     }
 }
@@ -466,14 +730,21 @@ async fn watch_room(
     let own = app.scoped_rooms().local_account_id().ok();
     let mut due = own.map(|account_id| {
         let own_devices = SweepTarget::devices_of(Some(BTreeSet::from([account_id])), true);
-        DueSweep::new(own_devices, 0)
+        DueSweep::new(own_devices, 0, account_id.into_bytes())
     });
     // Other accounts' devices, in a slot of their own (see the module doc's
     // "Who seals a changed account's devices").
     let mut deferred: Option<DueSweep> = None;
+    // P-SPACE-SCALE SS6: ranked steps waiting for their rank, by channel
+    // (see the module doc's "Who acts").
+    let mut ranked: BTreeMap<RoomChannelId, RankedSweep> = BTreeMap::new();
+    // P-SPACE-CHECKPOINTS SC4: when this device writes the Space's due
+    // checkpoint, once its rank's wait ends (`super::checkpoint`).
+    let mut checkpoint_at: Option<Instant> = None;
     loop {
         let wake = due.as_ref().map(|due| due.at);
         let deferred_wake = deferred.as_ref().map(|deferred| deferred.at);
+        let ranked_wake = ranked.values().map(|ranked| ranked.at).min();
         tokio::select! {
             biased;
             _ = cancel.cancelled() => return,
@@ -481,15 +752,26 @@ async fn watch_room(
             // sweep back.
             () = tokio::time::sleep_until(wake.unwrap_or_else(Instant::now)), if wake.is_some() => {
                 if let Some(sweep) = due.take() {
-                    run_sweep(&app, &device, room_id, sweep);
+                    run_sweep(&app, &device, room_id, sweep, &mut ranked);
                 }
             }
             () = tokio::time::sleep_until(deferred_wake.unwrap_or_else(Instant::now)),
                 if deferred_wake.is_some() =>
             {
                 if let Some(sweep) = deferred.take() {
-                    run_sweep(&app, &device, room_id, sweep);
+                    run_sweep(&app, &device, room_id, sweep, &mut ranked);
                 }
+            }
+            () = tokio::time::sleep_until(ranked_wake.unwrap_or_else(Instant::now)),
+                if ranked_wake.is_some() =>
+            {
+                run_ranked(&app, &device, room_id, &mut ranked);
+            }
+            () = tokio::time::sleep_until(checkpoint_at.unwrap_or_else(Instant::now)),
+                if checkpoint_at.is_some() =>
+            {
+                checkpoint_at = None;
+                write_checkpoint(&app, &device, room_id);
             }
             changed = authority_changes.recv(), if !authority_changes_closed => {
                 match changed {
@@ -497,10 +779,7 @@ async fn watch_room(
                         complete_device_losses(&app, &device, room_id);
                         let accounts = Some(BTreeSet::from([account_id]));
                         let target = SweepTarget::devices_of(accounts, true);
-                        due = Some(match due.take() {
-                            Some(earlier) => earlier.joined(target, 0),
-                            None => DueSweep::new(target, 0),
-                        });
+                        due = Some(join_due(due.take(), target, 0, account_id.into_bytes()));
                     }
                     // Plan slice S37e: only the room's members' devices are
                     // this watcher's to check: a rotation away from a revoked
@@ -508,13 +787,14 @@ async fn watch_room(
                     Ok(account_id) => {
                         if room_member(&app, room_id, account_id) {
                             let accounts = Some(BTreeSet::from([account_id]));
-                            (due, deferred) = schedule_devices(due, deferred, accounts);
+                            let trigger = account_id.into_bytes();
+                            (due, deferred) = schedule_devices(due, deferred, accounts, trigger);
                         }
                     }
                     // What fell out of the broadcast is unknown, so every
                     // member's devices are checked.
                     Err(RecvError::Lagged(_)) => {
-                        (due, deferred) = schedule_devices(due, deferred, None);
+                        (due, deferred) = schedule_devices(due, deferred, None, [0; 32]);
                     }
                     // The registry keeps the sender for the app's life; a
                     // closed one only disables this arm, which would
@@ -523,7 +803,14 @@ async fn watch_room(
                 }
             }
             received = admissions.recv() => {
-                let trigger = match received {
+                if let Ok(admission) = &received {
+                    attest_checkpoints(&app, &device, room_id, admission);
+                }
+                if checkpoint_at.is_none() && !matches!(received, Err(RecvError::Closed)) {
+                    checkpoint_at =
+                        checkpoint_wait(&app, room_id).map(|wait| Instant::now() + wait);
+                }
+                let asked = match received {
                     Ok(admission) => sweep_trigger(&admission),
                     // What fell out of the broadcast is unknown, so every
                     // channel, every loss and every member's devices are
@@ -535,19 +822,76 @@ async fn watch_room(
                             accounts: None,
                             seal_others: true,
                         };
-                        Some((target, 0))
+                        Some((target, 0, [0; 32]))
                     }
                     // The registry keeps every room's sender for the app's
                     // life, so this is the app going away.
                     Err(RecvError::Closed) => return,
                 };
-                if let Some((target, floor_ms)) = trigger {
-                    due = Some(match due.take() {
-                        Some(earlier) => earlier.joined(target, floor_ms),
-                        None => DueSweep::new(target, floor_ms),
-                    });
+                if let Some((target, floor_ms, trigger)) = asked {
+                    due = Some(join_due(due.take(), target, floor_ms, trigger));
                 }
             }
+        }
+    }
+}
+
+/// P-SPACE-CHECKPOINTS SC4: how long this device waits before writing
+/// `room_id`'s due checkpoint, `None` when none is due; a failure to tell is
+/// logged and waits for the next admission.
+fn checkpoint_wait(app: &Arc<HubApp>, room_id: RoomId) -> Option<Duration> {
+    match app.scoped_rooms().checkpoint_wait(room_id) {
+        Ok(wait) => wait,
+        Err(error) => {
+            tracing::warn!(room = ?room_id, ?error, "scoped checkpoint: the due check failed");
+            None
+        }
+    }
+}
+
+/// P-SPACE-CHECKPOINTS SC4: writes `room_id`'s checkpoint as `device`, if it
+/// is still due; a failure is logged, and the next admission tries again.
+fn write_checkpoint(app: &Arc<HubApp>, device: &DeviceKeyBundle, room_id: RoomId) {
+    let Some(now_ms) = current_time_ms() else {
+        tracing::warn!(room = ?room_id, "scoped checkpoint: the local clock is unavailable");
+        return;
+    };
+    if let Err(error) = app
+        .scoped_rooms()
+        .author_checkpoint(device, room_id, now_ms)
+    {
+        tracing::warn!(room = ?room_id, ?error, "scoped checkpoint: writing it failed");
+    }
+}
+
+/// P-SPACE-CHECKPOINTS SC4: attests, as `device`, every Space checkpoint of
+/// another device's that `admission` brought and that has effect here.
+fn attest_checkpoints(
+    app: &Arc<HubApp>,
+    device: &DeviceKeyBundle,
+    room_id: RoomId,
+    admission: &ScopedLiveAdmission,
+) {
+    for live in &admission.operations {
+        let body = &live.operation.unsigned.id_body;
+        if live.path == ScopedAdmissionPath::Broadcast
+            || body.operation_kind != RoomOperationKind::GOVERNANCE
+            || body.scope.channel_id.is_some()
+        {
+            continue;
+        }
+        if !matches!(
+            decode_room_scoped_control_action(&live.operation),
+            Ok(DecodedRoomScopedControlAction::GovernanceCheckpoint(_))
+        ) {
+            continue;
+        }
+        let checkpoint = live.operation.unsigned.operation_id;
+        if let Err(error) = app
+            .scoped_rooms()
+            .attest_checkpoint(device, room_id, checkpoint)
+        {
+            tracing::warn!(room = ?room_id, ?error, "scoped checkpoint: attesting it failed");
         }
     }
 }
@@ -578,16 +922,14 @@ fn schedule_devices(
     due: Option<DueSweep>,
     deferred: Option<DueSweep>,
     accounts: Option<BTreeSet<AccountId>>,
+    trigger: [u8; 32],
 ) -> (Option<DueSweep>, Option<DueSweep>) {
     let rotations = SweepTarget::devices_of(accounts.clone(), false);
     let seals = SweepTarget::devices_of(accounts, true);
-    let due = match due {
-        Some(earlier) => earlier.joined(rotations, 0),
-        None => DueSweep::new(rotations, 0),
-    };
+    let due = join_due(due, rotations, 0, trigger);
     let deferred = match deferred {
-        Some(earlier) => earlier.joined(seals, 0),
-        None => DueSweep::deferred(seals),
+        Some(earlier) => earlier.joined(seals, 0, trigger),
+        None => DueSweep::deferred(seals, trigger),
     };
     (Some(due), Some(deferred))
 }
@@ -602,27 +944,110 @@ fn room_member(app: &Arc<HubApp>, room_id: RoomId, account_id: AccountId) -> boo
 }
 
 /// Runs one due sweep of `room_id` as `device`, at the wall clock floored at
-/// the triggering operations' own `created_at_ms`. A sweep that fails is
-/// logged and dropped: the next trigger, or a `manage_channels` holder's
-/// send path, completes the channel instead.
-fn run_sweep(app: &Arc<HubApp>, device: &DeviceKeyBundle, room_id: RoomId, sweep: DueSweep) {
+/// the triggering operations' own `created_at_ms`, and adds the ranked steps
+/// it deferred to `ranked` (see the module doc's "Who acts"). A sweep that
+/// fails is logged and dropped: the next trigger, or a `manage_channels`
+/// holder's send path, completes the channel instead.
+fn run_sweep(
+    app: &Arc<HubApp>,
+    device: &DeviceKeyBundle,
+    room_id: RoomId,
+    sweep: DueSweep,
+    ranked: &mut BTreeMap<RoomChannelId, RankedSweep>,
+) {
     let Some(now_ms) = current_time_ms() else {
         tracing::warn!(room = ?room_id, "scoped sweep: the local clock is unavailable");
         return;
     };
     let now_ms = now_ms.max(sweep.floor_ms);
-    if let Err(error) = app
-        .scoped_rooms()
-        .sweep_channels(device, room_id, &sweep.target, now_ms)
-    {
-        tracing::warn!(room = ?room_id, ?error, "scoped sweep: completing the channels failed");
+    let pass = SweepPass::First {
+        trigger: sweep.trigger,
+    };
+    let deferred = match app.scoped_rooms().sweep_channels_in(
+        device,
+        room_id,
+        &sweep.target,
+        pass,
+        now_ms,
+    ) {
+        Ok(deferred) => deferred,
+        Err(error) => {
+            tracing::warn!(room = ?room_id, ?error, "scoped sweep: completing the channels failed");
+            return;
+        }
+    };
+    let runtime = &app.scoped_room_runtime;
+    for steps in deferred {
+        let Ok(topic) = index::channel_topic(room_id, steps.channel_id) else {
+            continue;
+        };
+        let exchanges = runtime.equal_exchanges(room_id, topic);
+        let accounts = sweep.target.accounts.clone();
+        let later = RankedSweep::new(&steps, accounts, sweep.floor_ms, exchanges);
+        let joined = match ranked.remove(&steps.channel_id) {
+            Some(earlier) => earlier.joined(later),
+            None => later,
+        };
+        ranked.insert(steps.channel_id, joined);
+    }
+}
+
+/// Runs every ranked step in `ranked` that is due (see the module doc's
+/// "Who acts"): once this device had an equal digest exchange on the
+/// channel since it deferred them, from the state it reads now; else it
+/// waits one more rank step. A failure is logged and dropped, as a sweep's.
+pub(super) fn run_ranked(
+    app: &Arc<HubApp>,
+    device: &DeviceKeyBundle,
+    room_id: RoomId,
+    ranked: &mut BTreeMap<RoomChannelId, RankedSweep>,
+) {
+    let now = Instant::now();
+    let due: Vec<RoomChannelId> = ranked
+        .iter()
+        .filter(|(_, waiting)| waiting.at <= now)
+        .map(|(channel_id, _)| *channel_id)
+        .collect();
+    let runtime = &app.scoped_room_runtime;
+    for channel_id in due {
+        let Some(mut waiting) = ranked.remove(&channel_id) else {
+            continue;
+        };
+        let Ok(topic) = index::channel_topic(room_id, channel_id) else {
+            continue;
+        };
+        if runtime.equal_exchanges(room_id, topic) <= waiting.exchanges {
+            waiting.at = now + RANK_STEP;
+            ranked.insert(channel_id, waiting);
+            continue;
+        }
+        let Some(now_ms) = current_time_ms() else {
+            tracing::warn!(room = ?room_id, "scoped sweep: the local clock is unavailable");
+            return;
+        };
+        let target = SweepTarget {
+            channels: SweptChannels::Only(BTreeSet::from([channel_id])),
+            losses: Some(BTreeSet::new()),
+            accounts: waiting.accounts,
+            seal_others: true,
+        };
+        let pass = SweepPass::Deferred {
+            steps: waiting.steps,
+        };
+        let now_ms = now_ms.max(waiting.floor_ms);
+        if let Err(error) = app
+            .scoped_rooms()
+            .sweep_channels_in(device, room_id, &target, pass, now_ms)
+        {
+            tracing::warn!(room = ?room_id, ?error, "scoped sweep: a ranked step failed");
+        }
     }
 }
 
 impl ScopedRoomUseCases {
-    /// Sweeps `target`'s channels of `room_id` as `device` (see the module
-    /// doc's steps), channel by channel, under the room lock, from the state
-    /// it reads now, authoring each step in its own batch.
+    /// [`Self::sweep_channels_in`] with every step acting whatever this
+    /// device's rank.
+    #[cfg(test)]
     pub(super) fn sweep_channels(
         &self,
         device: &DeviceKeyBundle,
@@ -630,12 +1055,28 @@ impl ScopedRoomUseCases {
         target: &SweepTarget,
         now_ms: u64,
     ) -> Result<(), ScopedRoomError> {
+        self.sweep_channels_in(device, room_id, target, SweepPass::Every, now_ms)
+            .map(drop)
+    }
+
+    /// Sweeps `target`'s channels of `room_id` as `device` (see the module
+    /// doc's steps), channel by channel, under the room lock, from the state
+    /// it reads now, authoring each step in its own batch, its ranked steps
+    /// as `pass` allows. Returns the ranked steps a first pass deferred.
+    pub(super) fn sweep_channels_in(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        target: &SweepTarget,
+        pass: SweepPass,
+        now_ms: u64,
+    ) -> Result<Vec<DeferredSteps>, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
 
         let author = self.local_account_authority(room_id)?;
         let channel_ids = match &target.channels {
-            SweptChannels::Every => projection::known_channel_ids(self.app.store(), room_id)?,
+            SweptChannels::Every => projection::known_channel_ids(&self.app, room_id)?,
             SweptChannels::Only(channel_ids) => channel_ids.iter().copied().collect(),
         };
         let losses = target.losses.as_ref();
@@ -645,7 +1086,9 @@ impl ScopedRoomUseCases {
             Some(accounts) => Some(self.device_authorities(room_id, accounts.iter().copied())?),
             None => None,
         };
+        let mut deferred = Vec::new();
         for channel_id in channel_ids {
+            let mut gate = StepGate::new(pass, channel_id, device.device_id());
             self.sweep_channel(
                 device,
                 &author,
@@ -653,10 +1096,12 @@ impl ScopedRoomUseCases {
                 losses,
                 devices.as_deref(),
                 target.seal_others,
+                &mut gate,
                 now_ms,
             )?;
+            deferred.extend(gate.into_deferred());
         }
-        Ok(())
+        Ok(deferred)
     }
 
     /// ADR 0055 plan slice S37e: the authority this device holds for each of
@@ -677,7 +1122,7 @@ impl ScopedRoomUseCases {
         Ok(authorities)
     }
 
-    /// [`Self::sweep_channels`] for one channel as `author`, this device's
+    /// [`Self::sweep_channels_in`] for one channel as `author`, this device's
     /// own account, recording `losses` (every loss for `None`): nothing
     /// unless it reads the channel and neither the channel nor its Space is
     /// deleted (ADR 0055 plan slice S41c), then each step the module doc lists that
@@ -688,7 +1133,8 @@ impl ScopedRoomUseCases {
     ///
     /// Step 5 checks the devices of every account in `devices`, or of every
     /// member for `None` (ADR 0055 plan slice S37e), sealing other accounts'
-    /// only when `seal_others`.
+    /// only when `seal_others`. `gate` decides the ranked steps (see the
+    /// module doc's "Who acts").
     #[allow(clippy::too_many_arguments)]
     fn sweep_channel(
         &self,
@@ -698,6 +1144,7 @@ impl ScopedRoomUseCases {
         losses: Option<&BTreeSet<RoomOperationId>>,
         devices: Option<&[Arc<AcceptedRoomAccountAuthority>]>,
         seal_others: bool,
+        gate: &mut StepGate,
         now_ms: u64,
     ) -> Result<(), ScopedRoomError> {
         let room_id = author.room_id();
@@ -716,7 +1163,8 @@ impl ScopedRoomUseCases {
         let manages_channels = state
             .permission_of(local_account_id)
             .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
-        if manages_channels {
+        let store = self.app.store();
+        if manages_channels && gate.unranked() {
             let unreached = if losses.is_none_or(|losses| !losses.is_empty()) {
                 let (loss_state, lanes) = self.fetch_loss_state(room_id, channel_id)?;
                 let unrecorded = loss_state.unrecorded_losses_among(channel_id, &lanes);
@@ -742,25 +1190,50 @@ impl ScopedRoomUseCases {
             {
                 state = governance::state(&self.app, room_id)?;
             }
-            // A rotation always commits: at least its announcement.
-            if epoch_rotation::epoch_refresh(self.app.store(), &state, channel_id)?
-                == EpochRefresh::Rotate
-            {
-                self.rotate_channel_epoch(device, &state, channel_id, now_ms)?;
-                state = governance::state(&self.app, room_id)?;
-            }
         }
-        let unsealed = epoch_rotation::unsealed_readers(self.app.store(), &state, channel_id)?;
-        if !unsealed.is_empty() {
+        // A rotation always commits: at least its announcement.
+        if manages_channels
+            && epoch_rotation::epoch_refresh(store, &state, channel_id)? == EpochRefresh::Rotate
+            && gate.acts(RankedSteps::ROTATE, || {
+                eligible_devices(store, &state, channel_id, true)
+            })?
+        {
+            self.rotate_channel_epoch(device, &state, channel_id, now_ms)?;
+            state = governance::state(&self.app, room_id)?;
+        }
+        // P-SPACE-SCALE SS5: steps 3 and 4 have nothing to do in a channel found complete under
+        // this governance and these seals.
+        let complete = self
+            .app
+            .scoped_room_runtime
+            .channel_keys_complete(room_id, channel_id, &state);
+        let unsealed = if complete {
+            Vec::new()
+        } else {
+            epoch_rotation::unsealed_readers(store, &state, channel_id)?
+        };
+        if !unsealed.is_empty()
+            && gate.acts(RankedSteps::RESEAL, || {
+                eligible_devices(store, &state, channel_id, false)
+            })?
+        {
             let grants = self.seal_current_epoch(device, author, &state, channel_id, &unsealed)?;
             if self.commit_seals(device, author, &state, channel_id, grants, now_ms)? {
                 state = governance::state(&self.app, room_id)?;
             }
         }
         let recipients = epoch_rotation::history_readers(&state, channel_id);
-        let grants = self.seal_retained_epochs(device, author, &state, channel_id, &recipients)?;
-        if self.commit_seals(device, author, &state, channel_id, grants, now_ms)? {
-            state = governance::state(&self.app, room_id)?;
+        if !complete
+            && epoch_rotation::history_lacking(store, &state, channel_id, &recipients)?
+            && gate.acts(RankedSteps::HISTORY, || {
+                eligible_devices(store, &state, channel_id, false)
+            })?
+        {
+            let grants =
+                self.seal_retained_epochs(device, author, &state, channel_id, &recipients)?;
+            if self.commit_seals(device, author, &state, channel_id, grants, now_ms)? {
+                state = governance::state(&self.app, room_id)?;
+            }
         }
         let every_member;
         let accounts = match devices {
@@ -779,6 +1252,7 @@ impl ScopedRoomUseCases {
             channel_id,
             accounts,
             seal_others,
+            gate,
             now_ms,
         )
     }
@@ -787,7 +1261,9 @@ impl ScopedRoomUseCases {
     /// room's governance after steps 1 to 4: with `manage_channels`, a rotation when the
     /// current epoch reached a revoked device of one of `accounts`, then one
     /// batch of every key their active devices lack there -- for another
-    /// account's devices only when `seal_others`.
+    /// account's devices only when `seal_others`. The rotation and the other
+    /// accounts' seals are ranked steps, as `gate` decides; the local
+    /// account's own devices are not.
     #[allow(clippy::too_many_arguments)]
     fn sweep_account_devices(
         &self,
@@ -797,6 +1273,7 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         accounts: &[Arc<AcceptedRoomAccountAuthority>],
         seal_others: bool,
+        gate: &mut StepGate,
         now_ms: u64,
     ) -> Result<(), ScopedRoomError> {
         if accounts.is_empty() {
@@ -815,14 +1292,33 @@ impl ScopedRoomUseCases {
                 &state, channel_id, account_id, &devices, &holders,
             )
         });
-        if manages_channels && revoked {
+        let store = self.app.store();
+        if manages_channels
+            && revoked
+            && gate.acts(RankedSteps::ROTATE, || {
+                eligible_devices(store, &state, channel_id, true)
+            })?
+        {
             self.rotate_channel_epoch(device, &state, channel_id, now_ms)?;
             state = governance::state(&self.app, room_id)?;
-            holders = epoch_rotation::EpochDeviceHolders::of(self.app.store(), &state, channel_id)?;
+            holders = epoch_rotation::EpochDeviceHolders::of(store, &state, channel_id)?;
         }
+        let others_lacking = seal_others
+            && accounts.iter().any(|account| {
+                account.account_id() != author.account_id()
+                    && !epoch_rotation::account_devices_lacking(
+                        &state, channel_id, account, false, &holders,
+                    )
+                    .is_empty()
+            });
+        let seals_others = others_lacking
+            && gate.acts(RankedSteps::DEVICES, || {
+                eligible_devices(store, &state, channel_id, false)
+            })?;
         let mut grants = Vec::new();
         for account in accounts {
-            if !seal_others && account.account_id() != author.account_id() {
+            let own = account.account_id() == author.account_id();
+            if (own && !gate.unranked()) || (!own && !seals_others) {
                 continue;
             }
             grants.extend(
@@ -846,7 +1342,7 @@ impl ScopedRoomUseCases {
         author: &AcceptedRoomAccountAuthority,
         state: &GovernanceState,
         channel_id: RoomChannelId,
-        grants: Vec<ChannelEpochKeyGrant>,
+        grants: Vec<SealedEpochKey>,
         now_ms: u64,
     ) -> Result<bool, ScopedRoomError> {
         if grants.is_empty() {

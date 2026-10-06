@@ -664,12 +664,28 @@ async fn a_forwarder_leaving_moves_its_listeners_and_the_call_goes_on() {
         .expect("the forwarder leaves");
     joined.retain(|index| *index != leaving);
     handles.retain(|(index, _)| *index != leaving);
+    // The call stands as it did until the leave reaches everyone: settled
+    // again only once nobody holds the leaver as a member any more.
+    let left = call.accounts[leaving].key();
+    let gone = || {
+        joined.iter().all(|index| {
+            call.accounts[*index]
+                .app
+                .scoped_room_runtime
+                .voice_presence()
+                .call_members(call.room_id, call.voice)
+                .iter()
+                .all(|member| (member.speaker.account_id, member.speaker.device_id) != left)
+        })
+    };
     assert!(
-        eventually(SETTLE_BOUND, &call.sessions, || call.settled(&joined)).await,
+        eventually(SETTLE_BOUND, &call.sessions, || gone()
+            && call.settled(&joined))
+        .await,
         "the call never settled again"
     );
     let now = call.forwarders_seen_by(&call.accounts[joined[0]]);
-    assert!(!now.contains(&call.accounts[leaving].key()));
+    assert!(!now.contains(&left));
     let listener = joined
         .iter()
         .copied()

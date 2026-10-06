@@ -114,9 +114,9 @@ describe("the photo marks", () => {
       ]),
     );
     expect(marks).toEqual([
-      [ME, { hasAvatar: true, revision: 4 }],
-      [ADA, { hasAvatar: true, revision: 2 }],
-      [BOB, { hasAvatar: false, revision: 5 }],
+      [ME, { hasAvatar: true, revision: 4, spaceId: null }],
+      [ADA, { hasAvatar: true, revision: 2, spaceId: null }],
+      [BOB, { hasAvatar: false, revision: 5, spaceId: null }],
     ]);
   });
 
@@ -140,29 +140,29 @@ describe("the photo marks", () => {
 
   it("come from the members whose card is held", () => {
     expect(
-      marksOfMembers([member(ADA, true, 3), member(BOB, false, 1), member(CAL, false, null)]),
+      marksOfMembers("space", [member(ADA, true, 3), member(BOB, false, 1), member(CAL, false, null)]),
     ).toEqual([
-      [ADA, { hasAvatar: true, revision: 3 }],
-      [BOB, { hasAvatar: false, revision: 1 }],
+      [ADA, { hasAvatar: true, revision: 3, spaceId: "space" }],
+      [BOB, { hasAvatar: false, revision: 1, spaceId: "space" }],
     ]);
   });
 
   it("keep the newest revision of an account, whatever source says otherwise later", () => {
-    publishPhotoMarks([[ADA, { hasAvatar: true, revision: 3 }]]);
-    publishPhotoMarks([[ADA, { hasAvatar: false, revision: 2 }]]);
-    expect(photoMarks.getState().marks[ADA]).toEqual({ hasAvatar: true, revision: 3 });
+    publishPhotoMarks([[ADA, { hasAvatar: true, revision: 3, spaceId: null }]]);
+    publishPhotoMarks([[ADA, { hasAvatar: false, revision: 2, spaceId: null }]]);
+    expect(photoMarks.getState().marks[ADA]).toEqual({ hasAvatar: true, revision: 3, spaceId: null });
     // A removal is a newer revision.
-    publishPhotoMarks([[ADA, { hasAvatar: false, revision: 4 }]]);
-    expect(photoMarks.getState().marks[ADA]).toEqual({ hasAvatar: false, revision: 4 });
+    publishPhotoMarks([[ADA, { hasAvatar: false, revision: 4, spaceId: null }]]);
+    expect(photoMarks.getState().marks[ADA]).toEqual({ hasAvatar: false, revision: 4, spaceId: null });
   });
 
   it("replace the marks object only when a mark changed, so untouched avatars stay put", () => {
-    publishPhotoMarks([[ADA, { hasAvatar: true, revision: 3 }]]);
+    publishPhotoMarks([[ADA, { hasAvatar: true, revision: 3, spaceId: null }]]);
     const before = photoMarks.getState().marks;
-    publishPhotoMarks([[ADA, { hasAvatar: true, revision: 3 }]]);
-    publishPhotoMarks([[ADA, { hasAvatar: false, revision: 1 }]]);
+    publishPhotoMarks([[ADA, { hasAvatar: true, revision: 3, spaceId: null }]]);
+    publishPhotoMarks([[ADA, { hasAvatar: false, revision: 1, spaceId: null }]]);
     expect(photoMarks.getState().marks).toBe(before);
-    publishPhotoMarks([[BOB, { hasAvatar: true, revision: 1 }]]);
+    publishPhotoMarks([[BOB, { hasAvatar: true, revision: 1, spaceId: null }]]);
     expect(photoMarks.getState().marks).not.toBe(before);
     expect(photoMarks.getState().marks[ADA]).toBe(before[ADA]);
   });
@@ -197,7 +197,7 @@ async function showPhoto(accountId: string, revision: number): Promise<() => voi
 describe("usePersonPhoto", () => {
   it("shows nothing for an account with no mark, one without a photo, and an id that is none", async () => {
     vi.mocked(readProfileAvatar).mockResolvedValue({ bytes: PNG.buffer, mediaType: "image/png" });
-    publishPhotoMarks([[BOB, { hasAvatar: false, revision: 1 }]]);
+    publishPhotoMarks([[BOB, { hasAvatar: false, revision: 1, spaceId: null }]]);
     expect(urlOf(ADA)).toBe("none");
     expect(urlOf(BOB)).toBe("none");
     expect(urlOf("short")).toBe("none");
@@ -206,7 +206,7 @@ describe("usePersonPhoto", () => {
 
   it("shows the read photo's object URL once a view has loaded it, keyed by the revision", async () => {
     vi.mocked(readProfileAvatar).mockResolvedValue({ bytes: PNG.buffer, mediaType: "image/png" });
-    publishPhotoMarks([[ADA, { hasAvatar: true, revision: 3 }]]);
+    publishPhotoMarks([[ADA, { hasAvatar: true, revision: 3, spaceId: null }]]);
     expect(urlOf(ADA)).toBe("none");
     const release = await showPhoto(ADA, 3);
     expect(urlOf(ADA)).toMatch(/^blob:/u);
@@ -214,19 +214,19 @@ describe("usePersonPhoto", () => {
     expect(readProfileAvatar).toHaveBeenCalledWith(ADA);
 
     // The photo is removed: the mark says so at a newer revision, and no old picture shows.
-    publishPhotoMarks([[ADA, { hasAvatar: false, revision: 4 }]]);
+    publishPhotoMarks([[ADA, { hasAvatar: false, revision: 4, spaceId: null }]]);
     expect(urlOf(ADA)).toBe("none");
     release();
   });
 
   it("reads a photo that the backend no longer holds as none, and a failed read as none too", async () => {
     vi.mocked(readProfileAvatar).mockResolvedValueOnce(null);
-    publishPhotoMarks([[ADA, { hasAvatar: true, revision: 3 }]]);
+    publishPhotoMarks([[ADA, { hasAvatar: true, revision: 3, spaceId: null }]]);
     await showPhoto(ADA, 3);
     expect(urlOf(ADA)).toBe("none");
 
     vi.mocked(readProfileAvatar).mockRejectedValue({ code: "profile_avatar_unavailable" });
-    publishPhotoMarks([[BOB, { hasAvatar: true, revision: 1 }]]);
+    publishPhotoMarks([[BOB, { hasAvatar: true, revision: 1, spaceId: null }]]);
     await showPhoto(BOB, 1);
     expect(urlOf(BOB)).toBe("none");
     // The failure is retried after a delay; a later success shows.
@@ -239,7 +239,7 @@ describe("usePersonPhoto", () => {
 describe("HubAvatar", () => {
   it("shows a person's photo instead of their initials, keyed by its seed", async () => {
     vi.mocked(readProfileAvatar).mockResolvedValue({ bytes: PNG.buffer, mediaType: "image/png" });
-    publishPhotoMarks([[ADA, { hasAvatar: true, revision: 3 }]]);
+    publishPhotoMarks([[ADA, { hasAvatar: true, revision: 3, spaceId: null }]]);
     const before = renderToStaticMarkup(<HubAvatar seed={ADA} name="Ada Lovelace" />);
     expect(before).toContain("AL");
     expect(before).not.toContain("<img");
@@ -256,7 +256,7 @@ describe("HubAvatar", () => {
 
   it("lets an explicit picture win over the profile photo", async () => {
     vi.mocked(readProfileAvatar).mockResolvedValue({ bytes: PNG.buffer, mediaType: "image/png" });
-    publishPhotoMarks([[ADA, { hasAvatar: true, revision: 3 }]]);
+    publishPhotoMarks([[ADA, { hasAvatar: true, revision: 3, spaceId: null }]]);
     const release = await showPhoto(ADA, 3);
     const html = renderToStaticMarkup(<HubAvatar seed={ADA} name="Ada" image="blob:draft" />);
     expect(html).toContain('src="blob:draft"');

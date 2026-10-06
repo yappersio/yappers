@@ -110,6 +110,17 @@ impl PreparedTrustedManifestInsert {
     pub(crate) const fn digest(&self) -> &[u8; 32] {
         &self.digest
     }
+
+    /// Whether applying this changes no row: the manifest is already trusted and no candidate
+    /// row moves.
+    pub(crate) fn changes_nothing(&self) -> bool {
+        self.outcome == ManifestPutOutcome::AlreadyPresent
+            && self.candidate.expected == self.candidate.proposed
+            && self
+                .candidate_global
+                .as_ref()
+                .is_none_or(|guard| guard.expected == guard.proposed)
+    }
 }
 
 pub struct ManifestRepository<'store> {
@@ -133,6 +144,11 @@ impl<'store> ManifestRepository<'store> {
             .map_err(StoreError::from)?;
         let prepared = prepare_trusted_in_read(&read, validated)?;
         drop(read);
+        // A manifest already trusted needs no durable commit (A-16): session handshakes put the
+        // same manifests again and again.
+        if prepared.changes_nothing() {
+            return Ok(ManifestPutOutcome::AlreadyPresent);
+        }
         let mut write = self
             .store
             .database()

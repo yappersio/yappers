@@ -28,11 +28,18 @@
 //! tombstones soon after they come ([`Store::sync_room_scoped_last_seen`]),
 //! and a delete waits for the disk, because they keep what a member asked to
 //! hide.
+//!
+//! P-NO-CAPS D4: the rows are a cache, never refused. Once they reach
+//! [`ROOM_SCOPED_LAST_SEEN_CACHE_ROWS`], a new row evicts the
+//! [`EVICTION_BATCH`] oldest by last seen first, tombstones only once no
+//! other row is left to evict -- one scan per batch, so about one row read
+//! per row stored. A row that does not decode is skipped by every read,
+//! evicted first and replaced by the next evidence of its account.
 
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, RoomId},
-    limits::{LAST_SEEN_RETENTION_MS, PRESENCE_SNAPSHOT_MAX_STATES},
+    limits::{LAST_SEEN_RETENTION_MS, PRESENCE_SNAPSHOT_PAGE_STATES},
     presence_state::{PresenceFlags, PresenceStateUnsigned, SignedPresenceState},
 };
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
@@ -40,24 +47,28 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 use crate::{Store, StoreError, schema};
 
 const KEY_BYTES: usize = RoomId::BYTE_LEN + AccountId::BYTE_LEN;
-const VALUE_VERSION: u16 = 1;
+/// 2 since P-PRESENCE-SCALE: the signed state ends in its extension region.
+/// Schema 85 drops the rows of version 1.
+const VALUE_VERSION: u16 = 2;
 /// Version and last-seen time; the canonical signed state fills the rest of
 /// the value.
 const VALUE_FIXED_BYTES: usize = size_of::<u16>() + size_of::<u64>();
 
-/// Per-store cap on last-seen rows: one per member account of each Space this
-/// device is in, far below this at MVP scale (500 members per Space), kept
-/// as a hard ceiling so a runaway caller cannot grow the table without bound.
-pub const MAX_ROOM_SCOPED_LAST_SEEN: usize = 65_536;
+/// The last-seen rows this store keeps before it evicts the oldest (see the
+/// module doc): the members of every Space it holds rows of, together.
+pub const ROOM_SCOPED_LAST_SEEN_CACHE_ROWS: usize = 65_536;
+
+/// How many of the oldest rows one eviction drops.
+const EVICTION_BATCH: usize = ROOM_SCOPED_LAST_SEEN_CACHE_ROWS / 16;
 
 /// Bound on the rows one put writes: a presence book puts at most one
-/// snapshot's worth of accounts in one sweep.
-pub const MAX_ROOM_SCOPED_LAST_SEEN_PER_PUT: usize = PRESENCE_SNAPSHOT_MAX_STATES;
+/// snapshot page's worth of accounts in one sweep.
+pub const MAX_ROOM_SCOPED_LAST_SEEN_PER_PUT: usize = PRESENCE_SNAPSHOT_PAGE_STATES;
 
 /// One account's last-seen evidence in one Space: the signed presence state
 /// it rests on, whose room and account name the row, and the last-seen time
 /// derived from it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomScopedLastSeen {
     /// The state's creation time, clamped to the time this device received
     /// it.
@@ -90,9 +101,9 @@ impl Store {
     /// module doc), unless the row held does not yield to it
     /// ([`RoomScopedLastSeen::yields_to`]): an account's last seen never goes
     /// back, and repeating a put is idempotent. Refuses the whole put,
-    /// writing nothing, when an entry is malformed, when its last seen is
-    /// zero or later than its state's creation time, or when the table would
-    /// exceed [`MAX_ROOM_SCOPED_LAST_SEEN`].
+    /// writing nothing, when an entry is malformed or when its last seen is
+    /// zero or later than its state's creation time. A new row into a full
+    /// cache evicts the oldest rows first (see the module doc).
     pub fn put_room_scoped_last_seen(
         &self,
         entries: &[RoomScopedLastSeen],
@@ -106,7 +117,7 @@ impl Store {
         let mut encoded = Vec::with_capacity(entries.len());
         for entry in entries {
             validate_entry(entry)?;
-            let unsigned = entry.state.unsigned;
+            let unsigned = &entry.state.unsigned;
             encoded.push((
                 encode_key(unsigned.room_id, unsigned.account_id),
                 entry,
@@ -124,18 +135,23 @@ impl Store {
                 .map_err(StoreError::from)?;
             let mut count = table.len().map_err(StoreError::from)?;
             for (key, entry, value) in encoded {
+                // A row that does not decode is replaced like a missing one.
                 let held = table
                     .get(key.as_slice())
                     .map_err(StoreError::from)?
-                    .map(|row| decode_row(key.as_slice(), row.value()))
-                    .transpose()?;
+                    .map(|row| decode_row(key.as_slice(), row.value()).ok());
                 match held {
-                    Some(held) if !held.yields_to(&entry.state.unsigned, entry.last_seen_ms) => {
+                    Some(Some(held))
+                        if !held.yields_to(&entry.state.unsigned, entry.last_seen_ms) =>
+                    {
                         continue;
                     }
                     Some(_) => {}
                     None => {
-                        ensure_capacity(count)?;
+                        if count >= ROOM_SCOPED_LAST_SEEN_CACHE_ROWS as u64 {
+                            evict_oldest(&mut table)?;
+                            count = table.len().map_err(StoreError::from)?;
+                        }
                         count += 1;
                     }
                 }
@@ -154,7 +170,7 @@ impl Store {
     }
 
     /// Every account's last-seen evidence in `room_id`, in ascending account
-    /// order: one prefix scan.
+    /// order: one prefix scan. A row that does not decode is left out.
     pub fn room_scoped_last_seen(
         &self,
         room_id: RoomId,
@@ -171,7 +187,7 @@ impl Store {
             .map_err(StoreError::from)?
         {
             let (key, value) = row.map_err(StoreError::from)?;
-            rows.push(decode_row(key.value(), value.value())?);
+            rows.extend(decode_row(key.value(), value.value()).ok());
         }
         Ok(rows)
     }
@@ -274,8 +290,11 @@ impl Store {
             let mut expired = Vec::new();
             for row in table.iter().map_err(StoreError::from)? {
                 let (key, value) = row.map_err(StoreError::from)?;
-                let row = decode_row(key.value(), value.value())?;
-                if now_ms.saturating_sub(row.last_seen_ms) > LAST_SEEN_RETENTION_MS {
+                // A row that does not decode goes too.
+                let kept = decode_row(key.value(), value.value()).is_ok_and(|row| {
+                    now_ms.saturating_sub(row.last_seen_ms) <= LAST_SEEN_RETENTION_MS
+                });
+                if !kept {
                     expired.push(key.value().to_vec());
                 }
             }
@@ -304,14 +323,22 @@ fn validate_entry(entry: &RoomScopedLastSeen) -> Result<(), RoomScopedLastSeenEr
     Ok(())
 }
 
-fn ensure_capacity(count: u64) -> Result<(), RoomScopedLastSeenError> {
-    let maximum =
-        u64::try_from(MAX_ROOM_SCOPED_LAST_SEEN).expect("room-scoped last-seen bound fits u64");
-    if count > maximum {
-        return Err(RoomScopedLastSeenError::Corrupt);
+/// Drops the [`EVICTION_BATCH`] oldest rows (see the module doc): rows that
+/// do not decode first, then evidence by last seen, then tombstones.
+fn evict_oldest(table: &mut redb::Table<&[u8], &[u8]>) -> Result<(), RoomScopedLastSeenError> {
+    let mut ages: Vec<(bool, u64, Vec<u8>)> = Vec::new();
+    for row in table.iter().map_err(StoreError::from)? {
+        let (key, value) = row.map_err(StoreError::from)?;
+        let (tombstone, last_seen_ms) =
+            decode_row(key.value(), value.value()).map_or((false, 0), |row| {
+                let hidden = row.state.unsigned.flags.contains(PresenceFlags::HIDDEN);
+                (hidden, row.last_seen_ms)
+            });
+        ages.push((tombstone, last_seen_ms, key.value().to_vec()));
     }
-    if count == maximum {
-        return Err(RoomScopedLastSeenError::QuotaExceeded);
+    ages.sort_unstable();
+    for (_, _, key) in ages.into_iter().take(EVICTION_BATCH) {
+        table.remove(key.as_slice()).map_err(StoreError::from)?;
     }
     Ok(())
 }
@@ -353,7 +380,8 @@ fn decode_row(key: &[u8], value: &[u8]) -> Result<RoomScopedLastSeen, RoomScoped
         state,
     };
     validate_entry(&entry).map_err(|_| RoomScopedLastSeenError::Corrupt)?;
-    if encode_key(state.unsigned.room_id, state.unsigned.account_id).as_slice() != key {
+    let unsigned = &entry.state.unsigned;
+    if encode_key(unsigned.room_id, unsigned.account_id).as_slice() != key {
         return Err(RoomScopedLastSeenError::Corrupt);
     }
     Ok(entry)
@@ -362,11 +390,6 @@ fn decode_row(key: &[u8], value: &[u8]) -> Result<RoomScopedLastSeen, RoomScoped
 pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
     let read = database.begin_read()?;
     let table = read.open_table(schema::ROOM_SCOPED_LAST_SEEN)?;
-    if table.len()? > MAX_ROOM_SCOPED_LAST_SEEN as u64 {
-        return Err(StoreError::Corrupt(
-            "room-scoped last-seen table exceeds its bound",
-        ));
-    }
     for row in table.iter()? {
         let (key, value) = row?;
         decode_row(key.value(), value.value())
@@ -381,8 +404,6 @@ pub enum RoomScopedLastSeenError {
     InvalidEntry,
     #[error("room-scoped last-seen put names too many entries")]
     TooManyEntries,
-    #[error("room-scoped last-seen table is full")]
-    QuotaExceeded,
     #[error("room-scoped last-seen table is corrupt")]
     Corrupt,
     #[error(transparent)]
@@ -393,7 +414,7 @@ pub enum RoomScopedLastSeenError {
 mod tests {
     use hub_core::{
         ids::DeviceId,
-        presence_state::{PresenceIncarnation, PresenceStateUnsigned},
+        presence_state::{PresenceIncarnation, PresenceStateExt, PresenceStateUnsigned},
         wire::{Ed25519Signature, WireVersion},
     };
 
@@ -416,6 +437,7 @@ mod tests {
                     sequence: 1,
                     flags: PresenceFlags::OFFLINE,
                     created_at_ms,
+                    ext: PresenceStateExt::default(),
                 },
                 device_signature: Ed25519Signature::from_bytes([9; 64]),
             },
@@ -424,6 +446,47 @@ mod tests {
 
     fn room(byte: u8) -> RoomId {
         RoomId::from_bytes([byte; 32])
+    }
+
+    /// P-NO-CAPS D4: a full cache evicts its oldest evidence instead of
+    /// refusing a new row, and keeps tombstones while evidence is left.
+    #[test]
+    fn last_seen_table_evicts_oldest_evidence_before_tombstones() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let mut tombstone = entry(1, 3, CREATED_AT_MS - 10);
+        tombstone.state.unsigned.flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
+        let oldest = entry(1, 4, CREATED_AT_MS - 5);
+        store
+            .put_room_scoped_last_seen(&[tombstone.clone(), oldest])
+            .unwrap();
+        // Fills the cache with newer evidence, written straight to the table.
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut table = write.open_table(schema::ROOM_SCOPED_LAST_SEEN).unwrap();
+            for index in 2..ROOM_SCOPED_LAST_SEEN_CACHE_ROWS {
+                let mut filler = entry(2, 0, CREATED_AT_MS);
+                let mut account = [0_u8; 32];
+                account[..8].copy_from_slice(&(index as u64).to_be_bytes());
+                account[31] = 1;
+                filler.state.unsigned.account_id = AccountId::from_bytes(account);
+                let key = encode_key(room(2), filler.state.unsigned.account_id);
+                table
+                    .insert(key.as_slice(), encode_value(&filler).unwrap().as_slice())
+                    .unwrap();
+            }
+        }
+        write.commit().unwrap();
+
+        let newcomer = entry(1, 5, CREATED_AT_MS + 10);
+        store
+            .put_room_scoped_last_seen(&[newcomer.clone()])
+            .unwrap();
+        assert_eq!(
+            store.room_scoped_last_seen(room(1)).unwrap(),
+            vec![tombstone, newcomer],
+            "the oldest evidence went; the tombstone and the new row stayed"
+        );
     }
 
     #[test]
@@ -440,13 +503,13 @@ mod tests {
         };
         let batch = [
             entry(1, 3, CREATED_AT_MS),
-            clamped,
+            clamped.clone(),
             entry(2, 3, CREATED_AT_MS),
         ];
         store.put_room_scoped_last_seen(&batch).unwrap();
         assert_eq!(
             store.room_scoped_last_seen(room(1)).unwrap(),
-            vec![entry(1, 3, CREATED_AT_MS), clamped]
+            vec![entry(1, 3, CREATED_AT_MS), clamped.clone()]
         );
         assert_eq!(
             store.room_scoped_last_seen(room(2)).unwrap(),
@@ -466,17 +529,17 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(Some(directory.path())).unwrap();
         let later = entry(1, 3, CREATED_AT_MS + 60_000);
-        store.put_room_scoped_last_seen(&[later]).unwrap();
+        store.put_room_scoped_last_seen(&[later.clone()]).unwrap();
 
         // An older or equal last seen leaves the row; a newer one replaces
         // it, whichever device's state it rests on.
         store
-            .put_room_scoped_last_seen(&[entry(1, 3, CREATED_AT_MS), later])
+            .put_room_scoped_last_seen(&[entry(1, 3, CREATED_AT_MS), later.clone()])
             .unwrap();
         assert_eq!(store.room_scoped_last_seen(room(1)).unwrap(), vec![later]);
         let mut newer = entry(1, 3, CREATED_AT_MS + 120_000);
         newer.state.unsigned.device_id = DeviceId::from_bytes([7; 32]);
-        store.put_room_scoped_last_seen(&[newer]).unwrap();
+        store.put_room_scoped_last_seen(&[newer.clone()]).unwrap();
         assert_eq!(store.room_scoped_last_seen(room(1)).unwrap(), vec![newer]);
     }
 
@@ -524,8 +587,12 @@ mod tests {
         let mut tombstone = entry(1, 3, CREATED_AT_MS + 1_000);
         tombstone.state.unsigned.flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
         tombstone.state.unsigned.sequence = 2;
-        store.put_room_scoped_last_seen(&[evidence]).unwrap();
-        store.put_room_scoped_last_seen(&[tombstone]).unwrap();
+        store
+            .put_room_scoped_last_seen(&[evidence.clone()])
+            .unwrap();
+        store
+            .put_room_scoped_last_seen(&[tombstone.clone()])
+            .unwrap();
         store.put_room_scoped_last_seen(&[evidence]).unwrap();
         store.sync_room_scoped_last_seen().unwrap();
         drop(store);
@@ -537,7 +604,9 @@ mod tests {
         );
         let mut newer = entry(1, 3, CREATED_AT_MS + 2_000);
         newer.state.unsigned.sequence = 3;
-        reopened.put_room_scoped_last_seen(&[newer]).unwrap();
+        reopened
+            .put_room_scoped_last_seen(&[newer.clone()])
+            .unwrap();
         assert_eq!(
             reopened.room_scoped_last_seen(room(1)).unwrap(),
             vec![newer]
@@ -565,16 +634,21 @@ mod tests {
         };
         hidden.state.unsigned.flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
         hidden.state.unsigned.sequence = 2;
-        store.put_room_scoped_last_seen(&[heartbeat]).unwrap();
-        store.put_room_scoped_last_seen(&[hidden]).unwrap();
-        assert_eq!(store.room_scoped_last_seen(room(1)).unwrap(), vec![hidden]);
+        store
+            .put_room_scoped_last_seen(&[heartbeat.clone()])
+            .unwrap();
+        store.put_room_scoped_last_seen(&[hidden.clone()]).unwrap();
+        assert_eq!(
+            store.room_scoped_last_seen(room(1)).unwrap(),
+            vec![hidden.clone()]
+        );
         store.put_room_scoped_last_seen(&[heartbeat]).unwrap();
         assert_eq!(store.room_scoped_last_seen(room(1)).unwrap(), vec![hidden]);
 
         // Another device's later evidence shows the account again.
         let mut other = entry(1, 3, CREATED_AT_MS + 1_000);
         other.state.unsigned.device_id = DeviceId::from_bytes([7; 32]);
-        store.put_room_scoped_last_seen(&[other]).unwrap();
+        store.put_room_scoped_last_seen(&[other.clone()]).unwrap();
         assert_eq!(store.room_scoped_last_seen(room(1)).unwrap(), vec![other]);
     }
 
@@ -623,7 +697,9 @@ mod tests {
         let store = Store::open(Some(directory.path())).unwrap();
         let old = entry(1, 3, CREATED_AT_MS);
         let recent = entry(2, 4, CREATED_AT_MS + 1);
-        store.put_room_scoped_last_seen(&[old, recent]).unwrap();
+        store
+            .put_room_scoped_last_seen(&[old, recent.clone()])
+            .unwrap();
 
         // Exactly the retention later, nothing is past it yet.
         let at_retention = CREATED_AT_MS + LAST_SEEN_RETENTION_MS;

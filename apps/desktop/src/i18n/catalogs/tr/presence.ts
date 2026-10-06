@@ -5,6 +5,7 @@ import type { MessageCatalog } from "../../types";
 export const presenceMessages: MessageCatalog["presence"] = {
   typing: {
     one: " yazıyor…",
+    comma: ", ",
     and: " ve ",
     two: " yazıyor…",
     several: "Birkaç kişi yazıyor…",

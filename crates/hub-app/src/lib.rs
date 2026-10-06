@@ -2,6 +2,7 @@
 
 mod account_attachment_fetcher;
 mod account_backup;
+mod account_checkpoint;
 mod account_core_recovery;
 mod account_friendship;
 mod account_initialization;
@@ -131,6 +132,9 @@ use std::{
 pub use account_attachment_fetcher::AccountAttachmentFetcher;
 pub use account_backup::{
     AccountBackupError, BACKUP_VERIFICATION_POSITIONS, BACKUP_VERIFICATION_WORDS,
+};
+pub use account_checkpoint::{
+    AccountCheckpointError, AccountCheckpointReport, AccountCheckpointUseCases,
 };
 pub use account_core_recovery::AccountCoreRecoveryError;
 pub use account_friendship::{
@@ -425,7 +429,7 @@ pub use scoped_room::{
     ScopedEndpointHint, ScopedEndpointHintError, ScopedImportRejection, ScopedImportReport,
     ScopedInviteRedemptionError, ScopedInviteTicket, ScopedJoinError, ScopedJoinLinkCreateError,
     ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError, ScopedJoinRequestError,
-    ScopedJoinRequestRecorded, ScopedJoinRequestSummary, ScopedMemberPresence,
+    ScopedJoinRequestRecorded, ScopedJoinRequestSummary, ScopedMemberPhoto, ScopedMemberPresence,
     ScopedMessageAroundPage, ScopedMessageAttachmentReference, ScopedMessageContent,
     ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePage, ScopedMessagePageRequest,
     ScopedMessageReply, ScopedMessageSearchCursor, ScopedMessageSearchError,
@@ -434,12 +438,12 @@ pub use scoped_room::{
     ScopedProjectionError, ScopedReactionSummary, ScopedReadMarkerError, ScopedReplyState,
     ScopedRoleLook, ScopedRoleSummary, ScopedRoomError, ScopedRoomUseCases, ScopedSessionError,
     ScopedSessionVisibility, ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan,
-    ScopedSpaceCreated, ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceModeration,
-    ScopedSpaceSummary, ScopedStagedAttachments, ScopedSyncError, ScopedSyncHandle,
-    ScopedSyncingSpace, ScopedSyncingState, ScopedTypingChange, ScopedVoiceLinkRetry,
-    ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant,
-    establish_and_join_scoped_session, scoped_session_accept, scoped_session_initiate,
-    spawn_scoped_sync,
+    ScopedSpaceCreated, ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceMemberPage,
+    ScopedSpaceModeration, ScopedSpaceSummary, ScopedStagedAttachments, ScopedSyncError,
+    ScopedSyncHandle, ScopedSyncingSpace, ScopedSyncingState, ScopedTypingChange,
+    ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError,
+    ScopedVoiceParticipant, establish_and_join_scoped_session, scoped_session_accept,
+    scoped_session_initiate, spawn_scoped_sync,
 };
 pub use scoped_room::{
     MAX_SCOPED_HELD_MESSAGES, SCOPED_WORD_FILTER_DEFAULT_HOLD_DAYS, ScopedHeldMessage,
@@ -1280,6 +1284,12 @@ impl HubApp {
     #[must_use]
     pub const fn profile_authoring(&self) -> ProfileAuthoring<'_> {
         ProfileAuthoring::new(self)
+    }
+
+    /// P-ACCOUNT-LOG AL5: the account checkpoint and the pruning it allows.
+    #[must_use]
+    pub const fn account_checkpoints(&self) -> AccountCheckpointUseCases<'_> {
+        AccountCheckpointUseCases::new(self)
     }
 
     pub fn rebuild_account(

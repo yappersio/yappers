@@ -596,7 +596,7 @@ impl ScopedRoomUseCases {
         // The filter masks and holds what every channel shows.
         let mut scopes = vec![StateInvalidationScope::Space { room_id }];
         scopes.extend(
-            projection::known_channel_ids(self.app.store(), room_id)?
+            projection::known_channel_ids(&self.app, room_id)?
                 .into_iter()
                 .map(|channel_id| StateInvalidationScope::SpaceChannel {
                     room_id,

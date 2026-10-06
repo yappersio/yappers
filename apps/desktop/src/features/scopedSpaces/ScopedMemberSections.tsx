@@ -1,6 +1,7 @@
 import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -48,6 +49,11 @@ const FIRST_WINDOW = { width: 0, height: 800 };
  * scrolling area itself, so a note that appears above the list, or a group
  * that grows or vanishes, re-lays the rows without a measurement of ours.
  *
+ * The rows on screen are reported (`onShown`) as they change, with whether the
+ * list's last rows are among them: the panel asks for those members' newer
+ * cards, and loads the next page of members at the end (P-PRESENCE-SCALE
+ * section 3).
+ *
  * Keyboard: the list is one tab stop with roving focus over the rows
  * (Up, Down, Home, End); Tab from a row reaches that row's tools, then
  * leaves the list.
@@ -61,6 +67,7 @@ export function ScopedMemberSections({
   headLabel,
   context,
   after,
+  onShown,
 }: {
   items: readonly MemberListItem[];
   metrics: MemberMetrics;
@@ -70,6 +77,8 @@ export function ScopedMemberSections({
   headLabel(head: MemberHeadItem): ReactNode;
   context: Omit<MemberRowContext, "register">;
   after?: ReactNode;
+  /** The accounts of the rows on screen, and whether the list's last rows are among them. */
+  onShown?(accountIds: string[], nearEnd: boolean): void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const elements = useRef(new Map<string, HTMLElement>());
@@ -215,6 +224,18 @@ export function ScopedMemberSections({
   }
 
   const virtualItems = windowed ? virtualizer.getVirtualItems() : [];
+  const shownItems = windowed ? virtualItems.map((virtual) => items[virtual.index]) : items;
+  const shownAccounts = shownItems.flatMap((item) => (item?.kind === "row" ? [item.view.accountId] : []));
+  const lastShown = windowed ? (virtualItems[virtualItems.length - 1]?.index ?? -1) : items.length - 1;
+  const nearEnd = lastShown >= items.length - 1 - OVERSCAN;
+  const shownKey = `${shownAccounts.join(",")}:${nearEnd}`;
+  const reportShown = useRef(onShown);
+  reportShown.current = onShown;
+  useEffect(() => {
+    if (shownAccounts.length > 0) reportShown.current?.(shownAccounts, nearEnd);
+    // The key holds every input: an unchanged window reports nothing again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shownKey]);
   return (
     <div ref={scrollRef} data-scope="space-members" data-part="scroll" onKeyDown={onKeyDown} onFocus={onFocus}
       className="hub-has-scope hub-scope-space-members hub-has-part hub-part-scroll"

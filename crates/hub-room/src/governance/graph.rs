@@ -5,7 +5,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use hub_core::{
@@ -24,6 +24,7 @@ use hub_core::{
 
 use super::{
     GovernanceRejectReason, GovernanceVerdict, GovernanceWait,
+    checkpoint::CheckpointDigest,
     subject::{self, SubjectId},
 };
 use crate::ScopedRejectReason;
@@ -90,6 +91,9 @@ pub(super) struct Node {
     /// Whether the record was removed ([`Graph::remove`]): its slot stays,
     /// reached by no index, until the next compaction drops it.
     pub(super) removed: bool,
+    /// A checkpoint's recomputation at its causal frontier, once a judgment
+    /// asked for it (P-SPACE-CHECKPOINTS): fixed, since its past is.
+    pub(super) digest: OnceLock<CheckpointDigest>,
 }
 
 impl Node {
@@ -200,6 +204,20 @@ impl Frontier {
     pub fn maxima(&self, chain: &ChainRef) -> &[RoomOperationId] {
         self.maxima.get(chain).map_or(&[], Vec::as_slice)
     }
+
+    /// The frontier holding `chains`, each with its maximal operations, as
+    /// the governance frontiers table stored them (P-SPACE-CHECKPOINTS
+    /// slice SC2).
+    #[must_use]
+    pub fn from_chains(chains: impl IntoIterator<Item = (ChainRef, Vec<RoomOperationId>)>) -> Self {
+        let mut maxima: BTreeMap<ChainRef, Vec<RoomOperationId>> = BTreeMap::new();
+        for (chain, mut operations) in chains {
+            operations.sort_unstable();
+            operations.dedup();
+            maxima.insert(chain, operations);
+        }
+        Self { maxima }
+    }
 }
 
 /// A [`Frontier`] with the evaluator's own index of it: each chain's maximal
@@ -223,6 +241,17 @@ pub(super) struct Graph {
     pub(super) namers: BTreeMap<RoomOperationId, Vec<NodeId>>,
     /// Each bucket to its present records, in arrival order.
     buckets: BTreeMap<Watch, Vec<NodeId>>,
+    /// Whether this graph is a checkpoint's recomputation: the checkpoints it
+    /// holds are judged without recomputing their own (P-SPACE-CHECKPOINTS).
+    pub(super) nested: bool,
+    /// Frontiers and checkpoint digests derived before, by record, taken by
+    /// the record as it is stored or becomes present (SC2).
+    pub(super) seeded_frontiers: BTreeMap<RoomOperationId, Frontier>,
+    pub(super) seeded_digests: BTreeMap<RoomOperationId, CheckpointDigest>,
+    /// Each governance scope -- the Space's (`None`) or a channel's -- to how
+    /// many present records it holds and how many bytes of bodies: what says
+    /// whether a checkpoint is due, kept as records come and go.
+    pub(super) totals: BTreeMap<Option<RoomChannelId>, (u64, u64)>,
 }
 
 impl Graph {
@@ -289,6 +318,10 @@ impl Graph {
             frontier: None,
             verdict: GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new())),
             removed: false,
+            digest: self
+                .seeded_digests
+                .remove(&operation_id)
+                .map_or_else(OnceLock::new, OnceLock::from),
         });
         self.by_id.insert(operation_id, node);
         for id in self.references(node) {
@@ -340,6 +373,7 @@ impl Graph {
         let operation_id = self.nodes[node].id();
         self.by_id.remove(&operation_id);
         if self.nodes[node].is_present() {
+            self.count(node, false);
             let chain = self.nodes[node].chain;
             self.chains[chain].nodes.retain(|other| *other != node);
             for watch in self.touched(node) {
@@ -538,7 +572,38 @@ impl Graph {
         }
         subject::check_subjects(self, node).map_err(Presence::Refused)?;
         subject::check_clocks(self, node, self.chains[record.chain].chain_ref)
-            .map_err(Presence::Refused)
+            .map_err(Presence::Refused)?;
+        if !self.anchor_covers_parents(node) {
+            return refused(GovernanceRejectReason::InvalidAnchor);
+        }
+        Ok(())
+    }
+
+    /// Whether a channel-scope record's anchor holds the anchor of every
+    /// parent it names in its scope (P-SPACE-AUTHZ rule 3): each of that
+    /// anchor's heads is one of its own, or lies in one's causal past. A
+    /// record of another scope, and one whose parents name no anchor, holds
+    /// them all.
+    fn anchor_covers_parents(&self, node: NodeId) -> bool {
+        let record = &self.nodes[node];
+        if record.channel().is_none() {
+            return true;
+        }
+        let own: Vec<NodeId> = record
+            .anchor_heads()
+            .filter_map(|head| self.get(head))
+            .collect();
+        record
+            .parents()
+            .into_iter()
+            .filter_map(|parent| self.get(parent))
+            .flat_map(|parent| self.nodes[parent].anchor_heads().collect::<Vec<_>>())
+            .all(|required| {
+                self.get(required).is_some_and(|required| {
+                    own.iter()
+                        .any(|head| *head == required || self.reaches(*head, required))
+                })
+            })
     }
 
     /// Makes a checked record present: its jump table, depth, buckets and,
@@ -570,13 +635,50 @@ impl Graph {
         self.nodes[node].depth = depth;
         self.nodes[node].presence = Presence::Present;
         self.chains[chain].nodes.push(node);
+        self.count(node, true);
         for watch in self.touched(node) {
             self.buckets.entry(watch).or_default().push(node);
         }
         if subject::is_loss(&self.nodes[node].action) {
-            let frontier = self.derive_frontier(node);
+            let seeded = self
+                .seeded_frontiers
+                .remove(&self.nodes[node].id())
+                .and_then(|frontier| self.resolve_frontier(frontier));
+            let frontier = seeded.unwrap_or_else(|| self.derive_frontier(node));
             self.nodes[node].frontier = Some(frontier);
         }
+    }
+
+    /// Counts a present record in, or out of, its scope's totals.
+    fn count(&mut self, node: NodeId, add: bool) {
+        let record = &self.nodes[node];
+        let bytes = u64::try_from(record.body().operation_body.as_slice().len()).unwrap_or(0);
+        let totals = self.totals.entry(record.channel()).or_default();
+        if add {
+            totals.0 += 1;
+            totals.1 = totals.1.saturating_add(bytes);
+        } else {
+            totals.0 = totals.0.saturating_sub(1);
+            totals.1 = totals.1.saturating_sub(bytes);
+        }
+    }
+
+    /// A frontier derived before, indexed against the stored records:
+    /// `None` when one of its chains or maximal records is not stored.
+    fn resolve_frontier(&self, frontier: Frontier) -> Option<Derived> {
+        let mut maxima: BTreeMap<usize, Vec<NodeId>> = BTreeMap::new();
+        for (chain, operations) in &frontier.maxima {
+            let chain = *self.chain_by_ref.get(chain)?;
+            let nodes = operations
+                .iter()
+                .map(|operation| self.get(*operation))
+                .collect::<Option<Vec<NodeId>>>()?;
+            maxima.insert(chain, nodes);
+        }
+        Some(Derived {
+            public: frontier,
+            maxima,
+        })
     }
 
     /// The buckets a present record writes into: its written subjects and
@@ -601,7 +703,7 @@ impl Graph {
     /// The records a record's causal past continues through in its own
     /// scope: its previous operation, its causal parents and every record
     /// its header names there.
-    fn walk_edges(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+    pub(super) fn walk_edges(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         let record = &self.nodes[node];
         let scope = record.body().scope;
         let mut ids = record.parents();

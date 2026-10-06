@@ -1,44 +1,63 @@
 //! Redacted member profiles for the scoped protocol (plan slice S47b, ADR
 //! 0039): per (room, account), the newest room member profile card this
-//! device verified, as its signer device signed it.
+//! device verified, as its signer device signed it, and since
+//! P-PRESENCE-SCALE the names row beside it: what the card names -- profile
+//! revision, display name and photo -- so a member list reads no signed
+//! card ([`RoomScopedMemberName`]).
 //!
 //! `hub-app`'s member profile exchange is the only writer: it puts a card
 //! only after checking its signature against the exact manifest it names and
-//! its author's current membership, deletes a member's row on its removal
-//! and a Space's rows as this device leaves it, and reads a Space's rows to
-//! name its members and to serve them to peers missing some. This table
-//! checks only a card's shape, never its signature or membership, and
-//! enforces on its own that a row's card names the row's room and account
-//! and that a row yields only to a card of a higher profile revision, or
-//! (plan slice FF1) of the same revision with another friend code, issued
-//! later ([`RoomScopedMemberProfilePut`]): a member's shown name never goes
-//! back, and a new or rotated friend code reaches the Space without a
-//! rename.
+//! its author's current membership, deletes a member's rows on its removal
+//! and a Space's rows as this device leaves it, reads a Space's names to
+//! name its members, and reads named members' cards to serve them to peers
+//! that ask. These tables check only a card's shape, never its signature or
+//! membership, and enforce on their own that a row's card names the row's
+//! room and account and that a row yields only to a card of a higher profile
+//! revision, or (plan slice FF1) of the same revision with another friend
+//! code, issued later ([`RoomScopedMemberProfilePut`]): a member's shown name
+//! never goes back, and a new or rotated friend code reaches the Space
+//! without a rename. A card and its names row are written and deleted in one
+//! transaction.
 //!
 //! A put is committed without waiting for the disk (redb's
 //! `Durability::None`), riding the next immediately durable commit to this
 //! store: a crash that loses one only shows the older name until the member
 //! is heard from again. A delete waits for the disk.
+//!
+//! P-NO-CAPS D4: the cards are a cache, never refused. Once they reach
+//! [`ROOM_SCOPED_MEMBER_PROFILE_CACHE_ROWS`], a new card evicts the
+//! [`EVICTION_BATCH`] oldest by issue time first -- one scan per batch, so
+//! about one row read per card stored -- and the member's devices send them
+//! again when asked. A row that does not decode is skipped by every read and
+//! replaced by the next card of its member; nothing scans the tables at open.
 
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
-    ids::{AccountId, RoomId},
-    room_member_profile_card::RoomMemberProfileCard,
+    ids::{AccountId, CiphertextBlobHash, RoomId},
+    room_member_profile_card::{MemberPhoto, RoomMemberProfileCard, RoomMemberProfileCardUnsigned},
 };
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 use crate::{Store, StoreError, schema};
 
 const KEY_BYTES: usize = RoomId::BYTE_LEN + AccountId::BYTE_LEN;
-const VALUE_VERSION: u16 = 1;
+/// 2 since P-PRESENCE-SCALE: the card names its photo in its extension
+/// region. Schema 85 dropped the rows of version 1.
+const VALUE_VERSION: u16 = 2;
 /// The version; the canonical signed card fills the rest of the value.
 const VALUE_FIXED_BYTES: usize = size_of::<u16>();
+const NAME_VALUE_VERSION: u16 = 1;
+/// A names row's version, profile revision and photo flag; the photo's hash
+/// and length follow when the flag is set, then the display name's UTF-8.
+const NAME_FIXED_BYTES: usize = size_of::<u16>() + size_of::<u64>() + 1;
+const NAME_PHOTO_BYTES: usize = 32 + size_of::<u32>();
 
-/// Per-store cap on member profile rows: one per member account of each
-/// Space this device is in, far below this at MVP scale (500 members per
-/// Space), kept as a hard ceiling so a runaway caller cannot grow the table
-/// without bound.
-pub const MAX_ROOM_SCOPED_MEMBER_PROFILES: usize = 65_536;
+/// The member cards this store keeps before it evicts the oldest (see the
+/// module doc): the members of every Space it holds cards of, together.
+pub const ROOM_SCOPED_MEMBER_PROFILE_CACHE_ROWS: usize = 65_536;
+
+/// How many of the oldest cards one eviction drops.
+const EVICTION_BATCH: usize = ROOM_SCOPED_MEMBER_PROFILE_CACHE_ROWS / 16;
 
 /// What a put did with its card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,11 +68,33 @@ pub enum RoomScopedMemberProfilePut {
     Unchanged,
 }
 
+/// P-PRESENCE-SCALE section 3: what one stored card names of its member.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomScopedMemberName {
+    pub account_id: AccountId,
+    pub profile_revision: u64,
+    pub display_name: String,
+    pub photo: Option<MemberPhoto>,
+}
+
+impl RoomScopedMemberName {
+    /// What `card` names.
+    #[must_use]
+    pub fn of(card: &RoomMemberProfileCardUnsigned) -> Self {
+        Self {
+            account_id: card.account_id,
+            profile_revision: card.profile_revision,
+            display_name: card.display_name.as_str().to_owned(),
+            photo: card.ext.photo,
+        }
+    }
+}
+
 impl Store {
-    /// Puts `card` as its (room, account) row, committed without waiting for
-    /// the disk (see the module doc), unless the row holds a card it does not
-    /// supersede. Refuses a malformed card, and a new row once the table
-    /// holds [`MAX_ROOM_SCOPED_MEMBER_PROFILES`].
+    /// Puts `card` as its (room, account) row, with its names row,
+    /// committed without waiting for the disk (see the module doc), unless
+    /// the row holds a card it does not supersede. Refuses a malformed card.
+    /// A new row into a full cache evicts the oldest cards first.
     pub fn put_room_scoped_member_profile(
         &self,
         card: &RoomMemberProfileCard,
@@ -61,6 +102,7 @@ impl Store {
         let unsigned = &card.unsigned;
         let key = encode_key(unsigned.room_id, unsigned.account_id);
         let value = encode_value(card)?;
+        let name = encode_name(&RoomScopedMemberName::of(unsigned));
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         write
             .set_durability(redb::Durability::None)
@@ -69,21 +111,30 @@ impl Store {
             let mut table = write
                 .open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)
                 .map_err(StoreError::from)?;
+            // A row that does not decode is replaced like a missing one.
             let held = table
                 .get(key.as_slice())
                 .map_err(StoreError::from)?
-                .map(|row| decode_row(key.as_slice(), row.value()))
-                .transpose()?;
+                .map(|row| decode_row(key.as_slice(), row.value()).ok());
             match held {
-                Some(held) if !supersedes(unsigned, &held.unsigned) => {
+                Some(Some(held)) if !supersedes(unsigned, &held.unsigned) => {
                     RoomScopedMemberProfilePut::Unchanged
                 }
                 held => {
-                    if held.is_none() {
-                        ensure_capacity(table.len().map_err(StoreError::from)?)?;
+                    let mut names = write
+                        .open_table(schema::ROOM_SCOPED_MEMBER_NAMES)
+                        .map_err(StoreError::from)?;
+                    if held.is_none()
+                        && table.len().map_err(StoreError::from)?
+                            >= ROOM_SCOPED_MEMBER_PROFILE_CACHE_ROWS as u64
+                    {
+                        evict_oldest(&mut table, &mut names)?;
                     }
                     table
                         .insert(key.as_slice(), value.as_slice())
+                        .map_err(StoreError::from)?;
+                    names
+                        .insert(key.as_slice(), name.as_slice())
                         .map_err(StoreError::from)?;
                     RoomScopedMemberProfilePut::Stored
                 }
@@ -96,68 +147,110 @@ impl Store {
         Ok(put)
     }
 
-    /// Every member's card in `room_id`, in ascending account order: one
-    /// prefix scan.
-    pub fn room_scoped_member_profiles(
+    /// What every stored card of `room_id` names, in ascending account
+    /// order: one prefix scan of the names rows, no card decoded. A row that
+    /// does not decode is left out.
+    pub fn room_scoped_member_names(
         &self,
         room_id: RoomId,
-    ) -> Result<Vec<RoomMemberProfileCard>, RoomScopedMemberProfileError> {
+    ) -> Result<Vec<RoomScopedMemberName>, RoomScopedMemberProfileError> {
         let read = self.database().begin_read().map_err(StoreError::from)?;
         let table = read
-            .open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)
+            .open_table(schema::ROOM_SCOPED_MEMBER_NAMES)
             .map_err(StoreError::from)?;
-        let start = encode_key(room_id, AccountId::from_bytes([0; 32]));
-        let end = encode_key(room_id, AccountId::from_bytes([u8::MAX; 32]));
-        let mut cards = Vec::new();
+        let (start, end) = room_range(room_id);
+        let mut names = Vec::new();
         for row in table
             .range(start.as_slice()..=end.as_slice())
             .map_err(StoreError::from)?
         {
             let (key, value) = row.map_err(StoreError::from)?;
-            cards.push(decode_row(key.value(), value.value())?);
+            names.extend(decode_name(key.value(), value.value()).ok());
         }
-        Ok(cards)
+        Ok(names)
     }
 
-    /// `account_id`'s card in `room_id`, if one is stored: one point read
-    /// (test round 1, T9), for a reader that wants one card with its photo
-    /// without decoding every card of the Space.
-    pub fn room_scoped_member_profile(
+    /// The stored cards of those of `accounts` that have one in `room_id`,
+    /// in the order asked: one point read each, for an answer that names its
+    /// accounts. A row that does not decode is left out.
+    pub fn room_scoped_member_cards(
         &self,
         room_id: RoomId,
-        account_id: AccountId,
-    ) -> Result<Option<RoomMemberProfileCard>, RoomScopedMemberProfileError> {
+        accounts: &[AccountId],
+    ) -> Result<Vec<RoomMemberProfileCard>, RoomScopedMemberProfileError> {
         let read = self.database().begin_read().map_err(StoreError::from)?;
         let table = read
             .open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)
             .map_err(StoreError::from)?;
-        let key = encode_key(room_id, account_id);
-        table
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
-            .map(|row| decode_row(key.as_slice(), row.value()))
-            .transpose()
+        let mut cards = Vec::with_capacity(accounts.len());
+        for account_id in accounts {
+            let key = encode_key(room_id, *account_id);
+            if let Some(row) = table.get(key.as_slice()).map_err(StoreError::from)? {
+                cards.extend(decode_row(key.as_slice(), row.value()).ok());
+            }
+        }
+        Ok(cards)
     }
 
-    /// Deletes the cards of `accounts` in `room_id`, waiting for the disk, as
-    /// their removal asks; returns how many rows went.
+    /// Deletes the cards of `accounts` in `room_id`, with their names rows,
+    /// waiting for the disk, as their removal asks; returns how many cards
+    /// went.
     pub fn delete_room_scoped_member_profiles(
         &self,
         room_id: RoomId,
         accounts: &[AccountId],
     ) -> Result<usize, RoomScopedMemberProfileError> {
+        let keys: Vec<Vec<u8>> = accounts
+            .iter()
+            .map(|account_id| encode_key(room_id, *account_id).to_vec())
+            .collect();
+        self.delete_member_rows(&keys)
+    }
+
+    /// Deletes every member's card in `room_id`, with its names row, waiting
+    /// for the disk, as this device leaving the Space asks; returns how many
+    /// cards went.
+    pub fn clear_room_scoped_member_profiles(
+        &self,
+        room_id: RoomId,
+    ) -> Result<usize, RoomScopedMemberProfileError> {
+        let keys: Vec<Vec<u8>> = {
+            let read = self.database().begin_read().map_err(StoreError::from)?;
+            let table = read
+                .open_table(schema::ROOM_SCOPED_MEMBER_NAMES)
+                .map_err(StoreError::from)?;
+            let (start, end) = room_range(room_id);
+            let mut keys = Vec::new();
+            for row in table
+                .range(start.as_slice()..=end.as_slice())
+                .map_err(StoreError::from)?
+            {
+                let (key, _) = row.map_err(StoreError::from)?;
+                keys.push(key.value().to_vec());
+            }
+            keys
+        };
+        self.delete_member_rows(&keys)
+    }
+
+    /// Deletes the card and names rows under `keys`, waiting for the disk;
+    /// returns how many cards went.
+    fn delete_member_rows(&self, keys: &[Vec<u8>]) -> Result<usize, RoomScopedMemberProfileError> {
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         write
             .set_durability(redb::Durability::Immediate)
             .map_err(StoreError::from)?;
         let deleted = {
-            let mut table = write
+            let mut cards = write
                 .open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)
                 .map_err(StoreError::from)?;
+            let mut names = write
+                .open_table(schema::ROOM_SCOPED_MEMBER_NAMES)
+                .map_err(StoreError::from)?;
             let mut deleted = 0;
-            for account_id in accounts {
-                let key = encode_key(room_id, *account_id);
-                if table
+            for key in keys {
+                names.remove(key.as_slice()).map_err(StoreError::from)?;
+                if cards
                     .remove(key.as_slice())
                     .map_err(StoreError::from)?
                     .is_some()
@@ -174,40 +267,32 @@ impl Store {
         }
         Ok(deleted)
     }
-
-    /// Deletes every member's card in `room_id`, waiting for the disk, as this
-    /// device leaving the Space asks; returns how many rows went.
-    pub fn clear_room_scoped_member_profiles(
-        &self,
-        room_id: RoomId,
-    ) -> Result<usize, RoomScopedMemberProfileError> {
-        let accounts: Vec<AccountId> = self
-            .room_scoped_member_profiles(room_id)?
-            .into_iter()
-            .map(|card| card.unsigned.account_id)
-            .collect();
-        self.delete_room_scoped_member_profiles(room_id, &accounts)
-    }
 }
 
-fn ensure_capacity(count: u64) -> Result<(), RoomScopedMemberProfileError> {
-    let maximum = u64::try_from(MAX_ROOM_SCOPED_MEMBER_PROFILES)
-        .expect("room-scoped member profile bound fits u64");
-    if count > maximum {
-        return Err(RoomScopedMemberProfileError::Corrupt);
+/// Drops the [`EVICTION_BATCH`] oldest cards by issue time, with their names
+/// rows (see the module doc): rows that do not decode go first.
+fn evict_oldest(
+    cards: &mut redb::Table<&[u8], &[u8]>,
+    names: &mut redb::Table<&[u8], &[u8]>,
+) -> Result<(), RoomScopedMemberProfileError> {
+    let mut ages: Vec<(u64, Vec<u8>)> = Vec::new();
+    for row in cards.iter().map_err(StoreError::from)? {
+        let (key, value) = row.map_err(StoreError::from)?;
+        let issued_at_ms =
+            decode_row(key.value(), value.value()).map_or(0, |card| card.unsigned.issued_at_ms);
+        ages.push((issued_at_ms, key.value().to_vec()));
     }
-    if count == maximum {
-        return Err(RoomScopedMemberProfileError::QuotaExceeded);
+    ages.sort_unstable();
+    for (_, key) in ages.into_iter().take(EVICTION_BATCH) {
+        cards.remove(key.as_slice()).map_err(StoreError::from)?;
+        names.remove(key.as_slice()).map_err(StoreError::from)?;
     }
     Ok(())
 }
 
 /// Whether `card` replaces `held` (see the module doc): a higher profile
 /// revision, or the same revision with another friend code, issued later.
-fn supersedes(
-    card: &hub_core::room_member_profile_card::RoomMemberProfileCardUnsigned,
-    held: &hub_core::room_member_profile_card::RoomMemberProfileCardUnsigned,
-) -> bool {
+fn supersedes(card: &RoomMemberProfileCardUnsigned, held: &RoomMemberProfileCardUnsigned) -> bool {
     card.profile_revision > held.profile_revision
         || (card.profile_revision == held.profile_revision
             && card.friend_code != held.friend_code
@@ -219,6 +304,14 @@ fn encode_key(room_id: RoomId, account_id: AccountId) -> [u8; KEY_BYTES] {
     key[..RoomId::BYTE_LEN].copy_from_slice(room_id.as_bytes());
     key[RoomId::BYTE_LEN..].copy_from_slice(account_id.as_bytes());
     key
+}
+
+/// The first and last key of `room_id`'s rows.
+fn room_range(room_id: RoomId) -> ([u8; KEY_BYTES], [u8; KEY_BYTES]) {
+    (
+        encode_key(room_id, AccountId::from_bytes([0; 32])),
+        encode_key(room_id, AccountId::from_bytes([u8::MAX; 32])),
+    )
 }
 
 fn encode_value(card: &RoomMemberProfileCard) -> Result<Vec<u8>, RoomScopedMemberProfileError> {
@@ -252,49 +345,87 @@ fn decode_row(
     Ok(card)
 }
 
-/// Drops the rows that no longer decode, so the store still opens after an update changed the
-/// card's shape (test round 1: T9 gave it a photo, and a store from before held cards without
-/// one). The table is a cache of other people's signed cards, which they publish again; nothing
-/// else is touched. Returns how many rows went.
-pub(crate) fn drop_undecodable(database: &redb::Database) -> Result<usize, StoreError> {
-    let stale: Vec<Vec<u8>> = {
-        let read = database.begin_read()?;
-        let table = read.open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;
-        let mut stale = Vec::new();
-        for row in table.iter()? {
-            let (key, value) = row?;
-            if decode_row(key.value(), value.value()).is_err() {
-                stale.push(key.value().to_vec());
-            }
+fn encode_name(name: &RoomScopedMemberName) -> Vec<u8> {
+    let mut value =
+        Vec::with_capacity(NAME_FIXED_BYTES + NAME_PHOTO_BYTES + name.display_name.len());
+    value.extend_from_slice(&NAME_VALUE_VERSION.to_be_bytes());
+    value.extend_from_slice(&name.profile_revision.to_be_bytes());
+    match &name.photo {
+        Some(photo) => {
+            value.push(1);
+            value.extend_from_slice(photo.hash.as_bytes());
+            value.extend_from_slice(&photo.bytes.to_be_bytes());
         }
-        stale
-    };
-    if stale.is_empty() {
-        return Ok(0);
+        None => value.push(0),
     }
-    let write = database.begin_write()?;
-    {
-        let mut table = write.open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;
-        for key in &stale {
-            table.remove(key.as_slice())?;
-        }
-    }
-    write.commit()?;
-    Ok(stale.len())
+    value.extend_from_slice(name.display_name.as_bytes());
+    value
 }
 
+/// Decodes one names row, the account read from its key.
+fn decode_name(
+    key: &[u8],
+    value: &[u8],
+) -> Result<RoomScopedMemberName, RoomScopedMemberProfileError> {
+    let corrupt = || RoomScopedMemberProfileError::Corrupt;
+    if key.len() != KEY_BYTES || value.len() < NAME_FIXED_BYTES {
+        return Err(corrupt());
+    }
+    if value[..2] != NAME_VALUE_VERSION.to_be_bytes() {
+        return Err(corrupt());
+    }
+    let profile_revision = u64::from_be_bytes(value[2..10].try_into().map_err(|_| corrupt())?);
+    let (photo, rest) = match value[10] {
+        0 => (None, &value[NAME_FIXED_BYTES..]),
+        1 if value.len() >= NAME_FIXED_BYTES + NAME_PHOTO_BYTES => {
+            let photo = &value[NAME_FIXED_BYTES..NAME_FIXED_BYTES + NAME_PHOTO_BYTES];
+            let hash: [u8; 32] = photo[..32].try_into().map_err(|_| corrupt())?;
+            let bytes = u32::from_be_bytes(photo[32..].try_into().map_err(|_| corrupt())?);
+            (
+                Some(MemberPhoto {
+                    hash: CiphertextBlobHash::from_bytes(hash),
+                    bytes,
+                }),
+                &value[NAME_FIXED_BYTES + NAME_PHOTO_BYTES..],
+            )
+        }
+        _ => return Err(corrupt()),
+    };
+    let display_name = std::str::from_utf8(rest).map_err(|_| corrupt())?.to_owned();
+    let account: [u8; 32] = key[RoomId::BYTE_LEN..].try_into().map_err(|_| corrupt())?;
+    Ok(RoomScopedMemberName {
+        account_id: AccountId::from_bytes(account),
+        profile_revision,
+        display_name,
+        photo,
+    })
+}
+
+/// Checks that every card decodes, and that every card has its names row
+/// naming what it names and no names row is left without a card.
 pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
     let read = database.begin_read()?;
     let table = read.open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;
-    if table.len()? > MAX_ROOM_SCOPED_MEMBER_PROFILES as u64 {
+    let names = read.open_table(schema::ROOM_SCOPED_MEMBER_NAMES)?;
+    if names.len()? != table.len()? {
         return Err(StoreError::Corrupt(
-            "room-scoped member profile table exceeds its bound",
+            "room-scoped member names do not match the stored cards",
         ));
     }
     for row in table.iter()? {
         let (key, value) = row?;
-        decode_row(key.value(), value.value())
+        let card = decode_row(key.value(), value.value())
             .map_err(|_| StoreError::Corrupt("room-scoped member profile row is invalid"))?;
+        let name = names
+            .get(key.value())?
+            .map(|name| decode_name(key.value(), name.value()))
+            .transpose()
+            .map_err(|_| StoreError::Corrupt("room-scoped member names row is invalid"))?;
+        if name != Some(RoomScopedMemberName::of(&card.unsigned)) {
+            return Err(StoreError::Corrupt(
+                "room-scoped member names do not match the stored cards",
+            ));
+        }
     }
     Ok(())
 }
@@ -303,8 +434,6 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
 pub enum RoomScopedMemberProfileError {
     #[error("room-scoped member profile card is malformed")]
     InvalidCard,
-    #[error("room-scoped member profile table is full")]
-    QuotaExceeded,
     #[error("room-scoped member profile table is corrupt")]
     Corrupt,
     #[error(transparent)]
@@ -316,7 +445,7 @@ mod tests {
     use hub_core::{
         domain::ProfileDisplayName,
         ids::{DeviceId, ManifestId},
-        room_member_profile_card::{MemberFriendCode, RoomMemberProfileCardUnsigned},
+        room_member_profile_card::{MemberCardExt, MemberFriendCode},
         wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
     };
 
@@ -338,7 +467,7 @@ mod tests {
                 display_name: ProfileDisplayName::new(name.to_owned()).unwrap(),
                 issued_at_ms: 1_790_000_000_000,
                 friend_code: None,
-                small_avatar: None,
+                ext: MemberCardExt::default(),
             },
             device_signature: Ed25519Signature::from_bytes([9; 64]),
         }
@@ -346,22 +475,18 @@ mod tests {
 
     fn names(store: &Store, room: u8) -> Vec<(AccountId, String)> {
         store
-            .room_scoped_member_profiles(RoomId::from_bytes([room; 32]))
+            .room_scoped_member_names(RoomId::from_bytes([room; 32]))
             .unwrap()
             .into_iter()
-            .map(|card| {
-                (
-                    card.unsigned.account_id,
-                    card.unsigned.display_name.as_str().to_owned(),
-                )
-            })
+            .map(|name| (name.account_id, name.display_name))
             .collect()
     }
 
-    /// A card an older version stored in a shape this one does not read (T9 added the photo) is
-    /// dropped when the store opens, instead of failing the open; readable cards stay.
+    /// A card and names row this version does not read are skipped by every
+    /// read -- nothing scans the tables at open -- and replaced by the
+    /// member's next card; readable cards stay.
     #[test]
-    fn a_card_in_an_older_shape_is_dropped_when_the_store_opens() {
+    fn a_card_that_does_not_decode_is_skipped_and_replaced() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
         store
@@ -379,6 +504,11 @@ mod tests {
             let mut old = VALUE_VERSION.to_be_bytes().to_vec();
             old.extend_from_slice(&[1, 2, 3]);
             table.insert(key.as_slice(), old.as_slice()).unwrap();
+            write
+                .open_table(schema::ROOM_SCOPED_MEMBER_NAMES)
+                .unwrap()
+                .insert(key.as_slice(), [0_u8; 3].as_slice())
+                .unwrap();
         }
         write.commit().unwrap();
         drop(database);
@@ -387,6 +517,71 @@ mod tests {
         assert_eq!(
             names(&store, 1),
             vec![(AccountId::from_bytes([3; 32]), "Ada".to_owned())]
+        );
+        let room = RoomId::from_bytes([1; 32]);
+        let skipped = AccountId::from_bytes([7; 32]);
+        assert!(
+            store
+                .room_scoped_member_cards(room, &[skipped])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .put_room_scoped_member_profile(&card(1, 7, 1, "New"))
+                .unwrap(),
+            RoomScopedMemberProfilePut::Stored
+        );
+        assert_eq!(names(&store, 1).len(), 2);
+    }
+
+    /// P-NO-CAPS D4: a full cache evicts its oldest cards, by issue time,
+    /// instead of refusing a new one.
+    #[test]
+    fn card_table_evicts_oldest_instead_of_refusing() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let oldest = card(1, 3, 1, "Oldest");
+        store.put_room_scoped_member_profile(&oldest).unwrap();
+        // Fills the cache with newer cards, written straight to the tables.
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut cards = write
+                .open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)
+                .unwrap();
+            let mut names = write.open_table(schema::ROOM_SCOPED_MEMBER_NAMES).unwrap();
+            for index in 1..ROOM_SCOPED_MEMBER_PROFILE_CACHE_ROWS {
+                let mut filler = card(2, 3, 1, "Filler");
+                let mut account = [0_u8; 32];
+                account[..8].copy_from_slice(&(index as u64).to_be_bytes());
+                account[31] = 1;
+                filler.unsigned.account_id = AccountId::from_bytes(account);
+                filler.unsigned.issued_at_ms = oldest.unsigned.issued_at_ms + 1;
+                let key = encode_key(filler.unsigned.room_id, filler.unsigned.account_id);
+                cards
+                    .insert(key.as_slice(), encode_value(&filler).unwrap().as_slice())
+                    .unwrap();
+                names
+                    .insert(
+                        key.as_slice(),
+                        encode_name(&RoomScopedMemberName::of(&filler.unsigned)).as_slice(),
+                    )
+                    .unwrap();
+            }
+        }
+        write.commit().unwrap();
+
+        assert_eq!(
+            store
+                .put_room_scoped_member_profile(&card(1, 4, 1, "Newcomer"))
+                .unwrap(),
+            RoomScopedMemberProfilePut::Stored
+        );
+        let shown = names(&store, 1);
+        assert_eq!(
+            shown,
+            vec![(AccountId::from_bytes([4; 32]), "Newcomer".to_owned())],
+            "the oldest card went, the new one stayed"
         );
     }
 
@@ -416,17 +611,13 @@ mod tests {
             RoomScopedMemberProfilePut::Stored
         );
         assert_eq!(names(&store, 1), vec![(account, "Ada Lovelace".to_owned())]);
-        // Test round 1, T9: one card reads by its Space and account.
+        // Cards read by their Space and accounts, in the order asked.
         let room = RoomId::from_bytes([1; 32]);
         assert_eq!(
-            store.room_scoped_member_profile(room, account).unwrap(),
-            Some(card(1, 3, 3, "Ada Lovelace"))
-        );
-        assert_eq!(
             store
-                .room_scoped_member_profile(room, AccountId::from_bytes([4; 32]))
+                .room_scoped_member_cards(room, &[AccountId::from_bytes([4; 32]), account])
                 .unwrap(),
-            None
+            vec![card(1, 3, 3, "Ada Lovelace")]
         );
 
         // Rows are per Space, and survive a reopen through the audit.
@@ -437,6 +628,47 @@ mod tests {
         let store = Store::open(Some(temp.path())).unwrap();
         assert_eq!(names(&store, 1), vec![(account, "Ada Lovelace".to_owned())]);
         assert_eq!(names(&store, 2), vec![(account, "Elsewhere".to_owned())]);
+    }
+
+    /// P-PRESENCE-SCALE section 3: a new card rewrites its own names row in
+    /// place, photo included; no other row moves.
+    #[test]
+    fn new_card_updates_one_names_row() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        for account in [3, 4, 5] {
+            store
+                .put_room_scoped_member_profile(&card(1, account, 1, "Member"))
+                .unwrap();
+        }
+        let before = store
+            .room_scoped_member_names(RoomId::from_bytes([1; 32]))
+            .unwrap();
+        let photo = MemberPhoto {
+            hash: CiphertextBlobHash::from_bytes([0x70; 32]),
+            bytes: 1_234,
+        };
+        let mut pictured = card(1, 4, 2, "Grace");
+        pictured.unsigned.ext.photo = Some(photo);
+        store.put_room_scoped_member_profile(&pictured).unwrap();
+        let after = store
+            .room_scoped_member_names(RoomId::from_bytes([1; 32]))
+            .unwrap();
+        assert_eq!(after.len(), 3);
+        assert_eq!(after[0], before[0]);
+        assert_eq!(after[2], before[2]);
+        assert_eq!(
+            after[1],
+            RoomScopedMemberName {
+                account_id: AccountId::from_bytes([4; 32]),
+                profile_revision: 2,
+                display_name: "Grace".to_owned(),
+                photo: Some(photo),
+            }
+        );
+        drop(store);
+        // The audit at the next open finds every names row matching its card.
+        Store::open(Some(temp.path())).unwrap();
     }
 
     #[test]
@@ -493,6 +725,67 @@ mod tests {
         ));
     }
 
+    /// P-PRESENCE-SCALE: schema 85 drops the cached cards and last-seen rows,
+    /// whose shapes changed, adds the names table and keeps every other row.
+    #[test]
+    fn schema_84_store_drops_cached_cards_and_last_seen_and_keeps_the_rest() {
+        let temp = tempfile::tempdir().unwrap();
+        let room = RoomId::from_bytes([1; 32]);
+        let other_key = [7_u8; 8];
+        {
+            let store = Store::open(Some(temp.path())).unwrap();
+            store
+                .put_room_scoped_member_profile(&card(1, 3, 2, "Ada"))
+                .unwrap();
+        }
+        let database = redb::Database::open(temp.path().join("hub.redb")).unwrap();
+        let write = database.begin_write().unwrap();
+        crate::schema_init::rewind_in_write(&write, 84);
+        write
+            .open_table(schema::ROOM_SCOPED_LAST_SEEN)
+            .unwrap()
+            .insert([1_u8; 64].as_slice(), [2_u8; 4].as_slice())
+            .unwrap();
+        write
+            .open_table(schema::ROOM_SCOPED_READ_MARKERS)
+            .unwrap()
+            .insert(other_key.as_slice(), [3_u8; 4].as_slice())
+            .unwrap();
+        write.commit().unwrap();
+        drop(database);
+
+        let store = Store::open(Some(temp.path())).unwrap();
+        assert_eq!(
+            store.schema_version().unwrap(),
+            crate::CURRENT_SCHEMA_VERSION
+        );
+        assert!(store.room_scoped_member_names(room).unwrap().is_empty());
+        assert!(
+            store
+                .room_scoped_member_cards(room, &[AccountId::from_bytes([3; 32])])
+                .unwrap()
+                .is_empty()
+        );
+        let path = store.database_path();
+        drop(store);
+        let database = redb::Database::open(&path).unwrap();
+        let read = database.begin_read().unwrap();
+        assert_eq!(
+            read.open_table(schema::ROOM_SCOPED_LAST_SEEN)
+                .unwrap()
+                .len()
+                .unwrap(),
+            0
+        );
+        assert!(
+            read.open_table(schema::ROOM_SCOPED_READ_MARKERS)
+                .unwrap()
+                .get(other_key.as_slice())
+                .unwrap()
+                .is_some()
+        );
+    }
+
     /// Plan slice FF1: a card of the same revision replaces the row only
     /// with another friend code, issued later; the same code again changes
     /// nothing, so re-greetings never ripple through a Space.
@@ -529,7 +822,10 @@ mod tests {
             RoomScopedMemberProfilePut::Stored
         );
         let held = store
-            .room_scoped_member_profiles(RoomId::from_bytes([1; 32]))
+            .room_scoped_member_cards(
+                RoomId::from_bytes([1; 32]),
+                &[AccountId::from_bytes([3; 32])],
+            )
             .unwrap();
         assert_eq!(held, vec![rotated]);
     }

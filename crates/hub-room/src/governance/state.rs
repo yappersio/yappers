@@ -1,11 +1,20 @@
 //! The governance every read goes through (ADR 0055 plan slice S46m):
-//! [`GovernanceState`], built from the evaluator's current verdicts in one
-//! pass and shared until the next change, answers what today's fold's
+//! [`GovernanceState`], built from the evaluator's current verdicts and
+//! shared until the next change, answers what today's fold's
 //! `ScopedSpaceState` answered -- membership, permissions, roles, channels
 //! and their access, epochs, pins, settings, routes, losses -- without
 //! judging a record again or folding a scope. It also carries the
 //! [`GovernanceSnapshot`] the content judge reads, as its
 //! [`GovernanceView`].
+//!
+//! Since P-SPACE-CHECKPOINTS slice SC1 the state is kept one change at a
+//! time (`tracker`): it is split into parts -- one per record, category,
+//! channel and account, and the Space's own settings -- each computed alone
+//! with what it read logged, as the evaluator logs a judgment's reads, so a
+//! change recomputes exactly the parts that read what it changed. Its maps
+//! are [`Sharded`], so the version a reader still holds and the next one
+//! share everything a change did not touch. A full build is the same parts
+//! computed from nothing, so the two always agree.
 //!
 //! A setting -- the Space's name, avatar, join and history policies, a
 //! channel's name, topic and placement, a category's name and order, a
@@ -27,28 +36,26 @@ use std::{
 };
 
 use hub_core::{
-    channel_key_epoch::derive_channel_key_epoch_id,
+    governance_checkpoint::CheckpointEntry,
     ids::{
         AccountId, ChannelKeyEpochId, DeviceId, ManifestId, RoomCategoryId, RoomChannelId, RoomId,
         RoomOperationId,
     },
-    limits::ROOM_WORD_FILTER_PAGES,
     room::RoomName,
-    room_category::derive_room_category_id,
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scoped_control::{
         DecodedRoomScopedControlAction as Action, RoomChannelAccessGrantee, RoomChannelAccessMode,
         RoomChannelType, RoomScopedDenialKind, RoomScopedJoinPolicy, RoomWordFilterEntry,
         RoomWordFilterSetAction,
     },
-    room_scoped_governance::{ChannelField, SpaceField, SubjectKey},
 };
 
 use super::{
-    GovernanceEvaluator, GovernanceSnapshot, GovernanceVerdict,
-    cuts::{Precedence, named_precedence, ownership_of},
-    graph::{NodeId, Watch},
+    GovernanceEvaluator, GovernanceSnapshot,
+    cuts::{Precedence, named_precedence},
+    graph::NodeId,
     rules::Ctx,
+    sharded::Sharded,
     subject::{SubjectId, conflict_class},
 };
 use crate::{
@@ -58,6 +65,10 @@ use crate::{
     ScopedSpaceMailboxRoute, ScopedSpaceRole, ScopedVoiceStanding,
     scoped_space::{ScopedChannelPlacement, ScopedSpaceCategory},
 };
+
+mod tracker;
+
+pub(super) use tracker::StateTracker;
 
 /// One effective denial as the reads see it: a kick, ban or leave of
 /// `subject_account_id`, its Space-scope cutoffs -- those it states, and the
@@ -122,12 +133,12 @@ struct LiveGrant {
 }
 
 /// What one loss takes: from each account, the incarnations whose standing
-/// it takes, and, for a channel access revocation, the one channel it
-/// takes them in.
+/// it takes -- each with how many parts of the state found it so -- and,
+/// for a channel access revocation, the one channel it takes them in.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Takes {
     channel: Option<RoomChannelId>,
-    accounts: BTreeMap<AccountId, BTreeSet<RoomOperationId>>,
+    accounts: BTreeMap<AccountId, BTreeMap<RoomOperationId, u32>>,
 }
 
 /// One current member's standing now.
@@ -141,10 +152,50 @@ struct Member {
     roles: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>,
 }
 
+/// One channel's effective records of one loss for one subject: each one's
+/// stated cutoffs, and the record they make.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LossRecords {
+    stated: BTreeMap<RoomOperationId, ScopedChainCutoffs>,
+    record: GovernanceLossRecord,
+}
+
+impl Default for LossRecords {
+    fn default() -> Self {
+        Self {
+            stated: BTreeMap::new(),
+            record: GovernanceLossRecord {
+                record_operation_ids: BTreeSet::new(),
+                cutoffs: ScopedChainCutoffs::default(),
+            },
+        }
+    }
+}
+
+impl LossRecords {
+    /// The record the stated cutoffs make: theirs, intersected.
+    fn merge(&mut self) {
+        self.record = GovernanceLossRecord {
+            record_operation_ids: self.stated.keys().copied().collect(),
+            cutoffs: intersected(self.stated.values()),
+        };
+    }
+}
+
+/// Cutoffs stated concurrently, intersected; none for no statement.
+fn intersected<'a>(stated: impl Iterator<Item = &'a ScopedChainCutoffs>) -> ScopedChainCutoffs {
+    stated
+        .cloned()
+        .reduce(|merged, next| merged.intersect(&next))
+        .unwrap_or_default()
+}
+
 /// The governance every read goes through (see the module documentation).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GovernanceState {
     room_id: RoomId,
-    view: Arc<GovernanceSnapshot>,
+    pub(super) view: Arc<GovernanceSnapshot>,
+    // The Space's own settings, computed whole on every change.
     genesis: Option<ScopedSpaceGenesis>,
     owner: Option<AccountId>,
     name: Option<RoomName>,
@@ -152,64 +203,358 @@ pub struct GovernanceState {
     /// Whether a stored record this build cannot apply is critical
     /// (P-FORWARD-COMPAT slice 4): this build then writes no governance here.
     update_required: bool,
-    /// Every account with an effective incarnation, to its incarnations.
-    incarnations: BTreeMap<AccountId, BTreeSet<RoomOperationId>>,
-    /// Every admitted incarnation-founding record, with effect or without,
-    /// to its account.
-    founders: BTreeMap<RoomOperationId, AccountId>,
-    members: BTreeMap<AccountId, Member>,
-    bans: BTreeMap<AccountId, BTreeSet<RoomOperationId>>,
-    denials: BTreeMap<RoomOperationId, GovernanceDenial>,
-    /// Each account an effective denial names, to those denials.
-    account_denials: BTreeMap<AccountId, BTreeSet<RoomOperationId>>,
-    device_losses: BTreeMap<RoomOperationId, GovernanceDeviceLoss>,
-    records: BTreeMap<(RoomOperationId, RoomChannelId, AccountId), GovernanceLossRecord>,
-    takes: BTreeMap<RoomOperationId, Takes>,
-    roles: BTreeMap<RoomOperationId, ScopedSpaceRole>,
-    invites: BTreeMap<RoomOperationId, ScopedSpaceInvite>,
-    /// Each account to the effective invites to it, neither accepted nor
-    /// cancelled, a join through which stands against its denials.
-    open_invites: BTreeMap<AccountId, BTreeSet<RoomOperationId>>,
-    channels: BTreeMap<RoomChannelId, ScopedSpaceChannel>,
-    live_grants: BTreeMap<RoomChannelId, BTreeMap<RoomOperationId, LiveGrant>>,
-    /// Each (channel, account) to the incarnations its effective member
-    /// grants there name, revoked or not.
-    member_grants: BTreeMap<(RoomChannelId, AccountId), BTreeSet<RoomOperationId>>,
-    /// Each channel to every account with a record in its authority scope,
-    /// whatever its verdict: each holds a chain there.
-    channel_authors: BTreeMap<RoomChannelId, BTreeSet<AccountId>>,
-    epochs: BTreeMap<ChannelKeyEpochId, ScopedChannelKeyEpoch>,
-    /// Each epoch only an announcement without effect announced, to the
-    /// channel it names.
-    ineffective_epochs: BTreeMap<ChannelKeyEpochId, RoomChannelId>,
-    current_epochs: BTreeMap<RoomChannelId, ChannelKeyEpochId>,
-    categories: BTreeMap<RoomCategoryId, ScopedSpaceCategory>,
-    placements: BTreeMap<RoomChannelId, ScopedChannelPlacement>,
     avatar: Option<ScopedSpaceAvatarState>,
     join_policy: Option<(RoomOperationId, RoomScopedJoinPolicy)>,
     history_policy: Option<(RoomOperationId, RoomHistoryEntitlement)>,
-    /// Each effective join to the history its invite read.
-    join_histories: BTreeMap<RoomOperationId, RoomHistoryEntitlement>,
-    routes: BTreeMap<(AccountId, RoomOperationId), ScopedSpaceMailboxRoute>,
-    pins: BTreeMap<RoomChannelId, BTreeMap<RoomOperationId, RoomOperationId>>,
     /// The word filter's current settings and pages (test round 1, T34).
     word_filter_settings: Option<GovernanceWordFilterVersion>,
     word_filter_pages: BTreeMap<u8, GovernanceWordFilterVersion>,
-    /// Every effective word-filter record, ascending by (creation time, id).
-    word_filter_versions: Vec<GovernanceWordFilterVersion>,
-    /// Each channel to the message revisions an effective approval names.
-    approvals: BTreeMap<RoomChannelId, BTreeSet<RoomOperationId>>,
+    // What each record gives on its own.
+    /// Every admitted incarnation-founding record, with effect or without,
+    /// to its account.
+    founders: Sharded<RoomOperationId, AccountId>,
     /// Every stored record's creation time, with or without effect: a
     /// history anchor's.
-    created: BTreeMap<RoomOperationId, u64>,
+    created: Sharded<RoomOperationId, u64>,
     /// Every admitted record, to why it has no effect, `None` for one with.
-    admitted: BTreeMap<RoomOperationId, Option<ScopedRejectReason>>,
+    admitted: Sharded<RoomOperationId, Option<ScopedRejectReason>>,
+    invites: Sharded<RoomOperationId, ScopedSpaceInvite>,
+    /// Each effective join to the history its invite read.
+    join_histories: Sharded<RoomOperationId, RoomHistoryEntitlement>,
+    denials: Sharded<RoomOperationId, GovernanceDenial>,
+    /// Each account an effective denial names, to those denials.
+    account_denials: Sharded<AccountId, BTreeSet<RoomOperationId>>,
+    device_losses: Sharded<RoomOperationId, GovernanceDeviceLoss>,
+    records: Sharded<(RoomOperationId, RoomChannelId, AccountId), LossRecords>,
+    roles: Sharded<RoomOperationId, ScopedSpaceRole>,
+    /// Each effective epoch, to its effective announcements.
+    epochs: Sharded<ChannelKeyEpochId, BTreeMap<RoomOperationId, ScopedChannelKeyEpoch>>,
+    /// Each channel's effective announcements, by (epoch, id): the last is
+    /// its current epoch.
+    channel_epochs: Sharded<RoomChannelId, BTreeMap<(u32, RoomOperationId), ChannelKeyEpochId>>,
+    /// Each epoch an admitted announcement without effect announced, to
+    /// those announcements and the channel each names.
+    ineffective_epochs: Sharded<ChannelKeyEpochId, BTreeMap<RoomOperationId, RoomChannelId>>,
+    /// Each channel to every account with a present record in its authority
+    /// scope, whatever its verdict, with how many: each holds a chain there.
+    channel_authors: Sharded<RoomChannelId, BTreeMap<AccountId, u32>>,
+    pins: Sharded<RoomChannelId, BTreeMap<RoomOperationId, RoomOperationId>>,
+    /// Each channel to the message revisions an effective approval names,
+    /// with those approvals.
+    approvals: Sharded<RoomChannelId, BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>>,
+    /// Every effective word-filter record, ascending by (creation time, id).
+    word_filter_versions: Arc<Vec<GovernanceWordFilterVersion>>,
+    /// Each channel to its live access grants.
+    live_grants: Sharded<RoomChannelId, BTreeMap<RoomOperationId, LiveGrant>>,
+    /// Each channel to each account to the incarnations its effective member
+    /// grants there name, revoked or not, with those grants.
+    member_grants: Sharded<
+        RoomChannelId,
+        BTreeMap<AccountId, BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>>,
+    >,
+    // What each category and channel gives.
+    categories: Sharded<RoomCategoryId, ScopedSpaceCategory>,
+    channels: Sharded<RoomChannelId, ScopedSpaceChannel>,
+    placements: Sharded<RoomChannelId, ScopedChannelPlacement>,
+    // What each account gives.
+    /// Every account with an effective incarnation, to its incarnations.
+    incarnations: Sharded<AccountId, BTreeSet<RoomOperationId>>,
+    members: Sharded<AccountId, Member>,
+    bans: Sharded<AccountId, BTreeSet<RoomOperationId>>,
+    /// Each account to the effective invites to it, neither accepted nor
+    /// cancelled, a join through which stands against its denials.
+    open_invites: Sharded<AccountId, BTreeSet<RoomOperationId>>,
+    /// Each current member's current incarnation's current route.
+    routes: Sharded<AccountId, ScopedSpaceMailboxRoute>,
+    /// What every effective loss takes, from the accounts' parts and the
+    /// chain of ownership.
+    takes: Sharded<RoomOperationId, Takes>,
+}
+
+impl GovernanceState {
+    /// The state of a room holding no record.
+    fn empty(room_id: RoomId) -> Self {
+        Self {
+            room_id,
+            view: Arc::new(GovernanceSnapshot::empty()),
+            genesis: None,
+            owner: None,
+            name: None,
+            archived: false,
+            update_required: false,
+            avatar: None,
+            join_policy: None,
+            history_policy: None,
+            word_filter_settings: None,
+            word_filter_pages: BTreeMap::new(),
+            founders: Sharded::default(),
+            created: Sharded::default(),
+            admitted: Sharded::default(),
+            invites: Sharded::default(),
+            join_histories: Sharded::default(),
+            denials: Sharded::default(),
+            account_denials: Sharded::default(),
+            device_losses: Sharded::default(),
+            records: Sharded::default(),
+            roles: Sharded::default(),
+            epochs: Sharded::default(),
+            channel_epochs: Sharded::default(),
+            ineffective_epochs: Sharded::default(),
+            channel_authors: Sharded::default(),
+            pins: Sharded::default(),
+            approvals: Sharded::default(),
+            word_filter_versions: Arc::new(Vec::new()),
+            live_grants: Sharded::default(),
+            member_grants: Sharded::default(),
+            categories: Sharded::default(),
+            channels: Sharded::default(),
+            placements: Sharded::default(),
+            incarnations: Sharded::default(),
+            members: Sharded::default(),
+            bans: Sharded::default(),
+            open_invites: Sharded::default(),
+            routes: Sharded::default(),
+            takes: Sharded::default(),
+        }
+    }
+
+    /// The first part in which `self` and `other` differ, by name, `None`
+    /// when they are equal: what a check of the kept state against a full
+    /// build names when they part.
+    #[must_use]
+    pub fn first_difference(&self, other: &Self) -> Option<&'static str> {
+        macro_rules! compare {
+            ($($field:ident),* $(,)?) => {
+                $(
+                    if self.$field != other.$field {
+                        return Some(stringify!($field));
+                    }
+                )*
+            };
+        }
+        compare!(
+            room_id,
+            genesis,
+            owner,
+            name,
+            archived,
+            update_required,
+            avatar,
+            join_policy,
+            history_policy,
+            word_filter_settings,
+            word_filter_pages,
+            founders,
+            created,
+            admitted,
+            invites,
+            join_histories,
+            denials,
+            account_denials,
+            device_losses,
+            records,
+            roles,
+            epochs,
+            channel_epochs,
+            ineffective_epochs,
+            channel_authors,
+            pins,
+            approvals,
+            word_filter_versions,
+            live_grants,
+            member_grants,
+            categories,
+            channels,
+            placements,
+            incarnations,
+            members,
+            bans,
+            open_invites,
+            routes,
+            takes,
+        );
+        self.view.first_difference(&other.view)
+    }
+}
+
+/// The tags of the Space's current-state rows a checkpoint commits to
+/// (P-SPACE-CHECKPOINTS section 2), one per subject kind.
+mod row {
+    pub(super) const GENESIS: u8 = 1;
+    pub(super) const OWNER: u8 = 2;
+    pub(super) const NAME: u8 = 3;
+    pub(super) const ARCHIVED: u8 = 4;
+    pub(super) const AVATAR: u8 = 5;
+    pub(super) const JOIN_POLICY: u8 = 6;
+    pub(super) const HISTORY_POLICY: u8 = 7;
+    pub(super) const WORD_FILTER: u8 = 8;
+    pub(super) const WORD_FILTER_PAGE: u8 = 9;
+    pub(super) const MEMBER: u8 = 10;
+    pub(super) const INCARNATIONS: u8 = 11;
+    pub(super) const BAN: u8 = 12;
+    pub(super) const DENIAL: u8 = 13;
+    pub(super) const DEVICE_LOSS: u8 = 14;
+    pub(super) const ROLE: u8 = 15;
+    pub(super) const OPEN_INVITE: u8 = 16;
+    pub(super) const CATEGORY: u8 = 17;
+    pub(super) const ROUTE: u8 = 18;
+}
+
+impl GovernanceState {
+    /// The Space's current-state rows a Space checkpoint commits to
+    /// (P-SPACE-CHECKPOINTS section 2): one per subject -- the genesis,
+    /// owner and settings, each member, each account's incarnations and
+    /// bans, each denial and device loss, each role, open invite, category
+    /// and route -- each with what authority reads of it, in ascending byte
+    /// order. Nothing per record: the rows grow with the Space's subjects,
+    /// never its history.
+    pub(super) fn checkpoint_entries(&self) -> Vec<Vec<u8>> {
+        let mut rows: Vec<Vec<u8>> = Vec::new();
+        let mut push = |entry: CheckpointEntry| rows.push(entry.into_bytes());
+        if let Some(genesis) = &self.genesis {
+            push(
+                CheckpointEntry::new(row::GENESIS)
+                    .id(genesis.operation_id.as_bytes())
+                    .id(genesis.founder_account_id.as_bytes())
+                    .u64(genesis.default_member_permissions.bits()),
+            );
+        }
+        if let Some(owner) = self.owner {
+            push(CheckpointEntry::new(row::OWNER).id(owner.as_bytes()));
+        }
+        if let Some(name) = &self.name {
+            push(CheckpointEntry::new(row::NAME).bytes(name.as_str().as_bytes()));
+        }
+        if self.archived {
+            push(CheckpointEntry::new(row::ARCHIVED));
+        }
+        if let Some(avatar) = &self.avatar {
+            push(CheckpointEntry::new(row::AVATAR).id(avatar.operation_id.as_bytes()));
+        }
+        if let Some((operation_id, policy)) = self.join_policy {
+            push(
+                CheckpointEntry::new(row::JOIN_POLICY)
+                    .id(operation_id.as_bytes())
+                    .u32(u32::from(policy.code())),
+            );
+        }
+        if let Some((operation_id, history)) = self.history_policy {
+            push(
+                CheckpointEntry::new(row::HISTORY_POLICY)
+                    .id(operation_id.as_bytes())
+                    .u32(u32::from(history.code())),
+            );
+        }
+        if let Some(settings) = &self.word_filter_settings {
+            push(CheckpointEntry::new(row::WORD_FILTER).id(settings.operation_id.as_bytes()));
+        }
+        for (page, version) in &self.word_filter_pages {
+            push(
+                CheckpointEntry::new(row::WORD_FILTER_PAGE)
+                    .u32(u32::from(*page))
+                    .id(version.operation_id.as_bytes()),
+            );
+        }
+        for (account, member) in self.members.iter() {
+            let mut entry = CheckpointEntry::new(row::MEMBER)
+                .id(account.as_bytes())
+                .id(member.membership.as_bytes())
+                .u64(member.permissions.bits())
+                .flag(member.admin)
+                .ids(member.appointments.iter())
+                .u32(u32::try_from(member.roles.len()).unwrap_or(u32::MAX));
+            for (role, assignments) in &member.roles {
+                entry = entry.id(role.as_bytes()).ids(assignments.iter());
+            }
+            push(entry);
+        }
+        for (account, incarnations) in self.incarnations.iter() {
+            push(
+                CheckpointEntry::new(row::INCARNATIONS)
+                    .id(account.as_bytes())
+                    .ids(incarnations.iter()),
+            );
+        }
+        for (account, bans) in self.bans.iter() {
+            push(
+                CheckpointEntry::new(row::BAN)
+                    .id(account.as_bytes())
+                    .ids(bans.iter()),
+            );
+        }
+        for (denial_id, denial) in self.denials.iter() {
+            push(
+                CheckpointEntry::new(row::DENIAL)
+                    .id(denial_id.as_bytes())
+                    .u32(u32::from(denial.kind.code()))
+                    .id(denial.subject_account_id.as_bytes())
+                    .ids(denial.ended.iter()),
+            );
+        }
+        for (loss_id, loss) in self.device_losses.iter() {
+            push(
+                CheckpointEntry::new(row::DEVICE_LOSS)
+                    .id(loss_id.as_bytes())
+                    .id(loss.subject_account_id.as_bytes())
+                    .id(loss.device_id.as_bytes())
+                    .u32(loss.device_generation)
+                    .id(loss.revoking_manifest_id.as_bytes()),
+            );
+        }
+        for (role_id, role) in self.roles.iter() {
+            push(
+                CheckpointEntry::new(row::ROLE)
+                    .id(role_id.as_bytes())
+                    .u64(role.permissions.bits())
+                    .bytes(role.name.as_str().as_bytes())
+                    .flag(role.hoist),
+            );
+        }
+        for (account, invites) in self.open_invites.iter() {
+            for invite_id in invites {
+                let Some(invite) = self.invites.get(invite_id) else {
+                    continue;
+                };
+                push(
+                    CheckpointEntry::new(row::OPEN_INVITE)
+                        .id(invite_id.as_bytes())
+                        .id(account.as_bytes())
+                        .id(invite.issuer_account_id.as_bytes())
+                        .u64(invite.expires_at_ms),
+                );
+            }
+        }
+        for (category_id, category) in self.categories.iter() {
+            push(
+                CheckpointEntry::new(row::CATEGORY)
+                    .id(category_id.as_bytes())
+                    .id(category.operation_id.as_bytes())
+                    .bytes(category.name.as_str().as_bytes())
+                    .bytes(category.order_key.as_bytes())
+                    .flag(category.archived),
+            );
+        }
+        for (account, route) in self.routes.iter() {
+            push(
+                CheckpointEntry::new(row::ROUTE)
+                    .id(account.as_bytes())
+                    .id(route.membership_operation_id.as_bytes())
+                    .id(route.operation_id.as_bytes()),
+            );
+        }
+        rows
+    }
 }
 
 /// A record's place in the conflict order (design section 3.1.4): class,
-/// named precedence, time, then id.
+/// named precedence, time, then id. The precedence reads the verdicts of the
+/// records its named authority lists, read here by id so a change to one
+/// recomputes the part reading it.
 fn conflict_key(ctx: &Ctx<'_>, node: NodeId) -> (u8, Precedence, u64, RoomOperationId) {
     let record = ctx.record(node);
+    for named in record.header.authority.as_slice() {
+        ctx.lookup(*named);
+    }
     (
         conflict_class(&record.action),
         named_precedence(ctx.graph(), node),
@@ -242,39 +587,6 @@ fn current(ctx: &Ctx<'_>, subject: SubjectId, sets: impl Fn(&Action) -> bool) ->
         .max_by_key(|node| conflict_key(ctx, *node))
 }
 
-/// `subject`'s chains in the loss or record `node`'s own scope -- only
-/// `device`'s, for a device loss -- at their tops in its frontier, each as
-/// (device, generation, `author_seq`, tip): the cut it states there
-/// (P-SPACE-AUTHZ slice AZ0).
-fn frontier_held(
-    ctx: &Ctx<'_>,
-    node: NodeId,
-    subject: AccountId,
-    device: Option<(DeviceId, u32)>,
-) -> Vec<(DeviceId, u32, u64, RoomOperationId)> {
-    let graph = ctx.graph();
-    let Some(frontier) = &graph.nodes[node].frontier else {
-        return Vec::new();
-    };
-    frontier
-        .maxima
-        .iter()
-        .filter_map(|(chain, maxima)| {
-            let chain = &graph.chains[*chain];
-            let other_device =
-                device.is_some_and(|device| device != (chain.device, chain.generation));
-            if chain.account != subject || other_device {
-                return None;
-            }
-            let top = maxima
-                .iter()
-                .map(|maximal| &graph.nodes[*maximal])
-                .max_by_key(|maximal| (maximal.seq(), maximal.id()))?;
-            Some((chain.device, chain.generation, top.seq(), top.id()))
-        })
-        .collect()
-}
-
 /// The effective records of `subject`.
 fn effective_of(ctx: &Ctx<'_>, subject: SubjectId) -> Vec<NodeId> {
     let graph = ctx.graph();
@@ -283,55 +595,6 @@ fn effective_of(ctx: &Ctx<'_>, subject: SubjectId) -> Vec<NodeId> {
         .copied()
         .filter(|node| graph.nodes[*node].verdict.is_effective())
         .collect()
-}
-
-/// The word-filter record `node` as a version: `None` for a record of
-/// another kind.
-fn word_filter_version(ctx: &Ctx<'_>, node: NodeId) -> Option<GovernanceWordFilterVersion> {
-    let record = ctx.record(node);
-    let part = match &record.action {
-        Action::WordFilterSet(set) => GovernanceWordFilterPart::Settings(set.clone()),
-        Action::WordFilterEntriesSet(set) => GovernanceWordFilterPart::Page {
-            page: set.page,
-            entries: set.entries.as_slice().to_vec(),
-        },
-        _ => return None,
-    };
-    Some(GovernanceWordFilterVersion {
-        operation_id: record.id(),
-        created_at_ms: record.body().created_at_ms,
-        part,
-    })
-}
-
-/// Whether the effective `grant`, an assignment or appointment, stands: no
-/// valid removal ended it.
-fn grant_stands(ctx: &Ctx<'_>, grant: NodeId) -> bool {
-    ctx.record(grant).verdict.is_effective() && ctx.removals(grant).is_empty()
-}
-
-/// Whether the effective denial `denial` ends `incarnation`: a kick or leave
-/// naming it, or a ban whose frontier holds it while no denial there ended
-/// it.
-fn ends(ctx: &Ctx<'_>, denial: NodeId, incarnation: NodeId) -> bool {
-    let Action::Denial(action) = &ctx.record(denial).action else {
-        return false;
-    };
-    if let Some(membership) = action.grant_operation_id {
-        return membership == ctx.record(incarnation).id();
-    }
-    if !ctx.frontier_contains(denial, incarnation) {
-        return false;
-    }
-    let account = action.subject_account_id;
-    !effective_of(ctx, SubjectId::Member(account))
-        .into_iter()
-        .any(|other| {
-            other != denial
-                && matches!(ctx.record(other).action, Action::Denial(_))
-                && ctx.frontier_contains(denial, other)
-                && ends(ctx, other, incarnation)
-        })
 }
 
 /// What an access grant's mode gives, as a level to compare.
@@ -345,874 +608,14 @@ fn level_of(mode: RoomChannelAccessMode) -> u8 {
 
 impl GovernanceEvaluator {
     /// The governance every read goes through, from the current verdicts
-    /// (see the `state` module documentation): built in one pass over the
-    /// stored records, O(stored records), which the caller shares until
-    /// the next change.
+    /// (see the `state` module documentation), built from nothing:
+    /// O(stored records). [`GovernanceEvaluator::current_state`] keeps it
+    /// instead.
     #[must_use]
     pub fn state(&self) -> GovernanceState {
-        GovernanceState::build(self)
-    }
-}
-
-impl GovernanceState {
-    fn build(evaluator: &GovernanceEvaluator) -> Self {
-        let ctx = evaluator.quiet();
-        let graph = ctx.graph();
-        let chain = ctx.ownership_chain();
-        let genesis = chain.first().and_then(|node| {
-            let record = &graph.nodes[*node];
-            match &record.action {
-                Action::SpaceCreated(created) => Some(ScopedSpaceGenesis {
-                    founder_account_id: created.genesis.creator_account_id,
-                    name: created.name.clone(),
-                    default_member_permissions: created.default_member_permissions,
-                    operation_id: record.id(),
-                }),
-                _ => None,
-            }
-        });
-        let mut state = Self {
-            room_id: evaluator.room_id,
-            view: evaluator.snapshot(),
-            owner: ctx.owner(),
-            name: None,
-            archived: !effective_of(&ctx, SubjectId::SpaceArchived).is_empty(),
-            update_required: evaluator.update_required(),
-            genesis,
-            incarnations: BTreeMap::new(),
-            founders: BTreeMap::new(),
-            members: BTreeMap::new(),
-            bans: BTreeMap::new(),
-            denials: BTreeMap::new(),
-            account_denials: BTreeMap::new(),
-            device_losses: BTreeMap::new(),
-            records: BTreeMap::new(),
-            takes: BTreeMap::new(),
-            roles: BTreeMap::new(),
-            invites: BTreeMap::new(),
-            open_invites: BTreeMap::new(),
-            channels: BTreeMap::new(),
-            live_grants: BTreeMap::new(),
-            member_grants: BTreeMap::new(),
-            channel_authors: BTreeMap::new(),
-            epochs: BTreeMap::new(),
-            ineffective_epochs: BTreeMap::new(),
-            current_epochs: BTreeMap::new(),
-            categories: BTreeMap::new(),
-            placements: BTreeMap::new(),
-            avatar: None,
-            join_policy: None,
-            history_policy: None,
-            join_histories: BTreeMap::new(),
-            routes: BTreeMap::new(),
-            pins: BTreeMap::new(),
-            word_filter_settings: None,
-            word_filter_pages: BTreeMap::new(),
-            word_filter_versions: Vec::new(),
-            approvals: BTreeMap::new(),
-            created: BTreeMap::new(),
-            admitted: BTreeMap::new(),
-        };
-        state.name = state.genesis.as_ref().map(|genesis| genesis.name.clone());
-        let space_field = |field| SubjectId::of(&SubjectKey::SpaceField(field));
-        if let Some(node) = current(&ctx, space_field(SpaceField::Name), |_| true)
-            && let Action::SpaceUpdated(update) = &graph.nodes[node].action
-        {
-            state.name = Some(update.name.clone());
-        }
-        if let Some(node) = current(&ctx, space_field(SpaceField::Avatar), |_| true)
-            && let Action::SpaceAvatarSet(set) = &graph.nodes[node].action
-        {
-            let operation_id = graph.nodes[node].id();
-            state.avatar = set.avatar.clone().map(|avatar| ScopedSpaceAvatarState {
-                operation_id,
-                avatar,
-            });
-        }
-        if let Some(node) = current(&ctx, space_field(SpaceField::JoinPolicy), |_| true)
-            && let Action::SpaceJoinPolicySet(set) = &graph.nodes[node].action
-        {
-            state.join_policy = Some((graph.nodes[node].id(), set.policy));
-        }
-        if let Some(node) = current(&ctx, space_field(SpaceField::HistoryPolicy), |_| true)
-            && let Action::SpaceHistoryPolicySet(set) = &graph.nodes[node].action
-        {
-            state.history_policy = Some((graph.nodes[node].id(), set.history));
-        }
-        state.word_filter_settings = current(&ctx, space_field(SpaceField::WordFilter), |_| true)
-            .and_then(|node| word_filter_version(&ctx, node));
-        for page in 0..ROOM_WORD_FILTER_PAGES {
-            let Ok(page) = u8::try_from(page) else {
-                continue;
-            };
-            let current_page = current(&ctx, SubjectId::WordFilterPage(page), |_| true)
-                .and_then(|node| word_filter_version(&ctx, node));
-            if let Some(version) = current_page {
-                state.word_filter_pages.insert(page, version);
-            }
-        }
-        if let Some(genesis) = &state.genesis {
-            state
-                .founders
-                .insert(genesis.operation_id, genesis.founder_account_id);
-        }
-        for (node, record) in graph.nodes.iter().enumerate() {
-            if record.removed {
-                continue;
-            }
-            state
-                .created
-                .insert(record.id(), record.body().created_at_ms);
-            if let Some(channel) = record.channel()
-                && record.is_present()
-            {
-                state
-                    .channel_authors
-                    .entry(channel)
-                    .or_default()
-                    .insert(record.author());
-            }
-            match &record.verdict {
-                GovernanceVerdict::Effective => {
-                    state.admitted.insert(record.id(), None);
-                }
-                GovernanceVerdict::NoEffect(reason) => {
-                    state.admitted.insert(record.id(), Some(*reason));
-                }
-                _ => continue,
-            }
-            if let Action::TargetInviteAccepted(acceptance) = &record.action
-                && record.author() == acceptance.target_account_id
-            {
-                state
-                    .founders
-                    .insert(record.id(), acceptance.target_account_id);
-            }
-            if let Action::ChannelKeyEpoch(announcement) = &record.action
-                && !record.verdict.is_effective()
-                && let Ok(epoch_id) = derive_channel_key_epoch_id(&announcement.epoch)
-            {
-                state
-                    .ineffective_epochs
-                    .insert(epoch_id, announcement.epoch.channel_id);
-            }
-            if record.verdict.is_effective() {
-                state.add_effective(&ctx, node);
-            }
-        }
-        let epochs = &state.epochs;
-        state
-            .ineffective_epochs
-            .retain(|epoch_id, _| !epochs.contains_key(epoch_id));
-        state
-            .word_filter_versions
-            .sort_by_key(|version| (version.created_at_ms, version.operation_id));
-        state.add_accounts(&ctx);
-        state.add_open_invites(&ctx);
-        state.add_channels(&ctx);
-        state.add_takes(&ctx, &chain);
-        state
-    }
-
-    /// Records one effective record's own facts, those no other record
-    /// changes: genesis-like records, invites, epochs, key grants, losses,
-    /// records of losses, roles and pins.
-    fn add_effective(&mut self, ctx: &Ctx<'_>, node: NodeId) {
-        let graph = ctx.graph();
-        let record = &graph.nodes[node];
-        let operation_id = record.id();
-        let channel = record.channel();
-        match (&record.action, channel) {
-            (Action::TargetInviteCreated(invite), _) => {
-                let subject = SubjectId::Invite(operation_id);
-                let members = effective_of(ctx, subject);
-                let accepted_by = members
-                    .iter()
-                    .copied()
-                    .filter(|member| {
-                        matches!(graph.nodes[*member].action, Action::TargetInviteAccepted(_))
-                    })
-                    .map(|member| graph.nodes[member].id())
-                    .min();
-                let cancelled = members.iter().any(|member| {
-                    matches!(
-                        graph.nodes[*member].action,
-                        Action::TargetInviteCancelled(_)
-                    )
-                });
-                self.invites.insert(
-                    operation_id,
-                    ScopedSpaceInvite {
-                        issuer_account_id: record.author(),
-                        target_account_id: invite.target_account_id,
-                        issued_at_ms: record.body().created_at_ms,
-                        expires_at_ms: invite.expires_at_ms,
-                        accepted_by,
-                        cancelled,
-                    },
-                );
-            }
-            (Action::TargetInviteAccepted(acceptance), _) => {
-                let history = self.invite_history(ctx, acceptance.invite_operation_id);
-                self.join_histories.insert(operation_id, history);
-            }
-            (Action::ChannelKeyEpoch(announcement), Some(channel)) => {
-                if let Ok(epoch_id) = derive_channel_key_epoch_id(&announcement.epoch) {
-                    self.epochs.insert(
-                        epoch_id,
-                        ScopedChannelKeyEpoch {
-                            epoch_id,
-                            epoch_id_body: announcement.epoch,
-                            epoch: announcement.epoch.epoch,
-                            key_commitment: announcement.key_commitment,
-                            operation_id,
-                        },
-                    );
-                    let current = self.current_epochs.get(&channel).and_then(|current| {
-                        let epoch = self.epochs.get(current)?;
-                        Some((epoch.epoch, epoch.operation_id))
-                    });
-                    let later = (announcement.epoch.epoch, operation_id);
-                    if current.is_none_or(|current| later > current) {
-                        self.current_epochs.insert(channel, epoch_id);
-                    }
-                }
-            }
-            (Action::Denial(denial), _) => {
-                let ended = match denial.grant_operation_id {
-                    Some(membership) => BTreeSet::from([membership]),
-                    None => ctx
-                        .incarnations(denial.subject_account_id)
-                        .into_iter()
-                        .filter(|incarnation| ends(ctx, node, *incarnation))
-                        .map(|incarnation| graph.nodes[incarnation].id())
-                        .collect(),
-                };
-                self.account_denials
-                    .entry(denial.subject_account_id)
-                    .or_default()
-                    .insert(operation_id);
-                self.denials.insert(
-                    operation_id,
-                    GovernanceDenial {
-                        kind: denial.kind,
-                        subject_account_id: denial.subject_account_id,
-                        cutoffs: ScopedChainCutoffs::from_list(&denial.cutoffs).with_scope_chains(
-                            frontier_held(ctx, node, denial.subject_account_id, None),
-                        ),
-                        ended,
-                    },
-                );
-            }
-            (Action::DeviceRevoked(loss), _) => {
-                self.device_losses.insert(
-                    operation_id,
-                    GovernanceDeviceLoss {
-                        subject_account_id: loss.subject_account_id,
-                        device_id: loss.device_id,
-                        device_generation: loss.device_generation,
-                        revoking_manifest_id: loss.revoking_manifest_id,
-                        cutoffs: ScopedChainCutoffs::from_list(&loss.cutoffs).with_scope_chains(
-                            frontier_held(
-                                ctx,
-                                node,
-                                loss.subject_account_id,
-                                Some((loss.device_id, loss.device_generation)),
-                            ),
-                        ),
-                    },
-                );
-            }
-            (Action::RevocationCutoff(cutoff), Some(channel)) => {
-                let key = (cutoff.revocation_id, channel, cutoff.subject_account_id);
-                let device = ctx.lookup(cutoff.revocation_id).and_then(|loss| {
-                    match &graph.nodes[loss].action {
-                        Action::DeviceRevoked(revoked) => {
-                            Some((revoked.device_id, revoked.device_generation))
-                        }
-                        _ => None,
-                    }
-                });
-                let stated = ScopedChainCutoffs::from_list(&cutoff.cutoffs)
-                    .with_scope_chains(frontier_held(ctx, node, cutoff.subject_account_id, device));
-                let merged = match self.records.remove(&key) {
-                    Some(mut earlier) => {
-                        earlier.cutoffs = earlier.cutoffs.intersect(&stated);
-                        earlier.record_operation_ids.insert(operation_id);
-                        earlier
-                    }
-                    None => GovernanceLossRecord {
-                        record_operation_ids: BTreeSet::from([operation_id]),
-                        cutoffs: stated,
-                    },
-                };
-                self.records.insert(key, merged);
-            }
-            (Action::RoleDefined(_), _) => {
-                let subject = SubjectId::Role(operation_id);
-                let deleted = effective_of(ctx, subject)
-                    .into_iter()
-                    .any(|write| matches!(graph.nodes[write].action, Action::RoleDeleted(_)));
-                if deleted {
-                    return;
-                }
-                // The write that names the role also sets its look: the two
-                // travel together, so one never mixes with another's.
-                let namer = current(ctx, subject, |action| {
-                    matches!(action, Action::RoleDefined(_) | Action::RoleUpdated(_))
-                });
-                let named = namer.and_then(|namer| match &graph.nodes[namer].action {
-                    Action::RoleDefined(definition) => Some((
-                        definition.name.clone(),
-                        definition.color,
-                        definition.badge.clone(),
-                        definition.hoist,
-                    )),
-                    Action::RoleUpdated(update) => Some((
-                        update.name.clone(),
-                        update.color,
-                        update.badge.clone(),
-                        update.hoist,
-                    )),
-                    _ => None,
-                });
-                if let Some((name, color, badge, hoist)) = named {
-                    self.roles.insert(
-                        operation_id,
-                        ScopedSpaceRole {
-                            role_id: operation_id,
-                            name,
-                            permissions: ctx.role_mask(operation_id),
-                            color,
-                            badge,
-                            hoist,
-                        },
-                    );
-                }
-            }
-            (Action::WordFilterSet(_) | Action::WordFilterEntriesSet(_), _) => {
-                if let Some(version) = word_filter_version(ctx, node) {
-                    self.word_filter_versions.push(version);
-                }
-            }
-            (Action::MessageApproved(approval), Some(channel)) => {
-                self.approvals
-                    .entry(channel)
-                    .or_default()
-                    .insert(approval.revision_operation_id);
-            }
-            (Action::MessagePinned(pin), Some(channel)) => {
-                let unpinned = effective_of(
-                    ctx,
-                    SubjectId::of(&SubjectKey::Pin {
-                        channel_id: channel,
-                        message_create_operation_id: pin.message_create_operation_id,
-                    }),
-                )
-                .into_iter()
-                .any(|other| {
-                    matches!(
-                        &graph.nodes[other].action,
-                        Action::MessageUnpinned(unpin) if unpin.pin_operation_id == operation_id
-                    )
-                });
-                if !unpinned {
-                    self.pins
-                        .entry(channel)
-                        .or_default()
-                        .insert(operation_id, pin.message_create_operation_id);
-                }
-            }
-            (Action::CategoryCreated(creation), _) => {
-                let Ok(category_id) = derive_room_category_id(&creation.category) else {
-                    return;
-                };
-                let subject = SubjectId::Category(category_id);
-                let name = current(ctx, subject, |action| match action {
-                    Action::CategoryCreated(_) => true,
-                    Action::CategoryUpdated(update) => update.name.is_some(),
-                    _ => false,
-                })
-                .and_then(|node| match &graph.nodes[node].action {
-                    Action::CategoryCreated(creation) => Some(creation.name.clone()),
-                    Action::CategoryUpdated(update) => update.name.clone(),
-                    _ => None,
-                })
-                .unwrap_or_else(|| creation.name.clone());
-                let order_key = current(ctx, subject, |action| match action {
-                    Action::CategoryCreated(_) => true,
-                    Action::CategoryUpdated(update) => update.order_key.is_some(),
-                    _ => false,
-                })
-                .and_then(|node| match &graph.nodes[node].action {
-                    Action::CategoryCreated(creation) => Some(creation.order_key.clone()),
-                    Action::CategoryUpdated(update) => update.order_key.clone(),
-                    _ => None,
-                })
-                .unwrap_or_else(|| creation.order_key.clone());
-                let archived = effective_of(ctx, subject)
-                    .into_iter()
-                    .any(|other| matches!(graph.nodes[other].action, Action::CategoryArchived(_)));
-                self.categories.insert(
-                    category_id,
-                    ScopedSpaceCategory {
-                        operation_id,
-                        name,
-                        order_key,
-                        archived,
-                    },
-                );
-            }
-            _ => {}
-        }
-    }
-
-    /// The history policy the invite `invite_id` read: of the policy records
-    /// its read of the Space's history policy names as seen, the current one
-    /// by the conflict order; `ALL_RETAINED` when it names none with effect.
-    fn invite_history(&self, ctx: &Ctx<'_>, invite_id: RoomOperationId) -> RoomHistoryEntitlement {
-        let graph = ctx.graph();
-        let policy = SubjectKey::SpaceField(SpaceField::HistoryPolicy);
-        let subject = SubjectId::of(&policy);
-        let seen: Vec<NodeId> = ctx
-            .lookup(invite_id)
-            .map(|invite| &graph.nodes[invite].header)
-            .into_iter()
-            .flat_map(|header| header.reads.as_slice())
-            .filter(|read| read.subject == policy)
-            .flat_map(|read| read.seen.as_slice())
-            .filter_map(|seen| ctx.lookup(*seen))
-            .filter(|seen| graph.nodes[*seen].verdict.is_effective())
-            .collect();
-        seen.iter()
-            .copied()
-            .filter(|node| {
-                !seen
-                    .iter()
-                    .any(|other| other != node && ctx.dominates(*other, subject, *node))
-            })
-            .max_by_key(|node| conflict_key(ctx, *node))
-            .and_then(|node| match &graph.nodes[node].action {
-                Action::SpaceHistoryPolicySet(set) => Some(set.history),
-                _ => None,
-            })
-            .unwrap_or(RoomHistoryEntitlement::ALL_RETAINED)
-    }
-
-    /// Every account's incarnations, current membership and standing, bans
-    /// -- of every account a denial names, joined or not -- and mailbox
-    /// route.
-    fn add_accounts(&mut self, ctx: &Ctx<'_>) {
-        let graph = ctx.graph();
-        let mut accounts: BTreeSet<AccountId> = self.founders.values().copied().collect();
-        accounts.extend(self.owner);
-        // A ban need not name an account that ever joined.
-        accounts.extend(self.account_denials.keys().copied());
-        for account in accounts {
-            let incarnations: BTreeSet<RoomOperationId> = ctx
-                .incarnations(account)
-                .into_iter()
-                .map(|node| graph.nodes[node].id())
-                .collect();
-            if !incarnations.is_empty() {
-                self.incarnations.insert(account, incarnations);
-            }
-            let bans: BTreeSet<RoomOperationId> = self
-                .account_denials
-                .get(&account)
-                .into_iter()
-                .flatten()
-                .copied()
-                .filter(|denial_id| {
-                    self.denials
-                        .get(denial_id)
-                        .is_some_and(|denial| denial.kind == RoomScopedDenialKind::ACCOUNT_BANNED)
-                })
-                .filter(|ban| !self.lifted(ctx, account, *ban))
-                .collect();
-            if !bans.is_empty() {
-                self.bans.insert(account, bans);
-            }
-            let Some(incarnation) = ctx.current_membership(account) else {
-                continue;
-            };
-            let membership = graph.nodes[incarnation].id();
-            let appointments: BTreeSet<RoomOperationId> = ctx
-                .subject(SubjectId::Admin(membership))
-                .iter()
-                .copied()
-                .filter(|grant| {
-                    matches!(graph.nodes[*grant].action, Action::AdminAppointed(_))
-                        && grant_stands(ctx, *grant)
-                })
-                .map(|grant| graph.nodes[grant].id())
-                .collect();
-            let mut roles: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>> = BTreeMap::new();
-            for assignment in ctx.bucket(Watch::AssignOf(membership)) {
-                if let Action::RoleAssigned(action) = &graph.nodes[*assignment].action
-                    && grant_stands(ctx, *assignment)
-                    && self.roles.contains_key(&action.role_id)
-                {
-                    roles
-                        .entry(action.role_id)
-                        .or_default()
-                        .insert(graph.nodes[*assignment].id());
-                }
-            }
-            let route = current(ctx, SubjectId::Route(account, membership), |_| true);
-            if let Some(route) = route
-                && let Action::SpaceMailboxRoute(action) = &graph.nodes[route].action
-            {
-                self.routes.insert(
-                    (account, membership),
-                    ScopedSpaceMailboxRoute {
-                        operation_id: graph.nodes[route].id(),
-                        membership_operation_id: membership,
-                        route: action.clone(),
-                    },
-                );
-            }
-            self.members.insert(
-                account,
-                Member {
-                    membership,
-                    permissions: ctx.permission_of(account).unwrap_or(RoomPermissions::NONE),
-                    admin: ctx.is_admin(account),
-                    appointments,
-                    roles,
-                },
-            );
-        }
-    }
-
-    /// Every open invite: effective, neither accepted nor cancelled, and one
-    /// a join through would stand against its target's denials -- its read
-    /// of the target's membership had seen each, and for a ban an unban of
-    /// it (the rules' `join_standing`). An invite predating a kick, ban or
-    /// leave of its target is none it joins through.
-    fn add_open_invites(&mut self, ctx: &Ctx<'_>) {
-        let graph = ctx.graph();
-        let mut open = Vec::new();
-        for (invite_id, invite) in &self.invites {
-            if invite.accepted_by.is_some() || invite.cancelled {
-                continue;
-            }
-            let Some(node) = ctx.lookup(*invite_id) else {
-                continue;
-            };
-            let account = invite.target_account_id;
-            let subject = SubjectId::Member(account);
-            let unbans: Vec<NodeId> = effective_of(ctx, subject)
-                .into_iter()
-                .filter(|other| matches!(graph.nodes[*other].action, Action::ObservedUnban(_)))
-                .collect();
-            let lifted_here = |ban: RoomOperationId| {
-                unbans.iter().any(|unban| {
-                    matches!(
-                        &graph.nodes[*unban].action,
-                        Action::ObservedUnban(action)
-                            if action.observed_ban_ids.as_slice().contains(&ban)
-                    ) && ctx.dominates(node, subject, *unban)
-                })
-            };
-            let stands =
-                self.account_denials
-                    .get(&account)
-                    .into_iter()
-                    .flatten()
-                    .all(|denial_id| {
-                        let Some(denial) = ctx.lookup(*denial_id) else {
-                            return false;
-                        };
-                        let banned = self.denials.get(denial_id).is_some_and(|denial| {
-                            denial.kind == RoomScopedDenialKind::ACCOUNT_BANNED
-                        });
-                        ctx.dominates(node, subject, denial) && (!banned || lifted_here(*denial_id))
-                    });
-            if stands {
-                open.push((account, *invite_id));
-            }
-        }
-        for (account, invite_id) in open {
-            self.open_invites
-                .entry(account)
-                .or_default()
-                .insert(invite_id);
-        }
-    }
-
-    /// Whether an effective unban lifts the ban `ban` of `account`.
-    fn lifted(&self, ctx: &Ctx<'_>, account: AccountId, ban: RoomOperationId) -> bool {
-        effective_of(ctx, SubjectId::Member(account))
-            .into_iter()
-            .any(|node| {
-                matches!(
-                    &ctx.record(node).action,
-                    Action::ObservedUnban(unban) if unban.observed_ban_ids.as_slice().contains(&ban)
-                )
-            })
-    }
-
-    /// Every channel, its settings and its access grants.
-    fn add_channels(&mut self, ctx: &Ctx<'_>) {
-        let graph = ctx.graph();
-        let created: Vec<(RoomChannelId, NodeId)> = graph
-            .nodes
-            .iter()
-            .enumerate()
-            .filter(|(_, record)| {
-                record.verdict.is_effective() && matches!(record.action, Action::ChannelCreated(_))
-            })
-            .filter_map(|(node, record)| Some((record.channel()?, node)))
-            .collect();
-        for (channel, node) in created {
-            let Action::ChannelCreated(creation) = &graph.nodes[node].action else {
-                continue;
-            };
-            if self.channels.contains_key(&channel) {
-                continue;
-            }
-            let field = |field| {
-                SubjectId::of(&SubjectKey::ChannelField {
-                    channel_id: channel,
-                    field,
-                })
-            };
-            let name = current(
-                ctx,
-                field(ChannelField::Name),
-                |action| matches!(action, Action::ChannelUpdated(update) if update.name.is_some()),
-            )
-            .and_then(|node| match &graph.nodes[node].action {
-                Action::ChannelUpdated(update) => update.name.clone(),
-                _ => None,
-            })
-            .unwrap_or_else(|| creation.name.clone());
-            let topic = current(
-                ctx,
-                field(ChannelField::Topic),
-                |action| matches!(action, Action::ChannelUpdated(update) if update.topic.is_some()),
-            )
-            .and_then(|node| match &graph.nodes[node].action {
-                Action::ChannelUpdated(update) => update.topic.clone(),
-                _ => None,
-            })
-            .filter(|topic| !topic.as_str().is_empty());
-            // Test round 1, T10: the creation's icon until an update sets or
-            // clears it.
-            let icon_update = current(
-                ctx,
-                field(ChannelField::Icon),
-                |action| matches!(action, Action::ChannelUpdated(update) if update.icon.is_some()),
-            );
-            let icon = match icon_update.map(|node| &graph.nodes[node].action) {
-                Some(Action::ChannelUpdated(update)) => update.icon.clone().flatten(),
-                _ => creation.icon.clone(),
-            };
-            if let Some(placement) = current(ctx, field(ChannelField::Placement), |_| true)
-                && let Action::ChannelPlacementSet(set) = &graph.nodes[placement].action
-            {
-                self.placements.insert(
-                    channel,
-                    ScopedChannelPlacement {
-                        category_id: set.category_id,
-                        order_key: set.order_key.clone(),
-                    },
-                );
-            }
-            let archived = effective_of(ctx, SubjectId::ChannelArchived(channel))
-                .into_iter()
-                .map(|archive| graph.nodes[archive].id())
-                .min();
-            self.channels.insert(
-                channel,
-                ScopedSpaceChannel {
-                    operation_id: graph.nodes[node].id(),
-                    name,
-                    topic,
-                    icon,
-                    channel_type: creation.channel_type,
-                    archived,
-                },
-            );
-            for grant in ctx.bucket(Watch::AccessOf(channel)) {
-                let record = &graph.nodes[*grant];
-                let Action::ChannelAccessGranted(action) = &record.action else {
-                    continue;
-                };
-                if !record.verdict.is_effective() {
-                    continue;
-                }
-                if let RoomChannelAccessGrantee::Member {
-                    account_id,
-                    membership_operation_id,
-                } = action.grantee
-                {
-                    self.member_grants
-                        .entry((channel, account_id))
-                        .or_default()
-                        .insert(membership_operation_id);
-                }
-                if ctx.access_live(channel, *grant) {
-                    self.live_grants.entry(channel).or_default().insert(
-                        record.id(),
-                        LiveGrant {
-                            grantee: action.grantee,
-                            mode: action.mode,
-                            history: action.history,
-                            created_at_ms: record.body().created_at_ms,
-                        },
-                    );
-                }
-            }
-        }
-    }
-
-    /// What every effective loss takes (today's `ScopedLossIndex`): a
-    /// denial the incarnations it takes, a removal, deletion or reduction
-    /// the incarnation of the grant it takes from, an access revocation, in
-    /// its channel, the incarnations its grant reached -- never the
-    /// owner's, which reads every channel whatever a grant says -- a device
-    /// loss every incarnation of its account, and a transfer of the
-    /// Space's ownership the incarnation it was owned under (plan slice
-    /// S38). A role loss that takes no bit any channel judges, from a role
-    /// no access grant names, takes nothing in a channel and is left out
-    /// (P-SPACE-AUTHZ slice AZ1, [`Ctx::loss_reaches_channels`]): no channel
-    /// waits on a record of it.
-    fn add_takes(&mut self, ctx: &Ctx<'_>, chain: &[NodeId]) {
-        let graph = ctx.graph();
-        let grants_by_channel = self.live_grants_all(ctx);
-        // A role an access grant names, revoked or not, gives its holders
-        // access its loss takes.
-        let access_roles: BTreeSet<RoomOperationId> = grants_by_channel
-            .values()
-            .flatten()
-            .filter_map(|(_, grantee)| match grantee {
-                RoomChannelAccessGrantee::Role { role_id } => Some(*role_id),
-                _ => None,
-            })
-            .collect();
-        let mut takes: BTreeMap<RoomOperationId, Takes> = BTreeMap::new();
-        let mut take = |loss: NodeId, account: AccountId, incarnation: RoomOperationId| {
-            takes
-                .entry(graph.nodes[loss].id())
-                .or_default()
-                .accounts
-                .entry(account)
-                .or_default()
-                .insert(incarnation);
-        };
-        for (account, incarnations) in &self.incarnations {
-            for incarnation_id in incarnations {
-                let Some(incarnation) = ctx.lookup(*incarnation_id) else {
-                    continue;
-                };
-                for denial in ctx.lane_takers(*account, incarnation) {
-                    take(denial, *account, *incarnation_id);
-                }
-                let assigned = ctx.bucket(Watch::AssignOf(*incarnation_id)).iter();
-                let appointed = ctx.subject(SubjectId::Admin(*incarnation_id)).iter();
-                for grant in assigned.chain(appointed).copied() {
-                    let record = &graph.nodes[grant];
-                    if !record.verdict.is_effective() {
-                        continue;
-                    }
-                    let role = match &record.action {
-                        Action::RoleAssigned(assignment)
-                            if assignment.subject_account_id == *account =>
-                        {
-                            Some(assignment.role_id)
-                        }
-                        Action::AdminAppointed(appointment)
-                            if appointment.subject_account_id == *account =>
-                        {
-                            None
-                        }
-                        _ => continue,
-                    };
-                    let reductions = role.map(|role| ctx.reductions(role)).unwrap_or_default();
-                    let losses = ctx.grant_losses(grant, role, *account, incarnation, reductions);
-                    for (loss, bits, _) in losses {
-                        if ctx.loss_reaches_channels(role, bits, &access_roles) {
-                            take(loss, *account, *incarnation_id);
-                        }
-                    }
-                }
-                for loss in ctx.bucket(Watch::DevicesOf(*account)) {
-                    if graph.nodes[*loss].verdict.is_effective()
-                        && matches!(graph.nodes[*loss].action, Action::DeviceRevoked(_))
-                    {
-                        take(*loss, *account, *incarnation_id);
-                    }
-                }
-            }
-        }
-        for pair in chain.windows(2) {
-            if let Some((account, membership)) = ownership_of(graph, pair[0]) {
-                take(pair[1], account, membership);
-            }
-        }
-        for (channel, grants) in &grants_by_channel {
-            for (grant, grantee) in grants {
-                let revocations = ctx.access_revocations(*channel, *grant);
-                if revocations.is_empty() {
-                    continue;
-                }
-                for (account, member) in &self.members {
-                    if self.owner == Some(*account) {
-                        continue;
-                    }
-                    let reached = match grantee {
-                        RoomChannelAccessGrantee::Member {
-                            account_id,
-                            membership_operation_id,
-                        } => (*account_id == *account).then_some(*membership_operation_id),
-                        RoomChannelAccessGrantee::Role { role_id } => member
-                            .roles
-                            .contains_key(role_id)
-                            .then_some(member.membership),
-                        RoomChannelAccessGrantee::Everyone => Some(member.membership),
-                    };
-                    if let Some(incarnation) = reached {
-                        for revocation in &revocations {
-                            let entry = takes.entry(graph.nodes[*revocation].id()).or_default();
-                            entry.channel = Some(*channel);
-                            entry
-                                .accounts
-                                .entry(*account)
-                                .or_default()
-                                .insert(incarnation);
-                        }
-                    }
-                }
-            }
-        }
-        self.takes = takes;
-    }
-
-    /// Every effective access grant of every channel, revoked or not, with
-    /// its grantee.
-    fn live_grants_all(
-        &self,
-        ctx: &Ctx<'_>,
-    ) -> BTreeMap<RoomChannelId, Vec<(NodeId, RoomChannelAccessGrantee)>> {
-        let graph = ctx.graph();
-        let mut grants: BTreeMap<RoomChannelId, Vec<(NodeId, RoomChannelAccessGrantee)>> =
-            BTreeMap::new();
-        for channel in self.channels.keys() {
-            for grant in ctx.bucket(Watch::AccessOf(*channel)) {
-                let record = &graph.nodes[*grant];
-                if let Action::ChannelAccessGranted(action) = &record.action
-                    && record.verdict.is_effective()
-                {
-                    grants
-                        .entry(*channel)
-                        .or_default()
-                        .push((*grant, action.grantee));
-                }
-            }
-        }
-        grants
+        let mut tracker = StateTracker::new(self.room_id, &self.graph);
+        tracker.apply(&self.graph, &self.cuts, self.now_ms);
+        tracker.into_state()
     }
 }
 
@@ -1378,11 +781,14 @@ impl GovernanceState {
         device_id: DeviceId,
         device_generation: u32,
     ) -> bool {
-        self.device_losses.values().any(|loss| {
-            loss.subject_account_id == account_id
-                && loss.device_id == device_id
-                && loss.device_generation == device_generation
-        })
+        self.view
+            .device_losses
+            .get(&account_id)
+            .is_some_and(|losses| {
+                losses
+                    .values()
+                    .any(|lost| *lost == (device_id, device_generation))
+            })
     }
 
     /// `channel_id`'s effective records of the loss `revocation_id` for
@@ -1396,6 +802,7 @@ impl GovernanceState {
     ) -> Option<&GovernanceLossRecord> {
         self.records
             .get(&(revocation_id, channel_id, subject_account_id))
+            .map(|records| &records.record)
     }
 
     /// Every loss that takes something of a subject holding a chain in
@@ -1412,7 +819,7 @@ impl GovernanceState {
         content_lanes: &BTreeSet<(AccountId, RoomOperationId)>,
     ) -> BTreeSet<(RoomOperationId, AccountId)> {
         let mut unrecorded = BTreeSet::new();
-        for (loss_id, takes) in &self.takes {
+        for (loss_id, takes) in self.takes.iter() {
             // A statement-free loss takes from a channel's operations by
             // their anchors, and waits on no record (P-SPACE-AUTHZ).
             if takes.channel.is_some_and(|channel| channel != channel_id)
@@ -1428,15 +835,18 @@ impl GovernanceState {
                 {
                     continue;
                 }
-                let granted = self.member_grants.get(&(channel_id, *account_id));
-                let cuts_lane = taken.iter().any(|incarnation| {
-                    granted.is_some_and(|granted| granted.contains(incarnation))
+                let granted = self
+                    .member_grants
+                    .get(&channel_id)
+                    .and_then(|accounts| accounts.get(account_id));
+                let cuts_lane = taken.keys().any(|incarnation| {
+                    granted.is_some_and(|granted| granted.contains_key(incarnation))
                         || content_lanes.contains(&(*account_id, *incarnation))
                 });
                 let authors = self
                     .channel_authors
                     .get(&channel_id)
-                    .is_some_and(|authors| authors.contains(account_id));
+                    .is_some_and(|authors| authors.contains_key(account_id));
                 if cuts_lane || authors {
                     unrecorded.insert((*loss_id, *account_id));
                 }
@@ -1469,8 +879,26 @@ impl GovernanceState {
         self.takes
             .get(&revocation_id)
             .and_then(|takes| takes.accounts.get(&subject_account_id))
-            .cloned()
+            .map(|taken| taken.keys().copied().collect())
             .unwrap_or_default()
+    }
+
+    /// Every effective statement-free loss that takes something of
+    /// `account_id`'s standing, ascending by id (P-SPACE-AUTHZ section 4):
+    /// what an on-demand cut of the account may state in a channel.
+    #[must_use]
+    pub fn statement_free_losses_of(&self, account_id: AccountId) -> Vec<RoomOperationId> {
+        self.takes
+            .iter()
+            .filter(|(loss_id, takes)| {
+                self.view.statement_free(**loss_id)
+                    && takes
+                        .accounts
+                        .get(&account_id)
+                        .is_some_and(|taken| !taken.is_empty())
+            })
+            .map(|(loss_id, _)| *loss_id)
+            .collect()
     }
 
     /// Every effective loss that takes something of `account_id`'s standing
@@ -1567,7 +995,7 @@ impl GovernanceState {
 
     /// The invites the account may join through as of `now_ms`, ascending
     /// by id: effective, neither accepted nor cancelled, unexpired, and none
-    /// predating a denial of it its read had not seen (`add_open_invites`).
+    /// predating a denial of it its read had not seen.
     pub fn open_invites_to(
         &self,
         account_id: AccountId,
@@ -1799,12 +1227,21 @@ impl GovernanceState {
         self.channels.contains_key(&channel_id) && !open
     }
 
+    /// One effective epoch by its id: of its effective announcements, the
+    /// greatest by id.
+    fn epoch(&self, epoch_id: &ChannelKeyEpochId) -> Option<&ScopedChannelKeyEpoch> {
+        self.epochs
+            .get(epoch_id)?
+            .last_key_value()
+            .map(|(_, epoch)| epoch)
+    }
+
     /// The channel's current epoch: of its effective announcements, the
     /// highest number, then the greatest operation id.
     #[must_use]
     pub fn channel_key_epoch(&self, channel_id: RoomChannelId) -> Option<&ScopedChannelKeyEpoch> {
-        let epoch_id = self.current_epochs.get(&channel_id)?;
-        self.epochs.get(epoch_id)
+        let (_, epoch_id) = self.channel_epochs.get(&channel_id)?.last_key_value()?;
+        self.epoch(epoch_id)
     }
 
     /// One effective epoch of `channel_id` by its id, current or not.
@@ -1814,8 +1251,7 @@ impl GovernanceState {
         channel_id: RoomChannelId,
         epoch_id: ChannelKeyEpochId,
     ) -> Option<&ScopedChannelKeyEpoch> {
-        self.epochs
-            .get(&epoch_id)
+        self.epoch(&epoch_id)
             .filter(|epoch| epoch.epoch_id_body.channel_id == channel_id)
     }
 
@@ -1830,14 +1266,18 @@ impl GovernanceState {
         epoch_id: ChannelKeyEpochId,
     ) -> ScopedAuthorization {
         let mismatch = ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochMismatch);
-        if let Some(epoch) = self.epochs.get(&epoch_id) {
+        if let Some(epoch) = self.epoch(&epoch_id) {
             return if epoch.epoch_id_body.channel_id == channel_id {
                 ScopedAuthorization::Admit
             } else {
                 mismatch
             };
         }
-        match self.ineffective_epochs.get(&epoch_id) {
+        let ineffective = self
+            .ineffective_epochs
+            .get(&epoch_id)
+            .and_then(|announcements| announcements.values().next());
+        match ineffective {
             Some(channel) if *channel != channel_id => mismatch,
             Some(_) => ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference),
             None => ScopedAuthorization::Pending {
@@ -1859,8 +1299,15 @@ impl GovernanceState {
         &self,
         channel_id: RoomChannelId,
     ) -> impl Iterator<Item = &ScopedChannelKeyEpoch> + '_ {
-        self.epochs
-            .values()
+        let epoch_ids: BTreeSet<ChannelKeyEpochId> = self
+            .channel_epochs
+            .get(&channel_id)
+            .into_iter()
+            .flat_map(|epochs| epochs.values().copied())
+            .collect();
+        epoch_ids
+            .into_iter()
+            .filter_map(move |epoch_id| self.epoch(&epoch_id))
             .filter(move |epoch| epoch.epoch_id_body.channel_id == channel_id)
     }
 
@@ -1936,7 +1383,9 @@ impl GovernanceState {
     #[must_use]
     pub fn mailbox_route(&self, account_id: AccountId) -> Option<&ScopedSpaceMailboxRoute> {
         let membership = self.membership(account_id)?;
-        self.routes.get(&(account_id, membership))
+        self.routes
+            .get(&account_id)
+            .filter(|route| route.membership_operation_id == membership)
     }
 
     /// Every current member's live mailbox route, ascending by account.
@@ -1944,7 +1393,10 @@ impl GovernanceState {
         &self,
     ) -> impl Iterator<Item = (AccountId, &ScopedSpaceMailboxRoute)> + '_ {
         self.members.iter().filter_map(|(account_id, member)| {
-            let route = self.routes.get(&(*account_id, member.membership))?;
+            let route = self
+                .routes
+                .get(account_id)
+                .filter(|route| route.membership_operation_id == member.membership)?;
             Some((*account_id, route))
         })
     }
@@ -1992,7 +1444,7 @@ impl GovernanceState {
     ) -> bool {
         self.approvals
             .get(&channel_id)
-            .is_some_and(|approved| approved.contains(&revision_operation_id))
+            .is_some_and(|approved| approved.contains_key(&revision_operation_id))
     }
 
     /// Whether the governance record `operation_id` is admitted, with

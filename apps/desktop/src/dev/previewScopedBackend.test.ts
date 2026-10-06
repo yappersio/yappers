@@ -106,7 +106,7 @@ import {
   scopedCreateSpace,
   scopedListSpaces,
   scopedSpaceChannels,
-  scopedSpaceMembers,
+  scopedSpaceMembersPage,
 } from "../bridge/scopedSpacesBridge";
 import {
   listenForScopedVoiceChanges,
@@ -219,7 +219,7 @@ describe("preview scoped backend reads", () => {
     ]);
     for (const space of spaces) {
       const { channels } = await scopedSpaceChannels(space.spaceId);
-      await scopedSpaceMembers(space.spaceId);
+      await scopedSpaceMembersPage(space.spaceId, null, 500);
       await scopedSpaceRoles(space.spaceId);
       await scopedSpaceModeration(space.spaceId);
       await scopedHistoryPolicy(space.spaceId);
@@ -248,7 +248,7 @@ describe("preview scoped backend reads", () => {
 
   it("states a member's profile photo as a mark, never as bytes (test round 1, T9)", async () => {
     installScenario("default");
-    const members = (await scopedSpaceMembers(TOKYO)).members;
+    const members = (await scopedSpaceMembersPage(TOKYO, null, 500)).members;
     const mark = (key: string) => {
       const member = members.find((entry) => entry.accountId === previewIds.account(key));
       return member === undefined ? undefined : [member.hasAvatar, member.profileRevision];
@@ -518,7 +518,7 @@ describe("preview scoped backend writes", () => {
       ),
     ).toEqual(["general-chat:text", "general-voice:voice"]);
     const roleId = previewIds.role("tokyo", "organizer");
-    const members = (await scopedSpaceMembers(TOKYO)).members;
+    const members = (await scopedSpaceMembersPage(TOKYO, null, 500)).members;
     const kenji = members.find((member) => member.accountId === previewIds.account("kenji"));
     if (kenji === undefined) throw new Error("kenji is not a member");
     await scopedCreateChannel(TOKYO, "photo-dump", { kind: "open" }, "text");
@@ -591,7 +591,7 @@ describe("preview scoped backend writes", () => {
     const mert = previewIds.account("mert");
     await scopedAppointAdmin(ISTANBUL, mert);
     expect(
-      (await scopedSpaceMembers(ISTANBUL)).members.find((member) => member.accountId === mert)
+      (await scopedSpaceMembersPage(ISTANBUL, null, 500)).members.find((member) => member.accountId === mert)
         ?.isAdmin,
     ).toBe(true);
     await scopedRemoveAdmin(ISTANBUL, mert);
@@ -603,8 +603,8 @@ describe("preview scoped backend writes", () => {
       color: null, badge: null, hoist: false,
     });
     await scopedAssignRole(TOKYO, roleId, LOCAL);
-    expect((await scopedSpaceMembers(TOKYO)).members.find((member) => member.isLocal)?.roleIds).toContain(roleId);
-    const owner = (await scopedSpaceMembers(TOKYO)).members.find((member) => member.isOwner);
+    expect((await scopedSpaceMembersPage(TOKYO, null, 500)).members.find((member) => member.isLocal)?.roleIds).toContain(roleId);
+    const owner = (await scopedSpaceMembersPage(TOKYO, null, 500)).members.find((member) => member.isOwner);
     if (owner === undefined) throw new Error("missing owner");
     await expect(scopedAssignRole(TOKYO, roleId, owner.accountId)).rejects.toEqual({ code: "scoped_rejected" });
     await scopedUnassignRole(TOKYO, roleId, LOCAL);
@@ -617,7 +617,7 @@ describe("preview scoped backend writes", () => {
     await scopedAppointAdmin(ISTANBUL, mert);
     await scopedAssignRole(ISTANBUL, ownRole.roleId, mert);
     await scopedRemoveAdmin(ISTANBUL, mert);
-    const formerAdmin = (await scopedSpaceMembers(ISTANBUL)).members.find((member) => member.accountId === mert);
+    const formerAdmin = (await scopedSpaceMembersPage(ISTANBUL, null, 500)).members.find((member) => member.accountId === mert);
     expect(formerAdmin?.isAdmin).toBe(false);
     expect(formerAdmin?.roleIds).toContain(ownRole.roleId);
     await scopedUnassignRole(ISTANBUL, ownRole.roleId, LOCAL);
@@ -625,7 +625,7 @@ describe("preview scoped backend writes", () => {
 
   it("grants and revokes channel access, and moderates members", async () => {
     installScenario("default");
-    const noah = (await scopedSpaceMembers(TOKYO)).members.find(
+    const noah = (await scopedSpaceMembersPage(TOKYO, null, 500)).members.find(
       (member) => member.accountId === previewIds.account("noah"),
     );
     if (noah === undefined) throw new Error("noah is not a member");
@@ -649,7 +649,7 @@ describe("preview scoped backend writes", () => {
     expect(moderation.bans.map((ban) => ban.accountId)).toContain(noah.accountId);
     await scopedUnbanMember(TOKYO, noah.accountId);
     await scopedKickMember(TOKYO, previewIds.account("mert"));
-    const members = (await scopedSpaceMembers(TOKYO)).members.map((member) => member.accountId);
+    const members = (await scopedSpaceMembersPage(TOKYO, null, 500)).members.map((member) => member.accountId);
     expect(members).not.toContain(noah.accountId);
     expect(members).not.toContain(previewIds.account("mert"));
     moderation = await scopedSpaceModeration(ISTANBUL);
@@ -795,7 +795,7 @@ describe("preview scoped backend channel and Space settings", () => {
     const { backend } = installScenario("default");
     await backend.invoke("scoped_rename_space", { spaceId: ISTANBUL, name: "Istanbul Crew" });
     const renamed = (await scopedListSpaces()).spaces.find((space) => space.spaceId === ISTANBUL);
-    expect(renamed).toMatchObject({ name: "Istanbul Crew", archived: false });
+    expect(renamed).toMatchObject({ name: "Istanbul Crew", archived: false, updateRequired: false });
 
     await expect(backend.invoke("scoped_delete_space", { spaceId: TOKYO })).rejects.toEqual({
       code: "scoped_rejected",
@@ -809,7 +809,7 @@ describe("preview scoped backend channel and Space settings", () => {
     await backend.invoke("preview_owner_deletes_space", { spaceId: TOKYO });
 
     const listed = (await scopedListSpaces()).spaces.find((space) => space.spaceId === TOKYO);
-    expect(listed).toMatchObject({ archived: true, isOwner: false, isMember: true });
+    expect(listed).toMatchObject({ archived: true, updateRequired: false, isOwner: false, isMember: true });
     expect(emitted).toContainEqual({
       event: "app-state-changed",
       payload: {
@@ -1317,7 +1317,7 @@ describe("preview scenarios", () => {
     expect(names).toContain("Aile");
     const large = spaces.find((space) => space.name === "Five Hundred");
     if (large === undefined) throw new Error("no Five Hundred Space");
-    expect((await scopedSpaceMembers(large.spaceId)).members).toHaveLength(500);
+    expect((await scopedSpaceMembersPage(large.spaceId, null, 500)).members).toHaveLength(500);
     expect(await allMessages(large.spaceId, previewIds.channel("crowd-large-space", "general"))).toHaveLength(
       600,
     );

@@ -33,16 +33,17 @@ use hub_store::{
     AccountViewPeerGovernanceEvidence, Store, UntrustedAccountViewEvidence,
 };
 use hub_viewbase::{
-    AccountReducerInput, AccountRelationshipView, AccountViewBuildError, CompleteGovernance,
-    CompleteGovernanceError, DocumentCatalog, DocumentCatalogError, ExternalContactEvidenceCatalog,
-    ManifestCatalog, ManifestCatalogError, PrivateRelationshipPolicyInput,
-    RelationshipDirectionInput, RelationshipDirectionQuarantine, RelationshipDocument,
-    RelationshipDocumentError, RelationshipLaneInput, RelationshipLaneQuarantine,
-    RelationshipLaneReduction, RelationshipLaneSelector, RelationshipPairInput, SourceReduceError,
-    SourceReduction, ValidatedAccountViewCheckpoint, blocked_policy_peers, build_account_view,
-    prepare_account_view_checkpoint, project_account_relationship, reduce_account,
+    AccountReducerInput, AccountRelationshipView, AccountViewBuildError, AppliedAccountCheckpoint,
+    CompleteGovernance, CompleteGovernanceError, DocumentCatalog, DocumentCatalogError,
+    ExternalContactEvidenceCatalog, ManifestCatalog, ManifestCatalogError,
+    PrivateRelationshipPolicyInput, RelationshipDirectionInput, RelationshipDirectionQuarantine,
+    RelationshipDocument, RelationshipDocumentError, RelationshipLaneInput,
+    RelationshipLaneQuarantine, RelationshipLaneReduction, RelationshipLaneSelector,
+    RelationshipPairInput, SourceReduceError, SourceReduction, ValidatedAccountViewCheckpoint,
+    blocked_policy_peers, build_account_view, prepare_account_view_checkpoint,
+    project_account_relationship, reduce_account, reduce_account_sources,
     reduce_private_relationship_policies, reduce_relationship_direction, reduce_relationship_lane,
-    reduce_relationship_pair, reduce_source_generation, validate_complete_governance,
+    reduce_relationship_pair, validate_complete_governance,
 };
 
 use crate::HubApp;
@@ -52,6 +53,10 @@ pub(crate) struct PreparedAccountViewPublication {
     pub(crate) evidence: UntrustedAccountViewEvidence,
     pub(crate) checkpoint: ValidatedAccountViewCheckpoint,
     pub(crate) base: hub_viewbase::AccountReduction,
+    /// The account's source chains as the view reduced them, and the account checkpoint they
+    /// reduced under (P-ACCOUNT-LOG AL5).
+    pub(crate) sources: Vec<SourceReduction>,
+    pub(crate) applied_checkpoint: Option<AppliedAccountCheckpoint>,
     #[cfg(test)]
     pub(crate) used_cached_authority: bool,
 }
@@ -265,7 +270,7 @@ impl HubApp {
         self.complete_prepared_pairing_catch_up(session_id, prepared)
     }
 
-    fn prepare_rebuilt_account_view(
+    pub(crate) fn prepare_rebuilt_account_view(
         &self,
         account_id: AccountId,
     ) -> Result<PreparedAccountViewPublication, RebuildAccountViewError> {
@@ -451,7 +456,7 @@ fn prepare_account_view_from_evidence(
         },
         |catalog| catalog,
     );
-    let (source_reductions, account_documents) =
+    let (applied_checkpoint, source_reductions, account_documents) =
         reduce_local_account_evidence(account_id, local_governance, local_manifests, &evidence)?;
     let document_catalog = DocumentCatalog::new(account_id, &account_documents)?;
     let external = ExternalContactEvidenceCatalog::empty();
@@ -486,6 +491,8 @@ fn prepare_account_view_from_evidence(
         evidence,
         checkpoint,
         base,
+        sources: source_reductions,
+        applied_checkpoint,
         #[cfg(test)]
         used_cached_authority,
     })
@@ -498,6 +505,7 @@ fn reduce_local_account_evidence(
     evidence: &UntrustedAccountViewEvidence,
 ) -> Result<
     (
+        Option<AppliedAccountCheckpoint>,
         Vec<SourceReduction>,
         Vec<hub_core::governance::DocumentIdBody>,
     ),
@@ -550,19 +558,16 @@ fn reduce_local_account_evidence(
         hub_core::governance::derive_document_id(body)
             .expect("validated account document descriptor derives")
     });
-    let mut reductions = Vec::new();
-    for ((device_id, device_generation), operations) in operations_by_selector {
-        reductions.push(reduce_source_generation(
-            account_id,
-            device_id,
-            device_generation,
-            governance,
-            &operations,
-            manifests,
-        )?);
+    // Every chain reduces under the account's winning checkpoint, which links a covered
+    // selector over its pruned activity operations (P-ACCOUNT-LOG AL5).
+    let (applied, by_selector) =
+        reduce_account_sources(account_id, governance, &operations_by_selector, manifests)
+            .into_parts();
+    let mut reductions = Vec::with_capacity(by_selector.len());
+    for reduction in by_selector.into_values() {
+        reductions.push(reduction?);
     }
-    reductions.sort_by_key(|reduction| (reduction.device_id(), reduction.device_generation()));
-    Ok((reductions, descriptors))
+    Ok((applied, reductions, descriptors))
 }
 
 struct PeerContext {

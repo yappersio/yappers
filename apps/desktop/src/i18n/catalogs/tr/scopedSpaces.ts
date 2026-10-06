@@ -199,6 +199,10 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   removeAdminDetail:
     "Yalnızca rollerinin ve bu Space'in varsayılan izinlerinin verdiği izinler kalır.",
   removingAdmin: "Çıkarılıyor…",
+  cutUse: "Son rol değişikliğinin kullanımını kes",
+  cutUseTitle: (name: string) => `${name} için son rol değişikliğinin kullanımı kesilsin mi?`,
+  cutUseDetail: "O değişikliğin aldıkları artık her kanalda onun için çalışmaz.",
+  cutUseConfirm: "Kullanımı kes",
   memberMessage: "Mesaj",
   memberAddFriend: "Arkadaş ekle",
   memberAddFriendSending: "İstek gönderiliyor…",
@@ -351,6 +355,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   // Join policy, join link and requests (S7b2c, brief item 3, owner decision 23).
   spaceSettings: "Space ayarları",
   settingsPanelTitle: "Space ayarları",
+  updateToManage: "Bu Space'i yönetmek için güncelle",
   joinPolicyHeading: "Kimler katılabilir",
   joinPolicyLoading: "Katılım ilkesi yükleniyor…",
   joinPolicyLabel: (policy: "invite_only" | "approval" | "open"): string => {
@@ -552,6 +557,10 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Bu Space'in kelime filtresi o mesajı engelliyor. Kelimeleri değiştirip tekrar gönder.";
       case "scoped_change_too_large":
         return "Bu değişiklik şimdilik çok fazla üyeyi etkiliyor. Bir güncellemeden sonra yapılabilecek.";
+      case "nothing_to_cut":
+        return "Kesilecek bir şey yok.";
+      case "scoped_update_required":
+        return "Bu Space'i yönetmek için Yappers'ı güncelle.";
       case "scoped_voice_call_full":
         return "Bu görüşme dolu (75 kişi).";
       case "scoped_voice_call_full_capacity":

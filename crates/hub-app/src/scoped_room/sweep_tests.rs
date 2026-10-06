@@ -16,12 +16,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
+    time::Duration,
 };
 
 use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
-    ids::{AccountId, ChannelKeyEpochId, RoomChannelId, RoomId, RoomOperationId},
+    ids::{AccountId, ChannelKeyEpochId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
     room_scope::RoomScopeIdBody,
@@ -36,7 +37,10 @@ use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 use super::{
     ScopedMessageContent, ScopedMessagePageRequest, authoring, epoch_rotation, governance, index,
     registry::{ScopedAdmissionPath, ScopedLiveAdmission, ScopedLiveOperation},
-    sweep::{SweepTarget, SweptChannels, sweep_trigger},
+    sweep::{
+        DeferredSteps, RankedSteps, RankedSweep, SweepPass, SweepTarget, SweptChannels, rank_wait,
+        run_ranked, sweep_rank, sweep_trigger,
+    },
 };
 
 const READ_WRITE: RoomChannelAccessMode = RoomChannelAccessMode::READ_WRITE;
@@ -327,28 +331,6 @@ fn sweep(account: &TestAccount, room_id: RoomId, at_ms: u64) {
         .expect("sweep the room's channels");
 }
 
-/// The cutoff `channel_id`'s record of the loss `revocation_id` states, in
-/// `owner`'s state, for `subject`'s writer lane there under its current
-/// membership incarnation.
-fn lane_cutoff(
-    owner: &TestAccount,
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-    revocation_id: RoomOperationId,
-    subject: &TestAccount,
-) -> u64 {
-    let state = space_state(owner, room_id);
-    let membership = state.membership(subject.account_id());
-    let record = state
-        .revocation_record(revocation_id, channel_id, subject.account_id())
-        .cloned()
-        .expect("the channel records the subject's loss");
-    let device = subject.device();
-    record
-        .cutoffs
-        .cutoff(membership, device.device_id(), device.generation())
-}
-
 /// Whether `account` holds no loss unrecorded in `channel_id`, every writer
 /// lane its store holds there included (`fetch_loss_state`).
 fn nothing_unrecorded(account: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) -> bool {
@@ -426,13 +408,14 @@ fn an_appointed_admin_reads_a_private_channels_whole_history() {
     );
 }
 
-/// Removing an Admin (ADR 0055 owner decisions 32 and 33) records the loss,
-/// in the same batch, in a private channel where the Admin wrote -- keeping
-/// what it wrote there -- and rotates the channel's key to its remaining
-/// readers: the former Admin no longer lists the channel and holds no key of
-/// the new epoch, while a member the channel's grant names reads everything.
+/// Removing an Admin (ADR 0055 owner decisions 32 and 33) states nothing in
+/// a private channel where the Admin wrote (P-SPACE-AUTHZ): what it wrote
+/// there is kept by its anchor, and the channel's key rotates to its
+/// remaining readers: the former Admin no longer lists the channel and holds
+/// no key of the new epoch, while a member the channel's grant names reads
+/// everything.
 #[test]
-fn a_removed_admin_stops_reading_a_private_channel_after_its_record_and_rotation() {
+fn a_removed_admin_stops_reading_a_private_channel_after_its_rotation() {
     let owner = TestAccount::create("s34d2-removal-owner");
     let bob = TestAccount::create("s34d2-removal-bob");
     let carol = TestAccount::create("s34d2-removal-carol");
@@ -466,13 +449,8 @@ fn a_removed_admin_stops_reading_a_private_channel_after_its_record_and_rotation
     assert!(
         owner_staff
             .revocation_record(removal, staff, bob_account)
-            .is_some(),
-        "the removal's batch records bob's loss in staff"
-    );
-    assert_eq!(
-        lane_cutoff(&owner, room_id, staff, removal, &bob),
-        2,
-        "bob's lane is cut after its OPENED and his message"
+            .is_none(),
+        "the removal states nothing in staff"
     );
     assert!(nothing_unrecorded(&owner, room_id, staff));
     assert_eq!(
@@ -659,7 +637,8 @@ fn another_members_sweep_completes_a_role_assignment_by_a_member_outside_the_cha
                 accounts: Some(BTreeSet::new()),
                 seal_others: true,
             },
-            3_000
+            3_000,
+            assignment.into_bytes()
         )),
         "an assignment admitted from elsewhere asks for a sweep of every channel"
     );
@@ -779,12 +758,11 @@ fn two_sweeping_devices_converge_on_one_current_epoch() {
 
 /// A role holder that wrote in a private channel through the role's grant
 /// alone -- no grant names its lane -- keeps its messages after the role is
-/// unassigned (ADR 0055 owner decision 33): the unassignment's batch folds
-/// the holder's lane, records the loss there, cutting the lane after its
-/// message, and rotates the key away from it; a channel where the holder
-/// holds no lane gets no record.
+/// unassigned (ADR 0055 owner decision 33): the unassignment states nothing
+/// in any channel (P-SPACE-AUTHZ), the holder's anchor keeps what it wrote,
+/// and the key rotates away from it.
 #[test]
-fn an_unassigned_role_holders_messages_stay_readable_after_its_record() {
+fn an_unassigned_role_holders_messages_stay_readable() {
     let owner = TestAccount::create("s34d2-unassign-owner");
     let bob = TestAccount::create("s34d2-unassign-bob");
     let bob_account = bob.account_id();
@@ -835,17 +813,14 @@ fn an_unassigned_role_holders_messages_stay_readable_after_its_record() {
         space_state(&owner, room_id).channel_access(bob_account, staff),
         None
     );
-    assert_eq!(
-        lane_cutoff(&owner, room_id, staff, unassignment, &bob),
-        2,
-        "bob's lane is cut after its OPENED and his message"
-    );
-    assert!(
-        space_state(&owner, room_id)
-            .revocation_record(unassignment, general, bob_account)
-            .is_none(),
-        "no record where bob holds no lane"
-    );
+    for channel_id in [staff, general] {
+        assert!(
+            space_state(&owner, room_id)
+                .revocation_record(unassignment, channel_id, bob_account)
+                .is_none(),
+            "the unassignment states nothing in channels"
+        );
+    }
     assert!(nothing_unrecorded(&owner, room_id, staff));
     assert_eq!(
         channel_contents(&owner, room_id, staff),
@@ -863,11 +838,11 @@ fn an_unassigned_role_holders_messages_stay_readable_after_its_record() {
 }
 
 /// Revoking a role's grant of a private channel (ADR 0055 owner decisions
-/// 32 and 33) records the loss for a holder that wrote there through it:
-/// the revoke's batch folds the holder's lane, so the holder's message stays
-/// shown and nothing in the channel waits on a record.
+/// 32 and 33) states nothing there (P-SPACE-AUTHZ): the holder's message,
+/// written before, stays shown by its anchor, and nothing in the channel
+/// waits on a record.
 #[test]
-fn revoking_a_role_grant_records_its_holders_lane() {
+fn revoking_a_role_grant_keeps_its_holders_earlier_messages() {
     let owner = TestAccount::create("s34d2-role-revoke-owner");
     let bob = TestAccount::create("s34d2-role-revoke-bob");
     let bob_account = bob.account_id();
@@ -917,14 +892,304 @@ fn revoking_a_role_grant_records_its_holders_lane() {
         space_state(&owner, room_id).channel_access(bob_account, staff),
         None
     );
-    assert_eq!(
-        lane_cutoff(&owner, room_id, staff, revocation, &bob),
-        2,
-        "bob's lane is cut after its OPENED and his message"
+    assert!(
+        space_state(&owner, room_id)
+            .revocation_record(revocation, staff, bob_account)
+            .is_none()
     );
     assert!(nothing_unrecorded(&owner, room_id, staff));
     assert_eq!(
         channel_contents(&owner, room_id, staff),
         vec![available("from bob")]
     );
+}
+
+/// P-SPACE-SCALE SS6: every device ranks the devices eligible for a step alike, whatever order
+/// it lists them in and whether it lists itself; every rank is taken once, and another trigger
+/// ranks them anew.
+#[test]
+fn rank_is_the_same_on_every_device_for_one_trigger() {
+    let trigger = [7_u8; 32];
+    let channel_id = RoomChannelId::from_bytes([3; 32]);
+    let devices: Vec<DeviceId> = (1..=20_u8)
+        .map(|byte| DeviceId::from_bytes([byte; 32]))
+        .collect();
+    let rank = |trigger: &[u8; 32], device: DeviceId, listed: &[DeviceId]| {
+        sweep_rank(trigger, channel_id, device, listed.iter().copied())
+    };
+    let ranks: Vec<u32> = devices
+        .iter()
+        .map(|device| rank(&trigger, *device, &devices))
+        .collect();
+    assert_eq!(
+        ranks.iter().copied().collect::<BTreeSet<u32>>(),
+        (0..20).collect::<BTreeSet<u32>>()
+    );
+    let reversed: Vec<DeviceId> = devices.iter().rev().copied().collect();
+    for (device, expected) in devices.iter().zip(&ranks) {
+        assert_eq!(rank(&trigger, *device, &reversed), *expected);
+        let others: Vec<DeviceId> = devices
+            .iter()
+            .copied()
+            .filter(|other| other != device)
+            .collect();
+        assert_eq!(rank(&trigger, *device, &others), *expected);
+    }
+    let other_trigger: Vec<u32> = devices
+        .iter()
+        .map(|device| rank(&[8; 32], *device, &devices))
+        .collect();
+    assert_ne!(other_trigger, ranks);
+}
+
+/// P-SPACE-SCALE SS6: a deferred step waits fifteen seconds per rank, and no longer than rank
+/// forty's ten minutes, so every gap closes by then.
+#[test]
+fn every_gap_closes_by_rank_forty() {
+    assert_eq!(rank_wait(0), Duration::ZERO);
+    assert_eq!(rank_wait(1), Duration::from_secs(15));
+    assert_eq!(rank_wait(40), Duration::from_secs(600));
+    assert_eq!(rank_wait(41), Duration::from_secs(600));
+    assert_eq!(rank_wait(u32::MAX), Duration::from_secs(600));
+}
+
+/// The two `manage_channels` holders of `two_sweeping_devices_converge_on_one_current_epoch`,
+/// after carol's leave left them each a rotation of staff to do: the owner, bob, the channel
+/// and its epoch before the rotation.
+struct LeftChannel {
+    owner: TestAccount,
+    bob: TestAccount,
+    _carol: TestAccount,
+    room_id: RoomId,
+    staff: RoomChannelId,
+    left: ChannelKeyEpochId,
+}
+
+fn left_channel(name: &str) -> LeftChannel {
+    let owner = TestAccount::create(&format!("{name}-owner"));
+    let bob = TestAccount::create(&format!("{name}-bob"));
+    let carol = TestAccount::create(&format!("{name}-carol"));
+    let room_id = space_with_members(&owner, &[&bob, &carol], 1_000);
+    let owner_rooms = owner.app.scoped_rooms();
+    let staff = owner_rooms
+        .create_channel_with_access(
+            owner.device(),
+            room_id,
+            "staff",
+            &[(member_grantee(&owner, room_id, &carol), READ_WRITE)],
+            2_000,
+        )
+        .expect("create a private channel for carol");
+    owner_rooms
+        .appoint_admin(owner.device(), room_id, bob.account_id(), 2_100)
+        .expect("appoint bob");
+    for member in [&bob, &carol] {
+        import_space(&owner, member, room_id);
+        import_channel(&owner, member, room_id, staff);
+        import_lane(&owner, member, room_id, staff);
+    }
+    let left = current_epoch(&owner, room_id, staff);
+    carol
+        .app
+        .scoped_rooms()
+        .leave_space(carol.device(), room_id, 3_000)
+        .expect("carol leaves");
+    for sweeper in [&owner, &bob] {
+        import_space(&carol, sweeper, room_id);
+    }
+    LeftChannel {
+        owner,
+        bob,
+        _carol: carol,
+        room_id,
+        staff,
+        left,
+    }
+}
+
+/// Every channel, loss and own device, as a trigger's sweep visits them.
+fn every_channel() -> SweepTarget {
+    SweepTarget {
+        channels: SweptChannels::Every,
+        losses: None,
+        accounts: Some(BTreeSet::new()),
+        seal_others: true,
+    }
+}
+
+/// P-SPACE-SCALE SS6: of the two holders that may rotate staff after the leave, the one ranked
+/// 0 rotates in its sweep and the other defers the rotation to rank 1; once the first rotation
+/// reached it, its deferred pass finds the gap filled and authors nothing.
+#[test]
+fn rank_zero_acts_first_and_higher_ranks_skip_a_filled_gap() {
+    let LeftChannel {
+        owner,
+        bob,
+        _carol,
+        room_id,
+        staff,
+        left,
+    } = left_channel("ss6-rank");
+    let pass = SweepPass::First { trigger: [9; 32] };
+    let first = |account: &TestAccount| {
+        account
+            .app
+            .scoped_rooms()
+            .sweep_channels_in(account.device(), room_id, &every_channel(), pass, 3_100)
+            .expect("sweep the room's channels")
+            .into_iter()
+            .filter(|deferred| deferred.channel_id == staff)
+            .collect::<Vec<DeferredSteps>>()
+    };
+    let owner_deferred = first(&owner);
+    let bob_deferred = first(&bob);
+    let (leader, follower, deferred) = match (owner_deferred.is_empty(), bob_deferred.is_empty()) {
+        (true, false) => (&owner, &bob, bob_deferred),
+        (false, true) => (&bob, &owner, owner_deferred),
+        _ => panic!("exactly one of the two holders ranks 0 for staff's rotation"),
+    };
+    assert_eq!(
+        deferred,
+        vec![DeferredSteps {
+            channel_id: staff,
+            steps: RankedSteps::ROTATE,
+            rank: 1,
+        }]
+    );
+    let rotated = current_epoch(leader, room_id, staff);
+    assert_ne!(rotated, left, "rank 0 rotates in its sweep");
+    assert_eq!(
+        current_epoch(follower, room_id, staff),
+        left,
+        "rank 1 waits"
+    );
+
+    import_channel(leader, follower, room_id, staff);
+    import_lane(leader, follower, room_id, staff);
+    let deferred_pass = SweepPass::Deferred {
+        steps: RankedSteps::ROTATE,
+    };
+    let again = follower
+        .app
+        .scoped_rooms()
+        .sweep_channels_in(
+            follower.device(),
+            room_id,
+            &every_channel(),
+            deferred_pass,
+            3_200,
+        )
+        .expect("run the deferred pass");
+    assert!(again.is_empty());
+    assert_eq!(
+        current_epoch(follower, room_id, staff),
+        rotated,
+        "the deferred pass finds the gap filled and rotates nothing"
+    );
+}
+
+/// P-SPACE-SCALE SS6: a deferred step acts only after an equal digest exchange on its channel
+/// with another account since it was deferred; until then it waits, then rotates.
+#[test]
+fn fallback_rank_waits_for_an_equal_digest() {
+    let LeftChannel {
+        owner: _owner,
+        bob,
+        _carol,
+        room_id,
+        staff,
+        left,
+    } = left_channel("ss6-digest");
+    let topic = index::channel_topic(room_id, staff).expect("derive staff's topic");
+    let runtime = &bob.app.scoped_room_runtime;
+    let deferred = DeferredSteps {
+        channel_id: staff,
+        steps: RankedSteps::ROTATE,
+        rank: 0,
+    };
+    let mut ranked = BTreeMap::new();
+    let exchanges = runtime.equal_exchanges(room_id, topic);
+    ranked.insert(
+        staff,
+        RankedSweep::new(&deferred, Some(BTreeSet::new()), 3_100, exchanges),
+    );
+
+    run_ranked(&bob.app, bob.device(), room_id, &mut ranked);
+    assert!(ranked.contains_key(&staff), "no digest yet: it waits");
+    assert_eq!(current_epoch(&bob, room_id, staff), left);
+
+    runtime.note_digest_exchange(room_id, topic, false);
+    due_now(&mut ranked);
+    run_ranked(&bob.app, bob.device(), room_id, &mut ranked);
+    assert!(
+        ranked.contains_key(&staff),
+        "an unequal digest is not enough"
+    );
+    assert_eq!(current_epoch(&bob, room_id, staff), left);
+
+    runtime.note_digest_exchange(room_id, topic, true);
+    due_now(&mut ranked);
+    run_ranked(&bob.app, bob.device(), room_id, &mut ranked);
+    assert!(ranked.is_empty());
+    assert_ne!(
+        current_epoch(&bob, room_id, staff),
+        left,
+        "after an equal digest the deferred rotation acts"
+    );
+}
+
+/// Makes every waiting ranked step due now: a step that waited reschedules itself one rank
+/// step on.
+fn due_now(ranked: &mut BTreeMap<RoomChannelId, RankedSweep>) {
+    for waiting in ranked.values_mut() {
+        waiting.at = tokio::time::Instant::now();
+    }
+}
+
+/// P-SPACE-SCALE SS5: a manage-channels holder's send finds the channel's keys complete once,
+/// then is a memo hit until the governance or a seal changes; the next send scans again.
+#[test]
+fn refresh_is_a_memo_hit_until_governance_or_a_seal_changes() {
+    let owner = TestAccount::create("ss5-memo-owner");
+    let bob = TestAccount::create("ss5-memo-bob");
+    let room_id = space_with_members(&owner, &[&bob], 1_000);
+    let staff = owner
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(
+            owner.device(),
+            room_id,
+            "staff",
+            &[(member_grantee(&owner, room_id, &bob), READ_WRITE)],
+            2_000,
+        )
+        .expect("create a private channel for bob");
+    let runtime = &owner.app.scoped_room_runtime;
+    let complete =
+        |state: &Arc<GovernanceState>| runtime.channel_keys_complete(room_id, staff, state);
+
+    send(&owner, room_id, staff, "first", 2_100);
+    let before = space_state(&owner, room_id);
+    assert!(complete(&before), "the send found the channel complete");
+    send(&owner, room_id, staff, "second", 2_200);
+    assert!(
+        complete(&space_state(&owner, room_id)),
+        "chat traffic keeps the memo"
+    );
+
+    runtime.note_seal_written(room_id);
+    assert!(!complete(&space_state(&owner, room_id)), "a seal clears it");
+    send(&owner, room_id, staff, "third", 2_300);
+    assert!(complete(&space_state(&owner, room_id)));
+
+    owner
+        .app
+        .scoped_rooms()
+        .appoint_admin(owner.device(), room_id, bob.account_id(), 2_400)
+        .expect("appoint bob");
+    let after = space_state(&owner, room_id);
+    assert!(!Arc::ptr_eq(&before, &after));
+    assert!(!complete(&after), "a governance change clears it");
+    send(&owner, room_id, staff, "fourth", 2_500);
+    assert!(complete(&space_state(&owner, room_id)));
 }

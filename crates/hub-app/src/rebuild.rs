@@ -15,7 +15,7 @@ use hub_viewbase::{
     AccountReduceError, AccountReducerInput, AccountReduction, CompleteGovernance,
     CompleteGovernanceError, DocumentCatalog, ExternalContactEvidenceCatalog, ManifestCatalog,
     ManifestCatalogError, SourceReduceError, SourceReduction, reduce_account,
-    reduce_source_generation, validate_complete_governance,
+    reduce_account_sources, validate_complete_governance,
 };
 use std::sync::Arc;
 
@@ -255,20 +255,27 @@ fn rebuild_account_from_store_with_checkpoint(
     }
     checkpoint(RebuildCheckpoint::ManifestSnapshot);
 
-    let mut sources = Vec::with_capacity(loaded_chains.len());
-    for (selector, operations) in loaded_chains {
-        match reduce_source_generation(
-            account_id,
-            selector.device_id,
-            selector.device_generation,
-            &governance,
-            &operations,
-            &manifests,
-        ) {
+    let chains = loaded_chains
+        .into_iter()
+        .map(|(selector, operations)| {
+            ((selector.device_id, selector.device_generation), operations)
+        })
+        .collect();
+    let mut sources = Vec::new();
+    for ((device_id, device_generation), reduction) in
+        reduce_account_sources(account_id, &governance, &chains, &manifests)
+            .into_parts()
+            .1
+    {
+        match reduction {
             Ok(reduction) => sources.push(reduction),
             Err(SourceReduceError::UnknownDeviceGeneration) => {
                 deferred_sources.push(DeferredPersistedSource {
-                    selector,
+                    selector: SourceSelector {
+                        account_id,
+                        device_id,
+                        device_generation,
+                    },
                     reason: DeferredPersistedSourceReason::UnknownDeviceGeneration,
                 });
             }
@@ -482,11 +489,6 @@ fn load_source_chain(
         if page.chain_head != Some(expected_head) {
             return Err(AccountRebuildError::ConcurrentMutation(
                 "source head changed during rebuild",
-            ));
-        }
-        if page.operations.is_empty() && page.next_source_seq.is_some() {
-            return Err(AccountRebuildError::Pagination(
-                "source page advances without records",
             ));
         }
         *total_operations = total_operations.saturating_add(page.operations.len());

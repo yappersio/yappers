@@ -14,12 +14,13 @@ mod staging_document;
 
 pub use account_authority::{AcceptedRoomAccountAuthority, RoomAccountAuthorityError};
 pub use governance::{
-    FUTURE_DATED_MS, Frontier, GovernanceDenial, GovernanceDeviceLoss, GovernanceDraft,
-    GovernanceDraftError, GovernanceEvaluator, GovernanceInput, GovernanceLossRecord,
-    GovernanceReference, GovernanceRefusal, GovernanceRejectReason, GovernanceSnapshot,
-    GovernanceState, GovernanceVerdict, GovernanceWait, GovernanceWordFilterPart,
-    GovernanceWordFilterVersion, HEADER_CLOCK_ENTRY_BUDGET, InsertReport, MAX_VERDICT_CHANGES,
-    REMOVED_CHAIN_BOUND, RemoveReport, SubjectHeads, acceptance_header, governance_chain_ref,
+    CheckpointDigest, FUTURE_DATED_MS, Frontier, GovernanceDenial, GovernanceDeviceLoss,
+    GovernanceDraft, GovernanceDraftError, GovernanceEvaluator, GovernanceInput,
+    GovernanceLossRecord, GovernanceReference, GovernanceRefusal, GovernanceRejectReason,
+    GovernanceSnapshot, GovernanceState, GovernanceVerdict, GovernanceWait,
+    GovernanceWordFilterPart, GovernanceWordFilterVersion, HEADER_CLOCK_ENTRY_BUDGET, InsertReport,
+    MAX_VERDICT_CHANGES, REMOVED_CHAIN_BOUND, RemoveReport, SubjectHeads, acceptance_header,
+    governance_chain_ref, has_frontier,
 };
 pub use scoped_log_staging::{
     MAX_SCOPED_LOG_ACTIONS, RoomScopedLogStagingDocument, RoomScopedLogStagingError,

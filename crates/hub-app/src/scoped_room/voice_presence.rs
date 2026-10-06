@@ -1308,7 +1308,7 @@ impl SessionVoice {
         wanted: impl Fn(&RoomScopeId) -> bool,
     ) -> Result<(), ScopedSyncError> {
         let state = governance::state(&self.app, self.room_id)?;
-        for channel_id in projection::known_channel_ids(self.app.store(), self.room_id)? {
+        for channel_id in projection::known_channel_ids(&self.app, self.room_id)? {
             let channel = authoring::channel_scope(self.room_id, channel_id);
             let topic = derive_room_scope_id(&channel)?;
             if !wanted(&topic) || !self.readers.reads(self.peer, &topic) {

@@ -36,7 +36,7 @@ use hub_core::{
     },
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
-use hub_room::{GovernanceState, ScopedChainCutoffs, ScopedRejectReason};
+use hub_room::{GovernanceState, ScopedRejectReason};
 use hub_store::LocalIdentity;
 
 use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocalDevice};
@@ -273,17 +273,6 @@ fn unrecorded_losses(
         .fetch_loss_state(room_id, channel_id)
         .expect("read the channel's loss state");
     state.unrecorded_losses_among(channel_id, &lanes)
-}
-
-/// `device`'s cutoff in `cutoffs`: its chain in the enclosing scope for a
-/// `None` lane, its writer lane under that membership incarnation otherwise.
-/// Copied from `denial_tests.rs`.
-fn chain_cutoff(
-    cutoffs: &ScopedChainCutoffs,
-    lane: Option<RoomOperationId>,
-    device: &DeviceKeyBundle,
-) -> u64 {
-    cutoffs.cutoff(lane, device.device_id(), device.generation())
 }
 
 fn space_operation_count(account: &TestAccount, room_id: RoomId) -> usize {
@@ -1863,15 +1852,15 @@ const NO_NEIGHBORS: ScopedChannelNeighbors = ScopedChannelNeighbors {
     before: None,
 };
 
-/// A moderator whose role gives it `manage_channels` is unassigned while it
-/// is still acting in a channel (ADR 0055 plan slice S34a): the owner's
-/// unassignment carries a record in the channel listing the moderator's
-/// chain there as the owner had admitted it. The move the owner saw before
-/// unassigning keeps its effect; the one the moderator made after, not
-/// having seen the unassignment, has none -- on the owner's device at once,
-/// and on bob's once the record lands, before which both wait.
+/// P-SPACE-AUTHZ: a moderator whose role gives it `manage_channels` is
+/// unassigned while it is still acting in a channel. The unassignment is one
+/// record and states nothing in the channel; the channel's records are judged
+/// by the Space governance their anchors name. The move the moderator made
+/// before the unassignment and the one it made not having seen it both keep
+/// their effect, on every device at once, with nothing to wait for; once the
+/// moderator admits the unassignment it moves nothing more.
 #[test]
-fn an_unassigned_moderator_keeps_its_earlier_channel_actions_and_loses_later_ones() {
+fn an_unassigned_moderator_keeps_what_it_did_before_it_saw_the_unassignment() {
     let owner = TestAccount::create("s34a-crew-owner");
     let moderator = TestAccount::create("s34a-crew-mod");
     let bob = TestAccount::create("s34a-crew-bob");
@@ -1912,18 +1901,16 @@ fn an_unassigned_moderator_keeps_its_earlier_channel_actions_and_loses_later_one
         .scoped_rooms()
         .unassign_role(owner.device(), room_id, crew, moderator_account, 3_000)
         .expect("the owner takes the crew role from the moderator")[0];
-    let record = space_state(&owner, room_id)
-        .revocation_record(unassignment, general, moderator_account)
-        .cloned()
-        .expect("the unassignment's batch records it where the moderator holds a chain");
-    assert_eq!(
-        chain_cutoff(&record.cutoffs, None, moderator.device()),
-        1,
-        "the moderator's chain is cut after the move the owner saw"
+    assert!(
+        space_state(&owner, room_id)
+            .revocation_record(unassignment, general, moderator_account)
+            .is_none(),
+        "the unassignment states nothing in the channel"
     );
+    assert!(unrecorded_losses(&owner, room_id, general).is_empty());
 
     // Not having seen the unassignment, the moderator moves general again:
-    // above the record's cutoff, that move has no effect.
+    // its anchor does not hold the unassignment, so the move stands.
     let later = moderator_rooms
         .move_channel(
             moderator.device(),
@@ -1937,45 +1924,42 @@ fn an_unassigned_moderator_keeps_its_earlier_channel_actions_and_loses_later_one
     import_scope(&moderator, &owner, room_id, channel);
     let owner_general = space_state(&owner, room_id);
     assert!(owner_general.is_effective(earlier));
-    assert_eq!(
-        owner_general.ineffective_reason(later),
-        Some(ScopedRejectReason::PermissionRevoked)
-    );
+    assert!(owner_general.is_effective(later));
     let placement = owner_general
         .channel_placement(general)
         .expect("general is placed");
-    assert_eq!(placement.category_id, None);
+    assert_eq!(placement.category_id, Some(lobby));
 
-    // Bob learns the unassignment and both moves before the record: both
-    // wait for it.
+    // Bob judges both at once: there is no record to wait for.
     import_space(&owner, &bob, room_id);
     import_scope(&moderator, &bob, room_id, channel);
     let bob_general = space_state(&bob, room_id);
-    assert!(!bob_general.is_admitted(earlier));
-    assert!(!bob_general.is_admitted(later));
-    assert_eq!(
-        unrecorded_losses(&bob, room_id, general),
-        BTreeSet::from([(unassignment, moderator_account)])
-    );
-
-    // The record decides both.
-    import_scope(&owner, &bob, room_id, channel);
-    let bob_general = space_state(&bob, room_id);
     assert!(bob_general.is_effective(earlier));
-    assert_eq!(
-        bob_general.ineffective_reason(later),
-        Some(ScopedRejectReason::PermissionRevoked)
-    );
+    assert!(bob_general.is_effective(later));
     assert!(unrecorded_losses(&bob, room_id, general).is_empty());
+
+    // Once the moderator admits the unassignment it moves nothing more.
+    import_space(&owner, &moderator, room_id);
+    assert!(
+        moderator_rooms
+            .move_channel(
+                moderator.device(),
+                room_id,
+                general,
+                None,
+                NO_NEIGHBORS,
+                3_200,
+            )
+            .is_err()
+    );
 }
 
-/// Removing an Admin carries, in the same batch, a record of the removal in
-/// every channel the owner sees where the Admin holds a chain (ADR 0055 plan
-/// slice S34a) -- listing its lane as the owner had admitted it -- and none
-/// where it holds none; its message, which needs nothing the removal took,
-/// stays shown.
+/// P-SPACE-AUTHZ: removing an Admin is one record and states nothing in any
+/// channel, whether the Admin holds a chain there or not; no channel waits on
+/// it, and the Admin's message, which needs nothing the removal took, stays
+/// shown.
 #[test]
-fn removing_an_admin_records_it_in_every_channel_the_owner_sees() {
+fn removing_an_admin_writes_no_channel_record() {
     let owner = TestAccount::create("s34a-admin-owner");
     let bob = TestAccount::create("s34a-admin-bob");
     let carol = TestAccount::create("s34a-admin-carol");
@@ -1994,39 +1978,25 @@ fn removing_an_admin_records_it_in_every_channel_the_owner_sees() {
         room_id,
         lane_of(&bob, room_id, general, bob_account),
     );
+    let channel_operations = channel_operation_count(&owner, room_id, general);
 
     let removal = owner_rooms
         .remove_admin(owner.device(), room_id, bob_account, 3_000)
         .expect("remove bob's appointment")[0];
-    let owner_general = space_state(&owner, room_id);
-    let bob_membership = owner_general
-        .channel_lane_basis(general, bob_account)
-        .expect("bob holds access to general");
-    let record = owner_general
-        .revocation_record(removal, general, bob_account)
-        .cloned()
-        .expect("general records the removal");
-    assert_eq!(record.record_operation_ids.len(), 1);
-    assert_eq!(
-        chain_cutoff(&record.cutoffs, Some(bob_membership), bob.device()),
-        2,
-        "bob's lane is cut after its OPENED and his message"
-    );
-    assert!(
-        space_state(&owner, room_id)
-            .revocation_record(removal, random, bob_account)
-            .is_some(),
-        "random records it too, though bob wrote nothing there"
-    );
-    assert!(
-        space_state(&owner, room_id)
-            .revocation_record(removal, quiet, bob_account)
-            .is_none(),
-        "no record where bob holds no chain"
-    );
+    let state = space_state(&owner, room_id);
+    assert!(state.is_effective(removal));
     for channel_id in [general, random, quiet] {
+        assert!(
+            state
+                .revocation_record(removal, channel_id, bob_account)
+                .is_none()
+        );
         assert!(unrecorded_losses(&owner, room_id, channel_id).is_empty());
     }
+    assert_eq!(
+        channel_operation_count(&owner, room_id, general),
+        channel_operations
+    );
     assert_eq!(
         channel_contents(&owner, room_id, general),
         vec![available("hello")]
@@ -2106,11 +2076,11 @@ fn a_loss_of_bits_no_channel_judges_writes_no_channel_record() {
     );
 }
 
-/// P-SPACE-AUTHZ slice AZ1: a reduction that drops a bit a channel judges --
-/// here `manage_channels` -- still carries its record in every channel the
-/// holder holds a chain in, beside the bits no channel judges it also drops.
+/// P-SPACE-AUTHZ: a reduction that drops a bit a channel judges -- here
+/// `manage_channels` -- is one record too: it states nothing where its
+/// holder holds a chain, and no channel waits on it.
 #[test]
-fn a_reduction_of_a_bit_a_channel_judges_still_records_it() {
+fn a_reduction_of_a_bit_a_channel_judges_writes_no_record_either() {
     let owner = TestAccount::create("az1-channel-owner");
     let bob = TestAccount::create("az1-channel-bob");
     let bob_account = bob.account_id();
@@ -2124,6 +2094,7 @@ fn a_reduction_of_a_bit_a_channel_judges_still_records_it() {
         RoomPermissions::MANAGE_CHANNELS.union(RoomPermissions::BAN),
         1_200,
     );
+    let channel_operations = channel_operation_count(&owner, room_id, general);
 
     let reduction = owner
         .app
@@ -2143,17 +2114,20 @@ fn a_reduction_of_a_bit_a_channel_judges_still_records_it() {
     assert!(
         state
             .revocation_record(reduction, general, bob_account)
-            .is_some(),
-        "the reduction's batch records it where bob holds a chain"
+            .is_none()
     );
     assert!(unrecorded_losses(&owner, room_id, general).is_empty());
+    assert_eq!(
+        channel_operation_count(&owner, room_id, general),
+        channel_operations
+    );
 }
 
 /// P-SPACE-AUTHZ decision D5: a loss batch past its bound -- here a test
-/// bound of two operations, against a revocation and its record in two
-/// channels -- is refused with a typed error before anything is committed:
-/// the role keeps its bit and no scope gains an operation. With the bound
-/// lifted the same change commits.
+/// bound of two operations, against a kick and its record in the two
+/// channels bob wrote in -- is refused with a typed error before anything is
+/// committed: bob stays a member and no scope gains an operation. With the
+/// bound lifted the same kick commits with its records.
 #[test]
 fn a_loss_batch_past_its_bound_is_refused_and_writes_nothing() {
     let owner = TestAccount::create("az1-bound-owner");
@@ -2161,32 +2135,27 @@ fn a_loss_batch_past_its_bound_is_refused_and_writes_nothing() {
     let bob_account = bob.account_id();
     let (room_id, general) = room_with_members(&owner, &[&bob], 1_000);
     let random = channel_for(&owner, &[&bob], room_id, "random", 1_100);
-    let crew = make_role_holder(
-        &owner,
-        &bob,
-        &[&bob],
-        room_id,
-        "Channel crew",
-        RoomPermissions::MANAGE_CHANNELS,
-        1_200,
-    );
+    for (channel_id, text, at_ms) in [(general, "one", 1_200), (random, "two", 1_300)] {
+        send(&bob, room_id, channel_id, text, at_ms);
+        import_scope(
+            &bob,
+            &owner,
+            room_id,
+            lane_of(&bob, room_id, channel_id, bob_account),
+        );
+    }
     let space_operations = space_operation_count(&owner, room_id);
     let general_operations = channel_operation_count(&owner, room_id, general);
     let random_operations = channel_operation_count(&owner, room_id, random);
-    let reduce = |at_ms: u64| {
-        owner.app.scoped_rooms().update_role(
-            owner.device(),
-            room_id,
-            crew,
-            "Channel crew",
-            RoomPermissions::NONE,
-            Default::default(),
-            at_ms,
-        )
+    let kick = |at_ms: u64| {
+        owner
+            .app
+            .scoped_rooms()
+            .kick_member(owner.device(), room_id, bob_account, at_ms)
     };
 
     LOSS_BATCH_LIMIT.with(|limit| limit.set(Some(2)));
-    let refused = reduce(3_000);
+    let refused = kick(3_000);
     LOSS_BATCH_LIMIT.with(|limit| limit.set(None));
     assert!(
         matches!(
@@ -2205,32 +2174,27 @@ fn a_loss_batch_past_its_bound_is_refused_and_writes_nothing() {
         channel_operation_count(&owner, room_id, random),
         random_operations
     );
-    let held = space_state(&owner, room_id)
-        .permission_of(bob_account)
-        .expect("bob is a member");
-    assert!(held.contains(RoomPermissions::MANAGE_CHANNELS));
+    assert!(space_state(&owner, room_id).is_member(bob_account));
 
-    let reduction = reduce(3_100).expect("within the bound the reduction commits");
+    let kick = kick(3_100).expect("within the bound the kick commits");
     let state = space_state(&owner, room_id);
-    assert!(state.is_effective(reduction));
+    assert!(state.is_effective(kick));
     for channel_id in [general, random] {
         assert!(
             state
-                .revocation_record(reduction, channel_id, bob_account)
+                .revocation_record(kick, channel_id, bob_account)
                 .is_some()
         );
     }
 }
 
-/// A role loss whose author could not see a channel is completed there by
-/// the next `manage_channels` holder who writes in it (ADR 0055 plan slice
-/// S34a), as a denial is: the manager never had access to `staff`, so its
-/// unassignment of bob's crew role records only `general`, and the owner's
-/// device holds bob's move of `staff`, which needed the role's bit, back
-/// until its own next send there authors the missing record -- which keeps
-/// the move.
+/// P-SPACE-AUTHZ: a role loss whose author cannot see a channel leaves
+/// nothing there to complete: the manager never had access to `staff`, and
+/// the owner's device judges bob's earlier move of `staff`, which needed the
+/// role's bit, by its anchor at once -- it stands, with no record to wait
+/// for.
 #[test]
-fn a_manage_channels_holders_next_send_completes_a_role_loss_its_author_could_not_see() {
+fn a_role_loss_leaves_nothing_to_complete_in_a_channel_its_author_cannot_see() {
     let owner = TestAccount::create("s34a-complete-owner");
     let manager = TestAccount::create("s34a-complete-manager");
     let bob = TestAccount::create("s34a-complete-bob");
@@ -2262,43 +2226,18 @@ fn a_manage_channels_holders_next_send_completes_a_role_loss_its_author_could_no
         .scoped_rooms()
         .unassign_role(manager.device(), room_id, crew, bob_account, 3_000)
         .expect("the manager takes the crew role from bob")[0];
-    assert!(
-        space_state(&manager, room_id)
-            .revocation_record(unassignment, general, bob_account)
-            .is_some()
-    );
     import_space(&manager, &owner, room_id);
-    import_scope(
-        &manager,
-        &owner,
-        room_id,
-        authoring::channel_scope(room_id, general),
-    );
-    let owner_staff = space_state(&owner, room_id);
-    assert!(
-        owner_staff
-            .revocation_record(unassignment, staff, bob_account)
-            .is_none()
-    );
-    assert_eq!(
-        unrecorded_losses(&owner, room_id, staff),
-        BTreeSet::from([(unassignment, bob_account)])
-    );
-    assert!(!owner_staff.is_admitted(placed));
-
-    send(&owner, room_id, staff, "after", 3_100);
-    let owner_staff = space_state(&owner, room_id);
-    assert!(
-        owner_staff
-            .revocation_record(unassignment, staff, bob_account)
-            .is_some()
-    );
-    assert!(unrecorded_losses(&owner, room_id, staff).is_empty());
-    assert!(owner_staff.is_effective(placed));
-    assert_eq!(
-        channel_contents(&owner, room_id, staff),
-        vec![available("after")]
-    );
+    let owner_state = space_state(&owner, room_id);
+    assert!(owner_state.is_effective(unassignment));
+    for channel_id in [general, staff] {
+        assert!(
+            owner_state
+                .revocation_record(unassignment, channel_id, bob_account)
+                .is_none()
+        );
+        assert!(unrecorded_losses(&owner, room_id, channel_id).is_empty());
+    }
+    assert!(owner_state.is_effective(placed));
 }
 
 /// Whether `account` holds `transfer` with effect and `new_owner` as the
@@ -2319,7 +2258,7 @@ fn assert_owned_by(
 /// ADR 0055 plan slice S38: the owner hands the Space to bob. Refused before
 /// anything is signed are a transfer to the owner itself, to an account that
 /// is no member, and one by a member. The transfer seals the private channel
-/// `quiet` to bob and records the old owner's loss in every channel; bob
+/// `quiet` to bob and states nothing in channels (P-SPACE-AUTHZ); bob
 /// then owns the Space on every device, reads and writes `quiet`, and
 /// appoints carol an Admin, while the old owner, a member with the default
 /// mask now, may neither appoint nor remove an Admin, transfer again, nor
@@ -2374,8 +2313,8 @@ fn a_transfer_hands_the_space_on_and_only_the_new_owner_appoints_admins() {
         assert!(
             owner_state
                 .revocation_record(transfer, channel_id, owner_account)
-                .is_some(),
-            "the old owner records its own loss in every channel"
+                .is_none(),
+            "a transfer states nothing in channels (P-SPACE-AUTHZ)"
         );
         assert!(unrecorded_losses(&owner, room_id, channel_id).is_empty());
     }
@@ -2388,7 +2327,8 @@ fn a_transfer_hands_the_space_on_and_only_the_new_owner_appoints_admins() {
         authoring::channel_scope(room_id, quiet),
     );
     // The keys the transfer sealed ahead of itself ride the old owner's
-    // lane of quiet, kept by its own record (ADR 0055 plan slice S46a).
+    // lane of quiet (ADR 0055 plan slice S46a), kept since their anchor
+    // predates the transfer (P-SPACE-AUTHZ).
     let old_owner = space_state(&owner, room_id)
         .membership(owner_account)
         .expect("the old owner stays a member");
@@ -2576,4 +2516,86 @@ fn a_transfer_racing_the_new_owners_leave_leaves_the_old_owner_in_charge() {
     assert_owned_by(&owner, room_id, again, carol_account);
     import_space(&owner, &carol, room_id);
     assert_owned_by(&carol, room_id, again, carol_account);
+}
+
+/// P-SPACE-AUTHZ section 4: a reduction states nothing in channels, so bob,
+/// not having seen it, still deletes carol's message with the bit it took:
+/// his anchor does not hold the reduction. The owner's on-demand cut of bob
+/// writes one record of the reduction where bob writes, which decides
+/// whatever his anchor says: the deletion loses its effect and carol's
+/// message shows again.
+#[test]
+fn on_demand_cut_overrides_a_stale_anchor() {
+    let owner = TestAccount::create("az4-cut-owner");
+    let bob = TestAccount::create("az4-cut-bob");
+    let carol = TestAccount::create("az4-cut-carol");
+    let bob_account = bob.account_id();
+    let carol_account = carol.account_id();
+    let (room_id, general) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let mods = make_role_holder(
+        &owner,
+        &bob,
+        &[&bob, &carol],
+        room_id,
+        "Mods",
+        RoomPermissions::DELETE_OTHERS_MESSAGES,
+        1_200,
+    );
+    let carol_rooms = carol.app.scoped_rooms();
+    carol_rooms
+        .ensure_writer_lane(carol.device(), room_id, general, 1_300)
+        .expect("open carol's lane");
+    let message = carol_rooms
+        .send_text(carol.device(), room_id, general, "keep me", 1_301)
+        .expect("carol sends");
+    let carol_lane = lane_of(&carol, room_id, general, carol_account);
+    import_scope(&carol, &owner, room_id, carol_lane);
+    import_scope(&carol, &bob, room_id, carol_lane);
+
+    let reduction = owner
+        .app
+        .scoped_rooms()
+        .update_role(
+            owner.device(),
+            room_id,
+            mods,
+            "Mods",
+            RoomPermissions::NONE,
+            Default::default(),
+            2_000,
+        )
+        .expect("the owner takes the bit");
+    assert!(
+        space_state(&owner, room_id)
+            .revocation_record(reduction, general, bob_account)
+            .is_none()
+    );
+
+    bob.app
+        .scoped_rooms()
+        .delete_message(bob.device(), room_id, general, message.operation_id, 2_100)
+        .expect("bob, unaware, deletes carol's message");
+    import_scope(
+        &bob,
+        &owner,
+        room_id,
+        lane_of(&bob, room_id, general, bob_account),
+    );
+    assert!(!channel_contents(&owner, room_id, general).contains(&available("keep me")));
+
+    let cut = owner
+        .app
+        .scoped_rooms()
+        .cut_member_use(owner.device(), room_id, bob_account, 2_200)
+        .expect("the owner cuts bob's use of the reduction");
+    assert_eq!(cut.len(), 1);
+    assert!(
+        space_state(&owner, room_id)
+            .revocation_record(reduction, general, bob_account)
+            .is_some()
+    );
+    assert_eq!(
+        channel_contents(&owner, room_id, general),
+        vec![available("keep me")]
+    );
 }

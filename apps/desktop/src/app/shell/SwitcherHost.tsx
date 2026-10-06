@@ -53,7 +53,7 @@ import { spaceArtStore,placeForLook } from "../../state/appearance/spaceArtStore
 import { nextDockFolderId } from "../../state/layout/dockMutations";
 import { uiLayoutStore, useUiLayoutStore, type UiLayoutCommitResult } from "../../state/layout/uiLayoutStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
-import { spaceMuteMenuItem } from "../notifications/spaceMuteMenuItem";
+import { spaceNotificationsMenuEntry } from "../notifications/spaceNotificationsMenu";
 import { productRoutePaths } from "../router/routeDescriptors";
 import { spaceIntentLocationState } from "./spaceIntents";
 import { spaceIdOfPath, useSpaceTravel } from "./spaceTravel";
@@ -335,7 +335,7 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
       entries.push({ id: "building", label: messages.experiencePixel.building.choose, icon: <Building2 size={14} aria-hidden="true" />,
         onSelect: () => setBuildingTarget({ accountId, spaceId: item.spaceId, name: item.name }) });
     }
-    entries.push(spaceMuteMenuItem(item.spaceId, messages.notifications));
+    entries.push(spaceNotificationsMenuEntry(item.spaceId, messages.notifications));
     if (!item.owner) {
       entries.push(
         { kind: "separator", id: "separator" },

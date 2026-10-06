@@ -118,6 +118,18 @@ pub async fn scoped_remove_admin(
 }
 
 #[tauri::command]
+pub async fn scoped_cut_member_use(
+    space_id: String,
+    account_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationsResponse, CommandError> {
+    state
+        .scoped_cut_member_use(space_id, account_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 pub async fn scoped_transfer_ownership(
     space_id: String,
     account_id: String,

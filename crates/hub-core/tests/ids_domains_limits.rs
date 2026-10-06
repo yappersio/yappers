@@ -428,6 +428,11 @@ fn signature_domain_registry_is_exact() {
             MessageType::RoomScoped,
         ),
         (
+            SignatureDomain::CheckpointAttestation,
+            b"hub.checkpoint-attestation-signature.v1".as_slice(),
+            MessageType::RoomScoped,
+        ),
+        (
             SignatureDomain::VideoFrame,
             b"hub.video-frame-signature.v1".as_slice(),
             MessageType::LiveAudio,
@@ -539,6 +544,14 @@ fn aad_domains_are_closed_transcripts() {
     assert_ne!(
         aad_transcript(AadDomain::ChannelEpochKeyGrant, b"same-body").unwrap(),
         aad_transcript(AadDomain::ChannelObjectKeyGrant, b"same-body").unwrap()
+    );
+    assert_eq!(
+        AadDomain::ChannelKeyGrantV2.message_type(),
+        MessageType::RoomSync
+    );
+    assert_eq!(
+        AadDomain::ChannelKeyGrantV2.as_bytes(),
+        b"hub.channel-key-grant-v2-aad.v1"
     );
     assert_eq!(
         AadDomain::MediaKeyGrant.message_type(),
@@ -708,6 +721,9 @@ fn identifier_domain_registry_is_exact() {
             IdentifierDomain::RoomGenesisMapValue,
             "hub.room-genesis-map-value.v1",
         ),
+        (IdentifierDomain::SpaceKeyLine, "hub.space-key-line.v1"),
+        (IdentifierDomain::KeyBundle, "hub.key-bundle.v1"),
+        (IdentifierDomain::KeyBundleChunk, "hub.key-bundle-chunk.v1"),
     ];
 
     for (domain, expected) in registry {

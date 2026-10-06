@@ -28,7 +28,7 @@ const SPACE = "a".repeat(64), OP = "b".repeat(64);
 const avatar = { operationId: OP, mediaType: "image/png", pixelWidth: 8, pixelHeight: 8, encodedBytes: 3, available: false };
 const summary = (photo: ScopedSpaceSummary["avatar"]): ScopedSpaceSummary => ({
   spaceId: SPACE, name: "Family", ownerAccountId: null, isOwner: false, isMember: true,
-  permissions: [], isAdmin: false, channelCount: 1, avatar: photo, archived: false,
+  permissions: [], isAdmin: false, channelCount: 1, avatar: photo, archived: false, updateRequired: false,
 });
 function list(photo: ScopedSpaceSummary["avatar"]) {
   scopedSpaceQueryStore.getState().replace(SCOPED_SPACE_LIST_KEY, { kind: "spaceList", status: "ready",

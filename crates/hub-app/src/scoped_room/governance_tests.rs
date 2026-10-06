@@ -1384,3 +1384,85 @@ fn future_dated_governance_waits_for_the_clock() {
     assert!(holds(&member, space, dated_id));
     assert!(space_state(&member, room_id).is_effective(dated_id));
 }
+
+/// P-SPACE-CHECKPOINTS SC4: no checkpoint is due before 256 records; once
+/// they are, the owner writes one with effect on its own device and on a
+/// member's, which attests it once; the owner keeps that attestation, sends
+/// it as the newest checkpoint's, and refuses a forged one.
+#[test]
+fn a_due_checkpoint_is_written_attested_and_its_attestation_kept() {
+    let owner = TestAccount::create("sc4-checkpoint-owner");
+    let member = TestAccount::create("sc4-checkpoint-member");
+    let room_id = space_with_member(&owner, &member, 1_000);
+    let owner_rooms = owner.app.scoped_rooms();
+    assert_eq!(
+        owner_rooms
+            .author_checkpoint(owner.device(), room_id, 1_050)
+            .expect("check whether one is due"),
+        None
+    );
+    let controls: Vec<RoomScopedControlAction> = (0..256).map(role).collect();
+    author(&owner, room_id, &controls, 1_100);
+    assert!(
+        owner_rooms
+            .checkpoint_wait(room_id)
+            .expect("check whether one is due")
+            .is_some()
+    );
+    let checkpoint = owner_rooms
+        .author_checkpoint(owner.device(), room_id, 2_000)
+        .expect("write the checkpoint")
+        .expect("one is due");
+    assert!(space_state(&owner, room_id).is_effective(checkpoint));
+    assert_eq!(
+        owner_rooms
+            .author_checkpoint(owner.device(), room_id, 2_010)
+            .expect("check whether one is due"),
+        None,
+        "the checkpoint just written covers everything"
+    );
+
+    import_space(&owner, &member, room_id);
+    assert!(space_state(&member, room_id).is_effective(checkpoint));
+    let member_rooms = member.app.scoped_rooms();
+    let attestation = member_rooms
+        .attest_checkpoint(member.device(), room_id, checkpoint)
+        .expect("attest the checkpoint")
+        .expect("it has effect here");
+    assert_eq!(
+        member_rooms
+            .attest_checkpoint(member.device(), room_id, checkpoint)
+            .expect("attest it again"),
+        None
+    );
+    assert_eq!(
+        member_rooms
+            .newest_attestations(room_id)
+            .expect("read the attestations"),
+        vec![attestation]
+    );
+
+    let mut forged = attestation;
+    forged.unsigned.state_root = [0x5a; 32];
+    assert!(
+        !owner_rooms
+            .keep_attestation(room_id, &forged)
+            .expect("judge a forged attestation")
+    );
+    assert!(
+        owner_rooms
+            .keep_attestation(room_id, &attestation)
+            .expect("keep the attestation")
+    );
+    assert!(
+        !owner_rooms
+            .keep_attestation(room_id, &attestation)
+            .expect("keep it again")
+    );
+    assert_eq!(
+        owner_rooms
+            .newest_attestations(room_id)
+            .expect("read the attestations"),
+        vec![attestation]
+    );
+}

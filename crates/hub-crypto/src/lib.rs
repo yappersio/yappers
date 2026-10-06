@@ -7,7 +7,10 @@ pub mod account_governance;
 pub mod audio_media;
 pub mod audio_session;
 pub mod channel_epoch_key_grant;
-pub use channel_epoch_key_grant::{open_channel_epoch_key_grant, seal_channel_epoch_key_grant};
+pub use channel_epoch_key_grant::{
+    open_channel_epoch_key_grant, open_compact_key_grant, seal_channel_epoch_key_grant,
+    seal_compact_key_grant,
+};
 pub use signing::verify_channel_epoch_key_grant_signature;
 pub mod channel_key_epoch;
 pub mod channel_object;
@@ -59,10 +62,11 @@ pub use audio_session::{
     bind_audio_session_exporter, create_audio_session_proof, verify_audio_session_proof,
 };
 pub use channel_key_epoch::{
-    ChannelEpochKey, VerifiedChannelAttachment, derive_channel_epoch_key_commitment,
+    ChannelEpochKey, ChannelHistoryKey, VerifiedChannelAttachment,
+    derive_channel_epoch_key_commitment, derive_channel_history_key_commitment,
     derive_channel_message_key, encrypt_channel_attachment_with_epoch,
     encrypt_channel_object_with_epoch, open_channel_attachment_with_epoch,
-    open_channel_object_with_epoch,
+    open_channel_history_link, open_channel_object_with_epoch, seal_channel_history_link,
 };
 pub use channel_object::{
     ChannelObjectCryptoError, EncryptedChannelObject, MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES,
@@ -145,8 +149,9 @@ pub use signing::{
     MediaAdmissionSigningKey, VerifiedReceipt, verify_account_governance_page_signature,
     verify_account_governance_request_signature, verify_audio_session_proof_signature,
     verify_catalog_page_signature, verify_catalog_request_signature,
-    verify_content_provider_claim_signature, verify_current_carriage_proof_signature,
-    verify_device_operation, verify_device_route_signature, verify_friend_cancellation_signature,
+    verify_checkpoint_attestation_signature, verify_content_provider_claim_signature,
+    verify_current_carriage_proof_signature, verify_device_operation,
+    verify_device_route_signature, verify_friend_cancellation_signature,
     verify_friend_rejection_signature, verify_friend_request_signature,
     verify_hub_card_governance_bootstrap_anchor_signature,
     verify_hub_card_governance_bootstrap_page_signature, verify_mailbox_device_command_signature,

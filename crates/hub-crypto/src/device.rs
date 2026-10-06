@@ -386,6 +386,22 @@ impl DeviceKeyBundle {
         crate::signing::sign_typing_signal(&self.signing_key.0, unsigned)
     }
 
+    /// Signs an attestation of a governance checkpoint this device
+    /// recomputed (P-SPACE-CHECKPOINTS section 6); it must be well formed and
+    /// name this device and generation.
+    pub fn sign_checkpoint_attestation(
+        &self,
+        unsigned: hub_core::governance_checkpoint::CheckpointAttestationUnsigned,
+    ) -> Result<hub_core::governance_checkpoint::SignedCheckpointAttestation, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.device_id != self.device_id || unsigned.device_generation != self.generation {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        crate::signing::sign_checkpoint_attestation(&self.signing_key.0, unsigned)
+    }
+
     pub fn sign_friend_rejection(
         &self,
         unsigned: FriendRejectionUnsigned,

@@ -2,8 +2,24 @@ use std::collections::BTreeSet;
 
 use redb::{ReadableDatabase, ReadableTableMetadata, TableHandle};
 
-use crate::{StoreError, StoreResult, repository_usage, schema, source_log};
+use crate::{StoreError, StoreResult, repository_usage, schema};
 
+/// Schema 91 (P-SPACE-CHECKPOINTS SC4): the checkpoint attestations this device keeps, empty.
+/// Schema 90 (P-SPACE-CHECKPOINTS SC2): each stored governance checkpoint's verified
+/// recomputation, empty until a checkpoint is stored.
+/// Schema 89 (P-KEY-BUNDLE KB3): this device's own key bundle parts, the bundles it holds as
+/// sealer or custodian, and the index of sealed keys that carry a history key, all empty.
+/// Schema 88 (P2.1, ADR 0057 D10): the mentions the decrypt worker finds, and each local
+/// account's unread count per channel, both filled as content arrives.
+/// Schema 87 (P1.3: A-6, A-9): the pin rows' byte total, the content leases by content and by
+/// expiry, and the outbox's pending deliveries by route, derived once from the rows they index;
+/// the retired content-transfer table goes.
+/// Schema 86 (P-ACCOUNT-LOG AL5-lite): the local source log replaces the retired activity
+/// operations an account checkpoint covers with their pruned links, behind a cursor per
+/// selector.
+/// Schema 85 (P-PRESENCE-SCALE): the member card names its photo by hash and the presence state
+/// ends in an extension region, so the stored cards and last-seen rows -- caches of other
+/// members' signed states -- go, and each card's names row is kept beside it.
 /// Schema 84 (P-SPACE-AUTHZ): each writer lane chain's anchors, empty until an anchored operation
 /// is stored.
 /// Schema 83 (P-ACCOUNT-LOG AL2 cleanup): activity retention left with the signed activity,
@@ -24,7 +40,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema, source_log};
 /// added its timeline, DM history log, sibling cursors, edit overlays, tombstones and pending
 /// edits and deletes. All migrate in place (`MIGRATIONS`). A store at any version without a
 /// migration step to the current one is refused, never reset.
-pub const CURRENT_SCHEMA_VERSION: u64 = 84;
+pub const CURRENT_SCHEMA_VERSION: u64 = 91;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -43,7 +59,7 @@ const ACTIVITY_PUBLICATION_USAGE: redb::TableDefinition<&[u8], &[u8]> =
 const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("activity_publication_order");
 
-static MIGRATIONS: [Migration; 9] = [
+static MIGRATIONS: [Migration; 16] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -157,6 +173,98 @@ static MIGRATIONS: [Migration; 9] = [
             Ok(())
         },
     },
+    // The stored cards and last-seen rows are caches of other members' signed cards and states,
+    // whose shapes changed: they go, and members' devices send them again. Nothing else moves.
+    Migration {
+        from: 84,
+        added_tables: &["room_scoped_member_names"],
+        removed_tables: &[],
+        apply: |write| {
+            write
+                .open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?
+                .retain(|_, _| false)?;
+            write
+                .open_table(schema::ROOM_SCOPED_LAST_SEEN)?
+                .retain(|_, _| false)?;
+            write.open_table(schema::ROOM_SCOPED_MEMBER_NAMES)?;
+            Ok(())
+        },
+    },
+    // No checkpoint exists yet, so no selector has started pruning.
+    Migration {
+        from: 85,
+        added_tables: &["local_source_prune_cursors"],
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(schema::LOCAL_SOURCE_PRUNE_CURSORS)?;
+            Ok(())
+        },
+    },
+    // Derived from the pin, lease and outbox rows; a row that does not decode is skipped and left
+    // to its table's audit. The transfer rows belonged to the retired content-offer protocol: no
+    // feature reads them, and the pin references they held stay with their pins.
+    Migration {
+        from: 86,
+        added_tables: &[
+            "content_pin_usage",
+            "content_lease_contents",
+            "content_lease_expiries",
+            "outbox_pending_routes",
+        ],
+        removed_tables: &["content_transfers"],
+        apply: |write| {
+            crate::pins::persistence::fill_derived_rows(write)?;
+            crate::outbox::migrate_to_87_in_write(write)
+        },
+    },
+    // Both start empty: an unread badge counts from the timeline until its channel's next stored
+    // create writes its counter, and a mention is found as the worker next derives its message.
+    Migration {
+        from: 87,
+        added_tables: &["room_scoped_mentions", "room_scoped_unread_counters"],
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(schema::ROOM_SCOPED_MENTIONS)?;
+            write.open_table(schema::ROOM_SCOPED_UNREAD_COUNTERS)?;
+            Ok(())
+        },
+    },
+    // All start empty: no stored seal carries a history key, and no bundle existed before.
+    Migration {
+        from: 88,
+        added_tables: &[
+            "room_scoped_key_history_grants",
+            "room_scoped_key_parts",
+            "room_scoped_key_bundles",
+        ],
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(schema::ROOM_SCOPED_KEY_HISTORY_GRANTS)?;
+            write.open_table(schema::ROOM_SCOPED_KEY_PARTS)?;
+            write.open_table(schema::ROOM_SCOPED_KEY_BUNDLES)?;
+            Ok(())
+        },
+    },
+    // Starts empty: no checkpoint was stored before.
+    Migration {
+        from: 89,
+        added_tables: &["room_scoped_gov_checkpoints"],
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(schema::ROOM_SCOPED_GOV_CHECKPOINTS)?;
+            Ok(())
+        },
+    },
+    // Starts empty: no device attested a checkpoint before.
+    Migration {
+        from: 90,
+        added_tables: &["room_scoped_gov_attestations"],
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(schema::ROOM_SCOPED_GOV_ATTESTATIONS)?;
+            Ok(())
+        },
+    },
 ];
 
 #[cfg(test)]
@@ -219,12 +327,13 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     write.set_quick_repair(true);
     open_current_tables(&write)?;
 
-    crate::inbox::usage::initialize_or_repair_usage_in_write(&write, fresh)?;
-    crate::inbox::replay_usage::initialize_or_repair_usage_in_write(&write)?;
-    crate::inbox::processing_index::initialize_or_repair_processing_index_in_write(&write, fresh)?;
-    crate::inbox::compaction_index::initialize_or_repair_compaction_index_in_write(&write)?;
+    // R-STORE-3 phase 2: an existing store's derived inbox and source rows are checked, and
+    // rebuilt when wrong, by the deferred audits after the open; the open never reads history.
+    // A fresh store's source log is empty, so it has no source usage rows to write.
+    if fresh {
+        rebuild_inbox_derived_rows_in_write(&write, true)?;
+    }
     crate::mailbox_receipt_obligation::initialize_in_write(&write, fresh)?;
-    source_log::audit_or_rebuild_local_usage(&write, fresh).map_err(map_source_usage_error)?;
     initialize_repository_usage(&write, fresh)?;
     crate::pairing_bootstrap::state::initialize_in_write(&write, fresh)?;
     if fresh {
@@ -258,6 +367,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::LOCAL_SOURCE_LOG)?;
     write.open_table(schema::LOCAL_SOURCE_HEADS)?;
     write.open_table(schema::LOCAL_SOURCE_USAGE)?;
+    write.open_table(schema::LOCAL_SOURCE_PRUNE_CURSORS)?;
     write.open_table(schema::GOVERNANCE)?;
     write.open_table(schema::GOVERNANCE_FRONTIER)?;
     write.open_table(schema::GOVERNANCE_REFERENCED)?;
@@ -271,6 +381,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::OUTBOX_USAGE)?;
     write.open_table(schema::OUTBOX_ATTEMPTS)?;
     write.open_table(schema::OUTBOX_TERMINAL_INDEX)?;
+    write.open_table(schema::OUTBOX_PENDING_ROUTES)?;
     write.open_table(schema::PACKET_ALLOCATORS)?;
     write.open_table(schema::PACKET_NONCES)?;
     write.open_table(schema::PACKET_SEQUENCES)?;
@@ -310,9 +421,11 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     }
     write.open_table(schema::PEER_GOVERNANCE_ROOM_RECENCY)?;
     write.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
-    write.open_table(schema::CONTENT_TRANSFERS)?;
     write.open_table(schema::CONTENT_PINS)?;
     write.open_table(schema::CONTENT_LEASES)?;
+    write.open_table(schema::CONTENT_PIN_USAGE)?;
+    write.open_table(schema::CONTENT_LEASE_CONTENTS)?;
+    write.open_table(schema::CONTENT_LEASE_EXPIRIES)?;
     write.open_table(schema::CONTENT_QUARANTINES)?;
     write.open_table(schema::CONTENT_PROVIDER_BOOKS)?;
     write.open_table(schema::CONTENT_RESOURCE_POLICY)?;
@@ -348,6 +461,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_LAST_SEEN)?;
     write.open_table(schema::ROOM_SCOPED_ROOM_ORIGIN)?;
     write.open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;
+    write.open_table(schema::ROOM_SCOPED_MEMBER_NAMES)?;
     write.open_table(schema::PROFILE_CARD_PUBLICATIONS)?;
     write.open_table(schema::ROOM_SCOPED_CHAIN_POSITIONS)?;
     write.open_table(schema::ROOM_SCOPED_CONTENT)?;
@@ -362,6 +476,9 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_EPOCH_CONTENT)?;
     write.open_table(schema::ROOM_SCOPED_KEY_GRANTS)?;
     write.open_table(schema::ROOM_SCOPED_SEAL_RECIPIENTS)?;
+    write.open_table(schema::ROOM_SCOPED_KEY_HISTORY_GRANTS)?;
+    write.open_table(schema::ROOM_SCOPED_KEY_PARTS)?;
+    write.open_table(schema::ROOM_SCOPED_KEY_BUNDLES)?;
     write.open_table(schema::ROOM_SCOPED_FINGERPRINTS)?;
     write.open_table(schema::ROOM_SCOPED_SCOPE_REVISION)?;
     write.open_table(schema::ROOM_SCOPED_FALLOUT)?;
@@ -382,6 +499,10 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_GOV_FRONTIERS)?;
     write.open_table(schema::ROOM_SCOPED_GOV_CHAINS)?;
     write.open_table(schema::ROOM_SCOPED_LANE_ANCHORS)?;
+    write.open_table(schema::ROOM_SCOPED_MENTIONS)?;
+    write.open_table(schema::ROOM_SCOPED_UNREAD_COUNTERS)?;
+    write.open_table(schema::ROOM_SCOPED_GOV_CHECKPOINTS)?;
+    write.open_table(schema::ROOM_SCOPED_GOV_ATTESTATIONS)?;
     Ok(())
 }
 
@@ -502,11 +623,16 @@ fn require_current_table_set(database: &redb::Database) -> StoreResult<bool> {
     Ok(false)
 }
 
-fn map_source_usage_error(error: crate::SourceStoreError) -> StoreError {
-    match error {
-        crate::SourceStoreError::Store(error) => error,
-        _ => StoreError::Corrupt("source usage audit failed"),
-    }
+/// Rebuilds every row the inbox derives from its records: usage, replay usage, and the
+/// processing and compaction indexes. For a fresh store, and for the deferred inbox repair.
+pub(crate) fn rebuild_inbox_derived_rows_in_write(
+    write: &redb::WriteTransaction,
+    fresh: bool,
+) -> StoreResult<()> {
+    crate::inbox::usage::initialize_or_repair_usage_in_write(write, fresh)?;
+    crate::inbox::replay_usage::initialize_or_repair_usage_in_write(write)?;
+    crate::inbox::processing_index::initialize_or_repair_processing_index_in_write(write, fresh)?;
+    crate::inbox::compaction_index::initialize_or_repair_compaction_index_in_write(write)
 }
 
 pub(crate) fn read_version(database: &redb::Database) -> StoreResult<u64> {

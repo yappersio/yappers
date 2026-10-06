@@ -193,13 +193,21 @@ export async function scopedSendMessage(
   channelId: string,
   text: string,
   replyTo: string | null = null,
+  mentions: readonly string[] = [],
 ): Promise<ScopedMessageSentResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
   assertOptionalScopedId(replyTo, "replyTo");
-  return invoke<unknown>("scoped_send_message", { spaceId, channelId, text, replyTo }).then(
-    parseScopedMessageSentResponse,
-  );
+  // P-PRESENCE-SCALE D4: the accounts the mention picker picked, each told of the message.
+  if (mentions.length > 8) throw new Error("mentions is invalid");
+  for (const accountId of mentions) assertScopedId(accountId, "mentions");
+  return invoke<unknown>("scoped_send_message", {
+    spaceId,
+    channelId,
+    text,
+    replyTo,
+    ...(mentions.length === 0 ? {} : { mentions: [...mentions] }),
+  }).then(parseScopedMessageSentResponse);
 }
 
 export async function scopedEditMessage(

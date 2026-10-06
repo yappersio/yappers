@@ -2519,8 +2519,7 @@ impl ScopedRoomUseCases {
         }
         // Best-effort, like the rest of this publish: a registry read that
         // fails here only means fewer channels are woken.
-        if every_channel
-            && let Ok(known) = super::projection::known_channel_ids(self.app.store(), room_id)
+        if every_channel && let Ok(known) = super::projection::known_channel_ids(&self.app, room_id)
         {
             channel_ids.extend(known);
         }

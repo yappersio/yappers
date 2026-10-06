@@ -2267,16 +2267,19 @@ async fn idle_twenty_member_space_sends_only_digests_in_its_rounds() {
         written, expected,
         "an idle Space's rounds wrote more than one digest per session side and topic"
     );
-    // Presence (plan slice S44e) runs beside the rounds: every session side
-    // repeats its device's state once per heartbeat interval (60 s), and the
-    // owner forwards what its members announced, one batch per member
-    // session. The counted window is shorter than two heartbeat intervals.
-    let heartbeats_in_window: u64 = 2;
-    let frames_per_heartbeat = u64::from(MEMBERS) * 2 + u64::from(MEMBERS);
+    // Presence runs beside the rounds on its own gossip tree
+    // (P-PRESENCE-SCALE D1): every device renews its state once per renewal
+    // (60 s at this size), and each renewal crosses every other device once,
+    // one push per state and hop -- a member's to the owner, the owner's own
+    // and each member's on to the other members. The counted window is
+    // shorter than two renewals.
+    let renewals_in_window: u64 = 2;
+    let devices = u64::from(MEMBERS) + 1;
+    let frames_per_renewal = devices * u64::from(MEMBERS);
     let presence = written.presence;
     assert!(
-        presence <= heartbeats_in_window * frames_per_heartbeat,
-        "an idle Space's presence wrote {presence} frames, more than its heartbeats and forwarding"
+        presence <= renewals_in_window * frames_per_renewal,
+        "an idle Space's presence wrote {presence} frames, more than one push per renewal and hop"
     );
     assert!(
         sessions.iter().all(|session| !session.is_finished()),

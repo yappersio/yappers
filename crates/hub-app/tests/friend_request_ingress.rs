@@ -75,9 +75,8 @@ use hub_net::{
     ProtocolLimits, read_frame, write_wire_body,
 };
 use hub_store::{
-    AcceptedContactManifestAdoptionError, ContentTransferDirection, ContentTransferState,
-    InitialIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE, OutboxMailboxCopyState, SenderSelector,
-    SourceSelector,
+    AcceptedContactManifestAdoptionError, InitialIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE,
+    OutboxMailboxCopyState, SenderSelector, SourceSelector,
 };
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use iroh::SecretKey;
@@ -1388,7 +1387,7 @@ async fn friend_packet_ingress_rejects_known_metadata_mismatch_before_effects() 
 }
 
 #[tokio::test]
-async fn retired_content_offer_is_rejected_without_receipt_and_owned_store_rows_survive_restart() {
+async fn retired_content_offer_is_rejected_without_receipt() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 23);
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 43);
     let live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
@@ -1396,8 +1395,7 @@ async fn retired_content_offer_is_rejected_without_receipt_and_owned_store_rows_
     let receiver_proof = receiver.proof_bytes();
     let receiver_card = receiver.card();
     let request = request_body(&sender, &receiver);
-    let (body, offer) = content_offer_body(&sender, &receiver);
-    let content_id = offer.descriptor.binding.content_id;
+    let (body, _) = content_offer_body(&sender, &receiver);
     let packet_id = body.packet.packet_id;
     let directory = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
@@ -1446,29 +1444,6 @@ async fn retired_content_offer_is_rejected_without_receipt_and_owned_store_rows_
             .unwrap()
             .is_none()
     );
-    assert!(
-        app.store()
-            .content_transfers()
-            .get(content_id)
-            .unwrap()
-            .is_none()
-    );
-    // Minimal old-row fixture writer tests preserving strict store startup;
-    // it neither authors nor accepts a retired packet through the application.
-    app.store()
-        .content_transfers()
-        .install_incoming_offer(offer.clone(), sender_account, 4000)
-        .unwrap();
-    let owned = app
-        .store()
-        .content_transfers()
-        .get(content_id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(owned.offer, offer);
-    assert_eq!(owned.peer_account, sender_account);
-    assert_eq!(owned.direction, ContentTransferDirection::Incoming);
-    assert_eq!(owned.state, ContentTransferState::Offered);
     drop(ingress);
     drop(app);
     let reopened = HubApp::open(Some(directory.path())).unwrap();
@@ -1479,15 +1454,6 @@ async fn retired_content_offer_is_rejected_without_receipt_and_owned_store_rows_
             .lookup_receipt(packet_id)
             .unwrap()
             .is_none()
-    );
-    assert_eq!(
-        reopened
-            .store()
-            .content_transfers()
-            .get(content_id)
-            .unwrap()
-            .unwrap(),
-        owned
     );
 }
 

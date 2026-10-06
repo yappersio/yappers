@@ -248,6 +248,7 @@ export function buildSpaceState(spec, localKey) {
     avatarImage: spec.avatar === null ? null : avatarImage(spec.avatar),
     // Set only by `scoped_delete_space`; no fixture starts pre-archived.
     archived: false,
+    updateRequired: false,
     joinPolicy: spec.joinPolicy,
     historyPolicy: spec.historyPolicy,
     defaultPermissions: [...DEFAULT_PERMISSIONS],
@@ -367,6 +368,7 @@ export function spaceSummary(space, account) {
     channelCount: listedChannels(space, account).length,
     avatar: space.avatar === null ? null : { ...space.avatar },
     archived: space.archived === true,
+    updateRequired: space.updateRequired === true,
   };
 }
 
@@ -392,7 +394,7 @@ export function pinnedCountOf(channel) {
 }
 
 /**
- * A member row as `scoped_space_members` answers it. `photos` is the world's profile photos by
+ * A member row as `scoped_space_members_page` answers it. `photos` is the world's profile photos by
  * account id (fixtures/people.mjs's `previewPhotos`): a member with one states it and the
  * revision of the card it came with (test round 1, T9); the others state no photo, and no card
  * revision either, as a member whose card this device does not hold yet.
