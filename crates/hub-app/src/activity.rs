@@ -1,28 +1,20 @@
-use std::{cmp::Ordering, collections::BTreeMap};
-
 use hub_core::{
-    account_view::AccountViewSnapshot,
-    ids::{AccountId, DeliveryId, DeviceId, OperationId, PacketId},
-    view::ActivityView,
+    ids::{AccountId, DeliveryId, DeviceId, PacketId},
     wire::{ActivityDirection, ContentType, PacketKind, ReceiptStatus},
 };
 use hub_crypto::verify_receipt_for_manifest;
 use hub_store::{
-    AccountViewCheckpointStoreError, InboxStoreError, ManifestStoreError,
-    OutboxReceivedReceiptIdentity, OutboxState, OutboxStatus, OutboxStoreError,
+    InboxStoreError, ManifestStoreError, OutboxReceivedReceiptIdentity, OutboxState, OutboxStatus,
+    OutboxStoreError, PacketActivityRecord,
 };
 
 use crate::HubApp;
 
-mod authoring;
 mod diagnostic_runtime;
 mod diagnostics;
 mod query;
-mod recovery;
-mod retention;
 mod stream;
 
-pub use authoring::{ActivityAuthoringError, ActivityPublishKind, ActivityPublishOutcome};
 pub use diagnostic_runtime::LocalDiagnosticRuntime;
 pub use diagnostics::LocalDiagnosticQueryError;
 pub use hub_store::{
@@ -31,11 +23,6 @@ pub use hub_store::{
     LocalDiagnosticRecord, LocalDiagnosticRoomSyncFailure, MAX_RECENT_LOCAL_DIAGNOSTICS,
 };
 pub use query::{ActivityQueryCursor, ActivityQueryError, ActivityQueryPage};
-pub use recovery::{ActivityRecoveryCursor, ActivityRecoveryError, ActivityRecoveryPage};
-pub use retention::{
-    ActivityRetentionError, ActivityRetentionKind, ActivityRetentionOutcome,
-    DEFAULT_ACTIVITY_RETENTION_DAYS,
-};
 pub use stream::{
     StreamActivityError, StreamActivityItem, StreamActivityObservation, StreamActivityState,
     StreamActivityTransportPath,
@@ -75,9 +62,10 @@ pub struct LocalDeliveryDetails {
     pub terminal_at_ms: Option<u64>,
 }
 
+/// One packet of the account's local activity index (P-ACCOUNT-LOG AL2), with its local
+/// delivery state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetworkActivityItem {
-    pub operation_id: OperationId,
     pub author_device_id: DeviceId,
     pub author_device_generation: u32,
     pub direction: ActivityDirection,
@@ -103,50 +91,36 @@ impl<'app> NetworkActivityUseCases<'app> {
         Self { app }
     }
 
-    pub fn current(
-        &self,
-        account_id: AccountId,
-    ) -> Result<Vec<NetworkActivityItem>, NetworkActivityError> {
-        let checkpoint = self
-            .app
-            .store()
-            .account_views()
-            .load_current_checkpoint(account_id)?
-            .ok_or(NetworkActivityError::AccountViewUnavailable)?;
-        project_snapshot(&checkpoint.snapshot, |view| {
-            self.local_fact(account_id, view)
-        })
-    }
-
+    /// This device's outbox or inbox state of `record`. A packet a sibling sent or received has
+    /// none here.
     fn local_fact(
         &self,
         account_id: AccountId,
-        view: &ActivityView,
+        record: &PacketActivityRecord,
     ) -> Result<Option<LocalActivityFact>, NetworkActivityError> {
-        if view.activity.direction == ActivityDirection::RECEIVED {
-            return self.local_received_fact(account_id, view);
+        if record.direction == ActivityDirection::RECEIVED {
+            return self.local_received_fact(account_id, record);
         }
         let repository = self.app.store().outbox();
-        let Some(status) = repository.status(view.activity.delivery_id)? else {
+        let Some(status) = repository.status(record.delivery_id)? else {
             return Ok(None);
         };
-        let received_receipt =
-            repository.archived_received_receipt_identity(view.activity.delivery_id)?;
-        let delivery = repository.get(view.activity.delivery_id)?;
+        let received_receipt = repository.archived_received_receipt_identity(record.delivery_id)?;
+        let delivery = repository.get(record.delivery_id)?;
         match (status.state, delivery) {
             (OutboxState::Pending, Some(delivery)) => {
                 let envelope = &delivery.envelope;
-                if envelope.delivery_id != view.activity.delivery_id
+                if envelope.delivery_id != record.delivery_id
                     || envelope.from_account != account_id
-                    || envelope.to_account != view.activity.peer_account
-                    || envelope.kind != view.activity.packet_kind
-                    || envelope.content_type != view.activity.content_type
-                    || envelope.delivery_revision < view.activity.delivery_revision
-                    || (envelope.delivery_revision == view.activity.delivery_revision
-                        && envelope.packet_id != view.activity.packet_id)
+                    || envelope.to_account != record.peer_account
+                    || envelope.kind != record.packet_kind
+                    || envelope.content_type != record.content_type
+                    || envelope.delivery_revision < record.delivery_revision
+                    || (envelope.delivery_revision == record.delivery_revision
+                        && envelope.packet_id != record.packet_id)
                 {
                     return Err(NetworkActivityError::ConflictingDelivery {
-                        delivery_id: view.activity.delivery_id,
+                        delivery_id: record.delivery_id,
                     });
                 }
                 if status.attempt_count != delivery.attempt_count
@@ -169,24 +143,19 @@ impl<'app> NetworkActivityUseCases<'app> {
     fn local_received_fact(
         &self,
         account_id: AccountId,
-        view: &ActivityView,
+        record: &PacketActivityRecord,
     ) -> Result<Option<LocalActivityFact>, NetworkActivityError> {
-        let Some(receipt) = self
-            .app
-            .store()
-            .inbox()
-            .lookup_receipt(view.activity.packet_id)?
-        else {
+        let Some(receipt) = self.app.store().inbox().lookup_receipt(record.packet_id)? else {
             return Ok(None);
         };
         let unsigned = &receipt.unsigned;
-        if unsigned.delivery_id != view.activity.delivery_id
-            || unsigned.delivery_revision != view.activity.delivery_revision
-            || unsigned.packet_id != view.activity.packet_id
-            || unsigned.sender_account != view.activity.peer_account
+        if unsigned.delivery_id != record.delivery_id
+            || unsigned.delivery_revision != record.delivery_revision
+            || unsigned.packet_id != record.packet_id
+            || unsigned.sender_account != record.peer_account
             || unsigned.receiver_account != account_id
-            || unsigned.receiving_device != view.author_device_id
-            || unsigned.receiving_device_generation != view.author_device_generation
+            || unsigned.receiving_device != record.author_device_id
+            || unsigned.receiving_device_generation != record.author_device_generation
             || unsigned.status != ReceiptStatus::RECEIVED
         {
             return Err(NetworkActivityError::InvalidReceiptEvidence);
@@ -212,134 +181,43 @@ enum LocalActivityFact {
     InboxReceived,
 }
 
-fn project_snapshot<F>(
-    snapshot: &AccountViewSnapshot,
-    local_status: F,
-) -> Result<Vec<NetworkActivityItem>, NetworkActivityError>
-where
-    F: FnMut(&ActivityView) -> Result<Option<LocalActivityFact>, NetworkActivityError>,
-{
-    snapshot
-        .validate_integrity()
-        .map_err(|_| NetworkActivityError::InvalidAccountView)?;
-    project_views(
-        snapshot.id_body.account_id,
-        snapshot.id_body.activity.as_slice(),
-        local_status,
-    )
-}
-
-fn project_views<F>(
+/// `record` with its local delivery state. A delivery the peer acknowledged at another revision
+/// than its newest shows the revision acknowledged.
+fn project_record(
     owner_account: AccountId,
-    views: &[ActivityView],
-    mut local_status: F,
-) -> Result<Vec<NetworkActivityItem>, NetworkActivityError>
-where
-    F: FnMut(&ActivityView) -> Result<Option<LocalActivityFact>, NetworkActivityError>,
-{
-    let mut grouped = BTreeMap::<DeliveryId, Vec<ActivityView>>::new();
-    for candidate in views {
-        if candidate.activity.peer_account == owner_account {
-            return Err(NetworkActivityError::InvalidAccountView);
-        }
-        let delivery_views = grouped.entry(candidate.activity.delivery_id).or_default();
-        if let Some(current) = delivery_views.first() {
-            require_same_delivery(current, candidate)?;
-        }
-        delivery_views.push(candidate.clone());
+    record: &PacketActivityRecord,
+    fact: Option<LocalActivityFact>,
+) -> Result<NetworkActivityItem, NetworkActivityError> {
+    if record.account_id != owner_account || record.peer_account == owner_account {
+        return Err(NetworkActivityError::InvalidActivityRecord);
     }
-
-    let mut items = Vec::with_capacity(grouped.len());
-    for delivery_views in grouped.values() {
-        let preferred_view = delivery_views
-            .iter()
-            .min_by(|left, right| preferred(left, right))
-            .expect("activity delivery group is nonempty");
-        let fact = local_status(preferred_view)?;
-        let view = match fact {
-            Some(LocalActivityFact::Outbox {
-                received_receipt: Some(receipt),
-                ..
-            }) => delivery_views
-                .iter()
-                .find(|candidate| {
-                    candidate.activity.delivery_revision == receipt.delivery_revision
-                        && candidate.activity.packet_id == receipt.packet_id
-                })
-                .ok_or(NetworkActivityError::ConflictingDelivery {
-                    delivery_id: preferred_view.activity.delivery_id,
-                })?,
-            _ => preferred_view,
-        };
-        let state = project_state(view.activity.direction, fact);
-        let local_delivery = match fact {
-            Some(LocalActivityFact::Outbox { status, .. }) => Some(local_delivery_details(status)),
-            None | Some(LocalActivityFact::InboxReceived) => None,
-        };
-        items.push(NetworkActivityItem {
-            operation_id: view.operation_id,
-            author_device_id: view.author_device_id,
-            author_device_generation: view.author_device_generation,
-            direction: view.activity.direction,
-            peer_account: view.activity.peer_account,
-            delivery_id: view.activity.delivery_id,
-            packet_id: view.activity.packet_id,
-            delivery_revision: view.activity.delivery_revision,
-            packet_kind: view.activity.packet_kind,
-            content_type: view.activity.content_type.clone(),
-            byte_count: view.activity.byte_count,
-            created_at_ms: view.created_at_ms,
-            state,
-            reason: project_reason(view.activity.direction, fact),
-            local_delivery,
-        });
-    }
-    items.sort_by(|left, right| {
-        right
-            .created_at_ms
-            .cmp(&left.created_at_ms)
-            .then_with(|| left.delivery_id.cmp(&right.delivery_id))
-    });
-    Ok(items)
-}
-
-fn require_same_delivery(
-    current: &ActivityView,
-    candidate: &ActivityView,
-) -> Result<(), NetworkActivityError> {
-    let current_activity = &current.activity;
-    let candidate_activity = &candidate.activity;
-    let immutable_match = current_activity.direction == candidate_activity.direction
-        && current_activity.peer_account == candidate_activity.peer_account
-        && current_activity.packet_kind == candidate_activity.packet_kind
-        && current_activity.content_type == candidate_activity.content_type;
-    let same_revision_match = current_activity.delivery_revision
-        != candidate_activity.delivery_revision
-        || (current_activity.packet_id == candidate_activity.packet_id
-            && current_activity.byte_count == candidate_activity.byte_count);
-    if immutable_match && same_revision_match {
-        Ok(())
-    } else {
-        Err(NetworkActivityError::ConflictingDelivery {
-            delivery_id: current_activity.delivery_id,
-        })
-    }
-}
-
-fn preferred(left: &ActivityView, right: &ActivityView) -> Ordering {
-    right
-        .activity
-        .delivery_revision
-        .cmp(&left.activity.delivery_revision)
-        .then_with(|| right.created_at_ms.cmp(&left.created_at_ms))
-        .then_with(|| left.author_device_id.cmp(&right.author_device_id))
-        .then_with(|| {
-            right
-                .author_device_generation
-                .cmp(&left.author_device_generation)
-        })
-        .then_with(|| right.source_seq.cmp(&left.source_seq))
-        .then_with(|| left.operation_id.cmp(&right.operation_id))
+    let (delivery_revision, packet_id) = match fact {
+        Some(LocalActivityFact::Outbox {
+            received_receipt: Some(receipt),
+            ..
+        }) => (receipt.delivery_revision, receipt.packet_id),
+        _ => (record.delivery_revision, record.packet_id),
+    };
+    let local_delivery = match fact {
+        Some(LocalActivityFact::Outbox { status, .. }) => Some(local_delivery_details(status)),
+        None | Some(LocalActivityFact::InboxReceived) => None,
+    };
+    Ok(NetworkActivityItem {
+        author_device_id: record.author_device_id,
+        author_device_generation: record.author_device_generation,
+        direction: record.direction,
+        peer_account: record.peer_account,
+        delivery_id: record.delivery_id,
+        packet_id,
+        delivery_revision,
+        packet_kind: record.packet_kind,
+        content_type: record.content_type.clone(),
+        byte_count: record.byte_count,
+        created_at_ms: record.created_at_ms,
+        state: project_state(record.direction, fact),
+        reason: project_reason(record.direction, fact),
+        local_delivery,
+    })
 }
 
 fn project_state(
@@ -397,10 +275,8 @@ fn project_reason(
 
 #[derive(Debug, thiserror::Error)]
 pub enum NetworkActivityError {
-    #[error("current account view is unavailable or stale")]
-    AccountViewUnavailable,
-    #[error("current account view is invalid")]
-    InvalidAccountView,
+    #[error("activity record does not belong to its account")]
+    InvalidActivityRecord,
     #[error("activity revisions conflict for delivery {delivery_id:?}")]
     ConflictingDelivery { delivery_id: DeliveryId },
     #[error("local outbox status is internally inconsistent")]
@@ -410,8 +286,6 @@ pub enum NetworkActivityError {
     #[error("trusted manifest for local receipt evidence is unavailable")]
     ReceiptManifestUnavailable,
     #[error(transparent)]
-    AccountView(#[from] AccountViewCheckpointStoreError),
-    #[error(transparent)]
     Outbox(#[from] OutboxStoreError),
     #[error(transparent)]
     Inbox(#[from] InboxStoreError),
@@ -419,5 +293,7 @@ pub enum NetworkActivityError {
     Manifest(#[from] ManifestStoreError),
 }
 
+#[cfg(test)]
+mod flow_tests;
 #[cfg(test)]
 mod tests;

@@ -1092,6 +1092,7 @@ fn receipt(receiver_account: AccountId, recipient_manifest_id: ManifestId, marke
             receipt_seq: 1,
             status: ReceiptStatus::RECEIVED,
             received_at_ms: 1,
+            ext: Default::default(),
         },
         device_signature: Ed25519Signature::from_bytes([marker.wrapping_add(4); 64]),
     }

@@ -8,7 +8,7 @@ use hub_core::{
         derive_hub_card_governance_bootstrap_request_id, derive_hub_card_hash,
     },
     ids::AccountId,
-    manifest::{DeviceManifest, DeviceRouteEnvelope},
+    manifest::DeviceManifest,
     wire::{
         HubCardGovernanceBootstrapPurpose, HubCardGovernanceBootstrapRequestNonce, WireVersion,
     },
@@ -276,141 +276,6 @@ impl HubApp {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn adopt_accepted_contact_hub_card_with_detached_route(
-        &self,
-        endpoint: &IrohEndpoint,
-        local_account: AccountId,
-        card: &HubCard,
-        detached_route: &DeviceRouteEnvelope,
-        observed_now_ms: u64,
-        local_authority: &hub_viewbase::GovernanceAuthoritySnapshot,
-        local_route_token: &hub_store::DeviceRouteCommitToken,
-        local_endpoint_id: hub_core::ids::IrohEndpointId,
-    ) -> Result<AcceptedContactExactRouteResolution, AcceptedContactHubCardAdoptionError> {
-        let (validated_manifest, verified_card, governance) = self
-            .validate_accepted_contact_hub_card(endpoint, local_account, card)
-            .await?;
-        let adopted = self
-            .store()
-            .adopt_accepted_contact_manifest_with_detached_route_for_publication(
-                local_account,
-                card.unsigned.account_id,
-                &governance,
-                &validated_manifest,
-                &verified_card,
-                detached_route,
-                observed_now_ms,
-                local_authority,
-                local_route_token,
-                local_endpoint_id,
-            )
-            .map_err(AcceptedContactHubCardAdoptionError::adoption)?;
-        self.rebuild_account_view(local_account)
-            .map_err(AcceptedContactHubCardAdoptionError::account_view_rebuild)?;
-        let selector = hub_store::DeviceRouteSelector {
-            account_id: detached_route.unsigned.account_id,
-            device_id: detached_route.unsigned.device_id,
-            device_generation: detached_route.unsigned.device_generation,
-        };
-        let proof = match self.store().prepare_accepted_contact_route_authority(
-            local_account,
-            card.unsigned.account_id,
-            card,
-            selector,
-            observed_now_ms,
-        ) {
-            Ok(proof) => Some(proof),
-            Err(
-                hub_store::AcceptedContactRouteAuthorityError::DeviceRoute(
-                    hub_store::DeviceRouteStoreError::RouteGenerationConflicted { .. }
-                    | hub_store::DeviceRouteStoreError::RouteExpired { .. }
-                    | hub_store::DeviceRouteStoreError::RouteUnavailable,
-                )
-                | hub_store::AcceptedContactRouteAuthorityError::SelectorNotActive,
-            ) => None,
-            Err(error) => return Err(AcceptedContactHubCardAdoptionError::route_authority(error)),
-        };
-        let selected = proof
-            .as_ref()
-            .map(|proof| {
-                self.store()
-                    .revalidate_accepted_contact_route_authority(proof, observed_now_ms)
-            })
-            .transpose()
-            .map_err(AcceptedContactHubCardAdoptionError::route_authority)?;
-        let exact_selector_current = match (adopted.exact_route_outcome(), selected.as_ref()) {
-            (
-                hub_store::AcceptedContactExactRouteOutcome::Applied(
-                    hub_store::DeviceRouteInstallOutcome::Inserted
-                    | hub_store::DeviceRouteInstallOutcome::Updated
-                    | hub_store::DeviceRouteInstallOutcome::AlreadyCurrent,
-                ),
-                Some(selected),
-            ) => selected == detached_route,
-            (
-                hub_store::AcceptedContactExactRouteOutcome::RetainedHigher {
-                    response_generation,
-                    retained_generation,
-                },
-                Some(selected),
-            ) => {
-                *retained_generation > *response_generation
-                    && selected.unsigned.route_generation == *retained_generation
-            }
-            _ => false,
-        };
-        Ok(AcceptedContactExactRouteResolution {
-            adopted,
-            proof,
-            exact_selector_current,
-        })
-    }
-
-    async fn validate_accepted_contact_hub_card(
-        &self,
-        endpoint: &IrohEndpoint,
-        local_account: AccountId,
-        card: &HubCard,
-    ) -> Result<
-        (
-            ValidatedManifest,
-            CryptographicallyVerifiedHubCard,
-            Vec<RootGovernanceEnvelope>,
-        ),
-        AcceptedContactHubCardAdoptionError,
-    > {
-        if local_account == card.unsigned.account_id {
-            return Err(HubCardBootstrapImportError::SelfAccount.into());
-        }
-        let local_identity = self
-            .store()
-            .local_identity()
-            .map_err(HubCardBootstrapImportError::from)?
-            .ok_or(HubCardBootstrapImportError::LocalIdentityUnavailable)?;
-        if local_identity.account_id() != local_account {
-            return Err(HubCardBootstrapImportError::AuthorityMismatch.into());
-        }
-        if card.unsigned.inline_manifest_proof.is_some() {
-            crate::friends::validate_import(card)
-                .map_err(AcceptedContactHubCardAdoptionError::inline_import)
-        } else {
-            let validated = self
-                .fetch_validated_hub_card_bootstrap(endpoint, card, local_identity)
-                .await?;
-            let governance = validated.governance_envelopes().to_vec();
-            let verified_card = validated.verified_card().clone();
-            let mut catalog = ManifestCatalog::new();
-            catalog
-                .validate_and_insert(validated.manifest(), &governance)
-                .map_err(HubCardBootstrapImportError::catalog)?;
-            let validated_manifest = catalog
-                .validated_manifest(validated.manifest().manifest_id)
-                .ok_or(HubCardBootstrapImportError::AuthorityMismatch)?;
-            Ok((validated_manifest, verified_card, governance))
-        }
-    }
-
     async fn fetch_validated_hub_card_bootstrap(
         &self,
         endpoint: &IrohEndpoint,
@@ -626,12 +491,8 @@ impl HubCardBootstrapImportError {
 pub enum AcceptedContactHubCardAdoptionError {
     #[error(transparent)]
     Bootstrap(#[from] HubCardBootstrapImportError),
-    #[error("inline HubCard import validation failed: {0}")]
-    InlineImport(Box<crate::ImportHubCardError>),
     #[error("accepted-contact HubCard adoption failed: {0}")]
     Adoption(Box<hub_store::AcceptedContactManifestAdoptionError>),
-    #[error("accepted-contact account-view rebuild failed: {0}")]
-    AccountViewRebuild(Box<crate::RebuildAccountViewError>),
     #[error("accepted-contact exact-route authority failed: {0}")]
     RouteAuthority(Box<hub_store::AcceptedContactRouteAuthorityError>),
     #[error("catalog HubCard does not match durable peer authority")]
@@ -677,35 +538,9 @@ pub(crate) enum CatalogExactRouteDisposition {
     Unresolved,
 }
 
-pub(crate) struct AcceptedContactExactRouteResolution {
-    adopted: hub_store::AcceptedContactExactRouteAdoption,
-    proof: Option<hub_store::PreparedAcceptedContactRouteAuthority>,
-    exact_selector_current: bool,
-}
-
-impl AcceptedContactExactRouteResolution {
-    pub(crate) fn into_parts(
-        self,
-    ) -> (
-        hub_store::AcceptedContactExactRouteAdoption,
-        Option<hub_store::PreparedAcceptedContactRouteAuthority>,
-        bool,
-    ) {
-        (self.adopted, self.proof, self.exact_selector_current)
-    }
-}
-
 impl AcceptedContactHubCardAdoptionError {
-    fn inline_import(error: crate::ImportHubCardError) -> Self {
-        Self::InlineImport(Box::new(error))
-    }
-
     fn adoption(error: hub_store::AcceptedContactManifestAdoptionError) -> Self {
         Self::Adoption(Box::new(error))
-    }
-
-    fn account_view_rebuild(error: crate::RebuildAccountViewError) -> Self {
-        Self::AccountViewRebuild(Box::new(error))
     }
 
     fn route_authority(error: hub_store::AcceptedContactRouteAuthorityError) -> Self {

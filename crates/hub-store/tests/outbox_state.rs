@@ -1407,6 +1407,7 @@ fn signed_receipt(
             receipt_seq: 1,
             status: ReceiptStatus::RECEIVED,
             received_at_ms: 2_000,
+            ext: Default::default(),
         })
         .unwrap()
 }

@@ -126,6 +126,7 @@ fn receipt_from(
             receipt_seq: 1,
             status: ReceiptStatus::RECEIVED,
             received_at_ms: 3_050,
+            ext: Default::default(),
         })
         .unwrap();
     let authority = app.prepare_receipt_authority(&receipt, device).unwrap();

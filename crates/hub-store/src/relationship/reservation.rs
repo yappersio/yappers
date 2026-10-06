@@ -390,6 +390,7 @@ pub(crate) fn install_materialized_for_test(
             encode(&reservation).unwrap().as_slice(),
         )
         .unwrap();
+    crate::account_evidence::touch_in_write(write, descriptor.owner_account).unwrap();
 }
 
 fn account_snapshot_from_table<T>(

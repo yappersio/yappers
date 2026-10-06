@@ -153,10 +153,11 @@ impl<'app> FriendPacketAuthoring<'app> {
             )
         }?;
         crate::dm_attachment_audience::note_authored_dm(self.app, device, &delivery);
-        // Activity is derived from durable outbox evidence and can be recovered after a crash.
-        self.app
-            .activity()
-            .publish_sent_or_recover(device, &local.manifest, &delivery.envelope);
+        // The enqueue wrote the packet's activity row (P-ACCOUNT-LOG AL2).
+        let _ = self.app.publish_state_invalidation(
+            delivery.envelope.from_account,
+            [crate::StateInvalidationScope::Activity],
+        );
         Ok(delivery)
     }
 
@@ -271,9 +272,10 @@ impl<'app> FriendPacketAuthoring<'app> {
                 )
             },
         )?;
-        self.app
-            .activity()
-            .publish_sent_or_recover(&device, &local.manifest, &refreshed.envelope);
+        let _ = self.app.publish_state_invalidation(
+            refreshed.envelope.from_account,
+            [crate::StateInvalidationScope::Activity],
+        );
         Ok(Some(refreshed))
     }
 }

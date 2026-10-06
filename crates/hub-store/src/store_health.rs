@@ -238,18 +238,12 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
     degraded("inbox", |store| {
         crate::inbox::audit_inbox(store.database()).map_err(reason)
     }),
-    // The usage rows and order index are derived from the queued records (R-STORE-5).
+    // Local and derived: the count rows are rebuilt from the rows, a row that does not decode
+    // is dropped (P-ACCOUNT-LOG AL2).
     StoreCheck {
-        table: "activity_publications",
-        check: |store| crate::activity_publication::audit(store.database()).map_err(reason),
-        repair: Some(|store| {
-            crate::activity_publication::rebuild_index(store.database()).map_err(
-                |error| match error {
-                    crate::ActivityPublicationStoreError::Store(error) => error,
-                    _ => StoreError::Corrupt("activity publication index rebuild failed"),
-                },
-            )
-        }),
+        table: "local_packet_activity",
+        check: |store| crate::local_packet_activity::audit(store.database()).map_err(reason),
+        repair: Some(|store| crate::local_packet_activity::rebuild_counts(store.database())),
     },
     degraded("mailbox_terminal", |store| {
         crate::mailbox_terminal::audit(store.database()).map_err(reason)

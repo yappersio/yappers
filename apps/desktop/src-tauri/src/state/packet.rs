@@ -807,12 +807,8 @@ mod tests {
 
     #[test]
     fn activity_issue_capabilities_hide_incoming_terminal_and_unsupported_retries() {
-        use hub_core::{
-            ids::{DeviceId, OperationId},
-            wire::ContentType,
-        };
+        use hub_core::{ids::DeviceId, wire::ContentType};
         let mut item = NetworkActivityItem {
-            operation_id: OperationId::from_bytes([1; 32]),
             author_device_id: DeviceId::from_bytes([2; 32]),
             author_device_generation: 1,
             direction: ActivityDirection::SENT,

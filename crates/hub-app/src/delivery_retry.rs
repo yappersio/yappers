@@ -744,7 +744,8 @@ impl<'app> DeliveryRetry<'app> {
         Self {
             app,
             friend_control: FriendRequestClient::new(),
-            friend_packet: FriendPacketClient::new(),
+            friend_packet: FriendPacketClient::new()
+                .with_connection_pool(app.friend_packet_connections.clone()),
             mailbox: MailboxClient::new(),
             policy: RetryPolicy::default(),
             #[cfg(test)]
@@ -1945,31 +1946,43 @@ impl<'app> DeliveryRetry<'app> {
         receipt: Option<&hub_net::FriendReceipt>,
         now_ms: u64,
     ) -> (bool, LocalDiagnosticOutcome, Option<u16>) {
-        match receipt {
-            Some(receipt) => match self
-                .app
-                .deliveries()
-                .apply_receipt_exchange_with_outcome(receipt, now_ms)
-            {
-                Ok(_) => (true, LocalDiagnosticOutcome::Accepted, None),
-                Err(ApplyReceiptError::Carrier(_)) => {
-                    (false, LocalDiagnosticOutcome::Malformed, Some(60))
-                }
-                Err(
-                    ApplyReceiptError::Authority(_)
-                    | ApplyReceiptError::ArtifactGovernance(_)
-                    | ApplyReceiptError::ManifestProof(_)
-                    | ApplyReceiptError::Verification(_),
-                ) => (false, LocalDiagnosticOutcome::InvalidSignature, Some(61)),
-                Err(ApplyReceiptError::Store(OutboxStoreError::ReceiptMismatch)) => {
-                    (false, LocalDiagnosticOutcome::Rejected, Some(62))
-                }
-                Err(ApplyReceiptError::Store(_)) => {
-                    (false, LocalDiagnosticOutcome::RetryScheduled, Some(63))
-                }
-            },
-            None => (false, LocalDiagnosticOutcome::TransportError, Some(50)),
-        }
+        let Some(receipt) = receipt else {
+            return (false, LocalDiagnosticOutcome::TransportError, Some(50));
+        };
+        let delivery =
+            crate::latency_trace::Short(receipt.body.receipt.unsigned.delivery_id.as_bytes());
+        let error = match self
+            .app
+            .deliveries()
+            .apply_receipt_exchange_with_outcome(receipt, now_ms)
+        {
+            Ok(hub_store::OutboxReceiptApplyOutcome::Applied { .. }) => {
+                tracing::info!(%delivery, "direct receipt: applied");
+                return (true, LocalDiagnosticOutcome::Accepted, None);
+            }
+            Ok(hub_store::OutboxReceiptApplyOutcome::AlreadyDelivered { .. }) => {
+                tracing::info!(%delivery, "direct receipt: already delivered");
+                return (true, LocalDiagnosticOutcome::Accepted, None);
+            }
+            Err(error) => error,
+        };
+        let refused = match error {
+            ApplyReceiptError::Carrier(_) => (false, LocalDiagnosticOutcome::Malformed, Some(60)),
+            ApplyReceiptError::Authority(_)
+            | ApplyReceiptError::ArtifactGovernance(_)
+            | ApplyReceiptError::ManifestProof(_)
+            | ApplyReceiptError::Verification(_) => {
+                (false, LocalDiagnosticOutcome::InvalidSignature, Some(61))
+            }
+            ApplyReceiptError::Store(OutboxStoreError::ReceiptMismatch) => {
+                (false, LocalDiagnosticOutcome::Rejected, Some(62))
+            }
+            ApplyReceiptError::Store(_) => {
+                (false, LocalDiagnosticOutcome::RetryScheduled, Some(63))
+            }
+        };
+        tracing::info!(%delivery, outcome = ?refused.1, "direct receipt: refused");
+        refused
     }
 
     async fn retire_mailbox_copy(
@@ -2506,22 +2519,29 @@ fn current_peer_delivery_candidates(
                 device_generation: entry.device_generation,
             },
         )?;
-        let selected = match app
+        let (destination, issued_at_ms) = match app
             .store()
             .device_routes()
             .resolve_peer_failover_for_dial(&prepared, now_ms)
         {
-            Ok(selected) => selected,
+            Ok(selected) => (
+                endpoint_addr_from_device_route(selected.endpoint(), selected.route())?,
+                selected.route().map(|route| route.unsigned.issued_at_ms),
+            ),
+            // P1.7: routes reach contacts only on demand, so a stored one is often stale.
+            // The device is dialed by its endpoint id alone; iroh discovery finds it.
             Err(hub_store::PeerDestinationStoreError::DeviceRoute(
                 hub_store::DeviceRouteStoreError::RouteExpired { .. }
                 | hub_store::DeviceRouteStoreError::RouteGenerationConflicted { .. },
-            )) => continue,
+            )) => (
+                endpoint_addr_from_device_route(entry.iroh_endpoint_id, None)?,
+                None,
+            ),
             Err(error) => return Err(error.into()),
         };
-        let destination = endpoint_addr_from_device_route(selected.endpoint(), selected.route())?;
         candidates.push(PeerDeliveryCandidate {
             destination,
-            issued_at_ms: selected.route().map(|route| route.unsigned.issued_at_ms),
+            issued_at_ms,
             published: current.cards().iter().any(|card| {
                 card.unsigned.signer_device_id == entry.device_id
                     && card.unsigned.signer_device_generation == entry.device_generation

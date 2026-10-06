@@ -204,6 +204,36 @@ use support::*;
 pub(crate) use terminal::{audit_terminal_index, migrate_to_78_in_write, rebuild_terminal_index};
 use terminal::{decode_terminal_index_row, insert_terminal_index, terminal_index_key};
 
+/// Schema 81 (P-ACCOUNT-LOG AL2): the packet-activity row of every stored delivery, at its
+/// active revision. A delivery that does not decode is left out.
+pub(crate) fn packet_activity_backfill_in_write(
+    write: &redb::WriteTransaction,
+) -> crate::StoreResult<Vec<crate::PacketActivityRecord>> {
+    let outbox = write.open_table(schema::OUTBOX)?;
+    let revisions = write.open_table(schema::OUTBOX_REVISIONS)?;
+    let mut records = Vec::new();
+    for entry in outbox.iter()? {
+        let (key, value) = entry?;
+        let Ok(delivery_id) = <[u8; DeliveryId::BYTE_LEN]>::try_from(key.value()) else {
+            continue;
+        };
+        let Ok(meta) = decode_meta(value.value()) else {
+            continue;
+        };
+        let active = revision_key(DeliveryId::from_bytes(delivery_id), meta.active_revision);
+        let Some(revision) = revisions.get(active.as_slice())? else {
+            continue;
+        };
+        if let Ok(record) = decode_revision(revision.value())
+            .map_err(|_| StoreError::Corrupt("outbox revision does not decode"))
+            .and_then(|envelope| crate::PacketActivityRecord::sent(&envelope))
+        {
+            records.push(record);
+        }
+    }
+    Ok(records)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum OutboxStoreError {
     #[error(transparent)]
@@ -222,8 +252,7 @@ pub enum OutboxStoreError {
     Governance(#[from] crate::GovernanceStoreError),
     #[error(transparent)]
     PeerGovernance(#[from] crate::PeerGovernanceStoreError),
-    #[error(transparent)]
-    ActivityPublication(#[from] crate::ActivityPublicationStoreError),
+
     #[error(transparent)]
     ContentTransfer(#[from] crate::ContentTransferStoreError),
     #[error(transparent)]
@@ -454,6 +483,7 @@ mod tests {
                     receipt_seq: 1,
                     status: hub_core::wire::ReceiptStatus::RECEIVED,
                     received_at_ms: 0,
+                    ext: Default::default(),
                 },
                 device_signature: hub_core::wire::Ed25519Signature::from_bytes([7; 64]),
             };
@@ -872,6 +902,7 @@ mod tests {
                 receipt_seq: 1,
                 status: ReceiptStatus::RECEIVED,
                 received_at_ms: 2_000,
+                ext: Default::default(),
             })
             .unwrap();
         let verified = verify_receipt_for_manifest(&receipt, &peer_manifest).unwrap();
@@ -894,6 +925,87 @@ mod tests {
             crate::peer_governance::write_evidence_load_counters(),
             (0, 0)
         );
+    }
+
+    /// P-ACCOUNT-LOG AL2: an enqueue writes its delivery's activity row in its own commit, with
+    /// this device as the author; an enqueue that fails writes none.
+    #[test]
+    fn outbox_enqueue_writes_one_activity_row_in_the_same_commit() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local_account = AccountId::from_bytes([1; 32]);
+        let local_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+        let local_manifest = test_manifest(local_account, &local_device, Vec::new());
+        let peer_account = AccountId::from_bytes([9; 32]);
+        let peer_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(30)).unwrap();
+        let peer_manifest = test_manifest(peer_account, &peer_device, Vec::new());
+        let stranger = AccountId::from_bytes([10; 32]);
+        let stranger_manifest = test_manifest(stranger, &peer_device, Vec::new());
+        install_accepted_contact_for_test(&store, local_account, &local_manifest, peer_account);
+        let sender = SenderSelector {
+            account_id: local_account,
+            device_id: local_device.device_id(),
+            device_generation: local_device.generation(),
+        };
+        let enqueue = |recipient: &DeviceManifest, seed: u8| {
+            store.outbox().enqueue_new(
+                sender,
+                recipient.id_body.account_id,
+                &mut PatternEntropy(seed),
+                |allocation, entropy| {
+                    encrypt_packet_with_nonce(
+                        &local_device,
+                        &local_manifest,
+                        recipient,
+                        PacketMetadata {
+                            delivery_id: allocation.delivery_id,
+                            delivery_revision: allocation.delivery_revision,
+                            packet_seq: allocation.packet_seq,
+                            created_at_ms: 1_000 + u64::from(seed),
+                            expires_at_ms: None,
+                            kind: PacketKind::GENERIC,
+                            content_type: ContentType::new("text/plain".to_owned()).unwrap(),
+                            schema_version: 1,
+                            payload_class: PayloadClass::INLINE,
+                        },
+                        allocation.nonce,
+                        b"activity",
+                        entropy,
+                    )
+                },
+            )
+        };
+
+        assert!(matches!(
+            enqueue(&stranger_manifest, 60),
+            Err(OutboxStoreError::ContactNotAccepted)
+        ));
+        assert_eq!(store.packet_activity().count(local_account).unwrap(), 0);
+
+        let first = enqueue(&peer_manifest, 61).unwrap();
+        let second = enqueue(&peer_manifest, 62).unwrap();
+        let page = store
+            .packet_activity()
+            .page(local_account, None, 10)
+            .unwrap();
+        assert_eq!(
+            page.records
+                .iter()
+                .map(|row| row.delivery_id)
+                .collect::<Vec<_>>(),
+            vec![second.envelope.delivery_id, first.envelope.delivery_id]
+        );
+        let row = &page.records[1];
+        assert_eq!(row.direction, hub_core::wire::ActivityDirection::SENT);
+        assert_eq!(row.author_device_id, local_device.device_id());
+        assert_eq!(row.peer_account, peer_account);
+        assert_eq!(row.packet_id, first.envelope.packet_id);
+        assert_eq!(row.created_at_ms, first.envelope.created_at_ms);
+        assert_eq!(
+            row.byte_count,
+            encode_canonical_body(&first.envelope).unwrap().len() as u64
+        );
+        assert_eq!(store.packet_activity().count(local_account).unwrap(), 2);
     }
 
     fn test_manifest(

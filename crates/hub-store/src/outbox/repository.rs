@@ -752,7 +752,10 @@ impl<'store> OutboxRepository<'store> {
         if let Some(prepared) = prepared_message_archive.as_ref() {
             crate::message_archive::apply_prepared_in_write_default(&write, prepared)?;
         }
-        crate::activity_publication::insert_outgoing_in_write(&write, &delivery.envelope)?;
+        crate::local_packet_activity::insert_in_write(
+            &write,
+            &crate::PacketActivityRecord::sent(&delivery.envelope)?,
+        )?;
         if let Some((local_account, target_event_id, verified_lane, records)) = authored {
             crate::relationship::publish_authored_relationship_in_write(
                 &write,
@@ -1003,6 +1006,7 @@ impl<'store> OutboxRepository<'store> {
     {
         let write = durable_write(self.store.database())?;
         let delivery;
+        let replaced;
         {
             let mut outbox = write.open_table(schema::OUTBOX).map_err(StoreError::from)?;
             let mut revisions = write
@@ -1239,6 +1243,7 @@ impl<'store> OutboxRepository<'store> {
             if let Some((offer, now_ms)) = replacement_offer {
                 crate::content_meta::replace_outgoing_offer_in_write(&write, &offer, now_ms)?;
             }
+            replaced = current_envelope;
             delivery = OutboxDelivery {
                 state: OutboxState::Pending,
                 envelope,
@@ -1247,7 +1252,12 @@ impl<'store> OutboxRepository<'store> {
                 mailbox_copy: meta.mailbox_copy,
             };
         }
-        crate::activity_publication::insert_outgoing_in_write(&write, &delivery.envelope)?;
+        // The delivery keeps one activity row, at its newest revision.
+        crate::local_packet_activity::remove_sent_in_write(&write, &replaced)?;
+        crate::local_packet_activity::insert_in_write(
+            &write,
+            &crate::PacketActivityRecord::sent(&delivery.envelope)?,
+        )?;
         write.commit().map_err(StoreError::from)?;
         Ok(delivery)
     }

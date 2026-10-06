@@ -533,6 +533,7 @@ pub(crate) fn mark_refresh_required_in_write(
                 .as_slice(),
         )
         .map_err(StoreError::from)?;
+    crate::account_evidence::touch_for_pair_in_write(write, local_account, peer_account)?;
     Ok(Some(frontier))
 }
 
@@ -585,6 +586,7 @@ pub(crate) fn clear_refresh_required_in_write(
                 .as_slice(),
         )
         .map_err(StoreError::from)?;
+    crate::account_evidence::touch_for_pair_in_write(write, local_account, peer_account)?;
     Ok(true)
 }
 
@@ -597,21 +599,6 @@ pub(crate) fn pair_snapshot_in_read(
         .open_table(schema::PEER_GOVERNANCE_FRONTIER)
         .map_err(StoreError::from)?;
     let evidence = read
-        .open_table(schema::PEER_GOVERNANCE_EVIDENCE)
-        .map_err(StoreError::from)?;
-    pair_snapshot_from_tables(&frontiers, &evidence, local_account, peer_account)
-}
-
-/// [`pair_snapshot_in_read`] inside a write transaction.
-pub(crate) fn pair_snapshot_in_write(
-    write: &WriteTransaction,
-    local_account: AccountId,
-    peer_account: AccountId,
-) -> Result<Option<PeerGovernanceReadSnapshot>, PeerGovernanceStoreError> {
-    let frontiers = write
-        .open_table(schema::PEER_GOVERNANCE_FRONTIER)
-        .map_err(StoreError::from)?;
-    let evidence = write
         .open_table(schema::PEER_GOVERNANCE_EVIDENCE)
         .map_err(StoreError::from)?;
     pair_snapshot_from_tables(&frontiers, &evidence, local_account, peer_account)

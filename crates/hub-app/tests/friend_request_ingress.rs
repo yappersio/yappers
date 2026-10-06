@@ -40,6 +40,7 @@ use hub_core::{
         RelayUrls,
     },
     message::MessageType,
+    receipt::ReceiptUnsignedExt,
     relationship::{
         RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
         RelationshipEventUnsigned, RelationshipLaneEvents, RelationshipLaneProof,
@@ -854,6 +855,39 @@ fn append_stale_local_source(
 }
 
 #[tokio::test]
+async fn receipt_names_the_envelopes_author_device() {
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 10);
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 30);
+    let live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
+    let body = request_body(&sender, &receiver);
+    assert_eq!(
+        (body.packet.from_device, body.packet.from_device_generation),
+        (sender.device.device_id(), sender.device.generation())
+    );
+    let receiver_proof_bytes = receiver.proof_bytes();
+    let receiver_manifest = receiver.proof.manifest.clone();
+    let temp = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(temp.path())).unwrap());
+    install_local_account(&app, &receiver);
+
+    let received = FriendRequestIngress::with_clock(
+        Arc::clone(&app),
+        Arc::new(receiver.device),
+        receiver_proof_bytes,
+        fixed_time,
+    )
+    .unwrap()
+    .receive_test(live.peer(), FriendControlBody::Request(body))
+    .unwrap();
+
+    assert_eq!(
+        received.receipt.unsigned.ext,
+        ReceiptUnsignedExt::owed_to(sender.device.device_id(), sender.device.generation())
+    );
+    verify_receipt_for_manifest(&received.receipt, &receiver_manifest).unwrap();
+}
+
+#[tokio::test]
 async fn friend_request_ingress_persists_receipt_and_replays_it() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 10);
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 30);
@@ -1225,8 +1259,6 @@ async fn friend_packet_ingress_rejects_unsupported_signed_content_before_effects
     ] {
         let sender = AccountFixture::new(SENDER_MNEMONIC, 14);
         let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 34);
-        let receiver_device_id = receiver.device.device_id();
-        let receiver_device_generation = receiver.device.generation();
         let live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
         let body =
             generic_body_with_metadata(&sender, &receiver, content_type, 1, PayloadClass::INLINE);
@@ -1275,21 +1307,12 @@ async fn friend_packet_ingress_rejects_unsupported_signed_content_before_effects
             diagnostic.friend_packet_failure,
             Some(LocalDiagnosticFriendPacketFailure::Payload)
         );
-        assert!(
+        assert_eq!(
             app.store()
-                .activity_publications()
-                .page(
-                    hub_store::ActivityPublicationSelector {
-                        account_id: receiver_account,
-                        device_id: receiver_device_id,
-                        device_generation: receiver_device_generation,
-                    },
-                    None,
-                    1,
-                )
-                .unwrap()
-                .records
-                .is_empty()
+                .packet_activity()
+                .count(receiver_account)
+                .unwrap(),
+            0
         );
     }
 }
@@ -1312,8 +1335,6 @@ async fn friend_packet_ingress_rejects_known_metadata_mismatch_before_effects() 
         let packet_id = body.packet.packet_id;
         let receiver_proof_bytes = receiver.proof_bytes();
         let receiver_account = receiver.root.account_id();
-        let receiver_device_id = receiver.device.device_id();
-        let receiver_device_generation = receiver.device.generation();
         let temp = tempfile::tempdir().unwrap();
         let app = Arc::new(HubApp::open(Some(temp.path())).unwrap());
         install_initial_account(&app, &receiver, RECEIVER_MNEMONIC, 35);
@@ -1356,21 +1377,12 @@ async fn friend_packet_ingress_rejects_known_metadata_mismatch_before_effects() 
             diagnostic.friend_packet_failure,
             Some(LocalDiagnosticFriendPacketFailure::Carrier)
         );
-        assert!(
+        assert_eq!(
             app.store()
-                .activity_publications()
-                .page(
-                    hub_store::ActivityPublicationSelector {
-                        account_id: receiver_account,
-                        device_id: receiver_device_id,
-                        device_generation: receiver_device_generation,
-                    },
-                    None,
-                    1,
-                )
-                .unwrap()
-                .records
-                .is_empty()
+                .packet_activity()
+                .count(receiver_account)
+                .unwrap(),
+            0
         );
     }
 }
@@ -1569,6 +1581,13 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
             StateInvalidationScope::NetworkRoutes,
         ]
     );
+    // The request's receipt wrote its activity row (P-ACCOUNT-LOG AL2); a replay writes none.
+    let activity_invalidation = receiver_relationship_invalidations.try_recv().unwrap();
+    assert_eq!(activity_invalidation.account_id, receiver_account);
+    assert_eq!(
+        activity_invalidation.scopes.as_slice(),
+        [StateInvalidationScope::Activity]
+    );
     let replay_receipt = receiver_request_ingress
         .receive_from_mailbox_test(FriendControlBody::Request(request_body))
         .unwrap();
@@ -1671,14 +1690,17 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
     assert_eq!(received_invalidation.account_id, receiver_account);
     assert_eq!(
         received_invalidation.scopes.as_slice(),
-        [StateInvalidationScope::Conversation {
-            peer_account_id: sender_account,
-        }]
+        [
+            StateInvalidationScope::Conversation {
+                peer_account_id: sender_account,
+            },
+            StateInvalidationScope::Activity,
+        ]
     );
     assert!(
         sender_app
             .activity()
-            .current(sender_account)
+            .recent(sender_account, 50)
             .unwrap()
             .iter()
             .any(|item| item.delivery_id == text_receipt.receipt.unsigned.delivery_id)
@@ -1732,9 +1754,12 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
     assert_eq!(mailbox_message_invalidation.account_id, receiver_account);
     assert_eq!(
         mailbox_message_invalidation.scopes.as_slice(),
-        [StateInvalidationScope::Conversation {
-            peer_account_id: sender_account,
-        }]
+        [
+            StateInvalidationScope::Conversation {
+                peer_account_id: sender_account,
+            },
+            StateInvalidationScope::Activity,
+        ]
     );
     sender_app
         .deliveries()
@@ -3163,7 +3188,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
     ] {
         let generic = app
             .activity()
-            .current(account)
+            .recent(account, 50)
             .unwrap()
             .into_iter()
             .find(|item| item.packet_id == packet_id)

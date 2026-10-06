@@ -55,10 +55,27 @@ pub(super) fn upsert_in_write(
         documents.insert(key, next).map_err(StoreError::from)?;
         previous
     };
-    apply_change(write, account_id, key, previous.as_deref(), Some(next))
+    apply_change(write, account_id, key, previous.as_deref(), Some(next))?;
+    // Every document of the account is account-view evidence.
+    crate::account_evidence::touch_in_write(write, account_id)?;
+    Ok(())
 }
 
 pub(super) fn remove_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    key: &[u8],
+) -> Result<bool, DocumentStoreError> {
+    let removed = remove_retired_in_write(write, account_id, key)?;
+    if removed {
+        crate::account_evidence::touch_in_write(write, account_id)?;
+    }
+    Ok(removed)
+}
+
+/// [`remove_in_write`] for an activity document below the activity-retention floor, which the
+/// account-view evidence already leaves out: its removal leaves the view current.
+pub(super) fn remove_retired_in_write(
     write: &redb::WriteTransaction,
     account_id: AccountId,
     key: &[u8],
@@ -84,6 +101,7 @@ pub(super) fn remove_in_write(
     Ok(true)
 }
 
+#[cfg(test)]
 pub(crate) fn raw_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,

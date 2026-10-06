@@ -14,7 +14,7 @@ use hub_core::{
     manifest_authority::{
         ManifestAuthorityCarrier, ManifestAuthorityPage, assemble_manifest_authority_pages,
     },
-    receipt::ReceiptUnsigned,
+    receipt::{ReceiptUnsigned, ReceiptUnsignedExt},
     relationship::SignedRelationshipEvent,
     relationship_proof::RelationshipLaneProofCarrier,
     relationship_publication::{
@@ -403,6 +403,10 @@ impl FriendRequestIngress {
                         receipt_seq: context.receipt_seq,
                         status: ReceiptStatus::RECEIVED,
                         received_at_ms: now_ms,
+                        ext: ReceiptUnsignedExt::owed_to(
+                            context.envelope.from_device,
+                            context.envelope.from_device_generation,
+                        ),
                     })?;
                     verify_receipt_for_manifest(&receipt, &self.recipient_manifest)
                         .map_err(Into::into)
@@ -427,11 +431,10 @@ impl FriendRequestIngress {
             self.app
                 .signal_relationship_publication_failure(envelope.to_account, error.to_string());
         }
-        self.app.activity().publish_received_or_recover(
-            &self.recipient,
-            &self.recipient_manifest,
-            envelope,
-            &received.inbox.receipt,
+        // The receipt's commit wrote the packet's activity row (P-ACCOUNT-LOG AL2).
+        let _ = self.app.publish_state_invalidation(
+            envelope.to_account,
+            [crate::StateInvalidationScope::Activity],
         );
         if authenticated_sender.is_some() {
             // Test round 1, T33: the peer's device just reached this one, so

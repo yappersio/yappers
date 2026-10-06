@@ -84,6 +84,8 @@ pub struct EncodedVoiceFrame {
     /// The frame's level as RFC 6464 counts it ([`crate::level_dbov`]), which
     /// a large call's forwarders rank speakers by (P-VOICE-FORWARDERS).
     pub level: u8,
+    /// The frame's own HAU1 flags, before any link adds its own discontinuity.
+    pub flags: u16,
     pub payload: Vec<u8>,
     pub recipients: Vec<VoiceRecipient>,
 }
@@ -300,6 +302,7 @@ impl VoiceSender {
             sequence,
             capture_timestamp_us,
             level: level_dbov(processed.level),
+            flags,
             payload,
             recipients,
         }))

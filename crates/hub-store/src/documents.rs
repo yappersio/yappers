@@ -36,16 +36,6 @@ pub const MAX_DOCUMENT_HEADS: usize = hub_core::limits::DOCUMENT_SYNC_HEADS;
 pub const MAX_DOCUMENTS_PER_ACCOUNT: usize = hub_core::limits::ACCOUNT_DOCUMENT_FRONTIERS_;
 pub const MAX_DOCUMENTS_TOTAL: usize = 4_096;
 pub const MAX_DOCUMENT_PAGE_RECORDS: usize = 256;
-pub(crate) const MAX_DOCUMENT_VALUE_BYTES_FOR_GUARD: usize =
-    account_state::MAX_DOCUMENT_VALUE_BYTES;
-
-pub(crate) fn document_account_state_raw_in_read(
-    read: &redb::ReadTransaction,
-    account_id: AccountId,
-) -> Result<Option<Vec<u8>>, DocumentStoreError> {
-    account_state::raw_in_read(read, account_id)
-}
-
 pub type DocumentHead = [u8; 32];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -739,9 +729,6 @@ impl<'store> DocumentRepository<'store> {
         remove_peer_states(&write, descriptor.account_id, descriptor.document_id)?;
         let encoded = encode_document(descriptor, next_revision, heads, bytes)?;
         dirty_retention_for_account_core(&write, descriptor)?;
-        if descriptor.id_body.document_kind == DocumentKind::ACCOUNT_CORE {
-            crate::account_view::invalidate_in_write(&write, descriptor.account_id)?;
-        }
         account_state::upsert_in_write(
             &write,
             descriptor.account_id,
@@ -1176,18 +1163,13 @@ impl<'store> DocumentRepository<'store> {
             expected_ready.account_id,
             expected_ready.selected.as_ref(),
         )?;
-        let preserve_account_view = if detached_document_ids.is_empty() {
-            false
-        } else {
-            crate::account_view::current_checkpoint_excludes_documents_in_write(
-                &write,
-                expected_ready,
-                &detached_document_ids,
-            )?
-        };
         for document_id in &detached_document_ids {
             let key = document_key(expected_ready.account_id, *document_id);
-            if !account_state::remove_in_write(&write, expected_ready.account_id, key.as_slice())? {
+            if !account_state::remove_retired_in_write(
+                &write,
+                expected_ready.account_id,
+                key.as_slice(),
+            )? {
                 return Err(DocumentStoreError::DocumentNotFound);
             }
             write
@@ -1196,9 +1178,6 @@ impl<'store> DocumentRepository<'store> {
                 .remove(key.as_slice())
                 .map_err(StoreError::from)?;
             remove_peer_states(&write, expected_ready.account_id, *document_id)?;
-        }
-        if !detached_document_ids.is_empty() && !preserve_account_view {
-            crate::account_view::invalidate_in_write(&write, expected_ready.account_id)?;
         }
         write.commit().map_err(StoreError::from)?;
         Ok(ActivityRetentionGcReport {
@@ -1306,7 +1285,6 @@ pub(crate) fn replace_relationship_document_in_transaction(
     )?;
     drop(documents);
     account_state::upsert_in_write(write, account_id, key.as_slice(), &encoded)?;
-    crate::account_view::invalidate_in_write(write, account_id)?;
     Ok(RelationshipDocumentSnapshot {
         descriptor: descriptor.clone(),
         revision,
@@ -1503,17 +1481,6 @@ pub(crate) fn account_view_documents_in_read_with_activity_admission(
     )
 }
 
-pub(crate) fn account_view_documents_in_write(
-    write: &redb::WriteTransaction,
-    account_id: AccountId,
-) -> Result<AccountViewDocuments, DocumentStoreError> {
-    let documents = write
-        .open_table(schema::DOCUMENTS)
-        .map_err(StoreError::from)?;
-    let retention = crate::activity_retention::ready_in_write(write, account_id)?;
-    account_view_documents_from_table(&documents, account_id, retention.as_ref())
-}
-
 fn account_view_documents_from_table<T>(
     documents: &T,
     account_id: AccountId,
@@ -1577,6 +1544,34 @@ where
         snapshots,
         activity_withheld,
     })
+}
+
+/// Whether `account_id` holds an activity document: the only kind activity-retention Ready
+/// admits to or withholds from the account-view evidence. A row that does not decode counts.
+pub(crate) fn account_has_activity_documents_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+) -> Result<bool, StoreError> {
+    let documents = write.open_table(schema::DOCUMENTS)?;
+    let start = document_key(account_id, DocumentId::from_bytes([0; 32]));
+    let end = document_key(account_id, DocumentId::from_bytes([0xff; 32]));
+    for entry in documents.range(start.as_slice()..=end.as_slice())? {
+        let (key, value) = entry?;
+        let metadata = decode_document_key(key.value()).and_then(|(_, document_id)| {
+            decode_stored_document_metadata(account_id, document_id, value.value())
+        });
+        let activity = match metadata {
+            Ok(metadata) => metadata
+                .descriptor
+                .account
+                .is_some_and(|body| body.document_kind == DocumentKind::ACTIVITY),
+            Err(_) => true,
+        };
+        if activity {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) fn account_document_count<T>(
@@ -2570,7 +2565,7 @@ mod tests {
     }
 
     #[test]
-    fn account_core_commit_invalidates_checkpoint_only_when_changed() {
+    fn every_account_document_commit_invalidates_checkpoint_and_failed_cas_does_not() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
         let account = AccountId::from_bytes([78; 32]);
@@ -2582,8 +2577,9 @@ mod tests {
             .documents()
             .compare_and_replace(&note, None, &[], b"note")
             .unwrap();
-        assert!(raw_checkpoint_exists(&store, account));
+        assert!(!raw_checkpoint_exists(&store, account));
 
+        insert_raw_checkpoint(&store, account);
         assert!(matches!(
             store
                 .documents()

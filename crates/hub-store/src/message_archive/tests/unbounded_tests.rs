@@ -222,6 +222,8 @@ fn audience_index_covers_sent_received_and_copied_files() {
             &device,
             account,
             CopiedArchiveMessage {
+                sibling_device_id: sibling.device_id(),
+                sibling_device_generation: sibling.generation(),
                 peer_account_id: peer,
                 direction: LocalMessageDirection::Outgoing,
                 delivery_id: by_sibling.delivery_id,

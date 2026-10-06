@@ -29,7 +29,7 @@ use crate::account_recovery_discovery::AccountRecoveryDiscoveryRuntime;
 use crate::account_scoped_sessions::AccountScopedSessions;
 use crate::inbox_processing_runtime::InboxProcessingRuntime;
 use crate::profile_publication::ProfilePublicationRuntime;
-use crate::route_publication_runtime::{RoutePublicationRuntime, RoutePublicationStartupTargets};
+use crate::route_publication_runtime::RoutePublicationRuntime;
 use crate::scoped_attachment_fetch::ScopedAttachmentFetchGuards;
 use crate::scoped_room::{
     ScopedJoinPreviewCache, ScopedRoomSessionClient, ScopedRoomSessionRuntime,
@@ -656,16 +656,8 @@ impl AccountNetworkRuntime {
             });
         }
         publish_known_peers(&app, &routes.known_endpoints);
-        // R-STORE-5: publish what failed or was queued before a crash, off the startup path.
-        {
-            let app = Arc::clone(&app);
-            let device = Arc::clone(&device);
-            let manifest = authority.manifest().clone();
-            tokio::task::spawn_blocking(move || app.activity().recover_all(&device, &manifest));
-        }
         let delivery_peers = routes.delivery_peers.clone();
         let manifest_routes = routes.manifest_refresh.clone();
-        let route_publication_startup_targets = routes.route_publication_startup_targets.clone();
         let endpoint = server.endpoint().clone();
         let delivery_retry = DeliveryRetryRuntime::spawn(
             Arc::clone(&app),
@@ -767,7 +759,6 @@ impl AccountNetworkRuntime {
             identity,
             Arc::clone(&device),
             mailbox.clone(),
-            route_publication_startup_targets,
             config.route_publication,
         ) {
             Ok(runtime) => runtime,
@@ -1961,7 +1952,6 @@ impl ScopedListener for ChannelScopedListener {
 struct AccountNetworkRoutes {
     authority_manifest_id: ManifestId,
     delivery_peers: BTreeSet<AccountId>,
-    route_publication_startup_targets: RoutePublicationStartupTargets,
     report: AccountNetworkRouteReport,
     delivery: Vec<DeliveryRetryRoute>,
     /// One route per other active device of the account, by the device.
@@ -2002,8 +1992,6 @@ fn build_routes(
     authority: &crate::CurrentManifestAuthority,
 ) -> Result<AccountNetworkRoutes, AccountNetworkRuntimeError> {
     let checkpoint = app.rebuild_account_view(identity.account_id())?;
-    let route_publication_startup_targets =
-        RoutePublicationStartupTargets::from_checkpoint(&checkpoint);
     let manifest = authority.manifest();
     if checkpoint.snapshot.id_body.manifest.manifest_id != manifest.manifest_id {
         return Err(AccountNetworkRuntimeError::AuthorityChanged {
@@ -2313,7 +2301,6 @@ fn build_routes(
     Ok(AccountNetworkRoutes {
         authority_manifest_id: manifest.manifest_id,
         delivery_peers,
-        route_publication_startup_targets,
         report,
         delivery,
         manifest_refresh,

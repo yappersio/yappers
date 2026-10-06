@@ -35,7 +35,6 @@ use hub_core::{
         derive_account_view_id,
     },
     bounded::BoundedVec,
-    codec::encode_canonical_body,
     device_sync::SyncHeads,
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
     governance::GovernanceRefs,
@@ -307,6 +306,7 @@ impl Fixture {
                 receipt_seq: context.receipt_seq,
                 status: ReceiptStatus::RECEIVED,
                 received_at_ms: 2_000 + context.receipt_seq,
+                ext: Default::default(),
             })
             .unwrap()
     }
@@ -393,39 +393,7 @@ fn install_accepted_contact(store: &Store, fixture: &Fixture) {
         },
     };
     checkpoint.validate_integrity().unwrap();
-    let checkpoint_bytes = encode_canonical_body(&checkpoint).unwrap();
-    let write = store.database().begin_write().unwrap();
-    write
-        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
-        .unwrap()
-        .insert(
-            receiver_account.as_bytes().as_slice(),
-            checkpoint_bytes.as_slice(),
-        )
-        .unwrap();
-    write.commit().unwrap();
-
-    let candidate = store
-        .account_views()
-        .load_checkpoint_candidate(receiver_account)
-        .unwrap();
-    let checkpoint_hash = blake3::derive_key(
-        "hub.account-view-validated-checkpoint.v1",
-        &checkpoint_bytes,
-    );
-    let mut validated_evidence = [0_u8; 64];
-    validated_evidence[..32].copy_from_slice(&candidate.evidence_token());
-    validated_evidence[32..].copy_from_slice(&checkpoint_hash);
-    let write = store.database().begin_write().unwrap();
-    write
-        .open_table(schema::ACCOUNT_VIEW_VALIDATED_EVIDENCE)
-        .unwrap()
-        .insert(
-            receiver_account.as_bytes().as_slice(),
-            validated_evidence.as_slice(),
-        )
-        .unwrap();
-    write.commit().unwrap();
+    crate::account_view::put_trusted_checkpoint_for_test(store, &checkpoint);
     crate::account_view::audit(store.database()).unwrap();
 }
 
@@ -778,6 +746,7 @@ fn verified_packet_receiver_selector_cannot_be_reassigned() {
                 receipt_seq: context.receipt_seq,
                 status: ReceiptStatus::RECEIVED,
                 received_at_ms: 2_000,
+                ext: Default::default(),
             })?;
             verify_receipt_for_manifest(&receipt, &fixture.receiver_manifest)
                 .map_err(InboxStoreError::from)
@@ -2151,21 +2120,6 @@ fn replay_lifecycle_scale_12500_mixed_receive_mark_compact_restart_repair() {
                 BATCH_SIZE
             );
         }
-        // Activity insertion is exercised per packet. Retained-history scaling belongs to P9 and
-        // is excluded from this P2 lifecycle gate.
-        {
-            let write = store.database().begin_write().unwrap();
-            crate::activity_publication::clear_selector_in_write(
-                &write,
-                crate::ActivityPublicationSelector {
-                    account_id: fixture.receiver_manifest.id_body.account_id,
-                    device_id: fixture.receiver.device_id(),
-                    device_generation: fixture.receiver.generation(),
-                },
-            )
-            .unwrap();
-            write.commit().unwrap();
-        }
         if batch_end == 3_000 {
             super::audit_inbox(store.database()).unwrap();
             drop(store);
@@ -2467,18 +2421,12 @@ fn a_refused_delivery_keeps_only_its_receipt() {
         assert_eq!(read.open_table(schema::REPLAY).unwrap().len().unwrap(), 0);
         assert_eq!(read.open_table(REPLAY_BINDINGS).unwrap().len().unwrap(), 0);
     }
-    let selector = crate::ActivityPublicationSelector {
-        account_id: receipt.unsigned.receiver_account,
-        device_id: receipt.unsigned.receiving_device,
-        device_generation: receipt.unsigned.receiving_device_generation,
-    };
-    assert!(
+    assert_eq!(
         store
-            .activity_publications()
-            .page(selector, None, 100)
-            .unwrap()
-            .records
-            .is_empty()
+            .packet_activity()
+            .count(receipt.unsigned.receiver_account)
+            .unwrap(),
+        0
     );
     let repeat = store
         .inbox()
@@ -2487,6 +2435,109 @@ fn a_refused_delivery_keeps_only_its_receipt() {
     assert_eq!(repeat.kind, InboxReceiveKind::DuplicateDelivery);
     assert_eq!(repeat.receipt, receipt);
     super::audit_inbox(store.database()).unwrap();
+}
+
+/// P-ACCOUNT-LOG AL2: a new delivery writes its activity row in the receipt's transaction, at
+/// the receipt's time and with this device as its author; a duplicate writes none.
+#[test]
+fn inbox_receipt_writes_one_activity_row() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let packet = fixture.packet(1, 118, 0);
+    let receipt = fixture.receive(&store, &packet);
+    let repeat = store
+        .inbox()
+        .receive(&packet, |context| Ok(fixture.verified_receipt(context)))
+        .unwrap();
+    assert_eq!(repeat.kind, InboxReceiveKind::DuplicateDelivery);
+
+    let account = receipt.unsigned.receiver_account;
+    let page = store.packet_activity().page(account, None, 10).unwrap();
+    assert_eq!(page.records.len(), 1);
+    assert!(!page.has_more);
+    let row = &page.records[0];
+    let envelope = packet.envelope();
+    assert_eq!(row.direction, hub_core::wire::ActivityDirection::RECEIVED);
+    assert_eq!(row.author_device_id, receipt.unsigned.receiving_device);
+    assert_eq!(
+        row.author_device_generation,
+        receipt.unsigned.receiving_device_generation
+    );
+    assert_eq!(row.peer_account, envelope.from_account);
+    assert_eq!(row.delivery_id, envelope.delivery_id);
+    assert_eq!(row.packet_id, envelope.packet_id);
+    assert_eq!(row.created_at_ms, receipt.unsigned.received_at_ms);
+    assert_eq!(row.packet_kind, envelope.kind);
+    assert_eq!(store.packet_activity().count(account).unwrap(), 1);
+}
+
+/// P-ACCOUNT-LOG AL2: schema 81 fills the activity index of a schema-80 store from its outbox
+/// deliveries and inbox receipts, newest first, exactly as the writers would have.
+#[test]
+fn migration_backfills_activity_from_outbox_and_inbox() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let account = fixture.receiver_manifest.id_body.account_id;
+    let store = Store::open(Some(temp.path())).unwrap();
+    install_accepted_contact(&store, &fixture);
+    fixture.receive(&store, &fixture.packet(1, 119, 0));
+    fixture.receive(&store, &fixture.packet(2, 120, 0));
+    store
+        .outbox()
+        .enqueue_new(
+            crate::SenderSelector {
+                account_id: account,
+                device_id: fixture.receiver.device_id(),
+                device_generation: fixture.receiver.generation(),
+            },
+            fixture.sender_account,
+            &mut PatternEntropy(121),
+            |allocation, entropy| {
+                hub_crypto::encrypt_packet_with_nonce(
+                    &fixture.receiver,
+                    &fixture.receiver_manifest,
+                    &fixture.sender_manifest,
+                    PacketMetadata {
+                        delivery_id: allocation.delivery_id,
+                        delivery_revision: allocation.delivery_revision,
+                        packet_seq: allocation.packet_seq,
+                        created_at_ms: 5_000,
+                        expires_at_ms: None,
+                        kind: PacketKind::GENERIC,
+                        content_type: ContentType::new("text/plain".to_owned()).unwrap(),
+                        schema_version: 1,
+                        payload_class: PayloadClass::INLINE,
+                    },
+                    allocation.nonce,
+                    b"sent before the upgrade",
+                    entropy,
+                )
+            },
+        )
+        .unwrap();
+    let written = store.packet_activity().page(account, None, 10).unwrap();
+    assert_eq!(written.records.len(), 3);
+    let path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(&path).unwrap();
+    let write = database.begin_write().unwrap();
+    crate::schema_init::rewind_in_write(&write, 80);
+    write.commit().unwrap();
+    drop(database);
+
+    let store = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        store.schema_version().unwrap(),
+        crate::CURRENT_SCHEMA_VERSION
+    );
+    assert_eq!(
+        store.packet_activity().page(account, None, 10).unwrap(),
+        written
+    );
+    assert_eq!(store.packet_activity().count(account).unwrap(), 3);
+    crate::local_packet_activity::audit(store.database()).unwrap();
 }
 
 #[test]

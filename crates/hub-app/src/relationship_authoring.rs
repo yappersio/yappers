@@ -211,10 +211,9 @@ impl<'app> FriendRequestAuthoring<'app> {
                 &reduction,
                 std::slice::from_ref(&record),
             )?;
-        // Activity is derived from durable outbox evidence and can be recovered after a crash.
-        self.app
-            .activity()
-            .publish_sent_or_recover(device, &local.manifest, &delivery.envelope);
+        let _ = self
+            .app
+            .publish_state_invalidation(local_account, [crate::StateInvalidationScope::Activity]);
         let checkpoint = self.app.rebuild_account_view(local_account)?;
         require_contact_state(
             &checkpoint,
@@ -515,9 +514,9 @@ impl<'app> FriendRequestAuthoring<'app> {
                 &reduction,
                 &records,
             )?;
-        self.app
-            .activity()
-            .publish_sent_or_recover(device, &local.manifest, &delivery.envelope);
+        let _ = self
+            .app
+            .publish_state_invalidation(local_account, [crate::StateInvalidationScope::Activity]);
         Ok((event, delivery))
     }
 

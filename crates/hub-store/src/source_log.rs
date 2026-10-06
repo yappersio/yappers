@@ -371,7 +371,7 @@ impl<'store> LocalSourceRepository<'store> {
     }
 
     #[cfg(test)]
-    fn append_local_operation(
+    pub(crate) fn append_local_operation(
         &self,
         operation: &SignedOp,
         expected_head: Option<SourceHead>,
@@ -541,7 +541,7 @@ impl<'store> LocalSourceRepository<'store> {
             })
             .transpose()?;
         if matches!(outcome, SourceAppendOutcome::Inserted(_)) {
-            crate::account_view::invalidate_in_write(&write, body.account_id)?;
+            crate::account_evidence::touch_in_write(&write, body.account_id)?;
             if targets_account_core {
                 crate::activity_retention::dirty_in_write(&write, body.account_id)?;
             }
@@ -749,19 +749,6 @@ pub(crate) fn account_snapshot_in_read(
         .open_table(schema::LOCAL_SOURCE_HEADS)
         .map_err(StoreError::from)?;
     let log = read
-        .open_table(schema::LOCAL_SOURCE_LOG)
-        .map_err(StoreError::from)?;
-    account_snapshot_from_tables(account_id, &heads, &log)
-}
-
-pub(crate) fn account_snapshot_in_write(
-    write: &redb::WriteTransaction,
-    account_id: AccountId,
-) -> Result<Vec<SourceChainReadSnapshot>, SourceStoreError> {
-    let heads = write
-        .open_table(schema::LOCAL_SOURCE_HEADS)
-        .map_err(StoreError::from)?;
-    let log = write
         .open_table(schema::LOCAL_SOURCE_LOG)
         .map_err(StoreError::from)?;
     account_snapshot_from_tables(account_id, &heads, &log)
@@ -1575,7 +1562,6 @@ mod tests {
             .load_checkpoint_candidate(account_id)
             .unwrap();
         let prepared = candidate.prepared_account_cas().unwrap().clone();
-        assert!(prepared.guard_count_for_test() < 4_096);
 
         let (first, head) = first.unwrap();
         let next = operation_for_device_id(

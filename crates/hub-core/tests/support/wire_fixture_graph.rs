@@ -320,6 +320,7 @@ impl FixtureGraph {
             receipt_seq: 1,
             status: ReceiptStatus::RECEIVED,
             received_at_ms: 2,
+            ext: Default::default(),
         };
         let receipt = Receipt {
             version,

@@ -174,6 +174,9 @@ pub struct MessageArchivePage {
 /// type, from a `hub_core::dm_history::DmHistoryMessage`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CopiedArchiveMessage<'body> {
+    /// The sibling device whose DM history log holds it (P-ACCOUNT-LOG D2).
+    pub sibling_device_id: DeviceId,
+    pub sibling_device_generation: u32,
     pub peer_account_id: AccountId,
     pub direction: LocalMessageDirection,
     pub delivery_id: DeliveryId,

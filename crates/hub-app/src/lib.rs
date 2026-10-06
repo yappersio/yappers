@@ -176,16 +176,14 @@ pub use account_view_publication::{
     AccountViewPublicationError, PrepareAcceptedArtifactIngressError, RebuildAccountViewError,
 };
 pub use activity::{
-    ActivityAuthoringError, ActivityPublishKind, ActivityPublishOutcome, ActivityQueryCursor,
-    ActivityQueryError, ActivityQueryPage, ActivityRecoveryCursor, ActivityRecoveryError,
-    ActivityRecoveryPage, ActivityRetentionError, ActivityRetentionKind, ActivityRetentionOutcome,
-    DEFAULT_ACTIVITY_RETENTION_DAYS, LocalDeliveryDetails, LocalDiagnosticDirection,
-    LocalDiagnosticFriendPacketFailure, LocalDiagnosticObservation, LocalDiagnosticOutcome,
-    LocalDiagnosticProtocol, LocalDiagnosticProviderDetail, LocalDiagnosticQueryError,
-    LocalDiagnosticRecord, LocalDiagnosticRoomSyncFailure, LocalDiagnosticRuntime,
-    MAX_RECENT_LOCAL_DIAGNOSTICS, NetworkActivityError, NetworkActivityItem, NetworkActivityReason,
-    NetworkActivityState, NetworkActivityUseCases, StreamActivityError, StreamActivityItem,
-    StreamActivityObservation, StreamActivityState, StreamActivityTransportPath,
+    ActivityQueryCursor, ActivityQueryError, ActivityQueryPage, LocalDeliveryDetails,
+    LocalDiagnosticDirection, LocalDiagnosticFriendPacketFailure, LocalDiagnosticObservation,
+    LocalDiagnosticOutcome, LocalDiagnosticProtocol, LocalDiagnosticProviderDetail,
+    LocalDiagnosticQueryError, LocalDiagnosticRecord, LocalDiagnosticRoomSyncFailure,
+    LocalDiagnosticRuntime, MAX_RECENT_LOCAL_DIAGNOSTICS, NetworkActivityError,
+    NetworkActivityItem, NetworkActivityReason, NetworkActivityState, NetworkActivityUseCases,
+    StreamActivityError, StreamActivityItem, StreamActivityObservation, StreamActivityState,
+    StreamActivityTransportPath,
 };
 pub use app_password::{AppPasswordEntry, AppPasswordError, AppPasswordStatus};
 pub use audio_control_authoring::{AudioControlAuthoring, AudioControlAuthoringError};
@@ -400,11 +398,10 @@ pub use relationship_publication_runtime::{
 };
 pub use retrieve::{ContactRetrieveError, ContactRetrieveReport, ContactRetrieveUseCases};
 pub use route_publication_runtime::{
-    MAX_ROUTE_PUBLICATION_ATTEMPTS, MAX_ROUTE_PUBLICATION_CONCURRENCY,
-    MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ACCOUNT, MAX_ROUTE_PUBLICATION_TARGETS_PER_SWEEP,
-    ROUTE_PUBLICATION_DEBOUNCE, ROUTE_PUBLICATION_INTERVAL, ROUTE_PUBLICATION_REFRESH_HORIZON_MS,
-    ROUTE_PUBLICATION_SHUTDOWN_DEADLINE, RoutePublicationReport, RoutePublicationRuntimeConfig,
-    RoutePublicationRuntimeError, RoutePublicationSnapshot, RoutePublicationTrigger,
+    MAX_ROUTE_PUBLICATION_ATTEMPTS, ROUTE_PUBLICATION_DEBOUNCE, ROUTE_PUBLICATION_INTERVAL,
+    ROUTE_PUBLICATION_REFRESH_HORIZON_MS, ROUTE_PUBLICATION_SHUTDOWN_DEADLINE,
+    RoutePublicationReport, RoutePublicationRuntimeConfig, RoutePublicationRuntimeError,
+    RoutePublicationSnapshot, RoutePublicationTrigger,
 };
 pub use scoped_attachment_fetch::{
     ScopedAttachmentFetchError, ScopedAttachmentFetchOutcome, ScopedAttachmentTransferError,
@@ -566,6 +563,9 @@ pub struct HubApp {
     relationship_publication_wakes:
         Arc<relationship_publication_runtime::RelationshipPublicationWakeRegistry>,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
+    /// A-12: the friend packet connections every delivery attempt reuses, one
+    /// per peer device while a conversation is active.
+    friend_packet_connections: hub_net::ConnectionPool,
     content_lifecycle: Arc<content_lifecycle::ContentLifecycle>,
     account_backup_operations: Mutex<()>,
     physical_blob_operations: tokio::sync::Mutex<()>,
@@ -679,6 +679,7 @@ impl HubApp {
                 relationship_publication_runtime::RelationshipPublicationWakeRegistry::default(),
             ),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
+            friend_packet_connections: hub_net::ConnectionPool::default(),
             content_lifecycle: content_lifecycle::ContentLifecycle::new(),
             account_backup_operations: Mutex::new(()),
             physical_blob_operations: tokio::sync::Mutex::new(()),

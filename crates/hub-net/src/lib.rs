@@ -71,11 +71,11 @@ pub use frame_io::{
 };
 pub use mailbox_probe::{MailboxProbeError, probe_mailbox};
 pub use protocols::{
-    DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler, DeviceCatalogService,
-    DeviceCatalogServiceError, FriendControlBody, FriendPacketClient, FriendPacketClientError,
-    FriendPacketHandler, FriendPacketService, FriendPacketServiceError, FriendReceipt,
-    FriendRequestClient, FriendRequestClientError, FriendRequestHandler, FriendRequestService,
-    FriendRequestServiceError, HubCardGovernanceBootstrapResponse,
+    ConnectionPool, DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler,
+    DeviceCatalogService, DeviceCatalogServiceError, FriendControlBody, FriendPacketClient,
+    FriendPacketClientError, FriendPacketHandler, FriendPacketService, FriendPacketServiceError,
+    FriendReceipt, FriendRequestClient, FriendRequestClientError, FriendRequestHandler,
+    FriendRequestService, FriendRequestServiceError, HubCardGovernanceBootstrapResponse,
     HubCardGovernanceBootstrapResponseBuildError, HubCardGovernanceBootstrapResponseBuilder,
     MAX_DEVICE_CATALOG_RESPONSE_BYTES, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_SESSION_BYTES,
     MAX_MAILBOX_FETCH_RESPONSE_BYTES, MAX_MANIFEST_REFRESH_FRAMED_RESPONSE_BYTES,

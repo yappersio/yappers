@@ -148,9 +148,10 @@ impl<'app> AudioControlAuthoring<'app> {
                 )
             },
         )?;
-        self.app
-            .activity()
-            .publish_sent_or_recover(&device, &local.manifest, &delivery.envelope);
+        let _ = self.app.publish_state_invalidation(
+            delivery.envelope.from_account,
+            [crate::StateInvalidationScope::Activity],
+        );
         Ok(delivery)
     }
 }

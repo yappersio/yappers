@@ -83,6 +83,7 @@ fn receipt_authority_subject_has_exact_preimage_id_and_wrong_domain_vector() {
             receipt_seq: 9,
             status: ReceiptStatus::RECEIVED,
             received_at_ms: 10,
+            ext: Default::default(),
         },
         device_signature: Ed25519Signature::from_bytes([11; 64]),
     };

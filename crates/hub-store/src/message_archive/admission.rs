@@ -8,7 +8,7 @@ use hub_core::{
     },
     ids::{AccountId, DeliveryId, PacketId},
     packet::PacketEnvelope,
-    wire::{PacketKind, PayloadClass},
+    wire::{ActivityDirection, ContentType, PacketKind, PayloadClass},
 };
 use hub_crypto::{
     DeviceKeyBundle, EntropySource, LocalMessageBinding, LocalMessageDirection,
@@ -73,7 +73,8 @@ impl MessageArchiveRepository<'_> {
     /// of the account sent admits here although this device did not author it; packet admission
     /// keeps refusing that. The same identity and body again is
     /// [`MessageArchiveInsertOutcome::AlreadyPresent`]; anything else under the delivery is
-    /// [`MessageArchiveStoreError::DeliveryConflict`]. Like every admission it keeps the DM.
+    /// [`MessageArchiveStoreError::DeliveryConflict`]. Like every admission it keeps the DM. A
+    /// new copy is also packet activity sent or received on the sibling (P-ACCOUNT-LOG D2).
     pub fn admit_copied(
         &self,
         device: &DeviceKeyBundle,
@@ -113,9 +114,41 @@ impl MessageArchiveRepository<'_> {
             admitted_at_ms,
             entropy,
         )?;
+        if matches!(outcome, MessageArchiveInsertOutcome::Inserted { .. }) {
+            crate::local_packet_activity::insert_in_write(
+                &write,
+                &copied_activity(account_id, &copied)?,
+            )?;
+        }
         write.commit().map_err(StoreError::from)?;
         Ok(outcome)
     }
+}
+
+/// The packet-activity row of a DM copied from `copied`'s sibling, which sent or received it.
+fn copied_activity(
+    account_id: AccountId,
+    copied: &CopiedArchiveMessage<'_>,
+) -> Result<crate::PacketActivityRecord, MessageArchiveStoreError> {
+    Ok(crate::PacketActivityRecord {
+        account_id,
+        direction: match copied.direction {
+            LocalMessageDirection::Outgoing => ActivityDirection::SENT,
+            LocalMessageDirection::Incoming => ActivityDirection::RECEIVED,
+        },
+        author_device_id: copied.sibling_device_id,
+        author_device_generation: copied.sibling_device_generation,
+        peer_account: copied.peer_account_id,
+        delivery_id: copied.delivery_id,
+        packet_id: copied.packet_id,
+        delivery_revision: 0,
+        packet_kind: PacketKind::GENERIC,
+        content_type: ContentType::new(copied.content_type.to_owned())
+            .map_err(|_| MessageArchiveStoreError::InvalidEnvelope)?,
+        byte_count: u64::try_from(copied.body.len())
+            .map_err(|_| MessageArchiveStoreError::InvalidEnvelope)?,
+        created_at_ms: copied.created_at_ms,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

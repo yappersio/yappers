@@ -64,6 +64,7 @@ fn queued_receipt(
             receipt_seq: 1,
             status: hub_core::wire::ReceiptStatus::RECEIVED,
             received_at_ms: 2_000,
+            ext: Default::default(),
         })
         .unwrap();
     (delivery, receipt)

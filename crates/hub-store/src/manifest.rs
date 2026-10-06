@@ -857,8 +857,13 @@ pub(crate) fn apply_checked_trusted_in_write(
         apply_raw_guard(write, schema::MANIFESTS, &prepared.target)?;
         apply_raw_guard(write, schema::MANIFEST_STATE, &prepared.account)?;
         apply_raw_guard(write, schema::MANIFEST_STATE, &prepared.global)?;
-        invalidate_account_view_checkpoint(write, prepared.account_id)?;
         crate::activity_retention::dirty_in_write(write, prepared.account_id)?;
+        // An account's trusted manifests are its own view's evidence, and a relationship
+        // peer's are the evidence of every local account that reserves it.
+        if crate::account_evidence::is_local_account_in_write(write, prepared.account_id)? {
+            crate::account_evidence::touch_in_write(write, prepared.account_id)?;
+        }
+        crate::account_evidence::touch_for_peer_in_write(write, prepared.account_id)?;
     }
     if prepared.candidate.expected != prepared.candidate.proposed {
         apply_optional_raw_guard(write, schema::MANIFEST_CANDIDATES, &prepared.candidate)?;
@@ -982,13 +987,6 @@ fn digest_manifest_part(
     );
     hasher.update(bytes);
     Ok(())
-}
-
-fn invalidate_account_view_checkpoint(
-    write: &redb::WriteTransaction,
-    account_id: AccountId,
-) -> Result<(), ManifestStoreError> {
-    crate::account_view::invalidate_in_write(write, account_id).map_err(ManifestStoreError::Store)
 }
 
 pub(crate) fn trusted_snapshot_in_read(

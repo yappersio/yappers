@@ -711,11 +711,15 @@ pub(super) fn apply_usage_delta(
     Ok(())
 }
 
+/// Writes the account and directory usage. Every relationship write persists the usage in its
+/// transaction, so this is also where the account's view learns its evidence changed: the
+/// reservations, publications, staging and quarantine it reads move together with the usage.
 pub(crate) fn persist_usage(
     write: &redb::WriteTransaction,
     account: &repository_usage::RelationshipUsage,
     directory: &repository_usage::RelationshipDirectoryUsage,
 ) -> Result<(), RelationshipStoreError> {
+    crate::account_evidence::touch_in_write(write, account.local_account)?;
     write
         .open_table(schema::RELATIONSHIP_USAGE)
         .map_err(StoreError::from)?

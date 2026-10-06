@@ -831,10 +831,9 @@ mod tests {
 #[cfg(test)]
 mod contact_observation_tests {
     use super::*;
-    use hub_core::ids::{AccountId, DeliveryId, DeviceId, OperationId, PacketId};
+    use hub_core::ids::{AccountId, DeliveryId, DeviceId, PacketId};
     fn item() -> hub_app::NetworkActivityItem {
         hub_app::NetworkActivityItem {
-            operation_id: OperationId::from_bytes([1; 32]),
             author_device_id: DeviceId::from_bytes([2; 32]),
             author_device_generation: 1,
             direction: hub_core::wire::ActivityDirection::SENT,

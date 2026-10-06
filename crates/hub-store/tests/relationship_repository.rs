@@ -1181,11 +1181,6 @@ fn validated_account_view_checkpoint_releases_publication_gate_and_survives_rest
     drop(store);
 
     let reopened = Store::open(Some(temp.path())).unwrap();
-    let post_publish_token = reopened
-        .account_views()
-        .load_checkpoint_candidate(fixture.peer)
-        .unwrap()
-        .evidence_token();
     assert_eq!(
         reopened
             .relationships()
@@ -1235,23 +1230,11 @@ fn validated_account_view_checkpoint_releases_publication_gate_and_survives_rest
     assert_eq!(decoded, expected);
     drop(stored);
     drop(checkpoints);
-    let validated_evidence = read
-        .open_table(TableDefinition::<&[u8], &[u8]>::new(
-            "account_view_validated_evidence",
-        ))
-        .unwrap();
-    let stored = validated_evidence
-        .get(fixture.peer.as_bytes().as_slice())
-        .unwrap()
-        .unwrap();
-    assert_eq!(&stored.value()[..32], post_publish_token.as_slice());
     assert_eq!(decoded.snapshot.id_body.relationship_heads.len(), 1);
     assert_eq!(
         decoded.snapshot.id_body.relationship_heads.as_slice()[0].event_id,
         event.unsigned.event_id
     );
-    drop(stored);
-    drop(validated_evidence);
     drop(read);
     drop(database);
 
@@ -3584,6 +3567,7 @@ impl Fixture {
                 receipt_seq: context.receipt_seq,
                 status: ReceiptStatus::RECEIVED,
                 received_at_ms: 2_000 + context.receipt_seq,
+                ext: Default::default(),
             })
             .unwrap();
         verify_receipt_for_manifest(&receipt, &self.sender_manifest).unwrap()
@@ -3604,6 +3588,7 @@ impl Fixture {
                 receipt_seq: context.receipt_seq,
                 status: ReceiptStatus::RECEIVED,
                 received_at_ms: 2_000 + context.receipt_seq,
+                ext: Default::default(),
             })
             .unwrap()
     }

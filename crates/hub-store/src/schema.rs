@@ -240,15 +240,10 @@ pub(crate) const PROFILE_CACHE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("profile_cache");
 pub(crate) const PROFILE_SEARCH_INDEX: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("profile_search_index");
-pub(crate) const ACTIVITY_PUBLICATIONS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("activity_publications");
-// R-STORE-5 (schema 80): per device selector, its queued activity records' count, bytes, next
-// insertion order and drop count (`selector` -> usage), and the queue in insertion order
-// (`selector || order` -> record key), so a full queue drops its oldest record.
-pub(crate) const ACTIVITY_PUBLICATION_USAGE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("activity_publication_usage");
-pub(crate) const ACTIVITY_PUBLICATION_ORDER: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("activity_publication_order");
+// P-ACCOUNT-LOG AL2 (schema 81): this device's per-packet activity, newest first by account,
+// with a count row per account. See `local_packet_activity` for the key encoding.
+pub(crate) const LOCAL_PACKET_ACTIVITY: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("local_packet_activity");
 pub(crate) const ACTIVITY_RETENTION_READY: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("activity_retention_ready");
 pub(crate) const DEVICE_ROUTES: TableDefinition<&[u8], &[u8]> =
@@ -296,8 +291,10 @@ pub(crate) const RELATIONSHIP_STAGING: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_staging");
 pub(crate) const ACCOUNT_VIEW_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_view_checkpoints");
-pub(crate) const ACCOUNT_VIEW_VALIDATED_EVIDENCE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("account_view_validated_evidence");
+// P-ACCOUNT-LOG AL1 (schema 81): each account's account-view evidence revision, bumped by every
+// write that changes a row the evidence loader reads (see `account_evidence`).
+pub(crate) const ACCOUNT_EVIDENCE_REVISION: TableDefinition<&[u8], u64> =
+    TableDefinition::new("account_evidence_revision");
 pub(crate) const PEER_GOVERNANCE_EVIDENCE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_governance_evidence");
 pub(crate) const PEER_GOVERNANCE_FRONTIER: TableDefinition<&[u8], &[u8]> =
@@ -386,7 +383,7 @@ pub(crate) const MESSAGE_ARCHIVE_OWN_FLOORS: TableDefinition<&[u8], u64> =
 pub(crate) const MESSAGE_ARCHIVE_QUARANTINE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_quarantine");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 32] = [
     ROOM_SCOPED_DURABLE_OPERATIONS,
     ROOM_SCOPED_DURABLE_DOCUMENTS,
     ROOM_SCOPED_DURABLE_DOCUMENT_INDEX,
@@ -411,7 +408,6 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
     RELATIONSHIP_EVENT_PUBLICATION,
     RELATIONSHIP_STAGING,
     ACCOUNT_VIEW_CHECKPOINTS,
-    ACCOUNT_VIEW_VALIDATED_EVIDENCE,
     ACTIVITY_RETENTION_READY,
     PEER_GOVERNANCE_EVIDENCE,
     PEER_GOVERNANCE_FRONTIER,
@@ -422,7 +418,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 172] = [
+pub(crate) const TABLE_NAMES: [&str; 170] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -497,9 +493,7 @@ pub(crate) const TABLE_NAMES: [&str; 172] = [
     "local_diagnostic_allocators",
     "profile_cache",
     "profile_search_index",
-    "activity_publications",
-    "activity_publication_usage",
-    "activity_publication_order",
+    "local_packet_activity",
     "activity_retention_ready",
     "device_routes",
     "hub_cards",
@@ -524,7 +518,7 @@ pub(crate) const TABLE_NAMES: [&str; 172] = [
     "relationship_event_publication",
     "relationship_staging",
     "account_view_checkpoints",
-    "account_view_validated_evidence",
+    "account_evidence_revision",
     "peer_governance_evidence",
     "peer_governance_frontier",
     "peer_governance_refresh",

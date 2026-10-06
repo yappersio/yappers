@@ -6,8 +6,8 @@ use crate::{
     audio::is_audio_control_content_type,
     bounded::{BoundedBytes, BoundedString},
     codec::{
-        CanonicalBody, CanonicalShapeError, WireBody, decode_canonical_body, encode_canonical_body,
-        private,
+        CanonicalBody, CanonicalShapeError, ExtensionRegion, WireBody, decode_canonical_body,
+        encode_canonical_body, private,
     },
     content::CONTENT_OFFER_CONTENT_TYPE,
     hub_card::HubCard,
@@ -15,7 +15,7 @@ use crate::{
     limits::{
         DISPLAY_NAME_BYTES, FRIEND_DECISION_BODY_BYTES, FRIEND_REQUEST_BODY_BYTES,
         FRIEND_SMALL_AVATAR_BYTES, INLINE_HUB_CARD_BYTES, INLINE_PLAINTEXT_PAYLOAD_BYTES,
-        PACKET_BODY_BYTES, RECEIPT_CARRIER_BODY_BYTES,
+        PACKET_BODY_BYTES, RECEIPT_CARRIER_BODY_BYTES, SMALL_EXTENSION_BYTES,
     },
     manifest_authority::derive_receipt_authority_subject_id,
     message::MessageType,
@@ -445,13 +445,26 @@ canonical_outer!(
     MessageType::Packet,
     FriendPacketBody::validate_shape
 );
-canonical_outer!(
-    ReceiptBody,
-    "receipt-body-v1",
-    RECEIPT_CARRIER_BODY_BYTES,
-    MessageType::Receipt,
-    ReceiptBody::validate_shape
-);
+
+// The receipt ends the carrier, so its extension region ends the carrier too.
+impl private::Sealed for ReceiptBody {}
+impl CanonicalBody for ReceiptBody {
+    const BODY_NAME: &'static str = "receipt-body-v1";
+    const MAX_BODY_BYTES: usize = RECEIPT_CARRIER_BODY_BYTES;
+    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.receipt.unsigned.ext)
+    }
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        ReceiptBody::validate_shape(self)
+            .map_err(|_| CanonicalShapeError::new("invalid receipt-body-v1"))
+    }
+}
+impl WireBody for ReceiptBody {
+    const MESSAGE_TYPE: MessageType = MessageType::Receipt;
+}
 
 canonical_payload!(
     FriendRequestPayload,

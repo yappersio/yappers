@@ -1018,7 +1018,6 @@ fn is_local_adoption_failure(error: &AcceptedContactHubCardAdoptionError) -> boo
 
     match error {
         Adoption::Bootstrap(crate::HubCardBootstrapImportError::Store(_))
-        | Adoption::AccountViewRebuild(_)
         | Adoption::CompleteGovernance(_)
         | Adoption::Manifest(_) => true,
         Adoption::Adoption(error) => match error.as_ref() {
@@ -1047,8 +1046,7 @@ fn is_local_adoption_failure(error: &AcceptedContactHubCardAdoptionError) -> boo
         },
         Adoption::PeerGovernance(error) => is_local_peer_governance_failure(error),
         Adoption::DeviceRoute(error) => is_local_route_failure(error),
-        Adoption::InlineImport(_)
-        | Adoption::Bootstrap(_)
+        Adoption::Bootstrap(_)
         | Adoption::AuthorityMismatch
         | Adoption::DurableAuthorityUnavailable => false,
     }
@@ -1117,9 +1115,7 @@ pub(crate) fn catalog_adoption_detail(error: &AcceptedContactHubCardAdoptionErro
 
     match error {
         Adoption::Bootstrap(_) => "catalog_adoption_bootstrap",
-        Adoption::InlineImport(_) => "catalog_adoption_inline_import",
         Adoption::Adoption(error) => adoption_store_detail(error),
-        Adoption::AccountViewRebuild(_) => "catalog_adoption_account_view_rebuild",
         Adoption::RouteAuthority(_) => "catalog_adoption_route_authority",
         Adoption::AuthorityMismatch => "catalog_adoption_authority_mismatch",
         Adoption::DurableAuthorityUnavailable => "catalog_adoption_authority_unavailable",

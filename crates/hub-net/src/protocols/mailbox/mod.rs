@@ -43,6 +43,7 @@ use crate::{
 };
 
 use super::artifact_authority::{InboundArtifactAuthority, OutboundArtifactAuthority};
+use super::connection_pool::CONNECTION_IDLE_TIMEOUT;
 
 mod client;
 
@@ -51,11 +52,6 @@ pub use client::{
 };
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
-/// How long a mailbox connection may carry no request before the server
-/// closes it. A client reuses one only while it idled for less
-/// ([`client::MAX_REUSE_IDLE`]), so a reused connection never meets this
-/// close mid-request.
-const CONNECTION_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_MAILBOX_RESOLVER_GOVERNANCE_SESSION_BYTES: usize = 128 * 1024 * 1024;
 /// Covers one maximum 64 MiB authority closure, its item frame, and fetch framing.
 pub const MAX_MAILBOX_FETCH_RESPONSE_BYTES: usize = ARTIFACT_AUTHORITY_SESSION_BYTES;

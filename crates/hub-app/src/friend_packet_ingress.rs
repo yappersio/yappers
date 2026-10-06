@@ -12,7 +12,7 @@ use hub_core::{
     friend::{FriendPacketBody, ReceiptBody},
     manifest::{DeviceManifest, ManifestProofBytes},
     profile_card::ProfileCard,
-    receipt::ReceiptUnsigned,
+    receipt::{ReceiptUnsigned, ReceiptUnsignedExt},
     sender_authority::FinalizedArtifactAuthorityEvidence,
     wire::{ReceiptStatus, WireVersion},
 };
@@ -331,6 +331,10 @@ impl FriendPacketIngress {
                     receipt_seq,
                     status: ReceiptStatus::RECEIVED,
                     received_at_ms: now_ms,
+                    ext: ReceiptUnsignedExt::owed_to(
+                        envelope.from_device,
+                        envelope.from_device_generation,
+                    ),
                 })
                 .map_err(FriendPacketIngressError::LocalReceiptCrypto)?;
             let receipt = verify_receipt_for_manifest(&receipt, &self.recipient_manifest)
@@ -483,27 +487,23 @@ impl FriendPacketIngress {
                 Err(error) => return Err(error),
             }
         };
-        // Receipt and envelope are durable; a failed derived publication stays queued and is
-        // recovered at the next network start or after the next failure.
-        self.app.activity().publish_received_or_recover(
-            &self.recipient,
-            &self.recipient_manifest,
-            envelope,
-            &outcome.receipt,
-        );
-        if outcome.kind == InboxReceiveKind::NewDelivery
-            && matches!(
+        // The receipt's commit wrote the packet's activity row (P-ACCOUNT-LOG AL2), and a DM's
+        // message.
+        if outcome.kind == InboxReceiveKind::NewDelivery {
+            let conversation = matches!(
                 content,
                 SupportedFriendPacketContent::TextPlain
                     | SupportedFriendPacketContent::DirectMessageReply
                     | SupportedFriendPacketContent::DirectMessageAttachments
             )
-        {
+            .then_some(StateInvalidationScope::Conversation {
+                peer_account_id: envelope.from_account,
+            });
             let _ = self.app.publish_state_invalidation(
                 envelope.to_account,
-                [StateInvalidationScope::Conversation {
-                    peer_account_id: envelope.from_account,
-                }],
+                conversation
+                    .into_iter()
+                    .chain([StateInvalidationScope::Activity]),
             );
         }
         if content == SupportedFriendPacketContent::ProfileCard {

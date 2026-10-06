@@ -43,6 +43,11 @@ pub struct Store {
     /// What the checks after open found, and the storage budget's test
     /// override (see [`crate::store_health`]).
     pub(crate) store_health: crate::store_health::StoreHealth,
+    /// The account-view evidence revision's test oracle: per account, the revision of its last
+    /// published checkpoint and the full evidence token then (see `account_view`).
+    #[cfg(test)]
+    pub(crate) account_evidence_oracle:
+        Mutex<std::collections::BTreeMap<hub_core::ids::AccountId, (u64, [u8; 32])>>,
     content_lease_clock: Instant,
     _lock: InstanceLock,
 }
@@ -75,6 +80,8 @@ impl Store {
             room_scoped_closure_rows_decoded: std::sync::atomic::AtomicU64::new(0),
             relayed_durability: RelayedDurability::default(),
             store_health: crate::store_health::StoreHealth::default(),
+            #[cfg(test)]
+            account_evidence_oracle: Mutex::new(std::collections::BTreeMap::new()),
             content_lease_clock: Instant::now(),
             _lock: instance_lock,
         };
@@ -189,8 +196,8 @@ impl Store {
     }
 
     #[must_use]
-    pub fn activity_publications(&self) -> crate::ActivityPublicationRepository<'_> {
-        crate::ActivityPublicationRepository::new(self)
+    pub fn packet_activity(&self) -> crate::PacketActivityRepository<'_> {
+        crate::PacketActivityRepository::new(self)
     }
 
     #[must_use]

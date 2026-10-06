@@ -205,6 +205,14 @@ pub(crate) fn apply_in_write(
         &prepared.checkpoint,
     )?;
     apply_raw_mutation(write, schema::ACTIVITY_RETENTION_READY, &prepared.retention)?;
+    // Ready that changes which activity documents are evidence leaves the checkpoint written
+    // here stale, as a rebuilt publication's Ready does.
+    activity_retention::touch_if_evidence_changed_in_write(
+        write,
+        prepared.account_id,
+        prepared.retention.expected.as_deref(),
+        prepared.retention.proposed.as_deref(),
+    )?;
     Ok(prepared.ready)
 }
 

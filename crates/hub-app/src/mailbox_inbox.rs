@@ -434,6 +434,7 @@ impl MailboxInbox {
                 ))
             }
             MailboxItemFrame::Receipt(receipt) => {
+                let delivery = crate::latency_trace::Short(receipt.unsigned.delivery_id.as_bytes());
                 match self
                     .app
                     .deliveries()
@@ -444,14 +445,17 @@ impl MailboxInbox {
                         now_ms,
                     ) {
                     Ok(hub_store::OutboxReceiptApplyOutcome::Applied { .. }) => {
+                        tracing::info!(%delivery, "mailbox receipt: applied");
                         MailboxItemResult::Success(ItemOutcome::Receipt(ReceiptOutcome::Applied))
                     }
                     Ok(hub_store::OutboxReceiptApplyOutcome::AlreadyDelivered { .. }) => {
+                        tracing::info!(%delivery, "mailbox receipt: already delivered");
                         MailboxItemResult::Success(ItemOutcome::Receipt(
                             ReceiptOutcome::AlreadyDelivered,
                         ))
                     }
                     Err(error) if is_terminal_obsolete_receipt(&error) => {
+                        tracing::info!(%delivery, "mailbox receipt: obsolete");
                         MailboxItemResult::Success(ItemOutcome::Receipt(
                             ReceiptOutcome::TerminalObsolete,
                         ))
@@ -459,6 +463,7 @@ impl MailboxInbox {
                     Err(error) => {
                         let error = MailboxInboxError::from(error);
                         let disposition = classify_apply_receipt_error(&error);
+                        tracing::info!(%delivery, ?disposition, "mailbox receipt: refused");
                         if disposition == MailboxFailureDisposition::TerminalInvalid {
                             return MailboxItemResult::TerminalInvalid;
                         }

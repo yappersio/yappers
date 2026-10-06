@@ -768,14 +768,15 @@ fn persist_prepared_governance_in_write<'write>(
                 .map_err(StoreError::from)?;
         }
     }
-    write
+    let frontier_changed = write
         .open_table(schema::PEER_GOVERNANCE_FRONTIER)
         .map_err(StoreError::from)?
         .insert(
             frontier_key(prepared.local_account, prepared.peer_account).as_slice(),
             prepared.proposed_frontier_bytes.as_slice(),
         )
-        .map_err(StoreError::from)?;
+        .map_err(StoreError::from)?
+        .is_none_or(|previous| previous.value() != prepared.proposed_frontier_bytes.as_slice());
     let manifest_outcome = crate::manifest::apply_checked_trusted_in_write(checked_manifest)?;
     apply_usage_guard(
         write,
@@ -797,16 +798,13 @@ fn persist_prepared_governance_in_write<'write>(
     };
     // R-SYNC-5: only a relationship peer's governance is account-view evidence; a Space
     // member's or a stranger's write leaves the checkpoint current.
-    if outcome == PeerGovernanceDeltaApplyOutcome::Applied
-        && crate::relationship::reservation::peer_reserved_in_write(
+    if outcome == PeerGovernanceDeltaApplyOutcome::Applied || frontier_changed {
+        crate::account_evidence::touch_for_pair_in_write(
             write,
             prepared.local_account,
             prepared.peer_account,
         )
-        .map_err(PeerGovernanceDeltaApplyError::Store)?
-    {
-        crate::account_view::invalidate_in_write(write, prepared.local_account)
-            .map_err(PeerGovernanceDeltaApplyError::Store)?;
+        .map_err(PeerGovernanceDeltaApplyError::Store)?;
     }
     Ok(outcome)
 }

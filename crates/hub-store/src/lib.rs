@@ -6,8 +6,8 @@ extern crate self as hub_store;
 mod accepted_contact_manifest_adoption;
 mod accepted_contact_route;
 mod account_backup;
+mod account_evidence;
 mod account_view;
-mod activity_publication;
 mod activity_retention;
 mod audio_session;
 mod authority_commit;
@@ -28,6 +28,7 @@ mod hub_card;
 mod identity_init;
 mod inbox;
 mod local_diagnostics;
+mod local_packet_activity;
 mod mailbox_receipt_obligation;
 mod mailbox_terminal;
 mod manifest;
@@ -377,13 +378,7 @@ pub use account_view::{
     PreparedActivityRetentionAdmission, PreparedRevokeAccountEvidence,
     UntrustedAccountViewEvidence,
 };
-pub use activity_publication::{
-    ActivityPublicationCursor, ActivityPublicationDirection, ActivityPublicationPage,
-    ActivityPublicationPayload, ActivityPublicationRecord, ActivityPublicationRepository,
-    ActivityPublicationSelector, ActivityPublicationStoreError, ActivityPublicationUsage,
-    MAX_ACTIVITY_PUBLICATION_BYTES_PER_SELECTOR, MAX_ACTIVITY_PUBLICATION_RECORD_BYTES,
-    MAX_ACTIVITY_PUBLICATIONS_PER_SELECTOR,
-};
+
 pub use activity_retention::{
     ActivityRetentionReady, ActivityRetentionRepository, ActivityRetentionStoreError,
 };
@@ -398,4 +393,8 @@ pub use local_diagnostics::{
     LocalDiagnosticRecord, LocalDiagnosticRepository, LocalDiagnosticRoomSyncFailure,
     LocalDiagnosticStoreError, LocalDiagnosticStreamDetail, LocalDiagnosticStreamTransportPath,
     MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT, MAX_RECENT_LOCAL_DIAGNOSTICS,
+};
+pub use local_packet_activity::{
+    MAX_PACKET_ACTIVITY_PAGE, MAX_PACKET_ACTIVITY_ROWS, PacketActivityCursor, PacketActivityPage,
+    PacketActivityRecord, PacketActivityRepository, PacketActivityStoreError,
 };

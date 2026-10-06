@@ -1,18 +1,20 @@
 use hub_core::{
     bounded::BoundedBytes,
     codec::{
-        CanonicalWireError, decode_canonical_body, decode_wire_frame, encode_canonical_body,
-        encode_wire_frame,
+        CanonicalWireError, OpaqueExtensions, decode_canonical_body, decode_wire_frame,
+        encode_canonical_body, encode_wire_frame,
     },
     control::{ControlPayload, MailboxCommand, MailboxCommandPayload, PairingBody},
     ids::{AccountId, DeliveryId, DeviceId, ManifestId, PacketId, PairingSessionId},
     limits::CONTROL_PAYLOAD_BYTES,
+    manifest_authority::derive_receipt_authority_subject_id,
     message::MessageType,
-    receipt::{Receipt, ReceiptUnsigned},
+    receipt::{Receipt, ReceiptAuthorDevice, ReceiptUnsigned, ReceiptUnsignedExt},
     wire::{
         Ed25519Signature, MailboxCommandCarrierKind, PairingCarrierKind, ReceiptStatus, WireVersion,
     },
 };
+use serde::{Deserialize, Serialize};
 
 fn receipt(generation: u32, sequence: u64) -> Receipt {
     Receipt {
@@ -30,8 +32,66 @@ fn receipt(generation: u32, sequence: u64) -> Receipt {
             receipt_seq: sequence,
             status: ReceiptStatus::RECEIVED,
             received_at_ms: 1_700_000_000_000,
+            ext: Default::default(),
         },
         device_signature: Ed25519Signature::from_bytes([7; 64]),
+    }
+}
+
+fn authored_receipt() -> Receipt {
+    let mut value = receipt(2, 4);
+    value.unsigned.ext = ReceiptUnsignedExt::owed_to(DeviceId::from_bytes([8; 32]), 3);
+    value
+}
+
+/// The receipt fields as every build before the extension region signed them.
+#[derive(Serialize, Deserialize)]
+struct ShippedReceiptUnsigned {
+    version: WireVersion,
+    delivery_id: DeliveryId,
+    delivery_revision: u32,
+    packet_id: PacketId,
+    sender_account: AccountId,
+    receiver_account: AccountId,
+    receiving_device: DeviceId,
+    receiving_device_generation: u32,
+    recipient_manifest_id: ManifestId,
+    receipt_seq: u64,
+    status: ReceiptStatus,
+    received_at_ms: u64,
+}
+
+/// A receipt as every build before the extension region stored it.
+#[derive(Serialize, Deserialize)]
+struct ShippedReceipt {
+    version: WireVersion,
+    unsigned: ShippedReceiptUnsigned,
+    device_signature: Ed25519Signature,
+}
+
+/// A receipt as a reader that knows the region but none of its fields reads it.
+#[derive(Serialize, Deserialize)]
+struct OlderReaderReceipt {
+    version: WireVersion,
+    unsigned: ShippedReceiptUnsigned,
+    device_signature: Ed25519Signature,
+    ext: OpaqueExtensions,
+}
+
+fn shipped_unsigned(value: &ReceiptUnsigned) -> ShippedReceiptUnsigned {
+    ShippedReceiptUnsigned {
+        version: value.version,
+        delivery_id: value.delivery_id,
+        delivery_revision: value.delivery_revision,
+        packet_id: value.packet_id,
+        sender_account: value.sender_account,
+        receiver_account: value.receiver_account,
+        receiving_device: value.receiving_device,
+        receiving_device_generation: value.receiving_device_generation,
+        recipient_manifest_id: value.recipient_manifest_id,
+        receipt_seq: value.receipt_seq,
+        status: value.status,
+        received_at_ms: value.received_at_ms,
     }
 }
 
@@ -89,6 +149,88 @@ fn receipt_rejects_wrong_version_and_zero_sequence_or_generation() {
             Err(CanonicalWireError::InvalidShape { .. })
         ));
     }
+}
+
+#[test]
+fn receipt_without_an_author_keeps_its_stored_bytes_id_and_signed_bytes() {
+    let value = receipt(2, 4);
+    let shipped = ShippedReceipt {
+        version: value.version,
+        unsigned: shipped_unsigned(&value.unsigned),
+        device_signature: value.device_signature,
+    };
+    let stored = postcard::to_allocvec(&shipped).unwrap();
+
+    assert_eq!(encode_canonical_body(&value).unwrap(), stored);
+    assert_eq!(decode_canonical_body::<Receipt>(&stored).unwrap(), value);
+    assert_eq!(
+        encode_canonical_body(&value.unsigned).unwrap(),
+        postcard::to_allocvec(&shipped.unsigned).unwrap()
+    );
+    let decoded = decode_canonical_body::<Receipt>(&stored).unwrap();
+    assert_eq!(
+        derive_receipt_authority_subject_id(&decoded).unwrap(),
+        derive_receipt_authority_subject_id(&value).unwrap()
+    );
+}
+
+#[test]
+fn receipt_naming_its_author_ends_with_the_region_and_round_trips() {
+    let plain = encode_canonical_body(&receipt(2, 4)).unwrap();
+    let value = authored_receipt();
+    let encoded = encode_canonical_body(&value).unwrap();
+
+    assert!(encoded.starts_with(&plain));
+    assert!(encoded.len() > plain.len());
+    let decoded = decode_canonical_body::<Receipt>(&encoded).unwrap();
+    assert_eq!(decoded, value);
+    assert_eq!(
+        decoded.unsigned.ext.author_device,
+        Some(ReceiptAuthorDevice {
+            device_id: DeviceId::from_bytes([8; 32]),
+            device_generation: 3,
+        })
+    );
+    assert_ne!(
+        encode_canonical_body(&value.unsigned).unwrap(),
+        encode_canonical_body(&receipt(2, 4).unsigned).unwrap()
+    );
+    assert_ne!(
+        derive_receipt_authority_subject_id(&value).unwrap(),
+        derive_receipt_authority_subject_id(&receipt(2, 4)).unwrap()
+    );
+    assert_eq!(
+        decode_wire_frame::<Receipt>(&encode_wire_frame(&value).unwrap()).unwrap(),
+        value
+    );
+}
+
+#[test]
+fn older_reader_keeps_the_author_field_and_re_encodes_byte_equal() {
+    let encoded = encode_canonical_body(&authored_receipt()).unwrap();
+    let older: OlderReaderReceipt = postcard::from_bytes(&encoded).unwrap();
+
+    assert_eq!(
+        older
+            .ext
+            .unknown
+            .iter()
+            .map(|(field, _)| field)
+            .collect::<Vec<_>>(),
+        [2]
+    );
+    assert_eq!(postcard::to_allocvec(&older).unwrap(), encoded);
+}
+
+#[test]
+fn receipt_rejects_a_zero_author_generation() {
+    let mut value = receipt(2, 4);
+    value.unsigned.ext = ReceiptUnsignedExt::owed_to(DeviceId::from_bytes([8; 32]), 0);
+
+    assert!(matches!(
+        encode_canonical_body(&value),
+        Err(CanonicalWireError::InvalidShape { .. })
+    ));
 }
 
 #[test]

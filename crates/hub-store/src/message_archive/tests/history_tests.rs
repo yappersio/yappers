@@ -10,6 +10,9 @@ use super::super::{
 };
 use super::*;
 
+/// The sibling device every copied DM of these tests comes from.
+const SIBLING_DEVICE: [u8; 32] = [0x5b; 32];
+
 const SCHEMA_76_TABLES: [redb::TableDefinition<'static, &'static [u8], &'static [u8]>; 7] = [
     schema::MESSAGE_ARCHIVE_TIMELINE,
     schema::MESSAGE_ARCHIVE_LOG,
@@ -92,6 +95,8 @@ fn copy_of<'a>(
     body: &'a [u8],
 ) -> CopiedArchiveMessage<'a> {
     CopiedArchiveMessage {
+        sibling_device_id: DeviceId::from_bytes(SIBLING_DEVICE),
+        sibling_device_generation: 1,
         peer_account_id: peer,
         direction,
         delivery_id: packet.delivery_id,
@@ -421,6 +426,42 @@ fn copied_entry_is_idempotent_and_conflict_fails_closed() {
     assert_eq!(archive.usage(account, peer).unwrap().total_messages, 1);
     drop(store);
     Store::open(Some(directory.path())).unwrap();
+}
+
+#[test]
+fn copied_history_message_writes_a_sibling_row() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(170);
+    let sibling = test_device(171);
+    let account = test_account(170);
+    let peer = test_account(172);
+    let sent_by_sibling = envelope(&sibling, account, peer, LocalMessageDirection::Outgoing, 70);
+    let copy = copy_of(
+        &sent_by_sibling,
+        peer,
+        LocalMessageDirection::Outgoing,
+        b"from my phone",
+    );
+    for marker in [180, 181] {
+        store
+            .message_archive()
+            .admit_copied(&device, account, copy, 2_001, &mut TestEntropy(marker))
+            .unwrap();
+    }
+
+    let page = store.packet_activity().page(account, None, 10).unwrap();
+    assert_eq!(page.records.len(), 1, "a copy admitted again adds no row");
+    let row = &page.records[0];
+    assert_eq!(row.direction, hub_core::wire::ActivityDirection::SENT);
+    assert_eq!(row.author_device_id, DeviceId::from_bytes(SIBLING_DEVICE));
+    assert_ne!(row.author_device_id, device.device_id());
+    assert_eq!(row.peer_account, peer);
+    assert_eq!(row.delivery_id, sent_by_sibling.delivery_id);
+    assert_eq!(row.packet_id, sent_by_sibling.packet_id);
+    assert_eq!(row.created_at_ms, sent_by_sibling.created_at_ms);
+    assert_eq!(row.packet_kind, PacketKind::GENERIC);
+    assert_eq!(store.packet_activity().count(account).unwrap(), 1);
 }
 
 #[test]

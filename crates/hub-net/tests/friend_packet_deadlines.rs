@@ -23,10 +23,11 @@ use hub_crypto::{
 };
 use hub_net::{
     AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND, AuthenticatedTransportPeer,
-    AuthorityExchangePolicy, EndpointConfig, EndpointMode, FrameIoError, FriendPacketClient,
-    FriendPacketClientError, FriendPacketHandler, FriendPacketService, FriendPacketServiceError,
-    HubConnection, HubDialer, HubProtocol, HubProtocolHandler, HubRouterBuilder,
-    PreparedFriendReceipt, read_wire_body, write_wire_body,
+    AuthorityExchangePolicy, ConnectionPool, EndpointConfig, EndpointMode, FrameIoError,
+    FriendPacketClient, FriendPacketClientError, FriendPacketHandler, FriendPacketService,
+    FriendPacketServiceError, HubConnection, HubConnectionEvent, HubConnectionEvents, HubDialer,
+    HubProtocol, HubProtocolHandler, HubRouterBuilder, PreparedFriendReceipt, read_wire_body,
+    write_wire_body,
 };
 use iroh::{SecretKey, protocol::AcceptError};
 
@@ -179,6 +180,7 @@ fn receipt(packet: &FriendPacketBody, receiver: &AccountFixture) -> Receipt {
             receipt_seq: 1,
             status: ReceiptStatus::RECEIVED,
             received_at_ms: 2_000,
+            ext: Default::default(),
         })
         .unwrap()
 }
@@ -569,6 +571,96 @@ async fn small_inline_friend_packet_behavior_is_unchanged() {
             .count(),
         1
     );
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+/// How many connections `receiver` saw dialed so far.
+fn dialed_connections(
+    receiver: &mut tokio::sync::broadcast::Receiver<HubConnectionEvent>,
+) -> usize {
+    let mut count = 0;
+    while let Ok(event) = receiver.try_recv() {
+        if matches!(event, HubConnectionEvent::ConnectionEstablished { .. }) {
+            count += 1;
+        }
+    }
+    count
+}
+
+#[tokio::test]
+async fn consecutive_packets_to_one_device_share_one_connection() {
+    let sender = AccountFixture::new(95);
+    let receiver = AccountFixture::new(96);
+    let (packet, packet_plan) = packet_body(&sender, &receiver, true);
+    let (response_body, _) = receipt_body(&packet, &receiver, true);
+    let (server, client) = endpoints(97, 98).await;
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::FriendPacket,
+            FriendPacketHandler::new(FixedPacketService::new(&response_body, &receiver, true)),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let events = HubConnectionEvents::new();
+    let mut dialed = events.subscribe();
+    let connections = ConnectionPool::default();
+    let first = FriendPacketClient::with_connection_events(events.clone())
+        .with_connection_pool(connections.clone());
+    // A second client handed the same pool, as each delivery attempt is.
+    let second = FriendPacketClient::with_connection_events(events)
+        .with_connection_pool(connections.clone());
+
+    for client_handle in [&first, &first, &second] {
+        let received = client_handle
+            .send(&client, router.endpoint().addr(), &packet, &packet_plan)
+            .await
+            .unwrap();
+        assert_eq!(received.body, response_body);
+    }
+    assert_eq!(dialed_connections(&mut dialed), 1);
+    assert_eq!(connections.len(), 1);
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn pooled_friend_packet_connection_closes_after_its_quiet_period() {
+    let sender = AccountFixture::new(99);
+    let receiver = AccountFixture::new(100);
+    let (packet, packet_plan) = packet_body(&sender, &receiver, true);
+    let (response_body, _) = receipt_body(&packet, &receiver, true);
+    let (server, client) = endpoints(101, 102).await;
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::FriendPacket,
+            FriendPacketHandler::new(FixedPacketService::new(&response_body, &receiver, true)),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let events = HubConnectionEvents::new();
+    let mut dialed = events.subscribe();
+    let quiet_period = Duration::from_millis(200);
+    let connections = ConnectionPool::with_max_idle(quiet_period);
+    let sender_client = FriendPacketClient::with_connection_events(events)
+        .with_connection_pool(connections.clone());
+
+    sender_client
+        .send(&client, router.endpoint().addr(), &packet, &packet_plan)
+        .await
+        .unwrap();
+    assert_eq!(connections.len(), 1);
+    tokio::time::sleep(quiet_period * 4).await;
+    assert!(connections.is_empty());
+
+    // The next packet dials again.
+    sender_client
+        .send(&client, router.endpoint().addr(), &packet, &packet_plan)
+        .await
+        .unwrap();
+    assert_eq!(dialed_connections(&mut dialed), 2);
     client.close().await;
     router.shutdown().await.unwrap();
 }

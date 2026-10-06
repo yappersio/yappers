@@ -4,6 +4,9 @@ use redb::{ReadableDatabase, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema, source_log};
 
+/// Schema 81 (P-ACCOUNT-LOG AL1, AL2): each account's account-view evidence revision replaces
+/// the validated evidence token, and the local packet-activity index replaces the activity
+/// publication queue, filled from the stored outbox deliveries and inbox receipts.
 /// Schema 80 (R-FRIEND-5, R-STORE-5): every queued activity publication carries its insertion
 /// order, and each device selector a usage row and an order index, so the queue is counted
 /// without a scan and drops its oldest record when full.
@@ -15,7 +18,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema, source_log};
 /// added its timeline, DM history log, sibling cursors, edit overlays, tombstones and pending
 /// edits and deletes. All migrate in place (`MIGRATIONS`). A store at any version without a
 /// migration step to the current one is refused, never reset.
-pub const CURRENT_SCHEMA_VERSION: u64 = 80;
+pub const CURRENT_SCHEMA_VERSION: u64 = 81;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -23,10 +26,18 @@ struct Migration {
     from: u64,
     /// Tables the step creates; the store at `from` holds none of them.
     added_tables: &'static [&'static str],
+    /// Tables the step deletes after `apply`; the store at `from + 1` holds none of them.
+    removed_tables: &'static [&'static str],
     apply: fn(&redb::WriteTransaction) -> StoreResult<()>,
 }
 
-static MIGRATIONS: [Migration; 5] = [
+/// Two of the activity publication queue's tables, which schema 80 added and schema 81 removed.
+const ACTIVITY_PUBLICATION_USAGE: redb::TableDefinition<&[u8], &[u8]> =
+    redb::TableDefinition::new("activity_publication_usage");
+const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
+    redb::TableDefinition::new("activity_publication_order");
+
+static MIGRATIONS: [Migration; 6] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -38,6 +49,7 @@ static MIGRATIONS: [Migration; 5] = [
             "message_archive_tombstones",
             "message_archive_pending",
         ],
+        removed_tables: &[],
         apply: crate::message_archive::migrate_to_76_in_write,
     },
     Migration {
@@ -47,26 +59,56 @@ static MIGRATIONS: [Migration; 5] = [
             "message_archive_own_floors",
             "message_archive_quarantine",
         ],
+        removed_tables: &[],
         apply: crate::message_archive::migrate_to_77_in_write,
     },
     Migration {
         from: 77,
         added_tables: &["outbox_terminal_index"],
+        removed_tables: &[],
         apply: crate::outbox::migrate_to_78_in_write,
     },
     // Every existing pair starts with no tick, which counts as the oldest.
     Migration {
         from: 78,
         added_tables: &["peer_governance_room_recency"],
+        removed_tables: &[],
         apply: |write| {
             write.open_table(schema::PEER_GOVERNANCE_ROOM_RECENCY)?;
             Ok(())
         },
     },
+    // The queue these tables indexed is dropped by the next step, so they start empty.
     Migration {
         from: 79,
         added_tables: &["activity_publication_usage", "activity_publication_order"],
-        apply: crate::activity_publication::migrate_to_80_in_write,
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(ACTIVITY_PUBLICATION_USAGE)?;
+            write.open_table(ACTIVITY_PUBLICATION_ORDER)?;
+            Ok(())
+        },
+    },
+    // Stored checkpoints are derived and were current by a token schema 81 no longer keeps, so
+    // they go and the first read of each view rebuilds it once; every revision starts at zero.
+    // The queued activity publications lose nothing: their facts are the outbox and inbox rows
+    // the index is filled from, and the signed activity operations stay where they are.
+    Migration {
+        from: 80,
+        added_tables: &["account_evidence_revision", "local_packet_activity"],
+        removed_tables: &[
+            "account_view_validated_evidence",
+            "activity_publications",
+            "activity_publication_usage",
+            "activity_publication_order",
+        ],
+        apply: |write| {
+            write
+                .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?
+                .retain(|_, _| false)?;
+            write.open_table(schema::ACCOUNT_EVIDENCE_REVISION)?;
+            crate::local_packet_activity::backfill_in_write(write)
+        },
     },
 ];
 
@@ -82,13 +124,20 @@ pub(crate) fn fail_next_migration() {
 }
 
 /// Rewrites a store written by today's code into the shape of schema `version` for a migration
-/// test: deletes every table the steps from `version` on add, and stores `version`.
+/// test: undoes the steps from `version` on, newest first, recreating (empty) every table one
+/// removed and deleting every table one added, and stores `version`.
 #[cfg(test)]
 pub(crate) fn rewind_in_write(write: &redb::WriteTransaction, version: u64) {
     for migration in MIGRATIONS
         .iter()
+        .rev()
         .filter(|migration| migration.from >= version)
     {
+        for name in migration.removed_tables {
+            write
+                .open_table(redb::TableDefinition::<&[u8], &[u8]>::new(name))
+                .unwrap();
+        }
         for name in migration.added_tables {
             assert!(
                 write
@@ -197,9 +246,8 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::LOCAL_DIAGNOSTIC_ALLOCATORS)?;
     write.open_table(schema::PROFILE_CACHE)?;
     write.open_table(schema::PROFILE_SEARCH_INDEX)?;
-    write.open_table(schema::ACTIVITY_PUBLICATIONS)?;
-    write.open_table(schema::ACTIVITY_PUBLICATION_USAGE)?;
-    write.open_table(schema::ACTIVITY_PUBLICATION_ORDER)?;
+    write.open_table(schema::LOCAL_PACKET_ACTIVITY)?;
+    write.open_table(schema::ACCOUNT_EVIDENCE_REVISION)?;
     write.open_table(schema::DEVICE_ROUTES)?;
     write.open_table(schema::HUB_CARDS)?;
     write.open_table(schema::LOCAL_MAILBOX_ROUTES)?;
@@ -306,6 +354,9 @@ fn migrate(database: &redb::Database) -> StoreResult<()> {
         write.set_two_phase_commit(true);
         write.set_quick_repair(true);
         (migration.apply)(&write)?;
+        for name in migration.removed_tables {
+            write.delete_table(redb::TableDefinition::<&[u8], &[u8]>::new(name))?;
+        }
         write
             .open_table(schema::META)?
             .insert(schema::SCHEMA_VERSION_KEY, migration.from + 1)?;
@@ -346,17 +397,25 @@ fn pending_migration(database: &redb::Database) -> StoreResult<Option<&'static M
     Ok((found == tables_before(index)).then_some(&MIGRATIONS[index]))
 }
 
-/// The table set of the schema the step at `index` upgrades.
+/// The table set of the schema the step at `index` upgrades: today's, with the steps from
+/// `index` on undone, newest first.
 fn tables_before(index: usize) -> BTreeSet<String> {
-    let added = MIGRATIONS[index..]
-        .iter()
-        .flat_map(|migration| migration.added_tables.iter().copied())
-        .collect::<BTreeSet<_>>();
-    schema::TABLE_NAMES
+    let mut tables = schema::TABLE_NAMES
         .into_iter()
-        .filter(|name| !added.contains(name))
         .map(str::to_owned)
-        .collect()
+        .collect::<BTreeSet<_>>();
+    for migration in MIGRATIONS[index..].iter().rev() {
+        tables.extend(
+            migration
+                .removed_tables
+                .iter()
+                .map(|name| (*name).to_owned()),
+        );
+        for name in migration.added_tables {
+            tables.remove(*name);
+        }
+    }
+    tables
 }
 
 /// Writes the directory usage rows of a fresh store. An existing store's rows are checked by

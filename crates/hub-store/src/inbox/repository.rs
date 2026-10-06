@@ -461,16 +461,30 @@ pub(crate) fn forget_refused_delivery_in_write(
     )?;
     store_usage_in_write(write, usage)?;
     forget_replay_in_write(write, envelope)?;
-    crate::activity_publication::remove_incoming_in_write(
-        write,
-        crate::ActivityPublicationSelector {
-            account_id: record.receipt.unsigned.receiver_account,
-            device_id: record.receipt.unsigned.receiving_device,
-            device_generation: record.receipt.unsigned.receiving_device_generation,
-        },
-        envelope,
-    )?;
+    crate::local_packet_activity::remove_received_in_write(write, envelope, &record.receipt)?;
     Ok(())
+}
+
+/// Schema 81 (P-ACCOUNT-LOG AL2): the packet-activity row of every stored received packet, at
+/// its receipt's time. A record that does not decode is left out.
+pub(crate) fn packet_activity_backfill_in_write(
+    write: &WriteTransaction,
+) -> crate::StoreResult<Vec<crate::PacketActivityRecord>> {
+    let inbox = write.open_table(schema::INBOX)?;
+    let mut records = Vec::new();
+    for entry in inbox.iter()? {
+        let (key, value) = entry?;
+        if key.value().first() != Some(&PACKET_KEY_PREFIX) {
+            continue;
+        }
+        let Ok(record) = decode_inbox_record(value.value()) else {
+            continue;
+        };
+        if let Ok(row) = crate::PacketActivityRecord::received(&record.envelope, &record.receipt) {
+            records.push(row);
+        }
+    }
+    Ok(records)
 }
 
 pub(crate) fn require_sender_authority_guard(
@@ -1828,15 +1842,9 @@ impl<'store> InboxRepository<'store> {
         persist_preaccounted_new_receipt_bytes(write, envelope.packet_id, &encoded_receipt)?;
         persist_receipt_sequence(write, receiver, receipt_seq)?;
         store_usage_in_write(write, usage)?;
-        crate::activity_publication::insert_incoming_in_write(
+        crate::local_packet_activity::insert_in_write(
             write,
-            crate::ActivityPublicationSelector {
-                account_id: receiver.account_id,
-                device_id: receiver.device_id,
-                device_generation: receiver.device_generation,
-            },
-            envelope,
-            &receipt,
+            &crate::PacketActivityRecord::received(envelope, &receipt)?,
         )?;
         apply_effect(write, kind, prepared_effect)?;
         Ok(InboxReceiveOutcome { receipt, kind })
@@ -2474,8 +2482,7 @@ pub enum InboxStoreError {
     Crypto(#[from] CryptoError),
     #[error(transparent)]
     Relationship(#[from] crate::RelationshipStoreError),
-    #[error(transparent)]
-    ActivityPublication(#[from] crate::ActivityPublicationStoreError),
+
     #[error(transparent)]
     ContentTransfer(#[from] crate::ContentTransferStoreError),
     #[error(transparent)]

@@ -562,6 +562,7 @@ impl RealPair {
                 receipt_seq: context.receipt_seq,
                 status: ReceiptStatus::RECEIVED,
                 received_at_ms: 2_000 + context.receipt_seq,
+                ext: Default::default(),
             })
             .unwrap();
         verify_receipt_for_manifest(&receipt, &self.local.manifest).unwrap()

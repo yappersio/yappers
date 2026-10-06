@@ -1,4 +1,5 @@
 mod artifact_authority;
+mod connection_pool;
 mod device_catalog;
 mod friend_packet;
 mod friend_request;
@@ -9,6 +10,7 @@ mod pairing_dispatch;
 mod pairing_recovery;
 mod peer_governance;
 
+pub use connection_pool::ConnectionPool;
 pub use device_catalog::{
     DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler, DeviceCatalogService,
     DeviceCatalogServiceError, MAX_DEVICE_CATALOG_RESPONSE_BYTES,
