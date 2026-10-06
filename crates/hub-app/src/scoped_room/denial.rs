@@ -60,6 +60,13 @@
 //! Everything commits in one batch, so this device never holds a revocation
 //! without the records and rotations it wrote for it.
 //!
+//! A role loss that takes only bits no channel judges -- kick, ban, unban,
+//! invite, role and Space management, voice -- from a role no access grant
+//! names reaches no channel (P-SPACE-AUTHZ slice AZ1), so its batch carries
+//! no record. A batch of more than [`MAX_LOSS_BATCH_OPERATIONS`] operations
+//! is refused before anything is signed past the revocations, as
+//! [`ScopedRoomError::LossBatchTooLarge`] (P-SPACE-AUTHZ decision D5).
+//!
 //! # Channels the author cannot see
 //!
 //! A device sees a channel only while its account holds access to it, so a
@@ -181,6 +188,38 @@ use crate::StateInvalidationScope;
 /// membership incarnation -- so iterating it yields a canonical list.
 type ChainHeads = BTreeMap<(Option<RoomOperationId>, DeviceId, u32), (u64, RoomOperationId)>;
 type ChannelStateAndLanes = (Arc<GovernanceState>, BTreeSet<(AccountId, RoomOperationId)>);
+
+/// The most operations one loss batch commits (P-SPACE-AUTHZ decision D5):
+/// half of what one admission takes, so a role change that needs more --
+/// records for hundreds of holders in many channels -- is refused up front
+/// rather than failing its commit after holding the room's lock for seconds.
+pub(super) const MAX_LOSS_BATCH_OPERATIONS: usize = 5_000;
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: a bound this thread's loss batches use in place of
+    /// [`MAX_LOSS_BATCH_OPERATIONS`], so a test reaches it with a few records.
+    pub(super) static LOSS_BATCH_LIMIT: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The most operations a loss batch commits: [`MAX_LOSS_BATCH_OPERATIONS`],
+/// or a test's own bound.
+fn loss_batch_limit() -> usize {
+    #[cfg(test)]
+    if let Some(limit) = LOSS_BATCH_LIMIT.with(std::cell::Cell::get) {
+        return limit;
+    }
+    MAX_LOSS_BATCH_OPERATIONS
+}
+
+/// [`ScopedRoomError::LossBatchTooLarge`] for `room_id`.
+fn loss_batch_too_large(room_id: RoomId) -> ScopedRoomError {
+    ScopedRoomError::LossBatchTooLarge {
+        room_id,
+        limit: loss_batch_limit(),
+    }
+}
 
 impl ScopedRoomUseCases {
     /// Kicks `subject_account_id` (`GRANT_REVOKED` of its current membership
@@ -628,6 +667,9 @@ impl ScopedRoomUseCases {
     /// a deleted Space authors the leave alone (ADR 0055 plan slice S41c):
     /// nothing is written or read there again. `invalidations` are the
     /// revocations' own; each channel a record changes is woken beside them.
+    /// A batch of more than [`MAX_LOSS_BATCH_OPERATIONS`] operations is
+    /// refused with [`ScopedRoomError::LossBatchTooLarge`] and commits
+    /// nothing (P-SPACE-AUTHZ decision D5).
     pub(super) fn author_loss_batch(
         &self,
         device: &DeviceKeyBundle,
@@ -652,36 +694,51 @@ impl ScopedRoomUseCases {
             None => projection::known_channel_ids(store, room_id)?,
         };
         let before = governance::state_before_authored(&self.app, room_id)?;
+        // ADR 0055 plan slice S41c: a deleted channel, and every channel of a
+        // deleted Space, is owed no record and no rotation.
+        let seen: Vec<RoomChannelId> = channel_ids
+            .into_iter()
+            .filter(|channel_id| {
+                !before.is_archived()
+                    && !before.is_channel_archived(*channel_id)
+                    && before.channel_lane_basis(*channel_id, account_id).is_some()
+            })
+            .collect();
+        // P-SPACE-AUTHZ decision D5: a batch past the bound is refused before
+        // any record is signed, counted from the records the channels wait on.
+        let mut planned = revocations.len();
+        for channel_id in &seen {
+            let (state, lanes) = self.fetch_loss_state(room_id, *channel_id)?;
+            planned += state
+                .unrecorded_losses_among(*channel_id, &lanes)
+                .iter()
+                .filter(|(revocation_id, _)| revocation_ids.contains(revocation_id))
+                .count();
+            if planned > loss_batch_limit() {
+                return Err(loss_batch_too_large(room_id));
+            }
+        }
         // Every operation of the batch so far, revocations first: what each
         // record and rotation is signed after (`governance::sign`'s batch).
         let mut context = revocations;
         let mut rotated_keys = Vec::new();
-        for channel_id in channel_ids {
-            // ADR 0055 plan slice S41c: a deleted channel, and every channel
-            // of a deleted Space, is owed no record and no rotation.
-            if before.is_archived() || before.is_channel_archived(channel_id) {
-                continue;
-            }
-            let sees_channel = before.channel_lane_basis(channel_id, account_id).is_some();
-            if sees_channel {
-                let records = self.author_loss_records(
-                    device,
-                    &author,
+        for channel_id in seen {
+            let records = self.author_loss_records(
+                device,
+                &author,
+                channel_id,
+                Some(&revocation_ids),
+                &context,
+                now_ms,
+            )?;
+            if !records.is_empty() {
+                context.extend(records);
+                invalidations.push(StateInvalidationScope::SpaceChannel {
+                    room_id,
                     channel_id,
-                    Some(&revocation_ids),
-                    &context,
-                    now_ms,
-                )?;
-                if !records.is_empty() {
-                    context.extend(records);
-                    invalidations.push(StateInvalidationScope::SpaceChannel {
-                        room_id,
-                        channel_id,
-                    });
-                }
+                });
             }
             if rotate
-                && sees_channel
                 && let Some(epoch) = self.rotate_exposed_channel(
                     device, &author, room_id, channel_id, &context, now_ms,
                 )?
@@ -689,6 +746,11 @@ impl ScopedRoomUseCases {
                 context.extend(epoch.operations);
                 rotated_keys.push((epoch.epoch_id, epoch.epoch_key));
             }
+        }
+        // The rotations are not counted ahead; a batch they take past the
+        // bound is refused as well, the room's lock dropping what it signed.
+        if context.len() > loss_batch_limit() {
+            return Err(loss_batch_too_large(room_id));
         }
 
         let mut authorities = BTreeMap::new();

@@ -1724,6 +1724,7 @@ mod tests {
             ScopedErrorKind::AttachmentPreviewTooLarge.code(),
             ScopedErrorKind::ReplyTargetOutsideChannel.code(),
             ScopedErrorKind::WordFilterBlocked.code(),
+            ScopedErrorKind::ChangeTooLarge.code(),
             ScopedErrorKind::Internal.code(),
         ];
         for code in codes {

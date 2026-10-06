@@ -44,7 +44,7 @@ use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocal
 use super::{
     ScopedChannelNeighbors, ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest,
     ScopedRoleLook, ScopedRoleSummary, ScopedRoomError, ScopedSpaceMember, ScopedSpaceSummary,
-    authoring, governance,
+    authoring, denial::LOSS_BATCH_LIMIT, governance,
 };
 
 /// One locally created account plus its data directory, closed over its own
@@ -290,6 +290,19 @@ fn space_operation_count(account: &TestAccount, room_id: RoomId) -> usize {
     authoring::fetch_scope_operations(account.app.store(), authoring::space_scope(room_id))
         .expect("read the Space scope")
         .len()
+}
+
+fn channel_operation_count(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> usize {
+    authoring::fetch_scope_operations(
+        account.app.store(),
+        authoring::channel_scope(room_id, channel_id),
+    )
+    .expect("read the channel scope")
+    .len()
 }
 
 /// `subject`'s writer lane in `channel_id`, under the membership
@@ -1802,7 +1815,8 @@ fn unassigning_a_role_names_every_assignment_in_force_in_one_batch() {
 }
 
 // ADR 0055 plan slice S34a: every role and Admin loss reaches a channel
-// through a record there.
+// through a record there -- since P-SPACE-AUTHZ slice AZ1, every one taking a
+// bit a channel judges or access a role grant gives.
 
 /// Defines role `name` giving `permissions` as `owner`, assigns it to
 /// `holder` and imports the Space scope into every one of `members`. Returns
@@ -2017,6 +2031,195 @@ fn removing_an_admin_records_it_in_every_channel_the_owner_sees() {
         channel_contents(&owner, room_id, general),
         vec![available("hello")]
     );
+}
+
+/// P-SPACE-AUTHZ slice AZ1: a role loss that takes only bits no channel
+/// judges -- kick, ban, unban, invite, role and Space management -- from a
+/// role no access grant names writes no record in any channel, though its
+/// holder holds a chain there: a reduction and then the role's deletion are
+/// each the revocation alone, and the holder's message stays shown.
+#[test]
+fn a_loss_of_bits_no_channel_judges_writes_no_channel_record() {
+    let owner = TestAccount::create("az1-space-owner");
+    let bob = TestAccount::create("az1-space-bob");
+    let bob_account = bob.account_id();
+    let (room_id, general) = room_with_members(&owner, &[&bob], 1_000);
+    let space_bits = RoomPermissions::KICK
+        .union(RoomPermissions::BAN)
+        .union(RoomPermissions::UNBAN)
+        .union(RoomPermissions::INVITE)
+        .union(RoomPermissions::MANAGE_ROLES)
+        .union(RoomPermissions::MANAGE_SPACE);
+    let moderators = make_role_holder(
+        &owner,
+        &bob,
+        &[&bob],
+        room_id,
+        "Moderators",
+        space_bits,
+        1_200,
+    );
+    send(&bob, room_id, general, "hello", 2_000);
+    import_scope(
+        &bob,
+        &owner,
+        room_id,
+        lane_of(&bob, room_id, general, bob_account),
+    );
+    let channel_operations = channel_operation_count(&owner, room_id, general);
+
+    let owner_rooms = owner.app.scoped_rooms();
+    let reduction = owner_rooms
+        .update_role(
+            owner.device(),
+            room_id,
+            moderators,
+            "Moderators",
+            RoomPermissions::KICK,
+            Default::default(),
+            3_000,
+        )
+        .expect("the owner drops every bit but kick");
+    let deletion = owner_rooms
+        .delete_role(owner.device(), room_id, moderators, 3_100)
+        .expect("the owner deletes the role");
+
+    let state = space_state(&owner, room_id);
+    for loss in [reduction, deletion] {
+        assert!(state.is_effective(loss));
+        assert!(
+            state
+                .revocation_record(loss, general, bob_account)
+                .is_none(),
+            "a loss no channel judges is recorded nowhere"
+        );
+    }
+    assert!(unrecorded_losses(&owner, room_id, general).is_empty());
+    assert_eq!(
+        channel_operation_count(&owner, room_id, general),
+        channel_operations,
+        "neither batch wrote anything in the channel"
+    );
+    assert_eq!(
+        channel_contents(&owner, room_id, general),
+        vec![available("hello")]
+    );
+}
+
+/// P-SPACE-AUTHZ slice AZ1: a reduction that drops a bit a channel judges --
+/// here `manage_channels` -- still carries its record in every channel the
+/// holder holds a chain in, beside the bits no channel judges it also drops.
+#[test]
+fn a_reduction_of_a_bit_a_channel_judges_still_records_it() {
+    let owner = TestAccount::create("az1-channel-owner");
+    let bob = TestAccount::create("az1-channel-bob");
+    let bob_account = bob.account_id();
+    let (room_id, general) = room_with_members(&owner, &[&bob], 1_000);
+    let crew = make_role_holder(
+        &owner,
+        &bob,
+        &[&bob],
+        room_id,
+        "Channel crew",
+        RoomPermissions::MANAGE_CHANNELS.union(RoomPermissions::BAN),
+        1_200,
+    );
+
+    let reduction = owner
+        .app
+        .scoped_rooms()
+        .update_role(
+            owner.device(),
+            room_id,
+            crew,
+            "Channel crew",
+            RoomPermissions::NONE,
+            Default::default(),
+            3_000,
+        )
+        .expect("the owner drops both bits");
+    let state = space_state(&owner, room_id);
+    assert!(state.is_effective(reduction));
+    assert!(
+        state
+            .revocation_record(reduction, general, bob_account)
+            .is_some(),
+        "the reduction's batch records it where bob holds a chain"
+    );
+    assert!(unrecorded_losses(&owner, room_id, general).is_empty());
+}
+
+/// P-SPACE-AUTHZ decision D5: a loss batch past its bound -- here a test
+/// bound of two operations, against a revocation and its record in two
+/// channels -- is refused with a typed error before anything is committed:
+/// the role keeps its bit and no scope gains an operation. With the bound
+/// lifted the same change commits.
+#[test]
+fn a_loss_batch_past_its_bound_is_refused_and_writes_nothing() {
+    let owner = TestAccount::create("az1-bound-owner");
+    let bob = TestAccount::create("az1-bound-bob");
+    let bob_account = bob.account_id();
+    let (room_id, general) = room_with_members(&owner, &[&bob], 1_000);
+    let random = channel_for(&owner, &[&bob], room_id, "random", 1_100);
+    let crew = make_role_holder(
+        &owner,
+        &bob,
+        &[&bob],
+        room_id,
+        "Channel crew",
+        RoomPermissions::MANAGE_CHANNELS,
+        1_200,
+    );
+    let space_operations = space_operation_count(&owner, room_id);
+    let general_operations = channel_operation_count(&owner, room_id, general);
+    let random_operations = channel_operation_count(&owner, room_id, random);
+    let reduce = |at_ms: u64| {
+        owner.app.scoped_rooms().update_role(
+            owner.device(),
+            room_id,
+            crew,
+            "Channel crew",
+            RoomPermissions::NONE,
+            Default::default(),
+            at_ms,
+        )
+    };
+
+    LOSS_BATCH_LIMIT.with(|limit| limit.set(Some(2)));
+    let refused = reduce(3_000);
+    LOSS_BATCH_LIMIT.with(|limit| limit.set(None));
+    assert!(
+        matches!(
+            refused,
+            Err(ScopedRoomError::LossBatchTooLarge { room_id: refused_room, limit: 2 })
+                if refused_room == room_id
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(space_operation_count(&owner, room_id), space_operations);
+    assert_eq!(
+        channel_operation_count(&owner, room_id, general),
+        general_operations
+    );
+    assert_eq!(
+        channel_operation_count(&owner, room_id, random),
+        random_operations
+    );
+    let held = space_state(&owner, room_id)
+        .permission_of(bob_account)
+        .expect("bob is a member");
+    assert!(held.contains(RoomPermissions::MANAGE_CHANNELS));
+
+    let reduction = reduce(3_100).expect("within the bound the reduction commits");
+    let state = space_state(&owner, room_id);
+    assert!(state.is_effective(reduction));
+    for channel_id in [general, random] {
+        assert!(
+            state
+                .revocation_record(reduction, channel_id, bob_account)
+                .is_some()
+        );
+    }
 }
 
 /// A role loss whose author could not see a channel is completed there by

@@ -38,6 +38,19 @@ use crate::{AccessLevel, ScopedRejectReason};
 /// A judgment, or the verdict that ends it early.
 type Judged<T> = Result<T, GovernanceVerdict>;
 
+/// Every bit stored channel content or a channel-scope record is judged by
+/// (P-SPACE-AUTHZ slice AZ1): reading and writing a channel, reacting,
+/// deleting others' messages and pinning, managing channels, and approving a
+/// held message. Kicks, bans, unbans, invites and role and Space management
+/// are judged in the Space scope, and voice against current standing, so a
+/// loss of those bits alone reaches no channel ([`Ctx::loss_reaches_channels`]).
+pub(super) const CHANNEL_JUDGED: RoomPermissions = RoomPermissions::VIEW_CHANNEL
+    .union(RoomPermissions::SEND_MESSAGE)
+    .union(RoomPermissions::ADD_REACTIONS)
+    .union(RoomPermissions::DELETE_OTHERS_MESSAGES)
+    .union(RoomPermissions::MANAGE_CHANNELS)
+    .union(RoomPermissions::MODERATE_MESSAGES);
+
 fn reject(reason: ScopedRejectReason) -> GovernanceVerdict {
     GovernanceVerdict::Reject(GovernanceRejectReason::Rule(reason))
 }
@@ -795,6 +808,29 @@ impl<'a> Ctx<'a> {
             .map(|write| self.mask_of(*write))
             .reduce(RoomPermissions::intersection)
             .unwrap_or(RoomPermissions::NONE)
+    }
+
+    /// Whether a role or Admin loss taking `bits` from a grant of `role` --
+    /// `None` for an Admin appointment -- can change how anything in a
+    /// channel stands (P-SPACE-AUTHZ slice AZ1): an Admin loss always, a role
+    /// loss when `access_roles`, every role an access grant names, holds the
+    /// role, or when it takes a bit of [`CHANNEL_JUDGED`] the role ever gave.
+    /// Any other role loss is judged in the Space scope alone, and no channel
+    /// waits on a record of it.
+    pub(super) fn loss_reaches_channels(
+        &self,
+        role: Option<RoomOperationId>,
+        bits: RoomPermissions,
+        access_roles: &BTreeSet<RoomOperationId>,
+    ) -> bool {
+        let Some(role) = role else {
+            return true;
+        };
+        access_roles.contains(&role)
+            || bits
+                .intersection(self.role_had(role))
+                .intersection(CHANNEL_JUDGED)
+                != RoomPermissions::NONE
     }
 
     /// Every bit the role's effective writes ever gave.

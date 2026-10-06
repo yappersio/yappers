@@ -897,6 +897,14 @@ pub enum ScopedRoomError {
     /// beside leaving it (`channel_settings::require_live_space`).
     #[error("room {room_id:?} is deleted")]
     SpaceArchived { room_id: RoomId },
+    /// P-SPACE-AUTHZ decision D5: a role, Admin or denial change whose loss
+    /// batch -- the revocation with its record in every channel waiting on
+    /// it -- would pass `limit` operations
+    /// (`denial::MAX_LOSS_BATCH_OPERATIONS`). Refused before anything is
+    /// committed; such a change becomes one record with the anchored
+    /// authorization of P-SPACE-AUTHZ.
+    #[error("room {room_id:?}: the change needs a loss batch of more than {limit} operations")]
+    LossBatchTooLarge { room_id: RoomId, limit: usize },
     /// ADR 0055 plan slice S37c: the local account's view, which the Space
     /// directory is read from, could not be read or folded
     /// (`space_directory::ScopedRoomUseCases::space_directory`).

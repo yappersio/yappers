@@ -1019,9 +1019,23 @@ impl GovernanceState {
     /// owner's, which reads every channel whatever a grant says -- a device
     /// loss every incarnation of its account, and a transfer of the
     /// Space's ownership the incarnation it was owned under (plan slice
-    /// S38).
+    /// S38). A role loss that takes no bit any channel judges, from a role
+    /// no access grant names, takes nothing in a channel and is left out
+    /// (P-SPACE-AUTHZ slice AZ1, [`Ctx::loss_reaches_channels`]): no channel
+    /// waits on a record of it.
     fn add_takes(&mut self, ctx: &Ctx<'_>, chain: &[NodeId]) {
         let graph = ctx.graph();
+        let grants_by_channel = self.live_grants_all(ctx);
+        // A role an access grant names, revoked or not, gives its holders
+        // access its loss takes.
+        let access_roles: BTreeSet<RoomOperationId> = grants_by_channel
+            .values()
+            .flatten()
+            .filter_map(|(_, grantee)| match grantee {
+                RoomChannelAccessGrantee::Role { role_id } => Some(*role_id),
+                _ => None,
+            })
+            .collect();
         let mut takes: BTreeMap<RoomOperationId, Takes> = BTreeMap::new();
         let mut take = |loss: NodeId, account: AccountId, incarnation: RoomOperationId| {
             takes
@@ -1062,8 +1076,10 @@ impl GovernanceState {
                     };
                     let reductions = role.map(|role| ctx.reductions(role)).unwrap_or_default();
                     let losses = ctx.grant_losses(grant, role, *account, incarnation, reductions);
-                    for (loss, _, _) in losses {
-                        take(loss, *account, *incarnation_id);
+                    for (loss, bits, _) in losses {
+                        if ctx.loss_reaches_channels(role, bits, &access_roles) {
+                            take(loss, *account, *incarnation_id);
+                        }
                     }
                 }
                 for loss in ctx.bucket(Watch::DevicesOf(*account)) {
@@ -1080,7 +1096,7 @@ impl GovernanceState {
                 take(pair[1], account, membership);
             }
         }
-        for (channel, grants) in &self.live_grants_all(ctx) {
+        for (channel, grants) in &grants_by_channel {
             for (grant, grantee) in grants {
                 let revocations = ctx.access_revocations(*channel, *grant);
                 if revocations.is_empty() {

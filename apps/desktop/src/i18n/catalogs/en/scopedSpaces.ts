@@ -574,6 +574,8 @@ export const scopedSpacesMessages = {
         return "This device's microphones and speakers can't be listed right now. Check that one is connected, then try again.";
       case "scoped_word_filter_blocked":
         return "This Space's word filter blocks that message. Change the words and send it again.";
+      case "scoped_change_too_large":
+        return "This change affects too many members for now. It will be possible after an update.";
       case "scoped_internal":
         return "Something went wrong on this device.";
       // A leave or a deletion that could not end the call this device holds in the Space first.

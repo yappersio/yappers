@@ -550,6 +550,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Bu cihazın mikrofonları ve hoparlörleri şu anda listelenemiyor. Birinin bağlı olduğunu kontrol et, sonra yeniden dene.";
       case "scoped_word_filter_blocked":
         return "Bu Space'in kelime filtresi o mesajı engelliyor. Kelimeleri değiştirip tekrar gönder.";
+      case "scoped_change_too_large":
+        return "Bu değişiklik şimdilik çok fazla üyeyi etkiliyor. Bir güncellemeden sonra yapılabilecek.";
       case "scoped_internal":
         return "Bu cihazda bir şeyler ters gitti.";
       case "call_not_ended":

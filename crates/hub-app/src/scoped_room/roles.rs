@@ -25,7 +25,13 @@
 //! (`super::denial`'s "Loss batches") carrying, in every channel this device
 //! can see, a record of it for each subject holding a chain there, so what a
 //! demoted moderator did in the channel before stays and what it did after,
-//! not having seen the revocation, loses the bits it took. On a device whose
+//! not having seen the revocation, loses the bits it took. A role loss that
+//! takes only bits no channel judges -- kick, ban, unban, invite, role and
+//! Space management, voice -- from a role no access grant names reaches no
+//! channel, so its batch is the revocation alone (P-SPACE-AUTHZ slice AZ1,
+//! `hub_room::GovernanceState::unrecorded_losses_among`). A batch past
+//! `super::denial::MAX_LOSS_BATCH_OPERATIONS` is refused before anything is
+//! committed ([`ScopedRoomError::LossBatchTooLarge`]). On a device whose
 //! account holds `manage_channels` the same batch rotates every channel it
 //! reads that the loss leaves exposed (`super::epoch_rotation`): one a role
 //! grant gave the subject, and, for an Admin removal, every private channel

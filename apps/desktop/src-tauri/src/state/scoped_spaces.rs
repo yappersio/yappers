@@ -70,6 +70,10 @@ pub(crate) enum ScopedErrorKind {
     /// The Space's word filter blocks the text about to be sent (test round
     /// 1, T34): `scoped_check_outgoing_text` names the entries.
     WordFilterBlocked,
+    /// A role or member change would need more records than one batch
+    /// commits (P-SPACE-AUTHZ decision D5); it becomes possible with a later
+    /// update.
+    ChangeTooLarge,
     Internal,
 }
 
@@ -93,6 +97,7 @@ impl ScopedErrorKind {
             Self::AttachmentTransfersFailed => "scoped_attachment_transfers_failed",
             Self::ReplyTargetOutsideChannel => "scoped_reply_target_outside_channel",
             Self::WordFilterBlocked => "scoped_word_filter_blocked",
+            Self::ChangeTooLarge => "scoped_change_too_large",
             Self::Internal => "scoped_internal",
         }
     }
@@ -854,6 +859,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::AttachmentPreviewTooLarge { .. } => ScopedErrorKind::AttachmentPreviewTooLarge,
         E::ReplyTargetOutsideChannel { .. } => ScopedErrorKind::ReplyTargetOutsideChannel,
         E::WordFilterBlocked { .. } => ScopedErrorKind::WordFilterBlocked,
+        E::LossBatchTooLarge { .. } => ScopedErrorKind::ChangeTooLarge,
         E::Limit(_)
         | E::ControlShape(_)
         | E::Reaction(_)

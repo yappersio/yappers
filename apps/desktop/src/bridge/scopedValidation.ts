@@ -45,6 +45,7 @@ export type ScopedErrorCode =
   | "scoped_attachment_peers_refused"
   | "scoped_attachment_transfers_failed"
   | "scoped_word_filter_blocked"
+  | "scoped_change_too_large"
   | "scoped_internal";
 
 export function record(value: unknown, context: string): Record<string, unknown> {
