@@ -116,16 +116,22 @@ fn core(settings: VoiceMediaSettings) -> SessionCore {
     }
 }
 
-/// Brings a link of `account` up in the core the way a session does: in the
-/// engine, tied to its account, and at the account volume.
+/// Brings a link of `account`'s device `link` up in the core the way a
+/// session does: in the engine, tied to its account, and at the account
+/// volume.
 fn link_up(core: &mut SessionCore, link: u64, account_id: AccountId) -> (VoiceLinkId, Remote) {
     let marker = link as u8;
     let link = VoiceLinkId::new(link);
+    let speaker = VoiceSpeaker {
+        account_id,
+        device_id: DeviceId::from_bytes([marker; 32]),
+    };
     core.engine
-        .add_link(link, VoiceLinkKind::Peer, binding(marker))
+        .add_link(link, VoiceLinkKind::Peer, binding(marker), speaker)
         .unwrap();
     core.link_accounts.insert(link, account_id);
-    core.apply_volume(link);
+    let volume = core.settings.peer_volume(account_id);
+    core.engine.set_account_volume(account_id, volume);
     (link, Remote::new(marker))
 }
 

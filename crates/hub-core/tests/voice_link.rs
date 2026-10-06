@@ -1,7 +1,9 @@
 use hub_core::{
     ALPN_VOICE_LINK,
     audio_media::{MediaKeyGrantAad, MediaKeyGrantUnsigned, SignedMediaKeyGrant},
-    codec::{WireBody, decode_canonical_body, encode_canonical_body},
+    codec::{
+        CanonicalWireError, UnknownPart, WireBody, decode_canonical_body, encode_canonical_body,
+    },
     domains::{SignatureDomain, signature_preimage},
     ids::{
         AccountId, AudioSessionId, DeviceId, EncryptionKeyId, ManifestId, RoomChannelId, RoomId,
@@ -366,12 +368,16 @@ fn voice_link_bodies_meet_their_exact_bounds() {
 }
 
 #[test]
-fn voice_link_frame_tags_close_reasons_and_roles_are_closed_sets() {
-    for tag in [0, 6, 0x7f] {
+fn voice_link_frame_tags_are_open_and_close_reasons_and_roles_closed_sets() {
+    // A tag this build does not know is unknown, never malformed.
+    for tag in [0, 11, 0x7f] {
         let mut encoded = vector("heartbeat.frame");
         encoded[1] = tag;
         assert!(
-            decode_canonical_body::<VoiceLinkFrame>(&encoded).is_err(),
+            matches!(
+                decode_canonical_body::<VoiceLinkFrame>(&encoded),
+                Err(CanonicalWireError::Unknown(UnknownPart::Kind(code))) if code == u16::from(tag)
+            ),
             "tag {tag}"
         );
     }

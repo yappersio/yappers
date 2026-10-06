@@ -14,7 +14,8 @@ use crate::{
     FLAG_FEC, FRAME_TIMESTAMP_STEP_US, INITIAL_BITRATE_BPS, JitterPush, LiveCodecError,
     LiveEncoder, LivePlayoutEngine, LivePlayoutError, MAX_BITRATE_BPS, MIN_BITRATE_BPS,
     MediaBinding, MediaDatagram, MeterReading, PlayoutSource, ReceiverReport,
-    VoiceProcessingConfig, VoiceProcessingError, VoiceTuning, live_codec::DTX_PACKET_MAX_BYTES,
+    VoiceProcessingConfig, VoiceProcessingError, VoiceTuning, level_dbov,
+    live_codec::DTX_PACKET_MAX_BYTES,
 };
 
 /// Frames a link stays dropped from sending the first time it is exhausted
@@ -80,6 +81,9 @@ pub struct VoiceRecipient {
 pub struct EncodedVoiceFrame {
     pub sequence: u64,
     pub capture_timestamp_us: u64,
+    /// The frame's level as RFC 6464 counts it ([`crate::level_dbov`]), which
+    /// a large call's forwarders rank speakers by (P-VOICE-FORWARDERS).
+    pub level: u8,
     pub payload: Vec<u8>,
     pub recipients: Vec<VoiceRecipient>,
 }
@@ -295,6 +299,7 @@ impl VoiceSender {
         Ok(Some(EncodedVoiceFrame {
             sequence,
             capture_timestamp_us,
+            level: level_dbov(processed.level),
             payload,
             recipients,
         }))

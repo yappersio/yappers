@@ -19,6 +19,10 @@ mod space_link;
 mod transport;
 mod voice_activity;
 mod voice_engine;
+// P-VOICE-FORWARDERS: the pure forwarding rules land first (batch A); the
+// data plane and the orchestration (batch B) call them and drop this allow.
+#[allow(dead_code)]
+mod voice_forwarding;
 mod voice_session;
 
 use admission::*;

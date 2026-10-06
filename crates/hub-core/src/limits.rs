@@ -780,12 +780,17 @@ const _: () = assert!(
 /// every 30 seconds and a receiver expires it after 75 without one, so a
 /// state older than this is a replay or a stale copy.
 pub const VOICE_STATE_MAX_AGE_MS: u64 = 90_000;
+/// P-VOICE-FORWARDERS: the extension region cap of a voice state.
+pub const VOICE_STATE_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
 /// Exact maximum canonical `VoiceStateUnsigned`: V1 byte + 32-byte room,
 /// channel, account and device ids + five-byte device generation + 16-byte
-/// join id + ten-byte sequence + flags byte + ten-byte creation time = 171.
-pub const VOICE_STATE_UNSIGNED_BYTES: usize = 1 + 4 * 32 + 5 + 16 + 10 + 1 + 10;
+/// join id + ten-byte sequence + flags byte + ten-byte creation time = 171,
+/// then its extension region = 171 + 256 = 427.
+pub const VOICE_STATE_UNSIGNED_BYTES: usize =
+    1 + 4 * 32 + 5 + 16 + 10 + 1 + 10 + VOICE_STATE_EXTENSION_BYTES;
 /// Exact maximum canonical `SignedVoiceState`: V1 byte + unsigned + 64-byte
-/// device signature = 236.
+/// device signature = 492. Inside it an empty region takes its one zero
+/// length byte, which a full region's bound already covers.
 pub const SIGNED_VOICE_STATE_BYTES: usize = 1 + VOICE_STATE_UNSIGNED_BYTES + 64;
 /// `VoiceState` carries at most this many signed states per frame (plan
 /// milestone M12).
@@ -796,7 +801,7 @@ const _: () = assert!(
 );
 /// Exact maximum canonical `VoiceState` frame: V1 byte + tag byte + 32-byte
 /// topic + one-byte length prefix + 16 maximal signed states =
-/// 1 + 1 + 32 + 1 + 16 * 236 = 3,811.
+/// 1 + 1 + 32 + 1 + 16 * 492 = 7,907.
 pub const ROOM_SCOPED_SESSION_VOICE_STATE_FRAME_BYTES: usize =
     1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_VOICE_STATES * SIGNED_VOICE_STATE_BYTES;
 /// Exact canonical `VoiceStateRequest` frame: V1 byte + tag byte + 32-byte
@@ -1004,6 +1009,14 @@ pub const VOICE_LINK_READY_BYTES: usize = 1 + 32;
 /// ([`STREAM_CONTROL_BYTES`]) = 435. A bare media key grant takes 432 bytes, a
 /// receiver report at most 45, a heartbeat 10 and a close 9.
 pub const VOICE_LINK_FRAME_BYTES: usize = 1 + 1 + STREAM_CONTROL_BYTES;
+/// P-VOICE-FORWARDERS: the extension region cap of a voice link frame. A
+/// forward attachment's core (tag byte and ten-byte generation) beside it
+/// stays inside [`VOICE_LINK_FRAME_BYTES`].
+pub const VOICE_LINK_FRAME_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+const _: () = assert!(
+    1 + 1 + 10 + VOICE_LINK_FRAME_EXTENSION_BYTES <= VOICE_LINK_FRAME_BYTES,
+    "a forward attachment with a full region must fit the voice link frame budget"
+);
 const _: () = assert!(
     VOICE_LINK_HELLO_BYTES <= AUDIO_SESSION_BODY_BYTES
         && VOICE_LINK_PROOF_BYTES <= AUDIO_SESSION_BODY_BYTES

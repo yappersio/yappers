@@ -106,6 +106,7 @@ pub(super) struct DirectLink {
     share: Option<(Arc<HubApp>, ShareScopeKey, u64)>,
     parameters: AudioSessionParameters,
     peer_account_id: AccountId,
+    peer_device_id: DeviceId,
     binding: MediaBinding,
     cipher: AudioMediaCipher,
     control_tx: mpsc::Sender<MediaControlMessage>,
@@ -221,6 +222,7 @@ impl DirectLink {
             share,
             parameters,
             peer_account_id,
+            peer_device_id: peer.device_id,
             binding: MediaBinding {
                 session_id: *parameters.context.session_id.as_bytes(),
                 transport_epoch: parameters.transport_epoch,
@@ -244,6 +246,11 @@ impl DirectLink {
     /// The account on the other end of the call.
     pub(super) const fn peer_account_id(&self) -> AccountId {
         self.peer_account_id
+    }
+
+    /// The device on the other end of the call.
+    pub(super) const fn peer_device_id(&self) -> DeviceId {
+        self.peer_device_id
     }
 
     /// Seals one frame under this link's key and sends it as a datagram.

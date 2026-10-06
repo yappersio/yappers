@@ -56,9 +56,33 @@ impl CaptureMeter {
     }
 }
 
+/// The audio level a frame states for a forwarder to rank speakers by
+/// (P-VOICE-FORWARDERS), as RFC 6464 counts it: -dBov rounded, from 0, the
+/// loudest, to 127, silence. `level` is on [`crate::frame_level`]'s scale.
+#[must_use]
+pub fn level_dbov(level: f32) -> u8 {
+    if level.is_nan() || level <= 0.0 {
+        return 127;
+    }
+    let dbov = -20.0 * level.min(1.0).log10();
+    dbov.round().clamp(0.0, 127.0) as u8
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_level_counts_down_from_zero_dbov_to_silence() {
+        assert_eq!(level_dbov(1.0), 0);
+        assert_eq!(level_dbov(7.0), 0);
+        assert_eq!(level_dbov(0.1), 20);
+        assert_eq!(level_dbov(0.01), 40);
+        assert_eq!(level_dbov(0.0), 127);
+        assert_eq!(level_dbov(-1.0), 127);
+        assert_eq!(level_dbov(f32::NAN), 127);
+        assert_eq!(level_dbov(1e-9), 127);
+    }
 
     #[test]
     fn a_look_takes_the_loudest_frame_since_the_last_one() {

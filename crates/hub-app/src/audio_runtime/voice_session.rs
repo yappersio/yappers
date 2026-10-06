@@ -40,7 +40,7 @@ use super::{
     space_link::{SpaceLink, SpaceLinkSetup},
     transport::{DirectLink, LinkEvent, LinkEventKind, duration_ms},
     voice_activity::VoiceActivity,
-    voice_engine::{LinkReceiveMetrics, VoiceEngine, VoiceLinkKind},
+    voice_engine::{LinkReceiveMetrics, VoiceEngine, VoiceLinkKind, VoiceSpeaker},
 };
 use crate::HubApp;
 
@@ -216,7 +216,8 @@ struct SessionCore {
     /// The media settings: how loud each person plays here.
     settings: VoiceMediaSettings,
     links: BTreeMap<VoiceLinkId, SessionLink>,
-    /// The account behind each link, whose volume its sender plays at.
+    /// The account behind each link, the speaker whose volume its frames
+    /// play at.
     link_accounts: BTreeMap<VoiceLinkId, AccountId>,
     finished: Vec<(VoiceLinkId, LinkOutcome)>,
     event_sender: mpsc::Sender<LinkEvent>,
@@ -239,11 +240,17 @@ impl SessionLink {
         }
     }
 
-    /// The account whose voice this link carries.
-    const fn peer_account_id(&self) -> AccountId {
+    /// The device whose voice this link carries.
+    const fn peer(&self) -> VoiceSpeaker {
         match self {
-            Self::Direct(direct) => direct.peer_account_id(),
-            Self::Space(space) => space.peer_account_id(),
+            Self::Direct(direct) => VoiceSpeaker {
+                account_id: direct.peer_account_id(),
+                device_id: direct.peer_device_id(),
+            },
+            Self::Space(space) => VoiceSpeaker {
+                account_id: space.peer_account_id(),
+                device_id: space.peer_device_id(),
+            },
         }
     }
 
@@ -573,33 +580,27 @@ impl SessionCore {
         link: VoiceLinkId,
         entry: SessionLink,
     ) -> Result<VoiceLinkId, LiveAudioTransportError> {
+        let peer = entry.peer();
         if let Err(error) = self
             .engine
-            .add_link(link, VoiceLinkKind::Peer, entry.binding())
+            .add_link(link, VoiceLinkKind::Peer, entry.binding(), peer)
         {
             entry.close();
             return Err(error);
         }
-        self.link_accounts.insert(link, entry.peer_account_id());
+        self.link_accounts.insert(link, peer.account_id);
         self.links.insert(link, entry);
-        self.apply_volume(link);
+        self.engine
+            .set_account_volume(peer.account_id, self.settings.peer_volume(peer.account_id));
         Ok(link)
     }
 
-    /// Plays `link` sender at the volume its person has now.
-    fn apply_volume(&mut self, link: VoiceLinkId) {
-        if let Some(account_id) = self.link_accounts.get(&link) {
-            self.engine
-                .set_link_volume(link, self.settings.peer_volume(*account_id));
-        }
-    }
-
-    /// Plays every link sender at the volume its person has now, as a
-    /// volume changed.
+    /// Plays every speaker at the volume its person has now, as a volume
+    /// changed.
     fn apply_volumes(&mut self) {
-        for (link, account_id) in &self.link_accounts {
+        for account_id in self.link_accounts.values() {
             self.engine
-                .set_link_volume(*link, self.settings.peer_volume(*account_id));
+                .set_account_volume(*account_id, self.settings.peer_volume(*account_id));
         }
     }
 

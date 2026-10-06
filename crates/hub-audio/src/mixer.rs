@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::{FRAME_SAMPLES_PER_CHANNEL, VoiceLinkId, VoiceMediaError};
+use crate::{FRAME_SAMPLES_PER_CHANNEL, VoiceMediaError};
 
 /// Largest absolute sample the mixer's limiter lets through, about -0.9 dBFS,
 /// so a loud crowd is turned down instead of clipping.
@@ -67,15 +67,16 @@ struct PeerGain {
 /// A sender with a volume (see [`Self::set_volume`]) is scaled as it is added
 /// to the sum, ahead of the limiter, so a person turned up cannot clip the
 /// mix either; so is a watched stream's sound (see
-/// [`Self::set_stream_volume`]).
-pub struct VoiceMixer {
+/// [`Self::set_stream_volume`]). `K` names a sender: the caller's key for a
+/// remote speaker, whichever link its frames arrive on.
+pub struct VoiceMixer<K> {
     gain: f32,
     sum: Vec<i32>,
-    peers: BTreeMap<VoiceLinkId, PeerGain>,
+    peers: BTreeMap<K, PeerGain>,
     stream: PeerGain,
 }
 
-impl VoiceMixer {
+impl<K: Ord + Copy> VoiceMixer<K> {
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -89,13 +90,13 @@ impl VoiceMixer {
         }
     }
 
-    /// Plays `link`'s sender at `volume` from its next frame on. The change
-    /// ramps across that frame; a link with no earlier volume plays at it
-    /// from its first sample.
-    pub fn set_volume(&mut self, link: VoiceLinkId, volume: PeerVolume) {
+    /// Plays `sender` at `volume` from its next frame on. The change ramps
+    /// across that frame; a sender with no earlier volume plays at it from
+    /// its first sample.
+    pub fn set_volume(&mut self, sender: K, volume: PeerVolume) {
         let target = volume.factor();
         self.peers
-            .entry(link)
+            .entry(sender)
             .and_modify(|peer| peer.target = target)
             .or_insert(PeerGain {
                 current: target,
@@ -103,9 +104,9 @@ impl VoiceMixer {
             });
     }
 
-    /// Forgets `link`'s volume, as its sender leaves the session.
-    pub fn forget(&mut self, link: VoiceLinkId) {
-        self.peers.remove(&link);
+    /// Forgets `sender`'s volume, as it leaves the session.
+    pub fn forget(&mut self, sender: K) {
+        self.peers.remove(&sender);
     }
 
     /// Plays the watched stream's sound at `volume` from its next frame on;
@@ -119,16 +120,16 @@ impl VoiceMixer {
     /// returns `None` when nothing contributed.
     pub fn mix<'a>(
         &mut self,
-        frames: impl IntoIterator<Item = (VoiceLinkId, &'a [i16])>,
+        frames: impl IntoIterator<Item = (K, &'a [i16])>,
         stream: Option<&[i16]>,
     ) -> Result<Option<Vec<i16>>, VoiceMediaError> {
         self.sum.fill(0);
         let mut contributors = 0_usize;
-        for (link, frame) in frames {
+        for (sender, frame) in frames {
             if frame.len() != FRAME_SAMPLES_PER_CHANNEL {
                 return Err(VoiceMediaError::MixFrameSize(frame.len()));
             }
-            match self.peers.get_mut(&link) {
+            match self.peers.get_mut(&sender) {
                 Some(peer) => add_scaled(&mut self.sum, frame, peer),
                 None => add_plain(&mut self.sum, frame),
             }
@@ -194,7 +195,7 @@ impl VoiceMixer {
     }
 }
 
-impl Default for VoiceMixer {
+impl<K: Ord + Copy> Default for VoiceMixer<K> {
     fn default() -> Self {
         Self::new()
     }

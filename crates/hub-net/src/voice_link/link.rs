@@ -17,14 +17,16 @@ use hub_core::{
         EncryptedMediaDatagram, EncryptedMediaDatagramError, SignedMediaKeyGrant,
         decode_encrypted_media_datagram, encode_encrypted_media_datagram,
     },
-    codec::{CanonicalWireError, WireBody, decode_canonical_body, encode_canonical_body},
+    codec::{
+        CanonicalWireError, UnknownPart, WireBody, decode_canonical_body, encode_canonical_body,
+    },
     ids::{AccountId, AudioSessionId, ManifestId, RoomChannelId, RoomId},
     limits::{VOICE_LINK_HEARTBEAT_INTERVAL_MS, VOICE_LINK_HEARTBEAT_TIMEOUT_MS},
     message::MessageType,
     video_media::StreamControl,
     voice_link::{
-        SignedVoiceLinkProof, VoiceLinkCloseReason, VoiceLinkFrame, VoiceLinkFrameKind,
-        VoiceLinkHello, VoiceLinkReady, VoiceLinkReceiverReport, VoiceLinkRole,
+        ForwardControl, SignedVoiceLinkProof, VoiceLinkCloseReason, VoiceLinkFrame,
+        VoiceLinkFrameKind, VoiceLinkHello, VoiceLinkReady, VoiceLinkReceiverReport, VoiceLinkRole,
         VoiceLinkShapeError, VoiceLinkTranscript, derive_voice_link_media_session_id,
         derive_voice_link_transcript_digest, derive_voice_link_video_session_id,
     },
@@ -173,6 +175,10 @@ pub enum VoiceLinkError {
     MisaddressedMedia,
     #[error("voice link peer sent nothing for three heartbeat intervals")]
     HeartbeatTimeout,
+    /// The peer sent a control frame whose tag this build does not know;
+    /// [`VoiceLink::recv_control`] answers it `Unsupported` and reads on.
+    #[error("voice link peer sent a control frame of unknown tag {tag}")]
+    UnknownControl { tag: u16 },
 }
 
 fn refused(reason: VoiceLinkCloseReason, detail: &'static str) -> VoiceLinkError {
@@ -435,6 +441,9 @@ async fn read_message<T: WireBody>(
             reason,
             retry_after_ms,
         }),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(tag))) => {
+            Err(VoiceLinkError::UnknownControl { tag })
+        }
         _ if leading_version_differs(body) => Err(refused(
             VoiceLinkCloseReason::VERSION,
             "the peer speaks another wire version",
@@ -517,6 +526,13 @@ pub enum VoiceLinkControl {
     /// T13: one screen-share control. A video key grant in it was checked to
     /// key exactly the peer's direction of this link's video session.
     Stream(StreamControl),
+    /// P-VOICE-FORWARDERS: one forward attachment control.
+    Forward(ForwardControl),
+    /// P-FORWARD-COMPAT D6: the peer does not know a control this side sent,
+    /// of tag `tag`.
+    Unsupported {
+        tag: u16,
+    },
 }
 
 struct ControlReader {
@@ -705,6 +721,14 @@ impl VoiceLink {
         self.send_frame(VoiceLinkFrameKind::Stream(control)).await
     }
 
+    /// P-VOICE-FORWARDERS: sends one forward attachment control.
+    pub async fn send_forward_control(
+        &self,
+        control: ForwardControl,
+    ) -> Result<(), VoiceLinkError> {
+        self.send_frame(VoiceLinkFrameKind::Forward(control)).await
+    }
+
     /// Sends this side's report on the media it received.
     pub async fn send_receiver_report(
         &self,
@@ -737,19 +761,36 @@ impl VoiceLink {
     /// The next control message from the peer. Nothing for
     /// [`VOICE_LINK_HEARTBEAT_TIMEOUT_MS`] closes the link `TIMEOUT`; a
     /// malformed frame, a grant for another direction or link, or a heartbeat
-    /// or report sequence that does not increase closes it `PROTOCOL`.
+    /// or report sequence that does not increase closes it `PROTOCOL`. A frame
+    /// of a tag this build does not know is answered `Unsupported` and skipped
+    /// (P-FORWARD-COMPAT D6).
     pub async fn recv_control(&self) -> Result<VoiceLinkControl, VoiceLinkError> {
-        let mut reader = self.control.lock().await;
-        let received =
-            read_message::<VoiceLinkFrame>(&mut reader.recv, &*self.transport, HEARTBEAT_TIMEOUT)
+        loop {
+            let accepted = {
+                let mut reader = self.control.lock().await;
+                let received = read_message::<VoiceLinkFrame>(
+                    &mut reader.recv,
+                    &*self.transport,
+                    HEARTBEAT_TIMEOUT,
+                )
                 .await;
-        let accepted = match received {
-            Ok(frame) => self.accept_control(&mut reader, frame.kind),
-            Err(error) => Err(error),
-        };
-        match accepted {
-            Ok(control) => Ok(control),
-            Err(error) => Err(self.fail(error).await),
+                match received {
+                    Ok(frame) => self.accept_control(&mut reader, frame.kind),
+                    Err(error) => Err(error),
+                }
+            };
+            match accepted {
+                Ok(control) => return Ok(control),
+                Err(VoiceLinkError::UnknownControl { tag }) => {
+                    if let Err(error) = self
+                        .send_frame(VoiceLinkFrameKind::Unsupported { tag })
+                        .await
+                    {
+                        return Err(self.fail(error).await);
+                    }
+                }
+                Err(error) => return Err(self.fail(error).await),
+            }
         }
     }
 
@@ -811,6 +852,9 @@ impl VoiceLink {
                 }
                 Ok(VoiceLinkControl::Stream(control))
             }
+            VoiceLinkFrameKind::Forward(control) => Ok(VoiceLinkControl::Forward(control)),
+            VoiceLinkFrameKind::Unsupported { tag } => Ok(VoiceLinkControl::Unsupported { tag }),
+            VoiceLinkFrameKind::Unknown { tag } => Err(VoiceLinkError::UnknownControl { tag }),
         }
     }
 

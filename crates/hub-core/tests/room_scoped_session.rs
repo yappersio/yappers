@@ -34,6 +34,7 @@ use hub_core::{
         ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS, ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW,
         ROOM_SCOPED_SESSION_TYPING_FRAME_BYTES, ROOM_SCOPED_SESSION_VOICE_STATE_FRAME_BYTES,
         ROOM_SCOPED_SESSION_VOICE_STATE_REQUEST_FRAME_BYTES, ROOM_SCOPED_SESSION_VOICE_STATES,
+        VOICE_STATE_EXTENSION_BYTES,
     },
     manifest_authority::ManifestAuthorityCommitment,
     presence_state::{
@@ -54,7 +55,9 @@ use hub_core::{
     room_target_join::{RoomTargetJoinRequestUnsigned, SignedRoomTargetJoinRequest},
     space_blob_get::{SpaceBlobChunkRange, SpaceBlobChunkRanges},
     typing_signal::{SignedTypingSignal, TypingFlags, TypingSignalUnsigned},
-    voice_state::{SignedVoiceState, VoiceJoinId, VoiceStateFlags, VoiceStateUnsigned},
+    voice_state::{
+        SignedVoiceState, VoiceJoinId, VoiceStateExt, VoiceStateFlags, VoiceStateUnsigned,
+    },
     wire::{
         Ed25519PublicKey, Ed25519Signature, GovernanceActionKind, KeyWrapSuite,
         RoomScopedAttachmentPermitNonce, RoomScopedSessionExporterBinding, RoomScopedSessionNonce,
@@ -730,6 +733,7 @@ fn voice_state_unsigned(account: u8, device: u8) -> VoiceStateUnsigned {
         sequence: 1,
         flags: VoiceStateFlags::NONE,
         created_at_ms: 1_790_000_000_000,
+        ext: VoiceStateExt::default(),
     }
 }
 
@@ -2267,7 +2271,9 @@ fn voice_frame_tags_are_twenty_four_and_twenty_five() {
 
 #[test]
 fn voice_frames_meet_their_exact_bounds() {
-    // Sixteen states with every varint at its widest fill the frame exactly.
+    // Sixteen states with every core varint at its widest fill the frame
+    // exactly, but for each state's region: one zero length byte of the
+    // 256 its bound allows.
     let maximal = |account: u8| {
         signed_voice_state(VoiceStateUnsigned {
             device_generation: u32::MAX,
@@ -2279,7 +2285,11 @@ fn voice_frames_meet_their_exact_bounds() {
     let count = u8::try_from(ROOM_SCOPED_SESSION_VOICE_STATES).unwrap();
     let full: Vec<_> = (1..=count).map(maximal).collect();
     let mut encoded = encode_canonical_body(&frame(voice_states_kind(full.clone()))).unwrap();
-    assert_eq!(encoded.len(), ROOM_SCOPED_SESSION_VOICE_STATE_FRAME_BYTES);
+    assert_eq!(
+        encoded.len(),
+        ROOM_SCOPED_SESSION_VOICE_STATE_FRAME_BYTES
+            - ROOM_SCOPED_SESSION_VOICE_STATES * (VOICE_STATE_EXTENSION_BYTES - 1)
+    );
     assert_eq!(
         encode_canonical_body(&frame(voice_state_request_kind()))
             .unwrap()

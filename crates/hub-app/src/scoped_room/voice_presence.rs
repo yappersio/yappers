@@ -112,7 +112,9 @@ use hub_core::{
     room_scoped_control::RoomChannelType,
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{RoomScopedFrame, RoomScopedFrameKind, RoomScopedVoiceStates},
-    voice_state::{SignedVoiceState, VoiceJoinId, VoiceStateFlags, VoiceStateUnsigned},
+    voice_state::{
+        SignedVoiceState, VoiceJoinId, VoiceStateExt, VoiceStateFlags, VoiceStateUnsigned,
+    },
     wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
@@ -306,7 +308,7 @@ impl LocalJoin {
         flags: VoiceStateFlags,
         now_ms: u64,
     ) -> Result<SignedVoiceState, ScopedRoomError> {
-        let last = self.state.unsigned;
+        let last = &self.state.unsigned;
         let unsigned = VoiceStateUnsigned {
             sequence: last
                 .sequence
@@ -314,7 +316,7 @@ impl LocalJoin {
                 .ok_or(ScopedRoomError::AuthorSequenceExhausted)?,
             flags,
             created_at_ms: now_ms.max(last.created_at_ms.saturating_add(1)),
-            ..last
+            ..last.clone()
         };
         Ok(self.device.sign_voice_state(unsigned)?)
     }
@@ -399,11 +401,11 @@ impl RoomPresence {
         topic: RoomScopeId,
         changed: &mut BTreeSet<RoomChannelId>,
     ) {
-        let unsigned = state.unsigned;
-        let previous = self.held.get(&unsigned.account_id);
+        let account_id = state.unsigned.account_id;
+        let previous = self.held.get(&account_id);
         let since_ms = previous
-            .filter(|held| held.state.unsigned.join_id == unsigned.join_id)
-            .map_or(unsigned.created_at_ms, |held| held.since_ms);
+            .filter(|held| held.state.unsigned.join_id == state.unsigned.join_id)
+            .map_or(state.unsigned.created_at_ms, |held| held.since_ms);
         let before = previous.and_then(HeldState::shown);
         let held = HeldState {
             state,
@@ -415,7 +417,7 @@ impl RoomPresence {
             changed.extend(before.map(|(channel_id, ..)| channel_id));
             changed.extend(after.map(|(channel_id, ..)| channel_id));
         }
-        self.held.insert(unsigned.account_id, held);
+        self.held.insert(account_id, held);
     }
 
     /// The writer queue of every live session of every peer but `except`
@@ -536,7 +538,7 @@ impl ScopedVoicePresence {
             .local
             .as_ref()
             .filter(|join| join.room_id == room_id)?;
-        Some((join.topic, join.state))
+        Some((join.topic, join.state.clone()))
     }
 
     /// This device's own participation, if it takes part anywhere.
@@ -635,12 +637,14 @@ impl ScopedVoicePresence {
             sequence: 1,
             flags,
             created_at_ms,
+            ext: VoiceStateExt::default(),
         };
         let topic = unsigned.topic()?;
         let joined = device.sign_voice_state(unsigned)?;
 
         if let Some((left_room_id, left_topic, leaving)) = left {
             let room = rooms.entry(left_room_id).or_default();
+            let frames = state_frames(left_topic, std::slice::from_ref(&leaving));
             room.hold(
                 leaving,
                 left_topic,
@@ -648,13 +652,17 @@ impl ScopedVoicePresence {
             );
             effects.outgoing.push(Outgoing {
                 queues: room.readers_of(&left_topic, None),
-                frames: state_frames(left_topic, &[leaving]),
+                frames,
             });
             room.wake();
         }
         let room = rooms.entry(room_id).or_default();
-        room.hold(joined, topic, effects.changed.entry(room_id).or_default());
-        let mut frames = state_frames(topic, &[joined]);
+        let mut frames = state_frames(topic, std::slice::from_ref(&joined));
+        room.hold(
+            joined.clone(),
+            topic,
+            effects.changed.entry(room_id).or_default(),
+        );
         frames.push(voice_frame(RoomScopedFrameKind::VoiceStateRequest {
             topic,
         }));
@@ -686,10 +694,11 @@ impl ScopedVoicePresence {
         let (room_id, topic) = (join.room_id, join.topic);
         *local = None;
         let room = rooms.entry(room_id).or_default();
+        let frames = state_frames(topic, std::slice::from_ref(&leaving));
         room.hold(leaving, topic, effects.changed.entry(room_id).or_default());
         effects.outgoing.push(Outgoing {
             queues: room.readers_of(&topic, None),
-            frames: state_frames(topic, &[leaving]),
+            frames,
         });
         room.wake();
         Ok(effects)
@@ -729,13 +738,14 @@ impl ScopedVoicePresence {
             return Ok(effects);
         }
         let next = join.next(flags, now_ms)?;
-        join.state = next;
+        join.state = next.clone();
         join.pending = None;
         let topic = join.topic;
+        let frames = state_frames(topic, std::slice::from_ref(&next));
         room.hold(next, topic, changed);
         effects.outgoing.push(Outgoing {
             queues: room.readers_of(&topic, None),
-            frames: state_frames(topic, &[next]),
+            frames,
         });
         room.wake();
         Ok(effects)
@@ -778,12 +788,13 @@ impl ScopedVoicePresence {
             if let Some(flags) = due {
                 match join.next(flags, now_ms) {
                     Ok(next) => {
-                        join.state = next;
+                        join.state = next.clone();
                         join.pending = None;
+                        let frames = state_frames(join.topic, std::slice::from_ref(&next));
                         room.hold(next, join.topic, &mut changed);
                         effects.outgoing.push(Outgoing {
                             queues: room.readers_of(&join.topic, None),
-                            frames: state_frames(join.topic, &[next]),
+                            frames,
                         });
                     }
                     Err(error) => {
@@ -862,7 +873,7 @@ impl ScopedVoicePresence {
         let mut changed = BTreeSet::new();
         let mut taken = Vec::new();
         for state in states {
-            let unsigned = state.unsigned;
+            let unsigned = &state.unsigned;
             let supersedes = room
                 .held
                 .get(&unsigned.account_id)
@@ -878,7 +889,7 @@ impl ScopedVoicePresence {
             if replaces_own {
                 *local = None;
             }
-            room.hold(state, topic, &mut changed);
+            room.hold(state.clone(), topic, &mut changed);
             taken.push(state);
         }
         let mut effects = Effects::default();
@@ -913,7 +924,7 @@ impl ScopedVoicePresence {
         room.held
             .values()
             .filter(|held| held.topic == *topic && held.is_live(own_join, now_ms))
-            .map(|held| held.state)
+            .map(|held| held.state.clone())
             .collect()
     }
 
@@ -949,7 +960,7 @@ impl ScopedVoicePresence {
                 held.state.unsigned.channel_id == channel_id && held.is_live(own_join, now_ms)
             })
             .filter(|held| {
-                let unsigned = held.state.unsigned;
+                let unsigned = &held.state.unsigned;
                 own.filter(|join| join.state.unsigned.join_id == unsigned.join_id)
                     .map_or(unsigned.flags, LocalJoin::flags)
                     .contains(VoiceStateFlags::STREAMING)
@@ -988,7 +999,7 @@ impl ScopedVoicePresence {
                 held.state.unsigned.channel_id == channel_id && held.is_live(own_join, now_ms)
             })
             .map(|held| {
-                let unsigned = held.state.unsigned;
+                let unsigned = &held.state.unsigned;
                 let flags = own
                     .filter(|join| join.state.unsigned.join_id == unsigned.join_id)
                     .map_or(unsigned.flags, LocalJoin::flags);

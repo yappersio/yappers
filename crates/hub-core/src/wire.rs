@@ -381,6 +381,12 @@ fixed_wire_bytes!(
     VideoPayloadDigest,
     32
 );
+fixed_wire_bytes!(
+    /// P-VOICE-FORWARDERS: the BLAKE3 digest of one voice frame's Opus
+    /// payload, which the speaker's per-frame signature covers.
+    VoicePayloadDigest,
+    32
+);
 
 #[must_use]
 pub fn derive_encryption_key_id(public_key: &X25519PublicKey) -> EncryptionKeyId {
@@ -883,12 +889,15 @@ closed_u16_registry!(
     /// The codec of one media frame: a live-audio session's negotiated
     /// profile, and (T13, `docs/design/screen-share.md`) the video codecs and
     /// the sound a screen share carries -- Opus, stereo, 48 kHz, 20 ms frames
-    /// -- which the same media frame AAD names.
+    /// -- which the same media frame AAD names. P-VOICE-FORWARDERS adds a
+    /// bundle of speakers' signed voice frames, each Opus mono 48 kHz 20 ms
+    /// (`crate::voice_bundle`).
     AudioCodecProfile {
         OPUS_VOIP_MONO_48K_20MS = 1,
         H264_ANNEXB = 2,
         VP8 = 3,
         OPUS_STEREO_48K_20MS = 4,
+        VOICE_BUNDLE_OPUS_20MS = 5,
     }
 );
 

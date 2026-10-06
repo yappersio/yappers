@@ -44,7 +44,7 @@ pub use media::{
     MAX_MEDIA_PAYLOAD_BYTES, MEDIA_HEADER_BYTES, MEDIA_MAGIC, MEDIA_VERSION, MediaBinding,
     MediaDatagram, MediaDatagramError, decode_media_datagram, encode_media_datagram,
 };
-pub use meter::{CaptureMeter, MeterReading};
+pub use meter::{CaptureMeter, MeterReading, level_dbov};
 pub use mixer::{MAX_MIX_SAMPLE, MAX_PEER_GAIN_PERCENT, PeerVolume, VoiceMixer};
 pub use playout::{DecodedPlayout, LivePlayoutEngine, LivePlayoutError, PlayoutSource};
 pub use processing::{

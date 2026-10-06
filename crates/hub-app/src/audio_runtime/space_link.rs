@@ -93,6 +93,7 @@ enum SpaceControl {
 pub(super) struct SpaceLink {
     link: Arc<VoiceLink>,
     peer_account_id: AccountId,
+    peer_device_id: DeviceId,
     binding: MediaBinding,
     cipher: AudioMediaCipher,
     control_tx: mpsc::Sender<SpaceControl>,
@@ -168,6 +169,7 @@ impl SpaceLink {
             .map_err(|_| LiveAudioTransportError::ControlBackpressure)?;
         Ok(Self {
             peer_account_id: peer.account_id,
+            peer_device_id: peer.device_id,
             link,
             binding,
             cipher,
@@ -189,6 +191,11 @@ impl SpaceLink {
     /// The account whose device is on the other end of the link.
     pub(super) const fn peer_account_id(&self) -> AccountId {
         self.peer_account_id
+    }
+
+    /// The device on the other end of the link.
+    pub(super) const fn peer_device_id(&self) -> DeviceId {
+        self.peer_device_id
     }
 
     /// Seals one frame under this link's key and sends it over whatever path
@@ -401,6 +408,11 @@ fn spawn_space_link_tasks(
                         if let Some(inbox) = &stream_inbox {
                             inbox.deliver(control);
                         }
+                        continue;
+                    }
+                    // A mesh link carries no forward attachment, and this
+                    // side sends no request a peer could refuse to know.
+                    Ok(VoiceLinkControl::Forward(_) | VoiceLinkControl::Unsupported { .. }) => {
                         continue;
                     }
                     Err(error) => {

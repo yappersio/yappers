@@ -432,6 +432,11 @@ fn signature_domain_registry_is_exact() {
             b"hub.video-frame-signature.v1".as_slice(),
             MessageType::LiveAudio,
         ),
+        (
+            SignatureDomain::VoiceFrame,
+            b"hub.voice-frame-signature.v1".as_slice(),
+            MessageType::LiveAudio,
+        ),
     ];
 
     for (domain, expected_bytes, expected_type) in registry {

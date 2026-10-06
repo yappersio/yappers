@@ -116,6 +116,7 @@ pub enum SignatureDomain {
     PresenceState,
     TypingSignal,
     VideoFrame,
+    VoiceFrame,
 }
 
 impl SignatureDomain {
@@ -222,6 +223,7 @@ impl SignatureDomain {
             Self::PresenceState => b"hub.presence-state-signature.v1",
             Self::TypingSignal => b"hub.typing-signal-signature.v1",
             Self::VideoFrame => b"hub.video-frame-signature.v1",
+            Self::VoiceFrame => b"hub.voice-frame-signature.v1",
         }
     }
 
@@ -293,7 +295,8 @@ impl SignatureDomain {
             Self::AudioSessionProof
             | Self::VoiceLinkInitiatorProof
             | Self::VoiceLinkResponderProof
-            | Self::VideoFrame => MessageType::LiveAudio,
+            | Self::VideoFrame
+            | Self::VoiceFrame => MessageType::LiveAudio,
             Self::ManifestAuthorityBinding => MessageType::ManifestAuthority,
             Self::CurrentCarriageProof => MessageType::ArtifactAuthority,
             Self::SpaceAttachmentKeyGrant => MessageType::RoomSync,
