@@ -398,6 +398,30 @@ mod row {
     pub(super) const OPEN_INVITE: u8 = 16;
     pub(super) const CATEGORY: u8 = 17;
     pub(super) const ROUTE: u8 = 18;
+    // A channel checkpoint's rows (slice SC5).
+    pub(super) const CHANNEL: u8 = 32;
+    pub(super) const PLACEMENT: u8 = 33;
+    pub(super) const LIVE_GRANT: u8 = 34;
+    pub(super) const MEMBER_GRANT: u8 = 35;
+    pub(super) const EPOCH: u8 = 36;
+    pub(super) const PIN: u8 = 37;
+    pub(super) const APPROVAL: u8 = 38;
+    pub(super) const LOSS_RECORD: u8 = 39;
+}
+
+/// A grantee as a checkpoint row writes it: its kind, then its ids.
+fn grantee_entry(entry: CheckpointEntry, grantee: RoomChannelAccessGrantee) -> CheckpointEntry {
+    match grantee {
+        RoomChannelAccessGrantee::Member {
+            account_id,
+            membership_operation_id,
+        } => entry
+            .u32(1)
+            .id(account_id.as_bytes())
+            .id(membership_operation_id.as_bytes()),
+        RoomChannelAccessGrantee::Role { role_id } => entry.u32(2).id(role_id.as_bytes()),
+        RoomChannelAccessGrantee::Everyone => entry.u32(3),
+    }
 }
 
 impl GovernanceState {
@@ -408,7 +432,7 @@ impl GovernanceState {
     /// and route -- each with what authority reads of it, in ascending byte
     /// order. Nothing per record: the rows grow with the Space's subjects,
     /// never its history.
-    pub(super) fn checkpoint_entries(&self) -> Vec<Vec<u8>> {
+    pub(super) fn space_checkpoint_entries(&self) -> Vec<Vec<u8>> {
         let mut rows: Vec<Vec<u8>> = Vec::new();
         let mut push = |entry: CheckpointEntry| rows.push(entry.into_bytes());
         if let Some(genesis) = &self.genesis {
@@ -540,6 +564,119 @@ impl GovernanceState {
                     .id(account.as_bytes())
                     .id(route.membership_operation_id.as_bytes())
                     .id(route.operation_id.as_bytes()),
+            );
+        }
+        rows
+    }
+}
+
+impl GovernanceState {
+    /// The current-state rows of `channel` a channel checkpoint commits to
+    /// (P-SPACE-CHECKPOINTS slice SC5): its settings and placement, each
+    /// live access grant and member grant, each epoch, pin and approval, and
+    /// each loss's records there for each subject. One per subject, never
+    /// per record.
+    pub(super) fn channel_checkpoint_entries(&self, channel: RoomChannelId) -> Vec<Vec<u8>> {
+        let mut rows: Vec<Vec<u8>> = Vec::new();
+        let mut push = |entry: CheckpointEntry| rows.push(entry.into_bytes());
+        let id = channel.as_bytes();
+        if let Some(settings) = self.channels.get(&channel) {
+            let mut entry = CheckpointEntry::new(row::CHANNEL)
+                .id(id)
+                .id(settings.operation_id.as_bytes())
+                .bytes(settings.name.as_str().as_bytes())
+                .bytes(
+                    settings
+                        .topic
+                        .as_ref()
+                        .map_or("", |topic| topic.as_str())
+                        .as_bytes(),
+                )
+                .bytes(
+                    settings
+                        .icon
+                        .as_ref()
+                        .map_or("", |icon| icon.as_str())
+                        .as_bytes(),
+                )
+                .u32(u32::from(settings.channel_type.code()))
+                .flag(settings.archived.is_some());
+            if let Some(archive) = settings.archived {
+                entry = entry.id(archive.as_bytes());
+            }
+            push(entry);
+        }
+        if let Some(placement) = self.placements.get(&channel) {
+            let mut entry = CheckpointEntry::new(row::PLACEMENT)
+                .id(id)
+                .flag(placement.category_id.is_some());
+            if let Some(category_id) = placement.category_id {
+                entry = entry.id(category_id.as_bytes());
+            }
+            push(entry.bytes(placement.order_key.as_bytes()));
+        }
+        for (grant_id, grant) in self.live_grants.get(&channel).into_iter().flatten() {
+            let entry = CheckpointEntry::new(row::LIVE_GRANT)
+                .id(id)
+                .id(grant_id.as_bytes());
+            push(
+                grantee_entry(entry, grant.grantee)
+                    .u32(u32::from(grant.mode.code()))
+                    .u32(u32::from(grant.history.code()))
+                    .u64(grant.created_at_ms),
+            );
+        }
+        for (account, memberships) in self.member_grants.get(&channel).into_iter().flatten() {
+            for membership in memberships.keys() {
+                push(
+                    CheckpointEntry::new(row::MEMBER_GRANT)
+                        .id(id)
+                        .id(account.as_bytes())
+                        .id(membership.as_bytes()),
+                );
+            }
+        }
+        for ((number, announcement), epoch_id) in
+            self.channel_epochs.get(&channel).into_iter().flatten()
+        {
+            push(
+                CheckpointEntry::new(row::EPOCH)
+                    .id(id)
+                    .u32(*number)
+                    .id(announcement.as_bytes())
+                    .id(epoch_id.as_bytes()),
+            );
+        }
+        for (pin_id, message) in self.pins.get(&channel).into_iter().flatten() {
+            push(
+                CheckpointEntry::new(row::PIN)
+                    .id(id)
+                    .id(pin_id.as_bytes())
+                    .id(message.as_bytes()),
+            );
+        }
+        for revision in self
+            .approvals
+            .get(&channel)
+            .into_iter()
+            .flat_map(BTreeMap::keys)
+        {
+            push(
+                CheckpointEntry::new(row::APPROVAL)
+                    .id(id)
+                    .id(revision.as_bytes()),
+            );
+        }
+        for ((loss, record_channel, subject), records) in self.records.iter() {
+            if *record_channel != channel {
+                continue;
+            }
+            push(
+                CheckpointEntry::new(row::LOSS_RECORD)
+                    .id(loss.as_bytes())
+                    .id(id)
+                    .id(subject.as_bytes())
+                    .ids(records.record.record_operation_ids.iter()),
             );
         }
         rows

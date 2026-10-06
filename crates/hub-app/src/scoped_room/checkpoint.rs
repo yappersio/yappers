@@ -14,7 +14,11 @@
 //! checkpoint arrive meanwhile finds none due. Two written at once both have
 //! effect, and the one covering more is the newest.
 //!
-//! **What.** [`ScopedRoomUseCases::author_checkpoint`] signs the record
+//! Since slice SC5 each channel's authority scope is checkpointed the same
+//! way, by its readers ranked among themselves, its first checkpoint
+//! following the channel's creation: its governance reaches only them.
+//!
+//! **What.** [`ScopedRoomUseCases::author_checkpoints`] signs each record
 //! through [`governance::sign`], which fills in the commitments of the causal
 //! past the record will have, as every device recomputes them.
 //!
@@ -28,12 +32,16 @@
 //! signature, its author's standing as a member and the checkpoint's own
 //! verdict and state root here hold. Nothing is stored for every member.
 
-use std::{collections::BTreeMap, sync::PoisonError, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, PoisonError},
+    time::Duration,
+};
 
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     governance_checkpoint::{CheckpointAttestationUnsigned, SignedCheckpointAttestation},
-    ids::{AccountId, DeviceId, RoomId, RoomOperationId},
+    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     limits::CHECKPOINT_ATTESTATIONS_KEPT,
     room_scoped_control::{RoomGovernanceCheckpointAction, RoomScopedControlAction},
     wire::WireVersion,
@@ -46,11 +54,11 @@ use super::{ScopedRoomError, ScopedRoomUseCases, authoring, governance, sweep::r
 
 const CHECKPOINT_RANK_CONTEXT: &str = "hub.checkpoint-rank.v1";
 
-/// `account`'s rank among the Space's current members for writing the
-/// checkpoint that follows `trigger` (see the module documentation): how
-/// many of them hash lower.
+/// `account`'s rank among `candidates` for writing the checkpoint that
+/// follows `trigger` (see the module documentation): how many of them hash
+/// lower.
 fn checkpoint_rank(
-    state: &GovernanceState,
+    candidates: impl IntoIterator<Item = AccountId>,
     room_id: RoomId,
     trigger: [u8; 32],
     account: AccountId,
@@ -63,11 +71,31 @@ fn checkpoint_rank(
         *hasher.finalize().as_bytes()
     };
     let own = hash(account);
-    let lower = state
-        .members()
-        .filter(|(member, _)| *member != account && hash(*member) < own)
+    let lower = candidates
+        .into_iter()
+        .filter(|candidate| *candidate != account && hash(*candidate) < own)
         .count();
     u32::try_from(lower).unwrap_or(u32::MAX)
+}
+
+/// The governance scopes of `room_id` the local account `account` may write
+/// a checkpoint of (slice SC5): the Space's, and each channel it reads that
+/// is not deleted, with the record a scope's first checkpoint follows -- the
+/// genesis, or the channel's creation.
+fn writable_scopes(
+    state: &GovernanceState,
+    account: AccountId,
+) -> Vec<(Option<RoomChannelId>, Option<RoomOperationId>)> {
+    let mut scopes = vec![(None, state.genesis_operation_id())];
+    scopes.extend(
+        state
+            .channels()
+            .filter(|(channel_id, channel)| {
+                channel.archived.is_none() && state.channel_access(account, *channel_id).is_some()
+            })
+            .map(|(channel_id, channel)| (Some(channel_id), Some(channel.operation_id))),
+    );
+    scopes
 }
 
 /// The key range of `checkpoint`'s attestations in `room_id`.
@@ -91,35 +119,56 @@ fn attestation_range(room_id: RoomId, checkpoint: RoomOperationId) -> ([u8; 128]
 }
 
 impl ScopedRoomUseCases {
-    /// How long this device waits before writing `room_id`'s due checkpoint:
+    /// How long this device waits before writing the first of `room_id`'s
+    /// due checkpoints -- the Space's and those of the channels it reads --
+    /// by its rank among the Space's members, or the channel's readers;
     /// `None` when none is due or the local account is no member there.
     pub(super) fn checkpoint_wait(
         &self,
         room_id: RoomId,
     ) -> Result<Option<Duration>, ScopedRoomError> {
-        let Some(previous) = governance::checkpoint_due(&self.app, room_id)? else {
-            return Ok(None);
-        };
         let account_id = self.local_account_id()?;
         let state = governance::state(&self.app, room_id)?;
         if !state.is_member(account_id) {
             return Ok(None);
         }
-        let Some(trigger) = previous.or_else(|| state.genesis_operation_id()) else {
-            return Ok(None);
-        };
-        let rank = checkpoint_rank(&state, room_id, trigger.into_bytes(), account_id);
-        Ok(Some(rank_wait(rank)))
+        let mut wait: Option<Duration> = None;
+        for (channel, first) in writable_scopes(&state, account_id) {
+            let Some(previous) = governance::checkpoint_due(&self.app, room_id, channel)? else {
+                continue;
+            };
+            let Some(trigger) = previous.or(first) else {
+                continue;
+            };
+            let rank = match channel {
+                Some(channel_id) => checkpoint_rank(
+                    state.channel_readers(channel_id),
+                    room_id,
+                    trigger.into_bytes(),
+                    account_id,
+                ),
+                None => checkpoint_rank(
+                    state.members().map(|(member, _)| member),
+                    room_id,
+                    trigger.into_bytes(),
+                    account_id,
+                ),
+            };
+            let scope_wait = rank_wait(rank);
+            wait = Some(wait.map_or(scope_wait, |earlier| earlier.min(scope_wait)));
+        }
+        Ok(wait)
     }
 
-    /// Writes `room_id`'s checkpoint as `device`, when one is due (see the
-    /// module documentation); `None` when none is.
-    pub(super) fn author_checkpoint(
+    /// Writes, as `device`, every checkpoint of `room_id` that is due in a
+    /// scope the local account may write one of (see the module
+    /// documentation), each in its own batch: the ones written.
+    pub(super) fn author_checkpoints(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
         now_ms: u64,
-    ) -> Result<Option<RoomOperationId>, ScopedRoomError> {
+    ) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
 
@@ -127,37 +176,37 @@ impl ScopedRoomUseCases {
         let account_id = author.account_id();
         let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
-        let Some(previous) = governance::checkpoint_due(&self.app, room_id)? else {
-            return Ok(None);
-        };
-        // The commitments are filled in as the record is signed, from the
-        // causal past it gets there.
-        let placeholder = RoomGovernanceCheckpointAction {
-            version: WireVersion::new(),
-            previous,
-            covered_chains: 1,
-            covered_root: [0; 32],
-            state_rows: 1,
-            state_root: [0; 32],
-            stub_count: 0,
-            stub_root: [0; 32],
-            ext: Default::default(),
-        };
-        let control = RoomScopedControlAction::governance_checkpoint(&placeholder)?;
-        let signed = governance::sign(
-            &self.app,
-            device,
-            authoring::space_scope(room_id),
-            &author,
-            &control,
-            &[],
-            now_ms,
-        )?;
-        let operation_id = signed.unsigned.operation_id;
-        let mut authorities = BTreeMap::new();
-        authorities.insert((room_id, account_id), author);
-        self.commit_one(room_id, signed, Vec::new(), &authorities, Vec::new())?;
-        Ok(Some(operation_id))
+        let mut written = Vec::new();
+        for (channel, _) in writable_scopes(&state, account_id) {
+            let Some(previous) = governance::checkpoint_due(&self.app, room_id, channel)? else {
+                continue;
+            };
+            let scope = match channel {
+                Some(channel_id) => authoring::channel_scope(room_id, channel_id),
+                None => authoring::space_scope(room_id),
+            };
+            // The commitments are filled in as the record is signed, from the
+            // causal past it gets there.
+            let placeholder = RoomGovernanceCheckpointAction {
+                version: WireVersion::new(),
+                previous,
+                covered_chains: 1,
+                covered_root: [0; 32],
+                state_rows: 1,
+                state_root: [0; 32],
+                stub_count: 0,
+                stub_root: [0; 32],
+                ext: Default::default(),
+            };
+            let control = RoomScopedControlAction::governance_checkpoint(&placeholder)?;
+            let signed =
+                governance::sign(&self.app, device, scope, &author, &control, &[], now_ms)?;
+            written.push(signed.unsigned.operation_id);
+            let mut authorities = BTreeMap::new();
+            authorities.insert((room_id, account_id), Arc::clone(&author));
+            self.commit_one(room_id, signed, Vec::new(), &authorities, Vec::new())?;
+        }
+        Ok(written)
     }
 
     /// Signs and keeps this device's attestation of `checkpoint`, a

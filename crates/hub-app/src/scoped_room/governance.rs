@@ -696,20 +696,21 @@ pub(super) fn anchor_covers(
     })
 }
 
-/// The previous checkpoint a Space checkpoint written now in `room_id`
-/// names, once one is due (P-SPACE-CHECKPOINTS section 3): `Some(None)` for
-/// the Space's first.
+/// The previous checkpoint a checkpoint written now in `room_id`'s Space
+/// scope, or `channel`'s, names, once one is due (P-SPACE-CHECKPOINTS
+/// section 3, slice SC5): `Some(None)` for the scope's first.
 pub(super) fn checkpoint_due(
     app: &HubApp,
     room_id: RoomId,
+    channel: Option<RoomChannelId>,
 ) -> Result<Option<Option<RoomOperationId>>, ScopedRoomError> {
     with(app, room_id, |governance| {
-        Ok(governance.evaluator.checkpoint_due())
+        Ok(governance.evaluator.checkpoint_due(channel))
     })
 }
 
-/// `room_id`'s newest effective checkpoint and the state root this device
-/// recomputed for it.
+/// `room_id`'s newest effective Space checkpoint and the state root this
+/// device recomputed for it.
 pub(super) fn newest_checkpoint(
     app: &HubApp,
     room_id: RoomId,
@@ -717,7 +718,7 @@ pub(super) fn newest_checkpoint(
     with(app, room_id, |governance| {
         Ok(governance
             .evaluator
-            .newest_checkpoint()
+            .newest_checkpoint(None)
             .map(|(operation_id, digest)| (operation_id, digest.state_root)))
     })
 }
@@ -876,7 +877,11 @@ pub(super) fn sign(
     let control = match &action {
         DecodedRoomScopedControlAction::GovernanceCheckpoint(placeholder) => {
             let parents = &causal_parents;
-            committed_checkpoint(governance, scope, placeholder, &header, previous, parents)?
+            let mut committed =
+                committed_checkpoint(governance, scope, placeholder, &header, previous, parents)?;
+            // A channel checkpoint keeps the anchor it was written under.
+            committed.ext = control.ext.clone();
+            committed
         }
         _ => control.clone(),
     };

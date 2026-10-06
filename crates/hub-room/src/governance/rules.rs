@@ -2453,8 +2453,9 @@ impl<'a> Ctx<'a> {
         )
     }
 
-    /// A governance checkpoint (P-SPACE-CHECKPOINTS sections 2 and 3): its
-    /// author stands as a member at it -- a checkpoint is no new authority,
+    /// A governance checkpoint (P-SPACE-CHECKPOINTS sections 2 and 3, a
+    /// channel's since slice SC5): its author stands as a member at it, and
+    /// reads the channel for a channel's -- a checkpoint is no new authority,
     /// so it needs no bit --, the previous checkpoint it names is one of its
     /// scope in its causal past and has effect, it is due -- at least
     /// `GOVERNANCE_CHECKPOINT_DUE_RECORDS` records or
@@ -2483,7 +2484,13 @@ impl<'a> Ctx<'a> {
             }
             None => None,
         };
-        let standing = self.require(node, RoomPermissions::NONE, Reason::InvalidCheckpoint)?;
+        // A channel's checkpoint (slice SC5) needs its author to read the
+        // channel too.
+        let standing = if record.channel().is_some() {
+            self.require_channel(node, RoomPermissions::NONE, Reason::InvalidCheckpoint)?
+        } else {
+            self.require(node, RoomPermissions::NONE, Reason::InvalidCheckpoint)?
+        };
         if !standing.is_effective() {
             return Ok(standing);
         }

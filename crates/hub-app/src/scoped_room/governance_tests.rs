@@ -1397,9 +1397,9 @@ fn a_due_checkpoint_is_written_attested_and_its_attestation_kept() {
     let owner_rooms = owner.app.scoped_rooms();
     assert_eq!(
         owner_rooms
-            .author_checkpoint(owner.device(), room_id, 1_050)
+            .author_checkpoints(owner.device(), room_id, 1_050)
             .expect("check whether one is due"),
-        None
+        Vec::new()
     );
     let controls: Vec<RoomScopedControlAction> = (0..256).map(role).collect();
     author(&owner, room_id, &controls, 1_100);
@@ -1409,16 +1409,19 @@ fn a_due_checkpoint_is_written_attested_and_its_attestation_kept() {
             .expect("check whether one is due")
             .is_some()
     );
-    let checkpoint = owner_rooms
-        .author_checkpoint(owner.device(), room_id, 2_000)
-        .expect("write the checkpoint")
-        .expect("one is due");
+    let written = owner_rooms
+        .author_checkpoints(owner.device(), room_id, 2_000)
+        .expect("write the checkpoint");
+    let [checkpoint] = written.as_slice() else {
+        panic!("one checkpoint is due: {written:?}");
+    };
+    let checkpoint = *checkpoint;
     assert!(space_state(&owner, room_id).is_effective(checkpoint));
     assert_eq!(
         owner_rooms
-            .author_checkpoint(owner.device(), room_id, 2_010)
+            .author_checkpoints(owner.device(), room_id, 2_010)
             .expect("check whether one is due"),
-        None,
+        Vec::new(),
         "the checkpoint just written covers everything"
     );
 
@@ -1465,4 +1468,55 @@ fn a_due_checkpoint_is_written_attested_and_its_attestation_kept() {
             .expect("read the attestations"),
         vec![attestation]
     );
+}
+
+/// P-SPACE-CHECKPOINTS SC5: a channel's authority scope is checkpointed on
+/// its own once 256 of its records lie above its last one, the first
+/// following the channel's creation; the record has effect on its author's
+/// device and on a reader's that imports the Space and the channel.
+#[test]
+fn a_channel_checkpoint_covers_its_own_scope() {
+    let owner = TestAccount::create("sc5-checkpoint-owner");
+    let member = TestAccount::create("sc5-checkpoint-member");
+    let room_id = space_with_member(&owner, &member, 1_000);
+    let owner_rooms = owner.app.scoped_rooms();
+    let channel_id = owner_rooms
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a channel");
+    for index in 0..256_u64 {
+        owner_rooms
+            .update_channel(
+                owner.device(),
+                room_id,
+                channel_id,
+                Some(&format!("general {index}")),
+                None,
+                None,
+                1_200 + index,
+            )
+            .expect("rename the channel");
+    }
+    let written = owner_rooms
+        .author_checkpoints(owner.device(), room_id, 2_000)
+        .expect("write the checkpoints");
+    let [checkpoint] = written.as_slice() else {
+        panic!("only the channel's checkpoint is due: {written:?}");
+    };
+    let checkpoint = *checkpoint;
+    assert!(space_state(&owner, room_id).is_effective(checkpoint));
+    assert_eq!(
+        owner_rooms
+            .author_checkpoints(owner.device(), room_id, 2_010)
+            .expect("check whether one is due"),
+        Vec::new()
+    );
+
+    import_space(&owner, &member, room_id);
+    import_scope(
+        &owner,
+        &member,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    assert!(space_state(&member, room_id).is_effective(checkpoint));
 }

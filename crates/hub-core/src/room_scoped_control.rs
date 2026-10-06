@@ -188,9 +188,10 @@ open_kind!(
     WORD_FILTER_SET = 36,
     WORD_FILTER_ENTRIES_SET = 37,
     MESSAGE_APPROVED = 38,
-    // P-SPACE-CHECKPOINTS section 2: a semantic checkpoint of the Space's
-    // governance, in SPACE_GOVERNANCE. An even code: an older build stores
-    // it without effect and keeps its full history.
+    // P-SPACE-CHECKPOINTS section 2: a semantic checkpoint of a governance
+    // scope, in that scope -- SPACE_GOVERNANCE, or since slice SC5 a
+    // channel's CHANNEL_AUTHORITY for its own. An even code: an older build
+    // stores it without effect and keeps its full history.
     GOVERNANCE_CHECKPOINT = 40
 );
 // Test round 1, T34: how a word-filter entry matches -- a whole word, or a
@@ -2307,8 +2308,9 @@ pub fn decode_room_scoped_control_action(
         | DecodedRoomScopedControlAction::WordFilterEntriesSet(_) => public,
         DecodedRoomScopedControlAction::MessageApproved(_) => channel,
         // P-SPACE-CHECKPOINTS: a checkpoint covers the scope it is written
-        // in, the Space's.
-        DecodedRoomScopedControlAction::GovernanceCheckpoint(_) => public,
+        // in, the Space's or, since slice SC5, after its genesis a channel's
+        // own, which only its readers receive.
+        DecodedRoomScopedControlAction::GovernanceCheckpoint(_) => public || channel,
         // P-FORWARD-COMPAT slice 4: which scope an unknown kind belongs in is
         // the newer build's to say; any governance scope stores it.
         DecodedRoomScopedControlAction::Unknown(_) => public || channel_scope,

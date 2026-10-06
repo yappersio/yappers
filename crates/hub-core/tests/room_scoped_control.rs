@@ -3976,10 +3976,10 @@ fn governance_checkpoint() -> RoomGovernanceCheckpointAction {
 
 /// P-SPACE-CHECKPOINTS section 2: a checkpoint is kind 40, an even code an
 /// older build ignores; its body is fixed-size whatever the Space's size, it
-/// decodes in the Space scope alone, and one naming a zero previous
-/// checkpoint, no chain or no row is malformed.
+/// decodes in the Space scope and a channel's (slice SC5), and one naming a
+/// zero previous checkpoint, no chain or no row is malformed.
 #[test]
-fn governance_checkpoint_is_kind_forty_fixed_size_and_space_scoped() {
+fn governance_checkpoint_is_kind_forty_fixed_size_and_governance_scoped() {
     assert_eq!(RoomScopedControlKind::GOVERNANCE_CHECKPOINT.code(), 40);
     assert_eq!(
         RoomScopedControlKind::from_code(40).unwrap(),
@@ -3996,10 +3996,10 @@ fn governance_checkpoint_is_kind_forty_fixed_size_and_space_scoped() {
         decode_room_scoped_control_action(&envelope(&action, false)).unwrap(),
         DecodedRoomScopedControlAction::GovernanceCheckpoint(body.clone())
     );
-    assert!(matches!(
-        decode_room_scoped_control_action(&envelope(&action, true)),
-        Err(RoomScopedControlDecodeError::WrongScope)
-    ));
+    assert_eq!(
+        decode_room_scoped_control_action(&envelope(&action, true)).unwrap(),
+        DecodedRoomScopedControlAction::GovernanceCheckpoint(body.clone())
+    );
     for malformed in [
         RoomGovernanceCheckpointAction {
             previous: Some(RoomOperationId::from_bytes([0; 32])),

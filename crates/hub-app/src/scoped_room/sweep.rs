@@ -858,7 +858,7 @@ fn write_checkpoint(app: &Arc<HubApp>, device: &DeviceKeyBundle, room_id: RoomId
     };
     if let Err(error) = app
         .scoped_rooms()
-        .author_checkpoint(device, room_id, now_ms)
+        .author_checkpoints(device, room_id, now_ms)
     {
         tracing::warn!(room = ?room_id, ?error, "scoped checkpoint: writing it failed");
     }

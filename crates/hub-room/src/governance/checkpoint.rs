@@ -26,20 +26,19 @@ use std::{
 
 use hub_core::{
     governance_checkpoint::{CheckpointEntry, CheckpointList, checkpoint_pages, checkpoint_root},
-    ids::RoomOperationId,
+    ids::{RoomChannelId, RoomOperationId},
     limits::{GOVERNANCE_CHECKPOINT_DUE_BYTES, GOVERNANCE_CHECKPOINT_DUE_RECORDS},
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
         DecodedRoomScopedControlAction as Action, RoomGovernanceCheckpointAction,
     },
-    room_scoped_governance::{SpaceField, SubjectKey},
 };
 
 use super::{
     GovernanceEvaluator, GovernanceInput,
     graph::{Frontier, Graph, NodeId, Watch},
     rules::Ctx,
-    subject::{SubjectId, is_loss},
+    subject::{SubjectId, checkpoint_subject, is_loss},
 };
 
 /// The tags of the covered and stub entries.
@@ -157,6 +156,25 @@ fn at_heads(graph: &Graph, scope: RoomScopeIdBody, heads: &[NodeId]) -> Checkpoi
     digest(graph, scope, &covered)
 }
 
+/// `covered` and every record they rest on in any scope, however
+/// indirectly: what the governance at a channel checkpoint's frontier is
+/// judged from, since a channel's records rest on the Space's (slice SC5).
+/// For a Space checkpoint, `covered` itself.
+fn judged_from(graph: &Graph, covered: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+    let mut judged = BTreeSet::new();
+    let mut stack: Vec<NodeId> = covered.iter().copied().collect();
+    while let Some(node) = stack.pop() {
+        if !judged.insert(node) {
+            continue;
+        }
+        let record = &graph.nodes[node];
+        let mut named = record.parents();
+        named.extend(record.named());
+        stack.extend(named.into_iter().filter_map(|id| graph.get(id)));
+    }
+    judged
+}
+
 fn digest(graph: &Graph, scope: RoomScopeIdBody, covered: &BTreeSet<NodeId>) -> CheckpointDigest {
     let mut tops: BTreeMap<usize, u64> = BTreeMap::new();
     let mut covered_bytes = 0_u64;
@@ -180,7 +198,7 @@ fn digest(graph: &Graph, scope: RoomScopeIdBody, covered: &BTreeSet<NodeId>) -> 
     let mut evaluator = GovernanceEvaluator::new(scope.room_id, u64::MAX);
     evaluator.graph.nested = true;
     evaluator.insert(
-        covered
+        judged_from(graph, covered)
             .iter()
             .map(|node| GovernanceInput {
                 operation: Arc::clone(&graph.nodes[*node].operation),
@@ -188,8 +206,12 @@ fn digest(graph: &Graph, scope: RoomScopeIdBody, covered: &BTreeSet<NodeId>) -> 
             })
             .collect(),
     );
-    let state_entries = evaluator.state().checkpoint_entries();
-    let stub_entries = stubs(&evaluator.graph, &evaluator);
+    let state = evaluator.state();
+    let state_entries = match scope.channel_id {
+        Some(channel_id) => state.channel_checkpoint_entries(channel_id),
+        None => state.space_checkpoint_entries(),
+    };
+    let stub_entries = stubs(&evaluator.graph, &evaluator, scope);
 
     let (covered_chains, covered_root) = commit(CheckpointList::Covered, covered_entries);
     let (state_rows, state_root) = commit(CheckpointList::State, state_entries);
@@ -234,16 +256,16 @@ fn replaceable(action: &Action) -> bool {
     )
 }
 
-/// The stubs of the records of `graph`, the covered set, that a device may
-/// prune: replaceable and, in every subject it writes, seen by another
-/// record of that subject. Each keeps its id, chain, sequence and the
-/// newest losses in its causal past.
-fn stubs(graph: &Graph, evaluator: &GovernanceEvaluator) -> Vec<Vec<u8>> {
+/// The stubs of the records of `scope` in `graph`, the covered set and what
+/// it rests on, that a device may prune: replaceable and, in every subject
+/// it writes, seen by another record of that subject. Each keeps its id,
+/// chain, sequence and the newest losses in its causal past.
+fn stubs(graph: &Graph, evaluator: &GovernanceEvaluator, scope: RoomScopeIdBody) -> Vec<Vec<u8>> {
     let ctx = Ctx::new(graph, &evaluator.cuts, u64::MAX);
     let losses = newest_losses(graph);
     let mut entries = Vec::new();
     for (node, record) in graph.nodes.iter().enumerate() {
-        if record.removed || !replaceable(&record.action) {
+        if record.removed || record.body().scope != scope || !replaceable(&record.action) {
             continue;
         }
         let superseded = record.header.writes.as_slice().iter().all(|write| {
@@ -325,16 +347,20 @@ impl GovernanceEvaluator {
         Some(at_heads(&self.graph, scope, &nodes))
     }
 
-    /// The previous checkpoint a Space checkpoint written now names, when one
-    /// is due (P-SPACE-CHECKPOINTS section 3): `Some(None)` for the Space's
-    /// first, `None` while fewer than `GOVERNANCE_CHECKPOINT_DUE_RECORDS`
-    /// records and `GOVERNANCE_CHECKPOINT_DUE_BYTES` lie above the newest
-    /// effective one. O(1) but for the Space's checkpoints, never a scan of
-    /// its records.
+    /// The previous checkpoint a checkpoint of the Space's scope (`channel`
+    /// `None`) or of `channel`'s authority scope written now names, when one
+    /// is due (P-SPACE-CHECKPOINTS section 3, slice SC5): `Some(None)` for
+    /// the scope's first, `None` while fewer than
+    /// `GOVERNANCE_CHECKPOINT_DUE_RECORDS` records and
+    /// `GOVERNANCE_CHECKPOINT_DUE_BYTES` lie above the newest effective one.
+    /// O(1) but for the scope's checkpoints, never a scan of its records.
     #[must_use]
-    pub fn checkpoint_due(&self) -> Option<Option<RoomOperationId>> {
-        let (records, bytes) = self.graph.totals.get(&None).copied().unwrap_or_default();
-        let newest = self.newest_checkpoint();
+    pub fn checkpoint_due(
+        &self,
+        channel: Option<RoomChannelId>,
+    ) -> Option<Option<RoomOperationId>> {
+        let (records, bytes) = self.graph.totals.get(&channel).copied().unwrap_or_default();
+        let newest = self.newest_checkpoint(channel);
         let (base_records, base_bytes) = newest
             .map(|(_, digest)| (digest.covered_records, digest.covered_bytes))
             .unwrap_or_default();
@@ -343,12 +369,16 @@ impl GovernanceEvaluator {
         due.then(|| newest.map(|(operation_id, _)| operation_id))
     }
 
-    /// The Space's newest effective checkpoint and its digest: of those with
-    /// effect, the one covering the most, then the greatest id -- a later
-    /// checkpoint covers all an earlier one does and more.
+    /// The newest effective checkpoint of the Space's scope (`channel`
+    /// `None`) or of `channel`'s, and its digest: of those with effect, the
+    /// one covering the most, then the greatest id -- a later checkpoint
+    /// covers all an earlier one does and more.
     #[must_use]
-    pub fn newest_checkpoint(&self) -> Option<(RoomOperationId, &CheckpointDigest)> {
-        let subject = SubjectId::of(&SubjectKey::SpaceField(SpaceField::Checkpoint));
+    pub fn newest_checkpoint(
+        &self,
+        channel: Option<RoomChannelId>,
+    ) -> Option<(RoomOperationId, &CheckpointDigest)> {
+        let subject = SubjectId::of(&checkpoint_subject(channel));
         self.graph
             .bucket(Watch::Subject(subject))
             .iter()
