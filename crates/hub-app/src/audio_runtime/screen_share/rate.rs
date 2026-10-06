@@ -153,11 +153,12 @@ pub(crate) fn children_for(upload_bps: u64, bitrate_bps: u64) -> u8 {
 }
 
 /// How many children behind a relay one node feeds at `bitrate_bps`: the
-/// relay budget over the bitrate, at most [`STREAM_MAX_CHILDREN`]. 2 at
-/// 1080p30, 4 at 720p30.
-pub(crate) fn relayed_children_for(bitrate_bps: u64) -> u8 {
+/// relay budget less what its voice forwarding sends over relays,
+/// `voice_relay_bps`, over the bitrate, at most [`STREAM_MAX_CHILDREN`]. 2
+/// at 1080p30, 4 at 720p30, with no voice relayed.
+pub(crate) fn relayed_children_for(bitrate_bps: u64, voice_relay_bps: u64) -> u8 {
     children_for(
-        RELAY_VIDEO_BUDGET_BPS * 100 / UPLOAD_SHARE_PERCENT,
+        RELAY_VIDEO_BUDGET_BPS.saturating_sub(voice_relay_bps) * 100 / UPLOAD_SHARE_PERCENT,
         bitrate_bps,
     )
 }
@@ -417,8 +418,13 @@ mod tests {
         assert_eq!(ShareResolution::Source.size_cap(), (2_560, 1_440));
 
         // The relay budget: 2 relayed children at 1080p30, 4 at 720p30.
-        assert_eq!(relayed_children_for(2_500_000), 2);
-        assert_eq!(relayed_children_for(1_500_000), 4);
+        assert_eq!(relayed_children_for(2_500_000, 0), 2);
+        assert_eq!(relayed_children_for(1_500_000, 0), 4);
+        // Voice forwarded over relays goes first: a full voice relay budget
+        // leaves half of it.
+        assert_eq!(relayed_children_for(2_500_000, 3_000_000), 1);
+        assert_eq!(relayed_children_for(1_500_000, 3_000_000), 2);
+        assert_eq!(relayed_children_for(1_500_000, u64::MAX), 0);
         // A 10 Mbit/s upload feeds three 1080p30 viewers directly.
         assert_eq!(P1080_30.direct_viewers(10_000_000), 3);
         assert_eq!(

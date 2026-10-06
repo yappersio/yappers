@@ -1,6 +1,13 @@
 //! Transient conservative admission, never a wire/stored measured-capacity field.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use hub_core::{
     ids::AudioSessionId,
@@ -44,6 +51,30 @@ impl RelayMemory {
         }
         self.last_admission_bps = Some(bps);
         true
+    }
+}
+
+/// What forwarding a large voice call takes of this device's upload now
+/// (P-VOICE-FORWARDERS section 3.2), and of its relay budget: voice goes
+/// first, and a share's children get what is left.
+#[derive(Debug, Default)]
+pub(super) struct VoiceReserve {
+    upload_bps: AtomicU64,
+    relay_bps: AtomicU64,
+}
+
+impl VoiceReserve {
+    pub(super) fn set(&self, upload_bps: u64, relay_bps: u64) {
+        self.upload_bps.store(upload_bps, Ordering::Relaxed);
+        self.relay_bps.store(relay_bps, Ordering::Relaxed);
+    }
+
+    pub(super) fn upload_bps(&self) -> u64 {
+        self.upload_bps.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn relay_bps(&self) -> u64 {
+        self.relay_bps.load(Ordering::Relaxed)
     }
 }
 

@@ -28,6 +28,7 @@ function voiceWith(deviceState: AudioDeviceState | null): ScopedVoiceState {
     mediaActive: deviceState !== null,
     mediaError: null,
     deviceState,
+    call: { forwarded: false, relayingFor: 0, notice: null },
   } as ScopedVoiceState;
 }
 

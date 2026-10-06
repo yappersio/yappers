@@ -53,6 +53,7 @@ const joined: ScopedVoiceState = {
   outputDeviceId: null,
   aiNoiseSuppression: true,
   inputSensitivity: 0,
+  call: { forwarded: false, relayingFor: 0, notice: null },
 };
 
 const speaking: ScopedVoiceSpeakers = {

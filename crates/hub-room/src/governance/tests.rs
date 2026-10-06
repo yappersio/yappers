@@ -29,6 +29,7 @@ use std::{
 use hub_core::{
     bounded::BoundedVec,
     channel_key_epoch::derive_channel_key_epoch_id,
+    codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, ChainRef, ManifestId, RoomChannelId, RoomId, RoomOperationId},
     room::RoomName,
     room_category::derive_room_category_id,
@@ -46,10 +47,10 @@ use hub_core::{
         RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
         RoomRoleUpdatedAction, RoomScopedChainCutoff, RoomScopedControlAction,
         RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedGenesisIdBody,
-        RoomSpaceCreatedAction, RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction,
-        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
-        decode_room_scoped_control_action, default_room_target_invite_expiry,
-        derive_room_scoped_room_id,
+        RoomSpaceArchivedAction, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
+        RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
+        RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
+        default_room_target_invite_expiry, derive_room_scoped_room_id,
     },
     room_scoped_governance::{
         GovernanceHeader, RoomScopedChainRefIdBody, SpaceField, SubjectClock, SubjectKey,
@@ -4401,4 +4402,192 @@ fn a_transfer_racing_its_new_owners_leave_leaves_the_old_owner() {
     assert!(!state.is_effective(revoked_leave));
     assert!(state.is_effective(transfer));
     assert_eq!(state.owner_account_id(), Some(MEMBER));
+}
+
+/// A governance action of `code`, a kind this build does not know
+/// (P-FORWARD-COMPAT slice 4), as a newer build signs it: any body, here a
+/// Space deletion's.
+fn unknown_control(code: u8) -> RoomScopedControlAction {
+    let known = RoomScopedControlAction::space_archived(&RoomSpaceArchivedAction {
+        version: WireVersion::new(),
+        ext: Default::default(),
+    })
+    .unwrap();
+    let mut bytes = encode_canonical_body(&known).unwrap();
+    // The version's one varint byte, then the kind's.
+    bytes[1] = code;
+    let control: RoomScopedControlAction = decode_canonical_body(&bytes).unwrap();
+    assert!(!control.kind.is_known());
+    control
+}
+
+/// The owner's record of the unknown kind `code` resting on `parents`, as
+/// the evaluator takes it: the header a newer build signs, naming the
+/// owner's genesis as its authority and writing nothing this build knows.
+fn unknown_record(
+    story: &mut Story<'_>,
+    code: u8,
+    parents: Vec<RoomOperationId>,
+) -> (RoomOperationId, GovernanceInput) {
+    story.tick();
+    let control = unknown_control(code);
+    let operation_id = story.space_record(0, &control, parents);
+    let operation = story
+        .history()
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == operation_id)
+        .unwrap()
+        .clone();
+    assert!(matches!(
+        decode_room_scoped_control_action(&operation),
+        Ok(Action::Unknown(_))
+    ));
+    let input = GovernanceInput {
+        operation: Arc::new(operation),
+        header: GovernanceHeader {
+            writes: BoundedVec::new(Vec::new()).unwrap(),
+            reads: BoundedVec::new(Vec::new()).unwrap(),
+            authority: BoundedVec::new(vec![story.genesis]).unwrap(),
+        },
+    };
+    (operation_id, input)
+}
+
+/// P-FORWARD-COMPAT slice 4 (P-MODERATION-SCALE section 7): a record of a
+/// critical kind this build does not know is stored without effect, the
+/// owner's kick chained after it still takes effect, the Space reports that
+/// it needs an update, and every arrival order gives the same verdicts.
+#[test]
+fn unknown_critical_record_is_kept_and_what_rests_on_it_applies() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 71, member_bits());
+    let (member, third) = join_both(&mut story);
+    let (unknown, unknown_input) = unknown_record(&mut story, 101, vec![member, third]);
+    let kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![unknown],
+    );
+    let mut inputs = story.inputs();
+    inputs.push(unknown_input);
+    let evaluator = evaluate(&inputs);
+    assert_eq!(
+        verdict(&evaluator, unknown),
+        no_effect(ScopedRejectReason::UnknownToThisBuild)
+    );
+    assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
+    assert_eq!(evaluator.membership(MEMBER), None);
+    assert_eq!(evaluator.membership(THIRD), Some(third));
+    assert!(evaluator.update_required());
+    assert!(evaluator.state().update_required());
+    let expected: Vec<(RoomOperationId, GovernanceVerdict)> = evaluator
+        .verdicts()
+        .map(|(operation_id, verdict)| (operation_id, verdict.clone()))
+        .collect();
+    let mut rng = SplitMix64(71);
+    for _ in 0..8 {
+        let shuffled = evaluate_shuffled(&inputs, &mut rng);
+        let verdicts: Vec<(RoomOperationId, GovernanceVerdict)> = shuffled
+            .verdicts()
+            .map(|(operation_id, verdict)| (operation_id, verdict.clone()))
+            .collect();
+        assert_eq!(verdicts, expected);
+    }
+}
+
+/// P-FORWARD-COMPAT slice 4: while a critical record this build cannot
+/// apply is held, a record refused only for a permission its author lacks
+/// -- which that record's rule may give -- is kept without effect instead;
+/// an ignorable one changes nothing beyond its own lack of effect.
+#[test]
+fn critical_unknown_record_keeps_permission_refusals_without_effect() {
+    let cast = cast();
+    for (code, critical) in [(101, true), (100, false)] {
+        let mut story = Story::new(&cast, 72, member_bits());
+        let (member, third) = join_both(&mut story);
+        let (unknown, unknown_input) = unknown_record(&mut story, code, vec![member, third]);
+        // Members kick but do not ban.
+        let ban = story.deny(
+            2,
+            RoomScopedDenialKind::ACCOUNT_BANNED,
+            THIRD,
+            None,
+            vec![member, third],
+        );
+        let inputs = story.inputs();
+        let without = evaluate(&inputs);
+        assert_eq!(
+            verdict(&without, ban),
+            GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+                ScopedRejectReason::BanPermissionDenied
+            ))
+        );
+        assert!(!without.update_required());
+        let mut with = inputs;
+        with.push(unknown_input);
+        let evaluator = evaluate(&with);
+        assert_eq!(
+            verdict(&evaluator, unknown),
+            no_effect(ScopedRejectReason::UnknownToThisBuild)
+        );
+        assert_eq!(evaluator.update_required(), critical);
+        let expected = if critical {
+            no_effect(ScopedRejectReason::BanPermissionDenied)
+        } else {
+            GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+                ScopedRejectReason::BanPermissionDenied,
+            ))
+        };
+        assert_eq!(verdict(&evaluator, ban), expected);
+        assert_eq!(evaluator.membership(THIRD), Some(third));
+    }
+}
+
+/// P-SPACE-AUTHZ slice AZ0 (R-SPACE-7): a kick listing none of its
+/// subject's Space-scope chains -- so no account has too many to be kicked
+/// -- cuts each at its top in the kick's frontier. What the subject's two
+/// devices wrote before it keeps its effect, what one wrote concurrently
+/// loses it, the derived cut is what a full list would have stated, and the
+/// fold agrees.
+#[test]
+fn denial_scope_cut_comes_from_the_frontier() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 73, member_bits());
+    let (member, third) = join_both(&mut story);
+    let first = story.invite(2, AccountId::from_bytes([9; 32]), vec![member, third]);
+    let second = story.invite(3, AccountId::from_bytes([10; 32]), vec![member, third]);
+    story.tick();
+    let action = RoomScopedDenialAction {
+        version: WireVersion::new(),
+        kind: RoomScopedDenialKind::GRANT_REVOKED,
+        subject_account_id: MEMBER,
+        grant_operation_id: Some(member),
+        cutoffs: BoundedVec::new(Vec::new()).unwrap(),
+        ext: Default::default(),
+    };
+    let control = RoomScopedControlAction::denial(&action).unwrap();
+    let kick = story.space_record(0, &control, vec![first, second]);
+    let concurrent = story.invite(3, AccountId::from_bytes([11; 32]), vec![second]);
+
+    let evaluator = assert_order_independent(&story, 73);
+    assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
+    for kept in [first, second] {
+        assert_eq!(verdict(&evaluator, kept), GovernanceVerdict::Effective);
+    }
+    assert!(!verdict(&evaluator, concurrent).is_effective());
+    assert!(verdict(&evaluator, concurrent).is_admitted());
+    assert_eq!(evaluator.membership(MEMBER), None);
+    let state = evaluator.state();
+    let cutoffs = &state.denial(kick).expect("the kick has effect").cutoffs;
+    for (device, top) in [(2, 2), (3, 1)] {
+        let key = &cast[device].key;
+        assert_eq!(cutoffs.cutoff(None, key.device_id(), key.generation()), top);
+    }
+
+    let fold = fold(&story);
+    assert!(fold.is_effective(kick));
+    assert!(fold.is_effective(first) && fold.is_effective(second));
+    assert!(!fold.is_effective(concurrent));
 }

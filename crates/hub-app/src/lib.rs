@@ -450,6 +450,7 @@ pub use scoped_room::{
     ScopedJoinPreviewStatus, ScopedJoinPreviewer,
 };
 pub use scoped_room::{ScopedTargetedInvitePage, ScopedTargetedInviteRow};
+pub use scoped_room::{ScopedVoiceCallFull, ScopedVoiceCallNotice, ScopedVoiceCallStatus};
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 pub use shared_content::{
     MAX_SHARED_CONTENT_PAGE, MAX_SHARED_CONTENT_SCAN, ScopedSharedContentPage, ScopedSharedEntry,
@@ -587,9 +588,6 @@ pub struct HubApp {
     /// T13: screen sharing in the call this device is in
     /// (`docs/design/screen-share.md`).
     screen_share_runtime: audio_runtime::ScreenShareRuntime,
-    /// Plan slice M07g2: notified whenever an authored operation is queued
-    /// for Space mailbox upload, waking the account's fan-out runtime.
-    space_mailbox_fanout_wake: tokio::sync::Notify,
     /// Plan slice S47: per account, the gate its stale account view is
     /// rebuilt behind, so concurrent readers share one rebuild
     /// ([`Self::current_account_view`]).
@@ -697,7 +695,6 @@ impl HubApp {
             scoped_voice_links: scoped_room::ScopedVoiceLinks::default(),
             dm_calls: dm_call::DmCallRuntime::default(),
             screen_share_runtime: audio_runtime::ScreenShareRuntime::default(),
-            space_mailbox_fanout_wake: tokio::sync::Notify::new(),
             account_view_refreshes: Mutex::new(BTreeMap::new()),
             profile_banners: Mutex::new(BTreeMap::new()),
             summary_targets: device_catalog::SummaryTargetCache::default(),
@@ -905,30 +902,6 @@ impl HubApp {
             actor,
             limits,
             local_budget,
-        )
-    }
-
-    // Keep authenticated context, document identity and independent retention/transfer budgets clear.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn open_managed_document_sync_session(
-        &self,
-        context: sync::AuthorizedPeerContext,
-        open: &hub_core::device_sync::SyncOpen,
-        descriptor: sync::AccountDocumentDescriptor,
-        actor: sync::DocumentActor,
-        limits: sync::DocumentLimits,
-        local_budget: hub_core::device_sync::SyncBudget,
-        activity_admission: Option<hub_store::PreparedActivityRetentionAdmission>,
-    ) -> Result<sync::DocumentSyncSession<'_>, sync::DocumentSyncSessionError> {
-        sync::DocumentSyncSession::open_with_activity_admission(
-            self,
-            context,
-            open,
-            descriptor,
-            actor,
-            limits,
-            local_budget,
-            activity_admission,
         )
     }
 
@@ -1140,18 +1113,6 @@ impl HubApp {
         descriptor: &sync::AccountDocumentDescriptor,
         local_budget: hub_core::device_sync::SyncBudget,
     ) -> Result<sync::NegotiatedSyncBudget, SyncAuthorityStateError> {
-        self.validate_managed_sync_open(context, open, descriptor, local_budget, None)
-    }
-
-    pub(crate) fn validate_managed_sync_open(
-        &self,
-        context: &sync::AuthorizedPeerContext,
-        open: &hub_core::device_sync::SyncOpen,
-        descriptor: &sync::AccountDocumentDescriptor,
-        local_budget: hub_core::device_sync::SyncBudget,
-        admission: Option<&hub_store::PreparedActivityRetentionAdmission>,
-    ) -> Result<sync::NegotiatedSyncBudget, SyncAuthorityStateError> {
-        self.ensure_managed_activity_document_retained(descriptor, admission)?;
         let account_id = context.account_id();
         let before = self
             .store
@@ -1172,51 +1133,6 @@ impl HubApp {
         }?;
         self.ensure_governance_stable(account_id, &before)?;
         Ok(budget)
-    }
-
-    pub(crate) fn ensure_activity_document_retained(
-        &self,
-        descriptor: &sync::AccountDocumentDescriptor,
-    ) -> Result<(), SyncAuthorityStateError> {
-        self.ensure_managed_activity_document_retained(descriptor, None)
-    }
-
-    pub(crate) fn ensure_managed_activity_document_retained(
-        &self,
-        descriptor: &sync::AccountDocumentDescriptor,
-        admission: Option<&hub_store::PreparedActivityRetentionAdmission>,
-    ) -> Result<(), SyncAuthorityStateError> {
-        if descriptor.body.document_kind != hub_core::wire::DocumentKind::ACTIVITY {
-            return Ok(());
-        }
-        let ready = self
-            .store
-            .activity_retention()
-            .ready(descriptor.account_id)?;
-        let floor = match ready.as_ref() {
-            Some(ready) => ready.selected.as_ref(),
-            None => {
-                let admission =
-                    admission.ok_or(SyncAuthorityStateError::ActivityRetentionUnavailable)?;
-                if admission.account_id() != descriptor.account_id
-                    || self
-                        .store
-                        .account_views()
-                        .check_activity_retention_admission(admission)
-                        .is_err()
-                {
-                    return Err(SyncAuthorityStateError::ActivityRetentionUnavailable);
-                }
-                admission.selected()
-            }
-        };
-        if floor.is_some_and(|floor| {
-            (descriptor.body.partition, descriptor.body.generation)
-                < (floor.minimum_partition, floor.minimum_generation)
-        }) {
-            return Err(SyncAuthorityStateError::ActivityDocumentRetired);
-        }
-        Ok(())
     }
 
     pub fn revalidate_sync_peer(
@@ -1428,10 +1344,6 @@ impl HubApp {
 pub enum SyncAuthorityStateError {
     #[error("account sync authority owner is not installed")]
     AccountNotInstalled,
-    #[error("validated activity-retention state is unavailable")]
-    ActivityRetentionUnavailable,
-    #[error("activity document is below the validated retention floor")]
-    ActivityDocumentRetired,
     #[error("account sync authority owner lock is unavailable")]
     Unavailable,
     #[error(transparent)]
@@ -1440,8 +1352,6 @@ pub enum SyncAuthorityStateError {
     Crypto(#[from] hub_crypto::CryptoError),
     #[error(transparent)]
     Document(#[from] hub_store::DocumentStoreError),
-    #[error(transparent)]
-    ActivityRetention(#[from] hub_store::ActivityRetentionStoreError),
     #[error(transparent)]
     Authorization(#[from] sync::AuthorizedPeerError),
 }

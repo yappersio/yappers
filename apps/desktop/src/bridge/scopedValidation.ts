@@ -46,6 +46,9 @@ export type ScopedErrorCode =
   | "scoped_attachment_transfers_failed"
   | "scoped_word_filter_blocked"
   | "scoped_change_too_large"
+  | "scoped_voice_call_full"
+  | "scoped_voice_call_full_capacity"
+  | "scoped_voice_call_needs_update"
   | "scoped_internal";
 
 export function record(value: unknown, context: string): Record<string, unknown> {

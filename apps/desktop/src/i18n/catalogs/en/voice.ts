@@ -9,7 +9,10 @@
 // `scopedSpaces.errorMessage`, which covers `scoped_audio_unavailable` with
 // the other closed scoped codes.
 
-import type { ScopedVoiceMediaError } from "../../../bridge/scopedVoiceBridge";
+import type {
+  ScopedVoiceCallNotice,
+  ScopedVoiceMediaError,
+} from "../../../bridge/scopedVoiceBridge";
 
 export const voiceMessages = {
   // Channel list.
@@ -171,6 +174,24 @@ export const voiceMessages = {
   pushToTalkHint: (key: string) => `Push to talk: hold ${key}`,
   transmitting: "Transmitting",
   retryMedia: "Try again",
+  // Large calls (P-VOICE-FORWARDERS).
+  relayingFor: (count: number) =>
+    count === 1 ? "Relaying audio for 1 person" : `Relaying audio for ${count} people`,
+  tryAnotherRoute: "Try another route",
+  callNotice: (notice: ScopedVoiceCallNotice): string => {
+    switch (notice) {
+      case "full":
+        return "This call is full (75 people).";
+      case "full_capacity":
+        return "This call is full: its members' connections can't carry more people.";
+      case "needs_update":
+        return "Someone in this call needs to update Yappers before more people can join.";
+      case "struggling":
+        return "Your connection is struggling: you hear fewer people at once.";
+      case "reconnecting":
+        return "Reconnecting audio\u2026";
+    }
+  },
   mediaError: (code: ScopedVoiceMediaError): string => {
     switch (code) {
       case "unsupported":

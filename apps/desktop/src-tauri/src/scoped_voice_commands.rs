@@ -13,7 +13,8 @@
 //! - `scoped-voice-changed` invalidates: `{ "kind": "state" }` at every
 //!   change of the local voice state (joined, left, flags, push-to-talk,
 //!   devices, media attached, detached or failed, the AI switch and the
-//!   voice gate's sensitivity), `{ "kind": "links" }` when this device's
+//!   voice gate's sensitivity, and how a large call stands: on forwarders,
+//!   relaying, or a notice), `{ "kind": "links" }` when this device's
 //!   voice links change; the frontend asks `scoped_voice_state` or
 //!   `scoped_voice_participants` again.
 //! - `scoped-voice-speaking` carries the current speaking set
@@ -204,6 +205,13 @@ pub fn scoped_voice_speakers(state: State<'_, DesktopState>) -> ScopedVoiceSpeak
     state.scoped_voice_speakers()
 }
 
+/// "Try another route" in a call on forwarders; `false` without voice
+/// media.
+#[tauri::command]
+pub fn scoped_voice_try_another_route(state: State<'_, DesktopState>) -> bool {
+    state.scoped_voice_try_another_route()
+}
+
 /// The `scoped-voice-changed` event's payload: which query to ask again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -276,6 +284,7 @@ enum EventStep {
 #[derive(Clone, Copy)]
 enum Subscription {
     State,
+    Call,
     Links,
     Speakers,
     Level,
@@ -285,10 +294,11 @@ enum Subscription {
 /// Starts the task that turns voice changes into the desktop's voice events
 /// (see the module doc's "Events"); it ends once every subscription closed.
 pub(crate) fn spawn_events(app: AppHandle) {
-    let (mut changes, mut links, mut speakers, mut level, mut mic_test) = {
+    let (mut changes, mut call, mut links, mut speakers, mut level, mut mic_test) = {
         let state = app.state::<DesktopState>();
         (
             Some(state.subscribe_voice_changes()),
+            Some(state.subscribe_voice_call()),
             Some(state.subscribe_voice_links()),
             Some(state.subscribe_voice_speakers()),
             Some(state.subscribe_voice_level()),
@@ -299,6 +309,7 @@ pub(crate) fn spawn_events(app: AppHandle) {
         let mut links_throttle = EventThrottle::new(VOICE_EVENT_INTERVAL);
         let mut speakers_throttle = EventThrottle::new(VOICE_EVENT_INTERVAL);
         while changes.is_some()
+            || call.is_some()
             || links.is_some()
             || speakers.is_some()
             || level.is_some()
@@ -311,6 +322,10 @@ pub(crate) fn spawn_events(app: AppHandle) {
             let step = tokio::select! {
                 changed = next_change(&mut changes) => {
                     if changed { EventStep::State } else { EventStep::Closed(Subscription::State) }
+                }
+                // How a large call stands is part of the voice state.
+                changed = next_change(&mut call) => {
+                    if changed { EventStep::State } else { EventStep::Closed(Subscription::Call) }
                 }
                 changed = next_change(&mut links) => {
                     if changed { EventStep::Links } else { EventStep::Closed(Subscription::Links) }
@@ -370,6 +385,7 @@ pub(crate) fn spawn_events(app: AppHandle) {
                 // A closed subscription resolves at once on every poll: it
                 // is followed no more.
                 EventStep::Closed(Subscription::State) => changes = None,
+                EventStep::Closed(Subscription::Call) => call = None,
                 EventStep::Closed(Subscription::Links) => links = None,
                 EventStep::Closed(Subscription::Speakers) => speakers = None,
                 EventStep::Closed(Subscription::Level) => level = None,

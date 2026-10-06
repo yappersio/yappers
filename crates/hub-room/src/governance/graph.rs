@@ -13,9 +13,12 @@ use hub_core::{
     room_scope::RoomScopeIdBody,
     room_scoped_control::DecodedRoomScopedControlAction,
     room_scoped_governance::{
-        GovernanceHeader, RoomScopedChainRefIdBody, derive_room_scoped_chain_ref,
+        GovernanceHeader, RoomScopedChainRefIdBody, decode_governance_record,
+        derive_room_scoped_chain_ref,
     },
-    room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
+    room_scoped_operation::{
+        RoomScopedAnchor, RoomScopedOperationIdBody, SignedRoomScopedOperation,
+    },
     wire::WireVersion,
 };
 
@@ -48,6 +51,9 @@ pub(super) enum Watch {
     AccessOf(RoomChannelId),
     /// Every `EPOCH(*, epoch)`.
     EpochId(ChannelKeyEpochId),
+    /// Every record this build cannot apply whose unknown part is critical
+    /// (P-FORWARD-COMPAT slice 4).
+    CriticalUnknown,
 }
 
 /// Whether a stored record is present (see the parent module's
@@ -66,6 +72,11 @@ pub(super) struct Node {
     pub(super) operation: Arc<SignedRoomScopedOperation>,
     pub(super) header: GovernanceHeader,
     pub(super) action: DecodedRoomScopedControlAction,
+    /// Whether the record is a loss that states nothing in channels, and
+    /// the Space-scope heads a channel-scope record was written under
+    /// (P-SPACE-AUTHZ).
+    pub(super) statement_free: bool,
+    pub(super) anchor: Option<RoomScopedAnchor>,
     pub(super) chain: usize,
     pub(super) presence: Presence,
     /// `up[k]` is the chain operation `2^k` positions below this one.
@@ -117,8 +128,9 @@ impl Node {
     }
 
     /// Every other record the header names: superseded and seen heads, then
-    /// the named authority. The genesis names itself as its authority, which
-    /// it does not wait for.
+    /// the named authority, and the Space heads a channel-scope record's
+    /// anchor names. The genesis names itself as its authority, which it
+    /// does not wait for.
     pub(super) fn named(&self) -> Vec<RoomOperationId> {
         let header = &self.header;
         let mut named: Vec<RoomOperationId> = header
@@ -131,10 +143,23 @@ impl Node {
             named.extend(read.seen.as_slice().iter().copied());
         }
         named.extend(header.authority.as_slice().iter().copied());
+        named.extend(self.anchor_heads());
         named.retain(|named| *named != self.id());
         named.sort_unstable();
         named.dedup();
         named
+    }
+}
+
+impl Node {
+    /// The Space heads the record's anchor names: a channel-scope record's
+    /// alone, since a Space record's parents are its anchor.
+    pub(super) fn anchor_heads(&self) -> impl Iterator<Item = RoomOperationId> + '_ {
+        self.anchor
+            .as_ref()
+            .filter(|_| self.channel().is_some())
+            .into_iter()
+            .flat_map(|anchor| anchor.space.as_slice().iter().copied())
     }
 }
 
@@ -244,10 +269,19 @@ impl Graph {
         };
         let node = self.nodes.len();
         let operation_id = operation.unsigned.operation_id;
+        let control = decode_governance_record(&operation)
+            .ok()
+            .map(|record| record.action);
+        let statement_free = control
+            .as_ref()
+            .is_some_and(|control| control.is_statement_free());
+        let anchor = control.and_then(|control| control.ext.anchor);
         self.nodes.push(Node {
             operation,
             header,
             action,
+            statement_free,
+            anchor,
             chain,
             presence: Presence::Waiting(Vec::new()),
             up: Vec::new(),
@@ -546,7 +580,8 @@ impl Graph {
     }
 
     /// The buckets a present record writes into: its written subjects and
-    /// their families.
+    /// their families, and for a critical record this build cannot apply,
+    /// [`Watch::CriticalUnknown`].
     pub(super) fn touched(&self, node: NodeId) -> Vec<Watch> {
         let record = &self.nodes[node];
         let mut touched = Vec::new();
@@ -554,6 +589,11 @@ impl Graph {
             let subject = SubjectId::of(&write.subject);
             touched.push(Watch::Subject(subject));
             touched.extend(subject.families());
+        }
+        if let DecodedRoomScopedControlAction::Unknown(unknown) = record.action
+            && unknown.is_critical()
+        {
+            touched.push(Watch::CriticalUnknown);
         }
         touched
     }
@@ -635,6 +675,24 @@ impl Graph {
             level += 1;
         }
         Some(current)
+    }
+
+    /// Whether `other` lies in `node`'s causal past in its own scope, walking
+    /// only records deeper than `other`: one no deeper never rests on it
+    /// (P-SPACE-AUTHZ, an anchor's past).
+    pub(super) fn reaches(&self, node: NodeId, other: NodeId) -> bool {
+        let floor = self.nodes[other].depth;
+        let mut visited = BTreeSet::new();
+        let mut stack: Vec<NodeId> = self.walk_edges(node).collect();
+        while let Some(current) = stack.pop() {
+            if current == other {
+                return true;
+            }
+            if self.nodes[current].depth > floor && visited.insert(current) {
+                stack.extend(self.walk_edges(current));
+            }
+        }
+        false
     }
 
     /// Whether `other` lies in `node`'s causal past in its own scope: the

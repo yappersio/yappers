@@ -677,7 +677,6 @@ fn classify_local_state_failure(error: &crate::AccountSyncError) -> &'static str
         AccountSyncError::AccountNotInitialized => "account_not_initialized",
         AccountSyncError::LocalIdentityMismatch => "local_identity_mismatch",
         AccountSyncError::ReportOverflow => "report_overflow",
-        AccountSyncError::ActivityRetentionUnavailable => "activity_retention_unavailable",
         AccountSyncError::ClockUnavailable => "clock_unavailable",
         AccountSyncError::FinalCheckpointNonCurrent { phase } => phase,
         AccountSyncError::Activation(_) => "activation",
@@ -692,7 +691,6 @@ fn classify_local_state_failure(error: &crate::AccountSyncError) -> &'static str
         AccountSyncError::ManifestAuthority(_) => "manifest_authority",
         AccountSyncError::Rebuild(_) => "account_rebuild",
         AccountSyncError::RebuildView(_) => "account_view_rebuild",
-        AccountSyncError::ActivityRetention(_) => "activity_retention",
         AccountSyncError::AcceptedCatalogAdoption(error) => {
             crate::account_sync::catalog_adoption_detail(error)
         }
@@ -849,7 +847,6 @@ fn classify_sync_failure(error: &crate::AccountSyncError) -> AccountSyncFailureC
         AccountSyncError::AccountNotInitialized
         | AccountSyncError::LocalIdentityMismatch
         | AccountSyncError::ReportOverflow
-        | AccountSyncError::ActivityRetentionUnavailable
         | AccountSyncError::ClockUnavailable
         | AccountSyncError::FinalCheckpointNonCurrent { .. }
         | AccountSyncError::Activation(_)
@@ -864,7 +861,6 @@ fn classify_sync_failure(error: &crate::AccountSyncError) -> AccountSyncFailureC
         | AccountSyncError::ManifestAuthority(_)
         | AccountSyncError::Rebuild(_)
         | AccountSyncError::RebuildView(_)
-        | AccountSyncError::ActivityRetention(_)
         // Only local store failures leave the per-contact catalog adoption.
         | AccountSyncError::AcceptedCatalogAdoption(_) => AccountSyncFailureClass::LocalState,
         AccountSyncError::EndpointHint(_) | AccountSyncError::DeviceRoute(_) => {

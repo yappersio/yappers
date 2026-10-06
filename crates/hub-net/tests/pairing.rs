@@ -65,6 +65,8 @@ struct ConfirmService {
     authority_pages: Vec<ManifestAuthorityPage>,
     tamper_response: bool,
     delivery: Option<Arc<AtomicU8>>,
+    /// The approvers that refused for the device limit, as the handler reported them.
+    device_limit_refusals: Arc<std::sync::Mutex<Vec<AuthenticatedTransportPeer>>>,
 }
 
 impl fmt::Debug for ConfirmService {
@@ -169,6 +171,10 @@ impl PairingService for ConfirmService {
             proposal.stable_device_proof.device_signature = Ed25519Signature::from_bytes(signature);
         }
         Ok(proposal)
+    }
+
+    fn device_limit_reached(&self, peer: AuthenticatedTransportPeer) {
+        self.device_limit_refusals.lock().unwrap().push(peer);
     }
 }
 
@@ -286,6 +292,46 @@ async fn pairing_confirmation_is_bound_to_authenticated_iroh_connection() {
         )
         .await
         .unwrap();
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn device_limit_close_reaches_the_joiner_as_its_own_error() {
+    let fixture = Fixture::new();
+    let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let service = fixture.service(false);
+    let refusals = Arc::clone(&service.device_limit_refusals);
+    let handler = PairingHandler::new(service).with_recovery(server.id(), RejectRecoveryService);
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(HubProtocol::Pairing, handler)
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(fixture.approver_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+
+    PairingClient::new()
+        .refuse_for_device_limit(&client, router.endpoint().addr(), &fixture.transcript)
+        .await
+        .unwrap();
+    let reported = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(peer) = refusals.lock().unwrap().first().copied() {
+                break peer;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the joiner hears the device-limit refusal");
+    assert_eq!(reported.endpoint_id().as_bytes(), client.id().as_bytes());
 
     client.close().await;
     router.shutdown().await.unwrap();
@@ -584,6 +630,7 @@ impl Fixture {
             authority_pages: self.authority_pages.clone(),
             tamper_response,
             delivery: None,
+            device_limit_refusals: Arc::default(),
         }
     }
 

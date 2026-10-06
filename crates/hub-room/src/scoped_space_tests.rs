@@ -97,8 +97,8 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 
 use super::{
-    ContentNeed, GovernanceView, LaneChainId, LaneChainOperations, LanePosition, LaneVerdict,
-    ScopedAuthorization, ScopedChainCutoffs, ScopedRejectReason, ScopedSpaceReduction,
+    ChainAnchors, ContentNeed, GovernanceView, LaneChainId, LaneChainOperations, LanePosition,
+    LaneVerdict, ScopedAuthorization, ScopedChainCutoffs, ScopedRejectReason, ScopedSpaceReduction,
     ScopedSpaceState, StatementReading, StatementTip, apply_admitted_operation,
     apply_ineffective_operation, authorize_scoped_operation, canonical_operation_order,
     content_fingerprint, extend_scoped_space, is_message_kind, lane_profile, lane_standing_at,
@@ -3048,13 +3048,16 @@ fn assert_profile_equals_per_op_judgment<G: GovernanceView>(
     }
     let mut split = false;
     for (chain, last) in chains {
-        let profile = lane_profile(view, chain, |operation_id| stored.contains(&operation_id));
+        let anchors = ChainAnchors::default();
+        let profile = lane_profile(view, chain, &anchors, |operation_id| {
+            stored.contains(&operation_id)
+        });
         split |= profile.segments.len() > 1;
         for author_seq in 1..=last + 1 {
             let segment = profile.at(author_seq);
             let position = chain.at(author_seq);
-            let reach = lane_standing_at(view, &position, StatementReading::Reach);
-            let kept = lane_standing_at(view, &position, StatementReading::Kept);
+            let reach = lane_standing_at(view, &anchors, &position, StatementReading::Reach);
+            let kept = lane_standing_at(view, &anchors, &position, StatementReading::Kept);
             let tip_missing = profile
                 .tips
                 .iter()
@@ -3112,9 +3115,9 @@ fn profile_equals_per_op_judgment() {
                 continue;
             }
             saw_effective_content = true;
-            let profile = profiles
-                .entry(position.chain)
-                .or_insert_with(|| lane_profile(&state, position.chain, |_| true));
+            let profile = profiles.entry(position.chain).or_insert_with(|| {
+                lane_profile(&state, position.chain, &ChainAnchors::default(), |_| true)
+            });
             assert!(
                 profile.at(position.author_seq).shown(need),
                 "seed {seed}: {position:?} is effective but not shown for {need:?}"
@@ -3151,7 +3154,8 @@ fn equal_content_fingerprints_give_equal_lane_profiles() {
                 continue;
             }
             saw_unchanged = true;
-            let profiles = [&earlier, &later].map(|state| lane_profile(state, chain, |_| true));
+            let profiles = [&earlier, &later]
+                .map(|state| lane_profile(state, chain, &ChainAnchors::default(), |_| true));
             assert_eq!(profiles[0], profiles[1], "seed {seed}: {chain:?}");
         }
     }

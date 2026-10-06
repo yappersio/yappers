@@ -200,7 +200,7 @@ describe("settings and state", () => {
     await expect(getScreenShareSettings()).rejects.toThrow();
   });
 
-  it("saves Help relay streams and returns the settings", async () => {
+  it("saves Help relay calls and streams and returns the settings", async () => {
     const off = { ...settingsResponse, helpRelay: false };
     vi.mocked(invoke).mockResolvedValue(off);
     await expect(setScreenShareHelpRelay(false)).resolves.toEqual(off);

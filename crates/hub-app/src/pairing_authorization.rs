@@ -4,6 +4,7 @@ use hub_core::{
     codec::decode_canonical_body,
     governance::{DeviceAuthorizedPayload, GovernanceRefs, RootGovernanceEnvelope},
     ids::{AccountId, GovernanceOpId, PairingSessionId},
+    limits::MAX_ACCOUNT_DEVICES,
     manifest::{DeviceManifest, DeviceRouteEnvelope},
     wire::{PairingTranscriptDigest, WireVersion},
 };
@@ -62,12 +63,14 @@ pub(crate) struct PreparedPairingAuthorizationCeremony {
     snapshot: GovernanceSnapshot,
 }
 
-/// Loads and validates durable governance before the UI unlocks root authority.
+/// Loads and validates durable governance before the UI unlocks root authority. A device
+/// that would pass [`MAX_ACCOUNT_DEVICES`] is refused here, before the root is asked for.
 pub(crate) fn prepare_pairing_authorization(
     proposal: &VerifiedPairingAuthorizationProposal,
     store: &Store,
 ) -> Result<PreparedPairingAuthorizationCeremony, PairingRootAuthorizationError> {
     let snapshot = load_current_governance(store, proposal.proposal().requested_account_id)?;
+    require_device_place(snapshot.complete().reduction(), proposal.proposal())?;
     Ok(PreparedPairingAuthorizationCeremony {
         proposal: proposal.clone(),
         snapshot,
@@ -288,6 +291,8 @@ fn plan_authorization(
         )));
     }
     validate_new_device(reduction, proposal)?;
+    // Again on the governance the root signs over: a concurrent pairing may have taken the place.
+    require_device_place(reduction, proposal)?;
 
     let parents = GovernanceRefs::new(reduction.governance_heads.clone())
         .map_err(|_| PairingRootAuthorizationError::InvalidCurrentGovernance)?;
@@ -461,6 +466,32 @@ fn validate_new_device(
     Ok(())
 }
 
+/// P-DEVICE-CAP: refuses a new device once the account's current manifest holds
+/// [`MAX_ACCOUNT_DEVICES`] active ones. Frozen and revoked generations do not count; the device
+/// already active under the proposal re-runs its own pairing. An account above the cap (restored
+/// from the words, or paired before the cap) keeps every device and pairs no more.
+fn require_device_place(
+    reduction: &GovernanceReduction,
+    proposal: &hub_core::pairing::PairingAuthorizationProposal,
+) -> Result<(), PairingRootAuthorizationError> {
+    let manifest = reduction
+        .manifest
+        .as_ref()
+        .map_err(|_| PairingRootAuthorizationError::InvalidCurrentGovernance)?;
+    let active = manifest.id_body.active_devices.as_slice();
+    let already_active = active.iter().any(|entry| {
+        entry.device_id == proposal.initiator_device_id
+            && entry.device_generation == proposal.proposed_device_generation
+    });
+    if !already_active && active.len() >= MAX_ACCOUNT_DEVICES {
+        return Err(PairingRootAuthorizationError::DeviceLimitReached {
+            active: active.len(),
+            limit: MAX_ACCOUNT_DEVICES,
+        });
+    }
+    Ok(())
+}
+
 fn manifest_has_payload(manifest: &DeviceManifest, payload: &DeviceAuthorizedPayload) -> bool {
     manifest
         .id_body
@@ -515,6 +546,8 @@ pub enum PairingRootAuthorizationError {
     DeviceGenerationConflict,
     #[error("proposed device reuses an active key or EndpointId")]
     ActiveIdentityReuse,
+    #[error("the account already has {active} devices; at most {limit} are allowed")]
+    DeviceLimitReached { active: usize, limit: usize },
     #[error("governance logical height overflowed")]
     LogicalHeightOverflow,
     #[error("signed device authorization was not accepted by governance reduction")]

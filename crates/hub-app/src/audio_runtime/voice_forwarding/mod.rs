@@ -1,20 +1,24 @@
 //! P-VOICE-FORWARDERS (`docs/design/proposals/P-VOICE-FORWARDERS.md`): the
-//! rules of a large voice call, free of transport, keys and clocks. Callers
-//! pass the participants' signed voice states as [`CallMember`]s and their
-//! own monotonic milliseconds; every rule here is a pure function of those,
-//! so every participant that holds the same states decides the same.
+//! rules of a large voice call. Callers pass the participants' signed voice
+//! states as [`CallMember`]s and their own monotonic milliseconds; every rule
+//! is a function of those, so every participant that holds the same states
+//! decides the same.
 //!
 //! - [`election`]: the call's mode (mesh or forwarders), who forwards, and
 //!   who may join;
 //! - [`selection`]: the loudest speakers a forwarder sends each listener;
 //! - [`ladder`]: how many of them a struggling listener gets;
 //! - [`capacity`]: how many listeners this device can feed, the step its
-//!   voice state reports.
+//!   voice state reports;
+//! - [`plan`]: what the link manager tells the voice session;
+//! - [`forwarder`]: the voice session's data plane in a large call.
 
-pub(super) mod capacity;
-pub(super) mod election;
-pub(super) mod ladder;
-pub(super) mod selection;
+pub(crate) mod capacity;
+pub(crate) mod election;
+pub(crate) mod forwarder;
+pub(crate) mod ladder;
+pub(crate) mod plan;
+pub(crate) mod selection;
 
 use hub_core::voice_state::{SignedVoiceState, VoiceFeatures};
 

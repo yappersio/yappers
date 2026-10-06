@@ -1065,9 +1065,6 @@ pub(crate) struct ScopedRoomSessionRuntime {
     cancel: CancellationToken,
     join: JoinHandle<()>,
     client: ScopedRoomSessionClient,
-    /// Plan slice M07d: the task keeping the account's Space mailbox routes,
-    /// once [`Self::keep_space_mailbox_routes`] started one.
-    mailbox_routes: Option<JoinHandle<()>>,
     /// ADR 0055 plan slice PB-B: the task putting what these sessions admit
     /// on disk (`super::relayed_flush`).
     relayed_flush: JoinHandle<()>,
@@ -1150,32 +1147,18 @@ impl ScopedRoomSessionRuntime {
             client: ScopedRoomSessionClient {
                 commands: commands_tx,
             },
-            mailbox_routes: None,
             relayed_flush,
         }
     }
 
-    /// Plan slice M07d: runs `keeper` beside this runtime until it stops,
-    /// keeping the account's Space mailbox routes naming its hosted mailbox
-    /// (see [`super::mailbox_route`]). Its repair pass starts at once.
-    pub(crate) fn keep_space_mailbox_routes(&mut self, keeper: super::SpaceMailboxRouteKeeper) {
-        self.mailbox_routes = Some(tokio::spawn(keeper.run(self.cancel.clone())));
-    }
-
     /// Signals the loop to stop, tears down every tracked session and
-    /// in-flight attempt, and awaits the task's own clean exit, the relayed
-    /// flusher's after its last flush, and the Space mailbox route keeper's
-    /// if one runs.
+    /// in-flight attempt, and awaits the task's own clean exit and the
+    /// relayed flusher's after its last flush.
     pub(crate) async fn shutdown(self) -> Result<(), ScopedRoomSessionRuntimeError> {
         self.cancel.cancel();
         let sessions = self.join.await;
-        let routes = match self.mailbox_routes {
-            Some(mailbox_routes) => mailbox_routes.await,
-            None => Ok(()),
-        };
         let flush = self.relayed_flush.await;
         sessions
-            .and(routes)
             .and(flush)
             .map_err(|_join_error| ScopedRoomSessionRuntimeError::TaskPanicked)
     }

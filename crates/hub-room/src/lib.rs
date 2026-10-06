@@ -26,13 +26,13 @@ pub use scoped_log_staging::{
     RoomScopedLogStagingSnapshot,
 };
 pub use scoped_space::{
-    AccessLevel, AccessSource, ContentNeed, GovernanceView, GrantLoss, GrantLosses, LaneChainId,
-    LaneChainOperations, LaneForks, LaneOverlay, LanePosition, LaneProfile, LaneSegment,
-    LaneStanding, LaneVerdict, ScopedAuthorization, ScopedChainCutoffs, ScopedChannelHistory,
-    ScopedChannelKeyEpoch, ScopedHistoryAnchor, ScopedRejectReason, ScopedSpaceAvatarState,
-    ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceMailboxRoute,
-    ScopedSpaceRole, ScopedVoiceStanding, StatementReading, StatementTip, content_fingerprint,
-    lane_profile, lane_standing_at,
+    AccessLevel, AccessSource, ChainAnchors, ContentNeed, GovernanceView, GrantLoss, GrantLosses,
+    LaneChainId, LaneChainOperations, LaneForks, LaneOverlay, LanePosition, LaneProfile,
+    LaneSegment, LaneStanding, LaneVerdict, ScopedAuthorization, ScopedChainCutoffs,
+    ScopedChannelHistory, ScopedChannelKeyEpoch, ScopedHistoryAnchor, ScopedRejectReason,
+    ScopedSpaceAvatarState, ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite,
+    ScopedSpaceMailboxRoute, ScopedSpaceRole, ScopedVoiceStanding, StatementReading, StatementTip,
+    content_fingerprint, lane_losses, lane_profile, lane_standing_at,
 };
 /// The joint fold (plan slice S46h): the oracle the subject model and the
 /// content index are tested against, for tests and the `fold-oracle` feature

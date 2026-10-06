@@ -260,9 +260,7 @@ impl AccountNetworkSupervisor {
     /// names (plan slice M07i, owner decision 58): adopted at every runtime
     /// start the card can take it, else the card keeps the mailbox it names,
     /// or `fallback` -- the host's own embedded mailbox -- while it names
-    /// none. [`Self::mailbox_adoption`] says which. `config.hosted_mailbox`
-    /// names `chosen` when that is a hosted mailbox, so the account's Space
-    /// routes advertise it once the card names it.
+    /// none. [`Self::mailbox_adoption`] says which.
     pub async fn start_adopting_mailbox(
         app: Arc<HubApp>,
         mode: EndpointMode,

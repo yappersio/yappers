@@ -227,8 +227,8 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   streamEndedBeforeWatch: "Yayın, izleyemeden sona erdi",
 
   // Settings > Voice.
-  helpRelay: "Yayınların aktarılmasına yardım et",
+  helpRelay: "Görüşmelerin ve yayınların aktarılmasına yardım et",
   helpRelayHint:
-    "Bir yayın izlerken, bağlantın elverirse yayını diğer izleyicilere de ilet. Yalnızca almak için bunu kapat. Gizlilik kipinde bu cihaz hiç aktarmaz.",
+    "Bağlantın elverdiğinde görüşmeleri ve yayınları başkalarına ilet. Yalnızca almak için bunu kapat. Gizlilik kipinde bu cihaz hiç aktarmaz.",
   helpRelayFailed: "Bu ayar kaydedilemedi.",
 };

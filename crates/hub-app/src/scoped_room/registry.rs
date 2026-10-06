@@ -492,9 +492,6 @@ pub(crate) struct ScopedRoomRuntime {
     /// ADR 0055 plan slice S34f: the introductions use cases ask of this
     /// app's session runtimes; see [`Self::introductions`].
     introductions: super::session_runtime::ScopedIntroductions,
-    /// The Space mailbox entries this device deferred while its state may be
-    /// behind their author's; see [`Self::mailbox_deferrals`].
-    mailbox_deferrals: super::mailbox_ingress::MailboxDeferrals,
     /// Plan slice V4 (ADR 0055 owner decision 45): who is in which voice
     /// channel, in memory only; see [`Self::voice_presence`].
     voice_presence: super::voice_presence::ScopedVoicePresence,
@@ -524,10 +521,6 @@ pub(crate) struct ScopedRoomRuntime {
     /// ADR 0055 plan slice S46g: per room, how many operations its pending
     /// buffer ever dropped unadmitted; see [`Self::pending_drops`].
     pending_drops: Mutex<BTreeMap<RoomId, u64>>,
-    /// ADR 0055 plan slice S46d: per room, the proofs of the staged mailbox
-    /// intake's operations whose signature verified while they still wait;
-    /// see [`Self::take_staged_tokens`].
-    staged_tokens: Mutex<BTreeMap<RoomId, BTreeMap<RoomOperationId, VerifiedRoomScopedOperation>>>,
     /// ADR 0055 plan slice S37c: the local account's Space directory, folded
     /// from the account view it was read from; see
     /// [`super::ScopedRoomUseCases::space_directory`].
@@ -1104,39 +1097,6 @@ impl ScopedRoomRuntime {
             .is_some_and(|topics| topics.contains(&topic))
     }
 
-    /// ADR 0055 plan slice S46d: the proofs an admission of `room_id` left
-    /// for its staged mailbox intake's still waiting operations, removed
-    /// here for the next admission to use and leave again.
-    pub(super) fn take_staged_tokens(
-        &self,
-        room_id: RoomId,
-    ) -> BTreeMap<RoomOperationId, VerifiedRoomScopedOperation> {
-        let mut staged = self
-            .staged_tokens
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        staged.remove(&room_id).unwrap_or_default()
-    }
-
-    /// ADR 0055 plan slice S46d: keeps `tokens`, the proofs of `room_id`'s
-    /// staged operations that still wait, for its next admission; bounded as
-    /// the intake is, since each names one of its operations.
-    pub(super) fn set_staged_tokens(
-        &self,
-        room_id: RoomId,
-        tokens: BTreeMap<RoomOperationId, VerifiedRoomScopedOperation>,
-    ) {
-        let mut staged = self
-            .staged_tokens
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if tokens.is_empty() {
-            staged.remove(&room_id);
-        } else {
-            staged.insert(room_id, tokens);
-        }
-    }
-
     /// Replaces the room's pending buffer wholesale with the outcome of one
     /// completed `import_operations` round. An empty list removes the entry
     /// rather than storing an empty `Vec`. If the combined companion-object
@@ -1370,13 +1330,6 @@ impl ScopedRoomRuntime {
     /// channel (see `super::session_runtime::ScopedIntroductions`).
     pub(super) const fn introductions(&self) -> &super::session_runtime::ScopedIntroductions {
         &self.introductions
-    }
-
-    /// The Space mailbox entries this device deferred, each held back from
-    /// another check until its pause ends (see `super::mailbox_ingress`'s
-    /// "Local state behind").
-    pub(super) const fn mailbox_deferrals(&self) -> &super::mailbox_ingress::MailboxDeferrals {
-        &self.mailbox_deferrals
     }
 
     /// Plan slice V4: this app's voice presence -- every voice state it holds

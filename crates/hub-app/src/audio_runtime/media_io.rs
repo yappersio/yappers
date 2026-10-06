@@ -322,7 +322,7 @@ impl LiveAudioMediaHandle {
     pub fn speaking(&self) -> MediaSpeaking {
         let speaking = self.activity.speaking(Instant::now());
         let local = speaking.local.filter(|_| !self.is_muted());
-        let remote = speaking.links.iter().map(|(_, stops)| *stops).min();
+        let remote = speaking.remote.iter().map(|(_, stops)| *stops).min();
         MediaSpeaking {
             local: local.is_some(),
             remote: remote.is_some(),

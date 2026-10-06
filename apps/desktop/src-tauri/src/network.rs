@@ -16,7 +16,7 @@ use hub_app::{
 use hub_core::{
     friend::FriendDisplayName,
     friend_invite::FriendInvite,
-    ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId},
+    ids::{AccountId, DeliveryId, FriendRequestId},
     pairing::PairingQrPayload,
 };
 use hub_net::{EndpointMode, RelayChoice, RelayStatusPublisher};
@@ -101,28 +101,18 @@ pub struct DesktopNetworkConfig {
     mailbox: DefaultMailboxRoute,
     /// The mailbox the card adopts (plan slice M07i); `None` keeps the one
     /// the card names, as on the local-only network.
-    adopted: Option<DesktopAdoptedMailbox>,
+    adopted: Option<DefaultMailboxRoute>,
     /// The relays the account endpoint uses (plan slice N1).
     relays: RelayChoice,
     /// The process's relay status, which every account runtime reports to.
     relay_status: Option<RelayStatusPublisher>,
 }
 
-/// The mailbox the account's HubCard adopts at every network start (plan
-/// slice M07i, owner decision 58), and the hosted mailbox service it is,
-/// which the account's Space routes advertise; `hosted` is `None` for the
-/// embedded mailbox, which is never advertised.
-#[derive(Clone)]
-pub(crate) struct DesktopAdoptedMailbox {
-    pub(crate) route: DefaultMailboxRoute,
-    pub(crate) hosted: Option<IrohEndpointId>,
-}
-
 impl DesktopNetworkConfig {
     pub(crate) fn embedded(
         mode: EndpointMode,
         mailbox: DefaultMailboxRoute,
-        adopted: Option<DesktopAdoptedMailbox>,
+        adopted: Option<DefaultMailboxRoute>,
         relays: RelayChoice,
         relay_status: RelayStatusPublisher,
     ) -> Self {
@@ -447,7 +437,7 @@ impl DesktopNetwork {
     /// Read only when a full network starts, so it applies at the next
     /// start; [`Self::restart`] applies it to a running one. Nothing for an
     /// unconfigured network.
-    pub(crate) fn set_adopted_mailbox(&mut self, adopted: Option<DesktopAdoptedMailbox>) {
+    pub(crate) fn set_adopted_mailbox(&mut self, adopted: Option<DefaultMailboxRoute>) {
         if let Some(config) = self.config.as_mut() {
             config.adopted = adopted;
         }
@@ -802,10 +792,9 @@ impl DesktopNetwork {
                         Box::pin(AccountNetworkSupervisor::start_adopting_mailbox(
                             app,
                             config.mode,
-                            adopted.route,
+                            adopted,
                             config.mailbox.clone(),
                             AccountNetworkRuntimeConfig {
-                                hosted_mailbox: adopted.hosted,
                                 mailbox_poll,
                                 relays: config.relays.clone(),
                                 relay_status: config.relay_status.clone(),

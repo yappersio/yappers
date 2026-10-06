@@ -185,15 +185,14 @@ fn activity_partition_is_canonical_yyyymm() {
     assert_eq!(rotated_note.id_body.partition, u32::MAX);
     assert_eq!(rotated_note.id_body.generation, u32::MAX);
 
+    // Activity documents stay storable: their retired operations still link device chains.
     let persisted = descriptor_for(account_id, DocumentKind::ACTIVITY, 202607, 1).unwrap();
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
-    assert!(matches!(
-        store
-            .documents()
-            .compare_and_replace(&persisted, None, &[], b"activity"),
-        Err(DocumentStoreError::ActivityRetentionUnavailable)
-    ));
+    store
+        .documents()
+        .compare_and_replace(&persisted, None, &[], b"activity")
+        .unwrap();
 }
 
 #[test]

@@ -85,8 +85,8 @@ pub use video::{
 };
 
 /// Most voice links one device holds: one to every other participant of a
-/// 100-member voice channel, or 99 of those and one media forwarder.
-pub const MAX_VOICE_LINKS: usize = 100;
+/// call of 75 (P-VOICE-FORWARDERS), and one media forwarder.
+pub const MAX_VOICE_LINKS: usize = 75;
 
 /// Counts the voice links one device holds, dialed and accepted alike. Share
 /// one per device between its dials and its accepts.

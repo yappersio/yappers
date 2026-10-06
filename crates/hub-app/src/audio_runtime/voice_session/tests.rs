@@ -113,6 +113,8 @@ fn core(settings: VoiceMediaSettings) -> SessionCore {
         finished: Vec::new(),
         event_sender,
         next_link: 1,
+        forwarding: None,
+        started: tokio::time::Instant::now(),
     }
 }
 

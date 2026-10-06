@@ -38,15 +38,15 @@ describe("SettingsVoiceSection", () => {
     expect(noise !== null && "disabled" in noise.attrs).toBe(true);
   });
 
-  it("has Help relay streams, on by default and held until the setting is read", () => {
-    const relay = byRole(render(), "switch", "Help relay streams");
+  it("has Help relay calls and streams, on by default and held until the setting is read", () => {
+    const relay = byRole(render(), "switch", "Help relay calls and streams");
     expect(relay).not.toBeNull();
     expect(relay?.attrs.checked).toBeDefined();
     expect(relay !== null && "disabled" in relay.attrs).toBe(true);
     // It comes after the microphone test and before the keys.
     const html = render();
-    expect(html.indexOf("Hear myself")).toBeLessThan(html.indexOf("Help relay streams"));
-    expect(html.indexOf("Help relay streams")).toBeLessThan(html.indexOf("Keyboard"));
+    expect(html.indexOf("Hear myself")).toBeLessThan(html.indexOf("Help relay calls and streams"));
+    expect(html.indexOf("Help relay calls and streams")).toBeLessThan(html.indexOf("Keyboard"));
   });
 
   it("has the microphone test's meter, sensitivity slider and Hear myself", () => {
@@ -64,7 +64,8 @@ describe("SettingsVoiceSection", () => {
     expect(byRole(html, "slider", "Giri\u015f duyarl\u0131l\u0131\u011f\u0131")).not.toBeNull();
     expect(byRole(html, "switch", "Kendimi duy")).not.toBeNull();
     expect(html).toContain("Mikrofon testi");
-    const relayName = "Yay\u0131nlar\u0131n aktar\u0131lmas\u0131na yard\u0131m et";
+    const relayName =
+      "G\u00f6r\u00fc\u015fmelerin ve yay\u0131nlar\u0131n aktar\u0131lmas\u0131na yard\u0131m et";
     expect(byRole(html, "switch", relayName)).not.toBeNull();
   });
 });

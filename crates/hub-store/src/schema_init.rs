@@ -4,6 +4,12 @@ use redb::{ReadableDatabase, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema, source_log};
 
+/// Schema 84 (P-SPACE-AUTHZ): each writer lane chain's anchors, empty until an anchored operation
+/// is stored.
+/// Schema 83 (P-ACCOUNT-LOG AL2 cleanup): activity retention left with the signed activity,
+/// and with it the activity-retention Ready table.
+/// Schema 82 (P2.3, ADR 0057 D1): Space traffic left the hosted mailbox, and with it the seven
+/// room-scoped Space mailbox intake, fan-out and cancel tables.
 /// Schema 81 (P-ACCOUNT-LOG AL1, AL2): each account's account-view evidence revision replaces
 /// the validated evidence token, and the local packet-activity index replaces the activity
 /// publication queue, filled from the stored outbox deliveries and inbox receipts.
@@ -18,7 +24,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema, source_log};
 /// added its timeline, DM history log, sibling cursors, edit overlays, tombstones and pending
 /// edits and deletes. All migrate in place (`MIGRATIONS`). A store at any version without a
 /// migration step to the current one is refused, never reset.
-pub const CURRENT_SCHEMA_VERSION: u64 = 81;
+pub const CURRENT_SCHEMA_VERSION: u64 = 84;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -37,7 +43,7 @@ const ACTIVITY_PUBLICATION_USAGE: redb::TableDefinition<&[u8], &[u8]> =
 const ACTIVITY_PUBLICATION_ORDER: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("activity_publication_order");
 
-static MIGRATIONS: [Migration; 6] = [
+static MIGRATIONS: [Migration; 9] = [
     Migration {
         from: 75,
         added_tables: &[
@@ -108,6 +114,47 @@ static MIGRATIONS: [Migration; 6] = [
                 .retain(|_, _| false)?;
             write.open_table(schema::ACCOUNT_EVIDENCE_REVISION)?;
             crate::local_packet_activity::backfill_in_write(write)
+        },
+    },
+    // What the Space mailbox tables held reaches members over their sessions and from peers;
+    // nothing else changes.
+    Migration {
+        from: 81,
+        added_tables: &[],
+        removed_tables: &[
+            "room_scoped_mailbox_intake",
+            "room_scoped_mailbox_fanout_queue",
+            "room_scoped_mailbox_fanout_lanes",
+            "room_scoped_mailbox_fanout_handle_key",
+            "room_scoped_mailbox_cancel_lanes",
+            "room_scoped_mailbox_cancel_recipients",
+            "room_scoped_mailbox_cancel_pending",
+        ],
+        apply: |_| Ok(()),
+    },
+    // No activity document was ever retired, so nothing moves. Stored checkpoints are derived
+    // and their encoding lost the activity fields, so they go and the first read of each view
+    // rebuilds it once.
+    Migration {
+        from: 82,
+        added_tables: &[],
+        removed_tables: &["activity_retention_ready"],
+        apply: |write| {
+            write
+                .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?
+                .retain(|_, _| false)?;
+            Ok(())
+        },
+    },
+    // No lane holds an anchored operation yet, so the new table starts empty and nothing is
+    // judged again.
+    Migration {
+        from: 83,
+        added_tables: &["room_scoped_lane_anchors"],
+        removed_tables: &[],
+        apply: |write| {
+            write.open_table(schema::ROOM_SCOPED_LANE_ANCHORS)?;
+            Ok(())
         },
     },
 ];
@@ -297,13 +344,6 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
     write.open_table(schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS)?;
     write.open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?;
-    write.open_table(schema::ROOM_SCOPED_MAILBOX_INTAKE)?;
-    write.open_table(schema::ROOM_SCOPED_MAILBOX_FANOUT_QUEUE)?;
-    write.open_table(schema::ROOM_SCOPED_MAILBOX_FANOUT_LANES)?;
-    write.open_table(schema::ROOM_SCOPED_MAILBOX_FANOUT_HANDLE_KEY)?;
-    write.open_table(schema::ROOM_SCOPED_MAILBOX_CANCEL_LANES)?;
-    write.open_table(schema::ROOM_SCOPED_MAILBOX_CANCEL_RECIPIENTS)?;
-    write.open_table(schema::ROOM_SCOPED_MAILBOX_CANCEL_PENDING)?;
     write.open_table(schema::ROOM_SCOPED_REACTION_CACHE)?;
     write.open_table(schema::ROOM_SCOPED_LAST_SEEN)?;
     write.open_table(schema::ROOM_SCOPED_ROOM_ORIGIN)?;
@@ -341,6 +381,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_GOV_DEPENDENTS)?;
     write.open_table(schema::ROOM_SCOPED_GOV_FRONTIERS)?;
     write.open_table(schema::ROOM_SCOPED_GOV_CHAINS)?;
+    write.open_table(schema::ROOM_SCOPED_LANE_ANCHORS)?;
     Ok(())
 }
 

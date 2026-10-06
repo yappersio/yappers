@@ -98,6 +98,20 @@ pub(crate) const fn relayed_slots() -> u8 {
     }
 }
 
+/// What forwarding takes of this device's upload now, and of its relay
+/// budget, in bits a second: a slot for each of `listeners`, `relayed` of
+/// them over a relay with its framing, and a copy of its own speech for
+/// each of `own_copies` forwarders. A screen share's children get what is
+/// left (P-VOICE-FORWARDERS section 3.12).
+pub(crate) fn voice_reserve(listeners: usize, relayed: usize, own_copies: usize) -> (u64, u64) {
+    let upload = LISTENER_SLOT_BPS
+        .saturating_mul(listeners as u64)
+        .saturating_add(SPEAKER_COPY_BPS.saturating_mul(own_copies as u64));
+    let relay =
+        (LISTENER_SLOT_BPS * (100 + RELAY_OVERHEAD_PERCENT) / 100).saturating_mul(relayed as u64);
+    (upload, relay)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,6 +162,19 @@ mod tests {
             assert_eq!(reported_capacity(settings, 100_000_000, 2), 0);
         }
         assert!(DESKTOP.may_forward());
+    }
+
+    #[test]
+    fn forwarding_reserves_its_upload_ahead_of_a_share() {
+        assert_eq!(voice_reserve(0, 0, 0), (0, 0));
+        // A listener's speech to three forwarders.
+        assert_eq!(voice_reserve(0, 0, 3), (366_000, 0));
+        // A forwarder of ten, two of them relayed, speaking to two others.
+        assert_eq!(voice_reserve(10, 2, 2), (2_754_000, 577_300));
+        assert_eq!(
+            voice_reserve(usize::MAX, usize::MAX, usize::MAX).0,
+            u64::MAX
+        );
     }
 
     #[test]

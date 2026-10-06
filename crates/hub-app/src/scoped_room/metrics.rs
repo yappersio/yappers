@@ -90,8 +90,8 @@ pub(super) enum Phase {
     /// relayed flusher, a pulled or pushed batch's
     /// (`hub_store::Store::commit_room_scoped_relayed_admission`).
     AdmissionCommitDeferred,
-    /// `admit_batch` pooling its candidates: the pending buffer and the
-    /// room's staged mailbox intake.
+    /// `admit_batch` pooling its candidates: the pending buffer and what it
+    /// was handed.
     GatherCandidates,
     /// `admit_batch`'s per-candidate room and integrity checks and its
     /// durable duplicate read.
@@ -105,8 +105,7 @@ pub(super) enum Phase {
     /// `admit_batch` publishing what it admitted: the live admission and the
     /// state invalidations.
     PublishAdmission,
-    /// `admit_batch` removing settled mailbox intake and buffering what is
-    /// still pending.
+    /// `admit_batch` buffering what is still pending.
     SettlePending,
     /// The whole `admit_batch` call, start to finish -- the umbrella every
     /// `admit_batch` phase is a sub-interval of.

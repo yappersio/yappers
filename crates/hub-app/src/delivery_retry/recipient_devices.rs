@@ -3,7 +3,8 @@
 use crate::HubApp;
 use hub_core::{
     ids::{AccountId, DeviceId},
-    manifest::DeviceManifest,
+    limits::MAX_ACCOUNT_DEVICES,
+    manifest::{ActiveDeviceEntry, DeviceManifest},
 };
 use hub_net::{IrohEndpoint, IrohEndpointAddr, endpoint_addr_from_device_route};
 use hub_store::{DeviceRouteSelector, PeerDestinationStoreError};
@@ -33,6 +34,30 @@ pub(crate) fn current_manifest(
         .cloned()
         .ok_or(PeerDestinationStoreError::CurrentAuthorityUnavailable)
 }
+/// P-DEVICE-CAP: the devices of `peer`'s `manifest` this device works for, at most
+/// [`MAX_ACCOUNT_DEVICES`] (`hub_viewbase::served_devices`). Past the cap the peer governance
+/// this device holds orders them; a manifest within it is served whole without reading it.
+pub(crate) fn served_devices(
+    app: &HubApp,
+    local: AccountId,
+    peer: AccountId,
+    manifest: &DeviceManifest,
+) -> Vec<ActiveDeviceEntry> {
+    if manifest.id_body.active_devices.len() <= MAX_ACCOUNT_DEVICES {
+        return manifest.id_body.active_devices.as_slice().to_vec();
+    }
+    let governance = match app.store().peer_governance().snapshot(local, peer) {
+        Ok(snapshot) => snapshot
+            .map(|snapshot| snapshot.operations)
+            .unwrap_or_default(),
+        Err(error) => {
+            tracing::debug!(?peer, ?error, "served devices: peer governance unreadable");
+            Vec::new()
+        }
+    };
+    hub_viewbase::served_devices(manifest, &governance)
+}
+
 pub(crate) fn refresh_candidates(
     app: &HubApp,
     local: AccountId,
@@ -40,9 +65,10 @@ pub(crate) fn refresh_candidates(
     now_ms: u64,
 ) -> Result<Vec<RefreshCandidate>, crate::DeliveryRetryError> {
     let manifest = current_manifest(app, local, peer)?;
-    let mut result = Vec::with_capacity(manifest.id_body.active_devices.len());
+    let served = served_devices(app, local, peer, &manifest);
+    let mut result = Vec::with_capacity(served.len());
     let mut last_error = None;
-    for entry in manifest.id_body.active_devices.as_slice() {
+    for entry in &served {
         let selector = DeviceRouteSelector {
             account_id: peer,
             device_id: entry.device_id,

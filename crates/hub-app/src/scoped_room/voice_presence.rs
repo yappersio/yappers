@@ -113,7 +113,8 @@ use hub_core::{
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{RoomScopedFrame, RoomScopedFrameKind, RoomScopedVoiceStates},
     voice_state::{
-        SignedVoiceState, VoiceJoinId, VoiceStateExt, VoiceStateFlags, VoiceStateUnsigned,
+        SignedVoiceState, VoiceFeatures, VoiceJoinId, VoiceStateExt, VoiceStateFlags,
+        VoiceStateUnsigned,
     },
     wire::WireVersion,
 };
@@ -121,7 +122,10 @@ use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::{ScopedLink, ScopedLinkTransport};
 use tokio::sync::{Notify, broadcast, watch};
 
-use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
+use crate::{
+    HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope,
+    audio_runtime::{CallMember, JoinVerdict, VoiceSpeaker, join_verdict},
+};
 
 use super::{
     ScopedRoomError, ScopedRoomUseCases, authoring, gossip, governance,
@@ -308,6 +312,16 @@ impl LocalJoin {
         flags: VoiceStateFlags,
         now_ms: u64,
     ) -> Result<SignedVoiceState, ScopedRoomError> {
+        self.next_with(flags, self.state.unsigned.ext.clone(), now_ms)
+    }
+
+    /// [`Self::next`] with the extension region `ext`.
+    fn next_with(
+        &self,
+        flags: VoiceStateFlags,
+        ext: VoiceStateExt,
+        now_ms: u64,
+    ) -> Result<SignedVoiceState, ScopedRoomError> {
         let last = &self.state.unsigned;
         let unsigned = VoiceStateUnsigned {
             sequence: last
@@ -316,6 +330,7 @@ impl LocalJoin {
                 .ok_or(ScopedRoomError::AuthorSequenceExhausted)?,
             flags,
             created_at_ms: now_ms.max(last.created_at_ms.saturating_add(1)),
+            ext,
             ..last.clone()
         };
         Ok(self.device.sign_voice_state(unsigned)?)
@@ -599,7 +614,10 @@ impl ScopedVoicePresence {
     /// This device joins `channel_id` of `room_id` as `account_id`, under
     /// `join_id`, leaving the channel it is in first; nothing when it is in
     /// `channel_id` already. The new state and a request for the channel's
-    /// states go to every session whose peer reads the channel.
+    /// states go to every session whose peer reads the channel. The state says
+    /// this build takes forwarded audio, when the join began and the
+    /// `capacity` step it can forward at (P-VOICE-FORWARDERS).
+    #[allow(clippy::too_many_arguments)]
     fn join(
         &self,
         device: &Arc<DeviceKeyBundle>,
@@ -607,6 +625,7 @@ impl ScopedVoicePresence {
         room_id: RoomId,
         channel_id: RoomChannelId,
         join_id: VoiceJoinId,
+        capacity: u8,
         now_ms: u64,
     ) -> Result<Effects, ScopedRoomError> {
         let mut presence = self.state();
@@ -637,7 +656,12 @@ impl ScopedVoicePresence {
             sequence: 1,
             flags,
             created_at_ms,
-            ext: VoiceStateExt::default(),
+            ext: VoiceStateExt {
+                voice_features: Some(VoiceFeatures::FORWARDED_RECEIVE),
+                forward_capacity: (capacity > 0).then_some(capacity),
+                joined_at_ms: Some(created_at_ms),
+                ..VoiceStateExt::default()
+            },
         };
         let topic = unsigned.topic()?;
         let joined = device.sign_voice_state(unsigned)?;
@@ -749,6 +773,80 @@ impl ScopedVoicePresence {
         });
         room.wake();
         Ok(effects)
+    }
+
+    /// P-VOICE-FORWARDERS: this device's participation reports `capacity`
+    /// and whether it forwards, in a new state at once when either changed;
+    /// nothing when it takes part nowhere. Its link manager calls this on a
+    /// change only, a capacity change at most every ten seconds.
+    pub(super) fn set_forwarding(
+        &self,
+        app: &HubApp,
+        capacity: u8,
+        forwarding: bool,
+        now_ms: u64,
+    ) -> Result<(), ScopedRoomError> {
+        self.forwarding_state(capacity, forwarding, now_ms)?
+            .apply(app);
+        Ok(())
+    }
+
+    fn forwarding_state(
+        &self,
+        capacity: u8,
+        forwarding: bool,
+        now_ms: u64,
+    ) -> Result<Effects, ScopedRoomError> {
+        let mut presence = self.state();
+        let PresenceState { rooms, local } = &mut *presence;
+        let mut effects = Effects::default();
+        let Some(join) = local.as_mut() else {
+            return Ok(effects);
+        };
+        let mut ext = join.state.unsigned.ext.clone();
+        ext.forward_capacity = (capacity > 0).then_some(capacity);
+        ext.forwarding = forwarding.then_some(());
+        if ext == join.state.unsigned.ext {
+            return Ok(effects);
+        }
+        let next = join.next_with(join.flags(), ext, now_ms)?;
+        join.state = next.clone();
+        join.pending = None;
+        let (room_id, topic) = (join.room_id, join.topic);
+        let room = rooms.entry(room_id).or_default();
+        let frames = state_frames(topic, std::slice::from_ref(&next));
+        room.hold(next, topic, effects.changed.entry(room_id).or_default());
+        effects.outgoing.push(Outgoing {
+            queues: room.readers_of(&topic, None),
+            frames,
+        });
+        room.wake();
+        Ok(effects)
+    }
+
+    /// P-VOICE-FORWARDERS: every live participant of `channel_id` in
+    /// `room_id` as the large call's rules read it, this device's own
+    /// included, in account order.
+    pub(super) fn call_members(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    ) -> Vec<CallMember> {
+        let Some(now_ms) = presence_now_ms() else {
+            return Vec::new();
+        };
+        let presence = self.state();
+        let Some(room) = presence.rooms.get(&room_id) else {
+            return Vec::new();
+        };
+        let own_join = own_join(&presence, room_id);
+        room.held
+            .values()
+            .filter(|held| {
+                held.state.unsigned.channel_id == channel_id && held.is_live(own_join, now_ms)
+            })
+            .map(|held| CallMember::of(&held.state))
+            .collect()
     }
 
     /// The Space's due work at `now_ms`: drops every state that expired, this
@@ -1306,7 +1404,10 @@ impl ScopedRoomUseCases {
     /// signing the participation's heartbeats until it ends. Nothing when
     /// this device is in `channel_id` already. Refused before anything is
     /// signed with [`ScopedRoomError::NoVoiceStanding`] when the local
-    /// account has no voice standing there.
+    /// account has no voice standing there, and with
+    /// [`ScopedRoomError::VoiceCallFull`] when the call holds 75 already or
+    /// its members' connections cannot carry one more (P-VOICE-FORWARDERS
+    /// section 3.10).
     pub fn join_voice(
         &self,
         device: &Arc<DeviceKeyBundle>,
@@ -1322,18 +1423,52 @@ impl ScopedRoomUseCases {
                 account_id,
             });
         }
+        let presence = self.app.scoped_room_runtime.voice_presence();
         let now_ms = presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?;
+        let capacity = voice_links::local_capacity(&self.app, 2);
+        let rejoin = presence
+            .local_participation()
+            .is_some_and(|local| local.room_id == room_id && local.channel_id == channel_id);
+        if !rejoin {
+            let members: Vec<CallMember> = presence
+                .call_members(room_id, channel_id)
+                .into_iter()
+                .filter(|member| member.speaker.account_id != account_id)
+                .collect();
+            let joiner = CallMember {
+                speaker: VoiceSpeaker {
+                    account_id,
+                    device_id: device.device_id(),
+                },
+                features: VoiceFeatures::FORWARDED_RECEIVE,
+                capacity,
+                forwarding: false,
+                joined_at_ms: now_ms,
+            };
+            let reason = match join_verdict(&members, &joiner) {
+                JoinVerdict::Join => None,
+                JoinVerdict::CallFull => Some(voice_links::ScopedVoiceCallFull::Participants),
+                JoinVerdict::CapacityFull => Some(voice_links::ScopedVoiceCallFull::Capacity),
+                JoinVerdict::NeedsUpdate => Some(voice_links::ScopedVoiceCallFull::NeedsUpdate),
+            };
+            if let Some(reason) = reason {
+                return Err(ScopedRoomError::VoiceCallFull {
+                    room_id,
+                    channel_id,
+                    reason,
+                });
+            }
+        }
         let mut join_id = [0_u8; 16];
         OsEntropy.fill(&mut join_id)?;
-        self.app
-            .scoped_room_runtime
-            .voice_presence()
+        presence
             .join(
                 device,
                 account_id,
                 room_id,
                 channel_id,
                 VoiceJoinId::from_bytes(join_id),
+                capacity,
                 now_ms,
             )?
             .apply(&self.app);

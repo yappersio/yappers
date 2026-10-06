@@ -1,6 +1,8 @@
-//! Scoped writer segment identities, the initial OPENED action and (ADR 0055
+//! Scoped writer segment identities, the initial OPENED action, (ADR 0055
 //! plan slice S46a, decision 95) the `KEYS_SEALED` action, which carries a
-//! channel's sealed epoch keys in the sealer's own writer lane.
+//! channel's sealed epoch keys in the sealer's own writer lane, and
+//! (P-SPACE-AUTHZ) the `ANCHORED` action, which names the governance the
+//! lane's next operations are written under.
 //!
 //! Shape and context validation do not authenticate signatures, permissions,
 //! nonce entropy, document membership, or generation state.
@@ -12,17 +14,17 @@ use crate::{
     channel_epoch_key_grant::ChannelEpochKeyGrant,
     codec::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
-        decode_canonical_body, encode_canonical_body, private,
+        UnknownPart, decode_canonical_body, encode_canonical_body, private,
     },
     domains::IdentifierDomain,
     ids::{ChannelKeyEpochId, RoomSegmentId},
     limits::{
-        ROOM_SCOPED_KEYS_SEALED_GRANTS, ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES,
-        SMALL_EXTENSION_BYTES,
+        ROOM_SCOPED_KEYS_SEALED_GRANTS, ROOM_SCOPED_WRITER_ANCHORED_ACTION_BYTES,
+        ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES, SMALL_EXTENSION_BYTES,
     },
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeKind, RoomScopedWriterLaneIdBody},
-    room_scoped_operation::SignedRoomScopedOperation,
+    room_scoped_operation::{RoomScopedAnchor, SignedRoomScopedOperation},
     wire::WireVersion,
 };
 
@@ -78,6 +80,8 @@ impl RoomScopedWriterActionKind {
     pub const REPAIRED: Self = Self(3);
     /// ADR 0055 plan slice S46a (decision 95): sealed epoch keys, no segment.
     pub const KEYS_SEALED: Self = Self(4);
+    /// P-SPACE-AUTHZ: the anchor of the lane's operations from this one on.
+    pub const ANCHORED: Self = Self(5);
 
     #[must_use]
     pub const fn code(self) -> u16 {
@@ -87,7 +91,7 @@ impl RoomScopedWriterActionKind {
     /// Whether this build knows the kind.
     #[must_use]
     pub const fn is_known(self) -> bool {
-        matches!(self.0, 1..=4)
+        matches!(self.0, 1..=5)
     }
 }
 
@@ -181,6 +185,31 @@ impl RoomScopedWriterKeysSealedAction {
     }
 }
 
+/// Names the governance the writer lane chain's operations are written under
+/// from this one on, until the next `ANCHORED` (P-SPACE-AUTHZ section 1): an
+/// author writes one when it has admitted governance its lane's last anchor
+/// does not hold, so a message carries no anchor of its own. Anchors only
+/// move forward along a chain; the content judge checks that.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedWriterAnchoredAction {
+    pub version: WireVersion,
+    pub kind: RoomScopedWriterActionKind,
+    pub anchor: RoomScopedAnchor,
+    pub ext: OpaqueExtensions,
+}
+
+impl RoomScopedWriterAnchoredAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedWriterShapeError> {
+        if self.version != WireVersion::new()
+            || self.kind != RoomScopedWriterActionKind::ANCHORED
+            || self.anchor.validate_shape().is_err()
+        {
+            return Err(RoomScopedWriterShapeError::InvalidAnchoredAction);
+        }
+        Ok(())
+    }
+}
+
 pub fn derive_room_scoped_segment_id(
     body: &RoomScopedSegmentIdBody,
 ) -> Result<RoomSegmentId, CanonicalWireError> {
@@ -204,7 +233,7 @@ pub fn decode_room_scoped_writer_opened(
     }
     let action: RoomScopedWriterOpenedAction =
         decode_canonical_body(operation_body.operation_body.as_slice())
-            .map_err(|_| RoomScopedWriterShapeError::InvalidOpenedAction)?;
+            .map_err(|error| unknown_or(error, RoomScopedWriterShapeError::InvalidOpenedAction))?;
     let lane = &action.next_segment.writer_lane;
     if operation_body.scope != lane.scope
         || Some(operation_body.author_account_id) != lane.scope.subject_account_id
@@ -232,8 +261,9 @@ pub fn decode_room_scoped_writer_keys_sealed(
         return Err(RoomScopedWriterShapeError::WrongOperationKind);
     }
     let action: RoomScopedWriterKeysSealedAction =
-        decode_canonical_body(body.operation_body.as_slice())
-            .map_err(|_| RoomScopedWriterShapeError::InvalidKeysSealedAction)?;
+        decode_canonical_body(body.operation_body.as_slice()).map_err(|error| {
+            unknown_or(error, RoomScopedWriterShapeError::InvalidKeysSealedAction)
+        })?;
     let grantor_bound = action.grants.as_slice().iter().all(|grant| {
         let aad = &grant.unsigned.aad;
         aad.grantor_account_id == body.author_account_id
@@ -251,10 +281,48 @@ pub fn decode_room_scoped_writer_keys_sealed(
     Ok(action)
 }
 
+/// Checks operation integrity and binds an `ANCHORED` action to its writer
+/// lane, authored by the lane's own account (P-SPACE-AUTHZ); it does not
+/// authenticate a signature or judge the anchor.
+pub fn decode_room_scoped_writer_anchored(
+    operation: &SignedRoomScopedOperation,
+) -> Result<RoomScopedWriterAnchoredAction, RoomScopedWriterShapeError> {
+    operation
+        .validate_integrity()
+        .map_err(|_| RoomScopedWriterShapeError::InvalidOperation)?;
+    let body = &operation.unsigned.id_body;
+    if body.operation_kind != RoomOperationKind::WRITER_LANE_CONTROL {
+        return Err(RoomScopedWriterShapeError::WrongOperationKind);
+    }
+    let action: RoomScopedWriterAnchoredAction =
+        decode_canonical_body(body.operation_body.as_slice()).map_err(|error| {
+            unknown_or(error, RoomScopedWriterShapeError::InvalidAnchoredAction)
+        })?;
+    if body.scope.kind != RoomScopeKind::WRITER_LANE
+        || body.scope.channel_id.is_none()
+        || body.scope.subject_account_id != Some(body.author_account_id)
+    {
+        return Err(RoomScopedWriterShapeError::OperationContextMismatch);
+    }
+    Ok(action)
+}
+
+/// `Unknown` for a body this build does not know (P-FORWARD-COMPAT slice 4),
+/// which its lane stores without effect, else `malformed`.
+fn unknown_or(
+    error: CanonicalWireError,
+    malformed: RoomScopedWriterShapeError,
+) -> RoomScopedWriterShapeError {
+    match error {
+        CanonicalWireError::Unknown(part) => RoomScopedWriterShapeError::Unknown(part),
+        _ => malformed,
+    }
+}
+
 /// The action kind a `WRITER_LANE_CONTROL` operation's body names, read off
 /// its first fields alone: what tells an `OPENED` from a `KEYS_SEALED`
 /// before either is decoded in full. A kind this build does not know is
-/// `UnknownActionKind`.
+/// `Unknown`, and a body whose first fields do not read `InvalidActionHeader`.
 pub fn room_scoped_writer_action_kind(
     operation: &SignedRoomScopedOperation,
 ) -> Result<RoomScopedWriterActionKind, RoomScopedWriterShapeError> {
@@ -269,9 +337,14 @@ pub fn room_scoped_writer_action_kind(
         return Err(RoomScopedWriterShapeError::WrongOperationKind);
     }
     let (header, remainder) = postcard::take_from_bytes::<Header>(body.operation_body.as_slice())
-        .map_err(|_| RoomScopedWriterShapeError::UnknownActionKind)?;
-    if header.version != WireVersion::new() || remainder.is_empty() || !header.kind.is_known() {
-        return Err(RoomScopedWriterShapeError::UnknownActionKind);
+        .map_err(|_| RoomScopedWriterShapeError::InvalidActionHeader)?;
+    if header.version != WireVersion::new() || remainder.is_empty() {
+        return Err(RoomScopedWriterShapeError::InvalidActionHeader);
+    }
+    if !header.kind.is_known() {
+        return Err(RoomScopedWriterShapeError::Unknown(UnknownPart::Kind(
+            header.kind.code(),
+        )));
     }
     Ok(header.kind)
 }
@@ -303,6 +376,22 @@ impl CanonicalBody for RoomScopedWriterOpenedAction {
     }
 }
 
+impl private::Sealed for RoomScopedWriterAnchoredAction {}
+impl CanonicalBody for RoomScopedWriterAnchoredAction {
+    const BODY_NAME: &'static str = "room-scoped-writer-anchored-action-v1";
+    const MAX_BODY_BYTES: usize = ROOM_SCOPED_WRITER_ANCHORED_ACTION_BYTES + SMALL_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        RoomScopedWriterAnchoredAction::validate_shape(self)
+            .map_err(|_| CanonicalShapeError::new("room scoped writer anchored action is invalid"))
+    }
+}
+
 impl private::Sealed for RoomScopedWriterKeysSealedAction {}
 impl CanonicalBody for RoomScopedWriterKeysSealedAction {
     const BODY_NAME: &'static str = "room-scoped-writer-keys-sealed-action-v1";
@@ -323,12 +412,18 @@ impl CanonicalBody for RoomScopedWriterKeysSealedAction {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RoomScopedWriterShapeError {
-    #[error("room scoped writer action kind is unknown")]
-    UnknownActionKind,
+    #[error("room scoped writer action's version and kind do not read")]
+    InvalidActionHeader,
+    /// P-FORWARD-COMPAT slice 4: the action's kind or a critical field of
+    /// it is unknown to this build.
+    #[error("room scoped writer action is unknown to this build")]
+    Unknown(UnknownPart),
     #[error("room scoped segment identity is invalid")]
     InvalidSegment,
     #[error("room scoped writer OPENED action is invalid")]
     InvalidOpenedAction,
+    #[error("room scoped writer ANCHORED action is invalid")]
+    InvalidAnchoredAction,
     #[error(
         "room scoped writer KEYS_SEALED action must name a nonzero epoch and carry 1 to 128 \
          valid grants of it from one grantor, ascending by target device"

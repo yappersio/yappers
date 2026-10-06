@@ -1893,3 +1893,108 @@ fn an_admin_send_reads_no_more_seals_as_epochs_and_grants_grow() {
         u64::try_from(grants).expect("a grant count fits")
     );
 }
+
+/// `member`'s operation of `kind` with `body` at `seq` of its lane of
+/// `channel_id` under `membership`, after `previous`, signed by its device.
+fn forged_lane_operation(
+    member: &TestAccount,
+    (room_id, channel_id, membership): (RoomId, RoomChannelId, RoomOperationId),
+    (seq, previous): (u64, Option<RoomOperationId>),
+    kind: RoomOperationKind,
+    body: Vec<u8>,
+) -> SignedRoomScopedOperation {
+    let device = member.device();
+    let writer = authoring::writer_scope(room_id, channel_id, member.account_id(), membership);
+    let manifest_id = member
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .expect("the member's authority")
+        .current_manifest()
+        .manifest_id;
+    let id_body = RoomScopedOperationIdBody {
+        version: WireVersion::new(),
+        scope: writer,
+        author_account_id: member.account_id(),
+        author_device_id: device.device_id(),
+        author_device_generation: device.generation(),
+        author_manifest_id: manifest_id,
+        author_seq: seq,
+        previous_operation_id: previous,
+        causal_parents: BoundedVec::new(Vec::new()).expect("no parent"),
+        authority: authoring::writer_authority(room_id, channel_id, membership)
+            .expect("the lane's authority"),
+        created_at_ms: 1_150 + seq,
+        operation_kind: kind,
+        operation_body: BoundedBytes::new(body).expect("bound the body"),
+    };
+    let operation_id = derive_room_scoped_operation_id(&id_body).expect("derive the id");
+    device
+        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })
+        .expect("sign the forged operation")
+}
+
+/// P-FORWARD-COMPAT slice 4: a member's lane operations of a writer action
+/// and an operation kind this build does not know, signed by a newer build,
+/// are stored without effect, so the operations after them in the lane keep
+/// their chain whole; the index still equals its rebuild.
+#[test]
+fn unknown_lane_operations_are_stored_so_the_lane_stays_whole() {
+    let owner = TestAccount::create("fc4-lane-owner");
+    let member = TestAccount::create("fc4-lane-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    send(&member, room_id, channel_id, "before", 1_200);
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    let tip = lane_operations_of(&member, room_id, channel_id, member.account_id())
+        .into_iter()
+        .max_by_key(|operation| operation.unsigned.id_body.author_seq)
+        .expect("the member's lane");
+    let incarnation = membership(&member, room_id, member.account_id());
+    let lane = (room_id, channel_id, incarnation);
+    let seq = tip.unsigned.id_body.author_seq;
+
+    // An OPENED action's body under a writer action kind of 99.
+    let opened = forged_opened_at(&member, room_id, channel_id, incarnation, 1, None, 7);
+    let mut unknown_action = opened.unsigned.id_body.operation_body.as_slice().to_vec();
+    // The version's one varint byte, then the kind's.
+    unknown_action[1] = 99;
+    let unknown_writer = forged_lane_operation(
+        &member,
+        lane,
+        (seq + 1, Some(tip.unsigned.operation_id)),
+        RoomOperationKind::WRITER_LANE_CONTROL,
+        unknown_action,
+    );
+    let unknown_kind: RoomOperationKind = postcard::from_bytes(&[41]).expect("an operation kind");
+    assert!(!unknown_kind.is_known());
+    let unknown_operation = forged_lane_operation(
+        &member,
+        lane,
+        (seq + 2, Some(unknown_writer.unsigned.operation_id)),
+        unknown_kind,
+        vec![1, 2, 3],
+    );
+    let ids = [
+        unknown_writer.unsigned.operation_id,
+        unknown_operation.unsigned.operation_id,
+    ];
+    let report = import(
+        &member,
+        &owner,
+        room_id,
+        vec![unknown_writer, unknown_operation],
+    );
+    for operation_id in ids {
+        assert!(report.admitted.contains(&operation_id), "{report:?}");
+        assert!(
+            index::stored_standing(owner.app.store(), operation_id)
+                .expect("read the content row")
+                .is_some()
+        );
+    }
+    assert_index_rebuilds(&owner, room_id, "unknown lane operations");
+}

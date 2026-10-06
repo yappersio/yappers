@@ -691,6 +691,13 @@ pub enum LiveAudioTransportError {
     /// A Space voice link failed or its peer closed it.
     #[error(transparent)]
     VoiceLink(#[from] VoiceLinkError),
+    /// A large call's bundle of signed frames did not encode
+    /// (P-VOICE-FORWARDERS).
+    #[error(transparent)]
+    VoiceBundle(#[from] hub_core::voice_bundle::VoiceBundleError),
+    /// This device's own frame did not sign.
+    #[error(transparent)]
+    VoiceFrameSignature(#[from] hub_crypto::CryptoError),
 }
 
 #[cfg(test)]

@@ -35,7 +35,7 @@ use super::{
     receiver::{InboundFrame, spawn_reader},
     sender::LinkSender,
     sharer::Sharer,
-    upload_estimate::{RelayMemory, UploadBinding, UploadEstimate, UploadSampler},
+    upload_estimate::{RelayMemory, UploadBinding, UploadEstimate, UploadSampler, VoiceReserve},
     viewer::Viewer,
 };
 use crate::audio_runtime::runtime_time_ms;
@@ -125,12 +125,15 @@ pub(super) struct HubHandle {
 }
 
 impl HubHandle {
-    /// Starts `scope`'s hub, publishing to `state`, and playing the sound of
-    /// the stream it watches on `stream_audio`, while `current` names it.
+    /// Starts `scope`'s hub, publishing to `state` and `link_wants`, and
+    /// playing the sound of the stream it watches on `stream_audio`, while
+    /// `current` names it.
     pub(super) fn spawn(
         scope: ShareScope,
         upload_memory: Arc<Mutex<RelayMemory>>,
         state: watch::Sender<ScreenShareState>,
+        link_wants: watch::Sender<BTreeSet<StreamPeer>>,
+        voice: Arc<VoiceReserve>,
         current: Arc<AtomicU64>,
         stream_audio: Arc<StreamAudioOutput>,
     ) -> Self {
@@ -147,6 +150,7 @@ impl HubHandle {
             (relay, Arc::clone(&memory.token))
         };
         state.send_replace(ScreenShareState::default());
+        link_wants.send_replace(BTreeSet::new());
         let (inputs, inputs_rx) = mpsc::unbounded_channel();
         let (controls, controls_rx) = mpsc::channel(CONTROL_QUEUE);
         let (inbound, inbound_rx) = mpsc::channel(INBOUND_QUEUE);
@@ -155,6 +159,8 @@ impl HubHandle {
         let key = scope.key;
         let publisher = Publisher {
             state,
+            link_wants,
+            voice,
             id,
             current,
             upload_memory,
@@ -210,9 +216,14 @@ impl HubHandle {
     }
 }
 
-/// Publishes the runtime's state, while its hub is the newest.
+/// Publishes the runtime's state, while its hub is the newest, and reads
+/// what voice takes of the upload.
 pub(super) struct Publisher {
     state: watch::Sender<ScreenShareState>,
+    /// The peers the hub needs a link to for the stream it watches, beyond
+    /// what the call links anyway (P-VOICE-FORWARDERS section 3.12).
+    link_wants: watch::Sender<BTreeSet<StreamPeer>>,
+    pub(super) voice: Arc<VoiceReserve>,
     id: u64,
     current: Arc<AtomicU64>,
     upload_memory: Arc<Mutex<RelayMemory>>,
@@ -237,7 +248,7 @@ impl Publisher {
         self.current.load(Ordering::Acquire) == self.id
     }
 
-    fn publish(&self, value: ScreenShareState) {
+    fn publish(&self, value: ScreenShareState, link_wants: BTreeSet<StreamPeer>) {
         if !self.is_current() {
             return;
         }
@@ -246,6 +257,13 @@ impl Publisher {
                 return false;
             }
             *held = value;
+            true
+        });
+        self.link_wants.send_if_modified(|held| {
+            if *held == link_wants {
+                return false;
+            }
+            *held = link_wants;
             true
         });
     }
@@ -505,6 +523,7 @@ impl ShareHub {
         }
         self.links.insert(serial, link);
         self.peers.insert(peer.peer, serial);
+        self.viewer_link_up(peer.peer);
     }
 
     /// A link of the call is gone: whatever this device shared or watched
@@ -696,6 +715,18 @@ impl ShareHub {
         }
     }
 
+    /// What forwarding a large voice call takes of the upload now, before
+    /// any share's children (P-VOICE-FORWARDERS section 3.12).
+    pub(super) fn voice_upload_bps(&self) -> u64 {
+        self.publisher.voice.upload_bps()
+    }
+
+    /// What forwarding a large voice call sends over relays now, before any
+    /// share's relayed children.
+    pub(super) fn voice_relay_bps(&self) -> u64 {
+        self.publisher.voice.relay_bps()
+    }
+
     pub(super) fn own_video_reserved_bps(&self) -> u64 {
         let Some(sharer) = self.sharer.as_ref() else {
             return 0;
@@ -877,11 +908,14 @@ impl ShareHub {
                 info: *info,
             })
             .collect();
-        self.publisher.publish(ScreenShareState {
-            live,
-            watching: self.viewer.as_ref().map(|viewer| viewer.sharer),
-            streams,
-        });
+        self.publisher.publish(
+            ScreenShareState {
+                live,
+                watching: self.viewer.as_ref().map(|viewer| viewer.sharer),
+                streams,
+            },
+            self.viewer_link_wants(),
+        );
     }
 }
 

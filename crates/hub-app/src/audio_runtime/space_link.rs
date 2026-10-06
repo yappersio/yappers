@@ -37,7 +37,9 @@ use hub_core::{
     audio_media::{EncryptedMediaDatagram, SignedMediaKeyGrant},
     ids::{AccountId, AudioSessionId, DeviceId},
     limits::{AUDIO_JITTER_BUFFER_FRAMES, AUDIO_RECEIVER_REPORT_JITTER_US},
-    voice_link::{VoiceLinkCloseReason, VoiceLinkReceiverReport},
+    voice_bundle::{VoiceBundleEntry, decode_voice_bundle, encode_voice_bundle},
+    voice_link::{ForwardControl, VoiceLinkCloseReason, VoiceLinkReceiverReport},
+    voice_state::VoiceJoinId,
     wire::{AudioCodecProfile, X25519PublicKey},
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy};
@@ -52,7 +54,9 @@ use super::{
     voice_engine::LinkReceiveMetrics,
 };
 
-const CONTROL_OUTGOING_CAPACITY: usize = 4;
+/// Room for a report per speaker heard over the link each interval, as a
+/// forwarder link carries several, beside its grants.
+const CONTROL_OUTGOING_CAPACITY: usize = 16;
 
 /// What a Space voice link joins a voice session with: the open link, this
 /// device's keys, the peer device's encryption key from its account's
@@ -70,6 +74,23 @@ pub(crate) struct SpaceLinkSetup {
     /// Where the peer's screen share controls go, when the call's share hub
     /// took the link.
     pub(crate) stream_inbox: Option<StreamInbox>,
+    /// Where the peer's forward attachment controls go (P-VOICE-FORWARDERS).
+    pub(crate) forward_inbox: mpsc::UnboundedSender<ForwardInbound>,
+}
+
+/// A forward attachment control the peer of `link` sent (P-VOICE-FORWARDERS).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ForwardInbound {
+    pub(crate) link: VoiceLinkId,
+    pub(crate) control: ForwardControl,
+}
+
+/// What one opened datagram of the peer's carries.
+pub(super) enum SpaceIncoming {
+    /// The peer's own frame.
+    Frame(MediaDatagram),
+    /// A large call's bundle of signed frames, checked by the voice session.
+    Bundle(Vec<VoiceBundleEntry>),
 }
 
 /// A Space voice link left its voice session: it was removed, the session
@@ -94,6 +115,7 @@ pub(super) struct SpaceLink {
     link: Arc<VoiceLink>,
     peer_account_id: AccountId,
     peer_device_id: DeviceId,
+    peer_join_id: VoiceJoinId,
     binding: MediaBinding,
     cipher: AudioMediaCipher,
     control_tx: mpsc::Sender<SpaceControl>,
@@ -123,6 +145,7 @@ impl SpaceLink {
             peer_heard,
             ended,
             stream_inbox,
+            forward_inbox,
         } = setup;
         let local = *link.local_hello();
         let peer = *link.peer_hello();
@@ -163,6 +186,7 @@ impl SpaceLink {
             binding.transport_epoch,
             events,
             stream_inbox,
+            forward_inbox,
         );
         control_tx
             .try_send(SpaceControl::Grant(local_grant))
@@ -170,6 +194,7 @@ impl SpaceLink {
         Ok(Self {
             peer_account_id: peer.account_id,
             peer_device_id: peer.device_id,
+            peer_join_id: peer.join_id,
             link,
             binding,
             cipher,
@@ -198,6 +223,16 @@ impl SpaceLink {
         self.peer_device_id
     }
 
+    /// The peer's join of the voice channel, the one its own signed frames name.
+    pub(super) const fn peer_join_id(&self) -> VoiceJoinId {
+        self.peer_join_id
+    }
+
+    /// Whether the peer's own frames play here now.
+    pub(super) fn peer_heard(&self) -> bool {
+        self.peer_heard.load(Ordering::Acquire)
+    }
+
     /// Seals one frame under this link's key and sends it over whatever path
     /// the connection currently has.
     pub(super) fn send_media(
@@ -212,22 +247,51 @@ impl SpaceLink {
         Ok(())
     }
 
-    /// Opens one frame from the peer. `None` for a peer that may only
-    /// listen or that the local account blocked, a duplicate, a frame
-    /// reordered too far, one under an unknown key epoch or a forgery: it
-    /// never reaches the jitter buffer or decoder.
+    /// Seals one bundle of signed voice frames (P-VOICE-FORWARDERS) under this
+    /// link's key and sends it: empty, a forwarder's keepalive.
+    pub(super) fn send_bundle(
+        &mut self,
+        entries: &[VoiceBundleEntry],
+        now_ms: u64,
+    ) -> Result<(), LiveAudioTransportError> {
+        let plaintext = encode_voice_bundle(entries)?;
+        let envelope = self.cipher.seal_frame_as(
+            &plaintext,
+            AudioCodecProfile::VOICE_BUNDLE_OPUS_20MS,
+            now_ms,
+        )?;
+        self.link.send_media(&envelope)?;
+        self.sent_frames = self.sent_frames.saturating_add(1);
+        Ok(())
+    }
+
+    /// Opens one datagram from the peer. `None` for a duplicate, a frame
+    /// reordered too far, one under an unknown key epoch, a forgery or a
+    /// malformed bundle, and for the peer's own frame while it may only
+    /// listen or the local account blocked it: none reaches the jitter
+    /// buffer or decoder. A bundle's entries are each the voice session's
+    /// to check, since a forwarder's bundle carries other speakers.
     pub(super) fn open_media(
         &mut self,
         envelope: &EncryptedMediaDatagram,
         now_ms: u64,
-    ) -> Result<Option<MediaDatagram>, LiveAudioTransportError> {
-        if !self.peer_heard.load(Ordering::Acquire) {
+    ) -> Result<Option<SpaceIncoming>, LiveAudioTransportError> {
+        let bundle = envelope.codec == AudioCodecProfile::VOICE_BUNDLE_OPUS_20MS;
+        if !bundle && !self.peer_heard() {
             return Ok(None);
         }
         let Ok(plaintext) = self.cipher.open_frame(envelope, now_ms) else {
             return Ok(None);
         };
-        Ok(Some(decode_media_datagram(&plaintext, self.binding)?))
+        if bundle {
+            return Ok(decode_voice_bundle(&plaintext)
+                .ok()
+                .map(SpaceIncoming::Bundle));
+        }
+        Ok(Some(SpaceIncoming::Frame(decode_media_datagram(
+            &plaintext,
+            self.binding,
+        )?)))
     }
 
     /// Sends our receiver report about the peer's frames, with the bitrate
@@ -368,13 +432,15 @@ fn feedback(report: VoiceLinkReceiverReport, transport_epoch: u32) -> ReceiverRe
 /// The link's tasks: its control writer, control reader, media reader and
 /// heartbeats, each reporting to `events` under `id` and ending at the first
 /// failure, plus a path watcher that only logs each change and never ends.
-/// The reader hands screen share controls to `stream_inbox`.
+/// The reader hands screen share controls to `stream_inbox`, and forward
+/// attachment controls to `forward_inbox`.
 fn spawn_space_link_tasks(
     id: VoiceLinkId,
     link: Arc<VoiceLink>,
     transport_epoch: u32,
     events: mpsc::Sender<LinkEvent>,
     stream_inbox: Option<StreamInbox>,
+    forward_inbox: mpsc::UnboundedSender<ForwardInbound>,
 ) -> (mpsc::Sender<SpaceControl>, LinkTasks) {
     let (control_tx, mut control_rx) = mpsc::channel(CONTROL_OUTGOING_CAPACITY);
     let writer = {
@@ -410,9 +476,12 @@ fn spawn_space_link_tasks(
                         }
                         continue;
                     }
-                    // A mesh link carries no forward attachment, and this
-                    // side sends no request a peer could refuse to know.
-                    Ok(VoiceLinkControl::Forward(_) | VoiceLinkControl::Unsupported { .. }) => {
+                    Ok(VoiceLinkControl::Forward(control)) => {
+                        let _ = forward_inbox.send(ForwardInbound { link: id, control });
+                        continue;
+                    }
+                    Ok(VoiceLinkControl::Unsupported { tag }) => {
+                        tracing::debug!(tag, "space voice link: the peer knows no such control");
                         continue;
                     }
                     Err(error) => {

@@ -60,8 +60,9 @@ use crate::{
 };
 
 /// One effective denial as the reads see it: a kick, ban or leave of
-/// `subject_account_id`, the Space-scope cutoffs it states, and the
-/// incarnations it ends.
+/// `subject_account_id`, its Space-scope cutoffs -- those it states, and the
+/// tops of every other Space-scope chain of the subject its frontier holds
+/// (P-SPACE-AUTHZ slice AZ0) -- and the incarnations it ends.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GovernanceDenial {
     pub kind: RoomScopedDenialKind,
@@ -148,6 +149,9 @@ pub struct GovernanceState {
     owner: Option<AccountId>,
     name: Option<RoomName>,
     archived: bool,
+    /// Whether a stored record this build cannot apply is critical
+    /// (P-FORWARD-COMPAT slice 4): this build then writes no governance here.
+    update_required: bool,
     /// Every account with an effective incarnation, to its incarnations.
     incarnations: BTreeMap<AccountId, BTreeSet<RoomOperationId>>,
     /// Every admitted incarnation-founding record, with effect or without,
@@ -236,6 +240,39 @@ fn current(ctx: &Ctx<'_>, subject: SubjectId, sets: impl Fn(&Action) -> bool) ->
                 .any(|other| other != node && ctx.dominates(*other, subject, *node))
         })
         .max_by_key(|node| conflict_key(ctx, *node))
+}
+
+/// `subject`'s chains in the loss or record `node`'s own scope -- only
+/// `device`'s, for a device loss -- at their tops in its frontier, each as
+/// (device, generation, `author_seq`, tip): the cut it states there
+/// (P-SPACE-AUTHZ slice AZ0).
+fn frontier_held(
+    ctx: &Ctx<'_>,
+    node: NodeId,
+    subject: AccountId,
+    device: Option<(DeviceId, u32)>,
+) -> Vec<(DeviceId, u32, u64, RoomOperationId)> {
+    let graph = ctx.graph();
+    let Some(frontier) = &graph.nodes[node].frontier else {
+        return Vec::new();
+    };
+    frontier
+        .maxima
+        .iter()
+        .filter_map(|(chain, maxima)| {
+            let chain = &graph.chains[*chain];
+            let other_device =
+                device.is_some_and(|device| device != (chain.device, chain.generation));
+            if chain.account != subject || other_device {
+                return None;
+            }
+            let top = maxima
+                .iter()
+                .map(|maximal| &graph.nodes[*maximal])
+                .max_by_key(|maximal| (maximal.seq(), maximal.id()))?;
+            Some((chain.device, chain.generation, top.seq(), top.id()))
+        })
+        .collect()
 }
 
 /// The effective records of `subject`.
@@ -340,6 +377,7 @@ impl GovernanceState {
             owner: ctx.owner(),
             name: None,
             archived: !effective_of(&ctx, SubjectId::SpaceArchived).is_empty(),
+            update_required: evaluator.update_required(),
             genesis,
             incarnations: BTreeMap::new(),
             founders: BTreeMap::new(),
@@ -559,7 +597,9 @@ impl GovernanceState {
                     GovernanceDenial {
                         kind: denial.kind,
                         subject_account_id: denial.subject_account_id,
-                        cutoffs: ScopedChainCutoffs::from_list(&denial.cutoffs),
+                        cutoffs: ScopedChainCutoffs::from_list(&denial.cutoffs).with_scope_chains(
+                            frontier_held(ctx, node, denial.subject_account_id, None),
+                        ),
                         ended,
                     },
                 );
@@ -572,13 +612,29 @@ impl GovernanceState {
                         device_id: loss.device_id,
                         device_generation: loss.device_generation,
                         revoking_manifest_id: loss.revoking_manifest_id,
-                        cutoffs: ScopedChainCutoffs::from_list(&loss.cutoffs),
+                        cutoffs: ScopedChainCutoffs::from_list(&loss.cutoffs).with_scope_chains(
+                            frontier_held(
+                                ctx,
+                                node,
+                                loss.subject_account_id,
+                                Some((loss.device_id, loss.device_generation)),
+                            ),
+                        ),
                     },
                 );
             }
             (Action::RevocationCutoff(cutoff), Some(channel)) => {
                 let key = (cutoff.revocation_id, channel, cutoff.subject_account_id);
-                let stated = ScopedChainCutoffs::from_list(&cutoff.cutoffs);
+                let device = ctx.lookup(cutoff.revocation_id).and_then(|loss| {
+                    match &graph.nodes[loss].action {
+                        Action::DeviceRevoked(revoked) => {
+                            Some((revoked.device_id, revoked.device_generation))
+                        }
+                        _ => None,
+                    }
+                });
+                let stated = ScopedChainCutoffs::from_list(&cutoff.cutoffs)
+                    .with_scope_chains(frontier_held(ctx, node, cutoff.subject_account_id, device));
                 let merged = match self.records.remove(&key) {
                     Some(mut earlier) => {
                         earlier.cutoffs = earlier.cutoffs.intersect(&stated);
@@ -1187,6 +1243,15 @@ impl GovernanceState {
         self.archived
     }
 
+    /// Whether the Space holds a critical record this build cannot apply
+    /// (P-FORWARD-COMPAT slice 4): it shows "Update to manage this Space" and
+    /// writes no governance here beyond its own membership, while reading and
+    /// posting go on under the state it knows.
+    #[must_use]
+    pub fn update_required(&self) -> bool {
+        self.update_required
+    }
+
     #[must_use]
     pub fn default_member_permissions(&self) -> Option<RoomPermissions> {
         self.genesis
@@ -1348,7 +1413,11 @@ impl GovernanceState {
     ) -> BTreeSet<(RoomOperationId, AccountId)> {
         let mut unrecorded = BTreeSet::new();
         for (loss_id, takes) in &self.takes {
-            if takes.channel.is_some_and(|channel| channel != channel_id) {
+            // A statement-free loss takes from a channel's operations by
+            // their anchors, and waits on no record (P-SPACE-AUTHZ).
+            if takes.channel.is_some_and(|channel| channel != channel_id)
+                || self.view.statement_free(*loss_id)
+            {
                 continue;
             }
             for (account_id, taken) in &takes.accounts {
@@ -2017,5 +2086,9 @@ impl GovernanceView for GovernanceState {
         account_id: AccountId,
     ) -> Option<&ScopedChainCutoffs> {
         self.view.statement(loss_id, channel_id, account_id)
+    }
+
+    fn statement_free(&self, loss_id: RoomOperationId) -> bool {
+        self.view.statement_free(loss_id)
     }
 }

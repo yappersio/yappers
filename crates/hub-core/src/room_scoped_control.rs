@@ -14,7 +14,7 @@ use crate::{
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
     codec::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
-        UnknownPart, decode_canonical_body, encode_canonical_body, private,
+        UnknownPart, decode_canonical_body, encode_canonical_body, extensions, private,
     },
     content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, content_chunk_count},
     domains::IdentifierDomain,
@@ -36,7 +36,8 @@ use crate::{
         ROOM_REVOCATION_CUTOFF_ACTION_BYTES, ROOM_ROLE_ASSIGNED_ACTION_BYTES,
         ROOM_ROLE_DEFINED_ACTION_BYTES, ROOM_ROLE_DELETED_ACTION_BYTES,
         ROOM_ROLE_UNASSIGNED_ACTION_BYTES, ROOM_ROLE_UPDATED_ACTION_BYTES,
-        ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_DENIAL_ACTION_BYTES,
+        ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_CONTROL_BODY_BYTES,
+        ROOM_SCOPED_CONTROL_EXTENSION_BYTES, ROOM_SCOPED_DENIAL_ACTION_BYTES,
         ROOM_SCOPED_GENESIS_ID_BODY_BYTES, ROOM_SCOPED_OBSERVED_BANS,
         ROOM_SPACE_ARCHIVED_ACTION_BYTES, ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
         ROOM_SPACE_CREATED_ACTION_BYTES, ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES,
@@ -56,7 +57,8 @@ use crate::{
     room_operation::RoomOperationKind,
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scope::RoomScopeKind,
-    room_scoped_operation::{RoomScopedGrantKind, SignedRoomScopedOperation},
+    room_scoped_governance::UnknownGovernancePart,
+    room_scoped_operation::{RoomScopedAnchor, RoomScopedGrantKind, SignedRoomScopedOperation},
     room_target_join::SignedRoomTargetJoinRequest,
     wire::{SpaceMailboxIntakeSecret, WireVersion},
 };
@@ -1601,11 +1603,28 @@ impl SpaceMailboxRouteAction {
     }
 }
 
+extensions! {
+    /// A governance action's extension region (P-SPACE-AUTHZ sections 1 and
+    /// 6). It ends the governance record, so it is the record's own.
+    pub struct RoomScopedControlExtensions {
+        /// Critical: a loss that states no records in channels, and takes
+        /// from an operation exactly when it lies in that operation's
+        /// anchor's causal past. Only a role update, deletion or
+        /// unassignment, an Admin removal, a channel access revocation, an
+        /// ownership transfer and a leave carry it.
+        1 => statement_free: (),
+        /// Ignorable: the Space-scope heads a channel-scope record was
+        /// written under.
+        2 => anchor: RoomScopedAnchor,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedControlAction {
     pub version: WireVersion,
     pub kind: RoomScopedControlKind,
     pub body: BoundedBytes<ROOM_SCOPED_CONTROL_BODY_BYTES>,
+    pub ext: RoomScopedControlExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1647,6 +1666,28 @@ pub enum DecodedRoomScopedControlAction {
     WordFilterSet(RoomWordFilterSetAction),
     WordFilterEntriesSet(RoomWordFilterEntriesSetAction),
     MessageApproved(RoomMessageApprovedAction),
+    /// A record this build cannot apply (P-FORWARD-COMPAT slice 4): only
+    /// [`decode_room_scoped_control_action`] reports it, through
+    /// [`crate::room_scoped_governance::GovernanceRecord::decode_action`],
+    /// so a record that rests on it is judged as usual. Never authored.
+    Unknown(RoomScopedUnknownAction),
+}
+
+/// What [`DecodedRoomScopedControlAction::Unknown`] knows of a record: its
+/// action's kind code and the part this build does not know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomScopedUnknownAction {
+    pub kind: RoomScopedControlKind,
+    pub part: UnknownGovernancePart,
+}
+
+impl RoomScopedUnknownAction {
+    /// Whether a build holding the record stops managing the Space (see
+    /// [`UnknownGovernancePart::is_critical`]).
+    #[must_use]
+    pub const fn is_critical(self) -> bool {
+        self.part.is_critical()
+    }
 }
 
 impl RoomChannelAccessGrantedAction {
@@ -1906,7 +1947,35 @@ impl RoomScopedControlAction {
                 actual: len,
                 max: ROOM_SCOPED_CONTROL_BODY_BYTES,
             })?,
+            ext: RoomScopedControlExtensions::default(),
         })
+    }
+
+    /// This loss as one that states no records in channels (P-SPACE-AUTHZ
+    /// section 6); refused at encoding for an action that is no such loss.
+    #[must_use]
+    pub fn statement_free(mut self) -> Self {
+        self.ext.statement_free = Some(());
+        self
+    }
+
+    /// This record as written under `anchor` (P-SPACE-AUTHZ section 1).
+    #[must_use]
+    pub fn anchored(mut self, anchor: RoomScopedAnchor) -> Self {
+        self.ext.anchor = Some(anchor);
+        self
+    }
+
+    /// Whether the action is a loss that states no records in channels.
+    #[must_use]
+    pub fn is_statement_free(&self) -> bool {
+        self.ext.statement_free.is_some()
+    }
+
+    /// The anchor the record was written under, if it names one.
+    #[must_use]
+    pub fn anchor(&self) -> Option<&RoomScopedAnchor> {
+        self.ext.anchor.as_ref()
     }
 
     pub fn decode(&self) -> Result<DecodedRoomScopedControlAction, CanonicalWireError> {
@@ -2028,10 +2097,10 @@ pub fn decode_room_scoped_control_action(
     }
     // ADR 0055 plan slice S46m: the body is a governance record, its
     // required header before the action.
-    let record = decode_canonical_body::<crate::room_scoped_governance::GovernanceRecord>(
+    let record = crate::room_scoped_governance::decode_governance_record_body(
         operation.operation_body.as_slice(),
     )?;
-    let decoded = record.action.decode()?;
+    let decoded = record.decode_action()?;
     let public = operation.scope.kind == RoomScopeKind::SPACE_GOVERNANCE;
     let channel_scope = operation.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY;
     let channel = channel_scope && operation.authority.channel_proof.is_some();
@@ -2120,6 +2189,9 @@ pub fn decode_room_scoped_control_action(
         DecodedRoomScopedControlAction::WordFilterSet(_)
         | DecodedRoomScopedControlAction::WordFilterEntriesSet(_) => public,
         DecodedRoomScopedControlAction::MessageApproved(_) => channel,
+        // P-FORWARD-COMPAT slice 4: which scope an unknown kind belongs in is
+        // the newer build's to say; any governance scope stores it.
+        DecodedRoomScopedControlAction::Unknown(_) => public || channel_scope,
     };
     if !allowed {
         return Err(RoomScopedControlDecodeError::WrongScope);
@@ -2849,17 +2921,62 @@ impl CanonicalBody for RoomScopedGenesisIdBody {
             .map_err(|_| CanonicalShapeError::new("invalid space genesis id body"))
     }
 }
+/// Whether `action` may be a statement-free loss (P-SPACE-AUTHZ section 6):
+/// a role update, deletion or unassignment, an Admin removal, a channel
+/// access revocation, an ownership transfer, or a leave.
+fn takes_statement_free(action: &DecodedRoomScopedControlAction) -> bool {
+    match action {
+        DecodedRoomScopedControlAction::RoleUpdated(_)
+        | DecodedRoomScopedControlAction::RoleDeleted(_)
+        | DecodedRoomScopedControlAction::RoleUnassigned(_)
+        | DecodedRoomScopedControlAction::AdminRemoved(_)
+        | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
+        | DecodedRoomScopedControlAction::OwnershipTransferred(_) => true,
+        DecodedRoomScopedControlAction::Denial(denial) => {
+            denial.kind == RoomScopedDenialKind::MEMBER_LEFT
+        }
+        _ => false,
+    }
+}
+
 impl private::Sealed for RoomScopedControlAction {}
 impl CanonicalBody for RoomScopedControlAction {
     const BODY_NAME: &'static str = "room-scoped-control-action-v1";
-    const MAX_BODY_BYTES: usize = ROOM_SCOPED_CONTROL_BODY_BYTES + 8;
+    const MAX_BODY_BYTES: usize =
+        ROOM_SCOPED_CONTROL_BODY_BYTES + 8 + ROOM_SCOPED_CONTROL_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = ROOM_SCOPED_CONTROL_EXTENSION_BYTES;
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     /// An action this build does not know leaves the wrapper well formed:
-    /// [`RoomScopedControlAction::decode`] reports it.
+    /// [`RoomScopedControlAction::decode`] reports it. A known one carries
+    /// the statement-free flag only as a loss that may.
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        match self.decode() {
-            Ok(_) | Err(CanonicalWireError::Unknown(_)) => Ok(()),
-            Err(_) => Err(CanonicalShapeError::new("invalid scoped control wrapper")),
+        let decoded = match self.decode() {
+            Ok(decoded) => Some(decoded),
+            Err(CanonicalWireError::Unknown(_)) => None,
+            Err(_) => return Err(CanonicalShapeError::new("invalid scoped control wrapper")),
+        };
+        if self
+            .ext
+            .anchor
+            .as_ref()
+            .is_some_and(|anchor| anchor.validate_shape().is_err())
+        {
+            return Err(CanonicalShapeError::new("invalid scoped control anchor"));
         }
+        if self.is_statement_free()
+            && decoded
+                .as_ref()
+                .is_some_and(|action| !takes_statement_free(action))
+        {
+            return Err(CanonicalShapeError::new(
+                "only a loss without channel records is statement-free",
+            ));
+        }
+        Ok(())
     }
 }
 

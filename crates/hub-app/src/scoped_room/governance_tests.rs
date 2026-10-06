@@ -209,7 +209,9 @@ fn space_state(account: &TestAccount, room_id: RoomId) -> Arc<GovernanceState> {
 }
 
 /// `account`'s Space mailbox route number `index`: a record of the
-/// account's own `ROUTE` subject, which any member may write.
+/// account's own `ROUTE` subject, which any member may write. Nothing
+/// authors one since Space traffic left the hosted mailbox (P2.3), but the
+/// stored kind still folds, so it stays the record of a plain member here.
 fn route(account: &TestAccount, index: usize) -> RoomScopedControlAction {
     let mut secret = [0x5c; 32];
     secret[..8].copy_from_slice(&u64::try_from(index).expect("an index").to_be_bytes());

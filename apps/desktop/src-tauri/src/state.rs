@@ -297,7 +297,7 @@ pub struct DesktopState {
     /// The deadhand's wipe and timer (test round 1, T44; see
     /// `state/deadhand.rs`).
     deadhand: DesktopDeadhand,
-    /// Screen sharing and this device's "Help relay streams" choice (T13; see
+    /// Screen sharing and this device's "Help relay calls and streams" choice (T13; see
     /// `state/screen_share.rs`).
     screen_share: Arc<DesktopScreenShare>,
 }

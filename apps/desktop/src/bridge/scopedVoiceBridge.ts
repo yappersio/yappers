@@ -16,7 +16,11 @@
 // never a mute. Refusals are the closed `ScopedErrorCode`s:
 // `scoped_invalid_input` for a malformed id, `scoped_rejected` for a channel
 // without voice standing or a flag change outside a voice channel,
-// `scoped_audio_unavailable` when this machine's devices cannot be listed.
+// `scoped_audio_unavailable` when this machine's devices cannot be listed,
+// and `scoped_voice_call_full`, `scoped_voice_call_full_capacity` or
+// `scoped_voice_call_needs_update` when a large call has no room for this
+// device (P-VOICE-FORWARDERS). How a large call stands is part of the voice
+// state (`call`); `scopedVoiceTryAnotherRoute` asks for another forwarder.
 //
 // Events invalidate, except the speaking set: `scoped-voice-changed` names
 // the query to ask again -- `scopedVoiceState` for `state`,
@@ -94,6 +98,29 @@ export const SCOPED_VOICE_MEDIA_ERRORS = [
 
 export type ScopedVoiceMediaError = (typeof SCOPED_VOICE_MEDIA_ERRORS)[number];
 
+/**
+ * What the person should know of a large call (P-VOICE-FORWARDERS): the call left this device
+ * for being full, with why, or its connection struggles, or its audio is finding another route.
+ */
+export const SCOPED_VOICE_CALL_NOTICES = [
+  "full",
+  "full_capacity",
+  "needs_update",
+  "struggling",
+  "reconnecting",
+] as const;
+
+export type ScopedVoiceCallNotice = (typeof SCOPED_VOICE_CALL_NOTICES)[number];
+
+/** How a large voice call stands on this device. */
+export interface ScopedVoiceCall {
+  /** The call runs on forwarders: past ten people. */
+  forwarded: boolean;
+  /** How many people this device relays the call to. */
+  relayingFor: number;
+  notice: ScopedVoiceCallNotice | null;
+}
+
 /** How the devices a running call's media uses stand, a voice channel's or a DM call's. */
 export const AUDIO_DEVICE_STATES = ["ready", "fallback", "lost"] as const;
 
@@ -125,6 +152,7 @@ export interface ScopedVoiceState {
   aiNoiseSuppression: boolean;
   /** The voice gate's sensitivity: `0..=100` percent of the meter's scale, `0` letting all through. */
   inputSensitivity: number;
+  call: ScopedVoiceCall;
 }
 
 export interface ScopedVoiceTransmitResponse {
@@ -303,6 +331,7 @@ function parseScopedVoiceState(value: unknown): ScopedVoiceState {
       "outputDeviceId",
       "aiNoiseSuppression",
       "inputSensitivity",
+      "call",
     ],
     "Scoped voice state",
   );
@@ -335,7 +364,21 @@ function parseScopedVoiceState(value: unknown): ScopedVoiceState {
     outputDeviceId: state.outputDeviceId,
     aiNoiseSuppression: state.aiNoiseSuppression,
     inputSensitivity: state.inputSensitivity,
+    call: parseScopedVoiceCall(state.call),
   };
+}
+
+function parseScopedVoiceCall(value: unknown): ScopedVoiceCall {
+  const call = record(value, "Scoped voice call");
+  exactKeys(call, ["forwarded", "relayingFor", "notice"], "Scoped voice call");
+  assertBoolean(call.forwarded, "Scoped voice call forwarded");
+  assertSafeCount(call.relayingFor, "Scoped voice call relayingFor");
+  let notice: ScopedVoiceCallNotice | null = null;
+  if (call.notice !== null) {
+    assertClosedValue(call.notice, SCOPED_VOICE_CALL_NOTICES, "Scoped voice call notice");
+    notice = call.notice;
+  }
+  return { forwarded: call.forwarded, relayingFor: call.relayingFor, notice };
 }
 
 function parseScopedVoiceTransmitResponse(value: unknown): ScopedVoiceTransmitResponse {
@@ -642,6 +685,13 @@ export async function scopedVoiceParticipants(
 
 export async function scopedVoiceSpeakers(): Promise<ScopedVoiceSpeakers> {
   return invoke<unknown>("scoped_voice_speakers").then(parseScopedVoiceSpeakers);
+}
+
+/** "Try another route" in a call on forwarders; `false` without voice media. */
+export async function scopedVoiceTryAnotherRoute(): Promise<boolean> {
+  const moved = await invoke<unknown>("scoped_voice_try_another_route");
+  assertBoolean(moved, "Scoped voice route answer");
+  return moved;
 }
 
 /** Hands on every well-formed `scoped-voice-changed` event. */

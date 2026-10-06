@@ -66,20 +66,6 @@ pub(super) fn remove_in_write(
     account_id: AccountId,
     key: &[u8],
 ) -> Result<bool, DocumentStoreError> {
-    let removed = remove_retired_in_write(write, account_id, key)?;
-    if removed {
-        crate::account_evidence::touch_in_write(write, account_id)?;
-    }
-    Ok(removed)
-}
-
-/// [`remove_in_write`] for an activity document below the activity-retention floor, which the
-/// account-view evidence already leaves out: its removal leaves the view current.
-pub(super) fn remove_retired_in_write(
-    write: &redb::WriteTransaction,
-    account_id: AccountId,
-    key: &[u8],
-) -> Result<bool, DocumentStoreError> {
     let previous = {
         let mut documents = write
             .open_table(schema::DOCUMENTS)
@@ -98,6 +84,7 @@ pub(super) fn remove_retired_in_write(
     };
     validate_record_shape(account_id, key, &previous)?;
     apply_change(write, account_id, key, Some(&previous), None)?;
+    crate::account_evidence::touch_in_write(write, account_id)?;
     Ok(true)
 }
 

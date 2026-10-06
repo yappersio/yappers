@@ -517,8 +517,18 @@ impl ScopedRoomUseCases {
         if !manages_channels || deleted {
             return Ok(());
         }
-        if self.complete_loss_records(device, room_id, channel_id, None, now_ms)? {
-            state = governance::state(&self.app, room_id)?;
+        // A record this device cannot write leaves the channel waiting for
+        // another device's, never the send it precedes (P-SPACE-AUTHZ slice
+        // AZ0).
+        match self.complete_loss_records(device, room_id, channel_id, None, now_ms) {
+            Ok(true) => state = governance::state(&self.app, room_id)?,
+            Ok(false) => {}
+            Err(error) => tracing::warn!(
+                room = ?room_id,
+                channel = ?channel_id,
+                %error,
+                "scoped epoch refresh: the channel's loss records could not be written"
+            ),
         }
         match epoch_refresh(self.app.store(), &state, channel_id)? {
             EpochRefresh::Fresh => {}

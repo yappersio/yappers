@@ -225,6 +225,8 @@ fn draft_writes(
             channel_id: in_channel()?,
             revision_operation_id: approval.revision_operation_id,
         }],
+        // A build never authors what it does not know.
+        Action::Unknown(_) => return Err(GovernanceDraftError::Underivable),
     };
     Ok(writes)
 }

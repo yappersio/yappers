@@ -95,8 +95,6 @@ pub mod room_target_join;
 pub mod sender_authority;
 pub mod space_attachment_grant;
 pub mod space_blob_get;
-pub mod space_mailbox;
-pub mod space_mailbox_wire;
 pub mod sparse_merkle;
 pub mod stream;
 pub mod stream_resume;

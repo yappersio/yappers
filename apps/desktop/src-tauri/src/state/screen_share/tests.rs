@@ -29,7 +29,7 @@ fn peer() -> StreamPeerDto {
         .unwrap()
 }
 
-/// The "Help relay streams" choice the settings answer holds.
+/// The "Help relay calls and streams" choice the settings answer holds.
 fn help_relay_of(settings: &ScreenShareSettingsResponse) -> bool {
     serde_json::to_value(settings).unwrap()["helpRelay"]
         .as_bool()

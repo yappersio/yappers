@@ -3,8 +3,9 @@
 //! which of the chain's stored operations a fork leaves without effect.
 //!
 //! A position's standing depends on its sequence only through `author_seq <=
-//! cutoff` in the statements of the losses that reach its lane (see the
-//! `judge` module), so it is constant from one statement cutoff to the next.
+//! cutoff` in the statements of the losses that reach its lane, and through
+//! the anchor in force there (see the `judge` module), so it is constant from
+//! one statement cutoff or anchor change to the next.
 //! [`lane_profile`] judges the chain once at its first position and once
 //! above each such cutoff, in both readings: what the `Reach` reading admits
 //! is what a content row stores, and a position the `Kept` reading leaves
@@ -26,7 +27,7 @@ use hub_core::ids::RoomOperationId;
 use super::{
     ScopedAuthorization, ScopedRejectReason,
     judge::{
-        ContentNeed, GovernanceView, LaneChainId, StatementReading, lane_device_cut,
+        ChainAnchors, ContentNeed, GovernanceView, LaneChainId, StatementReading, lane_device_cut,
         lane_standing_at, need_verdicts,
     },
 };
@@ -124,10 +125,11 @@ impl LaneProfile {
 }
 
 /// The profile of `chain` against `view` (ADR 0055 plan slice S46b), whose
-/// statements' tips `stored` tells this device stores or not: judged at
-/// position 1 and above every lane cutoff a statement of a loss reaching the
-/// lane states for the chain, a statement leaving the chain out cutting it
-/// from position 1. In each segment a need's verdict is the `Reach`
+/// statements' tips `stored` tells this device stores or not, under its
+/// `anchors` (P-SPACE-AUTHZ): judged at position 1, above every lane cutoff a
+/// statement of a loss reaching the lane states for the chain, a statement
+/// leaving the chain out cutting it from position 1, and from every position
+/// where what its anchors hold changes. In each segment a need's verdict is the `Reach`
 /// reading's ([`lane_standing_at`]); a position it admits is held where the
 /// `Kept` reading waits -- on a loss of the device when only the device cut
 /// waits, on another loss otherwise -- and else where a statement's tip at
@@ -135,10 +137,12 @@ impl LaneProfile {
 pub fn lane_profile<G: GovernanceView>(
     view: &G,
     chain: LaneChainId,
+    anchors: &ChainAnchors,
     stored: impl Fn(RoomOperationId) -> bool,
 ) -> LaneProfile {
     let (membership, device_id, device_generation) = chain.cutoff_chain();
     let mut breakpoints = BTreeSet::from([1]);
+    breakpoints.extend(anchors.breakpoints());
     let mut tips = Vec::new();
     for loss_id in lane_losses(view, &chain) {
         let Some(statement) = view.statement(loss_id, chain.channel_id, chain.account_id) else {
@@ -156,7 +160,7 @@ pub fn lane_profile<G: GovernanceView>(
     }
     let mut segments: Vec<LaneSegment> = Vec::new();
     for from_seq in breakpoints {
-        let segment = segment_at(view, chain, from_seq, &tips);
+        let segment = segment_at(view, chain, anchors, from_seq, &tips);
         let continues = segments
             .last()
             .is_some_and(|last| last.reach == segment.reach && last.held == segment.held);
@@ -169,8 +173,9 @@ pub fn lane_profile<G: GovernanceView>(
 
 /// Every loss that can reach `chain`'s positions: the denials of its
 /// incarnation, the losses of that incarnation's role and Admin grants and
-/// of its sources of access to the channel, and the losses of its device.
-fn lane_losses<G: GovernanceView>(view: &G, chain: &LaneChainId) -> BTreeSet<RoomOperationId> {
+/// of its sources of access to the channel, and the losses of its device --
+/// what its [`ChainAnchors`] are read for.
+pub fn lane_losses<G: GovernanceView>(view: &G, chain: &LaneChainId) -> BTreeSet<RoomOperationId> {
     let denials = view.incarnation_denials(chain.account_id, chain.membership);
     let mut losses: BTreeSet<RoomOperationId> = denials.collect();
     for grant in view.incarnation_grants(chain.account_id, chain.membership) {
@@ -192,14 +197,15 @@ fn lane_losses<G: GovernanceView>(view: &G, chain: &LaneChainId) -> BTreeSet<Roo
 fn segment_at<G: GovernanceView>(
     view: &G,
     chain: LaneChainId,
+    anchors: &ChainAnchors,
     from_seq: u64,
     tips: &[StatementTip],
 ) -> LaneSegment {
     let position = chain.at(from_seq);
-    let reach_standing = lane_standing_at(view, &position, StatementReading::Reach);
+    let reach_standing = lane_standing_at(view, anchors, &position, StatementReading::Reach);
     let reach = ContentNeed::ALL.map(|need| LaneVerdict::of(reach_standing.verdict(need)));
-    let kept = need_verdicts(view, &position, StatementReading::Kept);
-    let kept_cut = lane_device_cut(view, &position, StatementReading::Kept);
+    let kept = need_verdicts(view, anchors, &position, StatementReading::Kept);
+    let kept_cut = lane_device_cut(view, anchors, &position, StatementReading::Kept);
     let tip_missing = tips.iter().any(|tip| !tip.stored && from_seq <= tip.cutoff);
     let mut held = [None; ContentNeed::COUNT];
     for need in ContentNeed::ALL {

@@ -42,7 +42,8 @@ function space(id = SPACE, overrides: Partial<ScopedDashboardSpace> = {}): Scope
 function voice(channelSpace = SPACE, channelId = VOICE): ScopedVoiceState {
   return { channel: { spaceId: channelSpace, channelId, muted: false, deafened: false }, mediaActive: false,
     mediaError: null, deviceState: null, pushToTalk: false, transmitHeld: false, inputDeviceId: null, outputDeviceId: null,
-    aiNoiseSuppression: true, inputSensitivity: 50 };
+    aiNoiseSuppression: true, inputSensitivity: 50,
+    call: { forwarded: false, relayingFor: 0, notice: null } };
 }
 function render(overrides: Partial<ScopedSpacesDashboardProps> = {}, locale: "en" | "tr" = "en"): string {
   return renderToStaticMarkup(<MemoryRouter initialEntries={["/spaces"]}>

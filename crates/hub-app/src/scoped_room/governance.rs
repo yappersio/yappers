@@ -39,7 +39,10 @@
 //! be pulled again later: a flood of signed but invalid records costs the
 //! room a bounded amount of judging under its lock.
 //!
-//! **Authoring.** [`sign`] signs a record with the header the evaluator
+//! **Authoring.** While the room holds a critical record this build cannot
+//! apply (P-FORWARD-COMPAT slice 4), [`sign`] refuses every record but the
+//! local account's own membership ([`ScopedRoomError::UpdateRequired`]).
+//! [`sign`] signs a record with the header the evaluator
 //! drafts (`hub_room::GovernanceEvaluator::draft_header`), inserts it, and
 //! refuses it unless it is effective -- what the fold's `require_admit`
 //! checked before. A refused record leaves the evaluator again at once, the
@@ -68,7 +71,7 @@ use hub_core::{
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{
         DecodedRoomScopedControlAction, RoomScopedControlAction, RoomScopedControlKind,
-        decode_room_scoped_control_action,
+        RoomScopedDenialKind, decode_room_scoped_control_action,
     },
     room_scoped_governance::GovernanceRecord,
     room_scoped_operation::{
@@ -593,6 +596,33 @@ pub(super) fn state(
     with(app, room_id, |governance| Ok(governance.read()))
 }
 
+/// Whether an anchor naming `heads` holds the loss `loss` in `room_id`'s
+/// governance (P-SPACE-AUTHZ): what the content index reads a lane's anchors
+/// by.
+pub(super) fn anchor_holds(
+    app: &HubApp,
+    room_id: RoomId,
+    heads: &[RoomOperationId],
+    loss: RoomOperationId,
+) -> Result<bool, ScopedRoomError> {
+    with(app, room_id, |governance| {
+        Ok(governance.evaluator.anchor_holds(heads, loss))
+    })
+}
+
+/// Whether an anchor naming `heads` holds one naming `earlier`, in
+/// `room_id`'s governance (P-SPACE-AUTHZ).
+pub(super) fn anchor_covers(
+    app: &HubApp,
+    room_id: RoomId,
+    heads: &[RoomOperationId],
+    earlier: &[RoomOperationId],
+) -> Result<bool, ScopedRoomError> {
+    with(app, room_id, |governance| {
+        Ok(governance.evaluator.anchor_covers(heads, earlier))
+    })
+}
+
 /// `room_id`'s governance before the records this device signed through
 /// [`sign`] and has not committed yet: [`state`] while there are none.
 pub(super) fn state_before_authored(
@@ -626,6 +656,27 @@ fn authored_refusal(verdict: Option<&GovernanceVerdict>) -> ScopedRoomError {
         Some(GovernanceVerdict::Reject(_) | GovernanceVerdict::Effective) => {
             ScopedRoomError::Rejected(ScopedRejectReason::InvalidPayload)
         }
+    }
+}
+
+/// Whether `action`, by `author`, touches only its own membership: an
+/// acceptance of an invite to it, its leave, a loss of one of its devices
+/// and that loss's or leave's records in its channels.
+/// What a device still writes in a Space whose governance it cannot fully
+/// read (P-FORWARD-COMPAT slice 4).
+fn own_membership(action: &DecodedRoomScopedControlAction, author: AccountId) -> bool {
+    match action {
+        DecodedRoomScopedControlAction::TargetInviteAccepted(acceptance) => {
+            acceptance.target_account_id == author
+        }
+        DecodedRoomScopedControlAction::Denial(denial) => {
+            denial.kind == RoomScopedDenialKind::MEMBER_LEFT && denial.subject_account_id == author
+        }
+        DecodedRoomScopedControlAction::DeviceRevoked(loss) => loss.subject_account_id == author,
+        DecodedRoomScopedControlAction::RevocationCutoff(record) => {
+            record.subject_account_id == author
+        }
+        _ => false,
     }
 }
 
@@ -678,6 +729,9 @@ pub(super) fn sign(
         *guard = None;
     }
     let governance = current(app, room_id, &mut guard)?;
+    if governance.evaluator.update_required() && !own_membership(&action, account_id) {
+        return Err(ScopedRoomError::UpdateRequired { room_id });
+    }
     governance.begin();
     // The author's own record is not future-dated to itself, but its clock
     // never moves the evaluator's past what admission would allow.
@@ -1325,7 +1379,7 @@ fn asked_scope(input: &GovernanceInput, reference: GovernanceReference) -> RoomS
                         | DecodedRoomScopedControlAction::MessageUnpinned(_))
                 )
         }
-        GovernanceReference::Authority => false,
+        GovernanceReference::Authority | GovernanceReference::Anchor => false,
     };
     if own {
         body.scope

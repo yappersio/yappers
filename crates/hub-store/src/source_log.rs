@@ -2,11 +2,8 @@ use std::collections::BTreeMap;
 
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    governance::{
-        DocumentIdBody, OperationIdBody, ScopeIdBody, SignedOp, derive_document_id, derive_scope_id,
-    },
+    governance::SignedOp,
     ids::{AccountId, DeviceId, GovernanceOpId, OperationId},
-    wire::{DocumentKind, WireVersion},
 };
 use hub_crypto::LocallyAuthoredSourceOperation;
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
@@ -421,7 +418,6 @@ impl<'store> LocalSourceRepository<'store> {
         let encoded_value = encode_value(&canonical)?;
         let selector_key = selector_key(selector);
         let operation_key = operation_key(selector, body.source_seq);
-        let targets_account_core = targets_account_core(body)?;
 
         let mut write = self
             .store
@@ -542,9 +538,6 @@ impl<'store> LocalSourceRepository<'store> {
             .transpose()?;
         if matches!(outcome, SourceAppendOutcome::Inserted(_)) {
             crate::account_evidence::touch_in_write(&write, body.account_id)?;
-            if targets_account_core {
-                crate::activity_retention::dirty_in_write(&write, body.account_id)?;
-            }
         }
         write.commit().map_err(StoreError::from)?;
         Ok((outcome, document))
@@ -727,18 +720,6 @@ impl<'store> LocalSourceRepository<'store> {
             chain_head: Some(head),
         })
     }
-}
-
-fn targets_account_core(body: &OperationIdBody) -> Result<bool, SourceStoreError> {
-    let scope_id = derive_scope_id(&ScopeIdBody::account(body.account_id))?;
-    let account_core_id = derive_document_id(&DocumentIdBody {
-        version: WireVersion::new(),
-        scope_id,
-        document_kind: DocumentKind::ACCOUNT_CORE,
-        partition: 0,
-        generation: 1,
-    })?;
-    Ok(body.document_id == account_core_id)
 }
 
 pub(crate) fn account_snapshot_in_read(
@@ -1384,49 +1365,6 @@ mod tests {
         }
     }
 
-    fn operation_for_document(
-        document_kind: DocumentKind,
-        partition: u32,
-        generation: u32,
-        seq: u64,
-        previous: Option<OperationId>,
-    ) -> SignedOp {
-        let account_id = AccountId::from_bytes([1; 32]);
-        let scope_id = derive_scope_id(&ScopeIdBody::account(account_id)).unwrap();
-        let document_id = derive_document_id(&DocumentIdBody {
-            version: WireVersion::new(),
-            scope_id,
-            document_kind,
-            partition,
-            generation,
-        })
-        .unwrap();
-        let id_body = OperationIdBody {
-            version: WireVersion::new(),
-            account_id,
-            scope_id,
-            document_id,
-            author_device_id: DeviceId::from_bytes([4; 32]),
-            author_device_generation: 1,
-            author_manifest_id: ManifestId::from_bytes([5; 32]),
-            source_seq: seq,
-            previous_operation_id: previous,
-            created_at_ms: seq,
-            carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
-            schema_version: 1,
-            payload: BoundedBytes::new(vec![1]).unwrap(),
-        };
-        SignedOp {
-            version: WireVersion::new(),
-            unsigned: SignedOpUnsigned {
-                version: WireVersion::new(),
-                operation_id: derive_operation_id(&id_body).unwrap(),
-                id_body,
-            },
-            device_signature: Ed25519Signature::from_bytes([7; 64]),
-        }
-    }
-
     #[test]
     fn account_usage_accepts_exact_limits() {
         let selector = SourceUsageSnapshot {
@@ -1578,50 +1516,6 @@ mod tests {
             crate::account_view::check_prepared_account_evidence_in_write(&write, &prepared),
             Err(crate::account_view::AccountViewCheckpointStoreError::CandidateChanged)
         ));
-    }
-
-    #[test]
-    fn account_core_source_append_dirties_ready_before_document_publication() {
-        let temp = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(temp.path())).unwrap();
-        let account_id = AccountId::from_bytes([1; 32]);
-        let ready = crate::ActivityRetentionReady {
-            account_id,
-            selected: None,
-            account_view_id: hub_core::ids::AccountViewCheckpointId::from_bytes([8; 32]),
-        };
-        crate::activity_retention::put_ready_for_test(&store, &ready);
-
-        let core = operation_for_document(DocumentKind::ACCOUNT_CORE, 0, 1, 1, None);
-        let head = store
-            .local_sources()
-            .append_local_operation(&core, None)
-            .unwrap();
-        assert_eq!(store.activity_retention().ready(account_id).unwrap(), None);
-        assert!(
-            store
-                .documents()
-                .get(account_id, core.unsigned.id_body.document_id)
-                .unwrap()
-                .is_none()
-        );
-
-        crate::activity_retention::put_ready_for_test(&store, &ready);
-        let activity = operation_for_document(
-            DocumentKind::ACTIVITY,
-            202607,
-            1,
-            2,
-            Some(head.operation_id),
-        );
-        store
-            .local_sources()
-            .append_local_operation(&activity, Some(head))
-            .unwrap();
-        assert_eq!(
-            store.activity_retention().ready(account_id).unwrap(),
-            Some(ready)
-        );
     }
 
     #[test]

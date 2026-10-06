@@ -144,9 +144,6 @@ const OPEN_CHECKS: &[StoreCheck] = &[
     degraded("mailbox_receipt_obligations", |store| {
         crate::mailbox_receipt_obligation::audit(store.database()).map_err(reason)
     }),
-    degraded("room_scoped_mailbox_fanout", |store| {
-        crate::room_scoped_mailbox_fanout::recover(store.database()).map_err(reason)
-    }),
 ];
 
 /// Run once after the open. The peer-authority tables come last.
@@ -260,9 +257,6 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
     degraded("pairing_catch_up", |store| {
         crate::pairing_catch_up::audit_pairing_catch_up(store.database()).map_err(reason)
     }),
-    degraded("activity_retention", |store| {
-        crate::activity_retention::audit(store.database()).map_err(reason)
-    }),
     degraded("room_scoped_read_markers", |store| {
         crate::room_scoped_read_marker::audit(store.database()).map_err(reason)
     }),
@@ -280,9 +274,6 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
     }),
     degraded("room_scoped_join_requests", |store| {
         crate::room_scoped_join_request::audit(store.database()).map_err(reason)
-    }),
-    degraded("room_scoped_mailbox_intake", |store| {
-        crate::room_scoped_mailbox_intake::audit(store.database()).map_err(reason)
     }),
     degraded("governance", |store| {
         crate::governance::audit(store.database()).map_err(reason)

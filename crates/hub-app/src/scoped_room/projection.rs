@@ -165,8 +165,7 @@ use hub_core::{
 use hub_crypto::DeviceKeyBundle;
 use hub_net::HubTransportPath;
 use hub_room::{
-    GovernanceState, ScopedChannelHistory, ScopedRejectReason, ScopedSpaceMailboxRoute,
-    ScopedSpaceRole, ScopedVoiceStanding,
+    GovernanceState, ScopedChannelHistory, ScopedRejectReason, ScopedSpaceRole, ScopedVoiceStanding,
 };
 use hub_store::Store;
 
@@ -228,6 +227,11 @@ pub struct ScopedSpaceSummary {
     /// decision 72): its members see it as deleted and remove it by leaving.
     /// The owner's own deleted Space is never listed.
     pub archived: bool,
+    /// Whether the Space holds a critical governance record this build
+    /// cannot apply (P-FORWARD-COMPAT slice 4): it shows "Update to manage
+    /// this Space" and offers no management, while reading and posting go
+    /// on.
+    pub update_required: bool,
 }
 
 /// How this device is getting on with a Space the local account's directory
@@ -1071,6 +1075,7 @@ impl ScopedRoomUseCases {
                 channel_count,
                 avatar,
                 archived,
+                update_required: state.update_required(),
             });
         }
         Ok(summaries)
@@ -1432,34 +1437,6 @@ impl ScopedRoomUseCases {
         }
         ordered.sort_by(|(a, _), (b, _)| a.cmp(b));
         Ok(ordered.into_iter().map(|(_, role)| role).collect())
-    }
-
-    /// `room_id`'s live Space mailbox routes (plan slice M07d, owner decision
-    /// 41): every current member's latest route of its current membership
-    /// incarnation, keyed by account, as
-    /// [`hub_room::GovernanceState::mailbox_routes`] states them -- the
-    /// hosted mailboxes a Space mailbox entry reaches a member at while it is
-    /// offline. A member that advertises none, as one whose only mailbox is
-    /// embedded never does, is left out. Requires the local account to
-    /// currently be a Space member, the same refusal [`Self::space_members`]
-    /// gives ([`ScopedRoomError::NotSpaceMember`]).
-    pub fn space_mailbox_routes(
-        &self,
-        room_id: RoomId,
-    ) -> Result<BTreeMap<AccountId, ScopedSpaceMailboxRoute>, ScopedProjectionError> {
-        let local_account_id = self.local_account_id()?;
-        let state = governance::state(&self.app, room_id)?;
-        if !state.is_member(local_account_id) {
-            return Err(ScopedRoomError::NotSpaceMember {
-                room_id,
-                account_id: local_account_id,
-            }
-            .into());
-        }
-        Ok(state
-            .mailbox_routes()
-            .map(|(account_id, route)| (account_id, route.clone()))
-            .collect())
     }
 
     /// `channel_id`'s access list (ADR 0055 plan slice S36c, owner decision

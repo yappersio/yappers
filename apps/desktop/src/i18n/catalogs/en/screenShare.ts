@@ -1,7 +1,7 @@
 // Catalog for screen sharing (T13, `docs/design/screen-share.md`): the Share screen button and the
 // live panel, the Go Live modal, the LIVE badge and Watch, the stream stage and its notices, every
 // reason a watch or a share ended, the refusals of going live and watching, and Settings > Voice's
-// "Help relay streams". The questions asked before a move stops a stream keep the calls catalog
+// "Help relay calls and streams". The questions asked before a move stops a stream keep the calls catalog
 // (`calls.askStopStreamAndMove`): they belong to the one-call rules.
 
 import type { ShareEndedReason } from "../../../features/screenShare/shareController";
@@ -220,8 +220,8 @@ export const screenShareMessages = {
   streamEndedBeforeWatch: "The stream ended before you could watch",
 
   // Settings > Voice.
-  helpRelay: "Help relay streams",
+  helpRelay: "Help relay calls and streams",
   helpRelayHint:
-    "While you watch a stream, pass it on to other viewers when your connection can spare it. Turn this off to only receive. In privacy mode this device never relays.",
+    "When your connection can spare it, pass calls and streams on to others. Turn this off to only receive. In privacy mode this device never relays.",
   helpRelayFailed: "That setting couldn't be saved.",
 } as const;

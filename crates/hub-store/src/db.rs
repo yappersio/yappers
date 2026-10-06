@@ -201,11 +201,6 @@ impl Store {
     }
 
     #[must_use]
-    pub fn activity_retention(&self) -> crate::ActivityRetentionRepository<'_> {
-        crate::ActivityRetentionRepository::new(self)
-    }
-
-    #[must_use]
     pub fn inbox(&self) -> crate::InboxRepository<'_> {
         crate::InboxRepository::new(self)
     }

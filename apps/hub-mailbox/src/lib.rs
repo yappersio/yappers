@@ -34,6 +34,5 @@ pub use store::{
     LeaseAckOutcome, MailboxAuditReport, MailboxControlOutcome, MailboxFetchLease,
     MailboxQueueItem, MailboxStore, MailboxStoreError, MailboxStoreHealthSnapshot,
     QueueItemSnapshot, QueueSubmitOutcome, ResolverLookup, ResolverPutOutcome, ResolverSnapshot,
-    SpaceQueuedEntry, SpaceSlotAckOutcome, SpaceSubmitAdmission, SpaceSweepOutcome,
     ValidatedResolverRecord,
 };

@@ -3,25 +3,18 @@ use hub_core::{
     codec::{CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body},
     domain::{
         AccountContactBlocked, AccountContactUnblocked, AccountOperationBody,
-        AccountOperationPayload, AccountRequestExpired, AccountRequestIgnored,
-        ActivityRetentionCheckpoint, ContactAccepted, ContactRemoved, ContactRequested,
-        PacketActivity, ProfileBannerKey, ProfileSet, RequestWithdrawn, SpaceDirectoryJoined,
-        SpaceDirectoryLeft,
+        AccountOperationPayload, AccountRequestExpired, AccountRequestIgnored, ContactAccepted,
+        ContactRemoved, ContactRequested, ProfileBannerKey, ProfileSet, RequestWithdrawn,
+        SpaceDirectoryJoined, SpaceDirectoryLeft,
     },
-    ids::{
-        AccountId, DeliveryId, FriendRequestId, IrohEndpointId, OperationId, PacketId, RoomId,
-        RoomOperationId,
-    },
+    ids::{AccountId, FriendRequestId, IrohEndpointId, OperationId, RoomId, RoomOperationId},
     limits::{
         ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS, PROFILE_BANNER_KEY_BYTES,
         PROFILE_EXTENSION_BYTES, PROFILE_SMALL_AVATAR_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
         SPACE_DIRECTORY_BOOTSTRAP_HINTS, SPACE_DIRECTORY_JOINED_BYTES, SPACE_DIRECTORY_LEFT_BYTES,
         SPACE_DIRECTORY_ROOMS,
     },
-    wire::{
-        AccountOperationKind, ActivityDirection, ContentType, PacketKind, SpaceDirectoryLeftReason,
-        WireVersion,
-    },
+    wire::{AccountOperationKind, ActivityDirection, SpaceDirectoryLeftReason, WireVersion},
 };
 use serde::Serialize;
 
@@ -73,8 +66,6 @@ fn account_operation_and_activity_codes_are_exact_and_closed() {
         (AccountOperationKind::REQUEST_WITHDRAWN, 7),
         (AccountOperationKind::REQUEST_EXPIRED, 8),
         (AccountOperationKind::CONTACT_REMOVED, 9),
-        (AccountOperationKind::ACTIVITY_PACKET, 10),
-        (AccountOperationKind::ACTIVITY_RETENTION_CHECKPOINT, 11),
         (AccountOperationKind::SPACE_DIRECTORY_JOINED, 15),
         (AccountOperationKind::SPACE_DIRECTORY_LEFT, 16),
     ];
@@ -86,9 +77,11 @@ fn account_operation_and_activity_codes_are_exact_and_closed() {
             kind
         );
     }
-    // 12-14 are the retired legacy room-membership records, reserved. The
-    // registry is open: an unknown code decodes, and is not known.
-    for code in [0_u8, 12, 13, 14, 17] {
+    // 10-11 are the retired signed packet activity and its retention
+    // checkpoint, 12-14 the retired legacy room-membership records, all
+    // reserved. The registry is open: an unknown code decodes, and is not
+    // known.
+    for code in [0_u8, 10, 11, 12, 13, 14, 17] {
         assert!(
             !postcard::from_bytes::<AccountOperationKind>(&[code])
                 .unwrap()
@@ -221,30 +214,6 @@ fn every_kind_accepts_its_selected_canonical_body() {
         },
     );
     assert_carrier_roundtrip(
-        AccountOperationKind::ACTIVITY_PACKET,
-        PacketActivity {
-            version: WireVersion::new(),
-            direction: ActivityDirection::SENT,
-            peer_account: peer,
-            delivery_id: DeliveryId::from_bytes([11; 16]),
-            packet_id: PacketId::from_bytes([12; 32]),
-            delivery_revision: 3,
-            packet_kind: PacketKind::GENERIC,
-            content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
-            byte_count: 1,
-            ext: Default::default(),
-        },
-    );
-    assert_carrier_roundtrip(
-        AccountOperationKind::ACTIVITY_RETENTION_CHECKPOINT,
-        ActivityRetentionCheckpoint {
-            version: WireVersion::new(),
-            minimum_partition: 202607,
-            minimum_generation: 2,
-            ext: Default::default(),
-        },
-    );
-    assert_carrier_roundtrip(
         AccountOperationKind::SPACE_DIRECTORY_JOINED,
         space_directory_joined(13, 14, 2),
     );
@@ -274,25 +243,16 @@ fn carrier_reports_an_unknown_kind_and_rejects_a_wrong_selected_body() {
         Err(CanonicalWireError::InvalidShape { .. })
     ));
 
-    let retention = ActivityRetentionCheckpoint {
-        version: WireVersion::new(),
-        minimum_partition: 202_607,
-        minimum_generation: 1,
-        ext: Default::default(),
-    };
-    let wrong = carrier(AccountOperationKind::ACTIVITY_PACKET, &retention);
-    assert!(matches!(
-        encode_canonical_body(&wrong),
-        Err(CanonicalWireError::InvalidShape { .. })
-    ));
-
+    // A stored operation of a retired kind decodes as unknown, never as malformed.
     let valid = carrier(AccountOperationKind::CONTACT_REQUESTED, &requested);
-    let mut encoded = encode_canonical_body(&valid).unwrap();
-    encoded[1] = 12;
-    assert!(matches!(
-        decode_canonical_body::<AccountOperationPayload>(&encoded),
-        Err(CanonicalWireError::Unknown(UnknownPart::Kind(12)))
-    ));
+    for retired in [10_u8, 11, 12] {
+        let mut encoded = encode_canonical_body(&valid).unwrap();
+        encoded[1] = retired;
+        assert!(matches!(
+            decode_canonical_body::<AccountOperationPayload>(&encoded),
+            Err(CanonicalWireError::Unknown(UnknownPart::Kind(code))) if code == u16::from(retired)
+        ));
+    }
 }
 
 fn bootstrap_hint(marker: u8) -> (AccountId, IrohEndpointId) {
@@ -385,7 +345,7 @@ fn causal_and_profile_parents_must_be_strictly_sorted_and_unique() {
 }
 
 #[test]
-fn profile_revision_and_activity_bytes_must_be_nonzero() {
+fn profile_revision_must_be_nonzero() {
     let profile = ProfileSet {
         version: WireVersion::new(),
         revision: 0,
@@ -398,55 +358,6 @@ fn profile_revision_and_activity_bytes_must_be_nonzero() {
         ext: Default::default(),
     };
     assert!(encode_canonical_body(&profile).is_err());
-
-    let activity = PacketActivity {
-        version: WireVersion::new(),
-        direction: ActivityDirection::RECEIVED,
-        peer_account: account(1),
-        delivery_id: DeliveryId::from_bytes([2; 16]),
-        packet_id: PacketId::from_bytes([3; 32]),
-        delivery_revision: 0,
-        packet_kind: PacketKind::GENERIC,
-        content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
-        byte_count: 0,
-        ext: Default::default(),
-    };
-    assert!(encode_canonical_body(&activity).is_err());
-}
-
-#[test]
-fn activity_retention_checkpoint_requires_valid_partition_and_generation() {
-    for minimum_partition in [199_912, 202_600, 202_613, 1_000_001] {
-        let checkpoint = ActivityRetentionCheckpoint {
-            version: WireVersion::new(),
-            minimum_partition,
-            minimum_generation: 1,
-            ext: Default::default(),
-        };
-        assert!(encode_canonical_body(&checkpoint).is_err());
-    }
-
-    let checkpoint = ActivityRetentionCheckpoint {
-        version: WireVersion::new(),
-        minimum_partition: 202_607,
-        minimum_generation: 0,
-        ext: Default::default(),
-    };
-    assert!(encode_canonical_body(&checkpoint).is_err());
-
-    for minimum_partition in [200_001, 999_912] {
-        let checkpoint = ActivityRetentionCheckpoint {
-            version: WireVersion::new(),
-            minimum_partition,
-            minimum_generation: u32::MAX,
-            ext: Default::default(),
-        };
-        let encoded = encode_canonical_body(&checkpoint).unwrap();
-        assert_eq!(
-            decode_canonical_body::<ActivityRetentionCheckpoint>(&encoded).unwrap(),
-            checkpoint
-        );
-    }
 }
 
 #[test]

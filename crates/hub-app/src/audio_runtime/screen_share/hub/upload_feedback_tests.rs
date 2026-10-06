@@ -102,8 +102,11 @@ fn hub() -> ShareHub {
     let token = Arc::clone(&memory.lock().unwrap().token);
     let (state, _) = watch::channel(ScreenShareState::default());
     let (inbound, _) = mpsc::channel(8);
+    let (link_wants, _) = watch::channel(BTreeSet::new());
     let publisher = Publisher {
         state,
+        link_wants,
+        voice: Arc::default(),
         id: 1,
         current: Arc::new(AtomicU64::new(1)),
         upload_memory: memory,

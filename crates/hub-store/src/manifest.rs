@@ -857,7 +857,6 @@ pub(crate) fn apply_checked_trusted_in_write(
         apply_raw_guard(write, schema::MANIFESTS, &prepared.target)?;
         apply_raw_guard(write, schema::MANIFEST_STATE, &prepared.account)?;
         apply_raw_guard(write, schema::MANIFEST_STATE, &prepared.global)?;
-        crate::activity_retention::dirty_in_write(write, prepared.account_id)?;
         // An account's trusted manifests are its own view's evidence, and a relationship
         // peer's are the evidence of every local account that reserves it.
         if crate::account_evidence::is_local_account_in_write(write, prepared.account_id)? {

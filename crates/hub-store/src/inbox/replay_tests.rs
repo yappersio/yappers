@@ -365,8 +365,6 @@ fn install_accepted_contact(store: &Store, fixture: &Fixture) {
         }])
         .unwrap(),
         space_directory: BoundedVec::new(Vec::new()).unwrap(),
-        activity_retention: None,
-        activity: BoundedVec::new(Vec::new()).unwrap(),
     };
     let checkpoint = AccountViewCheckpoint {
         version: WireVersion::new(),

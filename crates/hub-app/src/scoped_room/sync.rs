@@ -2205,13 +2205,32 @@ async fn handle_inbound_frame(
         // arriving late, and so is a `JoinAlreadyMember`, which only answers
         // a join this side asked for there.
         | RoomScopedFrameKind::JoinLinkResponse { .. }
-        | RoomScopedFrameKind::JoinAlreadyMember
-        // P-FORWARD-COMPAT: no request of this loop is ever answered
-        // `Unsupported` today, and a frame of an unknown kind never decodes.
-        | RoomScopedFrameKind::Unsupported { .. }
-        | RoomScopedFrameKind::Unknown { .. } => Err(ScopedSyncError::Protocol(
+        | RoomScopedFrameKind::JoinAlreadyMember => Err(ScopedSyncError::Protocol(
             "frame kind is not served by the S11b1 sync loop",
         )),
+        // P-FORWARD-COMPAT D6: a frame this build does not know is answered
+        // `Unsupported`, as HTTP answers 501, and the session goes on. The
+        // reader cannot tell a request from a notice it does not know, so a
+        // notice is answered too, and its sender drops the answer.
+        RoomScopedFrameKind::Unknown { tag } => {
+            let answer = RoomScopedFrame {
+                version: WireVersion::new(),
+                kind: RoomScopedFrameKind::Unsupported { kind: tag },
+            };
+            let _queued = queue.enqueue_required(answer)?;
+            Ok(LoopControl::Continue)
+        }
+        // No request this build sends goes unanswered by a build that knows
+        // fewer kinds, so an answer here names a notice it sent, or a request
+        // a later build adds and marks unavailable for the peer: dropped.
+        RoomScopedFrameKind::Unsupported { kind } => {
+            tracing::debug!(
+                room = ?room_id,
+                kind,
+                "scoped sync: the peer does not know a frame kind this device sent"
+            );
+            Ok(LoopControl::Continue)
+        }
     }
 }
 
@@ -7043,12 +7062,28 @@ fn ops_push_frame(
     })
 }
 
+/// Reads one frame within `deadline`. A frame whose kind or critical field
+/// this build does not know (P-FORWARD-COMPAT D6) reads as
+/// [`RoomScopedFrameKind::Unknown`] with its tag, which the loop answers;
+/// anything else that does not decode is malformed.
 async fn read_next_frame(
     recv: &mut ScopedRecvStream,
     deadline: Duration,
 ) -> Result<RoomScopedFrame, ScopedSyncError> {
     let frame = hub_net::read_frame_generic(recv, &[MessageType::RoomScoped], deadline).await?;
-    Ok(decode_canonical_body(frame.body())?)
+    match decode_canonical_body(frame.body()) {
+        Ok(decoded) => Ok(decoded),
+        Err(CanonicalWireError::Unknown(_)) => {
+            // The frame's version, then its kind's tag, each a varint.
+            let ((_, tag), _) = postcard::take_from_bytes::<(u16, u16)>(frame.body())
+                .map_err(|_| ScopedSyncError::Protocol("an unknown frame's tag does not read"))?;
+            Ok(RoomScopedFrame {
+                version: WireVersion::new(),
+                kind: RoomScopedFrameKind::Unknown { tag },
+            })
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 async fn write_frame(

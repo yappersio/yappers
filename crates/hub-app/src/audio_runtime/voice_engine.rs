@@ -18,7 +18,7 @@
 //! receiver reports go back on that link; a speaker stays while any link
 //! still names it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use hub_audio::{
     DecodedPlayout, MediaBinding, MediaDatagram, MeterReading, PeerVolume, PlayoutSource,
@@ -37,11 +37,30 @@ pub(crate) struct VoiceSpeaker {
     pub(crate) device_id: DeviceId,
 }
 
-/// Most peer links one voice session holds: every other member of a
-/// 100-member voice channel.
-pub const MAX_VOICE_PEER_LINKS: usize = 99;
+/// Most peer links one voice session holds: every other participant of a
+/// call of 75 (P-VOICE-FORWARDERS), a forwarder linked to all of them.
+pub const MAX_VOICE_PEER_LINKS: usize = 74;
 /// Most media forwarder links one voice session holds besides its peers.
 pub const MAX_VOICE_GATEWAY_LINKS: usize = 1;
+
+/// How long a speaker only forwarded to this device stays without a frame,
+/// in 20 ms ticks: ten seconds.
+const FORWARDED_IDLE_TICKS: u32 = 500;
+
+/// This device's last frame encoded to a packet, what a large call signs
+/// and sends its forwarders (P-VOICE-FORWARDERS).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct OwnFrame {
+    pub(super) sequence: u64,
+    pub(super) capture_timestamp_us: u64,
+    /// The frame's own HAU1 flags.
+    pub(super) flags: u16,
+    /// Its level as RFC 6464 counts it.
+    pub(super) level: u8,
+    /// It continues the packet before it.
+    pub(super) voiced: bool,
+    pub(super) payload: Vec<u8>,
+}
 
 /// What a voice link connects to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -115,16 +134,27 @@ struct Speaker {
     /// Every link that names the speaker, the home link included.
     links: BTreeSet<VoiceLinkId>,
     metrics: LinkReceiveMetrics,
+    /// Ticks since its last frame; a speaker only forwarded to this device
+    /// leaves after [`FORWARDED_IDLE_TICKS`] of them.
+    idle_ticks: u32,
+    /// No link carries it as its peer: its frames come from a forwarder.
+    forwarded: bool,
 }
 
 impl Speaker {
-    fn new(link: VoiceLinkId, binding: MediaBinding) -> Result<Self, VoiceMediaError> {
+    fn new(
+        link: VoiceLinkId,
+        binding: MediaBinding,
+        forwarded: bool,
+    ) -> Result<Self, VoiceMediaError> {
         Ok(Self {
             receiver: VoiceReceiver::new(binding)?,
             binding,
             home: link,
             links: BTreeSet::from([link]),
             metrics: LinkReceiveMetrics::default(),
+            idle_ticks: 0,
+            forwarded,
         })
     }
 
@@ -155,6 +185,9 @@ pub(super) struct VoiceEngine {
     /// The level and gate of the last capture frame the capture chain
     /// processed, `None` when the last one never reached it (muted).
     capture: Option<MeterReading>,
+    /// The last capture frame encoded to a packet, for a large call's signed
+    /// frame; `None` when the last one was not.
+    own: Option<OwnFrame>,
 }
 
 impl VoiceEngine {
@@ -172,6 +205,7 @@ impl VoiceEngine {
             voiced: false,
             last_packet: None,
             capture: None,
+            own: None,
         })
     }
 
@@ -205,7 +239,7 @@ impl VoiceEngine {
         let heard_first = if self.speakers.contains_key(&peer) {
             None
         } else {
-            Some(Speaker::new(link, binding)?)
+            Some(Speaker::new(link, binding, false)?)
         };
         self.sender.add_link(link, binding.transport_epoch)?;
         match heard_first {
@@ -215,6 +249,7 @@ impl VoiceEngine {
             None => {
                 if let Some(speaker) = self.speakers.get_mut(&peer) {
                     speaker.links.insert(link);
+                    speaker.forwarded = false;
                 }
             }
         }
@@ -316,6 +351,7 @@ impl VoiceEngine {
     ) -> Result<Vec<(VoiceLinkId, MediaDatagram)>, VoiceMediaError> {
         self.voiced = false;
         self.capture = None;
+        self.own = None;
         if self.muted {
             return Ok(Vec::new());
         }
@@ -330,6 +366,14 @@ impl VoiceEngine {
             .last_packet
             .is_some_and(|last| frame.sequence == last.wrapping_add(1));
         self.last_packet = Some(frame.sequence);
+        self.own = Some(OwnFrame {
+            sequence: frame.sequence,
+            capture_timestamp_us: frame.capture_timestamp_us,
+            flags: frame.flags,
+            level: frame.level,
+            voiced: self.voiced,
+            payload: frame.payload.clone(),
+        });
         Ok(frame
             .recipients
             .iter()
@@ -357,6 +401,12 @@ impl VoiceEngine {
         self.capture
     }
 
+    /// The last capture frame [`Self::encode_capture`] encoded to a packet,
+    /// as a large call signs it; `None` when the last one was not.
+    pub(super) const fn last_encoded(&self) -> Option<&OwnFrame> {
+        self.own.as_ref()
+    }
+
     /// Queues one frame from the link's peer. A frame for a link no longer in
     /// the session was in flight when it left and is dropped; a copy of a
     /// frame already queued from another link is dropped by its receiver.
@@ -375,8 +425,52 @@ impl VoiceEngine {
         // The link checked the frame against its own binding; the speaker's
         // receiver may hold another link's.
         frame.binding = speaker.binding;
+        speaker.idle_ticks = 0;
         speaker.receiver.ingest(frame, arrival_timestamp_us)?;
         Ok(())
+    }
+
+    /// Queues one frame of `speaker`'s that a forwarder sent on `link`
+    /// (P-VOICE-FORWARDERS), its signature checked by the caller. A speaker
+    /// heard here first gets a receiver under the link's binding; its
+    /// reports go to that forwarder. Nothing for a link not in the session.
+    pub(super) fn ingest_forwarded(
+        &mut self,
+        link: VoiceLinkId,
+        speaker: VoiceSpeaker,
+        mut frame: MediaDatagram,
+        arrival_timestamp_us: u64,
+    ) -> Result<(), VoiceMediaError> {
+        let Some(binding) = self.links.get(&link).map(|state| state.binding) else {
+            return Ok(());
+        };
+        let heard = match self.speakers.entry(speaker) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(Speaker::new(link, binding, true)?),
+        };
+        heard.links.insert(link);
+        frame.binding = heard.binding;
+        heard.idle_ticks = 0;
+        heard.receiver.ingest(frame, arrival_timestamp_us)?;
+        Ok(())
+    }
+
+    /// Whether `speaker` has a receiver in the session.
+    pub(super) fn has_speaker(&self, speaker: VoiceSpeaker) -> bool {
+        self.speakers.contains_key(&speaker)
+    }
+
+    /// Drops `speaker` when only forwarders carry it: it left the call or
+    /// may no longer be heard. A link's own peer stays with its link.
+    pub(super) fn forget_forwarded(&mut self, speaker: VoiceSpeaker) {
+        if self
+            .speakers
+            .get(&speaker)
+            .is_some_and(|state| state.forwarded)
+        {
+            self.speakers.remove(&speaker);
+            self.mixer.forget(speaker);
+        }
     }
 
     /// Plays a watched stream's sound at `volume` from its next frame on.
@@ -394,10 +488,21 @@ impl VoiceEngine {
     ) -> Result<Option<Vec<i16>>, VoiceMediaError> {
         let mut frames = Vec::with_capacity(self.speakers.len());
         for (key, speaker) in &mut self.speakers {
+            speaker.idle_ticks = speaker.idle_ticks.saturating_add(1);
             if let DecodedPlayout::Frame { pcm, source, .. } = speaker.receiver.playout()? {
                 speaker.metrics.observe_playout(source);
                 frames.push((*key, pcm));
             }
+        }
+        let idle: Vec<VoiceSpeaker> = self
+            .speakers
+            .iter()
+            .filter(|(_, speaker)| speaker.forwarded && speaker.idle_ticks >= FORWARDED_IDLE_TICKS)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in idle {
+            self.speakers.remove(&key);
+            self.mixer.forget(key);
         }
         if self.deafened {
             return Ok(None);

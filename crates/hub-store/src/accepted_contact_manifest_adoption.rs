@@ -2260,8 +2260,6 @@ mod tests {
             }])
             .unwrap(),
             space_directory: BoundedVec::new(Vec::new()).unwrap(),
-            activity_retention: None,
-            activity: BoundedVec::new(Vec::new()).unwrap(),
         };
         let peer_frontier =
             peer_governance::build_frontier(local, peer, 0, true, &BTreeMap::new()).unwrap();

@@ -8,7 +8,6 @@ mod accepted_contact_route;
 mod account_backup;
 mod account_evidence;
 mod account_view;
-mod activity_retention;
 mod audio_session;
 mod authority_commit;
 mod content_gc;
@@ -85,23 +84,6 @@ mod room_scoped_last_seen;
 pub use room_scoped_last_seen::{
     MAX_ROOM_SCOPED_LAST_SEEN, MAX_ROOM_SCOPED_LAST_SEEN_PER_PUT, RoomScopedLastSeen,
     RoomScopedLastSeenError,
-};
-mod room_scoped_mailbox_fanout;
-pub use room_scoped_mailbox_fanout::{
-    MAX_ROOM_SCOPED_MAILBOX_CANCEL_LANES, MAX_ROOM_SCOPED_MAILBOX_CANCEL_LANES_PER_ROOM,
-    MAX_ROOM_SCOPED_MAILBOX_CANCEL_MAILBOXES, MAX_ROOM_SCOPED_MAILBOX_CANCEL_RECIPIENTS,
-    MAX_ROOM_SCOPED_MAILBOX_CANCELS_PENDING, MAX_ROOM_SCOPED_MAILBOX_FANOUT_LANES,
-    MAX_ROOM_SCOPED_MAILBOX_FANOUT_LANES_PER_ROOM, MAX_ROOM_SCOPED_MAILBOX_FANOUT_QUEUE,
-    MAX_ROOM_SCOPED_MAILBOX_FANOUT_QUEUE_PER_ROOM, ROOM_SCOPED_MAILBOX_CANCEL_WINDOW_MS,
-    RoomScopedMailboxCancelLane, RoomScopedMailboxCancelLoss, RoomScopedMailboxCancelPending,
-    RoomScopedMailboxCancelRecipient, RoomScopedMailboxCancelSubmitted,
-    RoomScopedMailboxFanoutBuilt, RoomScopedMailboxFanoutEnqueue, RoomScopedMailboxFanoutError,
-    RoomScopedMailboxFanoutLane, RoomScopedMailboxFanoutQueued,
-};
-mod room_scoped_mailbox_intake;
-pub use room_scoped_mailbox_intake::{
-    MAX_ROOM_SCOPED_MAILBOX_INTAKE, MAX_ROOM_SCOPED_MAILBOX_INTAKE_PER_ROOM,
-    RoomScopedMailboxIntake, RoomScopedMailboxIntakeError,
 };
 mod room_scoped_member_profile;
 pub use room_scoped_member_profile::{
@@ -199,9 +181,9 @@ pub use document_recovery::{
     DocumentRecoveryCursor, DocumentRecoveryRepository, DocumentRecoveryStoreError,
 };
 pub use documents::{
-    ActivityRetentionGcReport, CheckpointKind, CheckpointSnapshot, DocumentCatalogEntry,
-    DocumentCatalogPage, DocumentDescriptor, DocumentHead, DocumentPage, DocumentPeerCommit,
-    DocumentPeerLoad, DocumentRepository, DocumentSnapshot, DocumentStoreError, DocumentSummary,
+    CheckpointKind, CheckpointSnapshot, DocumentCatalogEntry, DocumentCatalogPage,
+    DocumentDescriptor, DocumentHead, DocumentPage, DocumentPeerCommit, DocumentPeerLoad,
+    DocumentRepository, DocumentSnapshot, DocumentStoreError, DocumentSummary,
     MAX_CHECKPOINT_BYTES, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_HEADS, MAX_DOCUMENT_PAGE_RECORDS,
     MAX_DOCUMENTS_PER_ACCOUNT, MAX_DOCUMENTS_TOTAL, MAX_PEER_SYNC_STATE_BYTES,
     MAX_PEER_SYNC_STATES_PER_DOCUMENT, PeerCommitAuthority, PeerSyncKey, PeerSyncStateSnapshot,
@@ -375,13 +357,9 @@ pub use account_view::{
     AccountViewPeerGovernanceEvidence, AccountViewRelationshipReservation, AccountViewRepository,
     AccountViewSourceChainEvidence, CurrentAccountProjectionSource,
     PreparedAcceptedArtifactIngress, PreparedAcceptedArtifactIngressError,
-    PreparedActivityRetentionAdmission, PreparedRevokeAccountEvidence,
-    UntrustedAccountViewEvidence,
+    PreparedRevokeAccountEvidence, UntrustedAccountViewEvidence,
 };
 
-pub use activity_retention::{
-    ActivityRetentionReady, ActivityRetentionRepository, ActivityRetentionStoreError,
-};
 pub use audio_session::{
     AudioControl, AudioSessionAcceptance, AudioSessionRecord, AudioSessionRejection,
     AudioSessionRepository, AudioSessionRole, AudioSessionState, AudioSessionStop,

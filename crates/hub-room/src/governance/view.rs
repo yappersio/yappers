@@ -58,6 +58,8 @@ pub struct GovernanceSnapshot {
     /// Each (loss, channel, account) to its valid records' intersected
     /// cutoffs.
     statements: BTreeMap<(RoomOperationId, RoomChannelId, AccountId), ScopedChainCutoffs>,
+    /// Every admitted loss that states nothing in channels (P-SPACE-AUTHZ).
+    statement_free: BTreeSet<RoomOperationId>,
 }
 
 impl GovernanceSnapshot {
@@ -75,6 +77,7 @@ impl GovernanceSnapshot {
             ineffective_member_grants: BTreeSet::new(),
             device_losses: BTreeMap::new(),
             statements: BTreeMap::new(),
+            statement_free: BTreeSet::new(),
         };
         let mut accounts: BTreeSet<AccountId> = chain
             .iter()
@@ -84,6 +87,9 @@ impl GovernanceSnapshot {
         for (node, record) in graph.nodes.iter().enumerate() {
             if record.removed {
                 continue;
+            }
+            if record.statement_free && record.verdict.is_admitted() {
+                snapshot.statement_free.insert(record.id());
             }
             let effective = record.verdict.is_effective();
             let channel = record.channel();
@@ -392,5 +398,9 @@ impl GovernanceView for GovernanceSnapshot {
         account_id: AccountId,
     ) -> Option<&ScopedChainCutoffs> {
         self.statements.get(&(loss_id, channel_id, account_id))
+    }
+
+    fn statement_free(&self, loss_id: RoomOperationId) -> bool {
+        self.statement_free.contains(&loss_id)
     }
 }

@@ -86,6 +86,7 @@ function voiceState(overrides: Partial<ScopedVoiceState> = {}): ScopedVoiceState
     outputDeviceId: null,
     aiNoiseSuppression: true,
     inputSensitivity: 0,
+    call: { forwarded: false, relayingFor: 0, notice: null },
     ...overrides,
   };
 }
@@ -114,6 +115,7 @@ function channelView(
     pending: null,
     status: "ready",
     errorCode: null,
+    refusalCode: null,
     tiles,
     counts: voiceStageCounts(tiles),
     slowestRttMs: voiceSlowestRoundTrip(tiles),

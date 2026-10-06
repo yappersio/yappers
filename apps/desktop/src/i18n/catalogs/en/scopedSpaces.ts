@@ -576,6 +576,12 @@ export const scopedSpacesMessages = {
         return "This Space's word filter blocks that message. Change the words and send it again.";
       case "scoped_change_too_large":
         return "This change affects too many members for now. It will be possible after an update.";
+      case "scoped_voice_call_full":
+        return "This call is full (75 people).";
+      case "scoped_voice_call_full_capacity":
+        return "This call is full: its members' connections can't carry more people.";
+      case "scoped_voice_call_needs_update":
+        return "Someone in this call needs to update Yappers before more people can join.";
       case "scoped_internal":
         return "Something went wrong on this device.";
       // A leave or a deletion that could not end the call this device holds in the Space first.

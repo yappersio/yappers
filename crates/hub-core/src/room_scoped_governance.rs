@@ -18,14 +18,28 @@
 //! alone. A header may therefore write no subject and name no authority;
 //! whether its writes are the ones its action implies, and its authority
 //! the one its kind needs, is the evaluator's check, not a shape one.
+//!
+//! **Open subjects (P-FORWARD-COMPAT slice 4).** A subject tag, or a Space or
+//! channel field, this build does not know still decodes: an unknown field is
+//! a bare code, and an unknown subject tag is followed by its body as one
+//! length-prefixed byte string, the rule every subject added after the
+//! twenty below follows, so a reader skips it without knowing its layout. A
+//! record naming one is opaque to this build
+//! ([`GovernanceRecord::decode_action`]).
 
-use serde::{Deserialize, Serialize};
+use std::fmt;
+
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{self, SeqAccess, Visitor},
+    ser::SerializeTuple,
+};
 
 use crate::{
-    bounded::BoundedVec,
+    bounded::{BoundedBytes, BoundedVec},
     codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
-        encode_canonical_body, private,
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, UnknownPart,
+        decode_canonical_body, encode_canonical_body, private,
     },
     domains::IdentifierDomain,
     ids::{
@@ -35,17 +49,57 @@ use crate::{
     limits::{
         GOVERNANCE_HEADER_BODY_BYTES, GOVERNANCE_HEADER_READS, GOVERNANCE_HEADER_WRITES,
         GOVERNANCE_NAMED_IDS, ROOM_OPERATION_BODY_BYTES, ROOM_SCOPED_CHAIN_REF_ID_BODY_BYTES,
-        ROOM_WORD_FILTER_PAGES, SUBJECT_CLOCK_BYTES, SUBJECT_CLOCK_ENTRIES, SUBJECT_KEY_BYTES,
-        SUBJECT_READ_BYTES, SUBJECT_WRITE_BYTES,
+        ROOM_SCOPED_CONTROL_EXTENSION_BYTES, ROOM_WORD_FILTER_PAGES, SUBJECT_CLOCK_BYTES,
+        SUBJECT_CLOCK_ENTRIES, SUBJECT_KEY_BYTES, SUBJECT_READ_BYTES, SUBJECT_WRITE_BYTES,
+        UNKNOWN_SUBJECT_BODY_BYTES,
     },
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
-        RoomChannelAccessGrantee, RoomScopedControlAction, RoomScopedControlDecodeError,
+        DecodedRoomScopedControlAction, RoomChannelAccessGrantee, RoomScopedControlAction,
+        RoomScopedControlDecodeError, RoomScopedUnknownAction,
     },
     room_scoped_operation::SignedRoomScopedOperation,
     wire::WireVersion,
 };
+
+/// A field enum's wire code: its declaration index, a Postcard varint as a
+/// unit enum variant's always was. A code this build does not know is
+/// `Unknown` (P-FORWARD-COMPAT slice 4); a field carries no body, so nothing
+/// follows it.
+macro_rules! open_field {
+    ($name:ident, $($variant:ident = $code:literal),+ $(,)?) => {
+        impl $name {
+            /// The field's wire code.
+            #[must_use]
+            pub const fn code(self) -> u16 {
+                match self {
+                    $(Self::$variant => $code,)+
+                    Self::Unknown(code) => code,
+                }
+            }
+
+            const fn from_code(code: u16) -> Self {
+                match code {
+                    $($code => Self::$variant,)+
+                    code => Self::Unknown(code),
+                }
+            }
+        }
+
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_u16(self.code())
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                u16::deserialize(deserializer).map(Self::from_code)
+            }
+        }
+    };
+}
 
 /// The Space setting a [`SubjectKey::SpaceField`] subject names (ADR 0055
 /// plan slice S46j): `SPACE_UPDATED` writes `Name`, `SPACE_AVATAR_SET`
@@ -54,7 +108,7 @@ use crate::{
 /// `OWNERSHIP_TRANSFERRED` writes `Owner`, the Space's owner after its
 /// genesis, which a role assignment may read. Since test round 1, T34
 /// `WORD_FILTER_SET` writes `WordFilter`, the word filter's settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpaceField {
     Name,
     Avatar,
@@ -62,25 +116,77 @@ pub enum SpaceField {
     HistoryPolicy,
     Owner,
     WordFilter,
+    /// A field this build does not know, by its code.
+    Unknown(u16),
 }
+
+open_field!(
+    SpaceField,
+    Name = 0,
+    Avatar = 1,
+    JoinPolicy = 2,
+    HistoryPolicy = 3,
+    Owner = 4,
+    WordFilter = 5,
+);
 
 /// The channel setting a [`SubjectKey::ChannelField`] subject names (ADR
 /// 0055 plan slice S46j): `CHANNEL_UPDATED` writes `Name`, `Topic` and/or
 /// `Icon` (test round 1, T10), and `CHANNEL_PLACEMENT_SET` writes
 /// `Placement`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChannelField {
     Name,
     Topic,
     Placement,
     Icon,
+    /// A field this build does not know, by its code.
+    Unknown(u16),
+}
+
+open_field!(ChannelField, Name = 0, Topic = 1, Placement = 2, Icon = 3);
+
+/// The body of a subject this build does not know, kept byte for byte so a
+/// record naming it re-encodes as signed: at most
+/// [`UNKNOWN_SUBJECT_BODY_BYTES`], held inline so a [`SubjectKey`] stays
+/// `Copy`.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UnknownSubjectBody {
+    len: u8,
+    bytes: [u8; UNKNOWN_SUBJECT_BODY_BYTES],
+}
+
+impl UnknownSubjectBody {
+    /// `None` past [`UNKNOWN_SUBJECT_BODY_BYTES`].
+    #[must_use]
+    pub fn new(body: &[u8]) -> Option<Self> {
+        let len = u8::try_from(body.len()).ok()?;
+        let mut bytes = [0; UNKNOWN_SUBJECT_BODY_BYTES];
+        bytes.get_mut(..body.len())?.copy_from_slice(body);
+        Some(Self { len, bytes })
+    }
+
+    #[must_use]
+    pub fn as_slice(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.len)]
+    }
+}
+
+impl fmt::Debug for UnknownSubjectBody {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_tuple("UnknownSubjectBody")
+            .field(&self.as_slice())
+            .finish()
+    }
 }
 
 /// Every subject kind a room-scoped governance record can name (ADR 0055
 /// plan slice S46j). Declaration order here is the wire tag order only; it
-/// carries no meaning, and `SubjectKey` derives no `Ord`. Matching an
-/// unrecognized tag fails to decode before any shape check runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// carries no meaning, and `SubjectKey` derives no `Ord`. A tag past the
+/// known ones decodes as [`SubjectKey::Unknown`] (see the module
+/// documentation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubjectKey {
     /// `SPACE`: the Space genesis record. Written once, by `SPACE_CREATED`.
     Space,
@@ -159,9 +265,28 @@ pub enum SubjectKey {
         channel_id: RoomChannelId,
         revision_operation_id: RoomOperationId,
     },
+    /// A subject this build does not know (P-FORWARD-COMPAT slice 4): its
+    /// tag, past the twenty above, and its body as received.
+    Unknown { tag: u16, body: UnknownSubjectBody },
 }
 
 impl SubjectKey {
+    /// The code of the part of this subject this build does not know -- its
+    /// tag, or its Space or channel field -- if any. An odd code is critical,
+    /// as a kind code is (P-FORWARD-COMPAT D2).
+    #[must_use]
+    pub const fn unknown_code(&self) -> Option<u16> {
+        match self {
+            Self::Unknown { tag, .. } => Some(*tag),
+            Self::SpaceField(SpaceField::Unknown(code))
+            | Self::ChannelField {
+                field: ChannelField::Unknown(code),
+                ..
+            } => Some(*code),
+            _ => None,
+        }
+    }
+
     /// Every named identifier is nonzero. Does not check that the subject
     /// matches the action it accompanies -- the evaluator does (plan slice
     /// S46k).
@@ -252,7 +377,272 @@ impl SubjectKey {
                 reject_zero_id(channel_id.as_bytes())?;
                 reject_zero_id(revision_operation_id.as_bytes())
             }
+            Self::Unknown { tag, .. } => {
+                if *tag < KNOWN_SUBJECT_TAGS {
+                    return Err(RoomScopedGovernanceShapeError::UnknownSubjectTag);
+                }
+                Ok(())
+            }
         }
+    }
+}
+
+/// How many subject tags this build knows: `0..KNOWN_SUBJECT_TAGS`, in
+/// [`SubjectKey`]'s declaration order. An unknown subject's tag is past them.
+const KNOWN_SUBJECT_TAGS: u16 = 20;
+
+/// An unknown subject's body on the wire: one length-prefixed byte string.
+struct RawBody<'a>(&'a [u8]);
+
+impl Serialize for RawBody<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(self.0)
+    }
+}
+
+/// A subject as Postcard encoded the derived enum before subjects opened: a
+/// varint tag, then the variant's fields in order, or nothing for a unit
+/// variant. Every byte of every known subject is unchanged.
+impl Serialize for SubjectKey {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut tuple = serializer.serialize_tuple(2)?;
+        match self {
+            Self::Space => {
+                tuple.serialize_element(&0_u16)?;
+                tuple.serialize_element(&())?;
+            }
+            Self::SpaceField(field) => {
+                tuple.serialize_element(&1_u16)?;
+                tuple.serialize_element(field)?;
+            }
+            Self::SpaceArchived => {
+                tuple.serialize_element(&2_u16)?;
+                tuple.serialize_element(&())?;
+            }
+            Self::Member(account_id) => {
+                tuple.serialize_element(&3_u16)?;
+                tuple.serialize_element(account_id)?;
+            }
+            Self::Invite(invite_id) => {
+                tuple.serialize_element(&4_u16)?;
+                tuple.serialize_element(invite_id)?;
+            }
+            Self::Role(role_id) => {
+                tuple.serialize_element(&5_u16)?;
+                tuple.serialize_element(role_id)?;
+            }
+            Self::Assign {
+                membership_operation_id,
+                role_id,
+            } => {
+                tuple.serialize_element(&6_u16)?;
+                tuple.serialize_element(&(membership_operation_id, role_id))?;
+            }
+            Self::Admin(membership_operation_id) => {
+                tuple.serialize_element(&7_u16)?;
+                tuple.serialize_element(membership_operation_id)?;
+            }
+            Self::Route {
+                account_id,
+                membership_operation_id,
+            } => {
+                tuple.serialize_element(&8_u16)?;
+                tuple.serialize_element(&(account_id, membership_operation_id))?;
+            }
+            Self::Device {
+                account_id,
+                device_id,
+                device_generation,
+            } => {
+                tuple.serialize_element(&9_u16)?;
+                tuple.serialize_element(&(account_id, device_id, device_generation))?;
+            }
+            Self::Category(category_id) => {
+                tuple.serialize_element(&10_u16)?;
+                tuple.serialize_element(category_id)?;
+            }
+            Self::Channel(channel_id) => {
+                tuple.serialize_element(&11_u16)?;
+                tuple.serialize_element(channel_id)?;
+            }
+            Self::ChannelField { channel_id, field } => {
+                tuple.serialize_element(&12_u16)?;
+                tuple.serialize_element(&(channel_id, field))?;
+            }
+            Self::ChannelArchived(channel_id) => {
+                tuple.serialize_element(&13_u16)?;
+                tuple.serialize_element(channel_id)?;
+            }
+            Self::Access {
+                channel_id,
+                grantee,
+            } => {
+                tuple.serialize_element(&14_u16)?;
+                tuple.serialize_element(&(channel_id, grantee))?;
+            }
+            Self::Epoch {
+                channel_id,
+                epoch_id,
+            } => {
+                tuple.serialize_element(&15_u16)?;
+                tuple.serialize_element(&(channel_id, epoch_id))?;
+            }
+            Self::Record {
+                loss_operation_id,
+                channel_id,
+                subject_account_id,
+            } => {
+                tuple.serialize_element(&16_u16)?;
+                tuple.serialize_element(&(loss_operation_id, channel_id, subject_account_id))?;
+            }
+            Self::Pin {
+                channel_id,
+                message_create_operation_id,
+            } => {
+                tuple.serialize_element(&17_u16)?;
+                tuple.serialize_element(&(channel_id, message_create_operation_id))?;
+            }
+            Self::WordFilterPage(page) => {
+                tuple.serialize_element(&18_u16)?;
+                tuple.serialize_element(page)?;
+            }
+            Self::Approval {
+                channel_id,
+                revision_operation_id,
+            } => {
+                tuple.serialize_element(&19_u16)?;
+                tuple.serialize_element(&(channel_id, revision_operation_id))?;
+            }
+            Self::Unknown { tag, body } => {
+                tuple.serialize_element(tag)?;
+                tuple.serialize_element(&RawBody(body.as_slice()))?;
+            }
+        }
+        tuple.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for SubjectKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SubjectVisitor;
+        impl<'de> Visitor<'de> for SubjectVisitor {
+            type Value = SubjectKey;
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a tagged governance subject")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut sequence: A,
+            ) -> Result<Self::Value, A::Error> {
+                let tag = sequence
+                    .next_element::<u16>()?
+                    .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                macro_rules! next {
+                    ($sequence:ident, $type:ty) => {
+                        $sequence
+                            .next_element::<$type>()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &"a subject's fields"))?
+                    };
+                }
+                let key = match tag {
+                    0 => {
+                        next!(sequence, ());
+                        SubjectKey::Space
+                    }
+                    1 => SubjectKey::SpaceField(next!(sequence, SpaceField)),
+                    2 => {
+                        next!(sequence, ());
+                        SubjectKey::SpaceArchived
+                    }
+                    3 => SubjectKey::Member(next!(sequence, AccountId)),
+                    4 => SubjectKey::Invite(next!(sequence, RoomOperationId)),
+                    5 => SubjectKey::Role(next!(sequence, RoomOperationId)),
+                    6 => {
+                        let (membership_operation_id, role_id) =
+                            next!(sequence, (RoomOperationId, RoomOperationId));
+                        SubjectKey::Assign {
+                            membership_operation_id,
+                            role_id,
+                        }
+                    }
+                    7 => SubjectKey::Admin(next!(sequence, RoomOperationId)),
+                    8 => {
+                        let (account_id, membership_operation_id) =
+                            next!(sequence, (AccountId, RoomOperationId));
+                        SubjectKey::Route {
+                            account_id,
+                            membership_operation_id,
+                        }
+                    }
+                    9 => {
+                        let (account_id, device_id, device_generation) =
+                            next!(sequence, (AccountId, DeviceId, u32));
+                        SubjectKey::Device {
+                            account_id,
+                            device_id,
+                            device_generation,
+                        }
+                    }
+                    10 => SubjectKey::Category(next!(sequence, RoomCategoryId)),
+                    11 => SubjectKey::Channel(next!(sequence, RoomChannelId)),
+                    12 => {
+                        let (channel_id, field) = next!(sequence, (RoomChannelId, ChannelField));
+                        SubjectKey::ChannelField { channel_id, field }
+                    }
+                    13 => SubjectKey::ChannelArchived(next!(sequence, RoomChannelId)),
+                    14 => {
+                        let (channel_id, grantee) =
+                            next!(sequence, (RoomChannelId, RoomChannelAccessGrantee));
+                        SubjectKey::Access {
+                            channel_id,
+                            grantee,
+                        }
+                    }
+                    15 => {
+                        let (channel_id, epoch_id) =
+                            next!(sequence, (RoomChannelId, ChannelKeyEpochId));
+                        SubjectKey::Epoch {
+                            channel_id,
+                            epoch_id,
+                        }
+                    }
+                    16 => {
+                        let (loss_operation_id, channel_id, subject_account_id) =
+                            next!(sequence, (RoomOperationId, RoomChannelId, AccountId));
+                        SubjectKey::Record {
+                            loss_operation_id,
+                            channel_id,
+                            subject_account_id,
+                        }
+                    }
+                    17 => {
+                        let (channel_id, message_create_operation_id) =
+                            next!(sequence, (RoomChannelId, RoomOperationId));
+                        SubjectKey::Pin {
+                            channel_id,
+                            message_create_operation_id,
+                        }
+                    }
+                    18 => SubjectKey::WordFilterPage(next!(sequence, u8)),
+                    19 => {
+                        let (channel_id, revision_operation_id) =
+                            next!(sequence, (RoomChannelId, RoomOperationId));
+                        SubjectKey::Approval {
+                            channel_id,
+                            revision_operation_id,
+                        }
+                    }
+                    tag => {
+                        let body = next!(sequence, BoundedBytes<UNKNOWN_SUBJECT_BODY_BYTES>);
+                        let body = UnknownSubjectBody::new(body.as_slice())
+                            .ok_or_else(|| de::Error::custom("unknown subject body too large"))?;
+                        SubjectKey::Unknown { tag, body }
+                    }
+                };
+                Ok(key)
+            }
+        }
+        deserializer.deserialize_tuple(2, SubjectVisitor)
     }
 }
 
@@ -391,6 +781,47 @@ impl GovernanceHeader {
         }
         Ok(())
     }
+
+    /// The unknown code of a subject this header writes or reads (see
+    /// [`SubjectKey::unknown_code`]), a critical one first, if any.
+    #[must_use]
+    pub fn unknown_subject(&self) -> Option<u16> {
+        let mut codes = self
+            .writes
+            .as_slice()
+            .iter()
+            .map(|write| write.subject)
+            .chain(self.reads.as_slice().iter().map(|read| read.subject))
+            .filter_map(|subject| subject.unknown_code());
+        let first = codes.next()?;
+        Some(if first % 2 == 1 {
+            first
+        } else {
+            codes.find(|code| code % 2 == 1).unwrap_or(first)
+        })
+    }
+}
+
+/// What of a governance record this build does not know (P-FORWARD-COMPAT
+/// slice 4): its action, as the codec reports it, or a subject its header
+/// names, by [`SubjectKey::unknown_code`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnknownGovernancePart {
+    Action(UnknownPart),
+    Subject(u16),
+}
+
+impl UnknownGovernancePart {
+    /// Whether a build that meets it stops managing the Space: an odd code or
+    /// a critical field (P-FORWARD-COMPAT D2). An ignorable one goes no
+    /// further than the record's own lack of effect.
+    #[must_use]
+    pub const fn is_critical(self) -> bool {
+        match self {
+            Self::Action(part) => part.is_critical(),
+            Self::Subject(code) => code % 2 == 1,
+        }
+    }
 }
 
 fn duplicate_subject(subjects: impl Iterator<Item = SubjectKey>) -> bool {
@@ -419,6 +850,39 @@ impl GovernanceRecord {
             .validate_shape()
             .map_err(|_| RoomScopedGovernanceShapeError::InvalidAction)
     }
+
+    /// The record's action decoded: [`DecodedRoomScopedControlAction::Unknown`]
+    /// when this build does not know its kind, a value or a critical field of
+    /// its body, or a subject its header names (P-FORWARD-COMPAT slice 4), a
+    /// critical part first. Any other decode failure is malformed.
+    pub fn decode_action(&self) -> Result<DecodedRoomScopedControlAction, CanonicalWireError> {
+        let unknown = |part: UnknownGovernancePart| {
+            DecodedRoomScopedControlAction::Unknown(RoomScopedUnknownAction {
+                kind: self.action.kind,
+                part,
+            })
+        };
+        if let Some(field) = self.action.ext.unknown_critical() {
+            return Ok(unknown(UnknownGovernancePart::Action(
+                UnknownPart::CriticalField(field),
+            )));
+        }
+        let subject = self
+            .header
+            .unknown_subject()
+            .map(UnknownGovernancePart::Subject);
+        match self.action.decode() {
+            Ok(decoded) => Ok(subject.map_or(decoded, unknown)),
+            Err(CanonicalWireError::Unknown(part)) => {
+                let action = UnknownGovernancePart::Action(part);
+                Ok(unknown(match subject {
+                    Some(subject) if !action.is_critical() => subject,
+                    _ => action,
+                }))
+            }
+            Err(error) => Err(error),
+        }
+    }
 }
 
 /// Decodes a GOVERNANCE operation's body as its [`GovernanceRecord`] (ADR
@@ -436,9 +900,27 @@ pub fn decode_governance_record(
     if body.operation_kind != RoomOperationKind::GOVERNANCE {
         return Err(RoomScopedControlDecodeError::InvalidEnvelope);
     }
-    Ok(decode_canonical_body::<GovernanceRecord>(
+    Ok(decode_governance_record_body(
         body.operation_body.as_slice(),
     )?)
+}
+
+/// Decodes a GOVERNANCE operation's body as its [`GovernanceRecord`]. A
+/// critical field of the record's own region this build does not know still
+/// reads, canonical, as an opaque record (P-FORWARD-COMPAT slice 4), which
+/// [`GovernanceRecord::decode_action`] reports.
+pub fn decode_governance_record_body(bytes: &[u8]) -> Result<GovernanceRecord, CanonicalWireError> {
+    match decode_canonical_body::<GovernanceRecord>(bytes) {
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(_))) => {
+            let record: GovernanceRecord =
+                postcard::from_bytes(bytes).map_err(CanonicalWireError::Decode)?;
+            if encode_canonical_body(&record)? != bytes {
+                return Err(CanonicalWireError::NonCanonical);
+            }
+            Ok(record)
+        }
+        result => result,
+    }
 }
 
 /// Inputs to one device chain's [`ChainRef`] (ADR 0055 plan slice S46j): the
@@ -496,6 +978,8 @@ pub enum RoomScopedGovernanceShapeError {
     InvalidAction,
     #[error("a word-filter page subject is past the last page")]
     InvalidWordFilterPage,
+    #[error("an unknown subject carries a tag this build knows")]
+    UnknownSubjectTag,
 }
 
 macro_rules! canonical {
@@ -542,12 +1026,23 @@ canonical!(
     GOVERNANCE_HEADER_BODY_BYTES,
     validate_shape
 );
-canonical!(
-    GovernanceRecord,
-    "governance-record-v1",
-    ROOM_OPERATION_BODY_BYTES,
-    validate_shape
-);
+impl private::Sealed for GovernanceRecord {}
+impl CanonicalBody for GovernanceRecord {
+    const BODY_NAME: &'static str = "governance-record-v1";
+    const MAX_BODY_BYTES: usize = ROOM_OPERATION_BODY_BYTES;
+    /// The action's region ends the record, so it is the record's own
+    /// (P-SPACE-AUTHZ): its anchor and its statement-free flag.
+    const MAX_EXTENSION_BYTES: usize = ROOM_SCOPED_CONTROL_EXTENSION_BYTES;
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.action.ext)
+    }
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        GovernanceRecord::validate_shape(self)
+            .map_err(|_| CanonicalShapeError::new("invalid room-scoped governance value"))
+    }
+}
 canonical!(
     RoomScopedChainRefIdBody,
     "room-scoped-chain-ref-id-body-v1",

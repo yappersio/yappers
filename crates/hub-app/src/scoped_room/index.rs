@@ -90,11 +90,14 @@ use std::{
 use hub_core::{
     channel_object::{RoomScopedMessageIdBody, derive_room_scoped_message_id},
     channel_publication::{
-        ChannelPublicationKind, decode_scoped_channel_publication,
+        ChannelPublicationError, ChannelPublicationKind, decode_scoped_channel_publication,
         validate_channel_message_edit_context,
     },
     channel_reaction::validate_channel_reaction_context,
-    channel_tombstone::{decode_scoped_channel_tombstone, validate_channel_tombstone_context},
+    channel_tombstone::{
+        ChannelTombstoneError, decode_scoped_channel_tombstone, validate_channel_tombstone_context,
+    },
+    codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     ids::{
         AccountId, ChannelKeyEpochId, DeviceId, RoomChannelId, RoomId, RoomMessageId,
         RoomOperationId, RoomScopeId,
@@ -102,16 +105,19 @@ use hub_core::{
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
+    room_scoped_operation::RoomScopedAnchor,
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_writer::{
-        RoomScopedWriterActionKind, decode_room_scoped_writer_keys_sealed,
-        decode_room_scoped_writer_opened, room_scoped_writer_action_kind,
+        RoomScopedWriterActionKind, RoomScopedWriterShapeError, decode_room_scoped_writer_anchored,
+        decode_room_scoped_writer_keys_sealed, decode_room_scoped_writer_opened,
+        room_scoped_writer_action_kind,
     },
 };
 use hub_room::{
-    ContentNeed, GovernanceState, GovernanceView, LaneChainId, LaneChainOperations, LaneForks,
-    LaneOverlay, LaneProfile, LaneSegment, LaneVerdict, ScopedAuthorization, ScopedChannelHistory,
-    ScopedRejectReason, StatementTip, content_fingerprint, lane_profile,
+    ChainAnchors, ContentNeed, GovernanceState, GovernanceView, LaneChainId, LaneChainOperations,
+    LaneForks, LaneOverlay, LaneProfile, LaneSegment, LaneVerdict, ScopedAuthorization,
+    ScopedChannelHistory, ScopedRejectReason, StatementTip, content_fingerprint, lane_losses,
+    lane_profile,
 };
 use hub_store::{
     LANE_CHAIN_KEY_BYTES, RoomScopedIndexDelta, RoomScopedIndexTable, RoomScopedReadMarkerPosition,
@@ -427,7 +433,10 @@ impl IndexChain {
 
 /// What kind of content a writer-lane operation is: a lane `OPENED`, a
 /// message create, edit, attachment origin or reaction, a tombstone, or
-/// sealed epoch keys (ADR 0055 plan slice S46a).
+/// sealed epoch keys (ADR 0055 plan slice S46a), the anchor of the lane's
+/// later operations (P-SPACE-AUTHZ); or one this build does not know
+/// (P-FORWARD-COMPAT slice 4), stored so its author's lane chain stays whole,
+/// with no effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ContentKind {
     Opened,
@@ -437,6 +446,8 @@ pub(super) enum ContentKind {
     Reaction,
     Tombstone,
     KeysSealed,
+    Unknown,
+    Anchored,
 }
 
 impl ContentKind {
@@ -449,6 +460,8 @@ impl ContentKind {
             Self::Reaction => 4,
             Self::Tombstone => 5,
             Self::KeysSealed => 6,
+            Self::Unknown => 7,
+            Self::Anchored => 8,
         }
     }
 
@@ -461,6 +474,8 @@ impl ContentKind {
             4 => Ok(Self::Reaction),
             5 => Ok(Self::Tombstone),
             6 => Ok(Self::KeysSealed),
+            7 => Ok(Self::Unknown),
+            8 => Ok(Self::Anchored),
             _ => Err(corrupt()),
         }
     }
@@ -468,7 +483,7 @@ impl ContentKind {
     /// What it needs of its author at its lane position (design section 3.6).
     const fn need(self) -> ContentNeed {
         match self {
-            Self::Opened => ContentNeed::Lane,
+            Self::Opened | Self::Unknown | Self::Anchored => ContentNeed::Lane,
             Self::KeysSealed => ContentNeed::Read,
             Self::Create | Self::Edit | Self::Attachment => ContentNeed::WriteSend,
             Self::Reaction => ContentNeed::ReadReact,
@@ -1116,23 +1131,54 @@ struct ParsedContent {
 }
 
 impl ParsedContent {
+    /// Content this build does not know (P-FORWARD-COMPAT slice 4).
+    const UNKNOWN: Self = Self {
+        kind: ContentKind::Unknown,
+        epoch: None,
+        target: None,
+        message_id: None,
+    };
+
     /// Decodes `operation`'s content as the fold does, refusing what it
     /// refuses as it does: sealed keys that are malformed or not their
     /// author's own are `InvalidChannelKeyEpochSealedContext`, any other
     /// writer-lane control but `OPENED` is `Unsupported`, and a publication
-    /// or tombstone that does not decode is `InvalidPayload`.
+    /// or tombstone that does not decode is `InvalidPayload`. An operation
+    /// kind, a writer action, a publication kind or a critical field this
+    /// build does not know is [`ContentKind::Unknown`] (P-FORWARD-COMPAT
+    /// slice 4), never refused.
     fn of(operation: &SignedRoomScopedOperation) -> Result<Self, ScopedRejectReason> {
         match operation.unsigned.id_body.operation_kind {
             RoomOperationKind::WRITER_LANE_CONTROL => {
-                let sealed = room_scoped_writer_action_kind(operation)
-                    == Ok(RoomScopedWriterActionKind::KEYS_SEALED);
-                let (kind, epoch) = if sealed {
-                    let action = decode_room_scoped_writer_keys_sealed(operation)
-                        .map_err(|_| ScopedRejectReason::InvalidChannelKeyEpochSealedContext)?;
+                let action_kind = match room_scoped_writer_action_kind(operation) {
+                    Ok(kind) => Some(kind),
+                    Err(RoomScopedWriterShapeError::Unknown(_)) => return Ok(Self::UNKNOWN),
+                    Err(_) => None,
+                };
+                let sealed = action_kind == Some(RoomScopedWriterActionKind::KEYS_SEALED);
+                let anchored = action_kind == Some(RoomScopedWriterActionKind::ANCHORED);
+                let (kind, epoch) = if anchored {
+                    match decode_room_scoped_writer_anchored(operation) {
+                        Ok(_) => {}
+                        Err(RoomScopedWriterShapeError::Unknown(_)) => return Ok(Self::UNKNOWN),
+                        Err(_) => return Err(ScopedRejectReason::Unsupported),
+                    }
+                    (ContentKind::Anchored, None)
+                } else if sealed {
+                    let action = match decode_room_scoped_writer_keys_sealed(operation) {
+                        Ok(action) => action,
+                        Err(RoomScopedWriterShapeError::Unknown(_)) => return Ok(Self::UNKNOWN),
+                        Err(_) => {
+                            return Err(ScopedRejectReason::InvalidChannelKeyEpochSealedContext);
+                        }
+                    };
                     (ContentKind::KeysSealed, Some(action.epoch_id))
                 } else {
-                    decode_room_scoped_writer_opened(operation)
-                        .map_err(|_| ScopedRejectReason::Unsupported)?;
+                    match decode_room_scoped_writer_opened(operation) {
+                        Ok(_) => {}
+                        Err(RoomScopedWriterShapeError::Unknown(_)) => return Ok(Self::UNKNOWN),
+                        Err(_) => return Err(ScopedRejectReason::Unsupported),
+                    }
                     (ContentKind::Opened, None)
                 };
                 Ok(Self {
@@ -1143,8 +1189,13 @@ impl ParsedContent {
                 })
             }
             RoomOperationKind::MESSAGE => {
-                let publication = decode_scoped_channel_publication(operation)
-                    .map_err(|_| ScopedRejectReason::InvalidPayload)?;
+                let publication = match decode_scoped_channel_publication(operation) {
+                    Ok(publication) => publication,
+                    Err(ChannelPublicationError::Canonical(CanonicalWireError::Unknown(_))) => {
+                        return Ok(Self::UNKNOWN);
+                    }
+                    Err(_) => return Err(ScopedRejectReason::InvalidPayload),
+                };
                 let kind = match publication.kind {
                     ChannelPublicationKind::MESSAGE_CREATED => ContentKind::Create,
                     ChannelPublicationKind::MESSAGE_EDITED => ContentKind::Edit,
@@ -1176,8 +1227,13 @@ impl ParsedContent {
                 })
             }
             RoomOperationKind::MODERATION => {
-                let tombstone = decode_scoped_channel_tombstone(operation)
-                    .map_err(|_| ScopedRejectReason::InvalidPayload)?;
+                let tombstone = match decode_scoped_channel_tombstone(operation) {
+                    Ok(tombstone) => tombstone,
+                    Err(ChannelTombstoneError::Canonical(CanonicalWireError::Unknown(_))) => {
+                        return Ok(Self::UNKNOWN);
+                    }
+                    Err(_) => return Err(ScopedRejectReason::InvalidPayload),
+                };
                 let message_id = derive_room_scoped_message_id(&tombstone.message)
                     .map_err(|_| ScopedRejectReason::InvalidPayload)?;
                 Ok(Self {
@@ -1187,6 +1243,7 @@ impl ParsedContent {
                     message_id: Some(message_id),
                 })
             }
+            kind if !kind.is_known() => Ok(Self::UNKNOWN),
             _ => Err(ScopedRejectReason::Unsupported),
         }
     }
@@ -1355,7 +1412,8 @@ fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
             | DecodedRoomScopedControlAction::TargetInviteCreated(_)
             | DecodedRoomScopedControlAction::WordFilterSet(_)
             | DecodedRoomScopedControlAction::WordFilterEntriesSet(_)
-            | DecodedRoomScopedControlAction::MessageApproved(_))
+            | DecodedRoomScopedControlAction::MessageApproved(_)
+            | DecodedRoomScopedControlAction::Unknown(_))
     )
 }
 
@@ -1500,14 +1558,106 @@ impl<'a> IndexBatch<'a> {
         chain: &IndexChain,
         state: &GovernanceState,
     ) -> Result<LaneProfile, ScopedRoomError> {
-        let named = lane_profile(state, chain.lane, |_| true);
+        let anchors = self.chain_anchors(chain, state)?;
+        let named = lane_profile(state, chain.lane, &anchors, |_| true);
         let mut stored = BTreeSet::new();
         for tip in &named.tips {
             if self.content(tip.tip)?.is_some() {
                 stored.insert(tip.tip);
             }
         }
-        Ok(lane_profile(state, chain.lane, |tip| stored.contains(&tip)))
+        Ok(lane_profile(state, chain.lane, &anchors, |tip| {
+            stored.contains(&tip)
+        }))
+    }
+
+    /// Records `operation`'s anchor (P-SPACE-AUTHZ), an effective
+    /// `ANCHORED` at `seq` of `chain`, as the chain's anchor from there on,
+    /// unless it does not hold the anchor before it: anchors only move
+    /// forward, so such a one is ignored and the earlier stays in force.
+    /// Whether it was recorded.
+    fn store_anchor(
+        &mut self,
+        operation: &SignedRoomScopedOperation,
+        chain: &IndexChain,
+        seq: u64,
+    ) -> Result<bool, ScopedRoomError> {
+        let Some(anchor) = anchor_of(operation) else {
+            return Ok(false);
+        };
+        let (start, end) = chain.positions(0, seq.saturating_sub(1));
+        let earlier = self
+            .rows
+            .range(Table::LaneAnchors, &start, &end, usize::MAX)?
+            .into_iter()
+            .last()
+            .map(|(_, value)| decode_canonical_body::<RoomScopedAnchor>(&value))
+            .transpose()?;
+        if let Some(earlier) = earlier
+            && !governance::anchor_covers(
+                &self.app,
+                self.room_id,
+                &anchor_heads(&anchor),
+                &anchor_heads(&earlier),
+            )?
+        {
+            tracing::warn!(
+                room = ?self.room_id,
+                operation = ?operation.unsigned.operation_id,
+                "scoped index: a lane's anchor moved backwards and is ignored"
+            );
+            return Ok(false);
+        }
+        self.rows.put(
+            Table::LaneAnchors,
+            &chain.position_key(seq, operation.unsigned.operation_id),
+            encode_canonical_body(&anchor)?,
+        );
+        Ok(true)
+    }
+
+    /// What `chain`'s anchors hold of the losses reaching its lane in
+    /// `state` (P-SPACE-AUTHZ): its recorded anchors in position order, and
+    /// for each loss the first of them holding it, found by bisection since
+    /// anchors only move forward.
+    fn chain_anchors(
+        &self,
+        chain: &IndexChain,
+        state: &GovernanceState,
+    ) -> Result<ChainAnchors, ScopedRoomError> {
+        let (start, end) = chain.positions(0, u64::MAX);
+        let mut anchored = Vec::new();
+        for (key, value) in self
+            .rows
+            .range(Table::LaneAnchors, &start, &end, usize::MAX)?
+        {
+            let (seq, _) = position_of(&key)?;
+            let anchor = decode_canonical_body::<RoomScopedAnchor>(&value)?;
+            anchored.push((seq, anchor_heads(&anchor)));
+        }
+        let mut anchors = ChainAnchors {
+            anchored_from: anchored.first().map(|(seq, _)| *seq),
+            holds_from: BTreeMap::new(),
+        };
+        if anchored.is_empty() {
+            return Ok(anchors);
+        }
+        for loss_id in lane_losses(state, &chain.lane) {
+            let (mut low, mut high) = (0, anchored.len());
+            while low < high {
+                let middle = (low + high) / 2;
+                let heads = &anchored[middle].1;
+                if governance::anchor_holds(&self.app, self.room_id, heads, loss_id)? {
+                    high = middle;
+                } else {
+                    low = middle + 1;
+                }
+            }
+            if let Some((seq, _)) = anchored.get(low) {
+                anchors.holds_from.insert(loss_id, *seq);
+            }
+        }
+        Ok(anchors)
     }
 
     /// The sequence this device's snapshot of the loss `loss_id` records
@@ -1883,6 +2033,28 @@ impl<'a> IndexBatch<'a> {
         if let Err(judgment) = self.dependencies(operation)? {
             return Ok(judgment);
         }
+        // P-SPACE-AUTHZ rule 1: an anchor names governance this device holds.
+        if let Some(anchor) = anchor_of(operation) {
+            let space = authoring::space_scope(self.room_id);
+            let channel = authoring::channel_scope(self.room_id, lane.channel_id);
+            let missing: Vec<(RoomScopeIdBody, RoomOperationId)> = anchor
+                .space
+                .as_slice()
+                .iter()
+                .map(|head| (space, *head))
+                .chain(
+                    anchor
+                        .channel
+                        .as_slice()
+                        .iter()
+                        .map(|head| (channel, *head)),
+                )
+                .filter(|(_, head)| state.created_at(*head).is_none())
+                .collect();
+            if !missing.is_empty() {
+                return Ok(ContentJudgment::Pending(missing));
+            }
+        }
         let segment = chain_state.profile.at(seq);
         if self.judging == Judging::Admission
             && segment.reach[parsed.kind.need().index()] == LaneVerdict::NoSource
@@ -1944,6 +2116,9 @@ impl<'a> IndexBatch<'a> {
         );
         self.rows
             .put(Table::Content, &content_key(operation_id), row.encode());
+        let anchored = row.kind == ContentKind::Anchored
+            && row.standing == ContentStanding::Effective
+            && self.store_anchor(operation, &chain, row.seq)?;
 
         let state = self.state()?;
         let first_of_chain = self.rows.get(Table::Chains, &chain.key())?.is_none();
@@ -1965,7 +2140,7 @@ impl<'a> IndexBatch<'a> {
             .tips
             .iter()
             .any(|tip| tip.tip == operation_id && !tip.stored);
-        if forks_here || names_tip {
+        if forks_here || names_tip || anchored {
             self.forks.remove(&chain);
             self.recompute_chain(chain, &old, updated, &state)?;
         } else {
@@ -1978,7 +2153,10 @@ impl<'a> IndexBatch<'a> {
                 self.store_touch(operation_id, &row)?;
             }
             ContentKind::KeysSealed => self.write_seal(operation, &row)?,
-            ContentKind::Attachment | ContentKind::Opened => {}
+            ContentKind::Attachment
+            | ContentKind::Opened
+            | ContentKind::Unknown
+            | ContentKind::Anchored => {}
         }
         if let Some(epoch) = row.epoch {
             self.rows.put(
@@ -2320,7 +2498,9 @@ impl<'a> IndexBatch<'a> {
             ContentKind::Opened
             | ContentKind::Create
             | ContentKind::Attachment
-            | ContentKind::KeysSealed => false,
+            | ContentKind::KeysSealed
+            | ContentKind::Unknown
+            | ContentKind::Anchored => false,
         };
         Ok(if valid { Join::Valid } else { Join::Invalid })
     }
@@ -2472,7 +2652,10 @@ impl<'a> IndexBatch<'a> {
                     self.write_seal(&operation, &row)?;
                 }
             }
-            ContentKind::Opened | ContentKind::Attachment => {}
+            ContentKind::Opened
+            | ContentKind::Attachment
+            | ContentKind::Unknown
+            | ContentKind::Anchored => {}
         }
         Ok(())
     }
@@ -3114,7 +3297,9 @@ impl<'a> IndexBatch<'a> {
             ContentKind::Opened
             | ContentKind::Create
             | ContentKind::Attachment
-            | ContentKind::KeysSealed => {}
+            | ContentKind::KeysSealed
+            | ContentKind::Unknown
+            | ContentKind::Anchored => {}
         }
         Ok(())
     }
@@ -3335,7 +3520,9 @@ impl<'a> IndexBatch<'a> {
             ContentKind::Opened
             | ContentKind::Attachment
             | ContentKind::Tombstone
-            | ContentKind::KeysSealed => {
+            | ContentKind::KeysSealed
+            | ContentKind::Unknown
+            | ContentKind::Anchored => {
                 return Ok(None);
             }
         };
@@ -3405,6 +3592,21 @@ fn position_of(key: &[u8]) -> Result<(u64, RoomOperationId), ScopedRoomError> {
     let operation_id = RoomOperationId::from_bytes(input.id()?);
     input.finish()?;
     Ok((seq, operation_id))
+}
+
+/// The anchor an `ANCHORED` writer-lane operation names, `None` for any
+/// other.
+fn anchor_of(operation: &SignedRoomScopedOperation) -> Option<RoomScopedAnchor> {
+    decode_room_scoped_writer_anchored(operation)
+        .ok()
+        .map(|action| action.anchor)
+}
+
+/// Every head `anchor` names, its Space's then its channel's.
+fn anchor_heads(anchor: &RoomScopedAnchor) -> Vec<RoomOperationId> {
+    let mut heads = anchor.space.as_slice().to_vec();
+    heads.extend(anchor.channel.as_slice());
+    heads
 }
 
 /// The kind, creation time and operation a touch key names.
@@ -5136,8 +5338,9 @@ pub(super) fn force_stale_for_test(store: &Store, room_id: RoomId) -> Result<(),
 /// content table, not the fallout queue, the index meta or this device's
 /// own snapshots and refusals.
 #[cfg(test)]
-pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 14] = [
+pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 15] = [
     Table::ChainPositions,
+    Table::LaneAnchors,
     Table::Content,
     Table::Chains,
     Table::HeldChains,

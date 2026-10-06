@@ -882,8 +882,6 @@ fn install_checkpoint(store: &Store, fixture: &Fixture, state: Option<ContactSta
         })
         .unwrap(),
         space_directory: BoundedVec::new(Vec::new()).unwrap(),
-        activity_retention: None,
-        activity: BoundedVec::new(Vec::new()).unwrap(),
     };
     let checkpoint = AccountViewCheckpoint {
         version: WireVersion::new(),

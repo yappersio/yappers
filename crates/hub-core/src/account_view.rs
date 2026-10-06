@@ -1,6 +1,6 @@
 //! Canonical account-view checkpoints and complete evidence frontiers.
 
-use std::{cmp::Ordering, collections::BTreeSet};
+use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
@@ -23,9 +23,8 @@ use crate::{
     peer_governance::PeerGovernanceFrontier,
     relationship_store::RelationshipQuarantineFrontier,
     view::{
-        ActivityRetentionView, ActivityView, ActivityViews, ContactView, ProfileView,
-        SpaceDirectoryViews, TrustedRelationshipLaneHead, TrustedSourceHeads,
-        validate_space_directory_views,
+        ContactView, ProfileView, SpaceDirectoryViews, TrustedRelationshipLaneHead,
+        TrustedSourceHeads, validate_space_directory_views,
     },
     wire::WireVersion,
 };
@@ -49,8 +48,6 @@ pub struct AccountViewIdBody {
     pub profile: Option<ProfileView>,
     pub contacts: ContactViews,
     pub space_directory: SpaceDirectoryViews,
-    pub activity_retention: Option<ActivityRetentionView>,
-    pub activity: ActivityViews,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,26 +140,7 @@ impl AccountViewIdBody {
             }
         }
         validate_space_directory_views(&self.space_directory)
-            .map_err(|_| AccountViewError::InvalidSpaceDirectory)?;
-        if let Some(retention) = &self.activity_retention {
-            retention
-                .validate_shape()
-                .map_err(|_| AccountViewError::InvalidActivityRetention)?;
-        }
-        if !self
-            .activity
-            .as_slice()
-            .windows(2)
-            .all(|pair| compare_activity(&pair[0], &pair[1]) == Ordering::Less)
-        {
-            return Err(AccountViewError::ActivityNotSortedUnique);
-        }
-        for activity in self.activity.as_slice() {
-            activity
-                .validate_shape()
-                .map_err(|_| AccountViewError::InvalidActivity)?;
-        }
-        Ok(())
+            .map_err(|_| AccountViewError::InvalidSpaceDirectory)
     }
 }
 
@@ -367,17 +345,6 @@ fn relationship_selector(
     )
 }
 
-fn compare_activity(left: &ActivityView, right: &ActivityView) -> Ordering {
-    left.author_device_id
-        .cmp(&right.author_device_id)
-        .then_with(|| {
-            left.author_device_generation
-                .cmp(&right.author_device_generation)
-        })
-        .then_with(|| right.source_seq.cmp(&left.source_seq))
-        .then_with(|| left.operation_id.cmp(&right.operation_id))
-}
-
 fn strictly_sorted<T: Ord>(values: &[T]) -> bool {
     values.windows(2).all(|pair| pair[0] < pair[1])
 }
@@ -406,12 +373,6 @@ pub enum AccountViewError {
     ContactsNotSortedUnique,
     #[error("space directory is invalid or not sorted and unique")]
     InvalidSpaceDirectory,
-    #[error("activity is invalid")]
-    InvalidActivity,
-    #[error("activity retention floor is invalid")]
-    InvalidActivityRetention,
-    #[error("activity is not sorted and unique")]
-    ActivityNotSortedUnique,
     #[error("account-view id does not match its canonical body")]
     ViewIdMismatch,
     #[error("document frontier is invalid")]

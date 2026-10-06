@@ -190,7 +190,7 @@ describe("the preview's settings", () => {
     expect(settings.presets.map((preset) => preset.frameRate).slice(0, 3)).toEqual([15, 30, 60]);
   });
 
-  it("keeps Help relay streams, on by default, as it is set", async () => {
+  it("keeps Help relay calls and streams, on by default, as it is set", async () => {
     installScenario("screen-share-voice");
     expect((await setScreenShareHelpRelay(false)).helpRelay).toBe(false);
     expect((await getScreenShareSettings()).helpRelay).toBe(false);

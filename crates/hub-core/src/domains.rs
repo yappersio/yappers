@@ -108,8 +108,6 @@ pub enum SignatureDomain {
     ManifestAuthorityBinding,
     CurrentCarriageProof,
     SpaceAttachmentKeyGrant,
-    SpaceMailboxSubmit,
-    SpaceMailboxCancel,
     VoiceState,
     VoiceLinkInitiatorProof,
     VoiceLinkResponderProof,
@@ -215,8 +213,6 @@ impl SignatureDomain {
             Self::ManifestAuthorityBinding => b"hub.manifest-authority-binding.v1",
             Self::CurrentCarriageProof => b"hub.current-carriage-proof.v1",
             Self::SpaceAttachmentKeyGrant => b"hub.space-attachment-key-grant-signature.v1",
-            Self::SpaceMailboxSubmit => b"hub.space-mailbox-submit-signature.v1",
-            Self::SpaceMailboxCancel => b"hub.space-mailbox-cancel-signature.v1",
             Self::VoiceState => b"hub.voice-state-signature.v1",
             Self::VoiceLinkInitiatorProof => b"hub.voice-link-initiator-proof-signature.v1",
             Self::VoiceLinkResponderProof => b"hub.voice-link-responder-proof-signature.v1",
@@ -300,7 +296,6 @@ impl SignatureDomain {
             Self::ManifestAuthorityBinding => MessageType::ManifestAuthority,
             Self::CurrentCarriageProof => MessageType::ArtifactAuthority,
             Self::SpaceAttachmentKeyGrant => MessageType::RoomSync,
-            Self::SpaceMailboxSubmit | Self::SpaceMailboxCancel => MessageType::MailboxCommand,
         }
     }
 }
@@ -319,9 +314,6 @@ pub enum AadDomain {
     SpaceAttachmentKeyGrant,
     MediaKeyGrant,
     MediaFrame,
-    SpaceMailboxHeader,
-    SpaceMailboxBody,
-    SpaceMailboxKeySlot,
 }
 
 /// BLAKE3 derive-key contexts for V1 protocol identifiers.
@@ -396,10 +388,6 @@ pub enum IdentifierDomain {
     RoomScopedContentFingerprint,
     RoomScopeFrontierPage,
     RoomScopeFrontier,
-    SpaceMailboxObject,
-    SpaceMailboxSpaceHandle,
-    SpaceMailboxChannelHandle,
-    SpaceMailboxIntakeCapability,
 }
 
 impl IdentifierDomain {
@@ -484,10 +472,6 @@ impl IdentifierDomain {
             Self::RoomScopedContentFingerprint => "hub.room-scoped-content-fingerprint.v1",
             Self::RoomScopeFrontierPage => "hub.room-scope-frontier-page.v1",
             Self::RoomScopeFrontier => "hub.room-scope-frontier.v1",
-            Self::SpaceMailboxObject => "hub.space-mailbox-object-id.v1",
-            Self::SpaceMailboxSpaceHandle => "hub.space-mailbox-space-handle.v1",
-            Self::SpaceMailboxChannelHandle => "hub.space-mailbox-channel-handle.v1",
-            Self::SpaceMailboxIntakeCapability => "hub.space-mailbox-intake-capability-id.v1",
         }
     }
 }
@@ -508,9 +492,6 @@ impl AadDomain {
             Self::ChannelEpochKeyGrant => b"hub.channel-epoch-key-grant-aad.v1",
             Self::MediaKeyGrant => b"hub.media-key-grant-aad.v1",
             Self::MediaFrame => b"hub.media-frame-aad.v1",
-            Self::SpaceMailboxHeader => b"hub.space-mailbox-header-aad.v1",
-            Self::SpaceMailboxBody => b"hub.space-mailbox-body-aad.v1",
-            Self::SpaceMailboxKeySlot => b"hub.space-mailbox-key-slot-aad.v1",
         }
     }
 
@@ -527,9 +508,6 @@ impl AadDomain {
             | Self::ChannelObjectKeyGrant
             | Self::ChannelEpochKeyGrant => MessageType::RoomSync,
             Self::MediaKeyGrant | Self::MediaFrame => MessageType::LiveAudio,
-            Self::SpaceMailboxHeader | Self::SpaceMailboxBody | Self::SpaceMailboxKeySlot => {
-                MessageType::MailboxCommand
-            }
         }
     }
 }

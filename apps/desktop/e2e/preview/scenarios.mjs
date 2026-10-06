@@ -50,6 +50,8 @@ export const PREVIEW_SCENARIOS = {
   "voice-reconnecting": "Like voice-connected, but Aiko's link is retrying",
   "voice-ptt-transmitting": "Like voice-connected, with push-to-talk on and this device transmitting",
   "voice-storm": "Like voice-connected, with 24 other people in the Lounge for P3's and P5's storm checks",
+  "voice-forwarded":
+    "Like voice-storm, the call on forwarders (P-VOICE-FORWARDERS) and this device's connection struggling",
   empty: "A new account: no Spaces, no friends, no messages",
   "new-space": "One freshly created Space with no messages yet",
   loading: "Like default, but every read answers after a long delay",
@@ -282,6 +284,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     scenario === "voice-reconnecting" ||
     scenario === "voice-ptt-transmitting" ||
     scenario === "voice-storm" ||
+    scenario === "voice-forwarded" ||
     scenario === "link-map-voice" ||
     scenario === "dm-call-incoming-in-voice" ||
     scenario === "screen-share-voice" ||
@@ -293,7 +296,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     const tokyo = spaces.find((space) => space.spaceId === spaceId("tokyo"));
     const loungeId = channelId("tokyo", "lounge");
     const lounge = tokyo.channels.find((channel) => channel.channelId === loungeId);
-    if (scenario === "voice-storm") {
+    if (scenario === "voice-storm" || scenario === "voice-forwarded") {
       // 24 of crowd.mjs's 40 international names, joined at staggered times
       // (oldest first, like TOKYO_LOUNGE's own hand-written entries) with a
       // realistic mix of muted, deafened and relayed links, so `tick()`'s
@@ -331,6 +334,8 @@ export function buildPreviewWorld(scenario, options = {}) {
     } else if (scenario === "voice-ptt-transmitting") {
       voice.pushToTalk = true;
       voice.transmitHeld = true;
+    } else if (scenario === "voice-forwarded") {
+      voice.call = { forwarded: true, relayingFor: 0, notice: "struggling" };
     }
   } else if (mockup !== null) {
     // Every mockup-<exp>-chat catalogue entry sets `options.voiceIdle`
@@ -392,6 +397,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     "voice-reconnecting": spacesRoute("tokyo", "general"),
     "voice-ptt-transmitting": spacesRoute("tokyo", "general"),
     "voice-storm": spacesRoute("tokyo", "general"),
+    "voice-forwarded": spacesRoute("tokyo", "general"),
     "screen-share-away": spacesRoute("tokyo", "general"),
     "screen-share-voice": spacesRoute("tokyo", "lounge"),
     "screen-share-privacy": spacesRoute("tokyo", "lounge"),

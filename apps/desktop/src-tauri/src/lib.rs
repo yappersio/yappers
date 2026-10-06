@@ -298,6 +298,7 @@ pub fn run() {
             scoped_voice_commands::scoped_voice_state,
             scoped_voice_commands::scoped_voice_participants,
             scoped_voice_commands::scoped_voice_speakers,
+            scoped_voice_commands::scoped_voice_try_another_route,
             scoped_voice_commands::scoped_voice_set_noise_suppression,
             scoped_voice_commands::scoped_voice_set_input_sensitivity,
             scoped_voice_commands::scoped_voice_mic_test,

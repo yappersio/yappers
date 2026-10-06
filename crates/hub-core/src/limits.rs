@@ -168,6 +168,22 @@ pub const ROOM_SCOPED_CHAIN_CUTOFFS: usize = 2 * ACTIVE_DEVICES;
 /// incarnation id + 32-byte device id + maximum u32 varint (5) + maximum u64
 /// varint (10) + 32-byte tip operation id = 112.
 pub const ROOM_SCOPED_CHAIN_CUTOFF_BYTES: usize = 1 + 32 + 32 + 5 + 10 + 32;
+/// P-SPACE-AUTHZ: the most heads each part of an operation's anchor names,
+/// the newest when its author holds more.
+pub const ROOM_SCOPED_ANCHOR_HEADS: usize = 4;
+/// Exact maximum canonical `RoomScopedAnchor`: for each of its two parts a
+/// one-byte Postcard varint length prefix and up to
+/// `ROOM_SCOPED_ANCHOR_HEADS` 32-byte operation ids = 2 * (1 + 4 * 32) = 258.
+pub const ROOM_SCOPED_ANCHOR_BYTES: usize = 2 * (1 + ROOM_SCOPED_ANCHOR_HEADS * 32);
+/// The extension region of a governance action's wrapper (P-SPACE-AUTHZ):
+/// its anchor and its `statement_free` flag, each in its entry's framing,
+/// with room for the small fields a later build adds.
+pub const ROOM_SCOPED_CONTROL_EXTENSION_BYTES: usize =
+    ROOM_SCOPED_ANCHOR_BYTES + SMALL_EXTENSION_BYTES;
+/// Exact maximum canonical `ANCHORED` writer-lane action (P-SPACE-AUTHZ): V1
+/// byte + one-byte Postcard varint action kind + a maximal anchor = 1 + 1 +
+/// 258 = 260.
+pub const ROOM_SCOPED_WRITER_ANCHORED_ACTION_BYTES: usize = 1 + 1 + ROOM_SCOPED_ANCHOR_BYTES;
 /// Exact maximum canonical `DENIAL` body (ADR 0055 owner decision 28): V1
 /// byte + closed denial kind byte + 32-byte subject + Option tag byte and
 /// 32-byte membership incarnation + one-byte Postcard varint length prefix
@@ -481,6 +497,10 @@ pub const SUBJECT_CLOCK_ENTRIES: usize = 1_024;
 /// payload, a member's 32-byte account and 32-byte membership incarnation =
 /// 1 + 32 + 1 + 32 + 32 = 98.
 pub const SUBJECT_KEY_BYTES: usize = 1 + 32 + 1 + 32 + 32;
+/// Bound on an unknown subject's body (P-FORWARD-COMPAT slice 4): a subject
+/// added later stays within `SUBJECT_KEY_BYTES` with its tag of up to three
+/// varint bytes and a one-byte length prefix = 98 - 3 - 1 = 94.
+pub const UNKNOWN_SUBJECT_BODY_BYTES: usize = SUBJECT_KEY_BYTES - 4;
 /// Exact maximum canonical `SubjectClock`: a two-byte Postcard varint length
 /// prefix (`SUBJECT_CLOCK_ENTRIES`, 1,024, needs a second varint byte) plus
 /// that many entries, each a 32-byte `ChainRef` and a maximum u64 varint
@@ -1128,6 +1148,11 @@ pub const AUDIO_JITTER_BUFFER_FRAMES: u16 = 8;
 pub const AUDIO_RECEIVER_REPORT_JITTER_US: u32 = 1_000_000;
 
 pub const ACTIVE_DEVICES: usize = 32;
+/// P-DEVICE-CAP: the product cap on an account's devices, below the wire bound
+/// [`ACTIVE_DEVICES`]. An approving device refuses to pair past it, and peers serve at most
+/// this many devices of one account: its most recently authorized current ones.
+pub const MAX_ACCOUNT_DEVICES: usize = 5;
+const _: () = assert!(MAX_ACCOUNT_DEVICES < ACTIVE_DEVICES);
 pub const RECIPIENT_SLOTS: usize = ACTIVE_DEVICES;
 pub const CONTENT_KEY_SLOTS: usize = ACTIVE_DEVICES;
 pub const GOVERNANCE_HEADS_PARENTS: usize = 32;
@@ -1161,7 +1186,6 @@ const _: () = assert!(
 );
 pub const TRUSTED_SOURCE_HEADS: usize = 100_000;
 pub const CONTACT_VIEWS: usize = 10_000;
-pub const ACTIVITY_VIEWS: usize = 1_000;
 pub const ENDPOINT_DIRECT_ADDRESSES: usize = 8;
 pub const RELAY_URLS: usize = 4;
 pub const SYNC_OFFER_DOCUMENTS: usize = 256;

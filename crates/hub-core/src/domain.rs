@@ -8,20 +8,14 @@ use crate::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
         decode_canonical_body, private,
     },
-    ids::{
-        AccountId, DeliveryId, FriendRequestId, IrohEndpointId, OperationId, PacketId, RoomId,
-        RoomOperationId,
-    },
+    ids::{AccountId, FriendRequestId, IrohEndpointId, OperationId, RoomId, RoomOperationId},
     limits::{
         ABOUT_STATUS_BYTES, ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS,
         DISPLAY_NAME_BYTES, PROFILE_BANNER_KEY_BYTES, PROFILE_EXTENSION_BYTES,
         PROFILE_SMALL_AVATAR_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES, SMALL_EXTENSION_BYTES,
         SPACE_DIRECTORY_BOOTSTRAP_HINTS, SPACE_DIRECTORY_JOINED_BYTES, SPACE_DIRECTORY_LEFT_BYTES,
     },
-    wire::{
-        AccountOperationKind, ActivityDirection, ContentType, PacketKind, SpaceDirectoryLeftReason,
-        WireVersion,
-    },
+    wire::{AccountOperationKind, SpaceDirectoryLeftReason, WireVersion},
 };
 
 pub type OperationCausalParents = BoundedVec<OperationId, ACCOUNT_OPERATION_CAUSAL_REFS>;
@@ -177,31 +171,6 @@ pub struct ContactRemoved {
     pub ext: OpaqueExtensions,
 }
 
-/// Shared packet summary only; retry and delivery state remain store-owned.
-/// The reducer verifies that `peer_account` differs from the owning account.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PacketActivity {
-    pub version: WireVersion,
-    pub direction: ActivityDirection,
-    pub peer_account: AccountId,
-    pub delivery_id: DeliveryId,
-    pub packet_id: PacketId,
-    pub delivery_revision: u32,
-    pub packet_kind: PacketKind,
-    pub content_type: ContentType,
-    pub byte_count: u64,
-    pub ext: OpaqueExtensions,
-}
-
-/// Cumulative lower bound for retained activity document coordinates.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActivityRetentionCheckpoint {
-    pub version: WireVersion,
-    pub minimum_partition: u32,
-    pub minimum_generation: u32,
-    pub ext: OpaqueExtensions,
-}
-
 /// One Space membership incarnation of the owning account, recorded in its
 /// account core so every device of the account learns its Spaces (ADR 0055
 /// plan slice S37a, owner decision 61). Navigation data only: the Space's
@@ -233,15 +202,6 @@ pub struct SpaceDirectoryLeft {
     pub ext: OpaqueExtensions,
 }
 
-pub(crate) fn activity_retention_coordinates_are_valid(
-    minimum_partition: u32,
-    minimum_generation: u32,
-) -> bool {
-    let year = minimum_partition / 100;
-    let month = minimum_partition % 100;
-    (2000..=9999).contains(&year) && (1..=12).contains(&month) && minimum_generation != 0
-}
-
 impl AccountOperationPayload {
     /// The body must decode as its kind's. A kind this build does not know, or a body it does not
     /// know, leaves the payload unknown.
@@ -265,10 +225,6 @@ impl AccountOperationPayload {
             decode_canonical_body::<AccountRequestExpired>(bytes).map(|_| ())
         } else if self.operation_kind == AccountOperationKind::CONTACT_REMOVED {
             decode_canonical_body::<ContactRemoved>(bytes).map(|_| ())
-        } else if self.operation_kind == AccountOperationKind::ACTIVITY_PACKET {
-            decode_canonical_body::<PacketActivity>(bytes).map(|_| ())
-        } else if self.operation_kind == AccountOperationKind::ACTIVITY_RETENTION_CHECKPOINT {
-            decode_canonical_body::<ActivityRetentionCheckpoint>(bytes).map(|_| ())
         } else if self.operation_kind == AccountOperationKind::SPACE_DIRECTORY_JOINED {
             decode_canonical_body::<SpaceDirectoryJoined>(bytes).map(|_| ())
         } else if self.operation_kind == AccountOperationKind::SPACE_DIRECTORY_LEFT {
@@ -426,47 +382,4 @@ pub(crate) fn validate_space_directory_bootstrap(
         ));
     }
     Ok(())
-}
-
-impl private::Sealed for PacketActivity {}
-impl CanonicalBody for PacketActivity {
-    const BODY_NAME: &'static str = "packet-activity-v1";
-    const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
-    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
-
-    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
-        Some(&self.ext)
-    }
-
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        if self.byte_count == 0 {
-            return Err(CanonicalShapeError::new(
-                "packet activity byte count must be nonzero",
-            ));
-        }
-        Ok(())
-    }
-}
-
-impl private::Sealed for ActivityRetentionCheckpoint {}
-impl CanonicalBody for ActivityRetentionCheckpoint {
-    const BODY_NAME: &'static str = "activity-retention-checkpoint-v1";
-    const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
-    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
-
-    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
-        Some(&self.ext)
-    }
-
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        if !activity_retention_coordinates_are_valid(
-            self.minimum_partition,
-            self.minimum_generation,
-        ) {
-            return Err(CanonicalShapeError::new(
-                "activity retention floor must use a valid YYYYMM from 2000 through 9999 and a nonzero generation",
-            ));
-        }
-        Ok(())
-    }
 }

@@ -29,6 +29,7 @@ function voice(overrides: Partial<ScopedVoiceState> = {}): ScopedVoiceState {
     outputDeviceId: null,
     aiNoiseSuppression: true,
     inputSensitivity: 0,
+    call: { forwarded: false, relayingFor: 0, notice: null },
     ...overrides,
   };
 }
@@ -75,6 +76,7 @@ function render({
         onToggleDeafen={() => {}}
         onLeave={() => {}}
         onRetryMedia={() => {}}
+        onTryAnotherRoute={() => {}}
       />
     </I18nProvider>,
   );

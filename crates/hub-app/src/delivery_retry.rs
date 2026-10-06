@@ -43,9 +43,14 @@ use hub_store::{
 use crate::{ApplyReceiptError, HubApp, RelationshipDeliveryClosed, RelationshipDeliveryKey};
 
 const MAILBOX_MAINTENANCE_INTERVAL_MS: u64 = 21_600_000;
-/// D1 of P-MULTI-DEVICE-DM: an attempt dials every current device of the peer, at most this
-/// many at once; a queued dial starts when one in flight ends.
-const DIRECT_FAN_OUT_IN_FLIGHT: usize = 8;
+/// D1 of P-MULTI-DEVICE-DM: an attempt dials every served device of the peer, at most this
+/// many at once; a queued dial starts when one in flight ends. P-DEVICE-CAP serves at most
+/// `MAX_ACCOUNT_DEVICES`, and the friend-packet dialer opens that many streams at once.
+const DIRECT_FAN_OUT_IN_FLIGHT: usize = hub_core::limits::MAX_ACCOUNT_DEVICES;
+const _: () = assert!(
+    DIRECT_FAN_OUT_IN_FLIGHT
+        <= hub_net::ProtocolLimits::for_protocol(hub_net::HubProtocol::FriendPacket).max_streams
+);
 const DIRECT_FAILOVER_CANDIDATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(75);
 /// How long the other dials of an attempt may still answer after the first receipt.
 const DIRECT_RECEIPT_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
@@ -2508,8 +2513,10 @@ fn current_peer_delivery_candidates(
         .hub_cards()
         .current(peer_account)?
         .ok_or(DeliveryRetryError::PeerRouteUnavailable)?;
-    let mut candidates = Vec::with_capacity(current.manifest().id_body.active_devices.len());
-    for entry in current.manifest().id_body.active_devices.as_slice() {
+    let served =
+        recipient_devices::served_devices(app, local_account, peer_account, current.manifest());
+    let mut candidates = Vec::with_capacity(served.len());
+    for entry in &served {
         let prepared = app.store().peer_destinations().prepare_current_device(
             local_account,
             peer_account,

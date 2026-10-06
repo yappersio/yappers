@@ -440,7 +440,6 @@ pub(crate) fn append_in_write(
         )
         .map_err(StoreError::from)?;
     drop((operations, frontiers, referenced));
-    crate::activity_retention::dirty_in_write(write, account_id)?;
     crate::account_evidence::touch_in_write(write, account_id)?;
     Ok(resulting_frontier)
 }
@@ -619,7 +618,6 @@ pub(crate) fn merge_closure_in_write(
         .map_err(StoreError::from)?;
     drop((operation_table, frontier_table, referenced));
     if changed {
-        crate::activity_retention::dirty_in_write(write, account_id)?;
         crate::account_evidence::touch_in_write(write, account_id)?;
     }
     Ok(())

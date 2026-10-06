@@ -2,7 +2,6 @@
 
 pub mod account;
 pub mod account_document;
-pub mod activity;
 pub mod contacts;
 pub mod domain;
 pub mod error;
@@ -20,6 +19,7 @@ pub mod relationship_pair;
 pub mod relationship_private;
 pub mod relationship_projection;
 pub mod sender_authority;
+pub mod served_devices;
 pub mod source;
 pub mod space_directory;
 mod validated_governance;
@@ -39,20 +39,15 @@ pub use account_document::{
     ensure_no_account_document_schema_rejections, extract_account_document_history,
     extract_saved_account_document, parse_account_document_operation_key,
 };
-pub use activity::{
-    ActivityProjection, ActivityRejectionReason, ActivityRetentionFloor, MAX_ACTIVITY_PER_DEVICE,
-    MAX_ACTIVITY_VIEWS, RejectedActivityOperation, project_activity,
-};
 pub use contacts::{
     AcceptedContactEvidence, BufferedContactEvidence, ContactBufferReason, ContactEvidenceKind,
     ContactProjection, ContactProjectionError, ContactRejectionReason, MAX_CONTACT_OPERATIONS,
     MAX_CONTACT_VIEWS, RejectedContactEvidence, project_contacts,
 };
 pub use domain::{
-    BufferedDomainOperation, CausalDomainNode, DecodedDomainBody, DecodedDomainOperation,
-    DocumentCatalog, DocumentCatalogError, DomainDecodeResult, DomainOperationBufferReason,
-    DomainOperationRejectionReason, MAX_DOCUMENT_DESCRIPTORS, RejectedDomainOperation,
-    decode_domain_operations,
+    CausalDomainNode, DecodedDomainBody, DecodedDomainOperation, DocumentCatalog,
+    DocumentCatalogError, DomainDecodeResult, DomainOperationRejectionReason,
+    MAX_DOCUMENT_DESCRIPTORS, RejectedDomainOperation, decode_domain_operations,
 };
 pub use error::{
     GovernanceBufferReason, GovernanceReduceError, GovernanceRejectionReason, ManifestError,
@@ -132,6 +127,7 @@ pub use sender_authority::{
     evaluate_historical_packet_artifact_authority, evaluate_packet_artifact_authority,
     evaluate_standalone_receipt_authorship,
 };
+pub use served_devices::served_devices;
 pub use source::{
     AcceptedSourceOperation, BufferedSourceOperation, MAX_SOURCE_CANONICAL_BYTES,
     MAX_SOURCE_OPERATIONS, MAX_SOURCE_TRAVERSAL_STEPS, RejectedSourceOperation, SourceBufferReason,

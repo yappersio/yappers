@@ -347,9 +347,8 @@ mod tests {
         receipt::ReceiptUnsigned,
         relationship_store::RelationshipQuarantineFrontier,
         view::{
-            ActivityViews, ContactView, RelationshipEventProvenance,
-            RelationshipFreezeGovernanceIds, RelationshipGovernanceHeads, SpaceDirectoryViews,
-            TrustedSourceHeads,
+            ContactView, RelationshipEventProvenance, RelationshipFreezeGovernanceIds,
+            RelationshipGovernanceHeads, SpaceDirectoryViews, TrustedSourceHeads,
         },
         wire::{ContactState, ContentType, ReceiptStatus, WireVersion},
     };
@@ -1078,8 +1077,6 @@ mod tests {
             }])
             .unwrap(),
             space_directory: SpaceDirectoryViews::new(Vec::new()).unwrap(),
-            activity_retention: None,
-            activity: ActivityViews::new(Vec::new()).unwrap(),
         };
         let checkpoint = AccountViewCheckpoint {
             version: WireVersion::new(),

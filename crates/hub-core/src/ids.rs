@@ -437,20 +437,3 @@ fixed_id!(
     ChannelKeyEpochId,
     32
 );
-fixed_id!(
-    /// Domain-separated identity of one Space mailbox object: its cleartext
-    /// submission fields, nonces and both ciphertexts.
-    SpaceMailboxObjectId,
-    32
-);
-fixed_id!(
-    /// Random identity of one sender device's monotonic Space mailbox submission lane.
-    SpaceMailboxLaneId,
-    32
-);
-fixed_id!(
-    /// Opaque keyed cancellation handle a mailbox server matches without
-    /// learning the room or channel behind it.
-    SpaceMailboxHandle,
-    32
-);

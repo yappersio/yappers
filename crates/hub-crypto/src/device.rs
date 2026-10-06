@@ -291,34 +291,6 @@ impl DeviceKeyBundle {
         crate::signing::sign_room_target_join_request(&self.signing_key.0, unsigned)
     }
 
-    /// Signs a Space mailbox submit as its author device; the request must
-    /// name this device and carry its signing key.
-    pub fn sign_space_mailbox_submit(
-        &self,
-        unsigned: hub_core::space_mailbox_wire::SpaceMailboxSubmitUnsigned,
-    ) -> Result<hub_core::space_mailbox_wire::SpaceMailboxSubmitRequest, CryptoError> {
-        if unsigned.author_device_id != self.device_id
-            || unsigned.author_signing_key != self.signing_key.public_key()
-        {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        crate::signing::sign_space_mailbox_submit_request(&self.signing_key.0, unsigned)
-    }
-
-    /// Signs a Space mailbox cancel as its author device; the request must
-    /// name this device and carry its signing key.
-    pub fn sign_space_mailbox_cancel(
-        &self,
-        unsigned: hub_core::space_mailbox_wire::SpaceMailboxCancelUnsigned,
-    ) -> Result<hub_core::space_mailbox_wire::SpaceMailboxCancelRequest, CryptoError> {
-        if unsigned.author_device_id != self.device_id
-            || unsigned.author_signing_key != self.signing_key.public_key()
-        {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        crate::signing::sign_space_mailbox_cancel_request(&self.signing_key.0, unsigned)
-    }
-
     /// Signs a voice state as its participant device (plan milestone M12);
     /// the state must be well formed and name this device and generation.
     pub fn sign_voice_state(

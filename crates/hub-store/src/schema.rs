@@ -47,27 +47,6 @@ pub(crate) const ROOM_SCOPED_AUTHOR_CHAIN_TIPS: TableDefinition<&[u8], &[u8]> =
 // join-request book (schema 58).
 pub(crate) const ROOM_SCOPED_JOIN_REQUESTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_join_requests");
-// ADR 0055 plan slice M07f: operations a Space mailbox delivered, staged
-// until admission takes them (schema 63).
-pub(crate) const ROOM_SCOPED_MAILBOX_INTAKE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_mailbox_intake");
-// ADR 0055 plan slice M07g1: this device's authored operations queued for
-// Space mailbox upload, its submission lanes and its handle key (schema 64).
-pub(crate) const ROOM_SCOPED_MAILBOX_FANOUT_QUEUE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_mailbox_fanout_queue");
-pub(crate) const ROOM_SCOPED_MAILBOX_FANOUT_LANES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_mailbox_fanout_lanes");
-pub(crate) const ROOM_SCOPED_MAILBOX_FANOUT_HANDLE_KEY: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("room_scoped_mailbox_fanout_handle_key");
-// ADR 0055 plan slice M07h: the lanes this device submitted on within the
-// last seven days, the recipient memberships and mailboxes each lane
-// reached, and the cancels waiting for their mailbox (schema 65).
-pub(crate) const ROOM_SCOPED_MAILBOX_CANCEL_LANES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_mailbox_cancel_lanes");
-pub(crate) const ROOM_SCOPED_MAILBOX_CANCEL_RECIPIENTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_mailbox_cancel_recipients");
-pub(crate) const ROOM_SCOPED_MAILBOX_CANCEL_PENDING: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_mailbox_cancel_pending");
 // ADR 0055 plan slice S44c, owner decision 79: each member account's
 // last-seen evidence, by room and account (schema 69).
 pub(crate) const ROOM_SCOPED_LAST_SEEN: TableDefinition<&[u8], &[u8]> =
@@ -126,6 +105,9 @@ pub(crate) const ROOM_SCOPED_LOSS_SNAPSHOTS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::LOSS_SNAPSHOTS;
 pub(crate) const ROOM_SCOPED_REFUSALS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::REFUSALS;
+// P-SPACE-AUTHZ (schema 84): each writer lane chain's anchors.
+pub(crate) const ROOM_SCOPED_LANE_ANCHORS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::LANE_ANCHORS;
 // ADR 0055 plan slice S46e (schema 72, design section 3.7, M8): this device's
 // own late-unread record, by account, room and channel.
 pub(crate) const ROOM_SCOPED_LATE_UNREAD: TableDefinition<&[u8], &[u8]> =
@@ -244,8 +226,6 @@ pub(crate) const PROFILE_SEARCH_INDEX: TableDefinition<&[u8], &[u8]> =
 // with a count row per account. See `local_packet_activity` for the key encoding.
 pub(crate) const LOCAL_PACKET_ACTIVITY: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("local_packet_activity");
-pub(crate) const ACTIVITY_RETENTION_READY: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("activity_retention_ready");
 pub(crate) const DEVICE_ROUTES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("device_routes");
 pub(crate) const HUB_CARDS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("hub_cards");
@@ -383,7 +363,7 @@ pub(crate) const MESSAGE_ARCHIVE_OWN_FLOORS: TableDefinition<&[u8], u64> =
 pub(crate) const MESSAGE_ARCHIVE_QUARANTINE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_quarantine");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 32] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 31] = [
     ROOM_SCOPED_DURABLE_OPERATIONS,
     ROOM_SCOPED_DURABLE_DOCUMENTS,
     ROOM_SCOPED_DURABLE_DOCUMENT_INDEX,
@@ -408,7 +388,6 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 32] = [
     RELATIONSHIP_EVENT_PUBLICATION,
     RELATIONSHIP_STAGING,
     ACCOUNT_VIEW_CHECKPOINTS,
-    ACTIVITY_RETENTION_READY,
     PEER_GOVERNANCE_EVIDENCE,
     PEER_GOVERNANCE_FRONTIER,
     PEER_GOVERNANCE_REFRESH,
@@ -418,7 +397,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 32] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 170] = [
+pub(crate) const TABLE_NAMES: [&str; 163] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -439,13 +418,6 @@ pub(crate) const TABLE_NAMES: [&str; 170] = [
     "room_scoped_delivery_watermarks",
     "room_scoped_author_chain_tips",
     "room_scoped_join_requests",
-    "room_scoped_mailbox_intake",
-    "room_scoped_mailbox_fanout_queue",
-    "room_scoped_mailbox_fanout_lanes",
-    "room_scoped_mailbox_fanout_handle_key",
-    "room_scoped_mailbox_cancel_lanes",
-    "room_scoped_mailbox_cancel_recipients",
-    "room_scoped_mailbox_cancel_pending",
     "room_scoped_reaction_cache",
     "room_scoped_last_seen",
     "room_scoped_room_origin",
@@ -494,7 +466,6 @@ pub(crate) const TABLE_NAMES: [&str; 170] = [
     "profile_cache",
     "profile_search_index",
     "local_packet_activity",
-    "activity_retention_ready",
     "device_routes",
     "hub_cards",
     "local_mailbox_routes",
@@ -589,6 +560,7 @@ pub(crate) const TABLE_NAMES: [&str; 170] = [
     "room_scoped_gov_dependents",
     "room_scoped_gov_frontiers",
     "room_scoped_gov_chains",
+    "room_scoped_lane_anchors",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

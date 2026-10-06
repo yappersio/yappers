@@ -4,14 +4,13 @@ use hub_core::{
     ids::{AccountId, OperationId},
     limits::TRUSTED_SOURCE_HEADS,
     view::{
-        AccountReductionIdBody, AccountReductionSnapshot, ActivityViews, ReducedContactViews,
-        SpaceDirectoryViews, TrustedSourceHead, TrustedSourceHeads, derive_account_view_id,
+        AccountReductionIdBody, AccountReductionSnapshot, ReducedContactViews, SpaceDirectoryViews,
+        TrustedSourceHead, TrustedSourceHeads, derive_account_view_id,
     },
     wire::WireVersion,
 };
 
 use crate::{
-    activity::{ActivityProjection, project_activity},
     contacts::{ContactProjection, ContactProjectionError, project_contacts_with_causal},
     domain::{DocumentCatalog, DomainDecodeResult, decode_domain_operation_iter},
     error::ManifestError,
@@ -53,7 +52,6 @@ pub struct AccountReduction {
     domain: DomainDecodeResult,
     profile: ProfileReduction,
     contacts: ContactProjection,
-    activity: ActivityProjection,
     space_directory: SpaceDirectoryReduction,
     accepted_source_operations: BTreeSet<OperationId>,
 }
@@ -77,11 +75,6 @@ impl AccountReduction {
     #[must_use]
     pub fn contacts(&self) -> &ContactProjection {
         &self.contacts
-    }
-
-    #[must_use]
-    pub fn activity(&self) -> &ActivityProjection {
-        &self.activity
     }
 
     #[must_use]
@@ -177,7 +170,7 @@ fn reduce_account_with_limits(
         input.external_contacts.causal_nodes().len(),
         limits.max_domain_evidence,
     )?;
-    let mut domain = decode_domain_operation_iter(
+    let domain = decode_domain_operation_iter(
         input.account_id,
         input
             .sources
@@ -207,11 +200,7 @@ fn reduce_account_with_limits(
         &domain.causal_nodes,
         input.external_contacts.causal_nodes(),
     )?;
-    let activity = project_activity(input.account_id, &domain.decoded);
     let space_directory = reduce_space_directory(input.account_id, &domain.decoded);
-    domain
-        .decoded
-        .retain(|operation| activity.retains(operation));
     let id_body = AccountReductionIdBody {
         version: WireVersion::new(),
         account_id: input.account_id,
@@ -222,12 +211,6 @@ fn reduce_account_with_limits(
         contacts: ReducedContactViews::new(contacts.contacts.clone())
             .map_err(|_| AccountReduceError::SnapshotLimit)?,
         space_directory: SpaceDirectoryViews::new(space_directory.entries().to_vec())
-            .map_err(|_| AccountReduceError::SnapshotLimit)?,
-        activity_retention: activity
-            .retention_floor
-            .as_ref()
-            .map(crate::activity::ActivityRetentionFloor::as_view),
-        activity: ActivityViews::new(activity.activity.clone())
             .map_err(|_| AccountReduceError::SnapshotLimit)?,
     };
     let snapshot = AccountReductionSnapshot {
@@ -245,7 +228,6 @@ fn reduce_account_with_limits(
         domain,
         profile,
         contacts,
-        activity,
         space_directory,
         accepted_source_operations,
     })

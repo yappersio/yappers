@@ -14,7 +14,6 @@ use crate::{
         PreparedAccountEvidenceCas, UntrustedAccountViewEvidence,
         check_prepared_account_evidence_in_read, check_prepared_account_evidence_in_write,
     },
-    activity_retention,
     hub_card::{
         PairingContactBatchInput, PreparedHubCardBatch, apply_checked_hub_card_batch_in_write,
         check_prepared_hub_card_batch_in_write, prepare_pairing_contacts_batch_in_read,
@@ -35,7 +34,6 @@ const PREPARED_DIGEST_DOMAIN: &str = "hub.prepared-pairing-ready-transition.v1";
 const MAX_EVIDENCE_GUARD_BYTES: usize =
     super::VALUE_HEADER_BYTES + super::MAX_PAIRING_CATCH_UP_BYTES;
 const MAX_CHECKPOINT_BYTES: usize = hub_core::limits::ACCOUNT_VIEW_CHECKPOINT_BYTES;
-const MAX_RETENTION_BYTES: usize = 1_024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct RawValueGuard {
@@ -65,7 +63,6 @@ pub(crate) struct PreparedPairingReadyTransition {
     peer_identity: [u8; 32],
     hub_cards: PreparedHubCardBatch,
     checkpoint: RawMutation,
-    retention: RawMutation,
     ready: PairingReadyState,
     ready_bytes: Vec<u8>,
     digest: [u8; 32],
@@ -116,20 +113,12 @@ pub(crate) fn prepare_in_read(
     let ready_bytes = crate::pairing_bootstrap::encode_bootstrap_value(&next_bootstrap)?;
     let bootstrap = state::prepare_mutation_in_read(read, account_id, Some(ready_bytes.clone()))?;
 
-    let retention_bytes = activity_retention::encode_ready_for_checkpoint(checkpoint)?;
     let checkpoint_mutation = prepare_raw_mutation(
         read,
         schema::ACCOUNT_VIEW_CHECKPOINTS,
         account_id.as_bytes().to_vec(),
         Some(checkpoint_bytes),
         MAX_CHECKPOINT_BYTES,
-    )?;
-    let retention = prepare_raw_mutation(
-        read,
-        schema::ACTIVITY_RETENTION_READY,
-        account_id.as_bytes().to_vec(),
-        Some(retention_bytes),
-        MAX_RETENTION_BYTES,
     )?;
     let catalog_id = derive_catalog_id(&prepared.catalog)
         .map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?;
@@ -149,7 +138,6 @@ pub(crate) fn prepare_in_read(
         peer_identity,
         hub_cards,
         checkpoint: checkpoint_mutation,
-        retention,
         ready,
         ready_bytes,
         digest: [0; 32],
@@ -195,7 +183,6 @@ pub(crate) fn apply_in_write(
         schema::ACCOUNT_VIEW_CHECKPOINTS,
         &prepared.checkpoint,
     )?;
-    check_raw_mutation(write, schema::ACTIVITY_RETENTION_READY, &prepared.retention)?;
 
     apply_checked_hub_card_batch_in_write(hub_cards)?;
     state::apply_checked_in_write(bootstrap)?;
@@ -203,15 +190,6 @@ pub(crate) fn apply_in_write(
         write,
         schema::ACCOUNT_VIEW_CHECKPOINTS,
         &prepared.checkpoint,
-    )?;
-    apply_raw_mutation(write, schema::ACTIVITY_RETENTION_READY, &prepared.retention)?;
-    // Ready that changes which activity documents are evidence leaves the checkpoint written
-    // here stale, as a rebuilt publication's Ready does.
-    activity_retention::touch_if_evidence_changed_in_write(
-        write,
-        prepared.account_id,
-        prepared.retention.expected.as_deref(),
-        prepared.retention.proposed.as_deref(),
     )?;
     Ok(prepared.ready)
 }
@@ -451,7 +429,6 @@ fn ensure_shape(prepared: &PreparedPairingReadyTransition) -> Result<(), Pairing
         || prepared.trusted_manifest.manifest_id() != prepared.manifest_id
         || prepared.bootstrap.proposed_row() != Some(prepared.ready_bytes.as_slice())
         || prepared.checkpoint.key.as_slice() != prepared.account_id.as_bytes().as_slice()
-        || prepared.retention.key.as_slice() != prepared.account_id.as_bytes().as_slice()
     {
         return Err(PairingCatchUpStoreError::Corrupt(
             "prepared pairing-ready transition is invalid",
@@ -469,7 +446,6 @@ fn ensure_writer_shape(
         || prepared.trusted_manifest.manifest_id() != prepared.manifest_id
         || prepared.bootstrap.proposed_row() != Some(prepared.ready_bytes.as_slice())
         || prepared.checkpoint.key.as_slice() != prepared.account_id.as_bytes().as_slice()
-        || prepared.retention.key.as_slice() != prepared.account_id.as_bytes().as_slice()
     {
         return Err(PairingCatchUpStoreError::Corrupt(
             "prepared pairing-ready transition is invalid",
@@ -494,7 +470,6 @@ fn derive_digest(
     hasher.update(&prepared.peer_identity);
     hasher.update(&prepared.hub_cards.digest());
     hash_mutation(&mut hasher, &prepared.checkpoint);
-    hash_mutation(&mut hasher, &prepared.retention);
     hash_ready(&mut hasher, prepared.ready);
     hash_bytes(&mut hasher, &prepared.ready_bytes);
     Ok(*hasher.finalize().as_bytes())
@@ -611,32 +586,32 @@ mod tests {
         let read = store.database().begin_read().expect("read");
         let prepared = prepare_raw_mutation(
             &read,
-            schema::ACTIVITY_RETENTION_READY,
+            schema::ACCOUNT_VIEW_CHECKPOINTS,
             account_id.as_bytes().to_vec(),
             Some(b"ready".to_vec()),
-            MAX_RETENTION_BYTES,
+            MAX_CHECKPOINT_BYTES,
         )
         .expect("prepare");
         drop(read);
         let write = store.database().begin_write().expect("write");
-        check_raw_mutation(&write, schema::ACTIVITY_RETENTION_READY, &prepared).expect("check");
-        apply_raw_mutation(&write, schema::ACTIVITY_RETENTION_READY, &prepared).expect("apply");
+        check_raw_mutation(&write, schema::ACCOUNT_VIEW_CHECKPOINTS, &prepared).expect("check");
+        apply_raw_mutation(&write, schema::ACCOUNT_VIEW_CHECKPOINTS, &prepared).expect("apply");
         write.commit().expect("commit");
 
         let read = store.database().begin_read().expect("read replay");
         let prepared = prepare_raw_mutation(
             &read,
-            schema::ACTIVITY_RETENTION_READY,
+            schema::ACCOUNT_VIEW_CHECKPOINTS,
             account_id.as_bytes().to_vec(),
             Some(b"ready".to_vec()),
-            MAX_RETENTION_BYTES,
+            MAX_CHECKPOINT_BYTES,
         )
         .expect("prepare replay");
         drop(read);
         let write = store.database().begin_write().expect("write replay");
-        check_raw_mutation(&write, schema::ACTIVITY_RETENTION_READY, &prepared)
+        check_raw_mutation(&write, schema::ACCOUNT_VIEW_CHECKPOINTS, &prepared)
             .expect("check replay");
-        apply_raw_mutation(&write, schema::ACTIVITY_RETENTION_READY, &prepared)
+        apply_raw_mutation(&write, schema::ACCOUNT_VIEW_CHECKPOINTS, &prepared)
             .expect("apply replay");
         write.commit().expect("commit replay");
     }

@@ -17,6 +17,18 @@
 //! cut wins over a missing statement, since a statement can only lower what
 //! another keeps, so a position `Reach` admits is admitted or waiting in
 //! `Kept`, never without effect.
+//!
+//! **Anchors (P-SPACE-AUTHZ sections 2 and 6).** A lane's `ANCHORED`
+//! operations name the governance its later positions are written under
+//! ([`ChainAnchors`]). Where the channel holds no statement of a loss for the
+//! lane's account, a position whose anchor holds the loss is cut by it at
+//! once, whatever the loss. A statement-free loss -- a role or Admin loss, an
+//! access revocation, an ownership transfer or a leave that states nothing
+//! in channels -- takes from no other position: it never waits, and a
+//! position no anchor covers, stored before anchors, keeps what it took. A
+//! statement, an on-demand cut included, still decides where it exists.
+
+use std::collections::BTreeMap;
 
 use hub_core::{
     channel_publication::{ChannelPublicationKind, decode_scoped_channel_publication},
@@ -108,6 +120,52 @@ pub trait GovernanceView {
         channel_id: RoomChannelId,
         account_id: AccountId,
     ) -> Option<&ScopedChainCutoffs>;
+
+    /// Whether the loss `loss_id` states nothing in channels (P-SPACE-AUTHZ
+    /// section 6): it takes from a lane position only by its anchor.
+    fn statement_free(&self, loss_id: RoomOperationId) -> bool;
+}
+
+/// What a writer lane chain's anchors hold (P-SPACE-AUTHZ sections 1 and 2):
+/// the first position an `ANCHORED` operation of it anchors, and for each
+/// loss reaching the lane an anchor of it holds, the first position whose
+/// anchor does. Anchors only move forward along a chain, so every later
+/// position's anchor holds the loss too. Empty for a chain never anchored,
+/// whose positions no statement-free loss takes from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChainAnchors {
+    pub anchored_from: Option<u64>,
+    pub holds_from: BTreeMap<RoomOperationId, u64>,
+}
+
+impl ChainAnchors {
+    /// How the anchor in force at `author_seq` judges the loss `loss_id`:
+    /// `None` below the chain's first anchor, else whether it holds it.
+    pub(super) fn verdict(
+        &self,
+        author_seq: u64,
+        loss_id: RoomOperationId,
+    ) -> Option<RecordVerdict> {
+        if self.anchored_from.is_none_or(|from| author_seq < from) {
+            return None;
+        }
+        let holds = self
+            .holds_from
+            .get(&loss_id)
+            .is_some_and(|from| author_seq >= *from);
+        Some(if holds {
+            RecordVerdict::Cuts
+        } else {
+            RecordVerdict::Keeps
+        })
+    }
+
+    /// Every position from which what the anchors hold changes.
+    pub(super) fn breakpoints(&self) -> impl Iterator<Item = u64> + '_ {
+        self.anchored_from
+            .into_iter()
+            .chain(self.holds_from.values().copied())
+    }
 }
 
 /// Which way a judgment reads a loss whose channel holds no statement for
@@ -329,11 +387,12 @@ impl LaneStanding {
 /// ([`lane_device_cut`]).
 pub fn lane_standing_at<G: GovernanceView>(
     view: &G,
+    anchors: &ChainAnchors,
     position: &LanePosition,
     reading: StatementReading,
 ) -> LaneStanding {
-    let cut = lane_device_cut(view, position, reading);
-    let verdicts = need_verdicts(view, position, reading).map(|verdict| match verdict {
+    let cut = lane_device_cut(view, anchors, position, reading);
+    let verdicts = need_verdicts(view, anchors, position, reading).map(|verdict| match verdict {
         ScopedAuthorization::Admit => cut.clone().unwrap_or(ScopedAuthorization::Admit),
         verdict => verdict,
     });
@@ -344,11 +403,12 @@ pub fn lane_standing_at<G: GovernanceView>(
 /// lane's standing and the channel's type alone.
 pub(super) fn need_verdicts<G: GovernanceView>(
     view: &G,
+    anchors: &ChainAnchors,
     position: &LanePosition,
     reading: StatementReading,
 ) -> [ScopedAuthorization; ContentNeed::COUNT] {
     let voice = view.channel_kind(position.chain.channel_id) == Some(RoomChannelType::VOICE);
-    let standing = lane_permission_at(view, position, reading);
+    let standing = lane_permission_at(view, anchors, position, reading);
     ContentNeed::ALL.map(|need| {
         let voiceless = matches!(
             need,
@@ -368,16 +428,24 @@ pub(super) fn need_verdicts<G: GovernanceView>(
 }
 
 /// How a statement of the loss `loss_id` judges `position`: at or below its
-/// lane cutoff it keeps it, above it it cuts it, and without a statement
-/// `reading` decides.
+/// lane cutoff it keeps it, above it it cuts it. Without a statement, an
+/// anchor holding the loss cuts it, a statement-free loss keeps it, and
+/// otherwise `reading` decides (see "Anchors" in the module documentation).
 fn record_verdict<G: GovernanceView>(
     view: &G,
+    anchors: &ChainAnchors,
     position: &LanePosition,
     loss_id: RoomOperationId,
     reading: StatementReading,
 ) -> RecordVerdict {
     let chain = &position.chain;
     let Some(statement) = view.statement(loss_id, chain.channel_id, chain.account_id) else {
+        if anchors.verdict(position.author_seq, loss_id) == Some(RecordVerdict::Cuts) {
+            return RecordVerdict::Cuts;
+        }
+        if view.statement_free(loss_id) {
+            return RecordVerdict::Keeps;
+        }
         return match reading {
             StatementReading::Reach => RecordVerdict::Keeps,
             StatementReading::Kept => RecordVerdict::Missing,
@@ -414,6 +482,7 @@ fn record_verdict<G: GovernanceView>(
 /// full fold and an extension judge it alike.
 pub(super) fn lane_permission_at<G: GovernanceView>(
     view: &G,
+    anchors: &ChainAnchors,
     position: &LanePosition,
     reading: StatementReading,
 ) -> Result<Standing, ScopedAuthorization> {
@@ -426,7 +495,8 @@ pub(super) fn lane_permission_at<G: GovernanceView>(
     if view.owner() == Some((chain.account_id, chain.membership)) {
         return Ok(Standing::OWNER);
     }
-    let verdict = |loss_id: RoomOperationId| record_verdict(view, position, loss_id, reading);
+    let verdict =
+        |loss_id: RoomOperationId| record_verdict(view, anchors, position, loss_id, reading);
     let mut missing = false;
     for denial_id in view.incarnation_denials(chain.account_id, chain.membership) {
         match verdict(denial_id) {
@@ -504,6 +574,7 @@ fn lane_access<G: GovernanceView>(
 /// missing statement, since a statement can only lower what another keeps.
 pub(super) fn lane_device_cut<G: GovernanceView>(
     view: &G,
+    anchors: &ChainAnchors,
     position: &LanePosition,
     reading: StatementReading,
 ) -> Option<ScopedAuthorization> {
@@ -514,7 +585,7 @@ pub(super) fn lane_device_cut<G: GovernanceView>(
         if (device_id, generation) != device {
             continue;
         }
-        match record_verdict(view, position, loss_id, reading) {
+        match record_verdict(view, anchors, position, loss_id, reading) {
             RecordVerdict::Keeps => {}
             RecordVerdict::Missing => missing = true,
             RecordVerdict::Cuts => {

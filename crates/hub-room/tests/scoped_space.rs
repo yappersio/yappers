@@ -78,11 +78,11 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 use hub_room::{
-    ContentNeed, LanePosition, LaneVerdict, ScopedAttachmentOrigin, ScopedAuthorization,
-    ScopedChannelHistory, ScopedHistoryAnchor, ScopedRejectReason, ScopedSpaceError,
-    ScopedSpaceMailboxRoute, ScopedSpaceReduction, ScopedSpaceRole, ScopedSpaceState,
-    ScopedVoiceStanding, authorize_scoped_operation, extend_scoped_space, lane_profile,
-    reduce_scoped_space, reduce_scoped_space_extensible,
+    ChainAnchors, ContentNeed, LanePosition, LaneVerdict, ScopedAttachmentOrigin,
+    ScopedAuthorization, ScopedChannelHistory, ScopedHistoryAnchor, ScopedRejectReason,
+    ScopedSpaceError, ScopedSpaceMailboxRoute, ScopedSpaceReduction, ScopedSpaceRole,
+    ScopedSpaceState, ScopedVoiceStanding, authorize_scoped_operation, extend_scoped_space,
+    lane_profile, reduce_scoped_space, reduce_scoped_space_extensible,
 };
 
 const OWNER: AccountId = AccountId::from_bytes([1; 32]);
@@ -11320,7 +11320,8 @@ fn a_voice_channel_tombstone_profile_refuses_it_as_the_fold_does() {
     );
     assert_eq!(ContentNeed::of(&tombstone), Some(ContentNeed::Tombstone));
     let position = LanePosition::of(&tombstone).expect("a writer-lane position");
-    let profile = lane_profile(&state, position.chain, |_| true);
+    let anchors = ChainAnchors::default();
+    let profile = lane_profile(&state, position.chain, &anchors, |_| true);
     let segment = profile.at(position.author_seq);
     assert_eq!(
         segment.reach[ContentNeed::Tombstone.index()],
@@ -11338,7 +11339,8 @@ fn a_voice_channel_tombstone_profile_refuses_it_as_the_fold_does() {
         1_055,
     );
     let state = reduce_scoped_space(text.space.room, &text.with(&[&text_grant, &open])).unwrap();
-    let profile = lane_profile(&state, position.chain, |_| true);
+    let anchors = ChainAnchors::default();
+    let profile = lane_profile(&state, position.chain, &anchors, |_| true);
     assert!(
         profile
             .at(position.author_seq)

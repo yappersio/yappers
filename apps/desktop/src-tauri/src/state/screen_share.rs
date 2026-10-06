@@ -2,7 +2,7 @@
 //! bridge between the webview and hub-app's screen share -- going live with
 //! frames the webview encoded and, where the platform captures it, the
 //! system's sound, watching a stream the webview decodes, this device's
-//! "Help relay streams" choice and stream volume, and the host's say over
+//! "Help relay calls and streams" choice and stream volume, and the host's say over
 //! the webview's screen capture.
 //!
 //! ## Sharing
@@ -33,7 +33,7 @@
 //! ## Settings and relaying
 //!
 //! `screen-share-settings.json` in the data directory holds this device's
-//! "Help relay streams" choice, on by default, and its stream volume: how
+//! "Help relay calls and streams" choice, on by default, and its stream volume: how
 //! loud the sound of every stream it watches plays, apart from every voice.
 //! The choice and privacy mode -- the network's relay-only mode -- go into
 //! hub-app's relay settings, which decide whether this device feeds other
@@ -230,7 +230,7 @@ fn push_into(
     }
 }
 
-/// The relay settings of a saved "Help relay streams" choice and the network's
+/// The relay settings of a saved "Help relay calls and streams" choice and the network's
 /// mode: privacy mode is the relay-only mode, and what the upload carries stays
 /// as `current` has it.
 fn relay_settings_for(
@@ -389,7 +389,7 @@ impl DesktopScreenShare {
         *lock(&self.stream_volume)
     }
 
-    /// Persists "Help relay streams" and the stream volume, and makes them
+    /// Persists "Help relay calls and streams" and the stream volume, and makes them
     /// current.
     fn save(&self, help_relay: bool, stream_volume: PeerVolume) -> Result<(), DesktopStateError> {
         let settings = ScreenShareSettingsFile {
@@ -451,7 +451,7 @@ impl DesktopState {
         )
     }
 
-    /// Keeps "Help relay streams" as `enabled` on this device, and applies it.
+    /// Keeps "Help relay calls and streams" as `enabled` on this device, and applies it.
     pub async fn screen_share_set_help_relay(
         &self,
         enabled: bool,

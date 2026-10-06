@@ -41,6 +41,9 @@ use crate::{
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
 const EXPORTER_BYTES: usize = 32;
+/// P-DEVICE-CAP: the close code an approver ends a pairing with when its account already has
+/// its most devices, beside the generic failure code 1. An older joiner reads it as a failure.
+pub const PAIRING_DEVICE_LIMIT_CLOSE_CODE: u32 = 2;
 
 /// Application boundary for QR-secret verification and initiator confirmation.
 ///
@@ -86,6 +89,10 @@ pub trait PairingService: Send + Sync + std::fmt::Debug + 'static {
         peer: AuthenticatedTransportPeer,
         request: PairingAuthorizationRequest,
     ) -> impl Future<Output = Result<PairingAuthorizationProposal, PairingServiceError>> + Send;
+
+    /// P-DEVICE-CAP: the authenticated `peer` closed a connection with
+    /// [`PAIRING_DEVICE_LIMIT_CLOSE_CODE`]. Only a session whose approver it is may end on it.
+    fn device_limit_reached(&self, peer: AuthenticatedTransportPeer);
 }
 
 /// Application boundary for reconnect bootstrap, durable quarantine install,
@@ -282,7 +289,7 @@ async fn handle_pairing<S: PairingBootstrapService>(
 ) -> Result<(), PairingServiceError> {
     let peer = AuthenticatedTransportPeer::from_connection(connection);
     let (stream, first) = tokio::time::timeout(limits.connection_timeout, async {
-        let mut stream = connection.accept_bi().await?;
+        let mut stream = accept_pairing_stream(connection, peer, service).await?;
         let first = read_pairing_body(&mut stream, limits).await?;
         Ok::<_, PairingServiceError>((stream, first))
     })
@@ -302,6 +309,31 @@ async fn handle_pairing<S: PairingBootstrapService>(
     )
     .await
     .map_err(|_| PairingServiceError::Timeout)?
+}
+
+/// The first stream of a pairing connection. A connection its approver closed with
+/// [`PAIRING_DEVICE_LIMIT_CLOSE_CODE`] tells the service so.
+pub(super) async fn accept_pairing_stream<S: PairingService>(
+    connection: &HubConnection,
+    peer: AuthenticatedTransportPeer,
+    service: &S,
+) -> Result<crate::HubBiStream, PairingServiceError> {
+    match connection.accept_bi().await {
+        Ok(stream) => Ok(stream),
+        Err(error) if is_device_limit_close(&error) => {
+            service.device_limit_reached(peer);
+            Err(PairingServiceError::DeviceLimitReached)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn is_device_limit_close(error: &HubStreamError) -> bool {
+    matches!(
+        error,
+        HubStreamError::Connection(iroh::endpoint::ConnectionError::ApplicationClosed(close))
+            if close.error_code.into_inner() == u64::from(PAIRING_DEVICE_LIMIT_CLOSE_CODE)
+    )
 }
 
 pub(super) fn pairing_exchange_timeout(first: &PairingBody, limits: ProtocolLimits) -> Duration {
@@ -835,6 +867,38 @@ impl PairingClient {
         connection.close(0u8.into(), b"pairing authorization proposal complete");
         result
     }
+
+    /// P-DEVICE-CAP: tells the joiner of `transcript` that this account already has its most
+    /// devices, by closing a connection with [`PAIRING_DEVICE_LIMIT_CLOSE_CODE`].
+    pub async fn refuse_for_device_limit(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        transcript: &PairingPreAuthorizationTranscript,
+    ) -> Result<(), PairingClientError> {
+        transcript.validate_shape()?;
+        let expected_initiator = iroh_endpoint_id(transcript.offer.initiator_endpoint_id)
+            .map_err(|_| PairingClientError::EndpointMismatch)?;
+        let expected_approver = iroh_endpoint_id(transcript.challenge.approver_endpoint_id)
+            .map_err(|_| PairingClientError::EndpointMismatch)?;
+        if destination.id != expected_initiator || endpoint.id() != expected_approver {
+            return Err(PairingClientError::EndpointMismatch);
+        }
+
+        let connection = self.dialer.connect(endpoint, destination).await?;
+        if connection.remote_id() != expected_initiator {
+            connection.close(1u8.into(), b"pairing endpoint mismatch");
+            return Err(PairingClientError::EndpointMismatch);
+        }
+        connection.close(
+            PAIRING_DEVICE_LIMIT_CLOSE_CODE.into(),
+            b"pairing device limit reached",
+        );
+        // The close leaves with the endpoint; waiting for it keeps the refusal from racing a
+        // shutdown of this side.
+        let _ = tokio::time::timeout(FINISH_TIMEOUT, connection.closed()).await;
+        Ok(())
+    }
 }
 
 impl Default for PairingClient {
@@ -1226,6 +1290,8 @@ mod tests {
         ) -> Result<PairingAuthorizationProposal, PairingServiceError> {
             Err(PairingServiceError::Rejected)
         }
+
+        fn device_limit_reached(&self, _: AuthenticatedTransportPeer) {}
     }
 
     #[test]
@@ -1386,6 +1452,8 @@ pub enum PairingServiceError {
     UnexpectedConfirmationRole,
     #[error("pairing application rejected confirmation")]
     Rejected,
+    #[error("the approver's account already has its most devices")]
+    DeviceLimitReached,
     #[error("pairing governance page sequence is empty or incomplete")]
     IncompleteGovernancePages,
     #[error("pairing governance page count exceeds protocol limit")]

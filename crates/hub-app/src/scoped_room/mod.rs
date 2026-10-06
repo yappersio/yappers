@@ -5,8 +5,7 @@
 //! session. Every authoring method here signs and admits exactly one new
 //! operation locally (through `governance::sign` -- or for writer-lane
 //! content `index::require_content` -- and one
-//! `hub_store::Store::commit_room_scoped_authored_admission` call, which
-//! also queues it for Space mailbox upload); already-signed,
+//! `hub_store::Store::commit_room_scoped_admission` call); already-signed,
 //! externally sourced operations go through
 //! [`ScopedRoomUseCases::import_operations`], which delegates to
 //! [`ScopedRoomUseCases::admit_batch`] for the full inbound admission
@@ -144,18 +143,6 @@ mod join_request;
 mod join_request_tests;
 #[cfg(test)]
 mod join_tests;
-// Plan slice M07g1, owner decisions 40-42: this device's authored
-// operations queued for Space mailbox upload, and the batches built from
-// them.
-mod mailbox_fanout;
-pub(crate) mod mailbox_fanout_runtime;
-pub(crate) mod mailbox_ingress;
-// Plan slice M07d, owner decision 41: the local account's Space mailbox
-// routes, kept beside its session runtime while it receives at a hosted
-// mailbox.
-mod mailbox_route;
-#[cfg(test)]
-mod mailbox_route_tests;
 // Plan slice S47b (ADR 0039): the display name each member shows the others
 // of a Space -- redacted, device-signed member profile cards exchanged over
 // the Space's sessions and kept per Space.
@@ -254,6 +241,8 @@ mod space_avatar_tests;
 // account's Space directory this device keeps, the Spaces a LEFT from a
 // sibling hides, and how this device came to hold each Space.
 mod space_directory;
+#[cfg(test)]
+mod space_message_budget_tests;
 // Plan slice S44e (ADR 0055 owner decisions 77 to 81): who of a Space's
 // members is online and when each was last seen -- device-signed presence
 // states held in memory and forwarded over the Space's sessions -- and the
@@ -294,6 +283,9 @@ mod typing_tests;
 mod voice_links;
 #[cfg(test)]
 mod voice_links_tests;
+// P-VOICE-FORWARDERS: large calls end to end, many devices in one process.
+#[cfg(test)]
+mod voice_forward_tests;
 // Plan milestone M12, slice V4 (ADR 0055 owner decisions 43 and 45): who is
 // in which voice channel -- device-signed voice states held in memory and
 // forwarded over the room's sessions to the channel's readers -- and this
@@ -331,10 +323,6 @@ pub(crate) use join_preview::{ScopedJoinPreviewCache, attach_join_preview_server
 pub use join_request::{
     ScopedJoinRequestError, ScopedJoinRequestRecorded, ScopedJoinRequestSummary,
 };
-// `pub(crate)`: `crate::account_network_runtime` builds the keeper for the
-// account's hosted mailbox and hands it to its session runtime (plan slice
-// M07d).
-pub(crate) use mailbox_route::SpaceMailboxRouteKeeper;
 pub use moderation::{ScopedSpaceBan, ScopedSpaceModeration};
 pub use moderation_log::{
     ScopedModerationLogCursor, ScopedModerationLogPage, ScopedModerationLogRow,
@@ -395,7 +383,9 @@ pub use sync::{
     SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS, ScopedAttachmentPermitGrant,
     ScopedAttachmentPermitRequestError, ScopedSyncError, ScopedSyncHandle, spawn_scoped_sync,
 };
-pub use voice_links::ScopedVoiceMediaError;
+pub use voice_links::{
+    ScopedVoiceCallFull, ScopedVoiceCallNotice, ScopedVoiceCallStatus, ScopedVoiceMediaError,
+};
 pub use word_filter::{
     MAX_SCOPED_HELD_MESSAGES, SCOPED_WORD_FILTER_DEFAULT_HOLD_DAYS, ScopedHeldMessage,
     ScopedMessageReview, ScopedOutgoingTextCheck, ScopedWordFilter, ScopedWordFilterRule,
@@ -688,6 +678,14 @@ pub enum ScopedRoomError {
         channel_id: RoomChannelId,
         account_id: AccountId,
     },
+    /// P-VOICE-FORWARDERS: [`ScopedRoomUseCases::join_voice`]'s refusal,
+    /// before anything is signed, when the call cannot take this device.
+    #[error("voice channel {channel_id:?} of room {room_id:?} is full: {reason:?}")]
+    VoiceCallFull {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        reason: ScopedVoiceCallFull,
+    },
     /// Plan slice V4: [`ScopedRoomUseCases::set_voice_flags`]'s refusal when
     /// this device is in no voice channel.
     #[error("this device is in no voice channel")]
@@ -897,6 +895,14 @@ pub enum ScopedRoomError {
     /// beside leaving it (`channel_settings::require_live_space`).
     #[error("room {room_id:?} is deleted")]
     SpaceArchived { room_id: RoomId },
+    /// P-FORWARD-COMPAT slice 4: the Space holds a critical governance
+    /// record this build cannot apply
+    /// (`hub_room::GovernanceState::update_required`), so it writes no
+    /// governance there beyond the local account's own membership: writing
+    /// on top of a rule it cannot read could undo it. Reading and posting go
+    /// on.
+    #[error("room {room_id:?} needs an update of this app to be managed")]
+    UpdateRequired { room_id: RoomId },
     /// P-SPACE-AUTHZ decision D5: a role, Admin or denial change whose loss
     /// batch -- the revocation with its record in every channel waiting on
     /// it -- would pass `limit` operations
@@ -3288,8 +3294,14 @@ impl ScopedRoomUseCases {
                 device_id: device.device_id(),
                 device_generation: device.generation(),
             };
-            let standing =
-                hub_room::lane_standing_at(&*state, &lane.at(author_seq), StatementReading::Kept);
+            // Read without the lane's anchors; the content index, which
+            // reads them, has the last word (`index::require_content`).
+            let standing = hub_room::lane_standing_at(
+                &*state,
+                &hub_room::ChainAnchors::default(),
+                &lane.at(author_seq),
+                StatementReading::Kept,
+            );
             match standing.verdict(ContentNeed::ModDelete) {
                 ScopedAuthorization::Admit => {}
                 ScopedAuthorization::Pending { missing } => {
@@ -4000,11 +4012,12 @@ impl ScopedRoomUseCases {
             objects: BoundedVec::new(objects)?,
             index: index_rows,
         };
-        // Plan slice M07g1: queued for Space mailbox upload in the same
-        // transaction. One that does not land leaves its governance
-        // uncommitted, which the room's lock drops (`governance::RoomLock`).
+        // A commit that does not land leaves its governance uncommitted,
+        // which the room's lock drops (`governance::RoomLock`).
         let committing = crate::latency_trace::enabled().then(std::time::Instant::now);
-        self.commit_authored_admission(&batch)?;
+        self.app
+            .store()
+            .commit_room_scoped_admission(&batch, authoring::SCOPED_ROOM_WORK_LIMIT)?;
         let commit_us = crate::latency_trace::micros_since(committing);
         governance::committed(&self.app, room_id, &authored_governance);
         // PERF1: read the fallout queue again only when the commit left any

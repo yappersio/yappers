@@ -244,7 +244,7 @@ pub enum CaptureDto {
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenShareSettingsResponse {
-    /// "Help relay streams" (Settings > Voice): this device passes streams on
+    /// "Help relay calls and streams" (Settings > Voice): this device passes streams on
     /// to other viewers. On by default, and kept per device.
     help_relay: bool,
     /// Privacy mode sends everything through relays.

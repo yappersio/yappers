@@ -1203,16 +1203,6 @@ fn validated_account_view_checkpoint_releases_publication_gate_and_survives_rest
             .unwrap(),
         Some(expected.clone())
     );
-    let retention = reopened
-        .activity_retention()
-        .ready(fixture.peer)
-        .unwrap()
-        .expect("validated checkpoint publishes retention Ready");
-    assert_eq!(retention.account_view_id, expected.snapshot.view_id);
-    assert_eq!(
-        retention.selected,
-        expected.snapshot.id_body.activity_retention
-    );
     drop(reopened);
 
     let database = redb::Database::open(&path).unwrap();

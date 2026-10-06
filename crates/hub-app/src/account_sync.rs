@@ -385,30 +385,20 @@ impl AccountSyncUseCases {
         let mut reports = Vec::with_capacity(entries.len());
         let core = account_core_entry(entries.values())?.clone();
         let sync = self
-            .sync_entry(node, target.clone(), identity.account_id(), &core, None)
+            .sync_entry(node, target.clone(), identity.account_id(), &core)
             .await?;
         reports.push(AccountDocumentSyncReport {
             document_id: core.document_id,
             sync,
         });
-        let activity_admission = self
-            .app
-            .prepare_activity_retention_admission(identity.account_id())?;
         entries = self.union_entries(identity.account_id(), &fetched)?;
-        entries.retain(|_, entry| entry_is_retained_by_floor(entry, activity_admission.selected()));
 
         for entry in entries
             .values()
             .filter(|entry| entry.descriptor.account.is_some() && !is_account_core(entry))
         {
             let sync = self
-                .sync_entry(
-                    node,
-                    target.clone(),
-                    identity.account_id(),
-                    entry,
-                    Some(&activity_admission),
-                )
+                .sync_entry(node, target.clone(), identity.account_id(), entry)
                 .await?;
             reports.push(AccountDocumentSyncReport {
                 document_id: entry.document_id,
@@ -446,12 +436,7 @@ impl AccountSyncUseCases {
         }) {
             return Err(AccountSyncError::InvalidCatalogEntry);
         }
-        let _ = self
-            .app
-            .rebuild_account_reduction_with_activity_admission(&activity_admission)?;
-        let final_checkpoint = self
-            .app
-            .rebuild_account_view_with_activity_admission(&activity_admission)?;
+        let final_checkpoint = self.app.rebuild_account_view(identity.account_id())?;
         if self
             .app
             .store()
@@ -459,26 +444,7 @@ impl AccountSyncUseCases {
             .load_current_checkpoint(identity.account_id())?
             != Some(final_checkpoint.clone())
         {
-            return Err(AccountSyncError::FinalCheckpointNonCurrent { phase: "before_gc" });
-        }
-        let final_ready = self
-            .app
-            .store()
-            .activity_retention()
-            .ready(identity.account_id())?
-            .ok_or(AccountSyncError::ActivityRetentionUnavailable)?;
-        self.app
-            .store()
-            .documents()
-            .gc_retired_activity(&final_ready)?;
-        if self
-            .app
-            .store()
-            .account_views()
-            .load_current_checkpoint(identity.account_id())?
-            != Some(final_checkpoint.clone())
-        {
-            return Err(AccountSyncError::FinalCheckpointNonCurrent { phase: "after_gc" });
+            return Err(AccountSyncError::FinalCheckpointNonCurrent { phase: "rebuild" });
         }
         let adoption = self.adopt_catalog_accepted_artifacts(identity.account_id(), &fetched)?;
         let scopes = aggregate_sync_invalidation_scopes(
@@ -552,29 +518,9 @@ impl AccountSyncUseCases {
                 .store()
                 .account_views()
                 .load_current_checkpoint(fetched.account_id())?
-                != Some(checkpoint.clone())
+                != Some(checkpoint)
         {
             return Ok(BackgroundSyncPlan::Full);
-        }
-        if plan == BackgroundSyncPlan::DeferToPeer {
-            let Some(ready) = self
-                .app
-                .store()
-                .activity_retention()
-                .ready(fetched.account_id())?
-            else {
-                return Ok(BackgroundSyncPlan::Full);
-            };
-            self.app.store().documents().gc_retired_activity(&ready)?;
-            if self
-                .app
-                .store()
-                .account_views()
-                .load_current_checkpoint(fetched.account_id())?
-                != Some(checkpoint)
-            {
-                return Ok(BackgroundSyncPlan::Full);
-            }
         }
         Ok(plan)
     }
@@ -888,7 +834,6 @@ impl AccountSyncUseCases {
         target: DeviceSyncTarget,
         account_id: AccountId,
         entry: &CatalogEntry,
-        activity_admission: Option<&hub_store::PreparedActivityRetentionAdmission>,
     ) -> Result<DeviceSyncReport, AccountSyncError> {
         if let Some(body) = entry.descriptor.account.clone() {
             let descriptor = AccountDocumentDescriptor::new(account_id, body)
@@ -904,7 +849,6 @@ impl AccountSyncUseCases {
                     target,
                     node.signing_device(),
                     descriptor,
-                    activity_admission.cloned(),
                 )
                 .await?);
         }
@@ -1303,7 +1247,7 @@ fn aggregate_sync_invalidation_scopes(
     if !projection_changed && !catalog_route_changed {
         return Vec::new();
     }
-    let mut scopes = Vec::with_capacity(3);
+    let mut scopes = Vec::with_capacity(2);
     if projection_changed {
         scopes.push(crate::StateInvalidationScope::AccountProjection);
     }
@@ -1318,14 +1262,6 @@ fn aggregate_sync_invalidation_scopes(
         )
     {
         scopes.push(crate::StateInvalidationScope::NetworkRoutes);
-    }
-    let activity_changed = initial.is_none_or(|initial| {
-        initial.snapshot.id_body.activity_retention
-            != final_checkpoint.snapshot.id_body.activity_retention
-            || initial.snapshot.id_body.activity != final_checkpoint.snapshot.id_body.activity
-    });
-    if activity_changed {
-        scopes.push(crate::StateInvalidationScope::Activity);
     }
     scopes
 }
@@ -1607,21 +1543,6 @@ fn account_core_entry<'entry>(
     Ok(selected)
 }
 
-fn entry_is_retained_by_floor(
-    entry: &CatalogEntry,
-    floor: Option<&hub_core::view::ActivityRetentionView>,
-) -> bool {
-    let Some(body) = entry.descriptor.account.as_ref() else {
-        return true;
-    };
-    if body.document_kind != DocumentKind::ACTIVITY {
-        return true;
-    }
-    floor.is_none_or(|floor| {
-        (body.partition, body.generation) >= (floor.minimum_partition, floor.minimum_generation)
-    })
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum AccountSyncError {
     #[error("local account is not initialized")]
@@ -1640,8 +1561,6 @@ pub enum AccountSyncError {
     ReportOverflow,
     #[error("account sync catalog is missing the canonical account-core document")]
     AccountCoreMissing,
-    #[error("validated activity-retention state is unavailable")]
-    ActivityRetentionUnavailable,
     #[error("final account-view checkpoint is not current {phase}")]
     FinalCheckpointNonCurrent { phase: &'static str },
     #[error("system clock is unavailable")]
@@ -1682,8 +1601,6 @@ pub enum AccountSyncError {
     Rebuild(#[from] HubAccountRebuildError),
     #[error(transparent)]
     RebuildView(#[from] RebuildAccountViewError),
-    #[error(transparent)]
-    ActivityRetention(#[from] hub_store::ActivityRetentionStoreError),
     #[error(transparent)]
     ManifestRefresh(Box<ManifestRefreshNetworkError>),
 }

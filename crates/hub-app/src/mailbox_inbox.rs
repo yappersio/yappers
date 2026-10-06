@@ -1,9 +1,9 @@
-use std::{future::Future, sync::Arc};
+use std::sync::Arc;
 
 use hub_core::{
     codec::{CanonicalBody, encode_canonical_body},
     friend::{FriendDecisionBody, FriendPacketBody, FriendRequestBody, ReceiptBody},
-    ids::{AccountId, IrohEndpointId, MailboxItemId, MailboxRequestId, ManifestId},
+    ids::{AccountId, IrohEndpointId, MailboxRequestId, ManifestId},
     limits::{ALLOWED_CLOCK_SKEW_MS, DEFAULT_MAILBOX_COPY_TTL_MS},
     mailbox::{
         MAX_MAILBOX_FETCH_ITEMS, MAX_MAILBOX_LEASE_MS, MailboxAuthorizedRequest,
@@ -13,7 +13,6 @@ use hub_core::{
     },
     manifest::ManifestProofBytes,
     sender_authority::ArtifactKind,
-    space_mailbox_wire::{SpaceMailboxBodyIntent, SpaceMailboxBodyResponse, SpaceMailboxFetchItem},
     wire::{MailboxItemKind, MailboxOperation, MailboxOutcome, PacketKind, WireVersion},
 };
 use hub_crypto::DeviceKeyBundle;
@@ -37,7 +36,6 @@ use terminal::{
 use crate::{
     FriendPacketIngress, FriendPacketIngressError, FriendRequestIngress, HubApp, RetryPolicy,
     friend_ingress::validate_manifest_proof,
-    scoped_room::mailbox_ingress::{SpaceMailboxBodySource, SpaceMailboxEntryDisposition},
 };
 
 const RECEIPT_RETURN_ATTEMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(75);
@@ -61,10 +59,6 @@ pub struct MailboxPollReport {
     pub receipt_returns_failed: u16,
     pub rejected: u16,
     pub lease_items_acknowledged: u16,
-    /// Space mailbox entries whose operations were staged for admission.
-    pub space_entries_staged: u16,
-    /// Staged Space mailbox operations admitted after the acknowledgement.
-    pub space_operations_admitted: u16,
 }
 
 pub(crate) struct MailboxPollAttempt {
@@ -196,26 +190,9 @@ impl MailboxInbox {
             .into_result()
     }
 
-    /// One fetch from `destination`, then admission of every staged Space
-    /// mailbox operation (ADR 0055 plan slice M07f): what this fetch staged
-    /// and acknowledged, and whatever an earlier poll staged but a crash or a
-    /// missing dependency kept from admission.
+    /// One fetch from `destination`, and the acknowledgement of what it
+    /// settled.
     pub(crate) async fn poll_attempt(
-        &self,
-        endpoint: &IrohEndpoint,
-        destination: IrohEndpointAddr,
-        request_ids: MailboxPollRequestIds,
-        now_ms: u64,
-        max_items: u16,
-    ) -> MailboxPollAttempt {
-        let mut attempt = self
-            .fetch_attempt(endpoint, destination, request_ids, now_ms, max_items)
-            .await;
-        self.admit_space_intake(now_ms, &mut attempt.report);
-        attempt
-    }
-
-    async fn fetch_attempt(
         &self,
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
@@ -256,9 +233,7 @@ impl MailboxInbox {
             fetched: batch.complete.item_count,
             ..MailboxPollReport::default()
         };
-        if batch.complete.outcome != MailboxOutcome::ACCEPTED
-            || (batch.items.is_empty() && batch.space_items.is_empty())
-        {
+        if batch.complete.outcome != MailboxOutcome::ACCEPTED || batch.items.is_empty() {
             return MailboxPollAttempt::succeeded(report);
         }
 
@@ -280,26 +255,6 @@ impl MailboxInbox {
             );
             if terminal_obsolete {
                 obsolete_receipts = obsolete_receipts.saturating_add(1);
-            }
-        }
-        if !batch.space_items.is_empty() {
-            if let Err(error) = self.validate_current(endpoint) {
-                return MailboxPollAttempt::failed(report, error);
-            }
-            let bodies = LeasedSpaceBodies {
-                inbox: self,
-                endpoint,
-                destination: destination.clone(),
-                now_ms,
-            };
-            let space_items = batch.space_items.as_slice();
-            let dispositions = self
-                .app
-                .scoped_rooms()
-                .receive_space_mailbox_items(&self.recipient, space_items, &bodies, now_ms)
-                .await;
-            for (item, disposition) in space_items.iter().zip(dispositions) {
-                record_space_entry(&mut report, &mut acknowledged, item, disposition);
             }
         }
         if acknowledged.is_empty() {
@@ -472,62 +427,6 @@ impl MailboxInbox {
                 }
             }
         }
-    }
-
-    /// Admits every staged Space mailbox operation; a failure is logged and
-    /// left to the next poll, since the operations stay staged.
-    fn admit_space_intake(&self, now_ms: u64, report: &mut MailboxPollReport) {
-        match self.app.scoped_rooms().admit_space_mailbox_intake(now_ms) {
-            Ok(admission) => {
-                report.space_operations_admitted =
-                    u16::try_from(admission.admitted).unwrap_or(u16::MAX);
-                if admission.pending > 0 || admission.expired > 0 {
-                    tracing::debug!(
-                        pending = admission.pending,
-                        expired = admission.expired,
-                        "mailbox poll: staged Space mailbox operations stay pending or expired"
-                    );
-                }
-            }
-            Err(error) => {
-                tracing::warn!(
-                    ?error,
-                    "mailbox poll: admitting staged Space mailbox operations failed; the next \
-                     poll retries"
-                );
-            }
-        }
-    }
-
-    /// Reads one leased Space entry's body with a `SPACE_BODY` device
-    /// command. The request id is the object id's first half, as a receipt's
-    /// submit takes its item id's: a body read changes nothing, so a repeat
-    /// needs no fresh id.
-    async fn space_body(
-        &self,
-        endpoint: &IrohEndpoint,
-        destination: IrohEndpointAddr,
-        item: &SpaceMailboxFetchItem,
-        now_ms: u64,
-    ) -> Result<SpaceMailboxBodyResponse, MailboxInboxError> {
-        let object_id = item.entry.object.object_id;
-        let mut request_id = [0_u8; 16];
-        request_id.copy_from_slice(&object_id.as_bytes()[..16]);
-        let intent = SpaceMailboxBodyIntent {
-            version: WireVersion::new(),
-            lease_id: item.lease_id,
-            object_id,
-        };
-        let request = self.authorized_request(
-            MailboxOperation::SPACE_BODY,
-            MailboxRequestId::from_bytes(request_id),
-            now_ms,
-            &intent,
-        )?;
-        Ok(self
-            .mailbox
-            .space_body(endpoint, destination, &request)
-            .await?)
     }
 
     async fn submit_receipt(
@@ -807,52 +706,6 @@ impl MailboxInbox {
             return Err(MailboxInboxError::LocalAuthorityStale);
         }
         Ok(())
-    }
-}
-
-/// The Space entry bodies one fetch leased, read from the mailbox that
-/// leased them.
-struct LeasedSpaceBodies<'a> {
-    inbox: &'a MailboxInbox,
-    endpoint: &'a IrohEndpoint,
-    destination: IrohEndpointAddr,
-    now_ms: u64,
-}
-
-impl SpaceMailboxBodySource for LeasedSpaceBodies<'_> {
-    type Error = MailboxInboxError;
-
-    fn space_body(
-        &self,
-        item: &SpaceMailboxFetchItem,
-    ) -> impl Future<Output = Result<SpaceMailboxBodyResponse, MailboxInboxError>> + Send {
-        self.inbox
-            .space_body(self.endpoint, self.destination.clone(), item, self.now_ms)
-    }
-}
-
-/// Counts one Space entry's disposition and queues its acknowledgement when
-/// it takes one; an undeliverable or unfinished entry counts as rejected, as
-/// a direct item does.
-fn record_space_entry(
-    report: &mut MailboxPollReport,
-    acknowledged: &mut Vec<MailboxItemId>,
-    item: &SpaceMailboxFetchItem,
-    disposition: SpaceMailboxEntryDisposition,
-) {
-    match disposition {
-        SpaceMailboxEntryDisposition::Staged => {
-            report.space_entries_staged = report.space_entries_staged.saturating_add(1);
-        }
-        SpaceMailboxEntryDisposition::Undeliverable
-        | SpaceMailboxEntryDisposition::Retry
-        | SpaceMailboxEntryDisposition::Deferred => {
-            report.rejected = report.rejected.saturating_add(1);
-        }
-        SpaceMailboxEntryDisposition::Held | SpaceMailboxEntryDisposition::Gone => {}
-    }
-    if disposition.acknowledges() {
-        acknowledged.push(item.item_id);
     }
 }
 

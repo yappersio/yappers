@@ -817,8 +817,6 @@ mod tests {
             profile: None,
             contacts: BoundedVec::new(Vec::new()).unwrap(),
             space_directory: BoundedVec::new(Vec::new()).unwrap(),
-            activity_retention: None,
-            activity: BoundedVec::new(Vec::new()).unwrap(),
         };
         let snapshot = AccountReductionSnapshot {
             version: WireVersion::new(),

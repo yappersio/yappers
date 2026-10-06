@@ -1266,7 +1266,16 @@ impl<'a> Ctx<'a> {
             }
         }
         if records.is_empty() {
-            Kept::Missing
+            // P-SPACE-AUTHZ: with no record, an anchor holding the loss cuts
+            // the record at once, and a statement-free loss takes nothing
+            // else; any other waits for its record.
+            if self.anchor_holds(node, loss) {
+                Kept::Cuts
+            } else if self.record(loss).statement_free {
+                Kept::Keeps
+            } else {
+                Kept::Missing
+            }
         } else if records
             .iter()
             .all(|record| self.frontier_contains(*record, node))
@@ -1275,6 +1284,21 @@ impl<'a> Ctx<'a> {
         } else {
             Kept::Cuts
         }
+    }
+
+    /// Whether the loss `loss` lies in the governance the channel-scope
+    /// record `node` was written under (P-SPACE-AUTHZ section 2): a loss of
+    /// its own scope in its causal past, a Space loss one of its anchor's
+    /// heads is or rests on.
+    fn anchor_holds(&self, node: NodeId, loss: NodeId) -> bool {
+        let record = self.record(node);
+        if self.record(loss).body().scope == record.body().scope {
+            return self.graph.reaches(node, loss);
+        }
+        record.anchor_heads().any(|head| {
+            self.lookup(head)
+                .is_some_and(|head| head == loss || self.graph.reaches(head, loss))
+        })
     }
 
     /// Every valid revocation of the access grant `grant`.
@@ -1533,8 +1557,26 @@ impl<'a> Ctx<'a> {
         };
         match self.cuts.suppressed(node) {
             Some(reason) if verdict.is_effective() => no_effect(reason),
-            _ => verdict,
+            // P-FORWARD-COMPAT slice 4: a rule this build cannot read may give
+            // the author what it lacks here, so while a critical record of one
+            // is present the record is kept, without effect.
+            _ => match verdict {
+                GovernanceVerdict::Reject(GovernanceRejectReason::Rule(reason))
+                    if reason.is_permission_denial() && self.critical_unknown_held() =>
+                {
+                    no_effect(reason)
+                }
+                verdict => verdict,
+            },
         }
+    }
+
+    /// Whether an admitted record this build cannot apply is critical
+    /// (P-FORWARD-COMPAT slice 4).
+    fn critical_unknown_held(&self) -> bool {
+        self.bucket(Watch::CriticalUnknown)
+            .iter()
+            .any(|critical| self.verdict(*critical).is_admitted())
     }
 
     /// How the losses of a record's author device judge a record that would
@@ -1715,6 +1757,17 @@ impl<'a> Ctx<'a> {
                 Reason::WordFilterPermissionDenied,
             ),
             Action::MessageApproved(_) => self.message_approved(node),
+            // P-FORWARD-COMPAT slice 4: kept, without effect, when its author
+            // stands as a member there, so no outsider fills the store.
+            Action::Unknown(_) => {
+                let verdict =
+                    self.require(node, RoomPermissions::NONE, Reason::UnknownToThisBuild)?;
+                Ok(if verdict.is_effective() {
+                    no_effect(Reason::UnknownToThisBuild)
+                } else {
+                    verdict
+                })
+            }
         }
     }
 
@@ -2415,6 +2468,8 @@ impl<'a> Ctx<'a> {
     /// Whether a loss's frontier covers every operation of `subject` (only
     /// `device`'s, for a device loss) in its causal past at or below the
     /// cutoffs it states: a cutoff states at least what its author had seen.
+    /// A chain of the loss's own scope it does not list is cut at its top in
+    /// the frontier (P-SPACE-AUTHZ slice AZ0), so it always covers.
     fn covers(
         &self,
         node: NodeId,
@@ -2437,7 +2492,7 @@ impl<'a> Ctx<'a> {
                 .map(|maximal| self.record(*maximal).seq())
                 .max()
                 .unwrap_or(0);
-            let stated = cutoffs
+            cutoffs
                 .as_slice()
                 .iter()
                 .find(|cutoff| {
@@ -2445,8 +2500,7 @@ impl<'a> Ctx<'a> {
                         && cutoff.device_id == chain.device
                         && cutoff.device_generation == chain.generation
                 })
-                .map_or(0, |cutoff| cutoff.author_seq);
-            top <= stated
+                .is_none_or(|cutoff| top <= cutoff.author_seq)
         })
     }
 

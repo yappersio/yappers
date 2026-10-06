@@ -11,7 +11,7 @@ use hub_core::{
         DocumentIdBody, GovernanceRefs, OperationIdBody, RootGovernanceEnvelope, ScopeIdBody,
         SignedOp, SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
     },
-    ids::{AccountId, AccountViewCheckpointId, IrohEndpointId, MailboxInboxId, ManifestId},
+    ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId},
     relationship_store::RelationshipQuarantineFrontier,
     view::SpaceDirectoryViews,
     wire::{DeviceOperationKind, DocumentKind, Ed25519Signature, WireVersion},
@@ -118,8 +118,6 @@ impl Identity {
             profile: None,
             contacts: BoundedVec::new(Vec::new()).unwrap(),
             space_directory: SpaceDirectoryViews::new(Vec::new()).unwrap(),
-            activity_retention: None,
-            activity: BoundedVec::new(Vec::new()).unwrap(),
         };
         let checkpoint = AccountViewCheckpoint {
             version: WireVersion::new(),
@@ -295,33 +293,6 @@ const EVIDENCE_WRITERS: &[EvidenceWriter] = &[
             store.manifests().put_trusted(&peer.manifest()).unwrap();
         },
     },
-    EvidenceWriter {
-        name: "activity retention ready",
-        setup: |store, identity, _| {
-            crate::activity_retention::put_ready_for_test(
-                store,
-                &crate::ActivityRetentionReady {
-                    account_id: identity.account,
-                    selected: None,
-                    account_view_id: AccountViewCheckpointId::from_bytes([3; 32]),
-                },
-            );
-            store
-                .documents()
-                .compare_and_replace(
-                    &account_document(identity.account, DocumentKind::ACTIVITY, 202_610),
-                    None,
-                    &[],
-                    b"activity",
-                )
-                .unwrap();
-        },
-        write: |store, identity, _| {
-            let write = store.database().begin_write().unwrap();
-            crate::activity_retention::dirty_in_write(&write, identity.account).unwrap();
-            write.commit().unwrap();
-        },
-    },
 ];
 
 /// A store holding `identity` with a published checkpoint, after `writer`'s setup.
@@ -474,7 +445,10 @@ fn schema_80_store_migrates_and_rebuilds_on_first_read() {
     drop(database);
 
     let store = Store::open(Some(temp.path())).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 81);
+    assert_eq!(
+        store.schema_version().unwrap(),
+        crate::CURRENT_SCHEMA_VERSION
+    );
     // The stored checkpoint was current by the dropped token: the first read rebuilds the view.
     assert!(current(&store, identity.account).is_none());
     assert_eq!(revision(&store, identity.account), 0);

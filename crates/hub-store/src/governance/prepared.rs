@@ -573,8 +573,6 @@ fn apply_prepared_in_write(
         &prepared.reference_rows,
     )?;
     apply_raw_guard(write, schema::GOVERNANCE_FRONTIER, &prepared.frontier)?;
-    crate::activity_retention::dirty_in_write(write, prepared.account_id)
-        .map_err(GovernanceDeltaApplyError::Store)?;
     crate::account_evidence::touch_in_write(write, prepared.account_id)
         .map_err(GovernanceDeltaApplyError::Store)?;
     Ok(GovernanceDeltaApplyOutcome::Applied)

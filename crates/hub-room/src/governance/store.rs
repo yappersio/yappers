@@ -10,7 +10,7 @@ use hub_core::{
     ids::{ChainRef, RoomOperationId},
     room_scope::RoomScopeIdBody,
     room_scoped_control::decode_room_scoped_control_action,
-    room_scoped_governance::SubjectKey,
+    room_scoped_governance::{SubjectKey, decode_governance_record},
 };
 
 use super::{
@@ -33,6 +33,8 @@ pub enum GovernanceReference {
     Authority,
     /// A record its action names.
     Action,
+    /// A Space head a channel-scope record's anchor names (P-SPACE-AUTHZ).
+    Anchor,
 }
 
 impl GovernanceInput {
@@ -80,6 +82,18 @@ impl GovernanceInput {
                 action_references(&action)
                     .into_iter()
                     .map(|id| (id, GovernanceReference::Action)),
+            );
+        }
+        if body.scope.channel_id.is_some()
+            && let Ok(record) = decode_governance_record(&self.operation)
+            && let Some(anchor) = record.action.anchor()
+        {
+            named.extend(
+                anchor
+                    .space
+                    .as_slice()
+                    .iter()
+                    .map(|id| (*id, GovernanceReference::Anchor)),
             );
         }
         named.retain(|(id, _)| *id != own);

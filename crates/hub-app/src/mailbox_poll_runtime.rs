@@ -863,12 +863,6 @@ fn merge_report(combined: &mut MailboxPollReport, report: MailboxPollReport) {
     combined.lease_items_acknowledged = combined
         .lease_items_acknowledged
         .saturating_add(report.lease_items_acknowledged);
-    combined.space_entries_staged = combined
-        .space_entries_staged
-        .saturating_add(report.space_entries_staged);
-    combined.space_operations_admitted = combined
-        .space_operations_admitted
-        .saturating_add(report.space_operations_admitted);
 }
 
 #[derive(Debug, thiserror::Error)]

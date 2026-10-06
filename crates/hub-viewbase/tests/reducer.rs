@@ -3,9 +3,8 @@ use hub_core::{
     codec::encode_canonical_body,
     domain::{
         AccountContactBlocked, AccountContactUnblocked, AccountOperationBody,
-        AccountOperationPayload, ActivityRetentionCheckpoint, ContactAccepted, ContactRequested,
-        OperationCausalParents, PacketActivity, ProfileSet, SpaceDirectoryJoined,
-        SpaceDirectoryLeft,
+        AccountOperationPayload, ContactAccepted, ContactRequested, OperationCausalParents,
+        ProfileSet, SpaceDirectoryJoined, SpaceDirectoryLeft,
     },
     governance::{
         DocumentIdBody, DomainOperationPayload, GovernanceRefs, OperationIdBody,
@@ -13,21 +12,20 @@ use hub_core::{
         derive_operation_id, derive_scope_id,
     },
     ids::{
-        AccountId, DeliveryId, FriendRequestId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
-        OperationId, PacketId, RoomId, RoomOperationId,
+        AccountId, FriendRequestId, GovernanceOpId, IrohEndpointId, MailboxInboxId, OperationId,
+        RoomId, RoomOperationId,
     },
     view::derive_account_view_id,
     wire::{
-        AccountOperationKind, ActivityDirection, ContentType, DeviceOperationKind, DocumentKind,
-        PacketKind, ReducedContactState, SpaceDirectoryLeftReason, WireVersion,
+        AccountOperationKind, DeviceOperationKind, DocumentKind, ReducedContactState,
+        SpaceDirectoryLeftReason, WireVersion,
     },
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_viewbase::{
-    AccountReduceError, AccountReducerInput, AccountReduction, ActivityRejectionReason,
-    CompleteGovernance, DecodedDomainBody, DocumentCatalog, ExternalContactEvidenceCatalog,
-    ManifestCatalog, SourceReduction, build_account_view, reduce_account, reduce_source_generation,
-    validate_complete_governance,
+    AccountReduceError, AccountReducerInput, AccountReduction, CompleteGovernance, DocumentCatalog,
+    DomainOperationRejectionReason, ExternalContactEvidenceCatalog, ManifestCatalog,
+    SourceReduction, reduce_account, reduce_source_generation, validate_complete_governance,
 };
 
 const MNEMONIC: &str =
@@ -60,7 +58,6 @@ fn real_signed_inputs_produce_canonical_snapshot() {
     let heads = snapshot.id_body.source_heads.as_slice();
 
     assert_eq!(result.domain().decoded.len(), 3);
-    assert!(result.domain().buffered.is_empty());
     assert!(result.domain().rejected.is_empty());
     assert_eq!(profile.operation_id, operation_id(&operations.device_b));
     assert_eq!(profile.revision, 3);
@@ -280,7 +277,7 @@ fn rejected_governance_does_not_change_hash_and_buffered_governance_blocks_snaps
 }
 
 #[test]
-fn signed_contacts_activity_and_external_provenance_converge() {
+fn signed_contacts_retired_activity_and_external_provenance_converge() {
     let local = Fixture::new();
     let peer = Fixture::with_mnemonic(PEER_MNEMONIC, 21);
     let observer = Fixture::with_mnemonic(OBSERVER_MNEMONIC, 41);
@@ -294,12 +291,8 @@ fn signed_contacts_activity_and_external_provenance_converge() {
         request_id,
         peer.account_id,
     );
-    let activity = local.packet_activity_operation(
-        &local.device_a,
-        4,
-        Some(operation_id(&requested)),
-        peer.account_id,
-    );
+    let activity =
+        local.retired_activity_operation(&local.device_a, 4, Some(operation_id(&requested)));
     let activity_descriptor = local.document_descriptor(DocumentKind::ACTIVITY, 202_607);
     let local_documents = DocumentCatalog::new(local.account_id, &[activity_descriptor]).unwrap();
 
@@ -431,79 +424,15 @@ fn signed_contacts_activity_and_external_provenance_converge() {
         Some(operation_id(&observer_requested))
     );
 
-    let activity_views = canonical.snapshot().id_body.activity.as_slice();
-    assert_eq!(activity_views.len(), 1);
-    assert_eq!(activity_views[0].operation_id, operation_id(&activity));
-    assert_eq!(activity_views[0].activity.peer_account, peer.account_id);
-    assert_eq!(activity_views[0].activity.byte_count, 512);
-    assert!(canonical.activity().rejected.is_empty());
+    // The retired activity operation keeps its place in the chain and folds into nothing.
+    assert!(canonical.domain().rejected.iter().any(|rejected| {
+        rejected.operation_id == operation_id(&activity)
+            && rejected.reason == DomainOperationRejectionReason::InvalidPayload
+    }));
+    assert!(canonical.domain().decoded.iter().all(|operation| {
+        operation.operation().unsigned.operation_id != operation_id(&activity)
+    }));
     canonical.snapshot().validate_integrity().unwrap();
-}
-
-#[test]
-fn retention_floor_is_snapshotted_and_retired_activity_leaves_trusted_domain() {
-    let local = Fixture::new();
-    let peer = Fixture::with_mnemonic(PEER_MNEMONIC, 21);
-    let retired =
-        local.packet_activity_operation_at(&local.device_a, 1, None, peer.account_id, 202_606, 9);
-    let retained = local.packet_activity_operation_at(
-        &local.device_a,
-        2,
-        Some(operation_id(&retired)),
-        peer.account_id,
-        202_607,
-        3,
-    );
-    let checkpoint = local.activity_retention_operation(
-        &local.device_a,
-        3,
-        Some(operation_id(&retained)),
-        202_607,
-        2,
-    );
-    let operations = [retired.clone(), retained.clone(), checkpoint.clone()];
-    let documents = DocumentCatalog::new(
-        local.account_id,
-        &[
-            local.document_descriptor_at_generation(DocumentKind::ACTIVITY, 202_606, 9),
-            local.document_descriptor_at_generation(DocumentKind::ACTIVITY, 202_607, 3),
-        ],
-    )
-    .unwrap();
-    let reduction = local
-        .reduce(&[local.source(&local.device_a, &operations)], &documents)
-        .unwrap();
-
-    let retention = reduction
-        .snapshot()
-        .id_body
-        .activity_retention
-        .as_ref()
-        .unwrap();
-    assert_eq!(retention.checkpoint_operation_id, operation_id(&checkpoint));
-    assert_eq!(retention.minimum_partition, 202_607);
-    assert_eq!(retention.minimum_generation, 2);
-    assert_eq!(
-        reduction.snapshot().id_body.activity.as_slice()[0].operation_id,
-        operation_id(&retained)
-    );
-    assert!(reduction.activity().rejected.iter().any(|rejected| {
-        rejected.operation_id == operation_id(&retired)
-            && rejected.reason == ActivityRejectionReason::RetiredDocument
-    }));
-    assert!(reduction.domain().decoded.iter().all(|operation| {
-        operation.operation().unsigned.operation_id != operation_id(&retired)
-    }));
-    assert!(reduction.domain().decoded.iter().any(|operation| {
-        matches!(operation.body(), DecodedDomainBody::PacketActivity(_))
-            && operation.operation().unsigned.operation_id == operation_id(&retained)
-    }));
-
-    let account_view = build_account_view(&reduction, &[], [7; 32]).unwrap();
-    assert_eq!(
-        account_view.snapshot().id_body.activity_retention,
-        reduction.snapshot().id_body.activity_retention
-    );
 }
 
 #[test]
@@ -528,12 +457,7 @@ fn external_contact_closure_preserves_non_contact_causal_intermediaries() {
         &[],
         "peer-profile",
     );
-    let activity = peer.packet_activity_operation(
-        &peer.device_a,
-        4,
-        Some(operation_id(&profile)),
-        local.account_id,
-    );
+    let activity = peer.retired_activity_operation(&peer.device_a, 4, Some(operation_id(&profile)));
     let new_block = (0_u8..=u8::MAX)
         .map(|candidate| {
             peer.contact_blocked_operation(
@@ -585,7 +509,13 @@ fn external_contact_closure_preserves_non_contact_causal_intermediaries() {
         .map(|operation| operation.operation().unsigned.operation_id)
         .collect();
     assert!(exported_ids.contains(&operation_id(&profile)));
-    assert!(exported_ids.contains(&operation_id(&activity)));
+    assert!(!exported_ids.contains(&operation_id(&activity)));
+    assert!(
+        canonical_catalog
+            .causal_nodes()
+            .iter()
+            .any(|node| node.operation_id() == operation_id(&activity))
+    );
     assert!(!exported_ids.contains(&operation_id(&unrelated_profile)));
 
     let canonical = local
@@ -606,7 +536,6 @@ fn external_contact_closure_preserves_non_contact_causal_intermediaries() {
         Some(operation_id(&new_block))
     );
     assert!(canonical.snapshot().id_body.profile.is_none());
-    assert!(canonical.snapshot().id_body.activity.as_slice().is_empty());
 }
 
 #[test]
@@ -1070,82 +999,35 @@ impl Fixture {
             .unwrap()
     }
 
-    fn packet_activity_operation(
+    /// An operation of retired kind 10, the former signed packet activity, in an activity
+    /// document: stores still hold such operations in their chains.
+    fn retired_activity_operation(
         &self,
         device: &DeviceKeyBundle,
         source_seq: u64,
         previous_operation_id: Option<OperationId>,
-        peer_account: AccountId,
     ) -> SignedOp {
-        self.packet_activity_operation_at(
-            device,
-            source_seq,
-            previous_operation_id,
-            peer_account,
-            202_607,
-            1,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn packet_activity_operation_at(
-        &self,
-        device: &DeviceKeyBundle,
-        source_seq: u64,
-        previous_operation_id: Option<OperationId>,
-        peer_account: AccountId,
-        partition: u32,
-        document_generation: u32,
-    ) -> SignedOp {
-        let body = PacketActivity {
+        let body = ContactRequested {
             version: WireVersion::new(),
-            direction: ActivityDirection::SENT,
-            peer_account,
-            delivery_id: DeliveryId::from_bytes([4; 16]),
-            packet_id: PacketId::from_bytes([5; 32]),
-            delivery_revision: 0,
-            packet_kind: PacketKind::GENERIC,
-            content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
-            byte_count: 512,
+            request_id: FriendRequestId::from_bytes([4; 16]),
+            peer_account: AccountId::from_bytes([5; 32]),
             ext: Default::default(),
         };
-        self.domain_operation_at_generation(
-            device,
-            source_seq,
-            previous_operation_id,
-            AccountOperationKind::ACTIVITY_PACKET,
-            &[],
-            encode_canonical_body(&body).unwrap(),
-            DocumentKind::ACTIVITY,
-            partition,
-            document_generation,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn activity_retention_operation(
-        &self,
-        device: &DeviceKeyBundle,
-        source_seq: u64,
-        previous_operation_id: Option<OperationId>,
-        minimum_partition: u32,
-        minimum_generation: u32,
-    ) -> SignedOp {
-        let body = ActivityRetentionCheckpoint {
+        let mut payload = encode_canonical_body(&AccountOperationPayload {
             version: WireVersion::new(),
-            minimum_partition,
-            minimum_generation,
-            ext: Default::default(),
-        };
-        self.domain_operation(
+            operation_kind: AccountOperationKind::CONTACT_REQUESTED,
+            causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),
+            operation_body: AccountOperationBody::new(encode_canonical_body(&body).unwrap())
+                .unwrap(),
+        })
+        .unwrap();
+        payload[1] = 10;
+        self.signed_operation(
             device,
             source_seq,
             previous_operation_id,
-            AccountOperationKind::ACTIVITY_RETENTION_CHECKPOINT,
-            &[],
-            encode_canonical_body(&body).unwrap(),
-            DocumentKind::ACCOUNT_CORE,
-            0,
+            payload,
+            self.document_descriptor(DocumentKind::ACTIVITY, 202_607),
         )
     }
 
@@ -1161,45 +1043,31 @@ impl Fixture {
         document_kind: DocumentKind,
         partition: u32,
     ) -> SignedOp {
-        self.domain_operation_at_generation(
-            device,
-            source_seq,
-            previous_operation_id,
-            operation_kind,
-            causal_parents,
-            operation_body,
-            document_kind,
-            partition,
-            1,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn domain_operation_at_generation(
-        &self,
-        device: &DeviceKeyBundle,
-        source_seq: u64,
-        previous_operation_id: Option<OperationId>,
-        operation_kind: AccountOperationKind,
-        causal_parents: &[OperationId],
-        operation_body: Vec<u8>,
-        document_kind: DocumentKind,
-        partition: u32,
-        document_generation: u32,
-    ) -> SignedOp {
         let payload = AccountOperationPayload {
             version: WireVersion::new(),
             operation_kind,
             causal_parents: OperationCausalParents::new(causal_parents.to_vec()).unwrap(),
             operation_body: AccountOperationBody::new(operation_body).unwrap(),
         };
+        self.signed_operation(
+            device,
+            source_seq,
+            previous_operation_id,
+            encode_canonical_body(&payload).unwrap(),
+            self.document_descriptor(document_kind, partition),
+        )
+    }
+
+    fn signed_operation(
+        &self,
+        device: &DeviceKeyBundle,
+        source_seq: u64,
+        previous_operation_id: Option<OperationId>,
+        payload: Vec<u8>,
+        document: DocumentIdBody,
+    ) -> SignedOp {
         let scope_id = derive_scope_id(&ScopeIdBody::account(self.account_id)).unwrap();
-        let document_id = derive_document_id(&self.document_descriptor_at_generation(
-            document_kind,
-            partition,
-            document_generation,
-        ))
-        .unwrap();
+        let document_id = derive_document_id(&document).unwrap();
         let id_body = OperationIdBody {
             version: WireVersion::new(),
             account_id: self.account_id,
@@ -1213,7 +1081,7 @@ impl Fixture {
             created_at_ms: source_seq * 1_000,
             carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
             schema_version: 1,
-            payload: DomainOperationPayload::new(encode_canonical_body(&payload).unwrap()).unwrap(),
+            payload: DomainOperationPayload::new(payload).unwrap(),
         };
         let unsigned = SignedOpUnsigned {
             version: WireVersion::new(),
@@ -1224,21 +1092,12 @@ impl Fixture {
     }
 
     fn document_descriptor(&self, document_kind: DocumentKind, partition: u32) -> DocumentIdBody {
-        self.document_descriptor_at_generation(document_kind, partition, 1)
-    }
-
-    fn document_descriptor_at_generation(
-        &self,
-        document_kind: DocumentKind,
-        partition: u32,
-        generation: u32,
-    ) -> DocumentIdBody {
         DocumentIdBody {
             version: WireVersion::new(),
             scope_id: derive_scope_id(&ScopeIdBody::account(self.account_id)).unwrap(),
             document_kind,
             partition,
-            generation,
+            generation: 1,
         }
     }
 

@@ -14,7 +14,7 @@ use hub_app::{
     AccountInitializationOutcome, AccountNetworkRuntimeConfig, AccountNetworkSupervisor,
     DefaultMailboxRoute, HubApp,
 };
-use hub_core::ids::{AccountId, IrohEndpointId};
+use hub_core::ids::AccountId;
 use hub_crypto::DeviceKeyBundle;
 use hub_mailbox::{MailboxService, MailboxServiceConfig};
 use hub_net::{RelayRouteStatus, RelayStatusPublisher};
@@ -77,18 +77,12 @@ impl G4Node {
                 (Some(service), route)
             }
         };
-        // A mailbox from a route file is a hosted one, which the account's
-        // Space routes advertise, as the desktop does for a chosen hosted
-        // mailbox; an embedded one is never advertised.
-        let hosted_mailbox =
-            mailbox_config.map(|_| IrohEndpointId::from_bytes(*route.destination().id.as_bytes()));
         let relay_status = RelayStatusPublisher::default();
         let started = AccountNetworkSupervisor::start_with_config(
             Arc::clone(&app),
             plan.mode,
             route,
             AccountNetworkRuntimeConfig {
-                hosted_mailbox,
                 relays: plan.relays.clone(),
                 relay_status: Some(relay_status.clone()),
                 ..AccountNetworkRuntimeConfig::default()

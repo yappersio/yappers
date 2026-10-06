@@ -756,10 +756,13 @@ macro_rules! open_u16_registry {
 }
 
 open_u16_registry!(
-    /// Account-domain operation registry. Codes 12-14, the retired legacy
-    /// room-membership navigation records, are reserved and never reused
-    /// (ADR 0055 plan slice S37a, owner decision 61). An operation from a
-    /// newer device of the account may name a kind this build does not know.
+    /// Account-domain operation registry. Codes 10-11, the retired signed
+    /// packet activity and its retention checkpoint (P-ACCOUNT-LOG AL2), and
+    /// codes 12-14, the retired legacy room-membership navigation records
+    /// (ADR 0055 plan slice S37a, owner decision 61), are reserved and never
+    /// reused. Stored operations of a retired kind decode as unknown and the
+    /// fold ignores them. An operation from a newer device of the account may
+    /// name a kind this build does not know.
     AccountOperationKind {
         PROFILE_SET = 1,
         CONTACT_REQUESTED = 2,
@@ -770,8 +773,6 @@ open_u16_registry!(
         REQUEST_WITHDRAWN = 7,
         REQUEST_EXPIRED = 8,
         CONTACT_REMOVED = 9,
-        ACTIVITY_PACKET = 10,
-        ACTIVITY_RETENTION_CHECKPOINT = 11,
         SPACE_DIRECTORY_JOINED = 15,
         SPACE_DIRECTORY_LEFT = 16,
     }
@@ -1077,11 +1078,8 @@ closed_u16_registry!(
         REFRESH = 7,
         DELETE = 8,
         REQUEST_POLICY_UPDATE = 9,
-        SPACE_SUBMIT = 10,
-        SPACE_BODY = 11,
-        SPACE_CANCEL = 12,
-        SPACE_INTAKE_REGISTRATION = 13,
-        SPACE_INTAKE_DEREGISTRATION = 14,
+        // 10 to 14 named the Space mailbox operations, gone with P2.3 (ADR 0057 D1); never reuse
+        // them.
     }
 );
 closed_u16_registry!(
@@ -1089,7 +1087,7 @@ closed_u16_registry!(
     MailboxItemKind {
         PACKET = 1,
         RECEIPT = 2,
-        SPACE_ENTRY = 3,
+        // 3 named the Space mailbox entry, gone with P2.3 (ADR 0057 D1); never reuse it.
     }
 );
 closed_u16_registry!(

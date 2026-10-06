@@ -57,12 +57,12 @@ pub use fold::{
     reduce_scoped_space_extensible,
 };
 pub use judge::{
-    AccessLevel, AccessSource, ContentNeed, GovernanceView, GrantLoss, GrantLosses, LaneChainId,
-    LanePosition, LaneStanding, StatementReading, lane_standing_at,
+    AccessLevel, AccessSource, ChainAnchors, ContentNeed, GovernanceView, GrantLoss, GrantLosses,
+    LaneChainId, LanePosition, LaneStanding, StatementReading, lane_standing_at,
 };
 pub use profile::{
     LaneChainOperations, LaneForks, LaneOverlay, LaneProfile, LaneSegment, LaneVerdict,
-    StatementTip, lane_profile,
+    StatementTip, lane_losses, lane_profile,
 };
 
 /// The Space's immutable founding facts: its founder -- its first owner,
@@ -306,6 +306,24 @@ impl ScopedChainCutoffs {
             .into_iter()
             .flatten()
             .copied()
+    }
+
+    /// Cuts each chain of the enclosing scope the list leaves out at `held`,
+    /// the subject's chain tops the loss's own causal past holds there, each
+    /// as (device, generation, `author_seq`, tip) (P-SPACE-AUTHZ slice AZ0): a
+    /// loss lists its subject's lane chains alone, and the scope's own are
+    /// derived, so no account has too many chains to be cut. A listed chain
+    /// keeps what its loss stated.
+    pub(crate) fn with_scope_chains(
+        mut self,
+        held: impl IntoIterator<Item = (DeviceId, u32, u64, RoomOperationId)>,
+    ) -> Self {
+        for (device_id, device_generation, author_seq, tip) in held {
+            self.0
+                .entry((None, device_id, device_generation))
+                .or_insert_with(|| BTreeSet::from([(author_seq, tip)]));
+        }
+        self
     }
 
     /// Every listed chain with its stated tips, in ascending chain order.
@@ -566,4 +584,52 @@ pub enum ScopedRejectReason {
     WordFilterPermissionDenied,
     #[error("issuer lacks moderate_messages permission for approving held messages")]
     MessageApprovalPermissionDenied,
+    /// P-FORWARD-COMPAT slice 4: the record's kind, a value or critical field
+    /// of it, or a subject it names is unknown to this build, which stores it
+    /// without effect.
+    #[error("the record is of a kind this build does not know")]
+    UnknownToThisBuild,
+}
+
+impl ScopedRejectReason {
+    /// Whether the reason is only a permission, a channel access or the
+    /// Space's ownership the author lacks: what a rule this build cannot read
+    /// may give it (P-FORWARD-COMPAT slice 4).
+    #[must_use]
+    pub const fn is_permission_denial(self) -> bool {
+        matches!(
+            self,
+            Self::ChannelCreatePermissionDenied
+                | Self::InvitePermissionDenied
+                | Self::ChannelAccessGrantPermissionDenied
+                | Self::ChannelKeyEpochPermissionDenied
+                | Self::CategoryCreatePermissionDenied
+                | Self::CategoryUpdatePermissionDenied
+                | Self::CategoryArchivePermissionDenied
+                | Self::ChannelPlacementPermissionDenied
+                | Self::SpaceAvatarPermissionDenied
+                | Self::SpaceJoinPolicyPermissionDenied
+                | Self::SpaceHistoryPolicyPermissionDenied
+                | Self::MessageDeletePermissionDenied
+                | Self::SendMessagePermissionDenied
+                | Self::KickPermissionDenied
+                | Self::BanPermissionDenied
+                | Self::UnbanPermissionDenied
+                | Self::RevocationCutoffPermissionDenied
+                | Self::RolePermissionDenied
+                | Self::AdminPermissionDenied
+                | Self::ChannelAccessDenied
+                | Self::ChannelReadOnly
+                | Self::ChannelAccessRevokePermissionDenied
+                | Self::ChannelUpdatePermissionDenied
+                | Self::ChannelArchivePermissionDenied
+                | Self::SpaceUpdatePermissionDenied
+                | Self::SpaceArchiveNotOwner
+                | Self::PinPermissionDenied
+                | Self::ReactionPermissionDenied
+                | Self::OwnershipTransferNotOwner
+                | Self::WordFilterPermissionDenied
+                | Self::MessageApprovalPermissionDenied
+        )
+    }
 }

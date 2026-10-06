@@ -26,7 +26,7 @@ use hub_core::{
     },
     relationship_store::RelationshipQuarantineFrontier,
     view::{
-        ActivityViews, ContactView, RelationshipEventProvenance, RelationshipFreezeGovernanceIds,
+        ContactView, RelationshipEventProvenance, RelationshipFreezeGovernanceIds,
         RelationshipGovernanceHeads, SpaceDirectoryViews, TrustedSourceHeads,
     },
     wire::{
@@ -241,8 +241,6 @@ fn accepted_checkpoint(local_account: AccountId, peer_account: AccountId) -> Acc
         }])
         .unwrap(),
         space_directory: SpaceDirectoryViews::new(Vec::new()).unwrap(),
-        activity_retention: None,
-        activity: ActivityViews::new(Vec::new()).unwrap(),
     };
     let checkpoint = AccountViewCheckpoint {
         version: WireVersion::new(),

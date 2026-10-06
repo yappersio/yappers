@@ -195,7 +195,7 @@ export interface StreamVolume {
 }
 
 export interface ScreenShareSettings {
-  /** "Help relay streams" (Settings > Voice): this device passes streams on. On by default. */
+  /** "Help relay calls and streams" (Settings > Voice): this device passes calls and streams on. On by default. */
   helpRelay: boolean;
   /** Privacy mode sends everything through relays: fewer viewers are fed directly. */
   privacyMode: boolean;
@@ -595,7 +595,7 @@ export async function getScreenShareSettings(): Promise<ScreenShareSettings> {
   return invoke<unknown>("screen_share_settings").then(parseSettings);
 }
 
-/** Keeps "Help relay streams" as `enabled` on this device, and applies it. */
+/** Keeps "Help relay calls and streams" as `enabled` on this device, and applies it. */
 export async function setScreenShareHelpRelay(enabled: boolean): Promise<ScreenShareSettings> {
   assertBoolean(enabled, "enabled");
   return invoke<unknown>("screen_share_set_help_relay", { enabled }).then(parseSettings);

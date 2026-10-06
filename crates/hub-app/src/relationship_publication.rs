@@ -554,14 +554,6 @@ fn reconcile_rebuilt_checkpoint(
     store
         .account_views()
         .publish_rebuilt_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
-    if prepared.evidence.activity_withheld() {
-        // That publication wrote activity-retention Ready, which admits the
-        // activity documents its evidence withheld.
-        let current = prepare_rebuilt_account_view(store, local_account)?;
-        store
-            .account_views()
-            .publish_rebuilt_checkpoint(&current.evidence, &current.checkpoint)?;
-    }
     Ok(())
 }
 
@@ -582,11 +574,6 @@ fn finalize_account_view(
     store
         .account_views()
         .publish_validated_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
-    if prepared.evidence.activity_withheld() {
-        // The publication wrote activity-retention Ready, which admits the
-        // activity documents its evidence withheld.
-        reconcile_rebuilt_checkpoint(store, local_account)?;
-    }
     Ok(())
 }
 

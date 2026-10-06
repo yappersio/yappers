@@ -13,7 +13,7 @@ use hub_app::{
     ScopedMessageDelivery, ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageReview,
     ScopedMessageView, ScopedProjectionError, ScopedReactionSummary, ScopedReadMarkerError,
     ScopedReplyState, ScopedRoomError, ScopedSpaceMember, ScopedSpaceSummary, ScopedSyncingSpace,
-    ScopedSyncingState, UnlockedLocalDevice,
+    ScopedSyncingState, ScopedVoiceCallFull, UnlockedLocalDevice,
 };
 use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId};
 use hub_core::room_scoped_control::{
@@ -74,6 +74,13 @@ pub(crate) enum ScopedErrorKind {
     /// commits (P-SPACE-AUTHZ decision D5); it becomes possible with a later
     /// update.
     ChangeTooLarge,
+    /// A voice call refused this device as one participant too many
+    /// (P-VOICE-FORWARDERS section 3.10): its 75 places are taken, its
+    /// members' connections carry no more, or a member's build takes no
+    /// forwarded audio.
+    VoiceCallFull,
+    VoiceCallFullCapacity,
+    VoiceCallNeedsUpdate,
     Internal,
 }
 
@@ -98,6 +105,9 @@ impl ScopedErrorKind {
             Self::ReplyTargetOutsideChannel => "scoped_reply_target_outside_channel",
             Self::WordFilterBlocked => "scoped_word_filter_blocked",
             Self::ChangeTooLarge => "scoped_change_too_large",
+            Self::VoiceCallFull => "scoped_voice_call_full",
+            Self::VoiceCallFullCapacity => "scoped_voice_call_full_capacity",
+            Self::VoiceCallNeedsUpdate => "scoped_voice_call_needs_update",
             Self::Internal => "scoped_internal",
         }
     }
@@ -249,7 +259,9 @@ pub struct ScopedPinnedMessagesResponse {
 /// ascending name order, never the raw mask (ADR 0055 plan slice S36b; see
 /// `scoped_roles.rs`'s own doc). `name` is the Space's current name and
 /// `archived` whether its owner deleted it (ADR 0055 plan slice S41d): the
-/// owner's own deleted Space is never listed.
+/// owner's own deleted Space is never listed. `update_required` says that
+/// the Space holds governance this build cannot apply, so it offers no
+/// management there (P-FORWARD-COMPAT slice 4).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScopedSpaceSummaryDto {
@@ -263,6 +275,7 @@ struct ScopedSpaceSummaryDto {
     channel_count: u32,
     avatar: Option<ScopedSpaceAvatarSummaryDto>,
     archived: bool,
+    update_required: bool,
 }
 
 /// `available` says whether this device already holds the avatar's
@@ -508,6 +521,7 @@ fn scoped_space_summary_dto(summary: ScopedSpaceSummary) -> ScopedSpaceSummaryDt
             available: avatar.available,
         }),
         archived: summary.archived,
+        update_required: summary.update_required,
     }
 }
 
@@ -859,6 +873,10 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::AttachmentPreviewTooLarge { .. } => ScopedErrorKind::AttachmentPreviewTooLarge,
         E::ReplyTargetOutsideChannel { .. } => ScopedErrorKind::ReplyTargetOutsideChannel,
         E::WordFilterBlocked { .. } => ScopedErrorKind::WordFilterBlocked,
+        E::VoiceCallFull { reason, .. } => voice_call_full_kind(*reason),
+        // The Space holds a record this build cannot apply; the summary carries
+        // `updateRequired` for the banner, and authoring is refused meanwhile.
+        E::UpdateRequired { .. } => ScopedErrorKind::Rejected,
         E::LossBatchTooLarge { .. } => ScopedErrorKind::ChangeTooLarge,
         E::Limit(_)
         | E::ControlShape(_)
@@ -868,6 +886,15 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::AttachmentExportDestinationInvalid { .. }
         | E::SpaceAvatarImage(_)
         | E::WordFilterEntriesExceeded { .. } => ScopedErrorKind::InvalidInput,
+    }
+}
+
+/// The error kind of a voice call that refused this device for `reason`.
+const fn voice_call_full_kind(reason: ScopedVoiceCallFull) -> ScopedErrorKind {
+    match reason {
+        ScopedVoiceCallFull::Participants => ScopedErrorKind::VoiceCallFull,
+        ScopedVoiceCallFull::Capacity => ScopedErrorKind::VoiceCallFullCapacity,
+        ScopedVoiceCallFull::NeedsUpdate => ScopedErrorKind::VoiceCallNeedsUpdate,
     }
 }
 
@@ -1829,6 +1856,30 @@ mod tests {
         (directory, state)
     }
 
+    /// P-VOICE-FORWARDERS: a full voice call says why, each reason with its
+    /// own code.
+    #[test]
+    fn a_full_voice_call_names_its_reason() {
+        for (reason, code) in [
+            (ScopedVoiceCallFull::Participants, "scoped_voice_call_full"),
+            (
+                ScopedVoiceCallFull::Capacity,
+                "scoped_voice_call_full_capacity",
+            ),
+            (
+                ScopedVoiceCallFull::NeedsUpdate,
+                "scoped_voice_call_needs_update",
+            ),
+        ] {
+            let error = ScopedRoomError::VoiceCallFull {
+                room_id: RoomId::from_bytes([1; 32]),
+                channel_id: RoomChannelId::from_bytes([2; 32]),
+                reason,
+            };
+            assert_eq!(scoped_room_error_kind(&error).code(), code);
+        }
+    }
+
     #[tokio::test]
     async fn space_channel_and_message_lifecycle() {
         let (_directory, state) = ready_state().await;
@@ -2229,6 +2280,7 @@ mod tests {
                 "ownerAccountId",
                 "permissions",
                 "spaceId",
+                "updateRequired",
             ]
         );
         let message = first_message(&state, &space_id, &channel_id).await;

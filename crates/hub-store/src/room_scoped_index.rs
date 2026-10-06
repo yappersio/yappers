@@ -98,6 +98,13 @@ pub fn chain_positions_key(
     key
 }
 
+/// P-SPACE-AUTHZ (schema 84): each writer lane chain's `ANCHORED`
+/// operations, keyed as [`chain_positions_key`] keys a position: lane
+/// chain(68) ++ seq(8) ++ op(32), its anchor the value. Written when one is
+/// stored; read by its lane chain prefix when the chain's profile is judged.
+pub(crate) const LANE_ANCHORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_lane_anchors");
+
 pub(crate) const CONTENT: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_content");
 /// One [`CONTENT`] key's length: the content operation's own id.
@@ -708,6 +715,8 @@ pub fn gov_chains_key(chain: ChainRef) -> [u8; GOV_CHAINS_KEY_BYTES] {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RoomScopedIndexTable {
     ChainPositions,
+    /// P-SPACE-AUTHZ (schema 84): [`LANE_ANCHORS`].
+    LaneAnchors,
     Content,
     Chains,
     HeldChains,
@@ -748,6 +757,7 @@ impl RoomScopedIndexTable {
     fn definition(self) -> TableDefinition<'static, &'static [u8], &'static [u8]> {
         match self {
             Self::ChainPositions => CHAIN_POSITIONS,
+            Self::LaneAnchors => LANE_ANCHORS,
             Self::Content => CONTENT,
             Self::Chains => CHAINS,
             Self::HeldChains => HELD_CHAINS,
@@ -1269,6 +1279,7 @@ mod tests {
     fn table_names_are_unique() {
         let names: Vec<String> = vec![
             CHAIN_POSITIONS.name().to_owned(),
+            LANE_ANCHORS.name().to_owned(),
             CONTENT.name().to_owned(),
             CHAINS.name().to_owned(),
             HELD_CHAINS.name().to_owned(),

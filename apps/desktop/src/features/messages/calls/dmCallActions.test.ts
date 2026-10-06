@@ -269,6 +269,7 @@ describe("startDmCall", () => {
       },
       mediaActive: true,
       mediaError: null,
+      call: { forwarded: false, relayingFor: 0, notice: null },
     } as ScopedVoiceState;
     const voiceSide: VoiceSide = {
       read: () => voice,

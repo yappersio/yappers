@@ -1,6 +1,7 @@
-use hub_audio::{FRAME_SAMPLES_PER_CHANNEL, VoiceLinkId};
+use hub_audio::FRAME_SAMPLES_PER_CHANNEL;
+use hub_core::ids::{AccountId, DeviceId};
 
-use super::super::voice_activity::VOICE_SPEAKING_HOLD;
+use super::super::{voice_activity::VOICE_SPEAKING_HOLD, voice_engine::VoiceSpeaker};
 
 use super::*;
 
@@ -135,7 +136,11 @@ async fn the_handle_tells_who_speaks_and_wakes_its_reader_when_someone_starts() 
     assert_eq!(handle.speaking(), MediaSpeaking::default());
 
     let start = Instant::now();
-    io.activity().voiced(VoiceLinkId::new(1), start);
+    let speaker = VoiceSpeaker {
+        account_id: AccountId::from_bytes([1; 32]),
+        device_id: DeviceId::from_bytes([1; 32]),
+    };
+    io.activity().voiced(speaker, start);
     handle.speaking_changed().await;
     assert_eq!(
         handle.speaking(),

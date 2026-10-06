@@ -200,6 +200,23 @@
 //!
 //! Pins keep today's set semantics and a role deletion stays final (erratum
 //! E12).
+//!
+//! # Records this build cannot apply
+//!
+//! A record whose action kind, a value or critical field of its action, or a
+//! subject its header names this build does not know (P-FORWARD-COMPAT slice
+//! 4) is stored as signed and becomes present as any record does -- its
+//! parents, its named records and its clocks -- with no check of its subjects
+//! against its action. Its verdict is
+//! `NoEffect(UnknownToThisBuild)` when its author stands as a member there,
+//! so every record resting on it is judged as usual and keeps the member
+//! list, bans and key epochs moving. While a critical one (an odd code or a
+//! critical field) is admitted, a record this
+//! build would refuse only for a permission its author lacks is stored
+//! without effect instead, since a rule this build cannot read may grant it,
+//! and [`GovernanceEvaluator::update_required`] holds: the device then writes
+//! no governance here beyond its own membership. A newer build folds the same
+//! stored bytes with the kind known.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -585,6 +602,37 @@ impl GovernanceEvaluator {
         self.graph
             .get(operation_id)
             .map_or(1, |node| self.cuts.size(node))
+    }
+
+    /// Whether an admitted record this build cannot apply is critical
+    /// (P-FORWARD-COMPAT slice 4; see "Records this build cannot apply").
+    #[must_use]
+    pub fn update_required(&self) -> bool {
+        self.graph
+            .bucket(Watch::CriticalUnknown)
+            .iter()
+            .any(|node| self.graph.nodes[*node].verdict.is_admitted())
+    }
+
+    /// Whether an anchor naming `heads` holds the loss `loss` (P-SPACE-AUTHZ
+    /// section 2): it is one of them, or lies in the causal past of one in
+    /// its own scope. False while the loss or the head is not stored.
+    #[must_use]
+    pub fn anchor_holds(&self, heads: &[RoomOperationId], loss: RoomOperationId) -> bool {
+        let Some(loss) = self.graph.get(loss) else {
+            return false;
+        };
+        heads
+            .iter()
+            .filter_map(|head| self.graph.get(*head))
+            .any(|head| head == loss || self.graph.reaches(head, loss))
+    }
+
+    /// Whether an anchor naming `heads` holds every one of `earlier`: what
+    /// an anchor naming `earlier` holds, since anchors only move forward.
+    #[must_use]
+    pub fn anchor_covers(&self, heads: &[RoomOperationId], earlier: &[RoomOperationId]) -> bool {
+        earlier.iter().all(|head| self.anchor_holds(heads, *head))
     }
 
     /// The Space's owner now, once its genesis is effective: the one the

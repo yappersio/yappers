@@ -98,6 +98,29 @@
 //! the hub whether this device may go live -- Speak standing -- and whom the
 //! local account blocks. The share shows in this device's presence as
 //! `STREAMING` (`voice_presence::set_streaming`).
+//!
+//! In a large call a participant does not link to everyone, so a share's
+//! links stand on demand (P-VOICE-FORWARDERS section 3.12): every
+//! participant links to every sharer, a sharer to everyone, and a relaying
+//! viewer to the parent and children the hub asks for. A participant takes
+//! such a link from any other of the call, too. These links carry no voice
+//! ([`LinkRole::ShareOnly`]) and close [`SHARE_LINGER`] after the share or
+//! watch that wanted them ends. Forwarding reserves its share of the upload
+//! first; a share's children get what is left.
+//!
+//! ## Large calls
+//!
+//! P-VOICE-FORWARDERS: past ten participants a call runs on forwarders
+//! (`audio_runtime::voice_forwarding`). At each step the manager reads the
+//! channel's voice states as the call's members and follows its mode, claims
+//! or retires forwarding, and reports its capacity in its own voice state.
+//! A forwarder links to everyone; any other participant, once its home
+//! forwarder has fed it for two seconds, links only to the forwarders. It
+//! attaches to the forwarder its link reaches best, moves when that one
+//! leaves, stalls, retires or finds it struggling, and leaves the call when
+//! every forwarder refuses it as a new joiner. Each change reaches the voice
+//! session as its [`ForwardingPlan`], and how the call stands reaches the
+//! application as a [`ScopedVoiceCallStatus`].
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -109,13 +132,19 @@ use std::{
 };
 
 use hub_core::{
+    codec::OpaqueExtensions,
     ids::{AccountId, DeviceId, RoomChannelId, RoomId},
     manifest::ActiveDeviceEntry,
-    voice_link::{VoiceLinkCloseReason, VoiceLinkHello, VoiceLinkRole, VoiceLinkTranscript},
+    voice_link::{
+        ForwardControl, ForwardDetachReason, ForwardRefusal, VoiceLinkCloseReason, VoiceLinkHello,
+        VoiceLinkRole, VoiceLinkTranscript,
+    },
+    voice_state::VoiceJoinId,
+    wire::Ed25519PublicKey,
 };
 use hub_crypto::{EntropySource, OsEntropy};
 use hub_net::{
-    AuthenticatedTransportPeer, endpoint_addr_from_device_route,
+    AuthenticatedTransportPeer, HubTransportPath, endpoint_addr_from_device_route,
     voice_link::{
         VoiceLink, VoiceLinkAuthority, VoiceLinkCapacity, VoiceLinkDialer, VoiceLinkError,
         VoiceLinkParticipant, VoiceLinkTransport, accept_voice_link, dial_voice_link,
@@ -133,8 +162,11 @@ use crate::{
     HubApp, LiveAudioMediaIo, LiveAudioTransportError, StateInvalidation, StreamPeer, VoiceLinkId,
     VoiceSessionLinks, VoiceSessionReport,
     audio_runtime::{
-        LiveAudioMediaControls, ShareScope, ShareScopeKey, SpaceLinkEnded, SpaceLinkSetup,
-        VoiceLinkCarrier,
+        CallMode, ClaimStep, Directed, ForwardEvent, ForwardInbound, ForwarderElection,
+        ForwardingPlan, ForwardingSettings, HomeCandidate, LinkRole, LiveAudioMediaControls,
+        LocalSpeech, ModeTracker, ShareScope, ShareScopeKey, SpaceLinkEnded, SpaceLinkSetup,
+        VoiceLinkCarrier, VoiceSpeaker, home_order, over_the_cap, relayed_slots, reported_capacity,
+        voice_reserve,
     },
     start_voice_session,
 };
@@ -157,15 +189,73 @@ const RETRY_BACKOFF_MAX: Duration = Duration::from_secs(30);
 const RECHECK_INTERVAL: Duration = Duration::from_secs(5);
 /// Bound on one whole dial: connecting and the handshake.
 const DIAL_DEADLINE: Duration = Duration::from_secs(30);
+/// How long a forward attachment waits for its answer before the next
+/// forwarder is tried.
+const ATTACH_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a listener keeps its mesh links after its home first feeds it,
+/// and its home after a call returns to a mesh, so the switch is not heard.
+const SWITCH_OVERLAP: Duration = Duration::from_secs(2);
+/// How long a retiring forwarder goes on feeding its listeners.
+const RETIRE_LINGER: Duration = Duration::from_secs(10);
+/// The least time between two capacity changes this device reports.
+const CAPACITY_REPUBLISH: Duration = Duration::from_secs(10);
+/// How long the struggling notice shows after a move.
+const STRUGGLING_SHOWN: Duration = Duration::from_secs(10);
+/// How long a large call's link a screen share opened outlives the share or
+/// watch that wanted it; the backstop recheck closes it.
+const SHARE_LINGER: Duration = Duration::from_secs(30);
 
 /// A participant device: its account and device ids, the order pairing
 /// compares.
 type PeerKey = (AccountId, DeviceId);
 
-/// The other participants of this device's channel with voice standing,
-/// each with whether this device plays its frames: its standing is Speak and
-/// the local account has not blocked it.
-type ChannelPeers = BTreeMap<PeerKey, (VoiceParticipation, bool)>;
+/// The other participants of this device's channel with voice standing.
+type ChannelPeers = BTreeMap<PeerKey, ChannelPeer>;
+
+/// One other participant of this device's channel with voice standing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ChannelPeer {
+    participation: VoiceParticipation,
+    /// Its standing is Speak: it is heard, and a forwarder forwards it.
+    speaks: bool,
+    /// It speaks and the local account has not blocked it: this device
+    /// plays its frames.
+    heard: bool,
+}
+
+/// Why a large voice call could not take this device (P-VOICE-FORWARDERS
+/// section 3.10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopedVoiceCallFull {
+    /// The call holds 75 already.
+    Participants,
+    /// Its members' connections cannot carry one more.
+    Capacity,
+    /// A member's build takes no forwarded audio, and a call stays a mesh of
+    /// at most ten while it is there.
+    NeedsUpdate,
+}
+
+/// What this device's user should know of the call it is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopedVoiceCallNotice {
+    /// This device left the call: it was full.
+    Full(ScopedVoiceCallFull),
+    /// Its connection struggles: it hears fewer people at once.
+    Struggling,
+    /// The forwarder its audio came from went away; another is being found.
+    Reconnecting,
+}
+
+/// How this device's voice call stands (P-VOICE-FORWARDERS).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScopedVoiceCallStatus {
+    /// The call runs on forwarders.
+    pub forwarded: bool,
+    /// How many people this device relays the call to.
+    pub relaying_for: usize,
+    pub notice: Option<ScopedVoiceCallNotice>,
+}
 
 /// Why [`ScopedRoomUseCases::attach_voice_media`] refused.
 #[derive(Debug, thiserror::Error)]
@@ -190,6 +280,8 @@ pub(crate) struct ScopedVoiceLinks {
     links: watch::Sender<Vec<ScopedVoiceLinkStatus>>,
     /// Who speaks, for [`ScopedRoomUseCases::voice_speakers`].
     speakers: watch::Sender<Vec<PeerKey>>,
+    /// How the call stands, for [`ScopedRoomUseCases::voice_call_status`].
+    call: watch::Sender<ScopedVoiceCallStatus>,
 }
 
 impl Default for ScopedVoiceLinks {
@@ -199,6 +291,7 @@ impl Default for ScopedVoiceLinks {
             state: Mutex::default(),
             links: watch::Sender::new(Vec::new()),
             speakers: watch::Sender::new(Vec::new()),
+            call: watch::Sender::new(ScopedVoiceCallStatus::default()),
         }
     }
 }
@@ -220,6 +313,8 @@ struct AttachedMedia {
     controls: LiveAudioMediaControls,
     stop: CancellationToken,
     status: BTreeMap<PeerKey, LinkStatus>,
+    /// Where the person's word about a large call reaches the manager.
+    forward_events: mpsc::UnboundedSender<ForwardEvent>,
 }
 
 enum LinkStatus {
@@ -276,6 +371,18 @@ impl ScopedVoiceLinks {
         self.speakers.send_if_modified(|speakers| {
             let changed = !speakers.is_empty();
             speakers.clear();
+            changed
+        });
+        // Why the call was left stays shown.
+        self.call.send_if_modified(|call| {
+            let left = ScopedVoiceCallStatus {
+                notice: call
+                    .notice
+                    .filter(|notice| matches!(notice, ScopedVoiceCallNotice::Full(_))),
+                ..ScopedVoiceCallStatus::default()
+            };
+            let changed = *call != left;
+            *call = left;
             changed
         });
     }
@@ -350,6 +457,7 @@ impl ScopedRoomUseCases {
         let (session, links) = start_voice_session(&self.app, local.device.device_id(), media)?;
         let session = tokio::spawn(session.run());
         let (inbound, inbound_rx) = mpsc::unbounded_channel();
+        let (forward_events, forward_events_rx) = mpsc::unbounded_channel();
         state.attached = state.attached.saturating_add(1);
         let id = state.attached;
         state.media = Some(AttachedMedia {
@@ -358,10 +466,17 @@ impl ScopedRoomUseCases {
             controls: controls.clone(),
             stop: stop.clone(),
             status: BTreeMap::new(),
+            forward_events: forward_events.clone(),
         });
         drop(state);
+        publish_changed(
+            &self.app.scoped_voice_links.call,
+            ScopedVoiceCallStatus::default(),
+        );
         let (dials, dials_rx) = mpsc::unbounded_channel();
         let (ended, ended_rx) = mpsc::unbounded_channel();
+        let (forward_inbox, forward_inbox_rx) = mpsc::unbounded_channel();
+        let capacity = local_capacity(&self.app, 2);
         let manager = LinkManager {
             app: Arc::downgrade(&self.app),
             media: id,
@@ -370,12 +485,25 @@ impl ScopedRoomUseCases {
             stop,
             local,
             peers: BTreeMap::new(),
+            channel: BTreeMap::new(),
             dials_in_flight: 0,
             next_attempt: 0,
             dials,
             ended,
+            forward_inbox,
+            call: LargeCall::new(capacity, forward_events),
+            share_links: BTreeMap::new(),
         };
-        tokio::spawn(manager.run(session, inbound_rx, dials_rx, ended_rx));
+        tokio::spawn(manager.run(
+            session,
+            inbound_rx,
+            dials_rx,
+            ended_rx,
+            Forwarding {
+                inbox: forward_inbox_rx,
+                events: forward_events_rx,
+            },
+        ));
         Ok(())
     }
 
@@ -411,6 +539,53 @@ impl ScopedRoomUseCases {
     pub fn subscribe_voice_speakers(&self) -> watch::Receiver<Vec<(AccountId, DeviceId)>> {
         self.app.scoped_voice_links.speakers.subscribe()
     }
+
+    /// How this device's voice call stands (P-VOICE-FORWARDERS): whether it
+    /// runs on forwarders, how many people this device relays it to, and
+    /// what its user should know. After a call is left for being full, the
+    /// notice stays until media is attached again.
+    #[must_use]
+    pub fn voice_call_status(&self) -> ScopedVoiceCallStatus {
+        *self.app.scoped_voice_links.call.borrow()
+    }
+
+    /// Follows [`Self::voice_call_status`]: the value moves only when it
+    /// changes.
+    #[must_use]
+    pub fn subscribe_voice_call_status(&self) -> watch::Receiver<ScopedVoiceCallStatus> {
+        self.app.scoped_voice_links.call.subscribe()
+    }
+
+    /// "Try another route" (P-VOICE-FORWARDERS section 6): in a call on
+    /// forwarders, this device takes its audio from another forwarder than
+    /// its home now, should that one withhold voices. `false` without media
+    /// attached.
+    pub fn try_another_voice_route(&self) -> bool {
+        self.app
+            .scoped_voice_links
+            .state()
+            .media
+            .as_ref()
+            .is_some_and(|media| {
+                media
+                    .forward_events
+                    .send(ForwardEvent::AnotherRoute)
+                    .is_ok()
+            })
+    }
+}
+
+/// The capacity step this device reports while the call it is in has
+/// `forwarders` forwarders (P-VOICE-FORWARDERS section 3.2): none on a phone,
+/// in privacy mode or with relaying turned off.
+pub(super) fn local_capacity(app: &Arc<HubApp>, forwarders: usize) -> u8 {
+    let relay = app.screen_share().relay_settings();
+    let settings = ForwardingSettings {
+        desktop: cfg!(not(any(target_os = "android", target_os = "ios"))),
+        help_relay: relay.help_relay,
+        privacy_mode: relay.privacy_mode,
+    };
+    reported_capacity(settings, relay.upload_estimate_bps, forwarders)
 }
 
 /// Takes the account's voice link transport: `dialer` dials from its
@@ -687,8 +862,7 @@ fn device_revoked(
 
 /// Whether `local`'s account speaks in its channel, and the channel's other
 /// live participants with voice standing whose device their account still
-/// lists, each with whether this device plays it; `None` when the Space state
-/// could not be read.
+/// lists; `None` when the Space state could not be read.
 fn channel_peers(
     app: &Arc<HubApp>,
     local: &LocalVoiceParticipation,
@@ -720,9 +894,16 @@ fn channel_peers(
         .filter_map(|participation| {
             let standing = state.voice_standing(participation.account_id, channel_id)?;
             let key = (participation.account_id, participation.device_id);
-            let heard = standing == ScopedVoiceStanding::Speak
-                && !blocked.contains(&participation.account_id);
-            Some((key, (participation, heard)))
+            let speaks = standing == ScopedVoiceStanding::Speak;
+            let heard = speaks && !blocked.contains(&participation.account_id);
+            Some((
+                key,
+                ChannelPeer {
+                    participation,
+                    speaks,
+                    heard,
+                },
+            ))
         })
         .collect();
     Some((local_speaks, peers))
@@ -876,6 +1057,19 @@ enum Step {
     /// A sender started speaking, this device muted, or a speaker stops
     /// counting.
     Speaking,
+    /// A peer's forward attachment control (P-VOICE-FORWARDERS).
+    Forward(ForwardInbound),
+    /// The voice session's word about the large call.
+    ForwardEvent(ForwardEvent),
+    /// A large call's timer fell due.
+    ForwardDue,
+}
+
+/// What the voice session and the links tell the manager about a large
+/// call.
+struct Forwarding {
+    inbox: mpsc::UnboundedReceiver<ForwardInbound>,
+    events: mpsc::UnboundedReceiver<ForwardEvent>,
 }
 
 /// The attached media's link manager (see the module doc): one task, from
@@ -890,10 +1084,18 @@ struct LinkManager {
     /// The participation it links from.
     local: LocalVoiceParticipation,
     peers: BTreeMap<PeerKey, Peer>,
+    /// Every other participant of the channel with voice standing, linked to
+    /// or not: a large call's directory.
+    channel: ChannelPeers,
     dials_in_flight: usize,
     next_attempt: u64,
     dials: mpsc::UnboundedSender<DialOutcome>,
     ended: mpsc::UnboundedSender<SpaceLinkEnded>,
+    forward_inbox: mpsc::UnboundedSender<ForwardInbound>,
+    call: LargeCall,
+    /// In a large call, the participants a screen share links this device
+    /// to beyond the forwarders, and until when (see the module doc).
+    share_links: BTreeMap<PeerKey, Instant>,
 }
 
 impl LinkManager {
@@ -903,6 +1105,7 @@ impl LinkManager {
         mut inbound: mpsc::UnboundedReceiver<VoiceLink>,
         mut dials: mpsc::UnboundedReceiver<DialOutcome>,
         mut ended: mpsc::UnboundedReceiver<SpaceLinkEnded>,
+        mut forwarding: Forwarding,
     ) {
         let Some(app) = self.app.upgrade() else {
             self.stop.cancel();
@@ -913,6 +1116,7 @@ impl LinkManager {
         let mut live = Some(app.scoped_room_runtime.subscribe_live(live_room));
         let mut invalidations = Some(app.subscribe_state_invalidations());
         let mut authority_changes = Some(app.scoped_room_runtime.authority_changes().subscribe());
+        let mut share_wants = app.screen_share_runtime.subscribe_link_wants();
         app.screen_share_runtime.enter(self.share_scope());
         drop(app);
         let mut recheck = interval_at(Instant::now() + RECHECK_INTERVAL, RECHECK_INTERVAL);
@@ -920,6 +1124,9 @@ impl LinkManager {
         let activity = Arc::clone(self.controls.activity());
 
         let mut flow = self.refresh().await;
+        if flow == Flow::Continue {
+            flow = self.forward_step().await;
+        }
         while flow == Flow::Continue {
             self.publish();
             let speaking_changes = self.publish_speakers();
@@ -932,6 +1139,7 @@ impl LinkManager {
                     .map(|app| app.scoped_room_runtime.subscribe_live(live_room));
             }
             let next_dial = self.next_dial_at();
+            let forward_due = self.call.next_due();
             let local_account_id = self.local.account_id;
             let step = tokio::select! {
                 biased;
@@ -947,6 +1155,9 @@ impl LinkManager {
                 changed = changes.changed() => {
                     if changed.is_ok() { Step::Changed } else { Step::Stop }
                 }
+                changed = share_wants.changed() => {
+                    if changed.is_ok() { Step::Changed } else { Step::Stop }
+                }
                 admission = next_admission(&mut live) => Step::Admission(admission),
                 change = next_blocks_change(&mut invalidations, local_account_id) => {
                     Step::Blocks(change)
@@ -958,7 +1169,11 @@ impl LinkManager {
                 () = until(next_dial) => Step::DialDue,
                 () = activity.changed() => Step::Speaking,
                 () = until(speaking_changes) => Step::Speaking,
+                inbound = forwarding.inbox.recv() => inbound.map_or(Step::Stop, Step::Forward),
+                event = forwarding.events.recv() => event.map_or(Step::Stop, Step::ForwardEvent),
+                () = until(forward_due) => Step::ForwardDue,
             };
+            let call_step = !matches!(step, Step::Stop | Step::Speaking | Step::DialDue);
             flow = match step {
                 Step::Stop => Flow::Stop,
                 Step::Inbound(link) => self.install(link).await,
@@ -1009,13 +1224,28 @@ impl LinkManager {
                 }
                 // Who speaks is read again at the top of the loop.
                 Step::Speaking => Flow::Continue,
+                Step::Forward(inbound) => {
+                    self.forward_inbound(inbound).await;
+                    Flow::Continue
+                }
+                Step::ForwardEvent(event) => {
+                    self.forward_event(event).await;
+                    Flow::Continue
+                }
+                // A switch overlap may have ended; the step below reads every
+                // other large call timer.
+                Step::ForwardDue => self.refresh().await,
             };
+            if flow == Flow::Continue && call_step {
+                flow = self.forward_step().await;
+            }
         }
         // The session closes every link it holds as it stops; a dial still
         // in flight closes its link as its outcome is dropped.
         self.stop.cancel();
         if let Some(app) = self.app.upgrade() {
             app.screen_share_runtime.leave(self.share_key());
+            app.screen_share_runtime.set_voice_reserve(0, 0);
             let mut state = app.scoped_voice_links.state();
             if state.media.as_ref().map(|media| media.id) == Some(self.media) {
                 state.media = None;
@@ -1083,10 +1313,21 @@ impl LinkManager {
         let Some(local) = presence.local_participation() else {
             return Flow::Stop;
         };
-        let Some((local_speaks, desired)) = channel_peers(&app, &local) else {
+        let Some((local_speaks, channel)) = channel_peers(&app, &local) else {
             return Flow::Continue;
         };
         let blocked = blocks::blocked_accounts(&app);
+        let forwarders: BTreeSet<PeerKey> = presence
+            .call_members(local.room_id, local.channel_id)
+            .into_iter()
+            .filter(|member| member.forwarding)
+            .map(|member| (member.speaker.account_id, member.speaker.device_id))
+            .collect();
+        let streamers: BTreeSet<PeerKey> = presence
+            .streamers(local.room_id, local.channel_id)
+            .into_iter()
+            .collect();
+        let share_wants = app.screen_share_runtime.link_wants();
         drop(app);
 
         let relink = local.room_id != self.local.room_id
@@ -1094,12 +1335,35 @@ impl LinkManager {
             || local.join_id != self.local.join_id;
         if relink {
             // Another channel, or a new join: every link closes and the
-            // device links again there.
+            // device links again there, a mesh participant to begin with.
             let keys: Vec<PeerKey> = self.peers.keys().copied().collect();
             for key in keys {
                 self.drop_peer(key).await;
             }
+            self.call.reset();
+            self.share_links.clear();
         }
+        // In a large call a participant that forwards nobody links only to
+        // the forwarders once its home feeds it, and to whom a screen share
+        // needs now or needed within the linger.
+        let now = Instant::now();
+        let sharing = streamers.contains(&(local.account_id, local.device.device_id()));
+        for key in channel.keys() {
+            let peer = StreamPeer {
+                account_id: key.0,
+                device_id: key.1,
+            };
+            if sharing || streamers.contains(key) || share_wants.contains(&peer) {
+                self.share_links.insert(*key, now + SHARE_LINGER);
+            }
+        }
+        self.share_links
+            .retain(|key, until| now < *until && channel.contains_key(key));
+        let mut desired = channel.clone();
+        if !self.call.links_everyone(now) {
+            desired.retain(|key, _| forwarders.contains(key) || self.share_links.contains_key(key));
+        }
+        self.channel = channel;
         self.local = local;
         self.controls.set_server_muted(!local_speaks);
         if let Some(app) = self.app.upgrade() {
@@ -1116,7 +1380,7 @@ impl LinkManager {
             .filter(|(key, peer)| {
                 desired
                     .get(*key)
-                    .is_none_or(|(participation, _)| *participation != peer.participation)
+                    .is_none_or(|channel_peer| channel_peer.participation != peer.participation)
             })
             .map(|(key, _)| *key)
             .collect();
@@ -1124,13 +1388,13 @@ impl LinkManager {
             self.drop_peer(key).await;
         }
         let local_key = self.local_key();
-        for (key, (participation, heard)) in desired {
+        for (key, channel_peer) in desired {
             let peer = self
                 .peers
                 .entry(key)
-                .or_insert_with(|| Peer::new(participation, local_key < key));
+                .or_insert_with(|| Peer::new(channel_peer.participation, local_key < key));
             if let PeerState::Linked(linked) = &peer.state {
-                linked.heard.store(heard, Ordering::Release);
+                linked.heard.store(channel_peer.heard, Ordering::Release);
             }
         }
         Flow::Continue
@@ -1146,6 +1410,7 @@ impl LinkManager {
             self.detach_share(linked.share_serial);
             let _ = self.links.remove(linked.engine_link).await;
         }
+        self.call.forget_peer(key);
     }
 
     /// When the next dial falls due, while a dial may start.
@@ -1282,6 +1547,33 @@ impl LinkManager {
                 .is_some_and(|peer| peer.participation.join_id == hello.join_id)
     }
 
+    /// In a large call a participant this device does not link to may dial
+    /// it for a screen share: to watch its stream, or as a relaying viewer's
+    /// parent or child. Its link is taken, share-only, for [`SHARE_LINGER`],
+    /// longer once the share needs it.
+    fn adopt_share_link(&mut self, local: &VoiceLinkHello, hello: &VoiceLinkHello) -> bool {
+        let now = Instant::now();
+        let key = (hello.account_id, hello.device_id);
+        let this_call = local.room_id == self.local.room_id
+            && local.channel_id == self.local.channel_id
+            && local.join_id == self.local.join_id;
+        if !this_call || self.call.links_everyone(now) || self.peers.contains_key(&key) {
+            return false;
+        }
+        let Some(participation) = self
+            .channel
+            .get(&key)
+            .map(|peer| peer.participation)
+            .filter(|participation| participation.join_id == hello.join_id)
+        else {
+            return false;
+        };
+        self.share_links.insert(key, now + SHARE_LINGER);
+        let dials = self.local_key() < key;
+        self.peers.insert(key, Peer::new(participation, dials));
+        true
+    }
+
     /// Joins an open link, dialed or accepted, to the session: only a link
     /// from this device's current participation to a peer it links to now,
     /// and only one per peer device (see the module doc's "Authority").
@@ -1291,7 +1583,9 @@ impl LinkManager {
         if !self.wants(&local, &hello) {
             // The book may hold the peer's state since the last refresh.
             let flow = self.refresh().await;
-            if flow == Flow::Stop || !self.wants(&local, &hello) {
+            if flow == Flow::Stop
+                || !(self.wants(&local, &hello) || self.adopt_share_link(&local, &hello))
+            {
                 close_later(Arc::new(link), VoiceLinkCloseReason::DONE);
                 return flow;
             }
@@ -1359,6 +1653,7 @@ impl LinkManager {
             peer_heard: Arc::clone(&heard),
             ended: self.ended.clone(),
             stream_inbox,
+            forward_inbox: self.forward_inbox.clone(),
         };
         match self.links.add_space_link(setup).await {
             Ok(engine_link) => {
@@ -1404,6 +1699,7 @@ impl LinkManager {
         if let Some(PeerState::Linked(linked)) = self.peers.get(&key).map(|peer| &peer.state) {
             self.detach_share(linked.share_serial);
         }
+        self.call.forget_peer(key);
         self.retry(key, ScopedVoiceLinkRetry::Failed);
     }
 
@@ -1459,28 +1755,17 @@ impl LinkManager {
             .filter(|participant| participant.muted)
             .map(|participant| participant.account_id)
             .collect();
-        let linked: BTreeMap<VoiceLinkId, PeerKey> = self
-            .peers
-            .iter()
-            .filter_map(|(key, peer)| match &peer.state {
-                PeerState::Linked(linked) => Some((linked.engine_link, *key)),
-                _ => None,
-            })
-            .collect();
         let mut speakers = Vec::new();
         let mut first_stop: Option<Instant> = None;
         if let Some(stops) = speaking.local.filter(|_| !self.controls.is_muted()) {
             speakers.push(self.local_key());
             first_stop = Some(stops);
         }
-        for (link, stops) in speaking.links {
-            let Some(key) = linked.get(&link) else {
-                continue;
-            };
-            if self_muted.contains(&key.0) {
+        for (speaker, stops) in speaking.remote {
+            if self_muted.contains(&speaker.account_id) {
                 continue;
             }
-            speakers.push(*key);
+            speakers.push((speaker.account_id, speaker.device_id));
             first_stop = Some(first_stop.map_or(stops, |first| first.min(stops)));
         }
         speakers.sort_unstable();
@@ -1493,6 +1778,731 @@ impl LinkManager {
             publish_changed(&app.scoped_voice_links.speakers, speakers);
         }
         first_stop
+    }
+}
+
+/// This device's part in a large call (see the module doc's "Large calls").
+struct LargeCall {
+    /// The origin of the milliseconds the call's rules count in.
+    started: Instant,
+    mode: ModeTracker,
+    election: ForwarderElection,
+    /// This device claims to forward, as its voice state says.
+    claimed: bool,
+    /// The capacity step its voice state reports, and when it last changed.
+    capacity: u8,
+    capacity_changed_at: Option<Instant>,
+    /// When a staggered claim falls due.
+    claim_at: Option<Instant>,
+    /// The forwarder this device takes its audio from, or asks to.
+    home: Option<Home>,
+    /// Forwarders that refused this device as full, and ones to pass over
+    /// for now (a stall, a timeout, a move for struggling).
+    full: BTreeSet<PeerKey>,
+    avoid: BTreeSet<PeerKey>,
+    /// A home fed this device once in this call: it never leaves for want
+    /// of room.
+    ever_attached: bool,
+    /// Who takes its audio from this device, by attachment generation.
+    listeners: BTreeMap<PeerKey, u64>,
+    /// While this device retires, until when it goes on feeding them.
+    retiring_until: Option<Instant>,
+    /// In a mesh again, when the old home is let go at the latest.
+    mesh_detach_at: Option<Instant>,
+    reconnecting: bool,
+    struggling_until: Option<Instant>,
+    /// Where the voice session's word about the call goes.
+    events: mpsc::UnboundedSender<ForwardEvent>,
+    /// The plan the voice session holds, `None` for a mesh.
+    plan: Option<PlanKey>,
+    /// Each participant device's signing key, as its manifest names it.
+    signing_keys: BTreeMap<(PeerKey, u32), Ed25519PublicKey>,
+}
+
+/// One forward attachment of this device's.
+struct Home {
+    peer: PeerKey,
+    generation: u64,
+    sent_at: Instant,
+    /// When the forwarder accepted.
+    attached_at: Option<Instant>,
+}
+
+/// What the voice session's plan holds, to send it only when it changes.
+type PlanKey = (
+    bool,
+    BTreeMap<VoiceLinkId, LinkRole>,
+    BTreeMap<VoiceJoinId, Directed>,
+);
+
+impl LargeCall {
+    fn new(capacity: u8, events: mpsc::UnboundedSender<ForwardEvent>) -> Self {
+        Self {
+            started: Instant::now(),
+            mode: ModeTracker::new(),
+            election: ForwarderElection::default(),
+            claimed: false,
+            capacity,
+            capacity_changed_at: None,
+            claim_at: None,
+            home: None,
+            full: BTreeSet::new(),
+            avoid: BTreeSet::new(),
+            ever_attached: false,
+            listeners: BTreeMap::new(),
+            retiring_until: None,
+            mesh_detach_at: None,
+            reconnecting: false,
+            struggling_until: None,
+            events,
+            plan: None,
+            signing_keys: BTreeMap::new(),
+        }
+    }
+
+    /// A new participation starts as a mesh participant: nothing of the
+    /// last one's call carries over but the capacity it reports.
+    fn reset(&mut self) {
+        *self = Self {
+            plan: self.plan.take(),
+            ..Self::new(self.capacity, self.events.clone())
+        };
+    }
+
+    fn clock_ms(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Whether this device forwards now, a retiring one included.
+    const fn forwards(&self) -> bool {
+        self.claimed || self.retiring_until.is_some()
+    }
+
+    /// Whether this device links to every participant: in a mesh, while it
+    /// forwards, and until its home has fed it for [`SWITCH_OVERLAP`].
+    fn links_everyone(&self, now: Instant) -> bool {
+        self.mode.mode() == CallMode::Mesh
+            || self.forwards()
+            || self
+                .home
+                .as_ref()
+                .and_then(|home| home.attached_at)
+                .is_none_or(|attached_at| now < attached_at + SWITCH_OVERLAP)
+    }
+
+    /// The link to `peer` went away: it is no listener and no home any more.
+    fn forget_peer(&mut self, peer: PeerKey) {
+        self.listeners.remove(&peer);
+        if self.home.as_ref().is_some_and(|home| home.peer == peer) {
+            self.home = None;
+            self.reconnecting = self.ever_attached;
+        }
+    }
+
+    /// When the soonest large call timer falls due.
+    fn next_due(&self) -> Option<Instant> {
+        let pending_attach = self
+            .home
+            .as_ref()
+            .map(|home| match home.attached_at {
+                None => home.sent_at + ATTACH_TIMEOUT,
+                Some(attached_at) => attached_at + SWITCH_OVERLAP,
+            })
+            .filter(|due| *due > Instant::now());
+        [
+            self.claim_at,
+            pending_attach,
+            self.retiring_until,
+            self.mesh_detach_at,
+            self.struggling_until,
+            self.capacity_changed_at
+                .map(|at| at + CAPACITY_REPUBLISH)
+                .filter(|due| *due > Instant::now()),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    fn notice(&self, now: Instant) -> Option<ScopedVoiceCallNotice> {
+        if self.reconnecting {
+            Some(ScopedVoiceCallNotice::Reconnecting)
+        } else if self.struggling_until.is_some_and(|until| now < until) {
+            Some(ScopedVoiceCallNotice::Struggling)
+        } else {
+            None
+        }
+    }
+}
+
+/// A random nonzero attachment generation.
+fn attachment_generation() -> u64 {
+    random_below(u64::MAX).max(1)
+}
+
+/// `key` as a speaker.
+const fn speaker_of(key: PeerKey) -> VoiceSpeaker {
+    VoiceSpeaker {
+        account_id: key.0,
+        device_id: key.1,
+    }
+}
+
+impl LinkManager {
+    fn local_speaker(&self) -> VoiceSpeaker {
+        speaker_of(self.local_key())
+    }
+
+    /// The open link to `peer`, if any.
+    fn link_of(&self, peer: PeerKey) -> Option<Arc<VoiceLink>> {
+        match &self.peers.get(&peer)?.state {
+            PeerState::Linked(linked) => Some(Arc::clone(&linked.link)),
+            _ => None,
+        }
+    }
+
+    /// Sends `control` to `peer` when a link to it stands; whether it went.
+    async fn send_forward(&self, peer: PeerKey, control: ForwardControl) -> bool {
+        let Some(link) = self.link_of(peer) else {
+            return false;
+        };
+        match link.send_forward_control(control).await {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::debug!(?error, "scoped voice links: a forward control did not go");
+                false
+            }
+        }
+    }
+
+    /// One step of the large call (see the module doc's "Large calls"):
+    /// its mode, this device's claim and capacity, its home, and the plan
+    /// the voice session holds.
+    async fn forward_step(&mut self) -> Flow {
+        let now = Instant::now();
+        let linked_everyone = self.call.links_everyone(now);
+        let Some(app) = self.app.upgrade() else {
+            return Flow::Stop;
+        };
+        let presence = app.scoped_room_runtime.voice_presence();
+        let members = presence.call_members(self.local.room_id, self.local.channel_id);
+        let deafened: BTreeSet<AccountId> = presence
+            .participants(self.local.room_id, self.local.channel_id)
+            .into_iter()
+            .filter(|participant| participant.deafened)
+            .map(|participant| participant.account_id)
+            .collect();
+        let clock_ms = self.call.clock_ms();
+        let own = self.local_speaker();
+        let mode = self.call.mode.update(&members, clock_ms);
+        if over_the_cap(own, &members) {
+            drop(app);
+            return self.leave_full(ScopedVoiceCallFull::Participants);
+        }
+        if self.call.retiring_until.is_some_and(|until| now >= until) {
+            self.call.retiring_until = None;
+            self.call.listeners.clear();
+        }
+        if self.call.struggling_until.is_some_and(|until| now >= until) {
+            self.call.struggling_until = None;
+        }
+        let mut publish = false;
+        let mut retired = false;
+        match self.call.election.step(own, &members, mode, clock_ms) {
+            ClaimStep::Claim => {
+                self.call.claimed = true;
+                self.call.claim_at = None;
+                publish = true;
+            }
+            ClaimStep::ClaimAt(at_ms) => {
+                self.call.claim_at = Some(self.call.started + Duration::from_millis(at_ms));
+            }
+            ClaimStep::Retire => {
+                self.call.claimed = false;
+                self.call.claim_at = None;
+                publish = true;
+                retired = true;
+                self.call.retiring_until =
+                    (!self.call.listeners.is_empty()).then_some(now + RETIRE_LINGER);
+            }
+            ClaimStep::Hold => self.call.claim_at = None,
+        }
+        let forwarder_count = members.iter().filter(|member| member.forwarding).count();
+        let capacity = local_capacity(&app, forwarder_count.max(2));
+        let may_change = self
+            .call
+            .capacity_changed_at
+            .is_none_or(|at| now >= at + CAPACITY_REPUBLISH);
+        if capacity != self.call.capacity && may_change {
+            self.call.capacity = capacity;
+            self.call.capacity_changed_at = Some(now);
+            publish = true;
+        }
+        if publish && let Some(now_ms) = presence_now_ms() {
+            let set = presence.set_forwarding(&app, self.call.capacity, self.call.claimed, now_ms);
+            if let Err(error) = set {
+                tracing::debug!(
+                    ?error,
+                    "scoped voice links: forwarding did not reach presence"
+                );
+            }
+        }
+        drop(app);
+        if retired {
+            let listeners: Vec<(PeerKey, u64)> = self
+                .call
+                .listeners
+                .iter()
+                .map(|(peer, generation)| (*peer, *generation))
+                .collect();
+            for (peer, generation) in listeners {
+                self.send_forward(
+                    peer,
+                    ForwardControl::Detach {
+                        generation,
+                        reason: ForwardDetachReason::RETIRING,
+                    },
+                )
+                .await;
+            }
+        }
+
+        let forwarders: BTreeSet<PeerKey> = members
+            .iter()
+            .filter(|member| member.forwarding && member.speaker != own)
+            .map(|member| (member.speaker.account_id, member.speaker.device_id))
+            .collect();
+        if mode == CallMode::Forwarders && !self.call.forwards() {
+            self.call.mesh_detach_at = None;
+            if let Some(flow) = self.ensure_home(&forwarders, now).await {
+                return flow;
+            }
+        } else if self.call.home.is_some() {
+            // A mesh again, or this device forwards: the home goes once the
+            // mesh links stand, or after the overlap.
+            let detach_at = *self.call.mesh_detach_at.get_or_insert(now + SWITCH_OVERLAP);
+            let all_linked = self
+                .peers
+                .values()
+                .all(|peer| matches!(peer.state, PeerState::Linked(_)));
+            if self.call.forwards() || all_linked || now >= detach_at {
+                self.detach_home(ForwardDetachReason::LEAVING).await;
+            }
+        }
+        if self.call.home.is_none() {
+            self.call.mesh_detach_at = None;
+        }
+        self.send_plan(mode, &forwarders, &deafened).await;
+        self.publish_call(mode, now);
+        self.reserve_upload(mode, forwarders.len());
+        if self.call.links_everyone(now) != linked_everyone {
+            return self.refresh().await;
+        }
+        Flow::Continue
+    }
+
+    /// Keeps a home in forwarder mode: gives up one that stopped forwarding
+    /// or did not answer, and asks the forwarder the link reaches best.
+    /// `Some` when this device leaves, refused by every forwarder as a new
+    /// joiner.
+    async fn ensure_home(&mut self, forwarders: &BTreeSet<PeerKey>, now: Instant) -> Option<Flow> {
+        if let Some(home) = &self.call.home {
+            let peer = home.peer;
+            let timed_out = home.attached_at.is_none() && now >= home.sent_at + ATTACH_TIMEOUT;
+            if timed_out {
+                self.call.avoid.insert(peer);
+            }
+            if timed_out || !forwarders.contains(&peer) {
+                self.call.home = None;
+                self.call.reconnecting = self.call.ever_attached;
+            }
+        }
+        if self.call.home.is_some() {
+            return None;
+        }
+        self.call.full.retain(|peer| forwarders.contains(peer));
+        let linked: Vec<(PeerKey, Arc<VoiceLink>)> = forwarders
+            .iter()
+            .filter_map(|peer| Some((*peer, self.link_of(*peer)?)))
+            .collect();
+        let candidates: Vec<HomeCandidate> = linked
+            .iter()
+            .filter(|(peer, _)| !self.call.full.contains(peer) && !self.call.avoid.contains(peer))
+            .map(|(peer, link)| {
+                let stats = link.stats();
+                HomeCandidate {
+                    forwarder: speaker_of(*peer),
+                    rtt_ms: stats
+                        .rtt
+                        .map(|rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX)),
+                    relayed: stats.path == HubTransportPath::Relay,
+                }
+            })
+            .collect();
+        let Some(first) = home_order(&candidates).first().copied() else {
+            if !self.call.avoid.is_empty() {
+                // Every other way is spent: try the passed-over ones again.
+                self.call.avoid.clear();
+                return None;
+            }
+            let all_full = !forwarders.is_empty() && forwarders.is_subset(&self.call.full);
+            if all_full && !self.call.ever_attached {
+                return Some(self.leave_full(ScopedVoiceCallFull::Capacity));
+            }
+            if all_full {
+                self.call.full.clear();
+            }
+            return None;
+        };
+        let peer = (first.account_id, first.device_id);
+        let generation = attachment_generation();
+        let attach = ForwardControl::Attach {
+            generation,
+            ext: OpaqueExtensions::default(),
+        };
+        if self.send_forward(peer, attach).await {
+            self.call.home = Some(Home {
+                peer,
+                generation,
+                sent_at: now,
+                attached_at: None,
+            });
+        } else {
+            self.call.avoid.insert(peer);
+        }
+        None
+    }
+
+    /// Ends this device's attachment to its home, telling it `reason`.
+    async fn detach_home(&mut self, reason: ForwardDetachReason) {
+        if let Some(home) = self.call.home.take() {
+            let detach = ForwardControl::Detach {
+                generation: home.generation,
+                reason,
+            };
+            self.send_forward(home.peer, detach).await;
+        }
+        self.call.reconnecting = false;
+    }
+
+    /// Leaves the call, which could not take this device, and says why.
+    fn leave_full(&self, reason: ScopedVoiceCallFull) -> Flow {
+        let Some(app) = self.app.upgrade() else {
+            return Flow::Stop;
+        };
+        publish_changed(
+            &app.scoped_voice_links.call,
+            ScopedVoiceCallStatus {
+                notice: Some(ScopedVoiceCallNotice::Full(reason)),
+                ..ScopedVoiceCallStatus::default()
+            },
+        );
+        if let Err(error) = app.scoped_rooms().leave_voice() {
+            tracing::debug!(?error, "scoped voice links: leaving a full call failed");
+        }
+        Flow::Stop
+    }
+
+    /// Hands the voice session the call's plan when it changed: what each
+    /// open link is for, and whose voice may arrive in a bundle.
+    async fn send_plan(
+        &mut self,
+        mode: CallMode,
+        forwarders: &BTreeSet<PeerKey>,
+        deafened: &BTreeSet<AccountId>,
+    ) {
+        let forwarding = self.call.forwards();
+        if mode == CallMode::Mesh && !forwarding && self.call.home.is_none() {
+            if self.call.plan.take().is_some() {
+                let _ = self.links.set_forwarding(None).await;
+            }
+            return;
+        }
+        let home = self
+            .call
+            .home
+            .as_ref()
+            .filter(|home| home.attached_at.is_some())
+            .map(|home| home.peer);
+        let links_everyone = self.call.links_everyone(Instant::now());
+        let mut roles = BTreeMap::new();
+        for (key, peer) in &self.peers {
+            let PeerState::Linked(linked) = &peer.state else {
+                continue;
+            };
+            let role = if forwarders.contains(key) {
+                LinkRole::Forwarder {
+                    home: !forwarding && home == Some(*key),
+                }
+            } else if !forwarding && links_everyone {
+                continue;
+            } else if !forwarding {
+                LinkRole::ShareOnly
+            } else if self.call.listeners.contains_key(key) {
+                LinkRole::Listener {
+                    speaker: speaker_of(*key),
+                    deafened: deafened.contains(&key.0),
+                }
+            } else {
+                LinkRole::Passive
+            };
+            roles.insert(linked.engine_link, role);
+        }
+        let directory = self.directory();
+        let key = (forwarding, roles, directory);
+        if self.call.plan.as_ref() == Some(&key) {
+            return;
+        }
+        let (forwarding, roles, directory) = key.clone();
+        let plan = ForwardingPlan {
+            local: LocalSpeech {
+                device: Arc::clone(&self.local.device),
+                speaker: self.local_speaker(),
+                room_id: self.local.room_id,
+                channel_id: self.local.channel_id,
+                join_id: self.local.join_id,
+            },
+            forwarding,
+            roles,
+            directory,
+            events: self.call.events.clone(),
+        };
+        if self.links.set_forwarding(Some(plan)).await.is_ok() {
+            self.call.plan = Some(key);
+        }
+    }
+
+    /// Every other participant by its live join, with its device's key.
+    fn directory(&mut self) -> BTreeMap<VoiceJoinId, Directed> {
+        let Some(app) = self.app.upgrade() else {
+            return BTreeMap::new();
+        };
+        let held: BTreeSet<(PeerKey, u32)> = self
+            .channel
+            .iter()
+            .map(|(key, peer)| (*key, peer.participation.device_generation))
+            .collect();
+        self.call
+            .signing_keys
+            .retain(|device, _| held.contains(device));
+        let mut directory = BTreeMap::new();
+        for (key, peer) in &self.channel {
+            let participation = peer.participation;
+            let device = (*key, participation.device_generation);
+            let signing_key = match self.call.signing_keys.get(&device) {
+                Some(signing_key) => *signing_key,
+                None => {
+                    let Some(entry) = peer_device(
+                        &app,
+                        self.local.room_id,
+                        participation.account_id,
+                        participation.device_id,
+                        participation.device_generation,
+                    ) else {
+                        continue;
+                    };
+                    self.call
+                        .signing_keys
+                        .insert(device, entry.signing_public_key);
+                    entry.signing_public_key
+                }
+            };
+            directory.insert(
+                participation.join_id,
+                Directed {
+                    speaker: speaker_of(*key),
+                    signing_key,
+                    speaks: peer.speaks,
+                    heard: peer.heard,
+                },
+            );
+        }
+        directory
+    }
+
+    /// Shows how the call stands to [`ScopedRoomUseCases::voice_call_status`].
+    fn publish_call(&self, mode: CallMode, now: Instant) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let status = ScopedVoiceCallStatus {
+            forwarded: mode == CallMode::Forwarders,
+            relaying_for: if self.call.forwards() {
+                self.call.listeners.len()
+            } else {
+                0
+            },
+            notice: self.call.notice(now),
+        };
+        let state = app.scoped_voice_links.state();
+        if state
+            .media
+            .as_ref()
+            .is_some_and(|media| media.id == self.media)
+        {
+            publish_changed(&app.scoped_voice_links.call, status);
+        }
+    }
+
+    /// Tells the screen share what forwarding takes of the upload now, to
+    /// the `forwarders` other than this device; nothing in a mesh.
+    fn reserve_upload(&self, mode: CallMode, forwarders: usize) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let (upload_bps, relay_bps) = if self.call.forwards() {
+            let relayed = self
+                .call
+                .listeners
+                .keys()
+                .filter_map(|peer| self.link_of(*peer))
+                .filter(|listener| listener.path() == HubTransportPath::Relay)
+                .count();
+            voice_reserve(self.call.listeners.len(), relayed, forwarders)
+        } else if mode == CallMode::Forwarders {
+            voice_reserve(0, 0, forwarders)
+        } else {
+            (0, 0)
+        };
+        app.screen_share_runtime
+            .set_voice_reserve(upload_bps, relay_bps);
+    }
+
+    /// Whether this device has room for one more listener over `link`.
+    fn has_room(&self, link: &VoiceLink) -> bool {
+        if self.call.listeners.len() >= usize::from(self.call.capacity) {
+            return false;
+        }
+        if link.path() != HubTransportPath::Relay {
+            return true;
+        }
+        let relayed = self
+            .call
+            .listeners
+            .keys()
+            .filter_map(|peer| self.link_of(*peer))
+            .filter(|listener| listener.path() == HubTransportPath::Relay)
+            .count();
+        relayed < usize::from(relayed_slots())
+    }
+
+    /// A peer's forward attachment control.
+    async fn forward_inbound(&mut self, inbound: ForwardInbound) {
+        let Some(peer) = self.peer_linked_by(inbound.link) else {
+            return;
+        };
+        let now = Instant::now();
+        match inbound.control {
+            ForwardControl::Attach { generation, .. } => {
+                let serving = self.call.claimed && self.call.retiring_until.is_none();
+                let room = self.call.listeners.contains_key(&peer)
+                    || self.link_of(peer).is_some_and(|link| self.has_room(&link));
+                let answer = if !serving {
+                    ForwardControl::Refused {
+                        generation,
+                        reason: ForwardRefusal::NOT_FORWARDING,
+                    }
+                } else if room {
+                    self.call.listeners.insert(peer, generation);
+                    ForwardControl::Attached {
+                        generation,
+                        ext: OpaqueExtensions::default(),
+                    }
+                } else {
+                    ForwardControl::Refused {
+                        generation,
+                        reason: ForwardRefusal::FULL,
+                    }
+                };
+                self.send_forward(peer, answer).await;
+            }
+            ForwardControl::Attached { generation, .. } => {
+                if let Some(home) = self.call.home.as_mut()
+                    && home.peer == peer
+                    && home.generation == generation
+                {
+                    home.attached_at = Some(now);
+                    self.call.ever_attached = true;
+                    self.call.reconnecting = false;
+                    self.call.full.clear();
+                    self.call.avoid.clear();
+                }
+            }
+            ForwardControl::Refused { generation, reason } => {
+                let ours = self
+                    .call
+                    .home
+                    .as_ref()
+                    .is_some_and(|home| home.peer == peer && home.generation == generation);
+                if ours {
+                    self.call.home = None;
+                    if reason == ForwardRefusal::FULL {
+                        self.call.full.insert(peer);
+                    } else {
+                        self.call.avoid.insert(peer);
+                    }
+                }
+            }
+            ForwardControl::Detach { generation, reason } => {
+                if self.call.listeners.get(&peer) == Some(&generation) {
+                    self.call.listeners.remove(&peer);
+                }
+                if self
+                    .call
+                    .home
+                    .as_ref()
+                    .is_some_and(|home| home.peer == peer)
+                {
+                    self.call.home = None;
+                    self.call.reconnecting = self.call.ever_attached;
+                    if reason == ForwardDetachReason::REBALANCE {
+                        self.call.struggling_until = Some(now + STRUGGLING_SHOWN);
+                        self.call.avoid.insert(peer);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The voice session's word about the call.
+    async fn forward_event(&mut self, event: ForwardEvent) {
+        match event {
+            ForwardEvent::HomeStalled { link } => {
+                let Some(peer) = self.peer_linked_by(link) else {
+                    return;
+                };
+                if self
+                    .call
+                    .home
+                    .as_ref()
+                    .is_some_and(|home| home.peer == peer)
+                {
+                    self.call.home = None;
+                    self.call.reconnecting = true;
+                    self.call.avoid.insert(peer);
+                }
+            }
+            ForwardEvent::ListenerStruggling { link } => {
+                let Some(peer) = self.peer_linked_by(link) else {
+                    return;
+                };
+                if let Some(generation) = self.call.listeners.remove(&peer) {
+                    let detach = ForwardControl::Detach {
+                        generation,
+                        reason: ForwardDetachReason::REBALANCE,
+                    };
+                    self.send_forward(peer, detach).await;
+                }
+            }
+            ForwardEvent::AnotherRoute => {
+                let Some(peer) = self.call.home.as_ref().map(|home| home.peer) else {
+                    return;
+                };
+                self.detach_home(ForwardDetachReason::REBALANCE).await;
+                self.call.avoid.insert(peer);
+                self.call.reconnecting = true;
+            }
+        }
     }
 }
 

@@ -18,18 +18,15 @@ use hub_core::{
     device_sync::{AutomergeSyncMessage, SyncOpen},
     document::SyncDocumentDescriptor,
     domain::{
-        AccountOperationBody, AccountOperationPayload, OperationCausalParents, PacketActivity,
+        AccountOperationBody, AccountOperationPayload, ContactRequested, OperationCausalParents,
     },
     governance::{
         DocumentIdBody, GovernanceRefs, OperationIdBody, ScopeIdBody, SignedOp, SignedOpUnsigned,
         derive_operation_id, derive_scope_id,
     },
-    ids::{
-        AccountId, DeliveryId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId, PacketId,
-    },
+    ids::{AccountId, FriendRequestId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId},
     wire::{
-        AccountOperationKind, ActivityDirection, ContentType, DeviceOperationKind, DocumentKind,
-        Ed25519Signature, PacketKind, WireVersion,
+        AccountOperationKind, DeviceOperationKind, DocumentKind, Ed25519Signature, WireVersion,
     },
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
@@ -472,7 +469,7 @@ fn automerge_sync_limits_history_growth() {
 }
 
 #[test]
-fn note_partition_evidence_and_activity_rebuild_one_cross_document_source_chain() {
+fn note_partition_evidence_and_retired_activity_rebuild_one_cross_document_source_chain() {
     let dir_a = tempfile::tempdir().unwrap();
     let dir_b = tempfile::tempdir().unwrap();
     let fixture = fixture(dir_a.path(), dir_b.path());
@@ -494,7 +491,7 @@ fn note_partition_evidence_and_activity_rebuild_one_cross_document_source_chain(
             DocumentLimits::production(),
         )
         .unwrap();
-    let activity_operation = activity_operation(
+    let activity_operation = retired_activity_operation(
         &fixture.device_b,
         &activity,
         fixture.manifest_id,
@@ -554,19 +551,18 @@ fn note_partition_evidence_and_activity_rebuild_one_cross_document_source_chain(
         .iter()
         .find(|source| source.device_id() == fixture.device_b.device_id())
         .unwrap();
+    // The retired activity operation still links the chain, and folds into nothing.
     assert_eq!(source_b.accepted().len(), 2);
-    assert_eq!(rebuilt.account.snapshot().id_body.activity.len(), 1);
-    assert_eq!(
-        rebuilt.account.snapshot().id_body.activity.as_slice()[0]
-            .activity
-            .byte_count,
-        42
-    );
     assert!(rebuilt.account.snapshot().id_body.profile.is_none());
-    assert!(rebuilt.account.domain().rejected.iter().any(|rejected| {
-        rejected.operation_id == note_operation.unsigned.operation_id
-            && rejected.reason == DomainOperationRejectionReason::InvalidPayload
-    }));
+    for operation_id in [
+        note_operation.unsigned.operation_id,
+        activity_operation.unsigned.operation_id,
+    ] {
+        assert!(rebuilt.account.domain().rejected.iter().any(|rejected| {
+            rejected.operation_id == operation_id
+                && rejected.reason == DomainOperationRejectionReason::InvalidPayload
+        }));
+    }
 }
 
 #[test]
@@ -1435,32 +1431,28 @@ fn opaque_operation(
         .unwrap()
 }
 
-fn activity_operation(
+fn retired_activity_operation(
     device: &DeviceKeyBundle,
     descriptor: &AccountDocumentDescriptor,
     manifest_id: ManifestId,
     source_seq: u64,
     previous_operation_id: OperationId,
 ) -> SignedOp {
-    let activity = PacketActivity {
+    let body = ContactRequested {
         version: WireVersion::new(),
-        direction: ActivityDirection::SENT,
+        request_id: FriendRequestId::from_bytes([45; 16]),
         peer_account: AccountId::from_bytes([44; 32]),
-        delivery_id: DeliveryId::from_bytes([45; 16]),
-        packet_id: PacketId::from_bytes([46; 32]),
-        delivery_revision: 1,
-        packet_kind: PacketKind::GENERIC,
-        content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
-        byte_count: 42,
         ext: Default::default(),
     };
-    let payload = AccountOperationPayload {
+    let mut payload = encode_canonical_body(&AccountOperationPayload {
         version: WireVersion::new(),
-        operation_kind: AccountOperationKind::ACTIVITY_PACKET,
+        operation_kind: AccountOperationKind::CONTACT_REQUESTED,
         causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),
-        operation_body: AccountOperationBody::new(encode_canonical_body(&activity).unwrap())
-            .unwrap(),
-    };
+        operation_body: AccountOperationBody::new(encode_canonical_body(&body).unwrap()).unwrap(),
+    })
+    .unwrap();
+    // Kind 10, the retired signed packet activity.
+    payload[1] = 10;
     let id_body = OperationIdBody {
         version: WireVersion::new(),
         account_id: descriptor.account_id,
@@ -1474,7 +1466,7 @@ fn activity_operation(
         created_at_ms: 1_782_864_000_000 + source_seq,
         carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
         schema_version: 1,
-        payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
+        payload: BoundedBytes::new(payload).unwrap(),
     };
     device
         .sign_operation(SignedOpUnsigned {

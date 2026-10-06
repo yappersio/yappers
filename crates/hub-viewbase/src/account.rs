@@ -169,8 +169,6 @@ pub fn build_account_view(
         profile: base.id_body.profile.clone(),
         contacts: ContactViews::new(contacts)?,
         space_directory: base.id_body.space_directory.clone(),
-        activity_retention: base.id_body.activity_retention.clone(),
-        activity: base.id_body.activity.clone(),
     };
     let snapshot = AccountViewSnapshot {
         version: WireVersion::new(),

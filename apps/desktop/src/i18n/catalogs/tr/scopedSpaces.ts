@@ -552,6 +552,12 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Bu Space'in kelime filtresi o mesajı engelliyor. Kelimeleri değiştirip tekrar gönder.";
       case "scoped_change_too_large":
         return "Bu değişiklik şimdilik çok fazla üyeyi etkiliyor. Bir güncellemeden sonra yapılabilecek.";
+      case "scoped_voice_call_full":
+        return "Bu görüşme dolu (75 kişi).";
+      case "scoped_voice_call_full_capacity":
+        return "Bu görüşme dolu: üyelerin bağlantıları daha fazla kişiyi taşıyamıyor.";
+      case "scoped_voice_call_needs_update":
+        return "Daha fazla kişinin katılabilmesi için bu görüşmedeki birinin Yappers'ı güncellemesi gerekiyor.";
       case "scoped_internal":
         return "Bu cihazda bir şeyler ters gitti.";
       case "call_not_ended":

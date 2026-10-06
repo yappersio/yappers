@@ -11,8 +11,8 @@ use hub_core::{
     wire::{ContactState, ContentType, PacketKind, PayloadClass},
 };
 use hub_crypto::{
-    DeviceKeyBundle, EntropySource, PacketMetadata, SealedOutboxPayload, encrypt_packet_with_nonce,
-    open_outbox_payload, seal_outbox_payload,
+    DeviceKeyBundle, EntropySource, PacketMetadata, SealedOutboxPayload,
+    encrypt_packet_for_devices, open_outbox_payload, seal_outbox_payload,
 };
 use hub_store::{MESSAGE_ARCHIVE_CONTENT_TYPE, OutboxDelivery, SenderSelector};
 
@@ -87,6 +87,12 @@ impl<'app> FriendPacketAuthoring<'app> {
             local_account,
             peer_account,
         )?;
+        let recipients = crate::delivery_retry::recipient_devices::served_devices(
+            self.app,
+            local_account,
+            peer_account,
+            &peer_manifest,
+        );
         let sender = SenderSelector {
             account_id: local_account,
             device_id: device.device_id(),
@@ -102,10 +108,11 @@ impl<'app> FriendPacketAuthoring<'app> {
                     | DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE
             );
         let build = |allocation: hub_store::OutboxAllocation, entropy: &mut E| {
-            let envelope = encrypt_packet_with_nonce(
+            let envelope = encrypt_packet_for_devices(
                 device,
                 &local.manifest,
                 &peer_manifest,
+                &recipients,
                 PacketMetadata {
                     delivery_id: allocation.delivery_id,
                     delivery_revision: allocation.delivery_revision,
@@ -233,6 +240,12 @@ impl<'app> FriendPacketAuthoring<'app> {
         if envelope.recipient_manifest_id == peer_manifest.manifest_id {
             return Ok(None);
         }
+        let recipients = crate::delivery_retry::recipient_devices::served_devices(
+            self.app,
+            local_account,
+            envelope.to_account,
+            &peer_manifest,
+        );
 
         let source = self
             .app
@@ -251,10 +264,11 @@ impl<'app> FriendPacketAuthoring<'app> {
             local.manifest.id_body.governance_heads.as_slice(),
             entropy,
             |allocation, entropy| {
-                encrypt_packet_with_nonce(
+                encrypt_packet_for_devices(
                     &device,
                     &local.manifest,
                     &peer_manifest,
+                    &recipients,
                     PacketMetadata {
                         delivery_id: allocation.delivery_id,
                         delivery_revision: allocation.delivery_revision,

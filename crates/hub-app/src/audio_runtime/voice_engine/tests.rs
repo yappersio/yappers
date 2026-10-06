@@ -391,7 +391,7 @@ fn deafen_plays_nothing_while_receivers_drain_and_sending_follows_mute() {
 }
 
 #[test]
-fn session_holds_99_peer_links_and_one_gateway() {
+fn session_holds_74_peer_links_and_one_gateway() {
     let mut engine = engine();
     for index in 0..MAX_VOICE_PEER_LINKS as u8 {
         engine
@@ -479,14 +479,14 @@ fn only_a_packet_continuing_the_one_before_is_voiced() {
 }
 
 #[test]
-fn one_encode_is_sealed_once_for_each_of_99_links() {
-    let mut links = sealed_links(99);
+fn one_encode_is_sealed_once_for_each_of_74_links() {
+    let mut links = sealed_links(74);
     let mut engine = engine_with(&links, plain_processing());
 
     let outgoing = engine
         .encode_capture(&tone(440), timestamp(0), false)
         .unwrap();
-    assert_eq!(outgoing.len(), 99);
+    assert_eq!(outgoing.len(), 74);
     let payload = &outgoing[0].1.payload;
     for (link, frame) in &outgoing {
         assert_eq!(frame.sequence, 1);
@@ -696,13 +696,13 @@ fn a_retune_reaches_the_capture_chain_once_and_holds_back_what_is_too_quiet() {
     assert!(engine.last_capture().unwrap().open);
 }
 
-/// Run with `cargo test -p hub-app --release fan_out_to_99_links -- --ignored --nocapture`.
+/// Run with `cargo test -p hub-app --release fan_out_to_74_links -- --ignored --nocapture`.
 #[test]
 #[ignore = "benchmark: measures and prints the per-frame fan-out cost"]
-fn fan_out_to_99_links_fits_the_frame_budget() {
+fn fan_out_to_74_links_fits_the_frame_budget() {
     const FRAMES: u32 = 500;
     let budget = Duration::from_millis(u64::from(hub_audio::FRAME_DURATION_MS));
-    let mut links = sealed_links(99);
+    let mut links = sealed_links(74);
     let mut engine = engine_with(&links, VoiceProcessingConfig::default());
     let speech = tone(440);
 
@@ -728,11 +728,11 @@ fn fan_out_to_99_links_fits_the_frame_budget() {
 
     let average = total / FRAMES;
     println!(
-        "fan-out to 99 links: {encoded_frames} frames encoded once and sealed {sealed_frames} \
+        "fan-out to 74 links: {encoded_frames} frames encoded once and sealed {sealed_frames} \
          times, average {average:?} and worst {worst:?} per 20 ms frame"
     );
     assert!(encoded_frames > 0);
-    assert_eq!(sealed_frames, 99 * encoded_frames);
+    assert_eq!(sealed_frames, 74 * encoded_frames);
     assert!(
         average < budget,
         "fan-out average {average:?} exceeds the {budget:?} frame budget"
@@ -895,4 +895,63 @@ fn per_person_volume_follows_the_speaker_not_the_link() {
             "both devices of the muted person are silent: {muted}"
         );
     }
+}
+
+/// P-VOICE-FORWARDERS: a speaker that only a forwarder's link carries plays
+/// from it, and leaves once nothing of it came for ten seconds; the
+/// forwarder, the link's own peer, stays with its link.
+#[test]
+fn a_forwarded_speaker_plays_from_its_forwarder_and_leaves_when_idle() {
+    let forwarder = VoiceLinkId::new(1);
+    let mut engine = engine();
+    engine
+        .add_link(forwarder, VoiceLinkKind::Peer, binding(9), speaker(9))
+        .unwrap();
+    let mut remote = Remote::new(1);
+    let mut heard = 0.0;
+    for tick in 0..30_u64 {
+        engine
+            .ingest_forwarded(forwarder, speaker(1), remote.frame(tick), timestamp(tick))
+            .unwrap();
+        if let Some(mix) = engine.playout(None).unwrap().filter(|_| tick >= 10) {
+            heard += tone_amplitude(&mix, 350);
+        }
+    }
+    assert!(heard > 10_000.0, "the forwarded speaker plays: {heard}");
+    assert!(engine.has_speaker(speaker(1)));
+    for _ in 0..FORWARDED_IDLE_TICKS {
+        engine.playout(None).unwrap();
+    }
+    assert!(!engine.has_speaker(speaker(1)), "idle, it left");
+    assert!(engine.has_speaker(speaker(9)), "the link's own peer stays");
+
+    // One forgotten on purpose leaves at once; a link's peer never does.
+    engine
+        .ingest_forwarded(forwarder, speaker(2), remote.frame(30), timestamp(30))
+        .unwrap();
+    engine.forget_forwarded(speaker(2));
+    engine.forget_forwarded(speaker(9));
+    assert!(!engine.has_speaker(speaker(2)));
+    assert!(engine.has_speaker(speaker(9)));
+}
+
+#[test]
+fn the_last_encoded_frame_is_kept_for_signing_and_cleared_when_none_was() {
+    let mut engine = engine();
+    engine
+        .encode_capture(&tone(440), timestamp(0), false)
+        .unwrap();
+    let first = engine.last_encoded().cloned().expect("a tone encodes");
+    assert_eq!(first.sequence, 1);
+    assert!(!first.voiced);
+    assert!(first.level < 20, "a loud tone: {}", first.level);
+    engine
+        .encode_capture(&tone(440), timestamp(1), false)
+        .unwrap();
+    assert!(engine.last_encoded().is_some_and(|own| own.voiced));
+    engine.set_muted(true);
+    engine
+        .encode_capture(&tone(440), timestamp(2), false)
+        .unwrap();
+    assert_eq!(engine.last_encoded(), None);
 }

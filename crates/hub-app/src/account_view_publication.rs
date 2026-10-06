@@ -100,25 +100,11 @@ impl HubApp {
                 )?);
         }
         let projected_peer = authority.projected_peer_governance_evidence();
-        let mut evidence = self
+        let evidence = self
             .store()
             .account_views()
-            .load_checkpoint_candidate(local_account)?;
-        if evidence.activity_withheld() {
-            // Installing the projected contact writes activity-retention Ready,
-            // which admits the activity documents this evidence withheld:
-            // establish Ready with a rebuilt publication and read them first.
-            let rebuilt = prepare_account_view_from_evidence(evidence, false, None)?;
-            self.store()
-                .account_views()
-                .publish_rebuilt_checkpoint(&rebuilt.evidence, &rebuilt.checkpoint)
-                .map_err(hub_store::PreparedAcceptedArtifactIngressError::from)?;
-            evidence = self
-                .store()
-                .account_views()
-                .load_checkpoint_candidate(local_account)?;
-        }
-        let evidence = evidence.with_projected_peer_governance(projected_peer)?;
+            .load_checkpoint_candidate(local_account)?
+            .with_projected_peer_governance(projected_peer)?;
         let prepared = prepare_account_view_from_evidence(evidence, false, None)?;
         let PreparedAccountViewPublication {
             evidence,
@@ -206,11 +192,7 @@ impl HubApp {
         Ok(self.publish_rebuilt_account_view(prepared)?.base)
     }
 
-    /// Publishes a rebuilt checkpoint and returns the preparation that is
-    /// current afterwards. Evidence read while activity-retention Ready was
-    /// missing withholds the activity documents, and the publication writes
-    /// Ready, so that checkpoint is stale once committed: the view is then
-    /// prepared and published once more over the documents Ready admits.
+    /// Publishes a rebuilt checkpoint and returns its preparation.
     fn publish_rebuilt_account_view(
         &self,
         prepared: PreparedAccountViewPublication,
@@ -218,16 +200,8 @@ impl HubApp {
         self.store()
             .account_views()
             .publish_rebuilt_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
-        if !prepared.evidence.activity_withheld() {
-            self.remember_profile_banner(&prepared.base);
-            return Ok(prepared);
-        }
-        let current = self.prepare_rebuilt_account_view(prepared.evidence.account_id())?;
-        self.store()
-            .account_views()
-            .publish_rebuilt_checkpoint(&current.evidence, &current.checkpoint)?;
-        self.remember_profile_banner(&current.base);
-        Ok(current)
+        self.remember_profile_banner(&prepared.base);
+        Ok(prepared)
     }
 
     fn remember_profile_banner(&self, reduction: &hub_viewbase::AccountReduction) {
@@ -282,46 +256,6 @@ impl HubApp {
             .map(|(_, banner)| banner.clone())
     }
 
-    pub(crate) fn prepare_activity_retention_admission(
-        &self,
-        account_id: AccountId,
-    ) -> Result<hub_store::PreparedActivityRetentionAdmission, RebuildAccountViewError> {
-        let prepared = self.prepare_rebuilt_account_view(account_id)?;
-        Ok(self
-            .store()
-            .account_views()
-            .prepare_activity_retention_admission(&prepared.evidence, &prepared.checkpoint)?)
-    }
-
-    pub(crate) fn rebuild_account_view_with_activity_admission(
-        &self,
-        admission: &hub_store::PreparedActivityRetentionAdmission,
-    ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
-        let evidence = self
-            .store()
-            .account_views()
-            .load_checkpoint_candidate_with_activity_admission(admission)
-            .map_err(AccountViewPublicationError::from)?;
-        let prepared = prepare_account_view_from_evidence(evidence, false, None)?;
-        let checkpoint = prepared.checkpoint.checkpoint().clone();
-        self.store()
-            .account_views()
-            .publish_rebuilt_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
-        Ok(checkpoint)
-    }
-
-    pub(crate) fn rebuild_account_reduction_with_activity_admission(
-        &self,
-        admission: &hub_store::PreparedActivityRetentionAdmission,
-    ) -> Result<hub_viewbase::AccountReduction, RebuildAccountViewError> {
-        let evidence = self
-            .store()
-            .account_views()
-            .load_checkpoint_candidate_with_activity_admission(admission)
-            .map_err(AccountViewPublicationError::from)?;
-        Ok(prepare_account_view_from_evidence(evidence, false, None)?.base)
-    }
-
     pub fn complete_pairing_catch_up(
         &self,
         session_id: hub_core::ids::PairingSessionId,
@@ -348,17 +282,6 @@ impl HubApp {
         session_id: hub_core::ids::PairingSessionId,
         prepared: PreparedAccountViewPublication,
     ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
-        // The ready transition writes activity-retention Ready, which admits
-        // the activity documents this evidence withheld: establish Ready with
-        // a rebuilt publication first so the ready checkpoint covers them.
-        let prepared = if prepared.evidence.activity_withheld() {
-            self.store()
-                .account_views()
-                .publish_rebuilt_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
-            self.prepare_rebuilt_account_view(prepared.evidence.account_id())?
-        } else {
-            prepared
-        };
         let checkpoint = prepared.checkpoint.checkpoint().clone();
         self.store()
             .account_views()
@@ -1228,99 +1151,6 @@ pub enum RebuildAccountViewError {
 impl From<AccountViewPublicationError> for RebuildAccountViewError {
     fn from(error: AccountViewPublicationError) -> Self {
         Self::Prepare(Box::new(error))
-    }
-}
-
-#[cfg(test)]
-mod activity_admission_tests {
-    use super::*;
-    use crate::{InitialVaultProtector, ProfileAvatarUpdate, ProfileBannerUpdate, ProfileUpdate};
-    use hub_core::domain::ProfileDisplayName;
-    use hub_core::wire::DocumentKind;
-
-    #[test]
-    fn activity_admission_preparation_has_no_durable_effect() {
-        let directory = tempfile::tempdir().unwrap();
-        let app = HubApp::open(Some(directory.path())).unwrap();
-        app.create_account(InitialVaultProtector::WindowsUser)
-            .unwrap();
-        let account = app.store().local_identity().unwrap().unwrap().account_id();
-        let device = app.unlock_local_device_windows().unwrap();
-        app.profile_authoring()
-            .set(
-                device.signing_device(),
-                ProfileUpdate {
-                    display_name: ProfileDisplayName::new("activity admission".to_owned()).unwrap(),
-                    about: None,
-                    status: None,
-                    avatar: ProfileAvatarUpdate::Keep,
-                    banner: ProfileBannerUpdate::Keep,
-                },
-                1,
-            )
-            .unwrap();
-        device.lock();
-        let entry = app
-            .store()
-            .documents()
-            .catalog_entries(account)
-            .unwrap()
-            .into_iter()
-            .find(|entry| {
-                entry
-                    .descriptor
-                    .account
-                    .as_ref()
-                    .is_some_and(|body| body.document_kind == DocumentKind::ACCOUNT_CORE)
-            })
-            .unwrap();
-        let descriptor =
-            hub_store::DocumentDescriptor::new(account, entry.descriptor.account.unwrap()).unwrap();
-        let snapshot = app
-            .store()
-            .documents()
-            .get(account, descriptor.document_id)
-            .unwrap()
-            .unwrap();
-        app.store()
-            .documents()
-            .compare_and_replace(
-                &descriptor,
-                Some(snapshot.revision),
-                &snapshot.heads,
-                &snapshot.bytes,
-            )
-            .unwrap();
-        assert!(
-            app.store()
-                .account_views()
-                .load_current_checkpoint(account)
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            app.store()
-                .activity_retention()
-                .ready(account)
-                .unwrap()
-                .is_none()
-        );
-        let admission = app.prepare_activity_retention_admission(account).unwrap();
-        assert_eq!(admission.account_id(), account);
-        assert!(
-            app.store()
-                .account_views()
-                .load_current_checkpoint(account)
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            app.store()
-                .activity_retention()
-                .ready(account)
-                .unwrap()
-                .is_none()
-        );
     }
 }
 

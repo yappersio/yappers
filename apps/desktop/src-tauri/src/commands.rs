@@ -1729,6 +1729,9 @@ mod tests {
             ScopedErrorKind::ReplyTargetOutsideChannel.code(),
             ScopedErrorKind::WordFilterBlocked.code(),
             ScopedErrorKind::ChangeTooLarge.code(),
+            ScopedErrorKind::VoiceCallFull.code(),
+            ScopedErrorKind::VoiceCallFullCapacity.code(),
+            ScopedErrorKind::VoiceCallNeedsUpdate.code(),
             ScopedErrorKind::Internal.code(),
         ];
         for code in codes {

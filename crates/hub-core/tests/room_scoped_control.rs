@@ -1436,6 +1436,7 @@ fn channel_access_controls_reject_zero_selectors_and_noncanonical_payloads() {
         version: WireVersion::new(),
         kind: RoomScopedControlKind::CHANNEL_ACCESS_GRANTED,
         body: BoundedBytes::new(trailing).unwrap(),
+        ext: Default::default(),
     };
     assert!(encode_canonical_body(&wrapper).is_err());
 }
@@ -2751,6 +2752,7 @@ fn channel_created_rejects_unknown_channel_type_codes() {
         version: WireVersion::new(),
         kind: RoomScopedControlKind::CHANNEL_CREATED,
         body: BoundedBytes::new(unknown).unwrap(),
+        ext: Default::default(),
     };
     assert!(matches!(
         wrapper.decode(),
