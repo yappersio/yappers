@@ -1181,3 +1181,145 @@ async fn a_member_s_photo_is_named_by_hash_and_served_to_members_only() {
         .await
         .expect("close the joiner's blobs");
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_pending_profile_photo_is_advertised_by_a_real_session_without_a_revision_change() {
+    let owner = TestAccount::create("al6-pending-owner", "Owner").await;
+    let member = TestAccount::create("al6-pending-member", "Member").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+    let owner_id = owner.account_id();
+    let image = photo(37);
+    owner.set_profile("Owner", ProfileAvatarUpdate::Set(image.clone()), 3_000);
+    owner
+        .app
+        .scoped_rooms()
+        .announce_member_profile(&owner.device);
+    let reference = owner
+        .app
+        .profile_avatar_reference(owner_id)
+        .expect("read the signed photo reference")
+        .expect("the profile names a photo");
+    let before = owner
+        .app
+        .rebuild_account_view(owner_id)
+        .expect("rebuild owner view")
+        .snapshot
+        .id_body
+        .profile
+        .expect("owner profile");
+    let canonical_before = postcard::to_allocvec(&before).expect("encode frozen profile view");
+    let account_hex = blake3::Hash::from(*owner_id.as_bytes())
+        .to_hex()
+        .to_string();
+    let hash_hex = blake3::Hash::from(*reference.hash.as_bytes())
+        .to_hex()
+        .to_string();
+    let photo_path = owner
+        .app
+        .data_dir()
+        .join("profile-photos")
+        .join(account_hex)
+        .join(hash_hex);
+    let owned_root = std::fs::canonicalize(owner._dir.path()).expect("resolve owned test root");
+    let canonical_photo = std::fs::canonicalize(&photo_path).expect("resolve owned photo fixture");
+    assert!(
+        canonical_photo.starts_with(&owned_root),
+        "move only this owned test fixture"
+    );
+    let retained_path = photo_path.with_extension("retained-test-photo");
+    std::fs::rename(&photo_path, &retained_path)
+        .expect("retain photo outside the active hash path");
+    assert!(matches!(
+        owner.app.profile_avatar(owner_id),
+        Err(crate::ProfileAvatarError::PhotoPending)
+    ));
+    let (_, mark) = member_profiles::member_name(&owner.app, room_id, owner_id, owner_id)
+        .expect("a pending photo still has a member profile");
+    assert!(mark.has_avatar);
+    assert_eq!(mark.profile_revision, before.revision);
+
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (112, 113)).await;
+    peer.start(member_profiles(
+        room_id,
+        vec![signed_card(
+            &member,
+            room_id,
+            member.profile_revision(),
+            "Member",
+        )],
+    ))
+    .await;
+    let carried_card = |kind: &RoomScopedFrameKind| {
+        let RoomScopedFrameKind::MemberProfiles { cards, .. } = kind else {
+            return None;
+        };
+        cards
+            .as_slice()
+            .iter()
+            .find(|card| card.unsigned.account_id == owner_id)
+            .cloned()
+    };
+    let advertised = peer
+        .next_frame(LIVE_BOUND, carried_card)
+        .await
+        .expect("the live session advertises its owner despite missing photo bytes");
+    let named = MemberPhoto {
+        hash: reference.hash,
+        bytes: u32::try_from(reference.bytes).expect("bounded photo length"),
+    };
+    assert_eq!(advertised.unsigned.ext.photo, Some(named));
+    assert_eq!(advertised.unsigned.profile_revision, before.revision);
+    let authority = owner
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .expect("owner authority");
+    hub_crypto::verify_room_member_profile_card(&advertised, authority.current_manifest())
+        .expect("the actually carried member card has a valid signature");
+
+    // This is the same verified custody step used when the separately fetched blob arrives.
+    assert_eq!(
+        crate::profile_photo::store_photo(&owner.app, owner_id, &image)
+            .expect("keep the fetched photo"),
+        reference
+    );
+    assert!(
+        retained_path.exists(),
+        "the historical fixture photo was never deleted"
+    );
+    assert_eq!(
+        owner
+            .app
+            .profile_avatar(owner_id)
+            .expect("read hydrated photo"),
+        Some(image)
+    );
+    let after = owner
+        .app
+        .rebuild_account_view(owner_id)
+        .expect("rebuild hydrated owner view")
+        .snapshot
+        .id_body
+        .profile
+        .expect("owner profile after photo arrival");
+    assert_eq!(
+        postcard::to_allocvec(&after).expect("encode hydrated profile view"),
+        canonical_before
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    owner
+        .app
+        .scoped_rooms()
+        .announce_member_profile(&owner.device);
+    let hydrated = peer
+        .next_frame(LIVE_BOUND, carried_card)
+        .await
+        .expect("the live session advertises its hydrated photo without a rename");
+    assert_eq!(
+        hydrated.unsigned.profile_revision,
+        advertised.unsigned.profile_revision
+    );
+    assert_eq!(hydrated.unsigned.ext.photo, advertised.unsigned.ext.photo);
+    peer.stop().await;
+}

@@ -934,7 +934,15 @@ pub(super) fn member_name(
 ) -> Option<(String, PhotoMark)> {
     if account_id == local_account_id {
         let profile = local_profile(app, local_account_id)?;
-        let has_avatar = local_photo(app, local_account_id).is_some();
+        let reference = app
+            .profile_avatar_reference_for_operation(local_account_id, profile.operation_id)
+            .ok()
+            .flatten()?;
+        let has_avatar = reference.is_some()
+            || profile
+                .small_avatar
+                .as_ref()
+                .is_some_and(|avatar| inspect_small_avatar(avatar.as_slice()).is_ok());
         return Some((
             profile.display_name.as_str().to_owned(),
             PhotoMark {
@@ -1014,7 +1022,24 @@ fn local_card(
     let now_ms = presence_now_ms()?;
     let account_id = app.scoped_room_runtime.local_account_id(app.store()).ok()?;
     let profile = local_profile(app, account_id)?;
-    let photo = local_photo(app, account_id).map(|(_, photo)| photo);
+    // Advertise the signed reference even while this sibling is fetching its bytes. A missing
+    // local blob must not announce a transient photo removal at the same profile revision.
+    let photo = match app
+        .profile_avatar_reference_for_operation(account_id, profile.operation_id)
+        .ok()
+        .flatten()
+    {
+        Some(Some(reference)) => Some(MemberPhoto {
+            hash: reference.hash,
+            bytes: u32::try_from(reference.bytes).ok()?,
+        }),
+        Some(None) => profile
+            .small_avatar
+            .as_ref()
+            .filter(|avatar| inspect_small_avatar(avatar.as_slice()).is_ok())
+            .and_then(|avatar| MemberPhoto::of(avatar.as_slice())),
+        None => return None,
+    };
     let authority = app.scoped_rooms().local_account_authority(room_id).ok()?;
     let manifest = authority.current_manifest();
     let signed = device.sign_room_member_profile_card(RoomMemberProfileCardUnsigned {
@@ -1050,9 +1075,7 @@ fn local_card(
 /// The local account `account_id`'s photo, when its profile shows one that
 /// is a small avatar: its bytes and what a card names of it.
 fn local_photo(app: &HubApp, account_id: AccountId) -> Option<(ProfileSmallAvatar, MemberPhoto)> {
-    let avatar = local_profile(app, account_id)?
-        .small_avatar
-        .filter(|avatar| inspect_small_avatar(avatar.as_slice()).is_ok())?;
+    let avatar = app.profile_avatar(account_id).ok().flatten()?;
     let photo = MemberPhoto::of(avatar.as_slice())?;
     Some((avatar, photo))
 }

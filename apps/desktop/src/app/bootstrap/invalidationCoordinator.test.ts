@@ -52,6 +52,9 @@ function harness() {
     },
   };
   const targets: ScopedInvalidationTargets = {
+    photo(owner) {
+      calls.push(`photo:${owner}`);
+    },
     conversation(account, peer, revision) {
       calls.push(`conversation:${account}:${peer}:${revision}`);
     },
@@ -104,6 +107,16 @@ function harness() {
 }
 
 describe("invalidation coordinator", () => {
+  it("refreshes only the named photo, coalesces duplicates and ignores a different account session", async () => {
+    const test = harness();
+    await test.coordinator.start();
+    test.emit(event(3, [{ kind: "profilePhoto", accountId: "peer-a" }]));
+    test.emit(event(4, [{ kind: "profilePhoto", accountId: "peer-a" }]));
+    test.emit(event(5, [{ kind: "profilePhoto", accountId: "peer-b" }], { accountId: "other" }));
+    test.flush();
+    expect(test.calls).toEqual(["photo:peer-a"]);
+    expect(test.snapshotInvalidations).toEqual([]);
+  });
   it("owns the listener before snapshot startup and cleans it up", async () => {
     const test = harness();
     await test.coordinator.start();

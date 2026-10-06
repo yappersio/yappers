@@ -63,6 +63,9 @@ impl fmt::Display for Scopes<'_> {
             }
             match scope {
                 StateInvalidationScope::AccountProjection => formatter.write_str("account")?,
+                StateInvalidationScope::ProfilePhoto { account_id } => {
+                    write!(formatter, "photo:{}", Short(account_id.as_bytes()))?;
+                }
                 StateInvalidationScope::NetworkRoutes => formatter.write_str("routes")?,
                 StateInvalidationScope::Conversation { peer_account_id } => {
                     write!(

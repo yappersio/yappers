@@ -76,6 +76,10 @@ export interface ImageLoader<Args> {
   subscribe(id: string, listener: () => void): () => void;
   /** Drops every entry and revokes every URL (the account changed). */
   clear(): void;
+  /** Retries this subject after its bytes become available, even at the same version. */
+  invalidate(id: string): void;
+  /** Repairs missed availability events without reloading already-ready pictures. */
+  retryPending(): void;
   /** How many entries are cached. */
   size(): number;
 }
@@ -89,6 +93,7 @@ interface Entry<Args> {
   refs: number;
   /** Failed loads of the current version so far. */
   failures: number;
+  stale: boolean;
   /** Bumped by every load and by every drop: a finished load that is no longer current is ignored. */
   generation: number;
   /** The entry waits in the queue for a free slot. */
@@ -155,6 +160,7 @@ export function createImageLoader<Args>(
   }
 
   function enqueue(entry: Entry<Args>): void {
+    entry.stale = false;
     if (entry.retryTimer !== null) {
       timers.clear(entry.retryTimer);
       entry.retryTimer = null;
@@ -223,6 +229,7 @@ export function createImageLoader<Args>(
           args,
           refs: 0,
           failures: 0,
+          stale: false,
           generation: 0,
           pending: false,
           snapshot: IDLE_SNAPSHOT,
@@ -239,7 +246,7 @@ export function createImageLoader<Args>(
           entry.idleTimer = null;
         }
         entry.args = args;
-        if (entry.version !== version) {
+        if (entry.version !== version || entry.stale) {
           entry.version = version;
           entry.failures = 0;
           enqueue(entry);
@@ -277,6 +284,24 @@ export function createImageLoader<Args>(
     },
     clear() {
       for (const entry of [...entries.values()]) drop(entry);
+    },
+    invalidate(id) {
+      const entry = entries.get(id);
+      if (entry === undefined) return;
+      entry.failures = 0;
+      if (entry.refs > 0) enqueue(entry);
+      else {
+        entry.stale = true;
+        entry.generation += 1;
+      }
+    },
+    retryPending() {
+      for (const entry of entries.values()) {
+        if (entry.refs > 0 && (entry.snapshot.status === "failed" || entry.snapshot.status === "none")) {
+          entry.failures = 0;
+          enqueue(entry);
+        }
+      }
     },
     size: () => entries.size,
   };

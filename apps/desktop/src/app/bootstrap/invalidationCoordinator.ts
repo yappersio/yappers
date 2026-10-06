@@ -11,11 +11,13 @@ import {
   invalidateVisibleDeliveryProjections,
 } from "../../features/messages/deliveryProjector";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
+import { personPhotoLoader } from "../../state/photos/personPhotos";
 import type { SnapshotCoordinator } from "./snapshotCoordinator";
 
 type Unlisten = () => void;
 
 export interface ScopedInvalidationTargets {
+  photo?(accountId: string): void;
   conversation(
     accountId: string,
     peerAccountId: string,
@@ -221,6 +223,9 @@ function routeScope(
     case "account":
       dependencies.snapshot.invalidate(revision);
       break;
+    case "profilePhoto":
+      dependencies.targets.photo?.(scope.accountId);
+      break;
     case "conversation":
       if (accountId !== null) {
         dependencies.targets.conversation(
@@ -270,6 +275,8 @@ function scopeKey(scope: InvalidationScope): string {
       return scope.kind;
     case "conversation":
       return `${scope.kind}:${scope.peerAccountId}`;
+    case "profilePhoto":
+      return `${scope.kind}:${scope.accountId}`;
     case "delivery":
       return `${scope.kind}:${scope.peerAccountId}:${scope.deliveryId}`;
     case "space":
@@ -298,6 +305,9 @@ export function createDesktopInvalidationCoordinator(
     activeAccountId,
     schedule: (flush) => queueMicrotask(flush),
     targets: {
+      photo(accountId) {
+        personPhotoLoader.invalidate(accountId);
+      },
       conversation(accountId, peerAccountId, revision) {
         void conversationQueryAdapter.invalidateNewest(
           accountId,
@@ -320,6 +330,7 @@ export function createDesktopInvalidationCoordinator(
         invalidateVisibleDeliveryProjections(accountId, revision);
       },
       full(_accountId, revision) {
+        personPhotoLoader.retryPending();
         void activityQueryAdapter.invalidateRecent(revision);
         const cursor = activityStore.getState().page.cursor;
         void activityQueryAdapter.invalidatePage(cursor, revision);

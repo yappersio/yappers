@@ -13,7 +13,45 @@
 //! animation. It never decodes pixels; the webview that shows the picture
 //! does that.
 
-use crate::limits::{PROFILE_SMALL_AVATAR_BYTES, PROFILE_SMALL_AVATAR_MAX_DIMENSION};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    codec::CanonicalShapeError,
+    ids::CiphertextBlobHash,
+    limits::{PROFILE_SMALL_AVATAR_BYTES, PROFILE_SMALL_AVATAR_MAX_DIMENSION},
+};
+
+/// An immutable small avatar, named by the BLAKE3 hash of its image bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ProfileAvatarBlobRef {
+    pub hash: CiphertextBlobHash,
+    pub bytes: u64,
+}
+
+impl ProfileAvatarBlobRef {
+    #[must_use]
+    pub fn of(encoded: &[u8]) -> Option<Self> {
+        if encoded.is_empty() || encoded.len() > PROFILE_SMALL_AVATAR_BYTES {
+            return None;
+        }
+        Some(Self {
+            hash: CiphertextBlobHash::from_bytes(*blake3::hash(encoded).as_bytes()),
+            bytes: u64::try_from(encoded.len()).ok()?,
+        })
+    }
+
+    pub fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if self.hash.as_bytes().iter().all(|byte| *byte == 0)
+            || self.bytes == 0
+            || self.bytes > PROFILE_SMALL_AVATAR_BYTES as u64
+        {
+            return Err(CanonicalShapeError::new(
+                "invalid profile avatar blob reference",
+            ));
+        }
+        Ok(())
+    }
+}
 
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const JPEG_START: &[u8; 3] = b"\xff\xd8\xff";

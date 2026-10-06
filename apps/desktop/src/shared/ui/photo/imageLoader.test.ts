@@ -64,6 +64,30 @@ afterEach(() => {
 });
 
 describe("the image loader", () => {
+  it("reloads newly available bytes at the same revision and ignores the superseded load", async () => {
+    const { loader, pending, picture, settle } = rig();
+    loader.retain("ada", "1", "ada");
+    loader.invalidate("ada");
+    expect(pending).toHaveLength(2);
+    await settle(null);
+    expect(loader.snapshot("ada").status).toBe("loading");
+    await settle(picture("png"));
+    expect(loader.snapshot("ada")).toEqual({ status: "ready", url: "blob:1" });
+  });
+
+  it("retries exhausted pending photos without reloading ready subjects", async () => {
+    const { loader, pending, picture, settle } = rig({ ...OPTIONS, retryDelaysMs: [] });
+    loader.retain("ada", "1", "ada");
+    loader.retain("kenji", "1", "kenji");
+    await settle(new Error("photo pending"));
+    await settle(picture("png"));
+    loader.retryPending();
+    expect(pending.map((load) => load.args)).toEqual(["ada"]);
+    await settle(picture("webp"));
+    expect(loader.snapshot("ada").status).toBe("ready");
+    expect(loader.snapshot("kenji").url).toBe("blob:1");
+  });
+
   it("loads an entry once per version, however many places show it", async () => {
     const { loader, pending, created, picture, settle } = rig();
     const first = loader.retain("ada", "1", "ada");

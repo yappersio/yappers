@@ -72,6 +72,20 @@ impl<'app> ProfileSearchUseCases<'app> {
             .profile_banner(identity.account_id(), profile.operation_id)?
             .ok_or(ProfileSearchError::ProfileUnavailable)?;
         let manifest = checkpoint.snapshot.id_body.manifest;
+        let selected_reference = self
+            .app
+            .profile_avatar_reference_for_operation(identity.account_id(), profile.operation_id)?
+            .ok_or(ProfileSearchError::ProfileUnavailable)?;
+        let small_avatar_ref = match selected_reference {
+            Some(reference) => Some(reference),
+            None => profile
+                .small_avatar
+                .as_ref()
+                .map(|avatar| {
+                    crate::profile_photo::store_photo(self.app, identity.account_id(), avatar)
+                })
+                .transpose()?,
+        };
         let unsigned = ProfileCardUnsigned {
             version: WireVersion::new(),
             account_id: identity.account_id(),
@@ -84,10 +98,11 @@ impl<'app> ProfileSearchUseCases<'app> {
             display_name: profile.display_name,
             about: profile.about,
             status: profile.status,
-            small_avatar: profile.small_avatar,
+            small_avatar: None,
             issued_at_ms: now_ms,
             ext: ProfileCardExt {
                 banner,
+                small_avatar_ref,
                 ..ProfileCardExt::default()
             },
         };
@@ -151,15 +166,14 @@ impl<'app> ProfileSearchUseCases<'app> {
     ) -> Result<Vec<KnownProfile>, ProfileSearchError> {
         require_local_identity(self.app, local_account)?;
         let visible_accounts = current_visible_profile_accounts(self.app, local_account)?;
-        Ok(self
-            .app
+        self.app
             .store()
             .profile_cache()
             .search(local_account, query, limit)?
             .into_iter()
             .filter(|snapshot| visible_accounts.contains(&snapshot.card().unsigned.account_id))
-            .map(known_profile)
-            .collect())
+            .map(|snapshot| known_profile(self.app, snapshot))
+            .collect()
     }
 }
 
@@ -251,9 +265,22 @@ fn validate_manifest(
         .ok_or(ProfileSearchError::ManifestNotValidated)
 }
 
-fn known_profile(snapshot: ProfileCacheSnapshot) -> KnownProfile {
+fn known_profile(
+    app: &HubApp,
+    snapshot: ProfileCacheSnapshot,
+) -> Result<KnownProfile, ProfileSearchError> {
     let card = snapshot.card();
-    KnownProfile {
+    let small_avatar = card
+        .unsigned
+        .ext
+        .small_avatar_ref
+        .and_then(|reference| {
+            crate::profile_photo::read_photo(app, card.unsigned.account_id, &reference)
+                .ok()
+                .flatten()
+        })
+        .or_else(|| card.unsigned.small_avatar.clone());
+    Ok(KnownProfile {
         account_id: card.unsigned.account_id,
         display_name: card.unsigned.display_name.as_str().to_owned(),
         about: card
@@ -266,11 +293,7 @@ fn known_profile(snapshot: ProfileCacheSnapshot) -> KnownProfile {
             .status
             .as_ref()
             .map(|value| value.as_str().to_owned()),
-        small_avatar: card
-            .unsigned
-            .small_avatar
-            .as_ref()
-            .map(|value| value.as_slice().to_vec()),
+        small_avatar: small_avatar.map(|value| value.as_slice().to_vec()),
         banner: card
             .unsigned
             .ext
@@ -279,7 +302,7 @@ fn known_profile(snapshot: ProfileCacheSnapshot) -> KnownProfile {
             .map(|key| key.as_str().to_owned()),
         profile_revision: card.unsigned.profile_revision,
         cached_at_ms: snapshot.cached_at_ms(),
-    }
+    })
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -300,6 +323,10 @@ pub enum ProfileSearchError {
     Crypto(#[from] hub_crypto::CryptoError),
     #[error(transparent)]
     ProfileCache(#[from] hub_store::ProfileCacheStoreError),
+    #[error(transparent)]
+    Avatar(#[from] crate::ProfileAvatarError),
+    #[error(transparent)]
+    Photo(#[from] crate::profile_photo::ProfilePhotoError),
     #[error("local identity is unavailable")]
     LocalIdentityUnavailable,
     #[error("local identity does not match the requested account/device")]

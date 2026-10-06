@@ -132,6 +132,7 @@ pub enum AccountNetworkChildRuntime {
     AccountRecoveryDiscovery,
     ScopedRoomSessions,
     ProfilePublication,
+    ProfilePhotos,
     AccountSync,
     RoutePublication,
     ManifestRefresh,
@@ -151,6 +152,7 @@ impl AccountNetworkChildRuntime {
             Self::AccountRecoveryDiscovery => "account_recovery_discovery",
             Self::ScopedRoomSessions => "scoped_room_sessions",
             Self::ProfilePublication => "profile_publication",
+            Self::ProfilePhotos => "profile_photos",
             Self::AccountSync => "account_sync",
             Self::RoutePublication => "route_publication",
             Self::ManifestRefresh => "manifest_refresh",
@@ -301,6 +303,7 @@ pub struct AccountNetworkRuntime {
     scoped_room_sessions: ScopedRoomSessionRuntime,
     /// Plan slice S47a: sends the local profile to contacts and Spaces.
     profile_publication: ProfilePublicationRuntime,
+    profile_photos: crate::profile_photo::ProfilePhotoRuntime,
     relationship_publication: RelationshipPublicationRuntime,
     inbox_processing: InboxProcessingRuntime,
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
@@ -523,6 +526,13 @@ impl AccountNetworkRuntime {
         // P-FORWARD-COMPAT D9: what an older build parked runs again once.
         crate::parked_replay::replay_parked_unknown(&app, &server.signing_device());
         let relay_fallback = start_relay_route(server.endpoint(), mode, &config);
+        let profile_photos = crate::profile_photo::ProfilePhotoRuntime::spawn(
+            Arc::clone(&app),
+            server.endpoint().clone(),
+            server.identity().account_id(),
+            server.signing_device(),
+            content.as_ref().map(|content| content.blobs.clone()),
+        );
         Ok(Self {
             app,
             mode,
@@ -540,6 +550,7 @@ impl AccountNetworkRuntime {
             route_publication: backgrounds.route_publication,
             scoped_room_sessions: backgrounds.scoped_room_sessions,
             profile_publication: backgrounds.profile_publication,
+            profile_photos,
             inbox_processing,
             recovery_discovery: backgrounds.recovery_discovery,
             relationship_publication,
@@ -1269,6 +1280,7 @@ impl AccountNetworkRuntime {
             route_publication,
             scoped_room_sessions,
             profile_publication,
+            profile_photos,
             relationship_publication,
             inbox_processing,
             recovery_discovery,
@@ -1280,6 +1292,11 @@ impl AccountNetworkRuntime {
             ..
         } = self;
         let mut first_failed = None;
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::ProfilePhotos,
+            profile_photos.shutdown().await.is_err(),
+        );
         observe_child_shutdown(
             &mut first_failed,
             AccountNetworkChildRuntime::ProfilePublication,

@@ -12,6 +12,9 @@ pub(crate) const STATE_INVALIDATION_BROADCAST_CAPACITY: usize = 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum StateInvalidationScope {
     AccountProjection,
+    ProfilePhoto {
+        account_id: AccountId,
+    },
     NetworkRoutes,
     Conversation {
         peer_account_id: AccountId,

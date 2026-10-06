@@ -300,12 +300,73 @@ async fn a_profile_change_reaches_the_friend() {
     );
 }
 
-/// Test round 1, T9: a profile photo rides the profile card to the friend,
+/// Test round 1, T9: a profile card names the photo its friend fetches,
 /// who reads it (`HubApp::profile_avatar`) as the owner does its own; a new
 /// photo replaces it, and a removal leaves the friend none.
 #[tokio::test]
 async fn a_profile_photo_reaches_the_friend_and_so_do_its_changes() {
     let Friends { alice, bob } = friends().await;
+    // Match the runtime's optional blob protocol on the fixture's actual authorized endpoints.
+    let alice_endpoint = hub_net::EndpointConfig::new(
+        hub_net::IrohSecretKey::from_bytes(&[20; 32]),
+        hub_net::EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let bob_endpoint = hub_net::EndpointConfig::new(
+        hub_net::IrohSecretKey::from_bytes(&[50; 32]),
+        hub_net::EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let alice_router = hub_net::HubRouterBuilder::new(alice_endpoint.clone())
+        .accept_raw(
+            crate::profile_photo::PROFILE_PHOTO_ALPN,
+            crate::profile_photo::ProfilePhotoHandler::new(
+                Arc::clone(&alice.app),
+                alice.account_id,
+                alice
+                    .app
+                    .store()
+                    .local_identity()
+                    .unwrap()
+                    .unwrap()
+                    .iroh_endpoint_id(),
+            ),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    // The old fixture's synthetic cards deliberately carry no mutable route hints. A real
+    // authenticated request gives Iroh the peer's direct address without copying any photo.
+    let connection = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        bob_endpoint.connect(
+            alice_endpoint.addr(),
+            crate::profile_photo::PROFILE_PHOTO_ALPN,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let (mut send, mut receive) = connection.open_bi().await.unwrap();
+    let mut request = Vec::new();
+    request.extend_from_slice(alice.account_id.as_bytes());
+    request.extend_from_slice(bob.account_id.as_bytes());
+    request.extend_from_slice(&[0x7b; 32]);
+    request.extend_from_slice(&1_u64.to_le_bytes());
+    send.write_all(&request).await.unwrap();
+    send.finish().unwrap();
+    assert_eq!(receive.read_to_end(1).await.unwrap(), vec![0]);
+    let photo_recovery = crate::profile_photo::ProfilePhotoRuntime::spawn(
+        Arc::clone(&bob.app),
+        bob_endpoint.clone(),
+        bob.account_id,
+        Arc::clone(&bob.device),
+        None,
+    );
     let first = publish(&alice, 2_000);
     deliver(&alice, &bob, &first[0]);
     assert_eq!(bob.app.profile_avatar(alice.account_id).unwrap(), None);
@@ -325,6 +386,16 @@ async fn a_profile_photo_reaches_the_friend_and_so_do_its_changes() {
         let pictured = publish(&alice, at_ms + 100);
         assert_eq!(pictured.len(), 1);
         deliver(&alice, &bob, &pictured[0]);
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if bob.app.profile_avatar(alice.account_id).ok().flatten() == Some(photo(marker)) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the recipient recovers the photo its signed friend card names");
         assert_eq!(
             bob.app.profile_avatar(alice.account_id).unwrap(),
             Some(photo(marker))
@@ -342,6 +413,9 @@ async fn a_profile_photo_reaches_the_friend_and_so_do_its_changes() {
         contact_name(&bob, alice.account_id).as_deref(),
         Some("Alice")
     );
+    photo_recovery.shutdown().await.unwrap();
+    alice_router.shutdown().await.unwrap();
+    bob_endpoint.close().await;
 }
 
 /// Plan slice S47a: a blocked contact is sent no card of a new profile, its

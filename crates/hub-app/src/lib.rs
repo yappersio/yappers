@@ -84,6 +84,7 @@ mod parked_replay;
 mod peer_governance;
 mod profile_authoring;
 mod profile_avatar;
+mod profile_photo;
 mod profile_publication;
 mod queued_friend_control;
 mod rebuild;
@@ -377,6 +378,7 @@ pub use profile_authoring::{
     ProfileUpdate, ProfileWrite, ProfileWriteOutcome,
 };
 pub use profile_avatar::ProfileAvatarError;
+pub use profile_photo::{ProfilePhotoError, fetch_profile_photo};
 pub use profile_publication::{
     ProfilePublication, ProfilePublicationError, ProfilePublicationReport,
 };
@@ -603,6 +605,15 @@ pub struct HubApp {
     /// C25: per account, its last published view's profile operation and that profile's banner
     /// ([`Self::profile_banner`]).
     profile_banners: Mutex<account_view_publication::ProfileBanners>,
+    profile_avatar_refs: Mutex<
+        BTreeMap<
+            hub_core::ids::AccountId,
+            (
+                hub_core::ids::OperationId,
+                Option<hub_core::profile_avatar::ProfileAvatarBlobRef>,
+            ),
+        >,
+    >,
     /// R-SYNC-3: the targets peer-governance summaries name, by closure.
     summary_targets: device_catalog::SummaryTargetCache,
     /// Plan slice FF1: the short codes this device shares, read from disk
@@ -705,6 +716,7 @@ impl HubApp {
             screen_share_runtime: audio_runtime::ScreenShareRuntime::default(),
             account_view_refreshes: Mutex::new(BTreeMap::new()),
             profile_banners: Mutex::new(BTreeMap::new()),
+            profile_avatar_refs: Mutex::new(BTreeMap::new()),
             summary_targets: device_catalog::SummaryTargetCache::default(),
             short_codes: short_codes::ShortCodeState::default(),
             app_password: app_password::AppPasswordState::default(),
@@ -803,6 +815,15 @@ impl HubApp {
         let _ = self
             .publish_state_invalidation(account_id, [StateInvalidationScope::AccountProjection]);
         self.notify_legacy_account_state_changed(account_id);
+    }
+
+    pub(crate) fn notify_profile_photo_ready(&self, owner: hub_core::ids::AccountId) {
+        if let Ok(Some(identity)) = self.store.local_identity() {
+            let _ = self.publish_state_invalidation(
+                identity.account_id(),
+                [StateInvalidationScope::ProfilePhoto { account_id: owner }],
+            );
+        }
     }
 
     pub(crate) fn notify_legacy_account_state_changed(&self, account_id: hub_core::ids::AccountId) {

@@ -4,6 +4,7 @@ export const STATE_CHANGED_EVENT = "app-state-changed";
 
 export type InvalidationScope =
   | { kind: "account" }
+  | { kind: "profilePhoto"; accountId: string }
   | { kind: "conversation"; peerAccountId: string }
   | { kind: "activity" }
   | {

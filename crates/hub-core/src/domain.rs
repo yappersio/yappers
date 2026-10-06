@@ -8,7 +8,7 @@ use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
-        decode_canonical_body, private,
+        decode_canonical_body, extensions, private,
     },
     ids::{
         AccountId, DeviceId, FriendRequestId, IrohEndpointId, OperationId, RoomId, RoomOperationId,
@@ -20,6 +20,7 @@ use crate::{
         SIGNED_OP_DOMAIN_PAYLOAD_BYTES, SMALL_EXTENSION_BYTES, SPACE_DIRECTORY_BOOTSTRAP_HINTS,
         SPACE_DIRECTORY_JOINED_BYTES, SPACE_DIRECTORY_LEFT_BYTES,
     },
+    profile_avatar::ProfileAvatarBlobRef,
     wire::{AccountOperationKind, SpaceDirectoryLeftReason, WireVersion},
 };
 
@@ -92,6 +93,13 @@ pub struct AccountOperationPayload {
     pub operation_body: AccountOperationBody,
 }
 
+extensions! {
+    pub struct ProfileSetExt {
+        /// The photo's immutable blob reference; old readers ignore this optional field.
+        2 => small_avatar_ref: ProfileAvatarBlobRef,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileSet {
     pub version: WireVersion,
@@ -104,7 +112,7 @@ pub struct ProfileSet {
     /// `None` shows the default banner. A frozen tail field (P-FORWARD-COMPAT D5): always
     /// encoded, and read as `None` from a body stored before it.
     pub banner: Option<ProfileBannerKey>,
-    pub ext: OpaqueExtensions,
+    pub ext: ProfileSetExt,
 }
 
 /// The reducer verifies that `peer_account` differs from the owning account.
@@ -350,6 +358,9 @@ impl CanonicalBody for ProfileSet {
         }
         if let Some(banner) = &self.banner {
             banner.validate_shape()?;
+        }
+        if let Some(reference) = &self.ext.small_avatar_ref {
+            reference.validate_shape()?;
         }
         Ok(())
     }

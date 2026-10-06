@@ -7,6 +7,7 @@ use crate::{
     domain::{ProfileBannerKey, ProfileDisplayName, ProfileSmallAvatar, ProfileText},
     ids::{AccountId, DeviceId, ManifestId},
     limits::{PROFILE_CARD_BYTES, PROFILE_EXTENSION_BYTES},
+    profile_avatar::ProfileAvatarBlobRef,
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
 };
 
@@ -19,6 +20,8 @@ extensions! {
     pub struct ProfileCardExt {
         /// The backdrop the profile shows as its banner; `None` shows the default.
         2 => banner: ProfileBannerKey,
+        /// The immutable profile photo, fetched by authorized siblings and friends.
+        4 => small_avatar_ref: ProfileAvatarBlobRef,
     }
 }
 
@@ -65,6 +68,11 @@ impl ProfileCardUnsigned {
                 .validate_shape()
                 .map_err(|_| ProfileCardShapeError::InvalidBannerKey)?;
         }
+        if let Some(reference) = &self.ext.small_avatar_ref {
+            reference
+                .validate_shape()
+                .map_err(|_| ProfileCardShapeError::InvalidAvatarReference)?;
+        }
         Ok(())
     }
 }
@@ -85,6 +93,8 @@ pub enum ProfileCardShapeError {
     InvalidIssueTime,
     #[error("profile card banner key is invalid")]
     InvalidBannerKey,
+    #[error("profile card avatar reference is invalid")]
+    InvalidAvatarReference,
 }
 
 impl private::Sealed for ProfileCardUnsigned {}
