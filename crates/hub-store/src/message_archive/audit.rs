@@ -1,12 +1,17 @@
+//! The deferred archive audit (R-STORE-3): every table derived from the records must match
+//! them. It runs after open, never fails it, and a failure triggers the rebuild in
+//! `super::rebuild`.
+
 use std::collections::{BTreeMap, BTreeSet};
 
-use hub_core::ids::DeliveryId;
+use hub_core::ids::{AccountId, DeliveryId};
 use hub_crypto::LocalMessageDirection;
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 use crate::{StoreError, schema};
 
 use super::{
+    attachments::{decode_audience_row, is_backfill_key, load_backfill, reverse_row_audience_key},
     codec::{decode_conversation_usage, decode_history_cursor, decode_record},
     history::{LogSubject, load_log_meta},
     keys::{
@@ -16,18 +21,11 @@ use super::{
         decode_log_subject_key, decode_record_key, decode_sequence, delivery_index_key,
         is_log_row_key, record_key, timeline_key,
     },
-    model::{
-        ConversationUsage, MAX_MESSAGE_ARCHIVE_BYTES, MAX_MESSAGE_ARCHIVE_RECORDS,
-        MAX_MESSAGES_PER_CONVERSATION, MESSAGE_ARCHIVE_RETENTION_MS, MessageArchiveStoreError,
-    },
-    retention::load_global_usage_in_read,
+    model::{ArchivedMessageBody, ConversationUsage, MessageArchiveStoreError},
+    usage::load_global_usage_in_read,
 };
 
-pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
-    audit_inner(database).map_err(map_audit_error)
-}
-
-fn audit_inner(database: &redb::Database) -> Result<(), MessageArchiveStoreError> {
+pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStoreError> {
     let read = database.begin_read().map_err(StoreError::from)?;
     let global = load_global_usage_in_read(&read)?;
     let records = read
@@ -38,7 +36,9 @@ fn audit_inner(database: &redb::Database) -> Result<(), MessageArchiveStoreError
     let mut expected_timeline = BTreeMap::new();
     let mut expected_log_subjects = BTreeSet::new();
     let mut expected_deliveries = BTreeMap::new();
-    let mut sequence_times = Vec::new();
+    let mut expected_floors = BTreeMap::new();
+    let mut files = BTreeMap::new();
+    let mut newest_admission = 0;
     let mut sequences = BTreeSet::new();
     let mut total_records = 0_u64;
     let mut total_bytes = 0_u64;
@@ -62,11 +62,6 @@ fn audit_inner(database: &redb::Database) -> Result<(), MessageArchiveStoreError
                 .ok_or(MessageArchiveStoreError::Corrupt(
                     "archive byte count overflow",
                 ))?;
-        if total_records > MAX_MESSAGE_ARCHIVE_RECORDS || total_bytes > MAX_MESSAGE_ARCHIVE_BYTES {
-            return Err(MessageArchiveStoreError::Corrupt(
-                "archive hard quota is exceeded",
-            ));
-        }
         let conversation_key = conversation_key(account_id, message.peer_account_id);
         expected_conversations
             .entry(conversation_key)
@@ -104,47 +99,30 @@ fn audit_inner(database: &redb::Database) -> Result<(), MessageArchiveStoreError
                 "archive delivery id is duplicated",
             ));
         }
-        sequence_times.push((archive_seq, message.admitted_at_ms));
+        if message.direction == LocalMessageDirection::Outgoing {
+            let floor = expected_floors.entry(conversation_key).or_insert(0);
+            *floor = archive_seq.max(*floor);
+        }
+        if message.body == ArchivedMessageBody::Attachments {
+            files.insert(
+                delivery_index_key(account_id, message.delivery_id),
+                (message.peer_account_id, message.direction),
+            );
+        }
+        newest_admission = message.admitted_at_ms.max(newest_admission);
     }
     if global.records != total_records || global.bytes != total_bytes {
         return Err(MessageArchiveStoreError::Corrupt(
             "archive global usage does not match records",
         ));
     }
-    if global.next_seq == 0
-        || sequence_times
-            .iter()
-            .any(|(_, admitted)| *admitted > global.last_admitted_at_ms)
-    {
+    if global.next_seq == 0 || newest_admission > global.last_admitted_at_ms {
         return Err(MessageArchiveStoreError::Corrupt(
             "archive allocator metadata is invalid",
         ));
     }
-    sequence_times.sort_unstable_by_key(|entry| entry.0);
-    if sequence_times.windows(2).any(|pair| pair[0].1 > pair[1].1) {
-        return Err(MessageArchiveStoreError::Corrupt(
-            "archive admission clock is not monotonic",
-        ));
-    }
-    let cutoff = global
-        .last_admitted_at_ms
-        .saturating_sub(MESSAGE_ARCHIVE_RETENTION_MS);
-    if sequence_times
-        .iter()
-        .any(|(_, admitted)| *admitted < cutoff)
-    {
-        return Err(MessageArchiveStoreError::Corrupt(
-            "archive retention invariant is violated",
-        ));
-    }
-    if expected_conversations
-        .values()
-        .any(|usage| usage.records > MAX_MESSAGES_PER_CONVERSATION)
-    {
-        return Err(MessageArchiveStoreError::Corrupt(
-            "archive conversation quota is exceeded",
-        ));
-    }
+    audit_own_floors(&read, &expected_floors)?;
+    audit_attachments(&read, &files)?;
     audit_conversation_indexes(&read, &expected_conversation_indexes)?;
     audit_timeline(&read, &expected_timeline)?;
     audit_history_log(&read, &expected_log_subjects)?;
@@ -178,6 +156,82 @@ fn audit_conversation_indexes(
                 "archive conversation index mismatch",
             ));
         }
+    }
+    Ok(())
+}
+
+fn audit_own_floors(
+    read: &redb::ReadTransaction,
+    expected: &BTreeMap<[u8; CONVERSATION_KEY_BYTES], u64>,
+) -> Result<(), MessageArchiveStoreError> {
+    let table = read
+        .open_table(schema::MESSAGE_ARCHIVE_OWN_FLOORS)
+        .map_err(StoreError::from)?;
+    if table.len().map_err(StoreError::from)? != expected.len() as u64 {
+        return Err(MessageArchiveStoreError::Corrupt(
+            "archive own floor count mismatch",
+        ));
+    }
+    for row in table.iter().map_err(StoreError::from)? {
+        let (key, value) = row.map_err(StoreError::from)?;
+        let key_array: [u8; CONVERSATION_KEY_BYTES] = key
+            .value()
+            .try_into()
+            .map_err(|_| MessageArchiveStoreError::Corrupt("invalid own floor key"))?;
+        if expected.get(&key_array) != Some(&value.value()) {
+            return Err(MessageArchiveStoreError::Corrupt(
+                "archive own floor mismatch",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Every audience row names a DM with files the archive holds, with that DM's peer and
+/// direction, and has its reverse row; every reverse row has its audience row. Whether every
+/// such DM has its rows is not checked: the DMs a backfill has not opened yet have none.
+fn audit_attachments(
+    read: &redb::ReadTransaction,
+    files: &BTreeMap<[u8; DELIVERY_INDEX_KEY_BYTES], (AccountId, LocalMessageDirection)>,
+) -> Result<(), MessageArchiveStoreError> {
+    let table = read
+        .open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)
+        .map_err(StoreError::from)?;
+    load_backfill(&table)?;
+    let mut audience = BTreeSet::new();
+    let mut reverse = BTreeSet::new();
+    for row in table.iter().map_err(StoreError::from)? {
+        let (key, value) = row.map_err(StoreError::from)?;
+        if is_backfill_key(key.value()) {
+            continue;
+        }
+        if let Some(mirrored) = reverse_row_audience_key(key.value())? {
+            reverse.insert(mirrored);
+            continue;
+        }
+        let row_value = decode_audience_row(key.value(), value.value())?.ok_or(
+            MessageArchiveStoreError::Corrupt("archive file audience key is invalid"),
+        )?;
+        let file = files.get(&delivery_index_key(
+            row_value.account_id,
+            row_value.audience.delivery_id,
+        ));
+        if file
+            != Some(&(
+                row_value.audience.peer_account_id,
+                row_value.audience.direction,
+            ))
+        {
+            return Err(MessageArchiveStoreError::Corrupt(
+                "archive file audience names no archived DM with files",
+            ));
+        }
+        audience.insert(key.value().to_vec());
+    }
+    if audience != reverse {
+        return Err(MessageArchiveStoreError::Corrupt(
+            "archive file audience rows and their reverse rows differ",
+        ));
     }
     Ok(())
 }
@@ -364,11 +418,4 @@ fn audit_read_cursors(
         }
     }
     Ok(())
-}
-
-fn map_audit_error(error: MessageArchiveStoreError) -> StoreError {
-    match error {
-        MessageArchiveStoreError::Store(error) => error,
-        _ => StoreError::Corrupt("message archive audit failed"),
-    }
 }

@@ -5,6 +5,7 @@ use hub_core::ids::AccountId;
 fn fingerprint<A, O, R>(
     account: AccountId,
     archives: &A,
+    attachments: &A,
     outbox: &O,
     revisions: &R,
 ) -> Result<[u8; 32], ContentPinStoreError>
@@ -16,16 +17,13 @@ where
     let mut hash = blake3::Hasher::new();
     hash.update(b"hub.dm-pin-source-plan.transient.v1");
     hash.update(account.as_bytes());
-    for row in archives.iter()? {
-        let (key, value) = row?;
-        if !key.value().starts_with(account.as_bytes()) {
-            continue;
-        }
-        hash.update(&(key.value().len() as u64).to_le_bytes());
-        hash.update(key.value());
-        hash.update(&(value.value().len() as u64).to_le_bytes());
-        hash.update(value.value());
-    }
+    // Every archive write rewrites its usage row (a new record takes the next sequence, a
+    // removal lowers the count), so the row and the file audience backfill state stand for the
+    // whole archive without reading it (R-STORE-1).
+    hash.update(&crate::message_archive::dm_source_revision(
+        archives,
+        attachments,
+    )?);
     hash.update(b"outbox-meta");
     // A store directory has one local identity. Including all meta is conservative: an unrelated change defers cleanup.
     for row in outbox.iter()? {
@@ -67,7 +65,8 @@ impl ContentPinRepository<'_> {
         let read = self.store.database().begin_read()?;
         fingerprint(
             account,
-            &read.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?,
+            &read.open_table(schema::MESSAGE_ARCHIVE_USAGE)?,
+            &read.open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)?,
             &read.open_table(schema::OUTBOX)?,
             &read.open_table(schema::OUTBOX_REVISIONS)?,
         )
@@ -81,9 +80,6 @@ impl ContentPinRepository<'_> {
         references: &[(ContentId, ContentPinReference)],
         now_ms: u64,
     ) -> Result<bool, ContentPinStoreError> {
-        if references.len() > MAX_CONTENT_PIN_RECORDS * 2 {
-            return Err(ContentPinStoreError::InvalidRecord);
-        }
         if self
             .store
             .local_identity()?
@@ -94,7 +90,8 @@ impl ContentPinRepository<'_> {
         let write = self.store.database().begin_write()?;
         let actual = fingerprint(
             account,
-            &write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?,
+            &write.open_table(schema::MESSAGE_ARCHIVE_USAGE)?,
+            &write.open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)?,
             &write.open_table(schema::OUTBOX)?,
             &write.open_table(schema::OUTBOX_REVISIONS)?,
         )?;

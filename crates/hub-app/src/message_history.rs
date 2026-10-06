@@ -129,7 +129,7 @@ impl OpenedDirectMessage {
 
 /// The DM a conversation message answers (test round 1, T20), resolved from
 /// what this device's archive holds when the page is read, so an answered
-/// DM retention removed, or a cleared conversation, reads as missing.
+/// DM of a cleared conversation reads as missing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConversationReply {
     /// The answered DM's delivery id, the id its conversation message
@@ -153,7 +153,7 @@ pub enum ConversationReplyState {
         mentions_reader: bool,
     },
     /// No DM of this conversation is archived under the id: never received,
-    /// removed by retention or clearing, or named from another conversation,
+    /// removed by clearing, or named from another conversation,
     /// which reads exactly the same.
     Missing,
 }

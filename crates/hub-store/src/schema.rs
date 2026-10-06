@@ -358,6 +358,16 @@ pub(crate) const MESSAGE_ARCHIVE_TOMBSTONES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_tombstones");
 pub(crate) const MESSAGE_ARCHIVE_PENDING: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_pending");
+// R-STORE-1 and R-FRIEND-3 (schema 77): the archive keeps all history. Who may fetch each DM
+// file (by blob hash, with a reverse key space per DM and the backfill state of DMs archived
+// before schema 77), each conversation's newest own message, and the record rows a repair
+// could not read, kept aside.
+pub(crate) const MESSAGE_ARCHIVE_ATTACHMENTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_attachments");
+pub(crate) const MESSAGE_ARCHIVE_OWN_FLOORS: TableDefinition<&[u8], u64> =
+    TableDefinition::new("message_archive_own_floors");
+pub(crate) const MESSAGE_ARCHIVE_QUARANTINE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_quarantine");
 
 pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
     ROOM_SCOPED_DURABLE_OPERATIONS,
@@ -395,7 +405,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 165] = [
+pub(crate) const TABLE_NAMES: [&str; 168] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -529,6 +539,9 @@ pub(crate) const TABLE_NAMES: [&str; 165] = [
     "message_archive_edits",
     "message_archive_tombstones",
     "message_archive_pending",
+    "message_archive_attachments",
+    "message_archive_own_floors",
+    "message_archive_quarantine",
     "room_scoped_chain_positions",
     "room_scoped_content",
     "room_scoped_chains",

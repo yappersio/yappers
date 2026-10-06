@@ -1,62 +1,78 @@
-//! Runtime-only DM audience evidence. Pins classify custody, never an unrelated peer's permission.
+//! Who may fetch a DM file from this device (R-FRIEND-3). Every archived DM that carries files
+//! names its conversation peer in the archive's stored audience index, written in the
+//! transaction that archives it, sent or received, from a packet or a sibling's copy; a fetch
+//! reads the rows of its one blob hash. A DM still pending in the outbox, which is bounded, is
+//! kept here as well, since clearing its conversation must not stop its delivery. DMs archived
+//! before the index existed are opened in pages after start ([`DmServeContext::backfill`]).
+//! Pins classify custody, never an unrelated peer's permission.
 use crate::HubApp;
 use hub_core::{
     codec::decode_canonical_body,
-    direct_message::{DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DirectMessageAttachments},
+    direct_message::{
+        DIRECT_MESSAGE_ATTACHMENTS, DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+        DirectMessageAttachments,
+    },
     ids::{AccountId, CiphertextBlobHash, ContentId, DeliveryId, GovernanceOpId, IrohEndpointId},
     peer_governance::PeerGovernanceFrontier,
     wire::{ContactState, PacketKind},
 };
-use hub_crypto::{
-    DeviceKeyBundle, LocalMessageDirection, SealedOutboxPayload, open_outbox_payload,
-};
+use hub_crypto::{DeviceKeyBundle, SealedOutboxPayload, open_outbox_payload};
 use hub_store::{
-    ArchivedMessage, ArchivedMessageBody, ContentPinRecord, OutboxDelivery, OutboxState,
+    ArchivedAttachmentRef, ArchivedMessage, ArchivedMessageBody, ContentPinRecord, OutboxDelivery,
+    OutboxState,
 };
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 use tokio::time::Instant;
 
-// Existing archive hard count50000 and pending outbox hard count10000, each DM at most8 descriptors.
-const MAX_AUDIENCE_SOURCES: usize = (hub_store::MAX_MESSAGE_ARCHIVE_RECORDS as usize + 10_000) * 8;
+/// The outbox's hard count of pending deliveries.
+const PENDING_OUTBOX_DELIVERIES: usize = 10_000;
+/// Every file of every pending DM.
+const MAX_PENDING_SOURCES: usize = PENDING_OUTBOX_DELIVERIES * DIRECT_MESSAGE_ATTACHMENTS;
+/// Archived DMs one backfill step opens.
+const BACKFILL_PAGE: usize = 100;
 const RECHECK_INTERVAL: Duration = Duration::from_secs(5);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Source {
-    Archive {
-        delivery: DeliveryId,
-        fingerprint: [u8; 32],
-    },
-    Pending {
-        delivery: DeliveryId,
-        fingerprint: [u8; 32],
-    },
-}
-impl Source {
-    fn identity(&self) -> (u8, DeliveryId) {
-        match self {
-            Self::Archive { delivery, .. } => (1, *delivery),
-            Self::Pending { delivery, .. } => (2, *delivery),
-        }
-    }
-}
+/// One file of a DM still pending in the outbox.
 #[derive(Clone, Debug)]
-struct Entry {
+struct PendingEntry {
     peer: AccountId,
     content: ContentId,
     bytes: u64,
-    source: Source,
+    delivery: DeliveryId,
+    fingerprint: [u8; 32],
     version: u64,
 }
 
 #[derive(Default)]
-struct Index {
-    sources: BTreeMap<CiphertextBlobHash, Vec<Entry>>,
+struct PendingIndex {
+    sources: BTreeMap<CiphertextBlobHash, Vec<PendingEntry>>,
     count: usize,
-    cold_complete: bool,
+}
+
+/// Why a peer may fetch a file: an archived DM with it in the store's index, or a pending one.
+#[derive(Clone, Debug)]
+enum DmSource {
+    Archived {
+        hash: CiphertextBlobHash,
+        peer: AccountId,
+        delivery: DeliveryId,
+        content: ContentId,
+        bytes: u64,
+    },
+    Pending(PendingEntry),
+}
+
+impl DmSource {
+    fn peer(&self) -> AccountId {
+        match self {
+            Self::Archived { peer, .. } => *peer,
+            Self::Pending(entry) => entry.peer,
+        }
+    }
 }
 
 pub(crate) struct DmServeContext {
@@ -64,13 +80,15 @@ pub(crate) struct DmServeContext {
     account: AccountId,
     device: Arc<DeviceKeyBundle>,
     provider_endpoint: IrohEndpointId,
-    index: Mutex<Index>,
+    pending: Mutex<PendingIndex>,
+    /// One backfill step at a time, from the background walk or a fetch waiting for it.
+    backfill_step: Mutex<()>,
 }
 
 #[derive(Clone)]
 enum AuthoritySource {
     OwnAccount,
-    Dm(Entry),
+    Dm(DmSource),
 }
 #[derive(Clone)]
 struct Confirmed {
@@ -100,7 +118,8 @@ impl DmServeContext {
             account,
             device,
             provider_endpoint,
-            index: Mutex::new(Index::default()),
+            pending: Mutex::new(PendingIndex::default()),
+            backfill_step: Mutex::new(()),
         });
         if let Ok(mut owner) = app.dm_attachment_audience_owner.lock() {
             *owner = Arc::downgrade(&current);
@@ -115,92 +134,16 @@ impl DmServeContext {
             .and_then(|owner| owner.upgrade())
             .is_some_and(|owner| std::ptr::eq(Arc::as_ptr(&owner), self))
     }
-    fn append(&self, hash: CiphertextBlobHash, entry: Entry) -> Result<(), ()> {
-        let mut index = self.index.lock().map_err(|_| ())?;
-        if let Some(previous) = index.sources.get_mut(&hash).and_then(|entries| {
-            entries.iter_mut().find(|old| {
-                old.peer == entry.peer
-                    && old.content == entry.content
-                    && old.source.identity() == entry.source.identity()
-            })
-        }) {
-            if previous.version <= entry.version {
-                *previous = entry;
-            }
-            return Ok(());
-        }
-        if index.count >= MAX_AUDIENCE_SOURCES {
-            index.cold_complete = false;
-            return Err(());
-        }
-        index.sources.entry(hash).or_default().push(entry);
-        index.count += 1;
-        Ok(())
-    }
-    fn add_body(
-        &self,
-        peer: AccountId,
-        source: Source,
-        version: u64,
-        body: DirectMessageAttachments,
-    ) -> Result<(), ()> {
-        for attachment in body.attachments.as_slice() {
-            if attachment.provider_device_id != self.device.device_id()
-                || attachment.provider_device_generation != self.device.generation()
-            {
-                continue;
-            }
-            self.append(
-                attachment.ciphertext_blob_hash,
-                Entry {
-                    peer,
-                    content: attachment.content_id,
-                    bytes: attachment.ciphertext_bytes,
-                    source: source.clone(),
-                    version,
-                },
-            )?;
-        }
-        Ok(())
-    }
-    fn add_archive(&self, message: &ArchivedMessage) -> Result<(), ()> {
-        if message.direction() != LocalMessageDirection::Outgoing
-            || message.body() != ArchivedMessageBody::Attachments
-        {
-            return Ok(());
-        }
-        if message.device_id() != self.device.device_id()
-            || message.device_generation() != self.device.generation()
-        {
-            return Err(());
-        }
-        let binding = message.binding(&self.device).map_err(|_| ())?;
-        let body = hub_crypto::open_local_message_body(&self.device, &binding, message.sealed())
-            .map_err(|_| ())?;
-        let body = decode_canonical_body::<DirectMessageAttachments>(&body).map_err(|_| ())?;
-        self.add_body(
-            message.peer_account_id(),
-            Source::Archive {
-                delivery: message.delivery_id(),
-                fingerprint: archive_fingerprint(message)?,
-            },
-            message.archive_seq(),
-            body,
-        )
-    }
     fn add_pending(&self, delivery: &OutboxDelivery) -> Result<(), ()> {
         let packet = &delivery.envelope;
         if delivery.state != OutboxState::Pending
             || packet.from_account != self.account
+            || packet.from_device != self.device.device_id()
+            || packet.from_device_generation != self.device.generation()
             || packet.kind != PacketKind::GENERIC
             || packet.content_type.as_str() != DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE
         {
             return Ok(());
-        }
-        if packet.from_device != self.device.device_id()
-            || packet.from_device_generation != self.device.generation()
-        {
-            return Err(());
         }
         let bytes = self
             .app
@@ -214,48 +157,51 @@ impl DmServeContext {
             open_outbox_payload(&self.device, self.account, packet.delivery_id, &source)
                 .map_err(|_| ())?;
         let body = decode_canonical_body::<DirectMessageAttachments>(&plaintext).map_err(|_| ())?;
-        self.add_body(
-            packet.to_account,
-            Source::Pending {
+        let fingerprint = *blake3::hash(&bytes).as_bytes();
+        let version = u64::from(packet.delivery_revision);
+        let mut pending = self.pending.lock().map_err(|_| ())?;
+        for attachment in body.attachments.as_slice() {
+            let entry = PendingEntry {
+                peer: packet.to_account,
+                content: attachment.content_id,
+                bytes: attachment.ciphertext_bytes,
                 delivery: packet.delivery_id,
-                fingerprint: *blake3::hash(&bytes).as_bytes(),
-            },
-            u64::from(packet.delivery_revision),
-            body,
-        )
-    }
-    /// Cold only. Hot app authoring inserts exact committed sources; GET never walks the archive/outbox.
-    pub(crate) fn hydrate(&self) {
-        let mut complete = true;
-        let mut cursor = None;
-        let mut count = 0;
-        loop {
-            let Ok((page, next)) =
-                self.app
-                    .store()
-                    .message_archive()
-                    .scan_account_page(self.account, cursor, 100)
-            else {
-                complete = false;
-                break;
+                fingerprint,
+                version,
             };
-            count += page.len();
-            if count > hub_store::MAX_MESSAGE_ARCHIVE_RECORDS as usize {
-                complete = false;
-                break;
-            }
-            for message in page {
-                if self.add_archive(&message).is_err() {
-                    complete = false;
+            if let Some(previous) = pending
+                .sources
+                .get_mut(&attachment.ciphertext_blob_hash)
+                .and_then(|entries| {
+                    entries.iter_mut().find(|old| {
+                        old.peer == entry.peer
+                            && old.content == entry.content
+                            && old.delivery == entry.delivery
+                    })
+                })
+            {
+                if previous.version <= entry.version {
+                    *previous = entry;
                 }
+                continue;
             }
-            cursor = next;
-            if cursor.is_none() {
-                break;
+            if pending.count >= MAX_PENDING_SOURCES {
+                return Err(());
             }
+            pending
+                .sources
+                .entry(attachment.ciphertext_blob_hash)
+                .or_default()
+                .push(entry);
+            pending.count += 1;
         }
+        Ok(())
+    }
+    /// Loads the DMs pending in the outbox, which is bounded. Archived DMs are not walked: the
+    /// store's audience index answers for them.
+    pub(crate) fn hydrate(&self) {
         let mut cursor = None;
-        let mut count = 0;
+        let mut loaded = 0;
         loop {
             let Ok((page, next)) =
                 self.app
@@ -263,28 +209,129 @@ impl DmServeContext {
                     .outbox()
                     .pending_account_page(self.account, cursor, 100)
             else {
-                complete = false;
-                break;
+                tracing::warn!(account=?self.account, "DM audience could not page the outbox");
+                return;
             };
-            count += page.len();
-            if count > 10_000 {
-                complete = false;
-                break;
-            }
+            loaded += page.len();
             for delivery in page {
                 if self.add_pending(&delivery).is_err() {
-                    complete = false;
+                    tracing::warn!(
+                        account=?self.account,
+                        "a pending DM's files could not join the audience"
+                    );
                 }
             }
             cursor = next;
-            if cursor.is_none() {
-                break;
+            if cursor.is_none() || loaded > PENDING_OUTBOX_DELIVERIES {
+                return;
             }
         }
-        if let Ok(mut index) = self.index.lock() {
-            index.cold_complete = complete;
-            tracing::debug!(account=?self.account, complete=index.cold_complete, sources=index.count,"DM audience cold reconstruction finished");
+    }
+    /// Indexes the files of the DMs archived before the store's audience index existed, one page
+    /// at a time, until none is left, a step fails, or this context is replaced; a later start
+    /// resumes where it stopped. Runs in the background, never in a fetch's way.
+    pub(crate) fn backfill(&self) {
+        while self.is_current() {
+            match self.backfill_one_step() {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(()) => {
+                    tracing::warn!(
+                        account=?self.account,
+                        "DM file audience backfill stopped; the next start resumes it"
+                    );
+                    return;
+                }
+            }
         }
+    }
+    /// Opens one page of the archived DMs the index does not hold yet and indexes their files.
+    /// Returns whether DMs remain.
+    fn backfill_one_step(&self) -> Result<bool, ()> {
+        let _step = self.backfill_step.lock().map_err(|_| ())?;
+        let archive = self.app.store().message_archive();
+        let Some(state) = archive.attachment_index_backfill().map_err(|_| ())? else {
+            return Ok(false);
+        };
+        let (page, _) = archive
+            .scan_account_page(
+                self.account,
+                (state.after_seq > 0).then_some(state.after_seq),
+                BACKFILL_PAGE,
+            )
+            .map_err(|_| ())?;
+        let mut files = Vec::new();
+        for message in page
+            .iter()
+            .filter(|message| message.archive_seq() <= state.through_seq)
+        {
+            if message.body() != ArchivedMessageBody::Attachments {
+                continue;
+            }
+            // A DM this device's key does not open has no file this device can name.
+            if let Ok(refs) = self.archived_files(message) {
+                files.push((message.delivery_id(), refs));
+            }
+        }
+        let scanned_through = match page.last() {
+            Some(last) if page.len() == BACKFILL_PAGE && last.archive_seq() < state.through_seq => {
+                last.archive_seq()
+            }
+            _ => state.through_seq,
+        };
+        let left = archive
+            .index_backfilled_attachments(self.account, state, scanned_through, &files)
+            .map_err(|_| ())?;
+        Ok(left.is_some())
+    }
+    fn archived_files(&self, message: &ArchivedMessage) -> Result<Vec<ArchivedAttachmentRef>, ()> {
+        let binding = message.binding(&self.device).map_err(|_| ())?;
+        let body = hub_crypto::open_local_message_body(&self.device, &binding, message.sealed())
+            .map_err(|_| ())?;
+        let body = decode_canonical_body::<DirectMessageAttachments>(&body).map_err(|_| ())?;
+        Ok(body
+            .attachments
+            .as_slice()
+            .iter()
+            .map(|attachment| ArchivedAttachmentRef {
+                ciphertext_blob_hash: attachment.ciphertext_blob_hash,
+                content_id: attachment.content_id,
+                ciphertext_bytes: attachment.ciphertext_bytes,
+            })
+            .collect())
+    }
+    /// The archived DMs that carry the file of `record`, from the store's index. While the
+    /// backfill has DMs left, an unknown hash waits for it instead of being refused.
+    fn archived_sources(&self, record: &ContentPinRecord) -> Vec<DmSource> {
+        loop {
+            let sources = self.indexed_sources(record);
+            if !sources.is_empty() {
+                return sources;
+            }
+            if !matches!(self.backfill_one_step(), Ok(true)) {
+                return self.indexed_sources(record);
+            }
+        }
+    }
+    fn indexed_sources(&self, record: &ContentPinRecord) -> Vec<DmSource> {
+        self.app
+            .store()
+            .message_archive()
+            .attachment_audience(self.account, record.hash)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|row| {
+                row.content_id == record.content_id
+                    && row.ciphertext_bytes == record.ciphertext_bytes
+            })
+            .map(|row| DmSource::Archived {
+                hash: record.hash,
+                peer: row.peer_account_id,
+                delivery: row.delivery_id,
+                content: row.content_id,
+                bytes: row.ciphertext_bytes,
+            })
+            .collect()
     }
     pub(crate) fn note_delivery(&self, device: &DeviceKeyBundle, delivery: &OutboxDelivery) {
         if self.is_current()
@@ -293,14 +340,6 @@ impl DmServeContext {
             && delivery.envelope.from_account == self.account
         {
             let _ = self.add_pending(delivery);
-            if let Ok(Some(message)) = self
-                .app
-                .store()
-                .message_archive()
-                .message(self.account, delivery.envelope.delivery_id)
-            {
-                let _ = self.add_archive(&message);
-            }
         }
     }
     fn confirm_participant(
@@ -408,36 +447,33 @@ impl DmServeContext {
             peer_frontier,
         })
     }
-    fn source_live(&self, entry: &Entry) -> bool {
-        match &entry.source {
-            Source::Archive {
+    fn source_live(&self, source: &DmSource) -> bool {
+        match source {
+            DmSource::Archived {
+                hash,
+                peer,
                 delivery,
-                fingerprint,
+                content,
+                bytes,
             } => self
                 .app
                 .store()
                 .message_archive()
-                .message(self.account, *delivery)
+                .attachment_audience(self.account, *hash)
                 .ok()
-                .flatten()
-                .is_some_and(|message| {
-                    message.peer_account_id() == entry.peer
-                        && message.direction() == LocalMessageDirection::Outgoing
-                        && message
-                            .admitted_at_ms()
-                            .checked_add(hub_store::MESSAGE_ARCHIVE_RETENTION_MS)
-                            .zip(now_ms())
-                            .is_some_and(|(expiry, now)| expiry > now)
-                        && archive_fingerprint(&message).ok().as_ref() == Some(fingerprint)
+                .is_some_and(|rows| {
+                    rows.iter().any(|row| {
+                        row.peer_account_id == *peer
+                            && row.delivery_id == *delivery
+                            && row.content_id == *content
+                            && row.ciphertext_bytes == *bytes
+                    })
                 }),
-            Source::Pending {
-                delivery,
-                fingerprint,
-            } => {
+            DmSource::Pending(entry) => {
                 self.app
                     .store()
                     .outbox()
-                    .get(*delivery)
+                    .get(entry.delivery)
                     .ok()
                     .flatten()
                     .is_some_and(|delivery| {
@@ -454,10 +490,10 @@ impl DmServeContext {
                         .app
                         .store()
                         .outbox()
-                        .payload_source(*delivery)
+                        .payload_source(entry.delivery)
                         .ok()
                         .flatten()
-                        .is_some_and(|bytes| blake3::hash(&bytes).as_bytes() == fingerprint)
+                        .is_some_and(|bytes| blake3::hash(&bytes).as_bytes() == &entry.fingerprint)
             }
         }
     }
@@ -477,27 +513,32 @@ impl DmServeContext {
                 confirmed: Mutex::new(confirmed),
             }));
         }
-        let entries = self
-            .index
+        let pending = self
+            .pending
             .lock()
             .map_err(|_| ())?
             .sources
             .get(&record.hash)
             .cloned()
             .unwrap_or_default();
-        for entry in entries {
-            if entry.content != record.content_id
-                || entry.bytes != record.ciphertext_bytes
-                || !self.source_live(&entry)
-            {
+        let sources = self.archived_sources(record).into_iter().chain(
+            pending
+                .into_iter()
+                .filter(|entry| {
+                    entry.content == record.content_id && entry.bytes == record.ciphertext_bytes
+                })
+                .map(DmSource::Pending),
+        );
+        for source in sources {
+            if !self.source_live(&source) {
                 continue;
             }
-            if let Ok(confirmed) = self.confirm_participant(entry.peer, endpoint) {
+            if let Ok(confirmed) = self.confirm_participant(source.peer(), endpoint) {
                 return Ok(Arc::new(DmTransferAuthority {
                     context: Arc::clone(self),
-                    requester: entry.peer,
+                    requester: source.peer(),
                     endpoint,
-                    source: AuthoritySource::Dm(entry),
+                    source: AuthoritySource::Dm(source),
                     confirmed: Mutex::new(confirmed),
                 }));
             }
@@ -512,7 +553,7 @@ impl DmTransferAuthority {
     fn source_live(&self) -> bool {
         match &self.source {
             AuthoritySource::OwnAccount => true,
-            AuthoritySource::Dm(entry) => self.context.source_live(entry),
+            AuthoritySource::Dm(source) => self.context.source_live(source),
         }
     }
     pub(crate) fn revalidate(&self, app: &Arc<HubApp>) -> bool {
@@ -577,37 +618,6 @@ pub(crate) fn note_authored_dm(app: &HubApp, device: &DeviceKeyBundle, delivery:
     if let Some(context) = context {
         context.note_delivery(device, delivery);
     }
-}
-fn archive_fingerprint(message: &ArchivedMessage) -> Result<[u8; 32], ()> {
-    let mut hash = blake3::Hasher::new();
-    hash.update(b"hub.dm-audience-source.transient.v1");
-    hash.update(message.account_id().as_bytes());
-    hash.update(message.device_id().as_bytes());
-    hash.update(&message.device_generation().to_le_bytes());
-    hash.update(message.peer_account_id().as_bytes());
-    hash.update(message.delivery_id().as_bytes());
-    hash.update(message.packet_id().as_bytes());
-    hash.update(&message.created_at_ms().to_le_bytes());
-    hash.update(&message.admitted_at_ms().to_le_bytes());
-    hash.update(&message.archive_seq().to_le_bytes());
-    hash.update(&[
-        match message.direction() {
-            LocalMessageDirection::Outgoing => 1,
-            LocalMessageDirection::Incoming => 2,
-        },
-        match message.body() {
-            ArchivedMessageBody::Text => 1,
-            ArchivedMessageBody::Attachments => 2,
-        },
-    ]);
-    hash.update(&message.sealed().encode().map_err(|_| ())?);
-    Ok(*hash.finalize().as_bytes())
-}
-fn now_ms() -> Option<u64> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|value| u64::try_from(value.as_millis()).ok())
 }
 
 #[cfg(test)]

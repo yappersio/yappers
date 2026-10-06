@@ -1,0 +1,589 @@
+//! What the store found wrong with its own tables and how full its content
+//! storage is (todo T48, reviewer findings R-STORE-2 and R-STORE-3).
+//!
+//! Only identity and key material stop [`Store::open`]: the identity
+//! journal and marker (which also requires the account's own manifest and
+//! authorization to be present and decode), the vaults and their backup, and
+//! the pairing bootstrap a paired identity is staged in. Every other table is
+//! checked in one of two places, and a failed check never stops the store:
+//!
+//! - [`OPEN_CHECKS`] run during the open: recoveries the running app relies
+//!   on and checks bounded by a fixed limit rather than by history;
+//! - [`DEFERRED_AUDITS`] run once after the open, by
+//!   [`Store::run_deferred_audits`] on a background thread: every check that
+//!   decodes rows the user keeps accumulating.
+//!
+//! A cache or setting that fails is repaired (dropped back to empty or
+//! default) and reported [`StoreTableState::Repaired`]. A table holding the
+//! user's own or a peer's authoritative data is never dropped: it is reported
+//! [`StoreTableState::Degraded`] and the feature it backs fails closed on the
+//! bad rows until they are fixed. Findings are kept for [`Store::health`].
+
+use std::{
+    path::Path,
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+};
+
+use redb::ReadableDatabase;
+
+use crate::{
+    PhysicalBlobKey, PhysicalBlobStoreError, Store, StoreError,
+    physical_blobs::budget::{self, StorageBudget},
+    schema,
+};
+
+/// The content storage budget when the free space of the data folder's
+/// volume cannot be read.
+pub const DEFAULT_CONTENT_STORAGE_BUDGET_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+/// The free space the content storage leaves on the data folder's volume.
+pub const CONTENT_STORAGE_FREE_RESERVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Once a write that grows the content had to scan the blobs for the budget,
+/// how long later writes skip that scan.
+const BUDGET_SCAN_INTERVAL_MS: u64 = 60 * 1_000;
+
+/// The store's own health: what the checks found, and the content storage
+/// budget.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreHealthReport {
+    /// Every table a check found wrong, in the order found.
+    pub tables: Vec<StoreTableHealth>,
+    /// Whether [`Store::run_deferred_audits`] has finished.
+    pub deferred_audits_done: bool,
+    pub storage: StorageBudgetStatus,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreTableHealth {
+    pub table: &'static str,
+    pub state: StoreTableState,
+    /// Why the check failed.
+    pub reason: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoreTableState {
+    /// Derived or cached rows were dropped or rebuilt; the feature works.
+    Repaired,
+    /// Rows the store must not drop failed their check; the feature may
+    /// fail until they are fixed.
+    Degraded,
+}
+
+/// What the blobs this device holds add up to, against the budget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StorageBudgetStatus {
+    pub budget_bytes: u64,
+    /// The user's own content: DM files and the account's Space uploads.
+    pub own_bytes: u64,
+    /// Copies of other people's files, released when over budget.
+    pub cache_bytes: u64,
+    /// Blobs only an operation in flight holds.
+    pub pending_bytes: u64,
+    /// Own and pending content alone exceed the budget: new own content is
+    /// still kept, but the user should free space.
+    pub full: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct StoreHealth {
+    tables: Mutex<Vec<StoreTableHealth>>,
+    deferred_run: Mutex<()>,
+    deferred_done: AtomicBool,
+    /// Content-lease clock time before which a write skips its budget scan.
+    budget_scan_after_ms: AtomicU64,
+    #[cfg(test)]
+    pub(crate) budget_override: Mutex<Option<StorageBudget>>,
+    #[cfg(test)]
+    pub(crate) deferred_runs: AtomicU64,
+    #[cfg(test)]
+    pub(crate) budget_scans: AtomicU64,
+}
+
+/// One check of a table, and how to repair it when the table only holds what
+/// can be fetched or rebuilt again.
+struct StoreCheck {
+    table: &'static str,
+    check: fn(&Store) -> Result<(), String>,
+    repair: Option<fn(&Store) -> Result<(), StoreError>>,
+}
+
+/// A check whose table holds authoritative data: reported, never repaired.
+const fn degraded(table: &'static str, check: fn(&Store) -> Result<(), String>) -> StoreCheck {
+    StoreCheck {
+        table,
+        check,
+        repair: None,
+    }
+}
+
+/// Run during the open, after the identity checks. None decodes history.
+const OPEN_CHECKS: &[StoreCheck] = &[
+    degraded("device_route_state", |store| {
+        crate::device_route::bootstrap_device_route_state(store.database()).map_err(reason)
+    }),
+    degraded("hub_card_local_routes", |store| {
+        crate::hub_card::local_route::recover_stale_transport_routes(store.database())
+            .map(drop)
+            .map_err(reason)
+    }),
+    // A cache of other people's signed cards: rows an older version stored in a shape this one
+    // no longer reads are dropped before anything reads them.
+    degraded("room_scoped_member_profiles", |store| {
+        crate::room_scoped_member_profile::drop_undecodable(store.database())
+            .map(drop)
+            .map_err(reason)
+    }),
+    // Bounded by the staging quota; holds a write transaction, so it never runs beside the app.
+    degraded("room_support_staging", |store| {
+        crate::room_support_staging::audit(store.database()).map_err(reason)
+    }),
+    // Bounded, and also checked inside a write transaction.
+    degraded("mailbox_receipt_obligations", |store| {
+        crate::mailbox_receipt_obligation::audit(store.database()).map_err(reason)
+    }),
+    degraded("room_scoped_mailbox_fanout", |store| {
+        crate::room_scoped_mailbox_fanout::recover(store.database()).map_err(reason)
+    }),
+];
+
+/// Run once after the open. The peer-authority tables come last.
+const DEFERRED_AUDITS: &[StoreCheck] = &[
+    degraded("content_transfers", |store| {
+        crate::content_meta::audit(store.database()).map_err(reason)
+    }),
+    degraded("content_pins", |store| {
+        crate::pins::persistence::audit(store.database()).map_err(reason)
+    }),
+    degraded("physical_blob_records", |store| {
+        crate::physical_blobs::gc::audit(store.database()).map_err(reason)
+    }),
+    StoreCheck {
+        table: "content_resource_policy",
+        check: |store| crate::content_resource_policy::audit(store.database()).map_err(reason),
+        repair: Some(|store| {
+            clear_tables(store, |write| {
+                write.delete_table(schema::CONTENT_RESOURCE_POLICY)?;
+                write.open_table(schema::CONTENT_RESOURCE_POLICY)?;
+                Ok(())
+            })
+        }),
+    },
+    degraded("content_provider_books", |store| {
+        crate::content_provider_store::audit(store.database()).map_err(reason)
+    }),
+    degraded("stream_sessions", |store| {
+        crate::stream_session::audit(store.database()).map_err(reason)
+    }),
+    degraded("audio_sessions", |store| {
+        crate::audio_session::audit(store.database()).map_err(reason)
+    }),
+    degraded("stream_resumes", |store| {
+        crate::stream_resume::audit(store.database()).map_err(reason)
+    }),
+    degraded("stream_resume_tickets", |store| {
+        crate::stream_resume_ticket::audit(store.database()).map_err(reason)
+    }),
+    // R-STORE-3: the repair rebuilds every table derived from the message records and keeps
+    // the records that do not decode aside, reported Degraded on their own.
+    StoreCheck {
+        table: "message_archive",
+        check: |store| crate::message_archive::audit(store.database()).map_err(reason),
+        repair: Some(crate::message_archive::repair),
+    },
+    StoreCheck {
+        table: "profile_cache",
+        check: |store| crate::profile_cache::audit(store).map_err(reason),
+        repair: Some(crate::profile_cache::reset_keeping_own),
+    },
+    StoreCheck {
+        table: "local_diagnostics",
+        check: |store| crate::local_diagnostics::audit(store.database()).map_err(reason),
+        repair: Some(|store| {
+            clear_tables(store, |write| {
+                write.delete_table(schema::LOCAL_DIAGNOSTICS)?;
+                write.delete_table(schema::LOCAL_DIAGNOSTIC_ALLOCATORS)?;
+                write.open_table(schema::LOCAL_DIAGNOSTICS)?;
+                write.open_table(schema::LOCAL_DIAGNOSTIC_ALLOCATORS)?;
+                Ok(())
+            })
+        }),
+    },
+    StoreCheck {
+        table: "room_scoped_member_profiles",
+        check: |store| crate::room_scoped_member_profile::audit(store.database()).map_err(reason),
+        repair: Some(|store| {
+            clear_tables(store, |write| {
+                write.delete_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;
+                write.open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;
+                Ok(())
+            })
+        }),
+    },
+    degraded("outbox_packet_evidence", |store| {
+        crate::outbox::audit_packet_evidence(store.database()).map_err(reason)
+    }),
+    degraded("outbox_delivery_history", |store| {
+        crate::outbox::audit_delivery_history(store.database()).map_err(reason)
+    }),
+    degraded("inbox", |store| {
+        crate::inbox::audit_inbox(store.database()).map_err(reason)
+    }),
+    degraded("mailbox_terminal", |store| {
+        crate::mailbox_terminal::audit(store.database()).map_err(reason)
+    }),
+    degraded("hub_cards", |store| {
+        crate::hub_card::audit_hub_cards(store.database()).map_err(reason)
+    }),
+    degraded("device_routes", |store| {
+        crate::device_route::audit_device_routes(store.database()).map_err(reason)
+    }),
+    degraded("hub_card_local_routes", |store| {
+        crate::hub_card::local_route::audit(store.database()).map_err(reason)
+    }),
+    degraded("pairing_catch_up", |store| {
+        crate::pairing_catch_up::audit_pairing_catch_up(store.database()).map_err(reason)
+    }),
+    degraded("activity_retention", |store| {
+        crate::activity_retention::audit(store.database()).map_err(reason)
+    }),
+    degraded("room_scoped_read_markers", |store| {
+        crate::room_scoped_read_marker::audit(store.database()).map_err(reason)
+    }),
+    degraded("room_scoped_last_seen", |store| {
+        crate::room_scoped_last_seen::audit(store.database()).map_err(reason)
+    }),
+    degraded("room_scoped_room_origins", |store| {
+        crate::room_scoped_room_origin::audit(store.database()).map_err(reason)
+    }),
+    degraded("profile_card_publications", |store| {
+        crate::profile_card_publication::audit(store.database()).map_err(reason)
+    }),
+    degraded("room_scoped_deliveries", |store| {
+        crate::room_scoped_delivery::audit(store.database()).map_err(reason)
+    }),
+    degraded("room_scoped_join_requests", |store| {
+        crate::room_scoped_join_request::audit(store.database()).map_err(reason)
+    }),
+    degraded("room_scoped_mailbox_intake", |store| {
+        crate::room_scoped_mailbox_intake::audit(store.database()).map_err(reason)
+    }),
+    degraded("governance", |store| {
+        crate::governance::audit(store.database()).map_err(reason)
+    }),
+    degraded("documents", |store| {
+        crate::documents::audit_documents(store.database()).map_err(reason)
+    }),
+    degraded("document_recovery", |store| {
+        crate::document_recovery::audit(store.database()).map_err(reason)
+    }),
+    // Peers' manifests and every count or quota bound; the own manifest the identity needs is
+    // checked by the identity marker during the open.
+    degraded("trusted_manifests", |store| {
+        crate::manifest::audit_trusted(store.database()).map_err(reason)
+    }),
+    degraded("manifest_candidates", |store| {
+        crate::manifest::audit_candidates(store.database()).map_err(reason)
+    }),
+    degraded("relationships", |store| {
+        crate::relationship::audit(store.database()).map_err(reason)
+    }),
+    degraded("peer_governance", |store| {
+        crate::peer_governance::audit(store.database()).map_err(reason)
+    }),
+    // Not repaired: a refresh marker is tied one to one to its peer frontier's fail-closed flag.
+    // Dropping an unreadable marker would either clear that flag over unverified evidence or
+    // leave the contact fail-closed with nothing left to clear it, so the rows stay for a fix.
+    degraded("peer_governance_refresh", |store| {
+        crate::peer_governance_refresh::audit(store.database()).map_err(reason)
+    }),
+    // Checkpoints are derived: a bad one is dropped and the next read of the view rebuilds it.
+    StoreCheck {
+        table: "account_views",
+        check: |store| crate::account_view::audit(store.database()).map_err(reason),
+        repair: Some(|store| crate::account_view::drop_invalid_checkpoints(store.database())),
+    },
+];
+
+fn reason(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+fn clear_tables(
+    store: &Store,
+    clear: impl FnOnce(&redb::WriteTransaction) -> Result<(), redb::TableError>,
+) -> Result<(), StoreError> {
+    let write = store.database().begin_write()?;
+    clear(&write)?;
+    write.commit()?;
+    Ok(())
+}
+
+impl Store {
+    /// The tables the checks found wrong so far and the content storage
+    /// budget, measured now.
+    pub fn health(&self) -> Result<StoreHealthReport, PhysicalBlobStoreError> {
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let storage =
+            budget::status_in_read(&read, self.storage_budget(), self.content_lease_now_ms())?;
+        Ok(StoreHealthReport {
+            tables: self.table_findings(),
+            deferred_audits_done: self.store_health.deferred_done.load(Ordering::Acquire),
+            storage,
+        })
+    }
+
+    /// Runs the checks [`Store::open`] leaves for later, repairs what it may,
+    /// then holds the content to its storage budget, and returns every
+    /// finding so far, those of the open included. Runs once per open; a later
+    /// call only returns the findings, and a concurrent one waits for the
+    /// first.
+    pub fn run_deferred_audits(&self) -> Vec<StoreTableHealth> {
+        self.run_deferred_audits_until(&AtomicBool::new(false))
+    }
+
+    /// [`Self::run_deferred_audits`], stopping between two checks once
+    /// `cancel` is set: the application sets it when it closes, so the pass
+    /// never holds the store open after the application is gone. A cancelled
+    /// pass is not marked done.
+    pub fn run_deferred_audits_until(&self, cancel: &AtomicBool) -> Vec<StoreTableHealth> {
+        let _run = self
+            .store_health
+            .deferred_run
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !self.store_health.deferred_done.load(Ordering::Acquire) {
+            #[cfg(test)]
+            self.store_health
+                .deferred_runs
+                .fetch_add(1, Ordering::Relaxed);
+            if self.run_checks(DEFERRED_AUDITS, Some(cancel)) {
+                if let Err(error) = self.enforce_storage_budget(crate::db::unix_now_ms()) {
+                    self.note_table_health(
+                        "physical_blob_records",
+                        StoreTableState::Degraded,
+                        format!("storage budget: {error}"),
+                    );
+                }
+                self.store_health
+                    .deferred_done
+                    .store(true, Ordering::Release);
+            }
+        }
+        self.table_findings()
+    }
+
+    /// Releases copies of other people's files, the least recently used
+    /// first, until the content fits its storage budget. Own content is never
+    /// released; the status says when it alone fills the budget. Scans every
+    /// blob: for the pass after open, not for a write path.
+    pub fn enforce_storage_budget(
+        &self,
+        now_ms: u64,
+    ) -> Result<StorageBudgetStatus, PhysicalBlobStoreError> {
+        let write = self.database().begin_write().map_err(StoreError::from)?;
+        let status = budget::enforce_in_write(
+            &write,
+            self.storage_budget(),
+            now_ms,
+            self.content_lease_now_ms(),
+            None,
+        )?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(status)
+    }
+
+    /// The budget step of a write that grows the held content by
+    /// `incoming_bytes`: releases copies, never `keep`, when the content would
+    /// exceed the budget. O(1) in the common case: with the free-space budget
+    /// it scans only once the volume is down to its reserve, and then, as with
+    /// the fallback budget, at most once a minute. The pass after open always
+    /// scans.
+    pub(crate) fn make_room_in_write(
+        &self,
+        write: &redb::WriteTransaction,
+        incoming_bytes: u64,
+        now_ms: u64,
+        keep: Option<PhysicalBlobKey>,
+    ) -> Result<(), PhysicalBlobStoreError> {
+        let budget = self.storage_budget();
+        // Held fits a free-space budget exactly when free plus collectable space covers the
+        // reserve, so with room to spare no row needs reading.
+        if let StorageBudget::FreeSpace(free) = budget
+            && free.saturating_sub(incoming_bytes) >= CONTENT_STORAGE_FREE_RESERVE_BYTES
+        {
+            return Ok(());
+        }
+        // Otherwise one scan a minute: a nearly full disk with nothing left to release must not
+        // make every write read every blob.
+        let lease_now_ms = self.content_lease_now_ms();
+        let after = &self.store_health.budget_scan_after_ms;
+        if lease_now_ms < after.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        after.store(
+            lease_now_ms.saturating_add(BUDGET_SCAN_INTERVAL_MS),
+            Ordering::Relaxed,
+        );
+        #[cfg(test)]
+        self.store_health
+            .budget_scans
+            .fetch_add(1, Ordering::Relaxed);
+        budget::enforce_in_write(write, budget, now_ms, lease_now_ms, keep)?;
+        Ok(())
+    }
+
+    /// Runs the checks that the open no longer fails on.
+    pub(crate) fn run_open_checks(&self) {
+        self.run_checks(OPEN_CHECKS, None);
+    }
+
+    /// Records a finding for [`Self::health`]; the application logs it.
+    pub(crate) fn note_table_health(
+        &self,
+        table: &'static str,
+        state: StoreTableState,
+        reason: String,
+    ) {
+        self.store_health
+            .tables
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(StoreTableHealth {
+                table,
+                state,
+                reason,
+            });
+    }
+
+    pub(crate) fn storage_budget(&self) -> StorageBudget {
+        #[cfg(test)]
+        if let Some(budget) = *self
+            .store_health
+            .budget_override
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
+            return budget;
+        }
+        volume_free_bytes(self.data_dir()).map_or(
+            StorageBudget::Fixed(DEFAULT_CONTENT_STORAGE_BUDGET_BYTES),
+            StorageBudget::FreeSpace,
+        )
+    }
+
+    /// Replaces the budget for a test and lets the next write scan at once.
+    #[cfg(test)]
+    pub(crate) fn set_storage_budget(&self, budget: StorageBudget) {
+        *self
+            .store_health
+            .budget_override
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(budget);
+        self.store_health
+            .budget_scan_after_ms
+            .store(0, Ordering::Relaxed);
+    }
+
+    /// The state the checks last reported for `table`, if any.
+    #[cfg(test)]
+    pub(crate) fn table_state(&self, table: &str) -> Option<StoreTableState> {
+        self.table_findings()
+            .into_iter()
+            .rev()
+            .find(|entry| entry.table == table)
+            .map(|entry| entry.state)
+    }
+
+    fn table_findings(&self) -> Vec<StoreTableHealth> {
+        self.store_health
+            .tables
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Runs `checks` in order; `false` when `cancel` stopped them early.
+    fn run_checks(&self, checks: &[StoreCheck], cancel: Option<&AtomicBool>) -> bool {
+        for check in checks {
+            if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
+                return false;
+            }
+            self.run_check(check);
+        }
+        true
+    }
+
+    fn run_check(&self, check: &StoreCheck) {
+        let Err(failure) = (check.check)(self) else {
+            return;
+        };
+        let Some(repair) = check.repair else {
+            self.note_table_health(check.table, StoreTableState::Degraded, failure);
+            return;
+        };
+        match repair(self)
+            .map_err(reason)
+            .and_then(|()| (check.check)(self))
+        {
+            Ok(()) => self.note_table_health(check.table, StoreTableState::Repaired, failure),
+            Err(still) => self.note_table_health(
+                check.table,
+                StoreTableState::Degraded,
+                format!("{failure}; repair failed: {still}"),
+            ),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn volume_free_bytes(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{Win32::Storage::FileSystem::GetDiskFreeSpaceExW, core::PCWSTR};
+
+    let path = path
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let mut free = 0_u64;
+    // SAFETY: `path` is NUL-terminated and outlives the call; `free` is a
+    // valid place for the one value asked for.
+    unsafe {
+        GetDiskFreeSpaceExW(
+            PCWSTR(path.as_ptr()),
+            Some(std::ptr::addr_of_mut!(free)),
+            None,
+            None,
+        )
+    }
+    .ok()?;
+    Some(free)
+}
+
+#[cfg(unix)]
+fn volume_free_bytes(path: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `path` is NUL-terminated and `stat` is valid for one write.
+    if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: `statvfs` succeeded, so it filled `stat`.
+    let stat = unsafe { stat.assume_init() };
+    #[allow(clippy::useless_conversion)]
+    let free = u64::from(stat.f_bavail).saturating_mul(u64::from(stat.f_frsize));
+    Some(free)
+}
+
+#[cfg(not(any(windows, unix)))]
+fn volume_free_bytes(_: &Path) -> Option<u64> {
+    None
+}
+
+#[cfg(test)]
+mod tests;

@@ -28,10 +28,10 @@ use super::{
         timeline_key,
     },
     model::{
-        LogMeta, MAX_MESSAGE_ARCHIVE_RECORDS, MessageArchiveHistoryEntry,
-        MessageArchiveHistoryPage, MessageArchiveRepository, MessageArchiveStoreError,
+        LogMeta, MessageArchiveHistoryEntry, MessageArchiveHistoryPage, MessageArchiveRepository,
+        MessageArchiveStoreError,
     },
-    retention::durable_write,
+    usage::durable_write,
 };
 
 const LOG_META_KEY: &[u8] = b"log";
@@ -221,15 +221,18 @@ fn remove_row(
 }
 
 /// Schema 76 (P-MULTI-DEVICE-DM, MD2a): a new history log, and the timeline and log filled from
-/// every archived record in archive sequence order, in the migration's one write.
+/// every archived record in archive sequence order, in the migration's one write. The timeline
+/// and log hold one small row per record, built in one pass; no sealed body is opened.
 pub(crate) fn migrate_to_76_in_write(write: &redb::WriteTransaction) -> StoreResult<()> {
-    fill_schema_76(write, &mut OsEntropy).map_err(|error| match error {
+    rebuild_timeline_and_log_in_write(write, &mut OsEntropy).map_err(|error| match error {
         MessageArchiveStoreError::Store(error) => error,
         _ => StoreError::Corrupt("message archive migration to schema 76 failed"),
     })
 }
 
-fn fill_schema_76(
+/// Builds the timeline and a new history log, under a new id, from every record that decodes:
+/// schema 76's fill, and the archive repair's rebuild.
+pub(super) fn rebuild_timeline_and_log_in_write(
     write: &redb::WriteTransaction,
     entropy: &mut impl EntropySource,
 ) -> Result<(), MessageArchiveStoreError> {
@@ -250,15 +253,16 @@ fn fill_schema_76(
         let table = write
             .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
             .map_err(StoreError::from)?;
+        // A record that does not decode is left for the deferred archive audit, which keeps it
+        // aside and rebuilds what derives from the rest; it never fails the migration.
         for row in table.iter().map_err(StoreError::from)? {
             let (key, value) = row.map_err(StoreError::from)?;
-            let (account_id, archive_seq) = decode_record_key(key.value())?;
-            let message = decode_record(account_id, archive_seq, value.value())?;
-            if records.len() as u64 >= MAX_MESSAGE_ARCHIVE_RECORDS {
-                return Err(MessageArchiveStoreError::Corrupt(
-                    "archive holds more records than its hard quota",
-                ));
-            }
+            let Ok((account_id, archive_seq)) = decode_record_key(key.value()) else {
+                continue;
+            };
+            let Ok(message) = decode_record(account_id, archive_seq, value.value()) else {
+                continue;
+            };
             records.push((
                 archive_seq,
                 account_id,

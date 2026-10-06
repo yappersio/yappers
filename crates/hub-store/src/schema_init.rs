@@ -1,14 +1,15 @@
 use std::collections::BTreeSet;
 
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
+use redb::{ReadableDatabase, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema, source_log};
 
-/// Schema 76 (P-MULTI-DEVICE-DM, MD2a): the message archive gains its timeline, DM history log,
-/// sibling cursors, edit overlays, tombstones and pending edits and deletes, migrated in place
-/// from 75 (`MIGRATIONS`). Schema 75 (ADR 0055 plan slice S46h) dropped the admission log. A
-/// store at any version without a migration step to the current one is refused, never reset.
-pub const CURRENT_SCHEMA_VERSION: u64 = 76;
+/// Schema 77 (R-STORE-1, R-FRIEND-3): the message archive keeps all history and gains its stored
+/// DM file audience, own-message floors and quarantine. Schema 76 (P-MULTI-DEVICE-DM, MD2a)
+/// added its timeline, DM history log, sibling cursors, edit overlays, tombstones and pending
+/// edits and deletes. Both migrate in place (`MIGRATIONS`). A store at any version without a
+/// migration step to the current one is refused, never reset.
+pub const CURRENT_SCHEMA_VERSION: u64 = 77;
 
 /// One forward step from schema `from` to `from + 1`, applied in place at open in one committed
 /// write, so a failed step leaves the store at `from` and the next open tries again.
@@ -19,19 +20,30 @@ struct Migration {
     apply: fn(&redb::WriteTransaction) -> StoreResult<()>,
 }
 
-static MIGRATIONS: [Migration; 1] = [Migration {
-    from: 75,
-    added_tables: &[
-        "message_archive_timeline",
-        "message_archive_log",
-        "message_archive_log_meta",
-        "message_archive_cursors",
-        "message_archive_edits",
-        "message_archive_tombstones",
-        "message_archive_pending",
-    ],
-    apply: crate::message_archive::migrate_to_76_in_write,
-}];
+static MIGRATIONS: [Migration; 2] = [
+    Migration {
+        from: 75,
+        added_tables: &[
+            "message_archive_timeline",
+            "message_archive_log",
+            "message_archive_log_meta",
+            "message_archive_cursors",
+            "message_archive_edits",
+            "message_archive_tombstones",
+            "message_archive_pending",
+        ],
+        apply: crate::message_archive::migrate_to_76_in_write,
+    },
+    Migration {
+        from: 76,
+        added_tables: &[
+            "message_archive_attachments",
+            "message_archive_own_floors",
+            "message_archive_quarantine",
+        ],
+        apply: crate::message_archive::migrate_to_77_in_write,
+    },
+];
 
 #[cfg(test)]
 thread_local! {
@@ -69,9 +81,11 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     crate::inbox::compaction_index::initialize_or_repair_compaction_index_in_write(&write)?;
     crate::mailbox_receipt_obligation::initialize_in_write(&write, fresh)?;
     source_log::audit_or_rebuild_local_usage(&write, fresh).map_err(map_source_usage_error)?;
-    initialize_or_audit_repository_usage(&write, fresh)?;
+    initialize_repository_usage(&write, fresh)?;
     crate::pairing_bootstrap::state::initialize_in_write(&write, fresh)?;
-    crate::message_archive::initialize_or_audit_usage(&write, fresh)?;
+    if fresh {
+        crate::message_archive::initialize_in_write(&write)?;
+    }
     if fresh {
         write.open_table(schema::OUTBOX_USAGE)?.insert(
             "pending",
@@ -176,6 +190,9 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::MESSAGE_ARCHIVE_EDITS)?;
     write.open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)?;
     write.open_table(schema::MESSAGE_ARCHIVE_PENDING)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_OWN_FLOORS)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_QUARANTINE)?;
     write.open_table(schema::ROOM_SCOPED_READ_MARKERS)?;
     write.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
     write.open_table(schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS)?;
@@ -290,52 +307,27 @@ fn tables_before(index: usize) -> BTreeSet<String> {
         .collect()
 }
 
-fn initialize_or_audit_repository_usage(
-    write: &redb::WriteTransaction,
-    fresh: bool,
-) -> StoreResult<()> {
-    if fresh {
-        let relationship = repository_usage::relationship_directory_zero()?;
-        write
-            .open_table(schema::RELATIONSHIP_DIRECTORY_USAGE)?
-            .insert(
-                repository_usage::DIRECTORY_USAGE_KEY.as_slice(),
-                relationship.as_slice(),
-            )?;
-        let peer_governance = repository_usage::peer_governance_directory_zero()?;
-        write
-            .open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)?
-            .insert(
-                repository_usage::DIRECTORY_USAGE_KEY.as_slice(),
-                peer_governance.as_slice(),
-            )?;
+/// Writes the directory usage rows of a fresh store. An existing store's rows are checked by
+/// the relationship and peer-governance refresh audits after the open, which report a damaged
+/// row instead of failing the open (R-STORE-3).
+fn initialize_repository_usage(write: &redb::WriteTransaction, fresh: bool) -> StoreResult<()> {
+    if !fresh {
+        return Ok(());
     }
-
-    let relationship = write.open_table(schema::RELATIONSHIP_DIRECTORY_USAGE)?;
-    if relationship.len()? != 1 {
-        return Err(StoreError::Corrupt(
-            "relationship directory usage row is missing",
-        ));
-    }
-    let relationship = relationship
-        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())?
-        .ok_or(StoreError::Corrupt(
-            "relationship directory usage row is missing",
-        ))?;
-    repository_usage::validate_relationship_directory_usage(relationship.value())?;
-
-    let peer = write.open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)?;
-    if peer.len()? != 1 {
-        return Err(StoreError::Corrupt(
-            "peer governance directory usage row is missing",
-        ));
-    }
-    let peer = peer
-        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())?
-        .ok_or(StoreError::Corrupt(
-            "peer governance directory usage row is missing",
-        ))?;
-    repository_usage::validate_peer_governance_directory_usage(peer.value())?;
+    let relationship = repository_usage::relationship_directory_zero()?;
+    write
+        .open_table(schema::RELATIONSHIP_DIRECTORY_USAGE)?
+        .insert(
+            repository_usage::DIRECTORY_USAGE_KEY.as_slice(),
+            relationship.as_slice(),
+        )?;
+    let peer_governance = repository_usage::peer_governance_directory_zero()?;
+    write
+        .open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)?
+        .insert(
+            repository_usage::DIRECTORY_USAGE_KEY.as_slice(),
+            peer_governance.as_slice(),
+        )?;
     Ok(())
 }
 

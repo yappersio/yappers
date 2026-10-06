@@ -187,6 +187,11 @@ async fn run(
 ) {
     let cold = Arc::clone(&dm_context);
     let _ = tokio::task::spawn_blocking(move || cold.hydrate()).await;
+    // Indexes the files of DMs archived before the audience index existed. Detached: a fetch
+    // never waits on the walk, only on the step it needs, and the walk ends when it is done or
+    // this context is replaced.
+    let backfill = Arc::clone(&dm_context);
+    drop(tokio::task::spawn_blocking(move || backfill.backfill()));
     let active_policy_serves = Arc::new(AtomicU16::new(0));
     let active_requests = ActiveRequests::default();
     let mut connections = BTreeMap::new();

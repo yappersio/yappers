@@ -1,4 +1,6 @@
-//! Cold/clear/expiry reconciliation from existing sealed archives + Pending payloads. No persistent index/kind.
+//! Releases DM file pins no DM references any more: archived DMs from the store's file audience
+//! index (R-FRIEND-3), pending ones from the outbox's sealed payloads. Archived DMs never expire
+//! (R-STORE-1); only removing them releases their files.
 use crate::HubApp;
 use hub_core::{
     codec::decode_canonical_body,
@@ -8,7 +10,7 @@ use hub_core::{
 use hub_crypto::{
     DeviceKeyBundle, LocalMessageDirection, SealedOutboxPayload, open_outbox_payload,
 };
-use hub_store::{ArchivedMessageBody, ContentPinReason};
+use hub_store::ContentPinReason;
 use std::collections::BTreeSet;
 
 pub(crate) fn reconcile(
@@ -33,66 +35,24 @@ pub(crate) fn reconcile(
     {
         return Err(());
     }
+    // The DMs archived before the file audience index existed are not indexed yet: never
+    // guess a file is orphaned until they are.
+    if app
+        .store()
+        .message_archive()
+        .attachment_index_backfill()
+        .map_err(|_| ())?
+        .is_some()
+    {
+        return Ok(0);
+    }
     let before = app
         .store()
         .content_pins()
         .dm_source_fingerprint(account)
         .map_err(|_| ())?;
-    let mut incoming = BTreeSet::new();
     let mut outgoing = BTreeSet::new();
     let mut complete = true;
-    let mut cursor = None;
-    let mut scanned = 0;
-    loop {
-        let (page, next) = app
-            .store()
-            .message_archive()
-            .scan_account_page(account, cursor, 100)
-            .map_err(|_| ())?;
-        scanned += page.len();
-        if scanned > hub_store::MAX_MESSAGE_ARCHIVE_RECORDS as usize {
-            return Err(());
-        }
-        for message in page {
-            if message.body() != ArchivedMessageBody::Attachments {
-                continue;
-            }
-            let live = message
-                .admitted_at_ms()
-                .checked_add(hub_store::MESSAGE_ARCHIVE_RETENTION_MS)
-                .is_some_and(|expiry| expiry > now_ms);
-            if !live {
-                continue;
-            }
-            let Ok(binding) = message.binding(device) else {
-                complete = false;
-                continue;
-            };
-            let Ok(body) = hub_crypto::open_local_message_body(device, &binding, message.sealed())
-            else {
-                complete = false;
-                continue;
-            };
-            let Ok(body) = decode_canonical_body::<DirectMessageAttachments>(&body) else {
-                complete = false;
-                continue;
-            };
-            let set = match message.direction() {
-                LocalMessageDirection::Incoming => &mut incoming,
-                LocalMessageDirection::Outgoing => &mut outgoing,
-            };
-            set.extend(
-                body.attachments
-                    .as_slice()
-                    .iter()
-                    .map(|entry| entry.content_id),
-            );
-        }
-        cursor = next;
-        if cursor.is_none() {
-            break;
-        }
-    }
     let mut cursor = None;
     let mut scanned = 0;
     loop {
@@ -163,19 +123,28 @@ pub(crate) fn reconcile(
     }
     let mut candidates = Vec::new();
     for record in app.store().content_pins().list().map_err(|_| ())? {
-        for (direction, known, reason) in [
+        // The archived DMs that carry this file, from the store's audience index.
+        let archived = app
+            .store()
+            .message_archive()
+            .attachment_audience(account, record.hash)
+            .map_err(|_| ())?;
+        for (direction, reason) in [
             (
                 LocalMessageDirection::Incoming,
-                &incoming,
                 ContentPinReason::ReceivedCopy,
             ),
             (
                 LocalMessageDirection::Outgoing,
-                &outgoing,
                 ContentPinReason::OutgoingTransfer,
             ),
         ] {
-            if known.contains(&record.content_id) {
+            let referenced = archived
+                .iter()
+                .any(|row| row.direction == direction && row.content_id == record.content_id)
+                || (direction == LocalMessageDirection::Outgoing
+                    && outgoing.contains(&record.content_id));
+            if referenced {
                 continue;
             }
             let owner = crate::dm_attachments::pin_owner(direction, record.content_id);
@@ -214,7 +183,7 @@ pub(crate) fn maybe_reconcile(
         return Ok(0);
     }
     let result = reconcile(app, device, account, now_ms);
-    // Bounded periodic retry covers expiry and resolution of Pending sources; no per-message archive rescan.
+    // Bounded periodic retry covers the resolution of Pending sources and the end of the backfill.
     app.dm_pin_cleanup_after
         .store(now_ms.saturating_add(60_000), Ordering::Release);
     if result.is_err() {

@@ -7,15 +7,14 @@ use crate::{StoreError, schema};
 use super::{
     codec::decode_record,
     keys::{
-        conversation_index_range, conversation_key, decode_conversation_index_key,
-        decode_delivery_marker, decode_sequence, decode_timeline_key, delivery_index_key,
-        record_key, timeline_key, timeline_range, validate_conversation,
+        conversation_key, decode_delivery_marker, decode_sequence, decode_timeline_key,
+        delivery_index_key, record_key, timeline_key, timeline_range, validate_conversation,
     },
     model::{
         ArchivedMessage, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor, MessageArchivePage,
         MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
     },
-    retention::{
+    usage::{
         conversation_records_in_write, durable_write, load_conversation_usage_in_read,
         load_global_usage_in_read, load_global_usage_in_write, persist_global_usage,
         remove_record_in_write,
@@ -23,8 +22,9 @@ use super::{
 };
 
 impl MessageArchiveRepository<'_> {
-    /// Bounded ascending account scan for cold RAM reconstruction, never a per-message retention sweep.
-    /// Returns existing validated sealed records unchanged; caller decrypts only with its own device key.
+    /// One page of an account's records in archive sequence, for a paged walk such as the
+    /// attachment audience backfill. Returns validated sealed records unchanged; the caller
+    /// decrypts only with its own device key.
     pub fn scan_account_page(
         &self,
         account_id: AccountId,
@@ -106,9 +106,6 @@ impl MessageArchiveRepository<'_> {
         let timeline = read
             .open_table(schema::MESSAGE_ARCHIVE_TIMELINE)
             .map_err(StoreError::from)?;
-        let index = read
-            .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)
-            .map_err(StoreError::from)?;
         let records = read
             .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
             .map_err(StoreError::from)?;
@@ -162,41 +159,15 @@ impl MessageArchiveRepository<'_> {
             .get(cursor_key.as_slice())
             .map_err(StoreError::from)?
             .map(|cursor| cursor.value());
-        // Query-only own floor: a display/unread bound, not a mark_read_through input.
-        // The persisted table and public marking gate still
-        // name incoming records, so unchanged older startup audits remain valid.
-        // Scan the complete bounded conversation, independent of this history page.
-        let (own_start, own_end) = conversation_index_range(account_id, peer_account_id);
-        let mut own_floor = None;
-        for row in index
-            .range(own_start.as_slice()..=own_end.as_slice())
+        // Query-only own floor: a display/unread bound, not a mark_read_through input. The
+        // persisted read cursor still names an incoming record. The floor is the conversation's
+        // newest own message, kept beside the archive, so a page never walks the conversation.
+        let own_floor = read
+            .open_table(schema::MESSAGE_ARCHIVE_OWN_FLOORS)
             .map_err(StoreError::from)?
-            .rev()
-        {
-            let (key, delivery) = row.map_err(StoreError::from)?;
-            let (stored_account, stored_peer, seq) = decode_conversation_index_key(key.value())?;
-            let stored_delivery = decode_delivery_marker(delivery.value())?;
-            let record = records
-                .get(record_key(stored_account, seq).as_slice())
-                .map_err(StoreError::from)?
-                .ok_or(MessageArchiveStoreError::Corrupt(
-                    "own floor record is missing",
-                ))?;
-            let message = decode_record(stored_account, seq, record.value())?;
-            if stored_account != account_id
-                || stored_peer != peer_account_id
-                || message.peer_account_id != stored_peer
-                || message.delivery_id != stored_delivery
-            {
-                return Err(MessageArchiveStoreError::Corrupt(
-                    "own floor index does not match its record",
-                ));
-            }
-            if message.direction == LocalMessageDirection::Outgoing {
-                own_floor = Some(seq);
-                break;
-            }
-        }
+            .get(cursor_key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|floor| floor.value());
         // Duplicate/backdated authoring cannot change the archive sequence of a held
         // delivery. A foreign arrival after this exact own sequence stays unread.
         let read_through_seq = read_through_seq.into_iter().chain(own_floor).max();
@@ -213,7 +184,7 @@ impl MessageArchiveRepository<'_> {
     /// The DM `account_id` archived under `delivery_id` (test round 1, T20),
     /// in whichever conversation it lies: one point read of the delivery
     /// index and one of its record. `None` when none is archived -- never
-    /// received, removed by retention, or its conversation cleared.
+    /// received, or its conversation cleared.
     pub fn message(
         &self,
         account_id: AccountId,

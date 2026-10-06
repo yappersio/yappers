@@ -20,6 +20,7 @@ use redb::{ReadableDatabase, ReadableTable};
 use crate::{Store, StoreError, schema};
 
 use super::{
+    attachments::insert_attachment_rows_in_write,
     codec::{decode_record, encode_record},
     history::{LogSubject, append_log_in_write},
     keys::{
@@ -27,15 +28,14 @@ use super::{
         timeline_key, validate_conversation,
     },
     model::{
-        ArchiveLimits, ArchivedMessage, ArchivedMessageBody, CopiedArchiveMessage, DEFAULT_LIMITS,
+        ArchivedAttachmentRef, ArchivedMessage, ArchivedMessageBody, CopiedArchiveMessage,
         GlobalUsage, MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveInsertOutcome,
         MessageArchiveRepository, MessageArchiveStoreError, PreparedMessageArchiveInsert,
+        PreparedRecord,
     },
-    retention::{
-        all_record_metadata_in_write, durable_write, load_affected_conversation_usage,
-        load_global_usage_in_read, load_global_usage_in_write, no_eviction_needed,
-        persist_conversation_updates, persist_global_usage, remove_record_in_write,
-        select_evictions,
+    usage::{
+        durable_write, load_conversation_usage_in_write, load_global_usage_in_read,
+        load_global_usage_in_write, persist_conversation_usage, persist_global_usage,
     },
 };
 
@@ -73,7 +73,7 @@ impl MessageArchiveRepository<'_> {
     /// of the account sent admits here although this device did not author it; packet admission
     /// keeps refusing that. The same identity and body again is
     /// [`MessageArchiveInsertOutcome::AlreadyPresent`]; anything else under the delivery is
-    /// [`MessageArchiveStoreError::DeliveryConflict`]. The archive's limits and eviction apply.
+    /// [`MessageArchiveStoreError::DeliveryConflict`]. Like every admission it keeps the DM.
     pub fn admit_copied(
         &self,
         device: &DeviceKeyBundle,
@@ -112,7 +112,6 @@ impl MessageArchiveRepository<'_> {
             &body,
             admitted_at_ms,
             entropy,
-            DEFAULT_LIMITS,
         )?;
         write.commit().map_err(StoreError::from)?;
         Ok(outcome)
@@ -166,30 +165,19 @@ pub(crate) fn prepare_insert(
         admitted_at_ms,
         entropy,
     )?;
-    let encoded_bytes =
-        u64::try_from(encoded.len()).map_err(|_| MessageArchiveStoreError::QuotaExceeded)?;
-    if encoded_bytes > DEFAULT_LIMITS.total_bytes
-        || DEFAULT_LIMITS.total_records == 0
-        || DEFAULT_LIMITS.conversation_records == 0
-    {
-        return Err(MessageArchiveStoreError::QuotaExceeded);
-    }
     Ok(PreparedMessageArchiveInsert::insert(
-        global, message, encoded,
+        global,
+        message,
+        encoded,
+        body.attachments,
     ))
 }
 
+/// Writes a prepared admission: every DM is kept (R-STORE-1), so this is a fixed number of
+/// point writes and never scans the archive. The usage counters only count.
 pub(crate) fn apply_prepared_in_write_default(
     write: &redb::WriteTransaction,
     prepared: &PreparedMessageArchiveInsert,
-) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
-    apply_prepared_in_write(write, prepared, DEFAULT_LIMITS)
-}
-
-pub(crate) fn apply_prepared_in_write(
-    write: &redb::WriteTransaction,
-    prepared: &PreparedMessageArchiveInsert,
-    limits: ArchiveLimits,
 ) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
     if !prepared.is_valid() {
         return Err(MessageArchiveStoreError::PreparedStateChanged);
@@ -197,17 +185,17 @@ pub(crate) fn apply_prepared_in_write(
     if let Some((message, encoded)) = prepared.existing_record() {
         return apply_prepared_existing_in_write(write, message, encoded);
     }
-    let Some((expected_global, message, encoded)) = prepared.insert_record() else {
+    let Some(PreparedRecord {
+        expected_global,
+        message,
+        encoded,
+        attachments,
+    }) = prepared.insert_record()
+    else {
         return Err(MessageArchiveStoreError::PreparedStateChanged);
     };
-    let encoded_bytes =
-        u64::try_from(encoded.len()).map_err(|_| MessageArchiveStoreError::QuotaExceeded)?;
-    if encoded_bytes > limits.total_bytes
-        || limits.total_records == 0
-        || limits.conversation_records == 0
-    {
-        return Err(MessageArchiveStoreError::QuotaExceeded);
-    }
+    let encoded_bytes = u64::try_from(encoded.len())
+        .map_err(|_| MessageArchiveStoreError::Corrupt("archive record size overflow"))?;
     let mut global = load_global_usage_in_write(write)?;
     if global != expected_global || message.archive_seq != global.next_seq {
         return Err(MessageArchiveStoreError::PreparedStateChanged);
@@ -216,51 +204,8 @@ pub(crate) fn apply_prepared_in_write(
         .archive_seq
         .checked_add(1)
         .ok_or(MessageArchiveStoreError::SequenceExhausted)?;
-    let target_only = load_affected_conversation_usage(write, &[], message)?;
-    let target = *target_only
-        .get(&conversation_key(
-            message.account_id,
-            message.peer_account_id,
-        ))
-        .ok_or(MessageArchiveStoreError::Corrupt(
-            "target conversation usage update is missing",
-        ))?;
-    let (evictions, mut conversation_updates) = if no_eviction_needed(
-        write,
-        global,
-        target,
-        message.admitted_at_ms,
-        encoded_bytes,
-        limits,
-    )? {
-        (Vec::new(), target_only)
-    } else {
-        let existing = all_record_metadata_in_write(write)?;
-        let evictions = select_evictions(
-            &existing,
-            global,
-            message.account_id,
-            message.peer_account_id,
-            message.admitted_at_ms,
-            encoded_bytes,
-            limits,
-        )?;
-        let updates = load_affected_conversation_usage(write, &evictions, message)?;
-        (evictions, updates)
-    };
-    for evicted in &evictions {
-        remove_record_in_write(write, evicted)?;
-        global.remove(evicted.encoded_bytes)?;
-        conversation_updates
-            .get_mut(&conversation_key(
-                evicted.account_id,
-                evicted.peer_account_id,
-            ))
-            .ok_or(MessageArchiveStoreError::Corrupt(
-                "conversation usage update is missing",
-            ))?
-            .remove(evicted.encoded_bytes)?;
-    }
+    let conversation = conversation_key(message.account_id, message.peer_account_id);
+    let mut conversation_usage = load_conversation_usage_in_write(write, conversation)?;
     write
         .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
         .map_err(StoreError::from)?
@@ -312,19 +257,26 @@ pub(crate) fn apply_prepared_in_write(
             delivery_id: message.delivery_id,
         },
     )?;
+    insert_attachment_rows_in_write(
+        write,
+        message.account_id,
+        message.peer_account_id,
+        message.delivery_id,
+        message.direction,
+        attachments,
+    )?;
+    if message.direction == LocalMessageDirection::Outgoing {
+        write
+            .open_table(schema::MESSAGE_ARCHIVE_OWN_FLOORS)
+            .map_err(StoreError::from)?
+            .insert(conversation.as_slice(), message.archive_seq)
+            .map_err(StoreError::from)?;
+    }
     global.next_seq = next_seq;
     global.last_admitted_at_ms = message.admitted_at_ms;
     global.add(encoded_bytes)?;
-    conversation_updates
-        .get_mut(&conversation_key(
-            message.account_id,
-            message.peer_account_id,
-        ))
-        .ok_or(MessageArchiveStoreError::Corrupt(
-            "target conversation usage update is missing",
-        ))?
-        .add(encoded_bytes)?;
-    persist_conversation_updates(write, conversation_updates)?;
+    conversation_usage.add(encoded_bytes)?;
+    persist_conversation_usage(write, conversation, conversation_usage)?;
     persist_global_usage(write, global)?;
     Ok(MessageArchiveInsertOutcome::Inserted {
         archive_seq: message.archive_seq,
@@ -473,7 +425,6 @@ fn insert_validated_in_write(
     body: &ArchiveBody<'_>,
     admitted_at_ms: u64,
     entropy: &mut impl EntropySource,
-    limits: ArchiveLimits,
 ) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
     let existing = existing_record(
         &write
@@ -501,8 +452,9 @@ fn insert_validated_in_write(
         admitted_at_ms,
         entropy,
     )?;
-    let prepared = PreparedMessageArchiveInsert::insert(global, message, encoded);
-    apply_prepared_in_write(write, &prepared, limits)
+    let prepared =
+        PreparedMessageArchiveInsert::insert(global, message, encoded, body.attachments.clone());
+    apply_prepared_in_write_default(write, &prepared)
 }
 
 #[cfg(test)]
@@ -516,32 +468,6 @@ pub(crate) fn insert_in_write(
     plaintext: &[u8],
     admitted_at_ms: u64,
     entropy: &mut impl EntropySource,
-) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
-    insert_in_write_with_limits(
-        write,
-        device,
-        account_id,
-        direction,
-        envelope,
-        plaintext,
-        admitted_at_ms,
-        entropy,
-        DEFAULT_LIMITS,
-    )
-}
-
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn insert_in_write_with_limits(
-    write: &redb::WriteTransaction,
-    device: &DeviceKeyBundle,
-    account_id: AccountId,
-    direction: LocalMessageDirection,
-    envelope: &PacketEnvelope,
-    plaintext: &[u8],
-    admitted_at_ms: u64,
-    entropy: &mut impl EntropySource,
-    limits: ArchiveLimits,
 ) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
     let (peer_account_id, body) = validate_admission(
         device,
@@ -559,7 +485,6 @@ pub(super) fn insert_in_write_with_limits(
         &body,
         admitted_at_ms,
         entropy,
-        limits,
     )
 }
 
@@ -569,11 +494,13 @@ pub(super) fn insert_in_write_with_limits(
 /// [`DirectMessageReply`], whose target the record keeps beside the sealed
 /// text. A DM that carries files (test round 1, T29h) seals its whole
 /// canonical [`DirectMessageAttachments`] as a body, and the record keeps its
-/// reply target beside it too.
+/// reply target beside it too; its files go to the audience index
+/// (R-FRIEND-3).
 struct ArchiveBody<'plaintext> {
     sealed: Cow<'plaintext, [u8]>,
     reply_to: Option<DeliveryId>,
     kind: ArchivedMessageBody,
+    attachments: Vec<ArchivedAttachmentRef>,
 }
 
 impl ArchiveBody<'_> {
@@ -677,6 +604,7 @@ fn archive_body<'plaintext>(
             sealed: Cow::Borrowed(plaintext),
             reply_to: None,
             kind: ArchivedMessageBody::Text,
+            attachments: Vec::new(),
         },
         DIRECT_MESSAGE_REPLY_CONTENT_TYPE => {
             let reply = decode_canonical_body::<DirectMessageReply>(plaintext)
@@ -688,6 +616,7 @@ fn archive_body<'plaintext>(
                 sealed: Cow::Owned(reply.text.into_inner().into_bytes()),
                 reply_to: Some(reply.reply_to),
                 kind: ArchivedMessageBody::Text,
+                attachments: Vec::new(),
             }
         }
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE => {
@@ -700,6 +629,7 @@ fn archive_body<'plaintext>(
                 sealed: Cow::Borrowed(plaintext),
                 reply_to: attachments.reply_to,
                 kind: ArchivedMessageBody::Attachments,
+                attachments: attachment_refs(&attachments),
             }
         }
         _ => return Err(MessageArchiveStoreError::InvalidEnvelope),
@@ -712,13 +642,26 @@ fn archive_body<'plaintext>(
     Ok(body)
 }
 
+/// The files `body` carries, as the audience index keeps them.
+fn attachment_refs(body: &DirectMessageAttachments) -> Vec<ArchivedAttachmentRef> {
+    body.attachments
+        .as_slice()
+        .iter()
+        .map(|attachment| ArchivedAttachmentRef {
+            ciphertext_blob_hash: attachment.ciphertext_blob_hash,
+            content_id: attachment.content_id,
+            ciphertext_bytes: attachment.ciphertext_bytes,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod prepared_apply_source_guards {
     #[test]
     fn prepared_apply_does_not_run_local_message_crypto() {
         let source = include_str!("admission.rs");
         let start = source
-            .find("pub(crate) fn apply_prepared_in_write(")
+            .find("pub(crate) fn apply_prepared_in_write_default(")
             .expect("prepared apply must exist");
         let end = source[start..]
             .find("\nfn apply_prepared_existing_in_write(")

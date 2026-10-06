@@ -1,15 +1,13 @@
 use hub_core::{
     dm_history::DmHistoryLogId,
-    ids::{AccountId, DeliveryId, DeviceId, PacketId},
+    ids::{AccountId, CiphertextBlobHash, ContentId, DeliveryId, DeviceId, PacketId},
 };
 use hub_crypto::{DeviceKeyBundle, LocalMessageBinding, LocalMessageDirection, SealedLocalMessage};
 
 use crate::{Store, StoreError};
 
-pub const MAX_MESSAGE_ARCHIVE_RECORDS: u64 = 50_000;
-pub const MAX_MESSAGE_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
-pub const MAX_MESSAGES_PER_CONVERSATION: u64 = 10_000;
-pub const MESSAGE_ARCHIVE_RETENTION_MS: u64 = 90 * 24 * 60 * 60 * 1_000;
+/// The most messages one archive page or account scan returns. The archive itself keeps every
+/// DM (R-STORE-1): it has no age, count or byte limit and never evicts.
 pub const MAX_MESSAGE_ARCHIVE_PAGE: usize = 100;
 /// The content type of a DM that answers nothing: its plaintext is the bare
 /// UTF-8 text. A DM that answers another is archived too, from
@@ -29,21 +27,6 @@ pub enum ArchivedMessageBody {
     /// open them -- opened with `hub_crypto::open_local_message_body`.
     Attachments,
 }
-
-#[derive(Clone, Copy)]
-pub(super) struct ArchiveLimits {
-    pub total_records: u64,
-    pub total_bytes: u64,
-    pub conversation_records: u64,
-    pub retention_ms: u64,
-}
-
-pub(super) const DEFAULT_LIMITS: ArchiveLimits = ArchiveLimits {
-    total_records: MAX_MESSAGE_ARCHIVE_RECORDS,
-    total_bytes: MAX_MESSAGE_ARCHIVE_BYTES,
-    conversation_records: MAX_MESSAGES_PER_CONVERSATION,
-    retention_ms: MESSAGE_ARCHIVE_RETENTION_MS,
-};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArchivedMessage {
@@ -200,6 +183,35 @@ pub struct CopiedArchiveMessage<'body> {
     pub body: &'body [u8],
 }
 
+/// One file an archived DM carries, as the archive's audience index keeps it (R-FRIEND-3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArchivedAttachmentRef {
+    pub ciphertext_blob_hash: CiphertextBlobHash,
+    pub content_id: ContentId,
+    pub ciphertext_bytes: u64,
+}
+
+/// One account that may fetch a DM file from this device (R-FRIEND-3): the conversation peer
+/// of an archived DM that carries the file, sent or received, with that file's identity as the
+/// DM names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArchivedAttachmentAudience {
+    pub peer_account_id: AccountId,
+    pub delivery_id: DeliveryId,
+    pub direction: LocalMessageDirection,
+    pub content_id: ContentId,
+    pub ciphertext_bytes: u64,
+}
+
+/// The DMs archived before schema 77 whose files the audience index does not hold yet: archive
+/// sequences after `after_seq` through `through_seq`. hub-app opens them with the device key and
+/// hands their files to `MessageArchiveRepository::index_backfilled_attachments`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttachmentIndexBackfill {
+    pub after_seq: u64,
+    pub through_seq: u64,
+}
+
 /// One row of this device's DM history log, with what it names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MessageArchiveHistoryEntry {
@@ -256,7 +268,6 @@ pub(super) struct RecordMetadata {
     pub delivery_id: DeliveryId,
     pub created_at_ms: u64,
     pub archive_seq: u64,
-    pub admitted_at_ms: u64,
     pub encoded_bytes: u64,
 }
 
@@ -271,26 +282,14 @@ impl ConversationUsage {
         self.records = self
             .records
             .checked_add(1)
-            .ok_or(MessageArchiveStoreError::QuotaExceeded)?;
-        self.bytes = self
-            .bytes
-            .checked_add(bytes)
-            .ok_or(MessageArchiveStoreError::QuotaExceeded)?;
-        Ok(())
-    }
-
-    pub fn remove(&mut self, bytes: u64) -> Result<(), MessageArchiveStoreError> {
-        self.records = self
-            .records
-            .checked_sub(1)
             .ok_or(MessageArchiveStoreError::Corrupt(
-                "conversation usage underflow",
+                "conversation usage overflow",
             ))?;
         self.bytes = self
             .bytes
-            .checked_sub(bytes)
+            .checked_add(bytes)
             .ok_or(MessageArchiveStoreError::Corrupt(
-                "conversation usage underflow",
+                "conversation usage overflow",
             ))?;
         Ok(())
     }
@@ -333,7 +332,17 @@ enum PreparedMessageArchiveInsertKind {
         expected_global: GlobalUsage,
         message: ArchivedMessage,
         encoded: Vec<u8>,
+        attachments: Vec<ArchivedAttachmentRef>,
     },
+}
+
+/// What a prepared new record writes: the usage it expects, the record, its encoding and the
+/// files it carries.
+pub(super) struct PreparedRecord<'prepared> {
+    pub expected_global: GlobalUsage,
+    pub message: &'prepared ArchivedMessage,
+    pub encoded: &'prepared [u8],
+    pub attachments: &'prepared [ArchivedAttachmentRef],
 }
 
 impl PreparedMessageArchiveInsert {
@@ -347,11 +356,13 @@ impl PreparedMessageArchiveInsert {
         expected_global: GlobalUsage,
         message: ArchivedMessage,
         encoded: Vec<u8>,
+        attachments: Vec<ArchivedAttachmentRef>,
     ) -> Self {
         let kind = PreparedMessageArchiveInsertKind::Insert {
             expected_global,
             message,
             encoded,
+            attachments,
         };
         let digest = prepared_digest(&kind);
         Self { kind, digest }
@@ -370,14 +381,20 @@ impl PreparedMessageArchiveInsert {
         }
     }
 
-    pub(super) fn insert_record(&self) -> Option<(GlobalUsage, &ArchivedMessage, &[u8])> {
+    pub(super) fn insert_record(&self) -> Option<PreparedRecord<'_>> {
         match &self.kind {
             PreparedMessageArchiveInsertKind::Existing { .. } => None,
             PreparedMessageArchiveInsertKind::Insert {
                 expected_global,
                 message,
                 encoded,
-            } => Some((*expected_global, message, encoded)),
+                attachments,
+            } => Some(PreparedRecord {
+                expected_global: *expected_global,
+                message,
+                encoded,
+                attachments,
+            }),
         }
     }
 }
@@ -393,8 +410,15 @@ fn prepared_digest(kind: &PreparedMessageArchiveInsertKind) -> [u8; 32] {
             expected_global,
             message,
             encoded,
+            attachments,
         } => {
             hasher.update(&[2]);
+            hasher.update(&(attachments.len() as u64).to_be_bytes());
+            for attachment in attachments {
+                hasher.update(attachment.ciphertext_blob_hash.as_bytes());
+                hasher.update(attachment.content_id.as_bytes());
+                hasher.update(&attachment.ciphertext_bytes.to_be_bytes());
+            }
             hasher.update(&expected_global.next_seq.to_be_bytes());
             hasher.update(&expected_global.last_admitted_at_ms.to_be_bytes());
             hasher.update(&expected_global.records.to_be_bytes());
@@ -454,11 +478,11 @@ impl GlobalUsage {
         self.records = self
             .records
             .checked_add(1)
-            .ok_or(MessageArchiveStoreError::QuotaExceeded)?;
+            .ok_or(MessageArchiveStoreError::Corrupt("archive usage overflow"))?;
         self.bytes = self
             .bytes
             .checked_add(bytes)
-            .ok_or(MessageArchiveStoreError::QuotaExceeded)?;
+            .ok_or(MessageArchiveStoreError::Corrupt("archive usage overflow"))?;
         Ok(())
     }
 
@@ -501,8 +525,6 @@ pub enum MessageArchiveStoreError {
     DeliveryConflict,
     #[error("message archive sequence allocator is exhausted")]
     SequenceExhausted,
-    #[error("message archive hard quota cannot admit the record")]
-    QuotaExceeded,
     #[error("message archive prepared admission state changed before apply")]
     PreparedStateChanged,
     #[error("message archive stored record is invalid")]

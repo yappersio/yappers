@@ -9,10 +9,19 @@ use hub_core::{
     manifest::{DirectAddresses, RelayUrls},
     wire::{ContentType, FriendSubmissionSecret, WireVersion},
 };
+use hub_crypto::LocalMessageDirection;
 use hub_crypto::{
     AccountMnemonic, IrohEndpointSecret, OsEntropy, RootSigningKey, VaultPassword, VaultRecord,
 };
 use hub_store::{ContentPinReason, ContentPinReference};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn now_ms() -> Option<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|value| u64::try_from(value.as_millis()).ok())
+}
 
 // Persisted book has only revision plus key/high-water. Its snapshot exposes
 // every sorted provider key and complete signed claim, including tombstones.
@@ -708,8 +717,10 @@ fn active_managed_staging_defers_pin_collection_and_source_change_rejects_whole_
     );
 }
 
+/// R-STORE-1: an archived DM keeps its files' pins however old it gets; only removing the DM
+/// releases them.
 #[test]
-fn expired_archive_source_releases_dm_pin_after_pending_resolves_without_removing_history_codec() {
+fn archived_dm_keeps_its_file_pin_past_the_old_retention() {
     let fixture = Fixture::new();
     fixture
         .local
@@ -718,39 +729,17 @@ fn expired_archive_source_releases_dm_pin_after_pending_resolves_without_removin
         .outbox()
         .cancel(fixture.delivery.envelope.delivery_id, now_ms().unwrap())
         .unwrap();
-    let message = fixture
-        .local
-        .app
-        .store()
-        .message_archive()
-        .message(
-            fixture.local.root.account_id(),
-            fixture.delivery.envelope.delivery_id,
-        )
-        .unwrap()
-        .unwrap();
-    let expiry = message.admitted_at_ms() + hub_store::MESSAGE_ARCHIVE_RETENTION_MS;
+    let two_hundred_days_ms = 200 * 24 * 60 * 60 * 1_000;
     assert_eq!(
         fixture.local.app.reconcile_direct_message_attachment_pins(
             &fixture.local.device,
             fixture.local.root.account_id(),
-            expiry
+            now_ms().unwrap() + two_hundred_days_ms
         ),
-        1
+        0
     );
     assert!(
-        fixture
-            .local
-            .app
-            .store()
-            .message_archive()
-            .message(fixture.local.root.account_id(), message.delivery_id())
-            .unwrap()
-            .is_some(),
-        "existing sealed record/version remains readable; no format deletion as cleanup"
-    );
-    assert!(
-        fixture
+        !fixture
             .local
             .app
             .store()
@@ -760,6 +749,13 @@ fn expired_archive_source_releases_dm_pin_after_pending_resolves_without_removin
             .unwrap()
             .references
             .is_empty()
+    );
+    assert!(
+        fixture
+            .context
+            .authorize(fixture.peer.endpoint, &fixture.record)
+            .is_ok(),
+        "the archived DM still names the peer"
     );
 }
 
@@ -1207,7 +1203,7 @@ async fn maintenance_keeps_retry_intent_but_wrong_or_revoked_local_device_still_
         .load(Ordering::Acquire);
     assert_eq!(
         crate::dm_attachment_maintenance_runtime::settle_startup_result(Err(
-            crate::DmAttachmentMaintenanceRuntimeError::Cleanup
+            crate::dm_attachment_maintenance_runtime::DmAttachmentMaintenanceRuntimeError::Cleanup
         ))
         .unwrap(),
         0
@@ -1237,7 +1233,7 @@ async fn maintenance_keeps_retry_intent_but_wrong_or_revoked_local_device_still_
     .unwrap();
     assert!(matches!(
         runtime.wait_startup().await,
-        Err(crate::DmAttachmentMaintenanceRuntimeError::LocalIdentityUnavailable)
+        Err(crate::dm_attachment_maintenance_runtime::DmAttachmentMaintenanceRuntimeError::LocalIdentityUnavailable)
     ));
     runtime.shutdown().await.unwrap();
     let old = fixture
@@ -1294,7 +1290,7 @@ async fn maintenance_keeps_retry_intent_but_wrong_or_revoked_local_device_still_
     .unwrap();
     assert!(matches!(
         runtime.wait_startup().await,
-        Err(crate::DmAttachmentMaintenanceRuntimeError::LocalIdentityUnavailable)
+        Err(crate::dm_attachment_maintenance_runtime::DmAttachmentMaintenanceRuntimeError::LocalIdentityUnavailable)
     ));
     runtime.shutdown().await.unwrap();
 }

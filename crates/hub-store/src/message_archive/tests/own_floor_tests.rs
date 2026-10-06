@@ -246,10 +246,11 @@ fn a_backdated_foreign_arrival_after_own_archive_sequence_stays_unread_and_clear
         .page(account, peer, None, 10)
         .unwrap();
     assert_eq!(page.read_through_seq, Some(1));
-    // The timeline pages by creation time, newest first, so the backdated arrival sorts below
-    // the own message although it arrived later.
+    // The page follows creation time: the backdated arrival sits below the own message,
+    // while its later archive sequence keeps it unread.
     assert_eq!(page.messages[0].archive_seq(), 1);
-    assert!(page.messages[0].created_at_ms() > page.messages[1].created_at_ms());
+    assert_eq!(page.messages[1].archive_seq(), 2);
+    assert!(page.messages[1].created_at_ms() < page.messages[0].created_at_ms());
     assert_eq!(
         store
             .message_archive()
