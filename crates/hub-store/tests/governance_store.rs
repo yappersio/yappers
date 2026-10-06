@@ -7,7 +7,7 @@ use hub_core::{
     wire::{Ed25519Signature, SparseMerkleRoot},
 };
 use hub_crypto::{AccountMnemonic, RootSigningKey};
-use hub_store::{GovernanceStoreError, Store, StoreError};
+use hub_store::{GovernanceStoreError, Store};
 use redb::{ReadableTable, TableDefinition};
 
 const PHRASE: &str =
@@ -497,9 +497,13 @@ fn startup_audit_rejects_missing_internal_parent() {
     assert_governance_startup_audit_fails(temp.path());
 }
 
+/// Governance is authoritative: damage never stops the open, and the checks after open report
+/// it without dropping a row.
 fn assert_governance_startup_audit_fails(path: &std::path::Path) {
-    assert!(matches!(
-        Store::open(Some(path)),
-        Err(StoreError::Corrupt("governance audit failed"))
-    ));
+    let findings = Store::open(Some(path)).unwrap().run_deferred_audits();
+    assert!(findings.iter().any(|finding| {
+        finding.table == "governance"
+            && finding.state == hub_store::StoreTableState::Degraded
+            && finding.reason.contains("governance audit failed")
+    }));
 }

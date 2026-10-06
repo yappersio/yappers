@@ -8,7 +8,7 @@
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_store::{
     MAX_MANIFEST_CANDIDATES_PER_ACCOUNT, MAX_MANIFEST_PAGE_RECORDS, ManifestPutOutcome,
-    ManifestRepository, ManifestStoreError, Store, StoreError,
+    ManifestRepository, ManifestStoreError, Store,
 };
 use hub_viewbase::{ManifestCatalog, ValidatedManifest, reduce_governance};
 use redb::TableDefinition;
@@ -205,8 +205,16 @@ fn startup_rejects_invalid_candidate_global_state() {
             "impossible-parity" => "manifest candidate state is invalid",
             _ => "manifest candidate state mismatches rows",
         };
+        // Candidates are peers' unverified manifests: the store opens and reports them.
+        let findings = Store::open(Some(temp.path()))
+            .unwrap()
+            .run_deferred_audits();
         assert!(
-            matches!(Store::open(Some(temp.path())), Err(StoreError::Corrupt(message)) if message == expected),
+            findings.iter().any(|finding| {
+                finding.table == "manifest_candidates"
+                    && finding.state == hub_store::StoreTableState::Degraded
+                    && finding.reason.contains(expected)
+            }),
             "{corruption}"
         );
     }
@@ -476,6 +484,17 @@ fn invalid_manifest_and_page_bounds_are_typed() {
     ));
 }
 
+/// A peer's manifest that does not decode never stops the open: the pass
+/// after open reports the table and keeps the row.
+fn assert_trusted_manifests_degraded(path: &std::path::Path) {
+    let findings = Store::open(Some(path)).unwrap().run_deferred_audits();
+    assert!(findings.iter().any(|finding| {
+        finding.table == "trusted_manifests"
+            && finding.state == hub_store::StoreTableState::Degraded
+            && finding.reason.contains("trusted manifest value is invalid")
+    }));
+}
+
 #[test]
 fn corrupt_value_is_rejected_and_never_overwritten() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -502,10 +521,7 @@ fn corrupt_value_is_rejected_and_never_overwritten() {
     write.commit().expect("commit");
     drop(database);
 
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::Corrupt("trusted manifest value is invalid"))
-    ));
+    assert_trusted_manifests_degraded(temp.path());
 }
 
 #[test]
@@ -535,10 +551,7 @@ fn key_account_mismatch_is_typed_corruption() {
     write.commit().expect("commit");
     drop(database);
 
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::Corrupt("trusted manifest value is invalid"))
-    ));
+    assert_trusted_manifests_degraded(temp.path());
 }
 
 fn insert_manifest_state(

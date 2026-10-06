@@ -44,7 +44,7 @@ pub async fn recover_content_gc_claims(
     let claims = app
         .store()
         .physical_blobs()
-        .claims(hub_store::MAX_PHYSICAL_BLOB_RECORDS)?;
+        .claims(hub_store::MAX_PHYSICAL_BLOB_CLAIMS_PAGE)?;
     let cursor = *app
         .physical_gc_recovery_cursor
         .lock()

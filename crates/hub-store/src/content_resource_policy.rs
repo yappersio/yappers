@@ -5,10 +5,7 @@
 
 use redb::{ReadableDatabase, ReadableTable};
 
-use crate::{
-    MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL, MAX_CONTENT_LEASES_PER_CONTENT, MAX_CONTENT_PIN_RECORDS,
-    Store, StoreError, schema,
-};
+use crate::{MAX_CONTENT_LEASES_PER_CONTENT, Store, StoreError, schema};
 
 const VALUE_VERSION: u16 = 1;
 const POLICY_KEY: &str = "local";
@@ -19,6 +16,12 @@ const CHECKSUM_CONTEXT: &str = "hub.content-resource-policy-store.v1";
 const DEFAULT_MAX_DISK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const DEFAULT_MAX_UPLOAD_BYTES_PER_SECOND: u64 = 1024 * 1024;
 const DEFAULT_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
+
+/// The most disk the settings may give copies of other people's files, and
+/// the highest upload rate they may set.
+pub const MAX_CONTENT_RESOURCE_DISK_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+/// The most copies of other people's files the settings may keep.
+pub const MAX_CONTENT_RESOURCE_COPY_COUNT: u32 = 10_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContentResourceConditionPolicy {
@@ -61,12 +64,12 @@ pub struct ContentResourcePolicy {
 
 impl ContentResourcePolicy {
     pub fn validate(&self) -> Result<(), ContentResourcePolicyStoreError> {
-        if self.max_disk_bytes > MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL {
+        if self.max_disk_bytes > MAX_CONTENT_RESOURCE_DISK_BYTES {
             return Err(ContentResourcePolicyStoreError::InvalidPolicy {
                 field: "max_disk_bytes",
             });
         }
-        if self.max_content_count > MAX_CONTENT_PIN_RECORDS as u32 {
+        if self.max_content_count > MAX_CONTENT_RESOURCE_COPY_COUNT {
             return Err(ContentResourcePolicyStoreError::InvalidPolicy {
                 field: "max_content_count",
             });
@@ -76,7 +79,7 @@ impl ContentResourcePolicy {
                 field: "max_serve_concurrency",
             });
         }
-        if self.max_upload_bytes_per_second > MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL {
+        if self.max_upload_bytes_per_second > MAX_CONTENT_RESOURCE_DISK_BYTES {
             return Err(ContentResourcePolicyStoreError::InvalidPolicy {
                 field: "max_upload_bytes_per_second",
             });
@@ -86,7 +89,7 @@ impl ContentResourcePolicy {
 }
 
 /// The contribution settings a device starts with (owner, 2026-09-29: "on,
-/// with sensible limits"): resharing on, 2 GiB and every content record for
+/// with sensible limits"): resharing on, 2 GiB and 10,000 files for
 /// copies of others' files, two concurrent uploads at 1 MiB/s, paused on a
 /// metered network or on battery, and copies unused for 30 days released.
 impl Default for ContentResourcePolicy {
@@ -95,7 +98,7 @@ impl Default for ContentResourcePolicy {
             enabled: true,
             paused: false,
             max_disk_bytes: DEFAULT_MAX_DISK_BYTES,
-            max_content_count: MAX_CONTENT_PIN_RECORDS as u32,
+            max_content_count: MAX_CONTENT_RESOURCE_COPY_COUNT,
             max_serve_concurrency: 2,
             max_upload_bytes_per_second: DEFAULT_MAX_UPLOAD_BYTES_PER_SECOND,
             network_condition: ContentResourceConditionPolicy::AllowUnknown,

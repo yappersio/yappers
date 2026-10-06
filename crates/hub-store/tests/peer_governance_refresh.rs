@@ -817,11 +817,19 @@ fn offline_sibling_leftover_markers_are_aborted_at_startup() {
             .refresh_required
     );
     assert_eq!(
-        reopened.peer_governance_refresh().abort_leftover().unwrap(),
+        reopened
+            .peer_governance_refresh()
+            .abort_leftover()
+            .unwrap()
+            .aborted,
         2
     );
     assert_eq!(
-        reopened.peer_governance_refresh().abort_leftover().unwrap(),
+        reopened
+            .peer_governance_refresh()
+            .abort_leftover()
+            .unwrap()
+            .aborted,
         0
     );
     for peer in [peer_account, fresh_peer] {
@@ -842,4 +850,43 @@ fn offline_sibling_leftover_markers_are_aborted_at_startup() {
     assert!(!cleaned.frontier.refresh_required);
     drop(reopened);
     Store::open(Some(temp.path())).expect("the audit holds after startup cleanup");
+}
+
+/// One leftover marker that does not decode is skipped and kept; the valid
+/// leftover beside it is still aborted.
+#[test]
+fn an_unreadable_leftover_marker_does_not_stop_the_startup_cleanup() {
+    let temp = tempfile::tempdir().unwrap();
+    let local_account = AccountId::from_bytes([181; 32]);
+    let root = second_peer_root();
+    let peer = root.account_id();
+    let first = authorize_peer_device(&root, 182, Vec::new(), 0);
+    let store = Store::open(Some(temp.path())).unwrap();
+    let (request, _, _) = sibling_exchange(local_account, peer, &[first], 190);
+    store.peer_governance_refresh().begin(request).unwrap();
+    let path = store.database_path();
+    drop(store);
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(redb::TableDefinition::<&[u8], &[u8]>::new(
+            "peer_governance_refresh",
+        ))
+        .unwrap()
+        .insert([0_u8; 64].as_slice(), [1_u8, 2, 3].as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    let cleanup = reopened.peer_governance_refresh().abort_leftover().unwrap();
+
+    assert_eq!((cleanup.aborted, cleanup.skipped), (1, 1));
+    assert!(
+        reopened
+            .peer_governance_refresh()
+            .marker(local_account, peer)
+            .unwrap()
+            .is_none()
+    );
 }

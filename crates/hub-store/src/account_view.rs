@@ -646,6 +646,86 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// The repair after a failed [`audit`] (R-STORE-3): a checkpoint is derived from the account's
+/// sources, so every account whose checkpoint or validated evidence fails the audit's row checks
+/// loses both rows, and the next read of its view rebuilds them. A row whose key names no
+/// account is dropped on its own. Valid accounts are untouched.
+pub(crate) fn drop_invalid_checkpoints(database: &redb::Database) -> Result<(), StoreError> {
+    let mut stale_keys = std::collections::BTreeSet::<Vec<u8>>::new();
+    {
+        let read = database.begin_read()?;
+        let checkpoints = read.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?;
+        let mut hashes = std::collections::BTreeMap::new();
+        for entry in checkpoints.iter()? {
+            let (key, value) = entry?;
+            let valid = <[u8; AccountId::BYTE_LEN]>::try_from(key.value())
+                .ok()
+                .map(AccountId::from_bytes)
+                .and_then(|account_id| {
+                    let checkpoint = decode_canonical_body::<
+                        hub_core::account_view::AccountViewCheckpoint,
+                    >(value.value())
+                    .ok()?;
+                    checkpoint.validate_integrity().ok()?;
+                    (checkpoint.account_id == account_id).then_some(())?;
+                    let bytes = encode_canonical_body(&checkpoint).ok()?;
+                    Some((
+                        account_id,
+                        blake3::derive_key("hub.account-view-validated-checkpoint.v1", &bytes),
+                    ))
+                });
+            match valid {
+                Some((account_id, hash)) => {
+                    hashes.insert(account_id, hash);
+                }
+                None => {
+                    stale_keys.insert(key.value().to_vec());
+                }
+            }
+        }
+        let evidence = read.open_table(schema::ACCOUNT_VIEW_VALIDATED_EVIDENCE)?;
+        let mut evidenced = std::collections::BTreeSet::new();
+        for entry in evidence.iter()? {
+            let (key, value) = entry?;
+            let matches = <[u8; AccountId::BYTE_LEN]>::try_from(key.value())
+                .ok()
+                .map(AccountId::from_bytes)
+                .filter(|account_id| {
+                    hashes.get(account_id).is_some_and(|hash| {
+                        value.value().len() == 64 && value.value()[32..] == hash[..]
+                    })
+                });
+            match matches {
+                Some(account_id) => {
+                    evidenced.insert(account_id);
+                }
+                None => {
+                    stale_keys.insert(key.value().to_vec());
+                }
+            }
+        }
+        for account_id in hashes.keys() {
+            if !evidenced.contains(account_id) {
+                stale_keys.insert(account_id.as_bytes().to_vec());
+            }
+        }
+    }
+    if stale_keys.is_empty() {
+        return Ok(());
+    }
+    let write = database.begin_write()?;
+    {
+        let mut checkpoints = write.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?;
+        let mut evidence = write.open_table(schema::ACCOUNT_VIEW_VALIDATED_EVIDENCE)?;
+        for key in &stale_keys {
+            checkpoints.remove(key.as_slice())?;
+            evidence.remove(key.as_slice())?;
+        }
+    }
+    write.commit()?;
+    Ok(())
+}
+
 impl<'store> AccountViewRepository<'store> {
     pub(crate) const fn new(store: &'store Store) -> Self {
         Self { store }
@@ -1321,16 +1401,6 @@ fn load_evidence_in_read_inner(
         })
         .collect::<Vec<_>>();
     let quarantine = quarantine::account_snapshot_in_read(read, account_id)?;
-    let persisted_peer_governance = peer_governance::account_snapshot_in_read(read, account_id)
-        .map_err(|_| AccountViewEvidenceStoreError::InvalidPeerGovernance)?
-        .into_iter()
-        .map(|peer| AccountViewPeerGovernanceEvidence {
-            peer_account: peer.frontier.peer_account,
-            frontier: Some(peer.frontier),
-            operations: peer.operations,
-            manifests: Vec::new(),
-        })
-        .collect::<Vec<_>>();
     let reservations = reservation::account_snapshot_in_read(read, account_id)?
         .into_iter()
         .map(|reservation| AccountViewRelationshipReservation {
@@ -1341,28 +1411,19 @@ fn load_evidence_in_read_inner(
             hold: reservation.hold,
         })
         .collect::<Vec<_>>();
-    let mut persisted_by_peer = persisted_peer_governance
-        .into_iter()
-        .map(|peer| (peer.peer_account, peer))
-        .collect::<std::collections::BTreeMap<_, _>>();
+    // R-SYNC-4: the view rests on its relationship peers' governance only, one pair each.
+    // Space members and every other peer met without a relationship stay out of the evidence,
+    // so neither their number nor their writes reach the account view.
     let mut peer_governance = Vec::with_capacity(reservations.len());
     for reservation in &reservations {
         let peer_account = reservation.descriptor.peer_account;
-        let mut peer =
-            persisted_by_peer
-                .remove(&peer_account)
-                .unwrap_or(AccountViewPeerGovernanceEvidence {
-                    peer_account,
-                    frontier: None,
-                    operations: Vec::new(),
-                    manifests: Vec::new(),
-                });
-        peer.manifests = manifest::trusted_snapshot_in_read(read, peer_account)?;
-        peer_governance.push(peer);
-    }
-    for (peer_account, mut peer) in persisted_by_peer {
-        peer.manifests = manifest::trusted_snapshot_in_read(read, peer_account)?;
-        peer_governance.push(peer);
+        let persisted = peer_governance::pair_snapshot_in_read(read, account_id, peer_account)
+            .map_err(|_| AccountViewEvidenceStoreError::InvalidPeerGovernance)?;
+        peer_governance.push(relationship_peer_evidence(
+            peer_account,
+            persisted,
+            manifest::trusted_snapshot_in_read(read, peer_account)?,
+        ));
     }
     peer_governance.sort_by_key(|peer| peer.peer_account);
     validate_cross_evidence(
@@ -1394,6 +1455,27 @@ fn load_evidence_in_read_inner(
     Ok(evidence)
 }
 
+fn relationship_peer_evidence(
+    peer_account: AccountId,
+    persisted: Option<peer_governance::PeerGovernanceReadSnapshot>,
+    manifests: Vec<DeviceManifest>,
+) -> AccountViewPeerGovernanceEvidence {
+    match persisted {
+        Some(persisted) => AccountViewPeerGovernanceEvidence {
+            peer_account,
+            frontier: Some(persisted.frontier),
+            operations: persisted.operations,
+            manifests,
+        },
+        None => AccountViewPeerGovernanceEvidence {
+            peer_account,
+            frontier: None,
+            operations: Vec::new(),
+            manifests,
+        },
+    }
+}
+
 fn load_evidence_in_write(
     write: &redb::WriteTransaction,
     account_id: AccountId,
@@ -1421,16 +1503,6 @@ fn load_evidence_in_write(
         })
         .collect::<Vec<_>>();
     let quarantine = quarantine::account_snapshot_in_write(write, account_id)?;
-    let persisted_peer_governance = peer_governance::account_snapshot_in_write(write, account_id)
-        .map_err(|_| AccountViewEvidenceStoreError::InvalidPeerGovernance)?
-        .into_iter()
-        .map(|peer| AccountViewPeerGovernanceEvidence {
-            peer_account: peer.frontier.peer_account,
-            frontier: Some(peer.frontier),
-            operations: peer.operations,
-            manifests: Vec::new(),
-        })
-        .collect::<Vec<_>>();
     let reservations = reservation::account_snapshot_in_write(write, account_id)?
         .into_iter()
         .map(|reservation| AccountViewRelationshipReservation {
@@ -1441,28 +1513,16 @@ fn load_evidence_in_write(
             hold: reservation.hold,
         })
         .collect::<Vec<_>>();
-    let mut persisted_by_peer = persisted_peer_governance
-        .into_iter()
-        .map(|peer| (peer.peer_account, peer))
-        .collect::<std::collections::BTreeMap<_, _>>();
     let mut peer_governance = Vec::with_capacity(reservations.len());
     for reservation in &reservations {
         let peer_account = reservation.descriptor.peer_account;
-        let mut peer =
-            persisted_by_peer
-                .remove(&peer_account)
-                .unwrap_or(AccountViewPeerGovernanceEvidence {
-                    peer_account,
-                    frontier: None,
-                    operations: Vec::new(),
-                    manifests: Vec::new(),
-                });
-        peer.manifests = manifest::trusted_snapshot_in_write(write, peer_account)?;
-        peer_governance.push(peer);
-    }
-    for (peer_account, mut peer) in persisted_by_peer {
-        peer.manifests = manifest::trusted_snapshot_in_write(write, peer_account)?;
-        peer_governance.push(peer);
+        let persisted = peer_governance::pair_snapshot_in_write(write, account_id, peer_account)
+            .map_err(|_| AccountViewEvidenceStoreError::InvalidPeerGovernance)?;
+        peer_governance.push(relationship_peer_evidence(
+            peer_account,
+            persisted,
+            manifest::trusted_snapshot_in_write(write, peer_account)?,
+        ));
     }
     peer_governance.sort_by_key(|peer| peer.peer_account);
     validate_cross_evidence(

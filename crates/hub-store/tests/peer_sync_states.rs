@@ -683,7 +683,13 @@ fn startup_audit_rejects_orphan_peer_state() {
     write.commit().unwrap();
     drop(database);
 
-    assert!(Store::open(Some(temp.path())).is_err());
+    assert!(
+        Store::open(Some(temp.path()))
+            .unwrap()
+            .run_deferred_audits()
+            .iter()
+            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+    );
 }
 
 #[test]
@@ -722,5 +728,11 @@ fn startup_audit_rejects_zero_generation_peer_key() {
     write.commit().unwrap();
     drop(database);
 
-    assert!(Store::open(Some(temp.path())).is_err());
+    assert!(
+        Store::open(Some(temp.path()))
+            .unwrap()
+            .run_deferred_audits()
+            .iter()
+            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+    );
 }

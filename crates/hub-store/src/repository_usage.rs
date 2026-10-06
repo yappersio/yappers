@@ -171,14 +171,6 @@ pub(crate) fn decode_peer_governance_directory_usage(
     decode_canonical(bytes)
 }
 
-pub(crate) fn validate_relationship_directory_usage(bytes: &[u8]) -> Result<(), StoreError> {
-    decode_relationship_directory_usage(bytes).map(|_| ())
-}
-
-pub(crate) fn validate_peer_governance_directory_usage(bytes: &[u8]) -> Result<(), StoreError> {
-    decode_peer_governance_directory_usage(bytes).map(|_| ())
-}
-
 fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, StoreError> {
     postcard::to_allocvec(value)
         .map_err(|_| StoreError::Corrupt("repository usage encoding failed"))
@@ -211,16 +203,16 @@ mod tests {
             vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         );
         assert_eq!(peer, vec![1, 0, 0, 0, 0, 0]);
-        validate_relationship_directory_usage(&relationship).unwrap();
-        validate_peer_governance_directory_usage(&peer).unwrap();
+        decode_relationship_directory_usage(&relationship).unwrap();
+        decode_peer_governance_directory_usage(&peer).unwrap();
     }
 
     #[test]
     fn directory_usage_rejects_trailing_or_wrong_version_bytes() {
-        assert!(validate_relationship_directory_usage(&[1, 0]).is_err());
-        assert!(validate_peer_governance_directory_usage(&[2, 0, 0, 0, 0, 0]).is_err());
+        assert!(decode_relationship_directory_usage(&[1, 0]).is_err());
+        assert!(decode_peer_governance_directory_usage(&[2, 0, 0, 0, 0, 0]).is_err());
         let mut trailing = peer_governance_directory_zero().unwrap();
         trailing.push(0);
-        assert!(validate_peer_governance_directory_usage(&trailing).is_err());
+        assert!(decode_peer_governance_directory_usage(&trailing).is_err());
     }
 }

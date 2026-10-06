@@ -246,6 +246,15 @@ impl PeerGovernanceRefreshState {
     }
 }
 
+/// What [`PeerGovernanceRefreshRepository::abort_leftover`] did at startup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PeerGovernanceLeftoverCleanup {
+    /// Leftover markers aborted, their frontiers no longer fail-closed.
+    pub aborted: u32,
+    /// Markers left in place: unreadable, or their abort failed.
+    pub skipped: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerGovernanceRefresh {
     pub version: WireVersion,
@@ -688,37 +697,51 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
 
     /// Startup cleanup. No refresh is in flight before the app starts, so every leftover
     /// marker whose stored snapshot still validates is aborted; a marker over invalid evidence
-    /// keeps its frontier fail-closed. Returns the number of aborted markers.
-    pub fn abort_leftover(&self) -> Result<u32, PeerGovernanceRefreshStoreError> {
+    /// keeps its frontier fail-closed. Each marker is aborted in its own transaction, so a marker
+    /// that does not decode or cannot be aborted is skipped, counted and kept for the store
+    /// checks, and never stops the cleanup of the others.
+    pub fn abort_leftover(&self) -> Result<PeerGovernanceLeftoverCleanup, StoreError> {
+        let mut cleanup = PeerGovernanceLeftoverCleanup::default();
+        let markers = {
+            let read = self.store.database().begin_read()?;
+            let table = read.open_table(schema::PEER_GOVERNANCE_REFRESH)?;
+            let mut markers = Vec::new();
+            for row in table.iter()? {
+                let (_, value) = row?;
+                match decode_marker(value.value()) {
+                    Ok(marker) => markers.push(marker),
+                    Err(_) => cleanup.skipped = cleanup.skipped.saturating_add(1),
+                }
+            }
+            markers
+        };
+        for marker in &markers {
+            match self.abort_leftover_marker(marker) {
+                Ok(true) => cleanup.aborted = cleanup.aborted.saturating_add(1),
+                Ok(false) => {}
+                Err(_) => cleanup.skipped = cleanup.skipped.saturating_add(1),
+            }
+        }
+        Ok(cleanup)
+    }
+
+    fn abort_leftover_marker(
+        &self,
+        marker: &PeerGovernanceRefresh,
+    ) -> Result<bool, PeerGovernanceRefreshStoreError> {
         let mut write = self
             .store
             .database()
             .begin_write()
             .map_err(StoreError::from)?;
         durable(&mut write)?;
-        let markers = {
-            let table = write
-                .open_table(schema::PEER_GOVERNANCE_REFRESH)
-                .map_err(StoreError::from)?;
-            let mut markers = Vec::new();
-            for row in table.iter().map_err(StoreError::from)? {
-                let (_, value) = row.map_err(StoreError::from)?;
-                markers.push(decode_marker(value.value())?);
-            }
-            markers
-        };
-        let mut aborted = 0_u32;
-        for marker in &markers {
-            if abort_marker_in_write(&write, marker)? {
-                aborted = aborted.saturating_add(1);
-            }
-        }
-        if aborted == 0 {
-            write.abort().map_err(StoreError::from)?;
-        } else {
+        if abort_marker_in_write(&write, marker)? {
             write.commit().map_err(StoreError::from)?;
+            Ok(true)
+        } else {
+            write.abort().map_err(StoreError::from)?;
+            Ok(false)
         }
-        Ok(aborted)
     }
 
     pub fn marker(

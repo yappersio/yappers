@@ -5,11 +5,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::StoreError;
 
-pub const MAX_PHYSICAL_BLOB_RECORDS: usize = 12_256;
+/// The most collection claims one listing returns. Claims are not capped:
+/// the content storage budget bounds what the store keeps (R-STORE-2).
+pub const MAX_PHYSICAL_BLOB_CLAIMS_PAGE: usize = 12_256;
+/// The most owners one listing returns.
 pub const MAX_PHYSICAL_BLOB_OWNERS: usize = 200_000;
 pub const MAX_PHYSICAL_BLOB_LEASES: usize = 100_000;
 pub(crate) const MAX_PHYSICAL_BLOB_LEASES_PER_BLOB: usize = 64;
-pub const MAX_PHYSICAL_BLOB_BYTES_TOTAL: u64 = 16 * 1024 * 1024 * 1024;
 pub const MAX_PHYSICAL_BLOB_LEASE_TTL_MS: u64 = 5 * 60 * 1_000;
 pub const PHYSICAL_BLOB_GC_GRACE_MS: u64 = 24 * 60 * 60 * 1_000;
 pub const MAX_PHYSICAL_BLOB_GC_CANDIDATES: usize = 256;
@@ -203,12 +205,6 @@ pub enum PhysicalBlobStoreError {
     ClaimMismatch,
     #[error("physical blob record is missing")]
     RecordMissing,
-    #[error("physical blob owner quota exceeded")]
-    OwnerQuota,
-    #[error("physical blob record quota exceeded")]
-    RecordQuota,
-    #[error("physical blob byte quota exceeded")]
-    ByteQuota,
     #[error("physical blob lease quota exceeded")]
     LeaseQuota,
     #[error("physical blob lease TTL is invalid")]

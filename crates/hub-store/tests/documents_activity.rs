@@ -6,7 +6,7 @@ use hub_core::{
 use hub_store::{
     CheckpointKind, DocumentDescriptor, DocumentStoreError, LocalDiagnosticDirection,
     LocalDiagnosticObservation, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
-    LocalDiagnosticStoreError, MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT, Store, StoreError,
+    LocalDiagnosticStoreError, MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT, Store, StoreTableState,
 };
 use redb::TableDefinition;
 
@@ -207,8 +207,26 @@ fn local_diagnostic_retention_is_bounded_and_restart_safe() {
     assert_eq!(newest[49].sequence, 952);
 }
 
+/// Diagnostics are only local logs: a damaged table opens and is emptied by
+/// the checks after open.
+fn assert_local_diagnostics_repaired(path: &std::path::Path, account_id: AccountId) {
+    let store = Store::open(Some(path)).unwrap();
+    store.run_deferred_audits();
+    let health = store.health().unwrap();
+    assert!(health.tables.iter().any(|entry| {
+        entry.table == "local_diagnostics" && entry.state == StoreTableState::Repaired
+    }));
+    assert_eq!(
+        store
+            .local_diagnostics()
+            .retained_count(account_id)
+            .unwrap(),
+        0
+    );
+}
+
 #[test]
-fn local_diagnostic_corruption_is_rejected_on_restart() {
+fn local_diagnostic_corruption_is_repaired_after_restart() {
     let temp = tempfile::tempdir().expect("tempdir");
     let account_id = AccountId::from_bytes([11; 32]);
     let store = Store::open(Some(temp.path())).expect("store");
@@ -236,14 +254,11 @@ fn local_diagnostic_corruption_is_rejected_on_restart() {
     write.commit().unwrap();
     drop(database);
 
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::Corrupt("local diagnostic audit failed"))
-    ));
+    assert_local_diagnostics_repaired(temp.path(), account_id);
 }
 
 #[test]
-fn local_diagnostic_gap_is_rejected_on_restart() {
+fn local_diagnostic_gap_is_repaired_after_restart() {
     let temp = tempfile::tempdir().expect("tempdir");
     let account_id = AccountId::from_bytes([12; 32]);
     let store = Store::open(Some(temp.path())).expect("store");
@@ -268,8 +283,5 @@ fn local_diagnostic_gap_is_rejected_on_restart() {
     write.commit().unwrap();
     drop(database);
 
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::Corrupt("local diagnostic audit failed"))
-    ));
+    assert_local_diagnostics_repaired(temp.path(), account_id);
 }

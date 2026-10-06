@@ -387,7 +387,13 @@ fn startup_audit_rejects_malformed_document_key() {
     write.commit().unwrap();
     drop(database);
 
-    assert!(Store::open(Some(temp.path())).is_err());
+    assert!(
+        Store::open(Some(temp.path()))
+            .unwrap()
+            .run_deferred_audits()
+            .iter()
+            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+    );
 }
 
 #[test]
@@ -417,7 +423,13 @@ fn startup_audit_rejects_unsorted_stored_heads() {
     write.commit().unwrap();
     drop(database);
 
-    assert!(Store::open(Some(temp.path())).is_err());
+    assert!(
+        Store::open(Some(temp.path()))
+            .unwrap()
+            .run_deferred_audits()
+            .iter()
+            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+    );
 }
 
 #[test]
@@ -439,7 +451,13 @@ fn startup_audit_rejects_total_quota_before_decoding_values() {
     write.commit().unwrap();
     drop(database);
 
-    assert!(Store::open(Some(temp.path())).is_err());
+    assert!(
+        Store::open(Some(temp.path()))
+            .unwrap()
+            .run_deferred_audits()
+            .iter()
+            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+    );
 }
 
 #[test]
@@ -465,7 +483,13 @@ fn startup_audit_rejects_per_account_document_quota() {
     write.commit().unwrap();
     drop(database);
 
-    assert!(Store::open(Some(temp.path())).is_err());
+    assert!(
+        Store::open(Some(temp.path()))
+            .unwrap()
+            .run_deferred_audits()
+            .iter()
+            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+    );
 }
 
 #[test]
@@ -520,6 +544,12 @@ fn startup_audit_rejects_orphan_and_stale_checkpoints() {
         write.commit().unwrap();
         drop(database);
 
-        assert!(Store::open(Some(temp.path())).is_err());
+        assert!(
+            Store::open(Some(temp.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+        );
     }
 }

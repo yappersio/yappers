@@ -128,6 +128,9 @@ impl<'store> PhysicalBlobRepository<'store> {
             .map_err(StoreError::from)?;
         transaction::claims_in_read(&read, limit)
     }
+    /// Adds `owner` to the blob, then releases copies of other people's files
+    /// the least recently used first while the content storage budget is
+    /// exceeded (R-STORE-2). The new owner is accepted either way.
     pub fn add_owner(
         &self,
         key: PhysicalBlobKey,
@@ -141,6 +144,10 @@ impl<'store> PhysicalBlobRepository<'store> {
             .begin_write()
             .map_err(StoreError::from)?;
         let result = transaction::add_owner_in_write(&write, key, bytes, owner, now)?;
+        if result.1 != PhysicalBlobApply::Duplicate {
+            self.store
+                .make_room_in_write(&write, bytes, result.0.last_used_at_ms, Some(key))?;
+        }
         write.commit().map_err(StoreError::from)?;
         Ok(result)
     }
@@ -191,8 +198,17 @@ impl<'store> PhysicalBlobRepository<'store> {
             .database()
             .begin_write()
             .map_err(StoreError::from)?;
+        let now_ms = input.now_ms;
         let result =
             transaction::acquire_lease_in_write(&write, input, self.store.content_lease_now_ms())?;
+        if result.1 == PhysicalBlobApply::Inserted {
+            self.store.make_room_in_write(
+                &write,
+                result.0.exact_bytes,
+                now_ms,
+                Some(result.0.key),
+            )?;
+        }
         write.commit().map_err(StoreError::from)?;
         Ok(result)
     }

@@ -1110,7 +1110,13 @@ fn staged_relationship_publishes_document_and_lane_atomically() {
         .unwrap();
     write.commit().unwrap();
     drop(database);
-    assert!(Store::open(Some(temp.path())).is_err());
+    assert!(
+        Store::open(Some(temp.path()))
+            .unwrap()
+            .run_deferred_audits()
+            .iter()
+            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+    );
 }
 
 #[test]
@@ -1264,7 +1270,13 @@ fn validated_account_view_checkpoint_releases_publication_gate_and_survives_rest
     drop(checkpoints);
     write.commit().unwrap();
     drop(database);
-    assert!(Store::open(Some(temp.path())).is_err());
+    assert!(
+        Store::open(Some(temp.path()))
+            .unwrap()
+            .run_deferred_audits()
+            .iter()
+            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+    );
 }
 
 #[test]
@@ -1547,7 +1559,13 @@ fn corrupt_publication_marker_fails_startup_audit() {
     write.commit().unwrap();
     drop(database);
 
-    assert!(Store::open(Some(temp.path())).is_err());
+    assert!(
+        Store::open(Some(temp.path()))
+            .unwrap()
+            .run_deferred_audits()
+            .iter()
+            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+    );
 }
 
 #[test]
@@ -2404,7 +2422,14 @@ fn restart_rejects_missing_relationship_publication_cross_evidence() {
             .unwrap();
         write.commit().unwrap();
         drop(database);
-        assert!(Store::open(Some(temp.path())).is_err(), "lost {table_name}");
+        assert!(
+            Store::open(Some(temp.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| finding.state == hub_store::StoreTableState::Degraded),
+            "lost {table_name}"
+        );
     }
 }
 
@@ -2538,14 +2563,18 @@ fn restart_audit_rejects_quarantine_row_or_frontier_loss() {
         write.commit().unwrap();
         drop(database);
         assert!(
-            Store::open(Some(temp.path())).is_err(),
+            Store::open(Some(temp.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| finding.state == hub_store::StoreTableState::Degraded),
             "accepted loss of {table_name}"
         );
     }
 }
 
 #[test]
-fn restart_audit_rejects_each_cross_index_and_usage_loss() {
+fn each_cross_index_and_usage_loss_opens_with_relationships_degraded() {
     for table_name in [
         "relationship_events",
         "relationship_lane_index",
@@ -2576,8 +2605,15 @@ fn restart_audit_rejects_each_cross_index_and_usage_loss() {
         write.commit().unwrap();
         drop(database);
         assert!(
-            Store::open(Some(temp.path())).is_err(),
-            "accepted loss of {table_name}"
+            Store::open(Some(temp.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| {
+                    finding.table == "relationships"
+                        && finding.state == hub_store::StoreTableState::Degraded
+                }),
+            "unreported loss of {table_name}"
         );
     }
 }

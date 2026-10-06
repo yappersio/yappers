@@ -28,14 +28,10 @@ const MAX_LEASE_RECORD_BYTES: usize = 512;
 const MAX_QUARANTINE_RECORD_BYTES: usize = 256;
 const MAX_CONTENT_PIN_METADATA_BYTES_TOTAL: usize = 64 * 1024 * 1024;
 
-pub const MAX_CONTENT_PIN_RECORDS: usize = 10_000;
 pub const CONTENT_QUARANTINE_RECORD_RESERVE: usize = 256;
-pub const MAX_CONTENT_PIN_RECORDS_TOTAL: usize =
-    MAX_CONTENT_PIN_RECORDS + CONTENT_QUARANTINE_RECORD_RESERVE;
 pub const MAX_CONTENT_PIN_REFERENCES: usize = 32;
 pub const MAX_CONTENT_LEASES_PER_CONTENT: usize = 64;
 pub const MAX_CONTENT_LEASE_RECORDS: usize = 100_000;
-pub const MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL: u64 = crate::MAX_PHYSICAL_BLOB_BYTES_TOTAL;
 pub const MAX_CONTENT_QUARANTINE_CIPHERTEXT_BYTES_TOTAL: u64 =
     CONTENT_MAX_CIPHERTEXT_BYTES * CONTENT_QUARANTINE_RECORD_RESERVE as u64;
 pub const CONTENT_GC_GRACE_MS: u64 = 24 * 60 * 60 * 1_000;
@@ -200,9 +196,6 @@ impl<'store> ContentPinRepository<'store> {
             let (key, value) = row?;
             records.push(decode_pin(decode_content_key(key.value())?, value.value())?);
         }
-        if records.len() > MAX_CONTENT_PIN_RECORDS_TOTAL {
-            return Err(ContentPinStoreError::RecordQuota);
-        }
         Ok(records)
     }
 
@@ -278,6 +271,12 @@ impl<'store> ContentPinRepository<'store> {
             ciphertext_bytes,
             reference,
             now_ms,
+        )?;
+        self.store.make_room_in_write(
+            &write,
+            ciphertext_bytes,
+            record.last_used_at_ms,
+            Some(physical_key(hash)),
         )?;
         write.commit()?;
         Ok(record)
@@ -356,8 +355,6 @@ impl<'store> ContentPinRepository<'store> {
         if let Some(record) = current.as_ref() {
             require_monotonic_time(record, now_ms)?;
             require_binding(record, hash, ciphertext_bytes)?;
-        } else {
-            enforce_new_content_count(&write)?;
         }
         let active = active_leases_in_write(&write, content_id, lease_now_ms)?;
         if active.len() >= MAX_CONTENT_LEASES_PER_CONTENT
@@ -394,6 +391,12 @@ impl<'store> ContentPinRepository<'store> {
         record.last_used_at_ms = now_ms;
         write_pin(&write, &record)?;
         write_lease(&write, &lease)?;
+        self.store.make_room_in_write(
+            &write,
+            ciphertext_bytes,
+            now_ms,
+            Some(physical_key(hash)),
+        )?;
         write.commit()?;
         Ok(lease)
     }
@@ -571,11 +574,6 @@ pub(crate) fn add_reference_in_write(
         if record.references.len() >= MAX_CONTENT_PIN_REFERENCES {
             return Err(ContentPinStoreError::ReferenceQuota);
         }
-        if record.references.is_empty() {
-            enforce_existing_content_count(write, content_id)?;
-        }
-    } else {
-        enforce_new_content_count(write)?;
     }
     let physical_now = crate::physical_blobs::transaction::effective_now_in_write(
         write,

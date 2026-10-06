@@ -554,61 +554,51 @@ pub(crate) fn rearm_pruned_content_in_write(
     Ok(())
 }
 
+/// Drops every lease the previous process left and arms the content only
+/// those leases held. A lease row that does not decode is dropped too, and
+/// then every unreferenced content not yet armed is armed, since its content
+/// is unknown. Returns how many such rows were dropped.
 pub(crate) fn recover_process_leases(
     database: &redb::Database,
     now_ms: u64,
-) -> Result<(), ContentPinStoreError> {
+) -> Result<usize, ContentPinStoreError> {
     let write = database.begin_write()?;
     let table = write.open_table(schema::CONTENT_LEASES)?;
-    let mut tokens = Vec::new();
+    let mut rows = Vec::new();
     let mut affected = BTreeSet::new();
+    let mut undecodable = 0_usize;
     for row in table.iter()? {
         let (key, value) = row?;
-        let token = decode_lease_key(key.value())?;
-        let lease = decode_lease(token, value.value())?;
-        tokens.push(token);
-        affected.insert(lease.content_id);
+        match decode_lease_key(key.value()).and_then(|token| decode_lease(token, value.value())) {
+            Ok(lease) => {
+                affected.insert(lease.content_id);
+            }
+            Err(_) => undecodable += 1,
+        }
+        rows.push(key.value().to_vec());
     }
     drop(table);
-    for token in tokens {
-        remove_lease(&write, token)?;
+    let mut table = write.open_table(schema::CONTENT_LEASES)?;
+    for row in rows {
+        table.remove(row.as_slice())?;
+    }
+    drop(table);
+    if undecodable != 0 {
+        let pins = write.open_table(schema::CONTENT_PINS)?;
+        for row in pins.iter()? {
+            let (key, value) = row?;
+            let content_id = decode_content_key(key.value())?;
+            if decode_pin(content_id, value.value())?
+                .eligible_after_ms
+                .is_none()
+            {
+                affected.insert(content_id);
+            }
+        }
     }
     rearm_pruned_content_in_write(&write, &affected, None, now_ms, 0)?;
     write.commit()?;
-    Ok(())
-}
-
-pub(crate) fn enforce_new_content_count(
-    write: &redb::WriteTransaction,
-) -> Result<(), ContentPinStoreError> {
-    let table = write.open_table(schema::CONTENT_PINS)?;
-    let quarantines = read_quarantines_in_write(write)?;
-    let count = usize::try_from(table.len()?).map_err(|_| ContentPinStoreError::RecordQuota)?;
-    if count.saturating_sub(quarantines.len()) >= MAX_CONTENT_PIN_RECORDS {
-        return Err(ContentPinStoreError::RecordQuota);
-    }
-    Ok(())
-}
-
-pub(crate) fn enforce_existing_content_count(
-    write: &redb::WriteTransaction,
-    excluded_content_id: ContentId,
-) -> Result<(), ContentPinStoreError> {
-    let table = write.open_table(schema::CONTENT_PINS)?;
-    let quarantines = read_quarantines_in_write(write)?;
-    let count = usize::try_from(table.len()?).map_err(|_| ContentPinStoreError::RecordQuota)?;
-    let normal_count = count.saturating_sub(quarantines.len());
-    let projected_count = if quarantines.contains_key(&excluded_content_id) {
-        normal_count
-            .checked_add(1)
-            .ok_or(ContentPinStoreError::RecordQuota)?
-    } else {
-        normal_count
-    };
-    if projected_count > MAX_CONTENT_PIN_RECORDS {
-        return Err(ContentPinStoreError::RecordQuota);
-    }
-    Ok(())
+    Ok(undecodable)
 }
 
 pub(crate) fn enforce_orphan_quarantine_quota(
@@ -617,10 +607,6 @@ pub(crate) fn enforce_orphan_quarantine_quota(
 ) -> Result<(), ContentPinStoreError> {
     let table = write.open_table(schema::CONTENT_PINS)?;
     let quarantines = read_quarantines_in_write(write)?;
-    let count = usize::try_from(table.len()?).map_err(|_| ContentPinStoreError::RecordQuota)?;
-    if count >= MAX_CONTENT_PIN_RECORDS_TOTAL {
-        return Err(ContentPinStoreError::RecordQuota);
-    }
     if quarantines.len() >= CONTENT_QUARANTINE_RECORD_RESERVE {
         return Err(ContentPinStoreError::RecordQuota);
     }
@@ -680,24 +666,15 @@ pub(crate) fn decode_lease_key(key: &[u8]) -> Result<ContentLeaseToken, ContentP
     Ok(token)
 }
 
+/// Checks that the rows agree with each other and with the physical owners.
+/// The number of pins is not capped (R-STORE-2).
 pub(crate) fn audit(database: &redb::Database) -> Result<(), ContentPinStoreError> {
     let read = database.begin_read()?;
     let pins = read.open_table(schema::CONTENT_PINS)?;
-    let count = usize::try_from(pins.len()?).map_err(|_| ContentPinStoreError::RecordQuota)?;
-    if count > MAX_CONTENT_PIN_RECORDS_TOTAL {
-        return Err(ContentPinStoreError::RecordQuota);
-    }
-    let mut metadata_total = 0_usize;
     let mut records = BTreeMap::new();
     for row in pins.iter()? {
         let (key, value) = row?;
         let content_id = decode_content_key(key.value())?;
-        metadata_total = metadata_total
-            .checked_add(value.value().len())
-            .ok_or(ContentPinStoreError::MetadataQuota)?;
-        if metadata_total > MAX_CONTENT_PIN_METADATA_BYTES_TOTAL {
-            return Err(ContentPinStoreError::MetadataQuota);
-        }
         let record = decode_pin(content_id, value.value())?;
         records.insert(content_id, record);
     }
@@ -724,15 +701,9 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), ContentPinStoreErro
         }
         quarantines.insert(content_id);
     }
-    if records.len().saturating_sub(quarantines.len()) > MAX_CONTENT_PIN_RECORDS {
-        return Err(ContentPinStoreError::RecordQuota);
-    }
     let mut physical_owners = BTreeMap::new();
     for (content_id, key, exact_bytes) in
-        crate::physical_blobs::transaction::content_owner_bindings_in_read(
-            &read,
-            crate::MAX_PHYSICAL_BLOB_OWNERS,
-        )?
+        crate::physical_blobs::transaction::content_owner_bindings_in_read(&read)?
     {
         if physical_owners
             .insert(content_id, (key, exact_bytes))

@@ -1,0 +1,440 @@
+use hub_core::ids::{CiphertextBlobHash, ContentId};
+use redb::ReadableDatabase;
+
+use super::*;
+use crate::{
+    ContentPinOwnerId, ContentPinReason, ContentPinRecord, ContentPinReference,
+    ContentResourcePolicyRecord, PhysicalBlobOwner, PhysicalBlobOwnerKind,
+};
+
+const NOW_MS: u64 = 1_784_067_201_000;
+
+fn indexed(tag: u8, index: u32) -> [u8; 32] {
+    let mut bytes = [tag; 32];
+    bytes[1..5].copy_from_slice(&index.to_be_bytes());
+    bytes
+}
+
+fn copy_owner(content: [u8; 32]) -> PhysicalBlobOwner {
+    PhysicalBlobOwner {
+        kind: PhysicalBlobOwnerKind::ScopedAttachmentCopy(ContentId::from_bytes(content)),
+    }
+}
+
+fn user_reference() -> ContentPinReference {
+    ContentPinReference {
+        owner_id: ContentPinOwnerId::from_bytes([1; 16]),
+        reason: ContentPinReason::User,
+        created_at_ms: 1,
+        expires_at_ms: None,
+        retain_until_ms: 1,
+    }
+}
+
+fn insert_raw(
+    store: &Store,
+    table: redb::TableDefinition<'static, &'static [u8], &'static [u8]>,
+    key: &[u8],
+) {
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(table)
+        .unwrap()
+        .insert(key, [7_u8; 3].as_slice())
+        .unwrap();
+    write.commit().unwrap();
+}
+
+/// Writes `count` held copies of other people's files, the least recently
+/// used first, without one write per blob.
+fn seed_copies(store: &Store, count: u32, bytes: u64) {
+    let write = store.database().begin_write().unwrap();
+    for index in 0..count {
+        budget::seed_held_in_write(
+            &write,
+            PhysicalBlobKey::from_bytes(indexed(3, index)),
+            bytes,
+            &copy_owner(indexed(4, index)),
+            u64::from(index) + 1,
+        )
+        .unwrap();
+    }
+    write.commit().unwrap();
+}
+
+fn scans(store: &Store) -> u64 {
+    store.store_health.budget_scans.load(Ordering::Relaxed)
+}
+
+#[test]
+fn a_corrupt_setting_opens_and_is_repaired_after_open() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::CONTENT_RESOURCE_POLICY)
+        .unwrap()
+        .insert("local", [7_u8; 12].as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    drop(store);
+
+    let store = Store::open(Some(directory.path())).unwrap();
+    assert!(store.health().unwrap().tables.is_empty());
+    let findings = store.run_deferred_audits();
+
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].table, "content_resource_policy");
+    assert_eq!(findings[0].state, StoreTableState::Repaired);
+    assert!(store.health().unwrap().deferred_audits_done);
+    assert_eq!(
+        store.content_resource_policy().get().unwrap(),
+        ContentResourcePolicyRecord::default()
+    );
+}
+
+/// Authoritative rows are never dropped: the store opens, the pass after
+/// open reports the table, and the row is still there.
+#[test]
+fn a_corrupt_authoritative_row_opens_degraded_and_is_kept() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    insert_raw(&store, schema::ROOM_SCOPED_READ_MARKERS, &[9; 3]);
+    drop(store);
+
+    let store = Store::open(Some(directory.path())).unwrap();
+    store.run_deferred_audits();
+
+    assert_eq!(
+        store.table_state("room_scoped_read_markers"),
+        Some(StoreTableState::Degraded)
+    );
+    let read = store.database().begin_read().unwrap();
+    let table = read.open_table(schema::ROOM_SCOPED_READ_MARKERS).unwrap();
+    assert!(table.get([9_u8; 3].as_slice()).unwrap().is_some());
+}
+
+/// A check that stays in the open reports its table there, before any pass
+/// after open, and the open succeeds.
+#[test]
+fn a_corrupt_bounded_table_is_reported_by_the_open_itself() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    insert_raw(&store, schema::ROOM_SUPPORT_MARKERS, &[9; 3]);
+    drop(store);
+
+    let store = Store::open(Some(directory.path())).unwrap();
+
+    assert_eq!(
+        store.table_state("room_support_staging"),
+        Some(StoreTableState::Degraded)
+    );
+    assert_eq!(store.store_health.deferred_runs.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_corrupt_identity_marker_still_fails_the_open() {
+    let directory = tempfile::tempdir().unwrap();
+    drop(Store::open(Some(directory.path())).unwrap());
+    std::fs::write(
+        directory.path().join("identity.current"),
+        b"not an identity",
+    )
+    .unwrap();
+
+    assert!(matches!(
+        Store::open(Some(directory.path())),
+        Err(StoreError::IdentityInitCorrupt(_))
+    ));
+}
+
+#[test]
+fn the_deferred_audits_do_not_run_at_open_and_run_once() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    assert_eq!(store.store_health.deferred_runs.load(Ordering::Relaxed), 0);
+    assert!(!store.health().unwrap().deferred_audits_done);
+
+    store.run_deferred_audits();
+    store.run_deferred_audits();
+
+    assert_eq!(store.store_health.deferred_runs.load(Ordering::Relaxed), 1);
+    assert!(store.health().unwrap().deferred_audits_done);
+}
+
+/// The application cancels the pass when it closes: the pass stops before its
+/// next check and is not marked done, so a later pass runs it all.
+#[test]
+fn a_cancelled_deferred_pass_stops_and_is_not_done() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+
+    store.run_deferred_audits_until(&AtomicBool::new(true));
+    assert!(!store.health().unwrap().deferred_audits_done);
+
+    store.run_deferred_audits();
+    assert!(store.health().unwrap().deferred_audits_done);
+    assert_eq!(store.store_health.deferred_runs.load(Ordering::Relaxed), 2);
+}
+
+/// More blobs and pins than the removed count caps allowed (12,256 blobs,
+/// 10,000 pins): the store opens, its checks pass, and over budget only the
+/// least recently used copies of other people's files are released.
+#[test]
+fn a_store_past_the_old_count_caps_opens_and_evicts_only_the_cache() {
+    const OWN: u32 = 10_001;
+    const COPIES: u32 = 2_300;
+    const OWN_BYTES: u64 = 10;
+    const COPY_BYTES: u64 = 100;
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let write = store.database().begin_write().unwrap();
+    for index in 0..OWN {
+        let content_id = ContentId::from_bytes(indexed(1, index));
+        let hash = CiphertextBlobHash::from_bytes(indexed(2, index));
+        let record = ContentPinRecord {
+            revision: 1,
+            content_id,
+            hash,
+            ciphertext_bytes: OWN_BYTES,
+            references: vec![user_reference()],
+            retained_until_ms: 0,
+            eligible_after_ms: None,
+            last_used_at_ms: 1,
+        };
+        write
+            .open_table(schema::CONTENT_PINS)
+            .unwrap()
+            .insert(
+                content_id.as_bytes().as_slice(),
+                crate::pins::persistence::encode_pin(&record)
+                    .unwrap()
+                    .as_slice(),
+            )
+            .unwrap();
+        budget::seed_held_in_write(
+            &write,
+            PhysicalBlobKey::from_bytes(*hash.as_bytes()),
+            OWN_BYTES,
+            &crate::pins::physical_content_owner(content_id),
+            1,
+        )
+        .unwrap();
+    }
+    write.commit().unwrap();
+    seed_copies(&store, COPIES, COPY_BYTES);
+    drop(store);
+
+    let store = Store::open(Some(directory.path())).unwrap();
+    let own_bytes = u64::from(OWN) * OWN_BYTES;
+    let evicted = 300;
+    let kept_cache = u64::from(COPIES - evicted) * COPY_BYTES;
+    store.set_storage_budget(StorageBudget::Fixed(own_bytes + kept_cache));
+    let findings = store.run_deferred_audits();
+
+    assert!(findings.is_empty(), "{findings:?}");
+    let health = store.health().unwrap();
+    assert_eq!(health.storage.own_bytes, own_bytes);
+    assert_eq!(health.storage.cache_bytes, kept_cache);
+    assert!(!health.storage.full);
+    let blobs = store.physical_blobs();
+    for index in [0, evicted - 1] {
+        assert!(
+            !blobs
+                .is_held(PhysicalBlobKey::from_bytes(indexed(3, index)))
+                .unwrap()
+        );
+    }
+    for index in [evicted, COPIES - 1] {
+        assert!(
+            blobs
+                .is_held(PhysicalBlobKey::from_bytes(indexed(3, index)))
+                .unwrap()
+        );
+    }
+    for index in [0, OWN - 1] {
+        assert!(
+            blobs
+                .is_held(PhysicalBlobKey::from_bytes(indexed(2, index)))
+                .unwrap()
+        );
+    }
+}
+
+#[test]
+fn own_content_past_the_budget_is_kept_and_storage_is_full() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let copy = PhysicalBlobKey::from_bytes([5; 32]);
+    let own = PhysicalBlobKey::from_bytes([6; 32]);
+    store.set_storage_budget(StorageBudget::Fixed(1_000));
+    store
+        .physical_blobs()
+        .add_owner(copy, 50, copy_owner([7; 32]), 10)
+        .unwrap();
+
+    store.set_storage_budget(StorageBudget::Fixed(100));
+    store
+        .physical_blobs()
+        .add_owner(
+            own,
+            150,
+            PhysicalBlobOwner {
+                kind: PhysicalBlobOwnerKind::ScopedAttachment(ContentId::from_bytes([8; 32])),
+            },
+            20,
+        )
+        .unwrap();
+
+    assert!(store.physical_blobs().is_held(own).unwrap());
+    assert!(!store.physical_blobs().is_held(copy).unwrap());
+    let storage = store.health().unwrap().storage;
+    assert_eq!(storage.own_bytes, 150);
+    assert_eq!(storage.cache_bytes, 0);
+    assert!(storage.full);
+}
+
+/// A DM file pinned through the content pins grows the content as much as a
+/// Space upload: it runs the budget too and releases a copy to make room.
+#[test]
+fn a_pinned_dm_file_runs_the_budget() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    seed_copies(&store, 1, 50);
+    store.set_storage_budget(StorageBudget::Fixed(100));
+
+    store
+        .content_pins()
+        .add_reference(
+            ContentId::from_bytes([20; 32]),
+            CiphertextBlobHash::from_bytes([21; 32]),
+            80,
+            ContentPinReference {
+                created_at_ms: NOW_MS,
+                retain_until_ms: NOW_MS,
+                ..user_reference()
+            },
+            NOW_MS,
+        )
+        .unwrap();
+
+    assert_eq!(scans(&store), 1);
+    assert!(
+        !store
+            .physical_blobs()
+            .is_held(PhysicalBlobKey::from_bytes(indexed(3, 0)))
+            .unwrap()
+    );
+    assert!(
+        store
+            .physical_blobs()
+            .is_held(PhysicalBlobKey::from_bytes([21; 32]))
+            .unwrap()
+    );
+}
+
+/// With room on the volume a write never reads the blobs, however many there
+/// are; near the reserve it scans, and then at most once a minute.
+#[test]
+fn a_write_with_ample_free_space_does_not_scan_the_blobs() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    seed_copies(&store, 2_000, 100);
+    store.set_storage_budget(StorageBudget::FreeSpace(u64::MAX));
+
+    store
+        .physical_blobs()
+        .add_owner(
+            PhysicalBlobKey::from_bytes([30; 32]),
+            100,
+            copy_owner([31; 32]),
+            NOW_MS,
+        )
+        .unwrap();
+    assert_eq!(scans(&store), 0);
+
+    store.set_storage_budget(StorageBudget::FreeSpace(0));
+    for marker in [32, 34] {
+        store
+            .physical_blobs()
+            .add_owner(
+                PhysicalBlobKey::from_bytes([marker; 32]),
+                100,
+                copy_owner([marker + 1; 32]),
+                NOW_MS,
+            )
+            .unwrap();
+    }
+    assert_eq!(scans(&store), 1);
+}
+
+/// A checkpoint is derived from the account's sources: a bad one is dropped
+/// with its evidence, and reading the view then finds none to rebuild from
+/// instead of failing.
+#[test]
+fn a_corrupt_account_view_checkpoint_is_dropped_for_a_rebuild() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let account = hub_core::ids::AccountId::from_bytes([40; 32]);
+    insert_raw(&store, schema::ACCOUNT_VIEW_CHECKPOINTS, account.as_bytes());
+    assert!(
+        store
+            .account_views()
+            .load_current_checkpoint(account)
+            .is_err()
+    );
+    drop(store);
+
+    let store = Store::open(Some(directory.path())).unwrap();
+    store.run_deferred_audits();
+
+    assert_eq!(
+        store.table_state("account_views"),
+        Some(StoreTableState::Repaired)
+    );
+    assert!(
+        store
+            .account_views()
+            .load_current_checkpoint(account)
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// A refresh marker is tied to its peer frontier's fail-closed flag, so an
+/// unreadable one is reported and kept, never dropped.
+#[test]
+fn a_corrupt_peer_governance_refresh_marker_opens_degraded_and_is_kept() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    insert_raw(&store, schema::PEER_GOVERNANCE_REFRESH, &[41; 3]);
+    drop(store);
+
+    let store = Store::open(Some(directory.path())).unwrap();
+    store.run_deferred_audits();
+
+    assert_eq!(
+        store.table_state("peer_governance_refresh"),
+        Some(StoreTableState::Degraded)
+    );
+    let read = store.database().begin_read().unwrap();
+    let table = read.open_table(schema::PEER_GOVERNANCE_REFRESH).unwrap();
+    assert!(table.get([41_u8; 3].as_slice()).unwrap().is_some());
+}
+
+/// A peer's trusted manifest that does not decode never stops the open.
+#[test]
+fn a_corrupt_peer_manifest_opens_degraded() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    insert_raw(&store, schema::MANIFESTS, &[42; 64]);
+    drop(store);
+
+    let store = Store::open(Some(directory.path())).unwrap();
+    store.run_deferred_audits();
+
+    assert_eq!(
+        store.table_state("trusted_manifests"),
+        Some(StoreTableState::Degraded)
+    );
+}

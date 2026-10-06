@@ -1817,7 +1817,11 @@ fn startup_rejects_missing_or_orphaned_compacted_delivery_evidence() {
         drop(database);
 
         assert!(
-            matches!(Store::open(Some(temp.path())), Err(StoreError::Corrupt(_))),
+            Store::open(Some(temp.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| finding.state == crate::StoreTableState::Degraded),
             "damage case {damage} unexpectedly opened"
         );
     }
@@ -1898,7 +1902,11 @@ fn startup_audits_receipt_allocators_after_compaction() {
 
         if damage < 4 {
             assert!(
-                matches!(Store::open(Some(temp.path())), Err(StoreError::Corrupt(_))),
+                Store::open(Some(temp.path()))
+                    .unwrap()
+                    .run_deferred_audits()
+                    .iter()
+                    .any(|finding| finding.state == crate::StoreTableState::Degraded),
                 "allocator damage case {damage} unexpectedly opened"
             );
         } else {
@@ -2621,10 +2629,13 @@ fn startup_audit_rejects_missing_replay_binding() {
     write.commit().unwrap();
     drop(database);
 
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::Corrupt("replay sender state has no bindings"))
-    ));
+    assert!(
+        Store::open(Some(temp.path()))
+            .unwrap()
+            .run_deferred_audits()
+            .iter()
+            .any(|finding| finding.state == crate::StoreTableState::Degraded)
+    );
 }
 
 fn manifest(

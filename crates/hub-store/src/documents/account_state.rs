@@ -396,10 +396,13 @@ mod tests {
         drop(states);
         write.commit().unwrap();
         drop(store);
-        assert!(matches!(
-            Store::open(Some(temp.path())),
-            Err(StoreError::Corrupt(_))
-        ));
+        assert!(
+            Store::open(Some(temp.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| finding.state == crate::StoreTableState::Degraded)
+        );
     }
 
     #[test]
@@ -413,12 +416,13 @@ mod tests {
             .unwrap();
         write.commit().unwrap();
         drop(store);
-        assert!(matches!(
-            Store::open(Some(temp.path())),
-            Err(StoreError::Corrupt(
-                "document rows are missing account state"
-            ))
-        ));
+        assert!(
+            Store::open(Some(temp.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| finding.state == crate::StoreTableState::Degraded)
+        );
     }
 
     #[test]
@@ -432,12 +436,13 @@ mod tests {
             .unwrap();
         write.commit().unwrap();
         drop(store);
-        assert!(matches!(
-            Store::open(Some(temp.path())),
-            Err(StoreError::Corrupt(
-                "document account state mismatches document rows"
-            ))
-        ));
+        assert!(
+            Store::open(Some(temp.path()))
+                .unwrap()
+                .run_deferred_audits()
+                .iter()
+                .any(|finding| finding.state == crate::StoreTableState::Degraded)
+        );
     }
 
     #[test]

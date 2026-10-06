@@ -166,7 +166,7 @@ export const settingsMessages = {
   /** The native custody preview supplies the estimated release count and bytes. */
   releaseCopiesTitle: "Let go of some copies?",
   contributionStale: "These settings changed. Review the refreshed values and save again.",
-  releaseCopiesEstimate: (count: number, bytes: string) => `These settings are estimated to release ${count} copies (${bytes}). New copies or recent use can change this estimate; disk space may be reclaimed later. Your own uploads stay. Fetching a released file again needs someone who holds it online.`,
+  releaseCopiesEstimate: (count: number, bytes: string) => `These settings are estimated to release ${count} copies (${bytes}). New copies or recent use can change this estimate; disk space may be reclaimed later. Your uploads and DM files stay. Fetching a released file again needs someone who holds it online.`,
   releaseCopiesConfirm: "Save and let go",
   releaseCopiesChanged: "These settings changed while you were deciding.",
   conditions: "Conditions",
@@ -176,7 +176,7 @@ export const settingsMessages = {
   content: "Copies",
   /** `used` and `limit` are formatted amounts of one kind (bytes or a count). */
   usageOfLimit: (used: string, limit: string): string => `${used} of ${limit}`,
-  ownUsage: "Your own uploads",
+  ownUsage: "Your uploads and DM files",
   /** `size` is a formatted byte size. */
   ownUsageValue: (size: string, count: number): string =>
     count === 1 ? `${size} in 1 file` : `${size} in ${count} files`,

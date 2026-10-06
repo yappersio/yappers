@@ -5,13 +5,15 @@ use hub_app::{
 use hub_core::ids::{CiphertextBlobHash, ContentId};
 use hub_store::{
     ContentPinOwnerId, ContentPinReason, ContentPinReference, ContentResourceConditionPolicy,
-    ContentResourcePolicy,
+    ContentResourcePolicy, PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind,
 };
 
 const CONTENT_ID: ContentId = ContentId::from_bytes([0xb1; 32]);
 const HASH: CiphertextBlobHash = CiphertextBlobHash::from_bytes([0xb2; 32]);
 const OWN_CONTENT_ID: ContentId = ContentId::from_bytes([0xb4; 32]);
 const OWN_HASH: CiphertextBlobHash = CiphertextBlobHash::from_bytes([0xb5; 32]);
+const COPY_KEY: PhysicalBlobKey = PhysicalBlobKey::from_bytes([0xb6; 32]);
+const COPY_CONTENT_ID: ContentId = ContentId::from_bytes([0xb7; 32]);
 
 fn pin(app: &HubApp, content_id: ContentId, hash: CiphertextBlobHash, reason: ContentPinReason) {
     app.store()
@@ -32,7 +34,9 @@ fn pin(app: &HubApp, content_id: ContentId, hash: CiphertextBlobHash, reason: Co
         .unwrap();
 }
 
-/// Test round 1, T38 (owner, 2026-09-29: "on, with sensible limits").
+/// Test round 1, T38 (owner, 2026-09-29: "on, with sensible limits"). Every DM file, kept for
+/// reseeding included, is the user's own; only a copy of another account's Space attachment
+/// counts as a copy.
 #[test]
 fn resharing_is_on_by_default_and_usage_splits_copies_from_own_uploads() {
     let directory = tempfile::tempdir().unwrap();
@@ -49,13 +53,24 @@ fn resharing_is_on_by_default_and_usage_splits_copies_from_own_uploads() {
         OWN_HASH,
         ContentPinReason::OutgoingTransfer,
     );
+    app.store()
+        .physical_blobs()
+        .add_owner(
+            COPY_KEY,
+            4_096,
+            PhysicalBlobOwner {
+                kind: PhysicalBlobOwnerKind::ScopedAttachmentCopy(COPY_CONTENT_ID),
+            },
+            1,
+        )
+        .unwrap();
     let usage = evaluate_content_resource_policy(&app, ContentResourceSignals::unknown(), 1)
         .unwrap()
         .usage;
     assert_eq!((usage.ciphertext_bytes, usage.content_count), (4_096, 1));
     assert_eq!(
         (usage.own_ciphertext_bytes, usage.own_content_count),
-        (4_096, 1)
+        (8_192, 2)
     );
     assert_eq!(usage.active_serves, 1);
 

@@ -9,7 +9,7 @@ use hub_crypto::{
     AccountMnemonic, CryptographicallyVerifiedProfileCard, DeviceKeyBundle, EntropyError,
     EntropySource, RootSigningKey, verify_profile_card,
 };
-use hub_store::{ProfileCachePutOutcome, ProfileCacheStoreError, Store, StoreError};
+use hub_store::{ProfileCachePutOutcome, ProfileCacheStoreError, Store, StoreTableState};
 use hub_viewbase::{ManifestCatalog, ValidatedManifest, reduce_governance};
 use redb::{ReadableTable, TableDefinition};
 
@@ -258,7 +258,7 @@ fn profile_search_privacy() {
 }
 
 #[test]
-fn restart_rejects_corrupt_profile_search_index() {
+fn restart_rebuilds_a_corrupt_profile_cache_keeping_the_own_card() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new();
     let account_id = fixture.root.account_id();
@@ -291,10 +291,21 @@ fn restart_rejects_corrupt_profile_search_index() {
     write.commit().unwrap();
     drop(database);
 
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::Corrupt(_))
-    ));
+    // A cache of cards fetched again later: the store opens and the checks after open rebuild
+    // it, keeping the account's own card, which still verifies.
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    let findings = reopened.run_deferred_audits();
+    assert!(findings.iter().any(|entry| {
+        entry.table == "profile_cache" && entry.state == StoreTableState::Repaired
+    }));
+    assert_eq!(
+        reopened
+            .profile_cache()
+            .search(account_id, "ada", 50)
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 fn device(marker: u8) -> DeviceKeyBundle {

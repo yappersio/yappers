@@ -37,13 +37,7 @@ const CONTENT_PIN_PREFIX: &[u8] = b"hub/content/";
 /// accountable in both this store's tag namespace and hub-store's own
 /// `PhysicalBlobTag`/`PhysicalBlobOwnerKind::ScopedAttachment` ledger.
 const SCOPED_ATTACHMENT_PIN_PREFIX: &[u8] = b"hub/scoped-attachment/";
-pub const MAX_CONTENT_PINS: usize = 10_000;
-pub const MAX_SCOPED_ATTACHMENT_PINS: usize = 10_000;
 pub const SPACE_BLOB_GET_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-const CONTENT_PIN_SCAN_RESERVE: usize = 256;
-const MAX_CONTENT_PIN_SCAN: usize = MAX_CONTENT_PINS + CONTENT_PIN_SCAN_RESERVE;
-const MAX_PHYSICAL_PIN_SCAN: usize = MAX_CONTENT_PIN_SCAN + MAX_SCOPED_ATTACHMENT_PINS;
-pub const MAX_GC_PROTECTED_BLOBS: usize = MAX_PHYSICAL_PIN_SCAN;
 
 #[derive(Clone, Debug)]
 pub struct FilesystemBlobStore {
@@ -455,9 +449,6 @@ impl FilesystemBlobStore {
             }
             return Ok(SpaceAttachmentPinInstall::Existing);
         }
-        if self.list_scoped_attachment_pins_owned().await?.len() >= MAX_SCOPED_ATTACHMENT_PINS {
-            return Err(BlobStoreError::ScopedAttachmentPinQuotaExceeded);
-        }
         self.inner
             .tags()
             .set(name, hash)
@@ -516,9 +507,6 @@ impl FilesystemBlobStore {
                 return Err(BlobStoreError::ContentPinConflict(content_id));
             }
             return Ok(false);
-        }
-        if self.list_content_pins_owned().await?.len() >= MAX_CONTENT_PINS {
-            return Err(BlobStoreError::ContentPinQuotaExceeded);
         }
         self.inner
             .tags()
@@ -616,9 +604,6 @@ impl FilesystemBlobStore {
         tokio::pin!(stream);
         let mut hashes = Vec::new();
         while let Some(item) = stream.next().await {
-            if hashes.len() >= MAX_GC_PROTECTED_BLOBS {
-                return Err(BlobStoreError::GcProtectedSetQuotaExceeded);
-            }
             let hash =
                 item.map_err(|error| BlobStoreError::upstream("read ciphertext blob", error))?;
             hashes.push(CiphertextBlobHash::from_bytes(*hash.as_bytes()));
@@ -689,9 +674,6 @@ impl FilesystemBlobStore {
                 pins.push(PhysicalBlobPin::ScopedAttachment(pin.content_id));
             }
         }
-        if pins.len() > MAX_PHYSICAL_PIN_SCAN {
-            return Err(BlobStoreError::PhysicalPinQuotaExceeded);
-        }
         pins.sort_unstable();
         if pins.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(BlobStoreError::DuplicatePhysicalPin);
@@ -716,9 +698,6 @@ impl FilesystemBlobStore {
         target: PhysicalBlobHash,
         expected_pins: Vec<PhysicalBlobPin>,
     ) -> Result<CiphertextGcGuard, BlobStoreError> {
-        if expected_pins.len() > MAX_PHYSICAL_PIN_SCAN {
-            return Err(BlobStoreError::PhysicalPinQuotaExceeded);
-        }
         let mut unique = HashSet::with_capacity(expected_pins.len());
         if expected_pins.iter().any(|pin| !unique.insert(*pin)) {
             return Err(BlobStoreError::DuplicatePhysicalPin);
@@ -811,9 +790,6 @@ impl FilesystemBlobStore {
                 item.map_err(|error| BlobStoreError::upstream("read blob for collection", error))?;
             if hash == target {
                 continue;
-            }
-            if protected.len() >= MAX_GC_PROTECTED_BLOBS {
-                return Err(BlobStoreError::GcProtectedSetQuotaExceeded);
             }
             protected.insert(hash);
         }
@@ -926,9 +902,6 @@ impl FilesystemBlobStore {
             }
             return Ok(());
         }
-        if self.list_scoped_attachment_pins_owned().await?.len() >= MAX_SCOPED_ATTACHMENT_PINS {
-            return Err(BlobStoreError::ScopedAttachmentPinQuotaExceeded);
-        }
         self.inner
             .tags()
             .set(pin_name, hash)
@@ -983,9 +956,6 @@ impl FilesystemBlobStore {
         tokio::pin!(stream);
         let mut pins = Vec::new();
         while let Some(item) = stream.next().await {
-            if pins.len() >= MAX_SCOPED_ATTACHMENT_PINS {
-                return Err(BlobStoreError::ScopedAttachmentPinQuotaExceeded);
-            }
             let item = item
                 .map_err(|error| BlobStoreError::upstream("read scoped attachment pin", error))?;
             if item.format != BlobFormat::Raw {
@@ -1019,9 +989,6 @@ impl FilesystemBlobStore {
         tokio::pin!(stream);
         let mut pins = Vec::new();
         while let Some(item) = stream.next().await {
-            if pins.len() >= MAX_CONTENT_PIN_SCAN {
-                return Err(BlobStoreError::ContentPinQuotaExceeded);
-            }
             let item = item.map_err(|error| BlobStoreError::upstream("read content pin", error))?;
             if item.format != BlobFormat::Raw {
                 return Err(BlobStoreError::UnexpectedBlobFormat);
@@ -1241,10 +1208,6 @@ pub enum BlobStoreError {
     ContentPinChanged(ContentId),
     #[error("content pin name is malformed")]
     InvalidContentPin,
-    #[error("content pin count exceeds local quota")]
-    ContentPinQuotaExceeded,
-    #[error("physical blob expected pin set exceeds local quota")]
-    PhysicalPinQuotaExceeded,
     #[error("physical blob expected pin set contains duplicates")]
     DuplicatePhysicalPin,
     #[error("physical blob still has a known persistent pin outside the expected set")]
@@ -1255,8 +1218,6 @@ pub enum BlobStoreError {
     ScopedAttachmentPinConflict(ContentId),
     #[error("scoped attachment pin changed during reconciliation: {0:?}")]
     ScopedAttachmentPinChanged(ContentId),
-    #[error("scoped attachment pin count exceeds local quota")]
-    ScopedAttachmentPinQuotaExceeded,
     #[error("scoped attachment ciphertext hash does not match its commitment: {0:?}")]
     ScopedAttachmentHashMismatch(ContentId),
     #[error("scoped attachment ciphertext size does not match its commitment: {0:?}")]
@@ -1286,8 +1247,6 @@ pub enum BlobStoreError {
     GcPoisoned,
     #[error("content GC completion became indeterminate; content operations remain blocked")]
     GcIndeterminate,
-    #[error("content GC protected-set quota exceeded")]
-    GcProtectedSetQuotaExceeded,
     #[error("content GC target remains protected or present")]
     GcTargetStillPresent,
     #[error("content GC task failed: {0}")]
