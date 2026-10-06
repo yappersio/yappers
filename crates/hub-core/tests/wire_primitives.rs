@@ -263,8 +263,9 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         MailboxOperation::SPACE_BODY => 11,
         MailboxOperation::SPACE_CANCEL => 12,
         MailboxOperation::SPACE_INTAKE_REGISTRATION => 13,
+        MailboxOperation::SPACE_INTAKE_DEREGISTRATION => 14,
     ]);
-    assert!(MailboxOperation::from_code(14).is_err());
+    assert!(MailboxOperation::from_code(15).is_err());
     assert_registry!(MailboxItemKind, [
         MailboxItemKind::PACKET => 1,
         MailboxItemKind::RECEIPT => 2,

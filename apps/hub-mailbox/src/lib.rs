@@ -33,6 +33,6 @@ pub use service::{MailboxService, MailboxServiceError, MailboxTransportReadiness
 pub use store::{
     LeaseAckOutcome, MailboxControlOutcome, MailboxFetchLease, MailboxQueueItem, MailboxStore,
     MailboxStoreError, MailboxStoreHealthSnapshot, QueueItemSnapshot, QueueSubmitOutcome,
-    ResolverLookup, ResolverPutOutcome, ResolverSnapshot, SpaceEntryPage, SpaceQueuedEntry,
-    SpaceSlotAckOutcome, SpaceSubmitAdmission, SpaceSweepOutcome, ValidatedResolverRecord,
+    ResolverLookup, ResolverPutOutcome, ResolverSnapshot, SpaceQueuedEntry, SpaceSlotAckOutcome,
+    SpaceSubmitAdmission, SpaceSweepOutcome, ValidatedResolverRecord,
 };

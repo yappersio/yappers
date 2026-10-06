@@ -1023,6 +1023,7 @@ closed_u16_registry!(
         SPACE_BODY = 11,
         SPACE_CANCEL = 12,
         SPACE_INTAKE_REGISTRATION = 13,
+        SPACE_INTAKE_DEREGISTRATION = 14,
     }
 );
 closed_u16_registry!(

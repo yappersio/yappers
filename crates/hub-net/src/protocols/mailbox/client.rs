@@ -332,6 +332,23 @@ impl MailboxClient {
         .await
     }
 
+    /// Removes a Space intake registration. A mailbox that predates the
+    /// operation fails the request.
+    pub async fn space_intake_deregistration(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        request: &MailboxAuthorizedRequest,
+    ) -> Result<MailboxOutcomeResponse, MailboxClientError> {
+        self.control(
+            endpoint,
+            destination,
+            MailboxOperation::SPACE_INTAKE_DEREGISTRATION,
+            request,
+        )
+        .await
+    }
+
     pub async fn refresh(
         &self,
         endpoint: &IrohEndpoint,
