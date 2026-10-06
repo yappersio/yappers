@@ -519,8 +519,11 @@ async fn no_introduction_for_a_grant_to_everyone_or_a_member_in_session() {
 
     let network = MemoryNetwork::new();
     let owner_dialer = network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>;
+    // A private-channel cover or double-dial resolution can make the owner's side
+    // outbound. Keep room for both live members instead of pruning those sessions
+    // with a zero target; only introduction records, not natural dials, are asserted.
     let quiet = ScopedSessionFanout {
-        outbound_target_per_room: 0,
+        outbound_target_per_room: 2,
         inbound_limit_per_room: 15,
     };
     let owner_runtime = ScopedRoomSessionRuntime::spawn_with_fanout(
