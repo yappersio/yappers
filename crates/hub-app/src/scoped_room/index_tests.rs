@@ -16,7 +16,10 @@ use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
     codec::encode_canonical_body,
-    ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId},
+    ids::{
+        AccountId, ChannelKeyEpochId, DeviceId, RoomChannelId, RoomId, RoomMessageId,
+        RoomOperationId,
+    },
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeIdBody, RoomScopedWriterLaneIdBody},
     room_scoped_operation::{
@@ -1625,4 +1628,266 @@ fn a_seal_by_a_removed_member_counts_for_nobody() {
         "{counted:?}"
     );
     assert_index_rebuilds(&owner, room_id, "after the removed member's seal");
+}
+
+// ---------------------------------------------------------------------------
+// P-SPACE-SCALE R-SPACE-1 A: key holders from the key-grant rows.
+// ---------------------------------------------------------------------------
+
+/// One holder of an epoch key: the account, device and device generation a
+/// grant that counts is sealed to.
+type KeyHolder = (AccountId, DeviceId, u32);
+
+/// Rotates `channel_id`'s key epoch as `holder`, a `manage_channels` holder:
+/// the new key is sealed to every member with access.
+fn rotate(holder: &TestAccount, room_id: RoomId, channel_id: RoomChannelId, now_ms: u64) {
+    let state = governance::state(&holder.app, room_id).expect("read the holder's governance");
+    holder
+        .app
+        .scoped_rooms()
+        .rotate_channel_epoch(holder.device(), &state, channel_id, now_ms)
+        .expect("rotate the channel's epoch");
+}
+
+/// `member` seals `channel_id`'s current epoch, as its own governance holds
+/// it, to `owner` in its own lane: the seal.
+fn member_seals_to_owner(
+    owner: &TestAccount,
+    member: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    now_ms: u64,
+) -> SignedRoomScopedOperation {
+    let member_rooms = member.app.scoped_rooms();
+    let epoch_id = governance::state(&member.app, room_id)
+        .expect("read the member's governance")
+        .channel_key_epoch(channel_id)
+        .expect("the channel has an epoch")
+        .epoch_id;
+    let key = member_rooms
+        .resolve_channel_epoch_key(room_id, channel_id, member.device(), epoch_id)
+        .expect("resolve the member's key")
+        .expect("the member holds the key");
+    let member_authority = member_rooms
+        .local_account_authority(room_id)
+        .expect("the member's authority");
+    let owner_authority = owner
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .expect("the owner's authority");
+    let grants = epoch_rotation::seal_epoch_to_account(
+        member.device(),
+        &member_authority,
+        epoch_id,
+        &key,
+        &owner_authority,
+        membership(member, room_id, owner.account_id()),
+    )
+    .expect("seal the owner the key");
+    commit_seal(member, room_id, channel_id, grants, now_ms)
+}
+
+/// A Space `owner` created with `member` in it, whose one channel went
+/// through several epochs with seals in both lanes before `owner` kicked
+/// `member`: the initial epoch, three rotations sealed to both, a seal of
+/// the member's to the owner, the kick's rotation, and a seal of the
+/// member's after its kick, which the owner stores without effect. In the
+/// owner's store the member holds every epoch but the kick's rotation; in
+/// the member's, which never heard of the kick, every seal has effect.
+/// `third` holds nothing of the Space. Consumes `1_000 ..= 2_100`.
+fn epochs_with_a_kicked_member(
+    owner: &TestAccount,
+    member: &TestAccount,
+    third: &TestAccount,
+) -> (RoomId, RoomChannelId) {
+    let (room_id, channel_id) = room_with_member(owner, member, &[third]);
+    send(member, room_id, channel_id, "before the rotations", 1_100);
+    for step in 0..3 {
+        rotate(owner, room_id, channel_id, 1_200 + step * 10);
+    }
+    import_governance(owner, member, room_id, channel_id);
+    import_lanes_of(owner, member, room_id, channel_id, owner.account_id());
+    member_seals_to_owner(owner, member, room_id, channel_id, 1_300);
+    import_lanes_of(member, owner, room_id, channel_id, member.account_id());
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, member.account_id(), 2_000)
+        .expect("the owner kicks the member");
+    // The member has not heard of its kick: it seals on.
+    member_seals_to_owner(owner, member, room_id, channel_id, 2_100);
+    import_lanes_of(member, owner, room_id, channel_id, member.account_id());
+    (room_id, channel_id)
+}
+
+/// Every epoch of `channel_id` in `holder`'s governance with its key holders
+/// read both ways: from the key-grant rows alone
+/// ([`index::counted_key_holders`]) and from the grants the seals carry
+/// ([`index::counted_key_grants`]), the path the holder checks left.
+fn holders_both_ways(
+    holder: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Vec<(ChannelKeyEpochId, Vec<KeyHolder>, Vec<KeyHolder>)> {
+    let store = holder.app.store();
+    let state = governance::state(&holder.app, room_id).expect("read the holder's governance");
+    state
+        .channel_key_epochs(channel_id)
+        .map(|epoch| {
+            let from_rows = index::counted_key_holders(store, &state, epoch.epoch_id)
+                .expect("read the key holders");
+            let from_seals = index::counted_key_grants(store, &state, epoch.epoch_id, None)
+                .expect("read the sealed keys")
+                .into_iter()
+                .map(|counted| {
+                    (
+                        counted.target_account_id,
+                        counted.target_device_id,
+                        counted.target_device_generation,
+                    )
+                })
+                .collect();
+            (epoch.epoch_id, from_rows, from_seals)
+        })
+        .collect()
+}
+
+/// P-SPACE-SCALE R-SPACE-1 A: the key holders read from the key-grant rows
+/// alone equal, grant for grant and in order, the ones the seals carry --
+/// on a store where a kick's rotation left the member out of the current
+/// epoch and a seal without effect, and on one that never heard of the kick
+/// -- so every device decides each refresh, reseal and sweep as before.
+#[test]
+fn counted_key_holders_counts_as_counted_key_grants() {
+    let owner = TestAccount::create("ss1-equal-owner");
+    let member = TestAccount::create("ss1-equal-member");
+    let third = TestAccount::create("ss1-equal-third");
+    let (room_id, channel_id) = epochs_with_a_kicked_member(&owner, &member, &third);
+
+    for (holder, kicked, epochs) in [(&owner, true, 5), (&member, false, 4)] {
+        let current = governance::state(&holder.app, room_id)
+            .expect("read the holder's governance")
+            .channel_key_epoch(channel_id)
+            .expect("the channel has an epoch")
+            .epoch_id;
+        let both = holders_both_ways(holder, room_id, channel_id);
+        assert_eq!(both.len(), epochs, "{both:?}");
+        for (epoch_id, from_rows, from_seals) in &both {
+            assert!(!from_rows.is_empty(), "epoch {epoch_id:?} has holders");
+            assert_eq!(from_rows, from_seals, "epoch {epoch_id:?}");
+            // The member keeps the epochs it held before its kick; the
+            // kick's rotation, the owner's current epoch, never reached it.
+            let member_holds = from_rows
+                .iter()
+                .any(|(account_id, _, _)| *account_id == member.account_id());
+            assert_eq!(
+                member_holds,
+                !kicked || *epoch_id != current,
+                "epoch {epoch_id:?}"
+            );
+        }
+        // The member's seal before the kick counts beside the owner's own:
+        // one holder per grant, the owner's device twice.
+        assert!(
+            both.iter().any(|(_, from_rows, _)| {
+                from_rows.len() > from_rows.iter().collect::<BTreeSet<_>>().len()
+            }),
+            "{both:?}"
+        );
+    }
+
+    let counted: usize = holders_both_ways(&owner, room_id, channel_id)
+        .iter()
+        .map(|(_, from_rows, _)| from_rows.len())
+        .sum();
+    let rows = index::index_rows(owner.app.store())
+        .expect("read the owner's index")
+        .into_keys()
+        .filter(|(table, _)| *table == RoomScopedIndexTable::KeyGrants)
+        .count();
+    assert!(
+        rows > counted,
+        "the seal without effect left a row that counts for nobody"
+    );
+}
+
+/// P-SPACE-SCALE R-SPACE-1 A: the key holders read no operation. A store
+/// holding the owner's key-grant rows and none of the seals they index
+/// lists the same holders as the owner's, while reading the grants
+/// themselves there fails.
+#[test]
+fn counted_key_holders_reads_no_operation() {
+    let owner = TestAccount::create("ss1-rows-owner");
+    let member = TestAccount::create("ss1-rows-member");
+    let third = TestAccount::create("ss1-rows-third");
+    let (room_id, channel_id) = epochs_with_a_kicked_member(&owner, &member, &third);
+    let state = governance::state(&owner.app, room_id).expect("read the owner's governance");
+
+    let mut delta = hub_store::RoomScopedIndexDelta::default();
+    for ((table, key), value) in index::index_rows(owner.app.store()).expect("read the index") {
+        if table == RoomScopedIndexTable::KeyGrants {
+            delta.put(table, &key, &value);
+        }
+    }
+    let bare = third.app.store();
+    bare.commit_room_scoped_index(&delta)
+        .expect("copy the key-grant rows");
+
+    for epoch in state.channel_key_epochs(channel_id) {
+        let from_owner = index::counted_key_holders(owner.app.store(), &state, epoch.epoch_id)
+            .expect("read the owner's key holders");
+        let from_bare = index::counted_key_holders(bare, &state, epoch.epoch_id)
+            .expect("read the key holders without the seals");
+        assert!(!from_owner.is_empty());
+        assert_eq!(from_bare, from_owner);
+        assert!(
+            index::counted_key_grants(bare, &state, epoch.epoch_id, None).is_err(),
+            "the store holds no seal to read a grant from"
+        );
+    }
+}
+
+/// P-SPACE-SCALE R-SPACE-1 A, cost: an admin's send checks who holds the
+/// current epoch and every retained one (`epoch_rotation`'s refresh and
+/// history reseal) from the key-grant rows, so it reads and decodes the
+/// same number of seals -- none beyond opening its own key -- however many
+/// epochs and grants the channel holds. Reading the holders through the
+/// seals instead, as before, costs one seal read per counting grant of
+/// every epoch, on every send.
+#[test]
+fn an_admin_send_reads_no_more_seals_as_epochs_and_grants_grow() {
+    let owner = TestAccount::create("ss1-cost-owner");
+    let member = TestAccount::create("ss1-cost-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    let seals_read_by_a_send = |at_ms: u64| {
+        index::take_keys_sealed_reads();
+        send(&owner, room_id, channel_id, "from an admin", at_ms);
+        index::take_keys_sealed_reads()
+    };
+
+    rotate(&owner, room_id, channel_id, 1_100);
+    let few = seals_read_by_a_send(1_150);
+    for step in 0..8 {
+        rotate(&owner, room_id, channel_id, 1_200 + step * 10);
+    }
+    let many = seals_read_by_a_send(1_300);
+    assert_eq!(few, many, "a send's seal reads grew with the epochs");
+    assert!(few <= 1, "a send read {few} seals");
+
+    // The decode path the holder checks left: one seal read per counting
+    // grant, 10 epochs of 2 devices each.
+    let state = governance::state(&owner.app, room_id).expect("read the owner's governance");
+    index::take_keys_sealed_reads();
+    let mut grants = 0;
+    for epoch in state.channel_key_epochs(channel_id) {
+        grants += index::counted_key_grants(owner.app.store(), &state, epoch.epoch_id, None)
+            .expect("read the sealed keys")
+            .len();
+    }
+    assert!(grants >= 20, "{grants} grants");
+    assert_eq!(
+        index::take_keys_sealed_reads(),
+        u64::try_from(grants).expect("a grant count fits")
+    );
 }

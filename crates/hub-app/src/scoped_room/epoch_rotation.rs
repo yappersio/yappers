@@ -18,7 +18,7 @@
 //!
 //! A channel needs a new epoch exactly when its current one reached an
 //! account that no longer holds effective access there: some sealed key of
-//! the epoch that counts (`super::index::counted_key_grants`) targets a
+//! the epoch that counts (`super::index::counted_key_holders`) targets a
 //! device of such an account ([`epoch_refresh`]). Only a `manage_channels`
 //! holder announces an epoch, and one rotates in three places:
 //!
@@ -237,15 +237,16 @@ pub(super) fn reads_whole_history(
 }
 
 /// Every account a sealed key of `epoch_id` that counts in `state` targets
-/// (ADR 0055 plan slice S46a, [`index::counted_key_grants`]).
+/// (ADR 0055 plan slice S46a), from the epoch's key-grant rows alone
+/// ([`index::counted_key_holders`]).
 fn epoch_holders(
     store: &Store,
     state: &GovernanceState,
     epoch_id: ChannelKeyEpochId,
 ) -> Result<BTreeSet<AccountId>, ScopedRoomError> {
-    Ok(index::counted_key_grants(store, state, epoch_id, None)?
+    Ok(index::counted_key_holders(store, state, epoch_id)?
         .into_iter()
-        .map(|counted| counted.target_account_id)
+        .map(|(account_id, _, _)| account_id)
         .collect())
 }
 
@@ -312,8 +313,8 @@ pub(super) struct EpochDeviceHolders {
 }
 
 impl EpochDeviceHolders {
-    /// Every grant that counts in `state` of every epoch of `channel_id`
-    /// ([`index::counted_key_grants`]).
+    /// Every grant that counts in `state` of every epoch of `channel_id`,
+    /// from the key-grant rows alone ([`index::counted_key_holders`]).
     pub(super) fn of(
         store: &Store,
         state: &GovernanceState,
@@ -322,11 +323,13 @@ impl EpochDeviceHolders {
         let mut holders: BTreeMap<(ChannelKeyEpochId, AccountId), BTreeSet<(DeviceId, u32)>> =
             BTreeMap::new();
         for epoch in state.channel_key_epochs(channel_id) {
-            for counted in index::counted_key_grants(store, state, epoch.epoch_id, None)? {
+            for (account_id, device_id, generation) in
+                index::counted_key_holders(store, state, epoch.epoch_id)?
+            {
                 holders
-                    .entry((epoch.epoch_id, counted.target_account_id))
+                    .entry((epoch.epoch_id, account_id))
                     .or_default()
-                    .insert((counted.target_device_id, counted.target_device_generation));
+                    .insert((device_id, generation));
             }
         }
         Ok(Self {

@@ -39,8 +39,10 @@
 //! ([`counted_key_grants`]). A grant counts while its seal has effect and
 //! its recipient incarnation does ([`hub_room::GovernanceView::incarnation_effective`]),
 //! each grant on its own: a recipient not known yet holds back that grant
-//! alone. A grant coming to count for this device releases its epoch for
-//! the decrypt worker (`super::derived`).
+//! alone. Who holds an epoch's key is read from its key-grant rows alone
+//! ([`counted_key_holders`]); only opening a grant reads its seal. A grant
+//! coming to count for this device releases its epoch for the decrypt
+//! worker (`super::derived`).
 //!
 //! # Admission and fallout
 //!
@@ -3517,17 +3519,31 @@ pub(super) struct CountedKeyGrant {
     pub(super) grant: hub_core::channel_epoch_key_grant::ChannelEpochKeyGrant,
 }
 
-/// Every grant of `epoch_id` that counts in `state`, the room's governance
-/// -- sealed to `device_id`, or to any device for `None` -- in the order of
-/// its key-grant row: by device, then by the seal's operation id, then by
-/// its place in the seal (see the module doc's "Sealed keys"). One range
-/// read of the epoch's key-grant rows and one read of each counting seal.
-pub(super) fn counted_key_grants(
+/// One key-grant row that counts (see [`counted_key_rows`]): its key, the
+/// lane and seal carrying the grant, the grant's place in that seal, and
+/// the account, device and device generation it is sealed to.
+struct CountedKeyRow {
+    key: Vec<u8>,
+    lane_scope: RoomScopeId,
+    seal: RoomOperationId,
+    index: usize,
+    target_account_id: AccountId,
+    target_device_id: DeviceId,
+    target_device_generation: u32,
+}
+
+/// Every key-grant row of `epoch_id` whose grant counts in `state`, the
+/// room's governance -- its seal has effect and its recipient incarnation
+/// does -- sealed to `device_id`, or to any device for `None`, in key order:
+/// by device, then by the seal's operation id, then by the grant's place in
+/// the seal (see the module doc's "Sealed keys"). One range read of the
+/// epoch's key-grant rows; no operation is read.
+fn counted_key_rows(
     store: &Store,
     state: &GovernanceState,
     epoch_id: ChannelKeyEpochId,
     device_id: Option<DeviceId>,
-) -> Result<Vec<CountedKeyGrant>, ScopedRoomError> {
+) -> Result<Vec<CountedKeyRow>, ScopedRoomError> {
     let (low, high) = device_id.map_or(
         (DeviceId::from_bytes(ZERO_ID), DeviceId::from_bytes(MAX_ID)),
         |device_id| (device_id, device_id),
@@ -3556,20 +3572,90 @@ pub(super) fn counted_key_grants(
         let index: [u8; 2] = key_input.take(2)?.try_into().map_err(|_| corrupt())?;
         let index = usize::from(u16::from_be_bytes(index));
         key_input.finish()?;
-        let operation = store
-            .room_scoped_durable_operation(value.lane_scope, seal)?
-            .ok_or_else(corrupt)?;
-        let action = decode_room_scoped_writer_keys_sealed(&operation).map_err(|_| corrupt())?;
-        let grant = action.grants.as_slice().get(index).ok_or_else(corrupt)?;
-        counted.push(CountedKeyGrant {
+        counted.push(CountedKeyRow {
             key,
+            lane_scope: value.lane_scope,
+            seal,
+            index,
             target_account_id: value.target_account_id,
             target_device_id,
             target_device_generation: value.target_device_generation,
+        });
+    }
+    Ok(counted)
+}
+
+/// Every (account, device, device generation) a grant of `epoch_id` that
+/// counts in `state` is sealed to, one per grant, in the order of
+/// [`counted_key_rows`] (ADR 0055 plan slice S46a): who holds the epoch's
+/// key, read from the key-grant rows alone, never from the seals carrying
+/// the grants -- what every holder check needs (P-SPACE-SCALE R-SPACE-1 A).
+pub(super) fn counted_key_holders(
+    store: &Store,
+    state: &GovernanceState,
+    epoch_id: ChannelKeyEpochId,
+) -> Result<Vec<(AccountId, DeviceId, u32)>, ScopedRoomError> {
+    Ok(counted_key_rows(store, state, epoch_id, None)?
+        .into_iter()
+        .map(|row| {
+            (
+                row.target_account_id,
+                row.target_device_id,
+                row.target_device_generation,
+            )
+        })
+        .collect())
+}
+
+/// Every grant of `epoch_id` that counts in `state`, the room's governance
+/// -- sealed to `device_id`, or to any device for `None` -- in the order of
+/// [`counted_key_rows`], with the grant itself, to open: one range read of
+/// the epoch's key-grant rows and one read and decode of the seal carrying
+/// each counting grant. Who holds a key is [`counted_key_holders`]'s, which
+/// reads no seal.
+pub(super) fn counted_key_grants(
+    store: &Store,
+    state: &GovernanceState,
+    epoch_id: ChannelKeyEpochId,
+    device_id: Option<DeviceId>,
+) -> Result<Vec<CountedKeyGrant>, ScopedRoomError> {
+    let mut counted = Vec::new();
+    for row in counted_key_rows(store, state, epoch_id, device_id)? {
+        #[cfg(test)]
+        KEYS_SEALED_READS.with(|reads| reads.set(reads.get() + 1));
+        let operation = store
+            .room_scoped_durable_operation(row.lane_scope, row.seal)?
+            .ok_or_else(corrupt)?;
+        let action = decode_room_scoped_writer_keys_sealed(&operation).map_err(|_| corrupt())?;
+        let grant = action
+            .grants
+            .as_slice()
+            .get(row.index)
+            .ok_or_else(corrupt)?;
+        counted.push(CountedKeyGrant {
+            key: row.key,
+            target_account_id: row.target_account_id,
+            target_device_id: row.target_device_id,
+            target_device_generation: row.target_device_generation,
             grant: grant.clone(),
         });
     }
     Ok(counted)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: the seals [`counted_key_grants`] read and decoded on this
+    /// thread since the last [`take_keys_sealed_reads`] (P-SPACE-SCALE
+    /// R-SPACE-1's cost guard).
+    static KEYS_SEALED_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Test-only: the seals [`counted_key_grants`] read and decoded on this
+/// thread since the last call, starting the count afresh.
+#[cfg(test)]
+pub(super) fn take_keys_sealed_reads() -> u64 {
+    KEYS_SEALED_READS.with(|reads| reads.replace(0))
 }
 
 /// The key of a loss snapshot's marker for one subject in one channel: the
