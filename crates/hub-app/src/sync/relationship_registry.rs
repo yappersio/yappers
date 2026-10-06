@@ -168,7 +168,10 @@ impl<'store> RelationshipDocumentRegistry<'store> {
         let evidence = self
             .store
             .account_views()
-            .load_checkpoint_candidate(persisted.descriptor.account_id())?;
+            .load_relationship_sync_candidate(
+                persisted.descriptor.account_id(),
+                persisted.descriptor.id_body.peer_account,
+            )?;
         let reductions = crate::account_view_publication::validate_synced_relationship_records(
             persisted.descriptor.account_id(),
             &persisted.descriptor.id_body,

@@ -785,6 +785,24 @@ impl<'store> AccountViewRepository<'store> {
         load_evidence_in_read(&read, account_id, None)
     }
 
+    /// The checkpoint candidate a sibling's relationship document with `peer_account` is
+    /// validated against: [`Self::load_checkpoint_candidate`], plus that peer's stored governance
+    /// when the account holds no reservation for it yet. A sibling's first copy of a new
+    /// relationship is what creates the reservation here, so its peer's authority must count
+    /// before one exists (R-SYNC-4).
+    pub fn load_relationship_sync_candidate(
+        &self,
+        account_id: AccountId,
+        peer_account: AccountId,
+    ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        load_evidence_in_read_inner(&read, account_id, None, None, Some(peer_account))
+    }
+
     pub fn prepare_activity_retention_admission(
         &self,
         candidate: &UntrustedAccountViewEvidence,
@@ -1356,7 +1374,7 @@ fn load_evidence_in_read(
     account_id: AccountId,
     publication: Option<RelationshipPublication>,
 ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
-    load_evidence_in_read_inner(read, account_id, publication, None)
+    load_evidence_in_read_inner(read, account_id, publication, None, None)
 }
 
 fn load_evidence_in_read_with_activity_admission(
@@ -1364,7 +1382,7 @@ fn load_evidence_in_read_with_activity_admission(
     account_id: AccountId,
     admission: &PreparedActivityRetentionAdmission,
 ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
-    load_evidence_in_read_inner(read, account_id, None, Some(admission))
+    load_evidence_in_read_inner(read, account_id, None, Some(admission), None)
 }
 
 fn load_evidence_in_read_inner(
@@ -1372,6 +1390,7 @@ fn load_evidence_in_read_inner(
     account_id: AccountId,
     publication: Option<RelationshipPublication>,
     admission: Option<&PreparedActivityRetentionAdmission>,
+    sync_peer: Option<AccountId>,
 ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
     let governance = governance::snapshot_in_read(read, account_id)?;
     let sources = source_log::account_snapshot_in_read(read, account_id)?
@@ -1422,6 +1441,21 @@ fn load_evidence_in_read_inner(
         peer_governance.push(relationship_peer_evidence(
             peer_account,
             persisted,
+            manifest::trusted_snapshot_in_read(read, peer_account)?,
+        ));
+    }
+    if let Some(peer_account) = sync_peer
+        && peer_account != account_id
+        && !peer_governance
+            .iter()
+            .any(|peer| peer.peer_account == peer_account)
+        && let Some(persisted) =
+            peer_governance::pair_snapshot_in_read(read, account_id, peer_account)
+                .map_err(|_| AccountViewEvidenceStoreError::InvalidPeerGovernance)?
+    {
+        peer_governance.push(relationship_peer_evidence(
+            peer_account,
+            Some(persisted),
             manifest::trusted_snapshot_in_read(read, peer_account)?,
         ));
     }
