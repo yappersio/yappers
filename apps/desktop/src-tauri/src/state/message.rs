@@ -302,14 +302,61 @@ impl DesktopState {
     ) -> Result<PacketDeliveryResponse, DesktopStateError> {
         let peer_account = parse_account_id(&peer_account_id)?;
         let target = parse_delivery_id(&delivery_id)?;
+        let (local_account, pending) = {
+            let _operation = self.operations.lock().await;
+            let StartupAccount::Ready(identity) = self.ready_account()? else {
+                unreachable!("ready_account returned a non-ready account")
+            };
+            let local_account = identity.account_id();
+            self.app
+                .message_history()
+                .prepare_delete_draft(local_account, peer_account, target)
+                .map_err(map_change_error)?;
+            let pending = self
+                .app
+                .store()
+                .outbox()
+                .get(target)
+                .map_err(|_| DesktopStateError::DeliveryAction)?;
+            if pending.as_ref().is_some_and(|delivery| {
+                delivery.envelope.from_account != local_account
+                    || delivery.envelope.to_account != peer_account
+            }) {
+                return Err(DesktopStateError::DeliveryAction);
+            }
+            (local_account, pending.is_some())
+        };
+        if pending {
+            // This path captures the mailbox copy under the retry lock before cancelling it.
+            if let Err(error) = self
+                .cancel_delivery(peer_account_id.clone(), delivery_id)
+                .await
+            {
+                let status = self
+                    .app
+                    .store()
+                    .outbox()
+                    .status(target)
+                    .map_err(|_| DesktopStateError::DeliveryAction)?;
+                // A receipt can settle the original while cancellation waits for the lock.
+                // A still-pending or absent delivery must not hide a cancellation error.
+                if !status.is_some_and(|status| status.state != hub_store::OutboxState::Pending) {
+                    return Err(error);
+                }
+            }
+        }
         let draft = {
             let _operation = self.operations.lock().await;
             let StartupAccount::Ready(identity) = self.ready_account()? else {
                 unreachable!("ready_account returned a non-ready account")
             };
+            if identity.account_id() != local_account {
+                return Err(DesktopStateError::PacketNetworkUnavailable);
+            }
             self.app
                 .message_history()
-                .delete_draft(identity.account_id(), peer_account, target)
+                .delete_draft(local_account, peer_account, target)
+                .await
                 .map_err(map_change_error)?
         };
         self.send_packet(

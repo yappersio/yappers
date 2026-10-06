@@ -382,6 +382,13 @@ impl MailboxInbox {
                         return disposition.with_error(error);
                     }
                 };
+                if crate::message_history::is_direct_message_packet(packet) {
+                    tracing::info!(
+                        delivery = %crate::latency_trace::Short(packet.delivery_id.as_bytes()),
+                        revision = packet.delivery_revision,
+                        "dm mailbox receive: admitted"
+                    );
+                }
                 MailboxItemResult::AdmittedReceipt(self.record_receipt_obligation(
                     packet,
                     &receipt.body.receipt,

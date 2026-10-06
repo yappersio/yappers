@@ -272,6 +272,14 @@ fn card_for_with_inline_proof(
 }
 
 fn request_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendRequestBody {
+    request_body_with_delivery(sender, receiver, 42)
+}
+
+fn request_body_with_delivery(
+    sender: &AccountFixture,
+    receiver: &AccountFixture,
+    delivery_marker: u8,
+) -> FriendRequestBody {
     let payload = request_payload_with_preview(sender, receiver, "Sender", "Sender");
     let plaintext = encode_canonical_body(&payload).unwrap();
     let packet = encrypt_packet(
@@ -279,7 +287,7 @@ fn request_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendReq
         &sender.proof.manifest,
         &receiver.proof.manifest,
         PacketMetadata {
-            delivery_id: DeliveryId::from_bytes([42; 16]),
+            delivery_id: DeliveryId::from_bytes([delivery_marker; 16]),
             delivery_revision: 0,
             packet_seq: 1,
             created_at_ms: 1_000,
@@ -2377,6 +2385,122 @@ async fn private_ignore_is_idempotent_and_survives_restart() {
         contact.private_policy_operation_id,
         Some(inserted.operation_id)
     );
+}
+
+#[test]
+fn full_pending_inbound_window_ignores_oldest_and_keeps_new_request() {
+    use hub_core::wire::ContactState;
+
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 43);
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    install_initial_account(&app, &receiver, RECEIVER_MNEMONIC, 43);
+    let device = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(43)).unwrap());
+    let ingress = FriendRequestIngress::with_clock(
+        Arc::clone(&app),
+        Arc::clone(&device),
+        receiver.proof_bytes(),
+        fixed_time,
+    )
+    .unwrap();
+    let mut peers = Vec::new();
+    for marker in 1..=128 {
+        let mut mnemonic = AccountMnemonic::generate(&mut PatternEntropy(marker)).unwrap();
+        // A fixed BIP39 receiver may equal a repeated-byte mnemonic (here 0x7f).
+        // Seed 131 is outside both this set and the new/blocked peers' seeds 129/130.
+        if mnemonic.derive_root_signing_key().unwrap().account_id() == receiver.root.account_id() {
+            mnemonic = AccountMnemonic::generate(&mut PatternEntropy(131)).unwrap();
+        }
+        let sender = AccountFixture::new(&mnemonic.expose_words(), marker);
+        assert_ne!(sender.root.account_id(), receiver.root.account_id());
+        let body = request_body_with_delivery(&sender, &receiver, marker);
+        ingress
+            .receive_from_mailbox_test(FriendControlBody::Request(body.clone()))
+            .unwrap();
+        peers.push((sender, body));
+    }
+    let account = receiver.root.account_id();
+    let before = app.rebuild_account_view(account).unwrap();
+    assert_eq!(before.snapshot.id_body.contacts.len(), 128);
+    let oldest = before
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .min_by_key(|contact| contact.requested.as_ref().unwrap().event_id)
+        .unwrap()
+        .peer_account;
+    // Equal signed timestamps choose the event id as a stable tie-break.
+    ingress
+        .receive_from_mailbox_test(FriendControlBody::Request(peers[0].1.clone()))
+        .unwrap();
+    assert_eq!(app.rebuild_account_view(account).unwrap(), before);
+
+    let blocked_mnemonic = AccountMnemonic::generate(&mut PatternEntropy(130)).unwrap();
+    let blocked = AccountFixture::new(&blocked_mnemonic.expose_words(), 130);
+    app.friend_private_decisions()
+        .block(&device, blocked.root.account_id(), 2_000)
+        .unwrap();
+    let before = app.rebuild_account_view(account).unwrap();
+    ingress
+        .receive_from_mailbox_test(FriendControlBody::Request(request_body_with_delivery(
+            &blocked, &receiver, 130,
+        )))
+        .unwrap();
+    assert_eq!(app.rebuild_account_view(account).unwrap(), before);
+
+    let mnemonic = AccountMnemonic::generate(&mut PatternEntropy(129)).unwrap();
+    let sender = AccountFixture::new(&mnemonic.expose_words(), 129);
+    let body = request_body_with_delivery(&sender, &receiver, 129);
+    let mut malformed = body.clone();
+    malformed.packet.ciphertext = BoundedBytes::new(vec![0; 32]).unwrap();
+    assert!(
+        ingress
+            .receive_from_mailbox_test(FriendControlBody::Request(malformed))
+            .is_err()
+    );
+    assert_eq!(app.rebuild_account_view(account).unwrap(), before);
+    ingress
+        .receive_from_mailbox_test(FriendControlBody::Request(body.clone()))
+        .unwrap();
+    let after = app.rebuild_account_view(account).unwrap();
+    let contacts = after.snapshot.id_body.contacts.as_slice();
+    assert_eq!(
+        contacts
+            .iter()
+            .filter(|contact| contact.state == ContactState::PENDING)
+            .count(),
+        128
+    );
+    let ignored = contacts
+        .iter()
+        .find(|contact| contact.peer_account == oldest)
+        .unwrap();
+    assert_eq!(ignored.state, ContactState::IGNORED);
+    assert!(ignored.private_policy_operation_id.is_some());
+    assert_eq!(
+        contacts
+            .iter()
+            .find(|contact| contact.peer_account == sender.root.account_id())
+            .unwrap()
+            .state,
+        ContactState::PENDING
+    );
+    assert!(
+        app.deliveries()
+            .pending_due(u64::MAX, 10)
+            .unwrap()
+            .is_empty()
+    );
+    ingress
+        .receive_from_mailbox_test(FriendControlBody::Request(body))
+        .unwrap();
+    assert_eq!(app.rebuild_account_view(account).unwrap(), after);
+    drop(ingress);
+    drop(app);
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    assert_eq!(reopened.rebuild_account_view(account).unwrap(), after);
 }
 
 #[tokio::test]

@@ -246,6 +246,69 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn delete_draft_cancels_own_pending_dm_only() {
+    let fixture = Fixture::new().await;
+    fixture.send_outgoing(b"pending outgoing", 2_800, 100);
+    fixture
+        .receive_incoming(b"received incoming", 41, 2_900)
+        .await;
+    let local = fixture.local_account_id();
+    let peer = fixture.peer_account_id();
+    let pending = fixture
+        .app
+        .store()
+        .outbox()
+        .pending_due_for_route(u64::MAX, local, peer, 100)
+        .unwrap();
+    let outgoing = pending
+        .iter()
+        .find(|delivery| delivery.envelope.content_type.as_str() == MESSAGE_ARCHIVE_CONTENT_TYPE)
+        .unwrap()
+        .envelope
+        .delivery_id;
+    let history = fixture.app.message_history();
+    assert!(matches!(
+        history
+            .delete_draft(local, AccountId::from_bytes([0xfd; 32]), outgoing)
+            .await,
+        Err(hub_app::MessageHistoryError::ChangeTargetUnavailable)
+    ));
+    assert!(matches!(
+        history
+            .delete_draft(local, peer, DeliveryId::from_bytes([41; 16]))
+            .await,
+        Err(hub_app::MessageHistoryError::ChangeTargetUnavailable)
+    ));
+    assert_eq!(
+        fixture
+            .app
+            .store()
+            .outbox()
+            .status(outgoing)
+            .unwrap()
+            .unwrap()
+            .state,
+        OutboxState::Pending
+    );
+    let draft = history.delete_draft(local, peer, outgoing).await.unwrap();
+    assert_eq!(
+        draft.content_type.as_str(),
+        hub_core::direct_message::DIRECT_MESSAGE_DELETE_CONTENT_TYPE
+    );
+    assert_eq!(
+        fixture
+            .app
+            .store()
+            .outbox()
+            .status(outgoing)
+            .unwrap()
+            .unwrap()
+            .state,
+        OutboxState::Cancelled
+    );
+}
+
+#[tokio::test]
 async fn page_decrypts_outgoing_and_incoming_in_newest_first_pages() {
     let fixture = Fixture::new().await;
     fixture.send_outgoing(b"old outgoing", 2_800, 100);

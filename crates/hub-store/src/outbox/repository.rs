@@ -1603,6 +1603,43 @@ impl<'store> OutboxRepository<'store> {
         self.transition_terminal(delivery_id, OutboxState::Cancelled, cancelled_at_ms, false)
     }
 
+    /// Cancels a pending delivery of this conversation in one durable write. Missing or
+    /// terminal deliveries are left unchanged, including DMs archived from a sibling.
+    pub fn cancel_pending_for_route(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        delivery_id: DeliveryId,
+        cancelled_at_ms: u64,
+    ) -> Result<bool, OutboxStoreError> {
+        let write = durable_write(self.store.database())?;
+        {
+            let outbox = write.open_table(schema::OUTBOX).map_err(StoreError::from)?;
+            let Some(value) = outbox
+                .get(delivery_id.as_bytes().as_slice())
+                .map_err(StoreError::from)?
+            else {
+                return Ok(false);
+            };
+            let meta = decode_meta(value.value())?;
+            if meta.sender.account_id != local_account || meta.to_account != peer_account {
+                return Err(OutboxStoreError::EnvelopeMismatch);
+            }
+            if meta.state != OutboxState::Pending {
+                return Ok(false);
+            }
+        }
+        self.transition_terminal_in_write(
+            &write,
+            delivery_id,
+            OutboxState::Cancelled,
+            cancelled_at_ms,
+            false,
+        )?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(true)
+    }
+
     pub fn expire(
         &self,
         delivery_id: DeliveryId,
@@ -1833,6 +1870,20 @@ impl<'store> OutboxRepository<'store> {
         require_expiry: bool,
     ) -> Result<OutboxStatus, OutboxStoreError> {
         let write = durable_write(self.store.database())?;
+        let status =
+            self.transition_terminal_in_write(&write, delivery_id, target, now_ms, require_expiry)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(status)
+    }
+
+    fn transition_terminal_in_write(
+        &self,
+        write: &redb::WriteTransaction,
+        delivery_id: DeliveryId,
+        target: OutboxState,
+        now_ms: u64,
+        require_expiry: bool,
+    ) -> Result<OutboxStatus, OutboxStoreError> {
         let status;
         {
             let mut outbox = write.open_table(schema::OUTBOX).map_err(StoreError::from)?;
@@ -1932,7 +1983,7 @@ impl<'store> OutboxRepository<'store> {
             outbox
                 .insert(delivery_id.as_bytes().as_slice(), encoded.as_slice())
                 .map_err(StoreError::from)?;
-            reindex_pending_in_write(&write, delivery_id, &meta)?;
+            reindex_pending_in_write(write, delivery_id, &meta)?;
             insert_terminal_index(&mut terminal_index, now_ms, delivery_id)?;
             status = OutboxStatus {
                 state: target,
@@ -1942,7 +1993,6 @@ impl<'store> OutboxRepository<'store> {
                 terminal_at_ms: meta.terminal_at_ms,
             };
         }
-        write.commit().map_err(StoreError::from)?;
         Ok(status)
     }
 

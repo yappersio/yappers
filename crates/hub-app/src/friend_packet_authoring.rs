@@ -170,6 +170,15 @@ impl<'app> FriendPacketAuthoring<'app> {
                 build,
             )
         }?;
+        if crate::message_history::is_direct_message_packet(&delivery.envelope) {
+            tracing::info!(
+                delivery = %crate::latency_trace::Short(delivery.envelope.delivery_id.as_bytes()),
+                local = %crate::latency_trace::Short(local_account.as_bytes()),
+                peer = %crate::latency_trace::Short(peer_account.as_bytes()),
+                revision = delivery.envelope.delivery_revision,
+                "dm send: queued"
+            );
+        }
         crate::dm_attachment_audience::note_authored_dm(self.app, device, &delivery);
         if deletes_dm {
             // A deleted DM's files lose their pins unless another DM names them.

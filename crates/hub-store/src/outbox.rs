@@ -685,6 +685,132 @@ mod tests {
         audit_packet_evidence(store.database()).unwrap();
     }
 
+    #[test]
+    fn delete_cancels_pending_route_durably_and_refuses_stale_attempts() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local_account = AccountId::from_bytes([1; 32]);
+        let local_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+        let local_manifest = test_manifest(local_account, &local_device, Vec::new());
+        let peer_account = AccountId::from_bytes([9; 32]);
+        let peer_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(30)).unwrap();
+        let peer_manifest = test_manifest(peer_account, &peer_device, Vec::new());
+        install_accepted_contact_for_test(&store, local_account, &local_manifest, peer_account);
+        let sender = SenderSelector {
+            account_id: local_account,
+            device_id: local_device.device_id(),
+            device_generation: local_device.generation(),
+        };
+        let queued = store
+            .outbox()
+            .enqueue_new(
+                sender,
+                peer_account,
+                &mut PatternEntropy(100),
+                |allocation, entropy| {
+                    encrypt_packet_with_nonce(
+                        &local_device,
+                        &local_manifest,
+                        &peer_manifest,
+                        PacketMetadata {
+                            delivery_id: allocation.delivery_id,
+                            delivery_revision: allocation.delivery_revision,
+                            packet_seq: allocation.packet_seq,
+                            created_at_ms: 1_000,
+                            expires_at_ms: None,
+                            kind: PacketKind::GENERIC,
+                            content_type: ContentType::new("application/octet-stream".to_owned())
+                                .unwrap(),
+                            schema_version: 1,
+                            payload_class: PayloadClass::INLINE,
+                        },
+                        allocation.nonce,
+                        b"pending DM",
+                        entropy,
+                    )
+                },
+            )
+            .unwrap();
+        let target = queued.envelope.delivery_id;
+        assert!(matches!(
+            store
+                .outbox()
+                .cancel_pending_for_route(peer_account, local_account, target, 2_000,),
+            Err(OutboxStoreError::EnvelopeMismatch)
+        ));
+        assert_eq!(
+            store.outbox().status(target).unwrap().unwrap().state,
+            OutboxState::Pending
+        );
+        assert!(
+            store
+                .outbox()
+                .cancel_pending_for_route(local_account, peer_account, target, 2_000,)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .outbox()
+                .cancel_pending_for_route(local_account, peer_account, target, 3_000,)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .outbox()
+                .cancel_pending_for_route(
+                    local_account,
+                    peer_account,
+                    DeliveryId::from_bytes([0xfe; 16]),
+                    3_000,
+                )
+                .unwrap()
+        );
+        let receipt = peer_device
+            .sign_receipt(ReceiptUnsigned {
+                version: WireVersion::new(),
+                delivery_id: target,
+                delivery_revision: queued.envelope.delivery_revision,
+                packet_id: queued.envelope.packet_id,
+                sender_account: local_account,
+                receiver_account: peer_account,
+                receiving_device: peer_device.device_id(),
+                receiving_device_generation: peer_device.generation(),
+                recipient_manifest_id: peer_manifest.manifest_id,
+                receipt_seq: 1,
+                status: ReceiptStatus::RECEIVED,
+                received_at_ms: 3_000,
+                ext: Default::default(),
+            })
+            .unwrap();
+        let verified = verify_receipt_for_manifest(&receipt, &peer_manifest).unwrap();
+        assert!(matches!(
+            store
+                .outbox()
+                .apply_receipt_with_historical_authority(verified, &peer_manifest, 3_000,),
+            Err(OutboxStoreError::NotPending)
+        ));
+        assert!(matches!(
+            store.outbox().record_attempt(target, 3_000, 4_000),
+            Err(OutboxStoreError::NotPending)
+        ));
+        assert!(
+            store
+                .outbox()
+                .pending_due_for_route(u64::MAX, local_account, peer_account, 10,)
+                .unwrap()
+                .is_empty()
+        );
+        store.outbox().audit(sender).unwrap();
+        audit_terminal_index(store.database()).unwrap();
+        audit_pending_index(store.database()).unwrap();
+        drop(store);
+        let store = Store::open(Some(temp.path())).unwrap();
+        let status = store.outbox().status(target).unwrap().unwrap();
+        assert_eq!(status.state, OutboxState::Cancelled);
+        assert_eq!(status.terminal_at_ms, Some(2_000));
+        store.outbox().audit(sender).unwrap();
+    }
+
     /// A-9: a route's and a peer's retry sweeps read the same history rows with one delivery
     /// behind them as with ten thousand terminal deliveries and a thousand due deliveries on
     /// another route; and schema 87 indexes the pending deliveries of a schema-86 store.
@@ -1034,6 +1160,21 @@ mod tests {
             .apply_receipt(verified, &guard, 3_000)
             .unwrap();
         assert_eq!(delivered.state, OutboxState::Delivered);
+        assert!(
+            !store
+                .outbox()
+                .cancel_pending_for_route(
+                    local_account,
+                    peer_account,
+                    queued.envelope.delivery_id,
+                    4_000,
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            store.outbox().status(queued.envelope.delivery_id).unwrap(),
+            Some(delivered),
+        );
         assert_eq!(
             crate::peer_governance::write_evidence_load_counters(),
             (0, 0)

@@ -22,7 +22,7 @@ use hub_crypto::{
 use hub_store::{
     ArchivedEdit, ArchivedMessage, ArchivedMessageBody, MESSAGE_ARCHIVE_CONTENT_TYPE,
     MessageArchiveCursor, MessageArchivePage, MessageArchiveStoreError, MessageArchiveUsage,
-    ParkedUnknownCategory,
+    OutboxStoreError, ParkedUnknownCategory,
 };
 
 use crate::{
@@ -33,6 +33,18 @@ use crate::{
     },
     supported_friend_content::shows_placeholder,
 };
+
+pub(crate) fn is_direct_message_packet(envelope: &PacketEnvelope) -> bool {
+    envelope.kind == hub_core::wire::PacketKind::GENERIC
+        && matches!(
+            envelope.content_type.as_str(),
+            MESSAGE_ARCHIVE_CONTENT_TYPE
+                | DIRECT_MESSAGE_REPLY_CONTENT_TYPE
+                | DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE
+                | DIRECT_MESSAGE_EDIT_CONTENT_TYPE
+                | DIRECT_MESSAGE_DELETE_CONTENT_TYPE
+        )
+}
 
 /// How many characters of the replied-to message's first line a reply's
 /// excerpt keeps (test round 1, T20), in Space channels and DMs alike.
@@ -389,11 +401,8 @@ impl<'app> MessageHistoryUseCases<'app> {
         })
     }
 
-    /// Frames a delete for everyone (P-MULTI-DEVICE-DM, D4) of the DM
-    /// delivered as `target`: one of the local account's own DMs in the
-    /// conversation with `peer`, which this device archives, else
-    /// [`MessageHistoryError::ChangeTargetUnavailable`].
-    pub fn delete_draft(
+    /// Frames a delete for everyone of an own archived DM without changing delivery state.
+    pub fn prepare_delete_draft(
         &self,
         local_account: AccountId,
         peer: AccountId,
@@ -409,6 +418,36 @@ impl<'app> MessageHistoryUseCases<'app> {
             content_type: ContentType::new(DIRECT_MESSAGE_DELETE_CONTENT_TYPE.to_owned())?,
             payload: encode_canonical_body(&delete)?,
         })
+    }
+
+    /// Frames an own DM's delete and durably cancels a still-pending original delivery.
+    /// Serializes with retries; callers with a mailbox transport should run its cancellation
+    /// path first so it can capture and remove the original's mailbox copy.
+    pub async fn delete_draft(
+        &self,
+        local_account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+    ) -> Result<DirectMessageDraft, MessageHistoryError> {
+        let lock = self
+            .app
+            .delivery_lock(target)
+            .ok_or(MessageHistoryError::CoordinationUnavailable)?;
+        let _guard = lock.lock().await;
+        let draft = self.prepare_delete_draft(local_account, peer, target)?;
+        let cancelled_at_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| MessageHistoryError::Clock)?
+            .as_millis();
+        let cancelled_at_ms =
+            u64::try_from(cancelled_at_ms).map_err(|_| MessageHistoryError::Clock)?;
+        self.app.store().outbox().cancel_pending_for_route(
+            local_account,
+            peer,
+            target,
+            cancelled_at_ms,
+        )?;
+        Ok(draft)
     }
 
     /// The media, files or links shared in the conversation with `peer` (test
@@ -548,11 +587,18 @@ impl<'app> MessageHistoryUseCases<'app> {
         peer: AccountId,
         archive_seq: u64,
     ) -> Result<u64, MessageHistoryError> {
-        self.app
-            .store()
-            .message_archive()
-            .mark_read_through(local_account, peer, archive_seq)
-            .map_err(Into::into)
+        let read_through_seq = self.app.store().message_archive().mark_read_through(
+            local_account,
+            peer,
+            archive_seq,
+        )?;
+        tracing::info!(
+            local = %crate::latency_trace::Short(local_account.as_bytes()),
+            peer = %crate::latency_trace::Short(peer.as_bytes()),
+            read_through_seq,
+            "dm read marker: applied locally"
+        );
+        Ok(read_through_seq)
     }
 
     pub fn clear_conversation(
@@ -820,6 +866,12 @@ pub(crate) fn conversation_attachment(
 
 #[derive(Debug, thiserror::Error)]
 pub enum MessageHistoryError {
+    #[error(transparent)]
+    Outbox(#[from] OutboxStoreError),
+    #[error("system clock is invalid")]
+    Clock,
+    #[error("delivery coordination is unavailable")]
+    CoordinationUnavailable,
     #[error(transparent)]
     Store(#[from] MessageArchiveStoreError),
     #[error(transparent)]

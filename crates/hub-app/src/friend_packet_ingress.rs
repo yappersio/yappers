@@ -499,6 +499,15 @@ impl FriendPacketIngress {
                 Err(error) => return Err(error),
             }
         };
+        if crate::message_history::is_direct_message_packet(&envelope) {
+            tracing::info!(
+                delivery = %crate::latency_trace::Short(envelope.delivery_id.as_bytes()),
+                local = %crate::latency_trace::Short(envelope.to_account.as_bytes()),
+                peer = %crate::latency_trace::Short(envelope.from_account.as_bytes()),
+                admission = ?outcome.kind,
+                "dm receive: admitted and receipt persisted"
+            );
+        }
         // The receipt's commit wrote the packet's activity row (P-ACCOUNT-LOG AL2), and a DM's
         // message, its edit or delete, or the placeholder row of one this build does not know.
         if outcome.kind == InboxReceiveKind::NewDelivery {
@@ -900,6 +909,9 @@ const fn friend_ingress_diagnostic_failure(
             LocalDiagnosticFriendPacketFailure::Payload
         }
         crate::FriendIngressError::Inbox(_)
+        | crate::FriendIngressError::Relationship(_)
+        | crate::FriendIngressError::PendingWindow(_)
+        | crate::FriendIngressError::Publication(_)
         | crate::FriendIngressError::RelationshipHubCardReceive(_) => {
             LocalDiagnosticFriendPacketFailure::DurableIngress
         }

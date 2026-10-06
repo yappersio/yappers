@@ -1864,7 +1864,15 @@ impl<'app> DeliveryRetry<'app> {
             .app
             .prepare_packet_authority(envelope, local_device)
             .map_err(|_| DirectSendFailure::Authority)?;
-        match envelope.kind {
+        if crate::message_history::is_direct_message_packet(envelope) {
+            tracing::info!(
+                delivery = %crate::latency_trace::Short(envelope.delivery_id.as_bytes()),
+                endpoint = %crate::latency_trace::Short(destination.id.as_bytes()),
+                revision = envelope.delivery_revision,
+                "dm direct send: attempting"
+            );
+        }
+        let result = match envelope.kind {
             PacketKind::FRIEND_REQUEST => self
                 .friend_control
                 .send(
@@ -1911,7 +1919,16 @@ impl<'app> DeliveryRetry<'app> {
                 .map(Some)
                 .map_err(|error| DirectSendFailure::FriendPacket(Box::new(error))),
             _ => Err(DirectSendFailure::Unsupported),
+        };
+        if crate::message_history::is_direct_message_packet(envelope) {
+            tracing::info!(
+                delivery = %crate::latency_trace::Short(envelope.delivery_id.as_bytes()),
+                transport_ok = result.is_ok(),
+                receipt_received = matches!(&result, Ok(Some(_))),
+                "dm direct send: completed"
+            );
         }
+        result
     }
 
     fn validate_final_friend_packet_content(
@@ -2246,7 +2263,15 @@ impl<'app> DeliveryRetry<'app> {
         if let Some(hook) = &self.mailbox_submit_hook {
             return hook().await;
         }
-        self.mailbox
+        if crate::message_history::is_direct_message_packet(envelope) {
+            tracing::info!(
+                delivery = %crate::latency_trace::Short(envelope.delivery_id.as_bytes()),
+                revision = envelope.delivery_revision,
+                "dm mailbox submit: attempting"
+            );
+        }
+        let response = self
+            .mailbox
             .submit(
                 endpoint,
                 target.destination.clone(),
@@ -2255,8 +2280,20 @@ impl<'app> DeliveryRetry<'app> {
                 &MailboxItemFrame::Packet(envelope.clone()),
                 &authority.page_plan,
             )
-            .await
-            .is_ok_and(|response| mailbox_submit_stored(response.outcome))
+            .await;
+        let stored = response
+            .as_ref()
+            .is_ok_and(|response| mailbox_submit_stored(response.outcome));
+        if crate::message_history::is_direct_message_packet(envelope) {
+            tracing::info!(
+                delivery = %crate::latency_trace::Short(envelope.delivery_id.as_bytes()),
+                revision = envelope.delivery_revision,
+                stored,
+                transport_ok = response.is_ok(),
+                "dm mailbox submit: completed"
+            );
+        }
+        stored
     }
 
     async fn refresh_mailbox(

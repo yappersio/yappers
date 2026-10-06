@@ -50,9 +50,8 @@ use crate::{
 
 type Clock = fn() -> u64;
 
-/// The most friend requests that may wait here for a decision at once (R-SYNC-2), as on
-/// Discord: past it a request from someone new is acknowledged and dropped, so strangers
-/// holding the friend code cannot take the account's relationship capacity.
+/// The most inbound friend requests that may wait for a decision at once. A new request
+/// beyond this window silently ignores the oldest pending inbound request (P-NO-CAPS R4).
 pub const MAX_PENDING_INBOUND_REQUESTS: usize = 128;
 
 /// The least time between two warnings that a friend request was refused at a limit.
@@ -71,7 +70,7 @@ pub struct FriendRequestIngress {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum IngressAdmission {
     Admitted,
-    /// Acknowledged but refused at the pending-request or relationship limit (R-SYNC-2).
+    /// Acknowledged but refused by block or store relationship admission (R-SYNC-2).
     RefusedAtLimit,
 }
 
@@ -214,25 +213,17 @@ impl FriendRequestIngress {
             .compare_exchange(last, now_ms.max(1), Ordering::Relaxed, Ordering::Relaxed)
             .is_ok()
         {
-            tracing::warn!(
-                "friend request refused: the pending request or relationship limit is reached"
-            );
+            tracing::warn!("friend request refused by block or relationship admission limits");
         }
     }
 
-    /// R-SYNC-2: whether a request may open a new relationship with `peer_account`: not from
-    /// an account this one blocks, and not while [`MAX_PENDING_INBOUND_REQUESTS`] requests
-    /// already wait for a decision. A peer that already holds a relationship is staged
-    /// whatever this says.
+    /// A blocked account cannot open a new relationship. Existing reservations retain
+    /// their store admission rules; the pending inbound window is trimmed after publication.
     fn admits_new_relationship(
         &self,
         local_account: hub_core::ids::AccountId,
         peer_account: hub_core::ids::AccountId,
     ) -> Result<bool, FriendIngressError> {
-        let view = self
-            .app
-            .current_account_view(local_account)
-            .map_err(|error| FriendIngressError::AccountView(Box::new(error)))?;
         if self
             .app
             .account_block(local_account, peer_account)
@@ -241,8 +232,88 @@ impl FriendRequestIngress {
         {
             return Ok(false);
         }
-        let contacts = view.snapshot.id_body.contacts.as_slice();
-        let pending_inbound = contacts
+        Ok(true)
+    }
+
+    fn trim_pending_inbound(
+        &self,
+        local_account: hub_core::ids::AccountId,
+        admitted_peer: hub_core::ids::AccountId,
+        now_ms: u64,
+    ) -> Result<(), FriendIngressError> {
+        loop {
+            let view = self
+                .app
+                .current_account_view(local_account)
+                .map_err(|error| FriendIngressError::AccountView(Box::new(error)))?;
+            let pending: Vec<_> = view
+                .snapshot
+                .id_body
+                .contacts
+                .as_slice()
+                .iter()
+                .filter(|contact| {
+                    contact.state == ContactState::PENDING
+                        && contact
+                            .requested
+                            .as_ref()
+                            .is_some_and(|requested| requested.event_account != local_account)
+                })
+                .collect();
+            if pending.len() <= MAX_PENDING_INBOUND_REQUESTS {
+                return Ok(());
+            }
+            let mut oldest = None;
+            for contact in pending {
+                // Keep the admitted request, even if its sender's clock predates the window.
+                if contact.peer_account == admitted_peer {
+                    continue;
+                }
+                let requested = contact
+                    .requested
+                    .as_ref()
+                    .expect("pending inbound provenance");
+                let event = self
+                    .app
+                    .store()
+                    .relationships()
+                    .load_event(local_account, requested.event_id)?
+                    .ok_or(FriendIngressError::InvalidRelationshipProof)?;
+                let candidate = (
+                    event.unsigned.id_body.created_at_ms,
+                    requested.event_id,
+                    contact.peer_account,
+                    contact
+                        .request_id
+                        .ok_or(FriendIngressError::InvalidRelationshipProof)?,
+                );
+                if oldest.as_ref().is_none_or(|oldest| candidate < *oldest) {
+                    oldest = Some(candidate);
+                }
+            }
+            let (_, _, peer, request) =
+                oldest.ok_or(FriendIngressError::InvalidRelationshipProof)?;
+            // Signed account-core IGNORE is durable and syncs to siblings. No RETIRE yet.
+            self.app
+                .friend_private_decisions()
+                .ignore(&self.recipient, peer, request, now_ms)
+                .map_err(|error| FriendIngressError::PendingWindow(Box::new(error)))?;
+        }
+    }
+
+    fn pending_inbound_window_full(
+        &self,
+        local_account: hub_core::ids::AccountId,
+    ) -> Result<bool, FriendIngressError> {
+        let view = self
+            .app
+            .current_account_view(local_account)
+            .map_err(|error| FriendIngressError::AccountView(Box::new(error)))?;
+        Ok(view
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
             .iter()
             .filter(|contact| {
                 contact.state == ContactState::PENDING
@@ -251,8 +322,8 @@ impl FriendRequestIngress {
                         .as_ref()
                         .is_some_and(|requested| requested.event_account != local_account)
             })
-            .count();
-        Ok(pending_inbound < MAX_PENDING_INBOUND_REQUESTS)
+            .count()
+            >= MAX_PENDING_INBOUND_REQUESTS)
     }
 
     fn receive_inner(
@@ -301,6 +372,16 @@ impl FriendRequestIngress {
             if let Some(receipt) = persisted {
                 hub_crypto::verify_receipt_for_manifest(&receipt, &self.recipient_manifest)
                     .map_err(FriendIngressError::PersistedReceiptCrypto)?;
+                if payload_kind == PayloadKind::Request {
+                    // A pending publication may prevent rebuilding the view. Recover the exact
+                    // durable packet before inspecting its resulting inbound window.
+                    crate::relationship_publication::RelationshipPublicationRecovery::new(
+                        &self.app,
+                    )
+                    .reconcile_one(envelope.to_account, envelope.packet_id)
+                    .map_err(|error| FriendIngressError::Publication(Box::new(error)))?;
+                    self.trim_pending_inbound(envelope.to_account, envelope.from_account, now_ms)?;
+                }
                 return self
                     .prepare_durable_receipt(receipt)
                     .map(|receipt| (receipt, IngressAdmission::Admitted));
@@ -380,6 +461,10 @@ impl FriendRequestIngress {
 
         let admit_new_relationship =
             self.admits_new_relationship(envelope.to_account, envelope.from_account)?;
+        // Capture the old window before staging creates a publication marker. A failed
+        // publication can make rebuilding the view unavailable even for the first request.
+        let pending_window_was_full = payload_kind == PayloadKind::Request
+            && self.pending_inbound_window_full(envelope.to_account)?;
         let received = self
             .app
             .store()
@@ -425,14 +510,24 @@ impl FriendRequestIngress {
             crate::ImportedHubCard::new(verified_return_hub_card, received.hub_card);
 
         // Receipt is durable now. Publication failure leaves its recovery marker intact.
-        if let Err(error) = publish_staged_relationship_live(
+        let publication = publish_staged_relationship_live(
             &self.app,
             envelope.to_account,
             envelope.packet_id,
             &lane,
-        ) {
+        );
+        if let Err(error) = publication {
             self.app
                 .signal_relationship_publication_failure(envelope.to_account, error.to_string());
+            if pending_window_was_full {
+                // A request must not acknowledge an unfinished window update. The durable
+                // receipt remains available, and redelivery recovers publication before trim.
+                return Err(FriendIngressError::Publication(Box::new(error)));
+            }
+        } else if payload_kind == PayloadKind::Request {
+            // Only a validated, durable admission may displace an existing request. Duplicate
+            // delivery also retries a trim whose IGNORE publication failed after receipt commit.
+            self.trim_pending_inbound(envelope.to_account, envelope.from_account, now_ms)?;
         }
         // The receipt's commit wrote the packet's activity row (P-ACCOUNT-LOG AL2).
         let _ = self.app.publish_state_invalidation(
@@ -650,7 +745,7 @@ pub(crate) fn validate_local_manifest_authority(
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum PayloadKind {
     Request,
     Decision,
@@ -883,6 +978,12 @@ pub enum FriendIngressError {
     InvalidReceiptCarrier,
     #[error("account view is unavailable: {0}")]
     AccountView(Box<crate::RebuildAccountViewError>),
+    #[error(transparent)]
+    Relationship(#[from] hub_store::RelationshipStoreError),
+    #[error("pending inbound request window could not be trimmed: {0}")]
+    PendingWindow(Box<crate::FriendPrivateDecisionError>),
+    #[error("friend request publication failed: {0}")]
+    Publication(Box<dyn std::error::Error + Send + Sync>),
 }
 
 impl FriendIngressError {
